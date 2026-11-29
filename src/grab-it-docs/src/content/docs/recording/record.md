@@ -18,8 +18,6 @@ Start a recording in any of these ways:
 
 The screen freezes, as it does for a screenshot. Record on its own shows the recording setup toolbar at the top. In Capture & record…, Record stays in that toolbar instead: there's no second toolbar.
 
-Started from the Library, the Library hides so it isn't in the way, and opens again once the recording, or the capture you chose instead, is done. It stays open on Wayland.
-
 Point at any item, or move to it with `Tab`, to see a tooltip with its name, its key and what it does.
 
 ## Pick what to record

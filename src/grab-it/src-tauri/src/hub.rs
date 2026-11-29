@@ -361,8 +361,8 @@ pub fn hub_capture(
     // while the hub was still hiding left it unopened on macOS when the
     // Library was open.
     hide(&app);
-    // A recording started from the Library would have the Library in the
-    // way of the area to record, so it steps aside until the capture is over.
+    // A capture started from the Library would have the Library in the way
+    // of what it captures, so it steps aside until the capture is over.
     let library_hidden = window.label() == windows::MAIN_LABEL
         && hides_library(action, crate::record::session(&app).is_some())
         && window.is_visible().unwrap_or(false)
@@ -391,9 +391,9 @@ const LIBRARY_POLL: Duration = Duration::from_millis(200);
 /// to its recording for one, so a single quiet check is not the end.
 const LIBRARY_QUIET: Duration = Duration::from_secs(1);
 
-/// Whether starting `action` from the Library hides it: a recording, or
-/// Capture & record, which can become one. Pressing either while
-/// `recording` stops the recording instead, with nothing to hide for.
+/// Whether starting `action` from the Library hides it: every capture
+/// does, except Record or Capture & record pressed while `recording`,
+/// which stops the recording instead and has nothing to hide for.
 fn hides_library(action: Action, recording: bool) -> bool {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
@@ -401,7 +401,7 @@ fn hides_library(action: Action, recording: bool) -> bool {
         // cannot tell when it closes.
         return false;
     }
-    matches!(action, Action::Record | Action::AllInOne) && !recording
+    !(recording && matches!(action, Action::Record | Action::AllInOne))
 }
 
 /// Whether a capture is still under way: a selection on screen, a timed
@@ -414,7 +414,8 @@ fn capture_under_way(app: &AppHandle) -> bool {
 }
 
 /// Shows the Library again once the capture it stepped aside for, and any
-/// recording that followed, has ended for [`LIBRARY_QUIET`].
+/// recording that followed, has ended for [`LIBRARY_QUIET`]. A window the
+/// capture opened in the meantime, such as the editor, stays in front.
 fn show_library_when_done(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -427,9 +428,15 @@ fn show_library_when_done(app: &AppHandle) {
                 quiet + LIBRARY_POLL
             };
         }
-        if let Some(window) = app.get_webview_window(windows::MAIN_LABEL)
-            && let Err(err) = windows::bring_to_front(&window)
-        {
+        let Some(library) = app.get_webview_window(windows::MAIN_LABEL) else {
+            return;
+        };
+        let opened = app.webview_windows().into_values().find(|window| {
+            window.label() != windows::MAIN_LABEL && window.is_focused().unwrap_or(false)
+        });
+        let shown = windows::bring_to_front(&library)
+            .and_then(|()| opened.map_or(Ok(()), |window| windows::bring_to_front(&window)));
+        if let Err(err) = shown {
             eprintln!("Grab-it: could not show the Library again: {err}");
         }
     });
@@ -554,23 +561,27 @@ mod tests {
     }
 
     #[test]
-    fn only_recordings_hide_the_library() {
+    fn every_capture_hides_the_library() {
         #[cfg(target_os = "linux")]
         if crate::portal::is_wayland() {
             return;
         }
-        assert!(hides_library(Action::Record, false));
-        assert!(hides_library(Action::AllInOne, false));
         for action in [
             Action::Region,
+            Action::AllInOne,
             Action::Window,
             Action::Screen,
+            Action::Monitor(0),
+            Action::Repeat,
+            Action::Record,
             Action::Scroll,
             Action::Text,
             Action::Colour,
         ] {
-            assert!(!hides_library(action, false), "{action:?}");
+            assert!(hides_library(action, false), "{action:?}");
         }
+        // Started during a recording, which carries on behind them.
+        assert!(hides_library(Action::Region, true));
     }
 
     #[test]

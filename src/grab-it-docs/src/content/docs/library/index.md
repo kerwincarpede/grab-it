@@ -16,6 +16,10 @@ The Library is the Grab-it window: every screenshot and recording you've taken, 
 - Press the **Open library** hotkey: `Alt + Shift + PrintScreen` on Windows and Linux, `⌘ ⇧ 0` on macOS.
 - Open Grab-it again from your app menu while it's running.
 
+## Capture from it
+
+Click **New capture** to capture a region, or open **More captures** next to it for every other capture and **Record**. The Library hides while you capture or record, so it isn't in the way, and opens again once you're done. If the capture opens the editor, the editor stays in front. On Wayland the Library stays open.
+
 ## Browse
 
 The sidebar on the left narrows what the grid shows:
