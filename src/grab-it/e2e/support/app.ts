@@ -59,8 +59,15 @@ export async function switchToPage(route: string, selector?: string, timeout = 3
 }
 
 /** The Grab-it window: the Library, with Settings over it. */
-export function switchToMainWindow(): Promise<string> {
-  return switchToPage("app", ".app-window");
+export async function switchToMainWindow(): Promise<string> {
+  const handle = await switchToPage("app", ".app-window");
+  // The Library hides while a capture it started is under way, and a
+  // WebDriver click in a hidden window never returns.
+  await browser.waitUntil(() => browser.execute(() => document.visibilityState === "visible"), {
+    timeout: 30_000,
+    timeoutMsg: "The Library never came back after the capture",
+  });
+  return handle;
 }
 
 /** Clicks `selector` with WebDriver, once it is clickable: covered or disabled buttons fail the test. */
@@ -68,6 +75,20 @@ export async function clickElement(selector: string): Promise<void> {
   const element = $(selector);
   await element.waitForClickable();
   await element.click();
+}
+
+/**
+ * Clicks `selector` from inside the page, for a button that hides its own
+ * window, such as the Library's capture buttons. WebKitWebDriver waits
+ * after a click for the page to draw again, which a hidden window never
+ * does, so a WebDriver click there hung until the session died.
+ */
+export async function clickHidingElement(selector: string): Promise<void> {
+  const element = $(selector);
+  await element.waitForClickable();
+  await browser.execute((wanted: string) => {
+    document.querySelector<HTMLElement>(wanted)?.click();
+  }, selector);
 }
 
 let marks = 0;
@@ -107,7 +128,7 @@ export async function clickText(selector: string, text: string): Promise<void> {
 /** Starts a region capture with the Grab-it window's New capture button. */
 export async function startRegionCapture(): Promise<void> {
   await switchToMainWindow();
-  await clickElement("button.capture-main");
+  await clickHidingElement("button.capture-main");
 }
 
 /**
@@ -125,7 +146,7 @@ export async function startMenuCapture(title: "Capture screen" | "Capture & reco
     },
     { timeout: 20_000, interval: 500, timeoutMsg: "The New capture menu never opened" },
   );
-  await clickText('.capture-menu [role="menuitem"]', title);
+  await clickHidingElement(await markByText('.capture-menu [role="menuitem"]', title));
 }
 
 /** The overlay that is on screen with its frozen image, not a hidden spare. */

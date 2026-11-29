@@ -3,6 +3,7 @@
 //! the tray icon opens it; the full menu stays on a right-click.
 
 use std::{
+    collections::HashSet,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -331,6 +332,7 @@ pub fn hub_capture(
     delay_seconds: Option<u64>,
     monitor: Option<usize>,
     app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<(), String> {
     if kind == "steps" {
         // Started or stopped once the hub is hidden; the clicks that opened
@@ -360,14 +362,105 @@ pub fn hub_capture(
     // while the hub was still hiding left it unopened on macOS when the
     // Library was open.
     hide(&app);
+    // A capture started from the Library would have the Library in the way
+    // of what it captures, so it steps aside until the capture is over.
+    let library_hidden = window.label() == windows::MAIN_LABEL
+        && hides_library(action, crate::record::session(&app).is_some())
+        && window.is_visible().unwrap_or(false)
+        && window.hide().is_ok();
     // A timed capture's countdown covers the hub hiding, so its pill
     // counts the whole seconds asked for.
     let delay = match delay_seconds.unwrap_or(0).min(60) {
         0 => HIDE_SETTLE,
         seconds => Duration::from_secs(seconds),
     };
-    actions::start_after(&app, action, delay);
+    if library_hidden {
+        crate::timer_bar::after(&app, delay, move |app| {
+            let editors = editor_labels(app);
+            actions::start(app, action);
+            show_library_when_done(app, editors);
+        });
+    } else {
+        actions::start_after(&app, action, delay);
+    }
     Ok(())
+}
+
+/// How often the hidden Library checks whether the capture is over.
+const LIBRARY_POLL: Duration = Duration::from_millis(200);
+/// How long nothing may be under way before the Library comes back. Each
+/// step of a capture hands over to the next on another thread, a selection
+/// to its recording for one, so a single quiet check is not the end.
+const LIBRARY_QUIET: Duration = Duration::from_secs(1);
+
+/// Whether starting `action` from the Library hides it: every capture
+/// does, except Record or Capture & record pressed while `recording`,
+/// which stops the recording instead and has nothing to hide for.
+fn hides_library(action: Action, recording: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::portal::is_wayland() {
+        // The desktop's own picker takes these on Wayland, and Grab-it
+        // cannot tell when it closes.
+        return false;
+    }
+    !(recording && matches!(action, Action::Record | Action::AllInOne))
+}
+
+/// Whether a capture is still under way: a selection on screen, a timed
+/// capture counting down, or a recording or scrolling capture running.
+fn capture_under_way(app: &AppHandle) -> bool {
+    crate::overlay::is_open(app)
+        || crate::record::session(app).is_some()
+        || crate::scroll::active(app)
+        || app.get_webview_window(crate::timer_bar::LABEL).is_some()
+}
+
+/// Whether `label` is an image or video editor's window.
+fn is_editor(label: &str) -> bool {
+    label.starts_with(windows::EDITOR_LABEL_PREFIX)
+        || label.starts_with(windows::RECORDING_LABEL_PREFIX)
+}
+
+/// The editor windows open now.
+fn editor_labels(app: &AppHandle) -> HashSet<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| is_editor(label))
+        .collect()
+}
+
+/// Shows the Library again once the capture it stepped aside for, and any
+/// recording that followed, has ended for [`LIBRARY_QUIET`]. An editor the
+/// capture opened, one not among `editors`, stays in front of it. Only an
+/// editor: a used overlay is hidden, not closed, and can still say it has
+/// the focus.
+fn show_library_when_done(app: &AppHandle, editors: HashSet<String>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut quiet = Duration::ZERO;
+        while quiet < LIBRARY_QUIET {
+            std::thread::sleep(LIBRARY_POLL);
+            quiet = if capture_under_way(&app) {
+                Duration::ZERO
+            } else {
+                quiet + LIBRARY_POLL
+            };
+        }
+        let Some(library) = app.get_webview_window(windows::MAIN_LABEL) else {
+            return;
+        };
+        let opened = app
+            .webview_windows()
+            .into_iter()
+            .find_map(|(label, window)| {
+                (is_editor(&label) && !editors.contains(&label)).then_some(window)
+            });
+        let shown = windows::bring_to_front(&library)
+            .and_then(|()| opened.map_or(Ok(()), |window| windows::bring_to_front(&window)));
+        if let Err(err) = shown {
+            eprintln!("Grab-it: could not show the Library again: {err}");
+        }
+    });
 }
 
 /// What is running, so the hub's Record and Step capture items can say
@@ -486,6 +579,52 @@ mod tests {
             width: 50.0,
             height: 50.0,
         }
+    }
+
+    #[test]
+    fn every_capture_hides_the_library() {
+        #[cfg(target_os = "linux")]
+        if crate::portal::is_wayland() {
+            return;
+        }
+        for action in [
+            Action::Region,
+            Action::AllInOne,
+            Action::Window,
+            Action::Screen,
+            Action::Monitor(0),
+            Action::Repeat,
+            Action::Record,
+            Action::Scroll,
+            Action::Text,
+            Action::Colour,
+        ] {
+            assert!(hides_library(action, false), "{action:?}");
+        }
+        // Started during a recording, which carries on behind them.
+        assert!(hides_library(Action::Region, true));
+    }
+
+    #[test]
+    fn only_editors_stay_in_front_of_the_library() {
+        assert!(is_editor("editor-3"));
+        assert!(is_editor("recording-1"));
+        for label in [
+            "main",
+            "hub",
+            "quick",
+            "overlay-0",
+            "timer-bar",
+            "record-bar",
+        ] {
+            assert!(!is_editor(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn stopping_a_recording_leaves_the_library_open() {
+        assert!(!hides_library(Action::Record, true));
+        assert!(!hides_library(Action::AllInOne, true));
     }
 
     #[test]

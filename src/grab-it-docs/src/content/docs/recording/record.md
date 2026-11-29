@@ -12,6 +12,7 @@ Start a recording in any of these ways:
 ![Record picked in the Capture & record… toolbar, with the recording options in the middle of it.](../../../assets/recording/record-setup.png)
 
 - click the Grab-it icon in the menu bar or tray and choose **Record**,
+- in the Library, open **More captures** and choose **Record** or **Capture & record…**,
 - press the Capture & record… shortcut and pick **Record** (or press `6`),
 - or start Grab-it with `--open record`, for example from a script.
 
