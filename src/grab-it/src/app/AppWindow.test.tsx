@@ -102,6 +102,17 @@ describe("AppWindow", () => {
     expect(screen.queryByRole("button", { name: /Filter by app/ })).not.toBeInTheDocument();
   });
 
+  it("scrolls apps and tags between the fixed places and the sidebar foot", async () => {
+    backend();
+    render(<AppWindow />);
+    const app = await screen.findByRole("button", { name: "Chrome" });
+    const scroll = app.closest(".sidebar-scroll");
+    expect(scroll).not.toBeNull();
+    expect(scroll).toContainElement(screen.getByRole("button", { name: "rust" }));
+    expect(scroll).not.toContainElement(screen.getByRole("button", { name: "All captures" }));
+    expect(scroll).not.toContainElement(screen.getByRole("button", { name: /^Settings/ }));
+  });
+
   it("filters by a tag from the sidebar", async () => {
     const calls = backend();
     render(<AppWindow />);
