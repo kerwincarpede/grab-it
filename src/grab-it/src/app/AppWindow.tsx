@@ -170,7 +170,10 @@ function CaptureButton({ onError }: { onError: (message: string) => void }) {
           role="menu"
           aria-label="More captures"
           onBlur={(event) => {
-            if (!box.current?.contains(event.relatedTarget)) setOpen(false);
+            // Closes only when focus moves somewhere else. On macOS a click
+            // does not focus a button, so pressing an item blurs the focused
+            // one with nowhere to go; closing then would lose the click.
+            if (event.relatedTarget instanceof Node && !box.current?.contains(event.relatedTarget)) setOpen(false);
           }}
           onKeyDown={(event) => {
             const items = Array.from(event.currentTarget.querySelectorAll("button"));
