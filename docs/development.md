@@ -88,6 +88,8 @@ src-tauri/target/debug/grab-it frames <path from record> --count 9
 
 In `src/hub/Hub.tsx`, the capture choices scroll inside `.hub-scroll`. Opening **Timed** or **Monitor** scrolls its choices into view. The **Recent** heading and thumbnails stay pinned below the list, above the footer.
 
+A left click on the tray icon toggles the hub (`hub::toggle`). A second left click let go within 500 ms of the first is a double-click (`tray::double_click`): it hides the hub the first click opened and shows the Library. Linux trays report no clicks, so there the icon only opens the menu.
+
 The Library's **New capture** button and **More captures** menu start captures through the same `hub_capture` command. When a capture starts from the Library, `hub_capture` hides the Library first. The exception is **Record** or **Capture & record…** pressed while a recording is running, which stops the recording instead. A thread then polls every 200 ms and shows the Library again once no selection, timed-capture pill, recording or scrolling capture has been under way for a second. An image or video editor the capture opened is brought back in front of it. Wayland skips this, because the desktop's picker takes the capture there and Grab-it cannot tell when it closes.
 
 ### Captures on disk

@@ -90,6 +90,24 @@ pub fn pointer_over_icon(at: Instant) -> bool {
     over_icon(&hover(), at)
 }
 
+/// How soon a second click on the icon must follow the first to count as
+/// a double-click. 500 ms is the default on Windows and macOS.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
+/// When the latest left click on the icon that was not the second of a
+/// double-click was let go.
+static LAST_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether a left click let go at `now` is the second of a double-click,
+/// given when the click before it was. Remembers this click for the next
+/// one, or forgets it once it made a double-click, so a third click starts
+/// over rather than making a second double-click.
+fn double_click(last: &mut Option<Instant>, now: Instant) -> bool {
+    let double = last.is_some_and(|at| now.saturating_duration_since(at) <= DOUBLE_CLICK);
+    *last = if double { None } else { Some(now) };
+    double
+}
+
 /// Forgets the icon's hover, so a stretch from before a step capture
 /// cannot make it skip a click.
 pub fn reset_hover() {
@@ -392,7 +410,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
         .menu(&menu)
-        // The click opens the hub; a right-click opens this menu.
+        // The click opens the hub, a double-click the Library, and a
+        // right-click this menu.
         .show_menu_on_left_click(!CLICK_OPENS_HUB)
         .on_tray_icon_event(|tray, event| {
             match event {
@@ -410,7 +429,22 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             } = event
                 && CLICK_OPENS_HUB
             {
-                hub::toggle(tray.app_handle(), Some(rect));
+                let app = tray.app_handle();
+                let double = double_click(
+                    &mut LAST_CLICK
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    Instant::now(),
+                );
+                if double {
+                    // The first click opened the hub; the Library takes its place.
+                    hub::hide(app);
+                    if let Err(err) = windows::show_library(app) {
+                        eprintln!("Grab-it: could not open the Library: {err}");
+                    }
+                } else {
+                    hub::toggle(app, Some(rect));
+                }
             }
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -470,6 +504,21 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_click_soon_after_the_first_is_a_double_click() {
+        let start = Instant::now();
+        let at = |millis: u64| start + Duration::from_millis(millis);
+        let mut last = None;
+        assert!(!double_click(&mut last, at(0)));
+        assert!(double_click(&mut last, at(500)));
+        // A third click starts over.
+        assert!(!double_click(&mut last, at(700)));
+        // Too slow: each click is a click of its own.
+        assert!(!double_click(&mut last, at(1201)));
+        assert!(!double_click(&mut last, at(1702)));
+        assert!(double_click(&mut last, at(1800)));
+    }
 
     #[test]
     fn clicks_count_as_on_the_icon_only_while_hovered() {
