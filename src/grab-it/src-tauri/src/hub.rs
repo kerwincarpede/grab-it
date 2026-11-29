@@ -331,6 +331,7 @@ pub fn hub_capture(
     delay_seconds: Option<u64>,
     monitor: Option<usize>,
     app: AppHandle,
+    window: WebviewWindow,
 ) -> Result<(), String> {
     if kind == "steps" {
         // Started or stopped once the hub is hidden; the clicks that opened
@@ -360,14 +361,78 @@ pub fn hub_capture(
     // while the hub was still hiding left it unopened on macOS when the
     // Library was open.
     hide(&app);
+    // A recording started from the Library would have the Library in the
+    // way of the area to record, so it steps aside until the capture is over.
+    let library_hidden = window.label() == windows::MAIN_LABEL
+        && hides_library(action, crate::record::session(&app).is_some())
+        && window.is_visible().unwrap_or(false)
+        && window.hide().is_ok();
     // A timed capture's countdown covers the hub hiding, so its pill
     // counts the whole seconds asked for.
     let delay = match delay_seconds.unwrap_or(0).min(60) {
         0 => HIDE_SETTLE,
         seconds => Duration::from_secs(seconds),
     };
-    actions::start_after(&app, action, delay);
+    if library_hidden {
+        crate::timer_bar::after(&app, delay, move |app| {
+            actions::start(app, action);
+            show_library_when_done(app);
+        });
+    } else {
+        actions::start_after(&app, action, delay);
+    }
     Ok(())
+}
+
+/// How often the hidden Library checks whether the capture is over.
+const LIBRARY_POLL: Duration = Duration::from_millis(200);
+/// How long nothing may be under way before the Library comes back. Each
+/// step of a capture hands over to the next on another thread, a selection
+/// to its recording for one, so a single quiet check is not the end.
+const LIBRARY_QUIET: Duration = Duration::from_secs(1);
+
+/// Whether starting `action` from the Library hides it: a recording, or
+/// Capture & record, which can become one. Pressing either while
+/// `recording` stops the recording instead, with nothing to hide for.
+fn hides_library(action: Action, recording: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::portal::is_wayland() {
+        // The desktop's own picker takes these on Wayland, and Grab-it
+        // cannot tell when it closes.
+        return false;
+    }
+    matches!(action, Action::Record | Action::AllInOne) && !recording
+}
+
+/// Whether a capture is still under way: a selection on screen, a timed
+/// capture counting down, or a recording or scrolling capture running.
+fn capture_under_way(app: &AppHandle) -> bool {
+    crate::overlay::is_open(app)
+        || crate::record::session(app).is_some()
+        || crate::scroll::active(app)
+        || app.get_webview_window(crate::timer_bar::LABEL).is_some()
+}
+
+/// Shows the Library again once the capture it stepped aside for, and any
+/// recording that followed, has ended for [`LIBRARY_QUIET`].
+fn show_library_when_done(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut quiet = Duration::ZERO;
+        while quiet < LIBRARY_QUIET {
+            std::thread::sleep(LIBRARY_POLL);
+            quiet = if capture_under_way(&app) {
+                Duration::ZERO
+            } else {
+                quiet + LIBRARY_POLL
+            };
+        }
+        if let Some(window) = app.get_webview_window(windows::MAIN_LABEL)
+            && let Err(err) = windows::bring_to_front(&window)
+        {
+            eprintln!("Grab-it: could not show the Library again: {err}");
+        }
+    });
 }
 
 /// What is running, so the hub's Record and Step capture items can say
@@ -486,6 +551,32 @@ mod tests {
             width: 50.0,
             height: 50.0,
         }
+    }
+
+    #[test]
+    fn only_recordings_hide_the_library() {
+        #[cfg(target_os = "linux")]
+        if crate::portal::is_wayland() {
+            return;
+        }
+        assert!(hides_library(Action::Record, false));
+        assert!(hides_library(Action::AllInOne, false));
+        for action in [
+            Action::Region,
+            Action::Window,
+            Action::Screen,
+            Action::Scroll,
+            Action::Text,
+            Action::Colour,
+        ] {
+            assert!(!hides_library(action, false), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn stopping_a_recording_leaves_the_library_open() {
+        assert!(!hides_library(Action::Record, true));
+        assert!(!hides_library(Action::AllInOne, true));
     }
 
     #[test]

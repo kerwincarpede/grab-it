@@ -88,6 +88,8 @@ src-tauri/target/debug/grab-it frames <path from record> --count 9
 
 In `src/hub/Hub.tsx`, the capture choices scroll inside `.hub-scroll`. Opening **Timed** or **Monitor** scrolls its choices into view. The **Recent** heading and thumbnails stay pinned below the list, above the footer.
 
+The Library's **New capture** button and **More captures** menu start captures through the same `hub_capture` command. When **Record** or **Capture & record…** starts from the Library (and no recording is running, since pressing either then stops it), `hub_capture` hides the Library first. A thread then polls every 200 ms and shows the Library again once no selection, timed-capture pill, recording or scrolling capture has been under way for a second. Wayland skips this, because the desktop's picker takes the capture there and Grab-it cannot tell when it closes.
+
 ### Captures on disk
 
 Each capture is copied to the clipboard and saved under `<save folder>/originals/` as `YYYY-MM-DD HH-MM-SS.png`, with `<name>.meta.json` beside it holding the time, mode, size, foreground app and window title. The PNG is never modified. On macOS, every image copy offers PNG first, then TIFF for apps that need it. If TIFF conversion fails, the PNG is still available.
