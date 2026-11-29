@@ -146,7 +146,8 @@ fn focus(window: &WebviewWindow) -> tauri::Result<()> {
 #[cfg(target_os = "macos")]
 const CORNER_RADIUS: f64 = 12.0;
 
-fn hide(app: &AppHandle) {
+/// Hides the hub, when it is open.
+pub fn hide(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.hide();
     }
