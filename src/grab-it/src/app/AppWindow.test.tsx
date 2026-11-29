@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { describe, expect, it } from "vitest";
@@ -263,6 +263,30 @@ describe("AppWindow", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "Scrolling capture" }));
     const captures = calls.filter(({ cmd }) => cmd === "hub_capture").map(({ payload }) => (payload as { kind: string }).kind);
     expect(captures).toEqual(["region", "record", "scroll"]);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("starts a menu item clicked where a click does not focus the button, as on macOS", async () => {
+    const calls = backend();
+    render(<AppWindow />);
+    await userEvent.click(screen.getByRole("button", { name: "More captures" }));
+    const first = screen.getByRole("menuitem", { name: /^Capture & record…/ });
+    expect(first).toHaveFocus();
+    // WebKit on macOS blurs the focused item on mouse-down without focusing the pressed one.
+    fireEvent.blur(first, { relatedTarget: null });
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Capture window/ }));
+    const captures = calls.filter(({ cmd }) => cmd === "hub_capture").map(({ payload }) => (payload as { kind: string }).kind);
+    await waitFor(() => expect(captures).toEqual(["window"]));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("closes More captures when focus moves out of it", async () => {
+    backend();
+    render(<AppWindow />);
+    await userEvent.click(screen.getByRole("button", { name: "More captures" }));
+    const first = screen.getByRole("menuitem", { name: /^Capture & record…/ });
+    fireEvent.blur(first, { relatedTarget: screen.getByRole("button", { name: "Shortcuts and tips" }) });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
