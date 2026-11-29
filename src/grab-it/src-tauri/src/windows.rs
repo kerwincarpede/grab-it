@@ -292,6 +292,56 @@ impl MainView {
     }
 }
 
+/// The Grab-it window's smallest size, and the size it opens at when the
+/// screen is not known or has no room for more.
+const MAIN_MIN_SIZE: (f64, f64) = (720.0, 480.0);
+const MAIN_BASE_SIZE: (f64, f64) = (1180.0, 760.0);
+/// The most it opens at, so a large display doesn't get a window the size
+/// of the screen.
+const MAIN_MAX_SIZE: (f64, f64) = (1720.0, 1120.0);
+/// How much of the screen's free area it takes.
+const MAIN_SHARE: (f64, f64) = (0.8, 0.85);
+
+/// The primary display's free area (without the menu bar, Dock or taskbar)
+/// in logical points, if Grab-it can find it.
+fn primary_work_area(app: &AppHandle) -> Option<(f64, f64)> {
+    let monitor = app.primary_monitor().ok().flatten()?;
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    Some((
+        f64::from(area.size.width) / scale,
+        f64::from(area.size.height) / scale,
+    ))
+}
+
+/// The size the Grab-it window opens at on a screen whose free area is
+/// `area`: most of it, between the base size and the largest, and never
+/// past the screen.
+fn main_size(area: Option<(f64, f64)>) -> (f64, f64) {
+    let Some((area_width, area_height)) = area else {
+        return MAIN_BASE_SIZE;
+    };
+    let fit = |share: f64, area: f64, base: f64, max: f64, min: f64| {
+        (area * share).clamp(base, max).min(area).max(min).round()
+    };
+    (
+        fit(
+            MAIN_SHARE.0,
+            area_width,
+            MAIN_BASE_SIZE.0,
+            MAIN_MAX_SIZE.0,
+            MAIN_MIN_SIZE.0,
+        ),
+        fit(
+            MAIN_SHARE.1,
+            area_height,
+            MAIN_BASE_SIZE.1,
+            MAIN_MAX_SIZE.1,
+            MAIN_MIN_SIZE.1,
+        ),
+    )
+}
+
 /// Shows the Grab-it window on `view`, creating it on first use. It holds
 /// the library, Settings and the shortcuts, so there is one window to find.
 pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
@@ -299,6 +349,7 @@ pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
         window.emit(MAIN_NAVIGATE_EVENT, view.as_str())?;
         return bring_to_front(&window);
     }
+    let (width, height) = main_size(primary_work_area(app));
     let builder = WebviewWindowBuilder::new(
         app,
         MAIN_LABEL,
@@ -306,8 +357,8 @@ pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
     )
     .e2e_browser_args()
     .title("Grab-it")
-    .inner_size(1180.0, 760.0)
-    .min_inner_size(720.0, 480.0)
+    .inner_size(width, height)
+    .min_inner_size(MAIN_MIN_SIZE.0, MAIN_MIN_SIZE.1)
     .center();
     // Settings → Recording lists the cameras for Show webcam.
     let builder = crate::webcam::allow_camera(builder);
@@ -550,7 +601,27 @@ pub fn round_corners(window: &WebviewWindow, radius: f64) -> tauri::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::eased_zoom;
+    use super::{MAIN_BASE_SIZE, MAIN_MAX_SIZE, MAIN_MIN_SIZE, eased_zoom, main_size};
+
+    #[test]
+    fn the_grab_it_window_opens_at_most_of_the_screen() {
+        // A 1512 x 949 MacBook Pro screen, less the menu bar.
+        assert_eq!(main_size(Some((1512.0, 949.0))), (1210.0, 807.0));
+        // A 2560 x 1440 monitor stops at the largest size.
+        assert_eq!(main_size(Some((2560.0, 1415.0))), (1720.0, 1120.0));
+        // A 1920 x 1080 monitor, less a taskbar.
+        assert_eq!(main_size(Some((1920.0, 1040.0))), (1536.0, 884.0));
+    }
+
+    #[test]
+    fn the_grab_it_window_never_opens_past_a_small_screen() {
+        // Smaller than the base size: the whole free area.
+        assert_eq!(main_size(Some((1024.0, 700.0))), (1024.0, 700.0));
+        // Smaller than the smallest size: the smallest size.
+        assert_eq!(main_size(Some((640.0, 400.0))), MAIN_MIN_SIZE);
+        assert_eq!(main_size(None), MAIN_BASE_SIZE);
+        assert!(MAIN_BASE_SIZE.0 <= MAIN_MAX_SIZE.0 && MAIN_BASE_SIZE.1 <= MAIN_MAX_SIZE.1);
+    }
 
     #[test]
     fn the_zoom_eases_out_from_the_old_size_to_the_new() {

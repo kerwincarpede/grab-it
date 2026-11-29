@@ -23,10 +23,25 @@ body:has(.app-window) {
   box-sizing: border-box;
   width: 216px;
   padding: 0 10px 12px;
-  overflow-y: auto;
+  overflow: hidden;
   background: var(--chrome);
   border-right: 1px solid var(--border);
-  scrollbar-width: none;
+}
+
+/* Apps and tags. They scroll on their own so the places above and the
+   foot below stay in view however many apps the library holds. The
+   padding keeps focus rings clear of the scroll edge. */
+.sidebar-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  margin: 0 -10px;
+  padding: 0 10px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 /* Room for the window buttons, and somewhere to drag the window by. */

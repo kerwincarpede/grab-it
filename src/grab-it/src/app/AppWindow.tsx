@@ -397,40 +397,44 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
           Recordings
         </NavItem>
 
-        {apps.length > 0 && <h2 className="nav-heading">Apps</h2>}
-        {apps.map(({ name, count }) => (
-          <NavItem
-            key={name}
-            current={place.app === name}
-            icon={
-              <span className="app-letter" aria-hidden="true">
-                {[...name.trim()][0]?.toUpperCase() ?? "?"}
-              </span>
-            }
-            count={count}
-            onClick={() => setPlace({ app: name, tag: "", kind: "" })}
-          >
-            {name}
-          </NavItem>
-        ))}
+        {/* Apps and tags grow with the library, so they scroll between the
+            fixed places above and Settings below. */}
+        <div className="sidebar-scroll">
+          {apps.length > 0 && <h2 className="nav-heading">Apps</h2>}
+          {apps.map(({ name, count }) => (
+            <NavItem
+              key={name}
+              current={place.app === name}
+              icon={
+                <span className="app-letter" aria-hidden="true">
+                  {[...name.trim()][0]?.toUpperCase() ?? "?"}
+                </span>
+              }
+              count={count}
+              onClick={() => setPlace({ app: name, tag: "", kind: "" })}
+            >
+              {name}
+            </NavItem>
+          ))}
 
-        {tags.length > 0 && <h2 className="nav-heading">Tags</h2>}
-        {tags.length > 0 && (
-          <div className="tag-cloud">
-            {tags.map(({ name }) => (
-              <button
-                key={name}
-                type="button"
-                className="tag-link"
-                style={tagStyle(name)}
-                aria-pressed={place.tag.toLowerCase() === name.toLowerCase()}
-                onClick={() => setPlace({ app: "", tag: place.tag === name ? "" : name, kind: "" })}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        )}
+          {tags.length > 0 && <h2 className="nav-heading">Tags</h2>}
+          {tags.length > 0 && (
+            <div className="tag-cloud">
+              {tags.map(({ name }) => (
+                <button
+                  key={name}
+                  type="button"
+                  className="tag-link"
+                  style={tagStyle(name)}
+                  aria-pressed={place.tag.toLowerCase() === name.toLowerCase()}
+                  onClick={() => setPlace({ app: "", tag: place.tag === name ? "" : name, kind: "" })}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className="sidebar-foot">
           <NavItem icon={<KeyboardIcon size={15} />} onClick={() => setOpen({ kind: "welcome" })}>
