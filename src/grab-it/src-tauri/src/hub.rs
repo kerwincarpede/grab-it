@@ -3,6 +3,7 @@
 //! the tray icon opens it; the full menu stays on a right-click.
 
 use std::{
+    collections::HashSet,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -375,8 +376,9 @@ pub fn hub_capture(
     };
     if library_hidden {
         crate::timer_bar::after(&app, delay, move |app| {
+            let editors = editor_labels(app);
             actions::start(app, action);
-            show_library_when_done(app);
+            show_library_when_done(app, editors);
         });
     } else {
         actions::start_after(&app, action, delay);
@@ -413,10 +415,26 @@ fn capture_under_way(app: &AppHandle) -> bool {
         || app.get_webview_window(crate::timer_bar::LABEL).is_some()
 }
 
+/// Whether `label` is an image or video editor's window.
+fn is_editor(label: &str) -> bool {
+    label.starts_with(windows::EDITOR_LABEL_PREFIX)
+        || label.starts_with(windows::RECORDING_LABEL_PREFIX)
+}
+
+/// The editor windows open now.
+fn editor_labels(app: &AppHandle) -> HashSet<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| is_editor(label))
+        .collect()
+}
+
 /// Shows the Library again once the capture it stepped aside for, and any
-/// recording that followed, has ended for [`LIBRARY_QUIET`]. A window the
-/// capture opened in the meantime, such as the editor, stays in front.
-fn show_library_when_done(app: &AppHandle) {
+/// recording that followed, has ended for [`LIBRARY_QUIET`]. An editor the
+/// capture opened, one not among `editors`, stays in front of it. Only an
+/// editor: a used overlay is hidden, not closed, and can still say it has
+/// the focus.
+fn show_library_when_done(app: &AppHandle, editors: HashSet<String>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut quiet = Duration::ZERO;
@@ -431,9 +449,12 @@ fn show_library_when_done(app: &AppHandle) {
         let Some(library) = app.get_webview_window(windows::MAIN_LABEL) else {
             return;
         };
-        let opened = app.webview_windows().into_values().find(|window| {
-            window.label() != windows::MAIN_LABEL && window.is_focused().unwrap_or(false)
-        });
+        let opened = app
+            .webview_windows()
+            .into_iter()
+            .find_map(|(label, window)| {
+                (is_editor(&label) && !editors.contains(&label)).then_some(window)
+            });
         let shown = windows::bring_to_front(&library)
             .and_then(|()| opened.map_or(Ok(()), |window| windows::bring_to_front(&window)));
         if let Err(err) = shown {
@@ -582,6 +603,22 @@ mod tests {
         }
         // Started during a recording, which carries on behind them.
         assert!(hides_library(Action::Region, true));
+    }
+
+    #[test]
+    fn only_editors_stay_in_front_of_the_library() {
+        assert!(is_editor("editor-3"));
+        assert!(is_editor("recording-1"));
+        for label in [
+            "main",
+            "hub",
+            "quick",
+            "overlay-0",
+            "timer-bar",
+            "record-bar",
+        ] {
+            assert!(!is_editor(label), "{label}");
+        }
     }
 
     #[test]
