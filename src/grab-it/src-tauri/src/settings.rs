@@ -1573,9 +1573,6 @@ impl SettingsStore {
         if self.first_run {
             let mut next = self.current.clone();
             next.preferences.ai.notice_pending = true;
-            // New installs start with the region toolbar; updates keep
-            // the bare region capture they had.
-            next.preferences.region_toolbar = true;
             save(&self.path, &next)?;
             self.current = next;
             self.first_run = false;
@@ -3105,16 +3102,15 @@ mod tests {
         store.finish_first_run().unwrap();
         assert!(!store.is_first_run());
         // The defaults, with the Library's AI invitation pending.
-        // and the region toolbar on for a new install.
         let mut expected = defaults(&dir);
         expected.preferences.ai.notice_pending = true;
-        expected.preferences.region_toolbar = true;
-        assert!(store.get().preferences.region_toolbar);
+        assert!(!store.get().preferences.region_toolbar);
         assert_eq!(load(&path, defaults(&dir)).unwrap(), expected);
 
         // The next launch finds the file: not a first run.
         let again = open_store(path, defaults(&dir));
         assert!(!again.is_first_run());
+        assert!(!again.get().preferences.region_toolbar);
     }
 
     #[test]

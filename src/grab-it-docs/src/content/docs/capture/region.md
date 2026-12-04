@@ -9,14 +9,14 @@ sidebar:
 
 ![Dragging a region over a window: the rest of the screen dims and the size shows at the corner.](../../../assets/capture/region-overlay.png)
 
-When **Settings → Capture → Show the toolbar for region captures** is on (the default for new installs), the [Capture & record…](/grab-it/capture/all-in-one/) toolbar opens with **Capture → Region** picked, so you can switch to another mode or set a timer first. Turn it off to start selecting at once, as an updated install does until you turn it on.
+**Settings → Capture → Show the toolbar for region captures** is off by default. Turn it on to open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar with **Capture → Region** picked and no area selected. Draw a new region, then press `Enter` or click **Capture**. You can also set a timer or switch to another mode.
 
 Every monitor freezes at once and dims, so menus, tooltips and videos stay exactly as they were. Each monitor gets its own overlay, so you can drag on whichever one you like.
 
 ## Drag a region
 
 1. Press down where one corner should go and drag to the opposite corner. The size of the selection, in the pixels the capture will have, shows beside it.
-2. Let go. The region is captured.
+2. Let go to capture the region. If the toolbar is on, the selection stays in place until you confirm it.
 
 While you drag:
 
@@ -26,7 +26,7 @@ While you drag:
 | `Space` (hold) | Moves the whole selection instead of resizing it, then let go of `Space` to carry on resizing |
 | `Esc`, or right-click | Cancels; nothing is captured |
 
-A hint at the top of the screen lists these keys too.
+When the toolbar is off, a hint at the top of the screen lists these keys too.
 
 ## The magnifier
 

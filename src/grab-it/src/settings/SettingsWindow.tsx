@@ -874,8 +874,8 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
               <span className="row-text">
                 <span className="row-title">Show the toolbar for region captures</span>
                 <span className="row-hint">
-                  The Region shortcut opens the toolbar on Capture → Region. When this is off, it starts selecting at
-                  once.
+                  Show the toolbar while you draw a new region. When this is off, releasing the drag captures the
+                  region straight away.
                 </span>
               </span>
               <input

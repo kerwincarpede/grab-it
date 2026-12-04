@@ -262,6 +262,8 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         .preferences
         .region_toolbar;
     let chooser = action.chooser(region_toolbar);
+    // Region always starts empty, even when it uses the chooser's toolbar.
+    let restore_region = chooser && action != Action::Region;
     let choice = action.choice(region_toolbar);
     let job = match action {
         Action::Region
@@ -289,9 +291,15 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
             std::thread::sleep(overlay::OFF_SCREEN_WAIT);
         }
         let result = match job {
-            CaptureJob::Overlay(id) => {
-                overlay::open(&app, action.mode(), action.intent(), chooser, choice, id)
-            }
+            CaptureJob::Overlay(id) => overlay::open(
+                &app,
+                action.mode(),
+                action.intent(),
+                chooser,
+                restore_region,
+                choice,
+                id,
+            ),
             CaptureJob::Repeat => {
                 let foreground = screen::foreground();
                 overlay::capture_last_region(&app).map(|(image, scale, pointer)| {

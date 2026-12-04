@@ -69,7 +69,7 @@ is unavailable then.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Show the toolbar for region captures** | On for new installs, off after an update | The Region shortcut and the tray's **Capture region** open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar on **Capture → Region**. Off, they start selecting a region at once. The Window and Screen shortcuts never show it. |
+| **Show the toolbar for region captures** | Off | The Region shortcut and the tray's **Capture region** open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar on **Capture → Region**, ready for you to draw a new area. Off, releasing the drag captures the region straight away. The Window and Screen shortcuts never show it. |
 | **Show a tick in the toolbar after a capture** | Off | A green tick shows in the toolbar for a moment once the capture is copied and saved. The Quick Access card shows either way. |
 
 ## Editor

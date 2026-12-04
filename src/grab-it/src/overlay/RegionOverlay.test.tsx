@@ -754,10 +754,16 @@ describe("RegionOverlay", () => {
       }
     });
 
-    it("captures a dragged region with what the toolbar chose", async () => {
-      const calls = mockOverlay({ allInOne: true });
+    it("starts Region with the toolbar empty and captures a newly drawn region", async () => {
+      const calls = mockOverlay({
+        allInOne: true,
+        choice: { intent: "capture", mode: "region", delaySeconds: 0 },
+      });
       render(<RegionOverlay />);
       const overlay = await ready();
+      expect(overlay).toHaveAttribute("data-selected", "false");
+      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
 
       fireEvent.mouseDown(overlay, { button: 0, clientX: 300, clientY: 250 });
       fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
