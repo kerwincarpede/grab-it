@@ -30,7 +30,7 @@ With **Reduce motion** on in your system settings, the toolbar's controls fade i
 
 ### From a Region capture
 
-In a plain Region capture, with **Settings → Capture → Region toolbar** off, press `Tab` to bring up this toolbar on **Capture → Region**. A region you're dragging stays selected.
+In a plain Region capture, with **Settings → Capture → Show the toolbar for region captures** off, press `Tab` to bring up this toolbar on **Capture → Region**. A region you're dragging stays selected.
 
 ### A tick after a capture
 
@@ -83,7 +83,7 @@ The chip's ratio menu offers **Free**, **16:9**, **4:3** and **1:1**. Pick a rat
 
 ## Your last region
 
-The last region you captured starts out selected on the monitor it was on, ready to capture again with `Enter`, or to adjust first. Drag anywhere else for a new one, or click away to let it go, then click a window to pick it instead.
+When you open **Capture & record…** directly, the last region you captured starts out selected on its monitor. Press `Enter` to capture it again or adjust it first. Drag elsewhere for a new area, or click away to clear it and then click a window. When you open the toolbar from **Capture region**, no area starts selected.
 
 ## Record
 

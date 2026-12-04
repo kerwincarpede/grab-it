@@ -508,7 +508,7 @@ describe("SettingsWindow", () => {
     expect(backend.regionToolbar && backend.toolbarTick).toBe(true);
   });
 
-  it("shows the region toolbar on as a new install saves it", async () => {
+  it("shows the region toolbar on when the saved preference is on", async () => {
     mockBackend({ regionToolbar: true });
     render(<SettingsWindow section="capture" />);
     const region = await screen.findByRole("switch", { name: /Show the toolbar for region captures/ });

@@ -123,6 +123,8 @@ struct Session {
     /// Opened by All-in-one: the page shows its mode toolbar, and
     /// [`overlay_finish`] takes the mode and intent chosen there.
     all_in_one: bool,
+    /// Whether the action that opened this session starts with the last region.
+    restore_region: bool,
     /// What the toolbar last chose on any monitor, so every overlay
     /// finishes the same way whichever one the selection is made on.
     choice: Option<Choice>,
@@ -354,6 +356,26 @@ pub fn begin(app: &AppHandle, chooser: bool) -> Option<u64> {
 }
 
 impl Session {
+    /// The starting selection, if this session restores it on this display.
+    fn initial_region(&self, label: &str, last: &LastRegionState) -> Option<Rect> {
+        if !self.restore_region {
+            return None;
+        }
+        let frame = self.frames.get(label)?;
+        // Match against every frozen monitor so only the right one offers it.
+        let monitors: Vec<_> = self
+            .frames
+            .values()
+            .map(|frame| frame.monitor.clone())
+            .collect();
+        last_region_on(
+            last.lock().as_ref(),
+            &frame.monitor,
+            &monitors,
+            frame.image.dimensions(),
+        )
+    }
+
     /// Whether the area held last is on another overlay than `label`.
     fn held_elsewhere(&self, label: &str) -> bool {
         self.holders.last().is_some_and(|holder| holder != label)
@@ -468,12 +490,14 @@ pub fn cancel_chooser(app: &AppHandle) -> bool {
 
 /// Freezes every monitor and shows an overlay on each. Expects a claim
 /// from [`begin`], and releases it when the overlay cannot be shown.
-/// `all_in_one` gives the overlay its mode toolbar.
+/// `all_in_one` gives the overlay its mode toolbar; `restore_region` seeds
+/// that toolbar with the last region instead of starting empty.
 pub fn open(
     app: &AppHandle,
     mode: CaptureMode,
     intent: Intent,
     all_in_one: bool,
+    restore_region: bool,
     choice: Option<Choice>,
     id: u64,
 ) -> Result<(), String> {
@@ -520,6 +544,7 @@ pub fn open(
         mode,
         intent,
         all_in_one,
+        restore_region,
         opened: Instant::now(),
         holders: Vec::new(),
         // A choice made before the overlay opens, such as Scrolling capture's.
@@ -1658,12 +1683,6 @@ pub fn overlay_info(
     let Phase::Open(session) = &mut *guard else {
         return None;
     };
-    // Every frozen monitor, so the last region is offered on its own one only.
-    let monitors: Vec<MonitorInfo> = session
-        .frames
-        .values()
-        .map(|frame| frame.monitor.clone())
-        .collect();
     let frame = session.frames.get_mut(window.label())?;
     if INSTANT {
         frame.responded = true;
@@ -1678,19 +1697,10 @@ pub fn overlay_info(
         image_width: frame.image.width(),
         windows: windows_on_monitor(&frame.monitor, &session.windows),
         top_inset: top_inset(&window),
-        last_region: if session.all_in_one {
-            last_region_on(
-                last.lock().as_ref(),
-                &frame.monitor,
-                &monitors,
-                frame.image.dimensions(),
-            )
-        } else {
-            None
-        },
         pointer_here: crate::record_bar::pointer_on(&app, &frame.monitor),
         bar_centre: crate::record_bar::bar_centre_on(&app, &frame.monitor),
         monitor_name: frame.monitor.name.clone(),
+        last_region: session.initial_region(window.label(), &last),
         scroll_by_hand,
         held_elsewhere: session.held_elsewhere(window.label()),
         toolbar_tick,
@@ -2602,6 +2612,7 @@ mod tests {
             mode: CaptureMode::Region,
             intent: Intent::Scroll,
             all_in_one: true,
+            restore_region: true,
             opened: Instant::now(),
             holders: Vec::new(),
             choice: None,
@@ -2714,6 +2725,7 @@ mod tests {
                 mode: CaptureMode::Region,
                 intent: Intent::Record,
                 all_in_one: chooser,
+                restore_region: chooser,
                 opened: Instant::now(),
                 holders: Vec::new(),
                 choice: None,
@@ -3155,6 +3167,47 @@ mod tests {
         let expected_scale = if cfg!(target_os = "macos") { 2.0 } else { 1.0 };
         assert_eq!(scale, Some(expected_scale));
         assert!(stitch_frames(&HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn the_toolbar_can_open_without_preselecting_the_last_region() {
+        let monitor = monitor(0, 0, 100, 100);
+        let rect = Rect {
+            x: 10,
+            y: 10,
+            width: 40,
+            height: 40,
+        };
+        let mut session = Session {
+            id: 1,
+            mode: CaptureMode::Region,
+            intent: Intent::Capture,
+            all_in_one: true,
+            restore_region: false,
+            choice: None,
+            foreground: Foreground::default(),
+            previous_app: None,
+            opened: Instant::now(),
+            holders: Vec::new(),
+            frames: HashMap::from([(
+                "overlay-test".into(),
+                Frame {
+                    monitor: monitor.clone(),
+                    image: Arc::new(RgbaImage::new(100, 100)),
+                    encoded: Encoded::default(),
+                    responded: false,
+                },
+            )]),
+            windows: Vec::new(),
+            pointer: None,
+            #[cfg(target_os = "windows")]
+            freeze: None,
+        };
+        let last = LastRegionState(Mutex::new(Some(LastRegion { monitor, rect })));
+        assert_eq!(session.initial_region("overlay-test", &last), None);
+
+        session.restore_region = true;
+        assert_eq!(session.initial_region("overlay-test", &last), Some(rect));
     }
 
     #[test]
