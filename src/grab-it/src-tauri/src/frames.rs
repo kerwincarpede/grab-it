@@ -1,13 +1,17 @@
 //! Grabbing a recording's frames fast enough for 60 fps, per platform.
 //!
-//! - **X11**: only the recorded area is read (`Monitor::capture_region`),
-//!   and the pointer is drawn in from the XFixes cursor image.
-//! - **Windows**: frames come from DXGI desktop duplication
-//!   (`Monitor::video_recorder`) and are cropped to the area; the pointer
-//!   is drawn in with `GetCursorInfo` and `DrawIconEx`.
+//! - **X11**: reads only the recorded area directly as native BGRA over a
+//!   reused `x11rb` connection when the display uses a 32-bit LSB-first BGRX
+//!   visual (falling back to `xcap::Monitor::capture_region` otherwise), and
+//!   draws the pointer in native pixel order from the XFixes cursor image.
+//! - **Windows**: grabs frames straight from DXGI desktop duplication in
+//!   native BGRA (reusing one staging texture and cropping only the recorded
+//!   area, with GDI fallback), and draws the pointer with `GetCursorInfo` and
+//!   `DrawIconEx` directly on BGRA scanlines.
 //! - **macOS**: Grab-it runs its own `AVCaptureScreenInput` session cropped
-//!   to the area, which draws the pointer itself when asked
-//!   (`capturesCursor`). xcap's recorder always captures the pointer.
+//!   to the area and keeps its `kCVPixelFormatType_32BGRA` pixels in native
+//!   BGRA without swapping channels; AVFoundation draws the pointer when
+//!   `capturesCursor` is set.
 //!
 //! Each frame also says where the pointer was, for the `.cursor.json`
 //! sidecar (see record.rs), whether or not it is drawn.
@@ -16,11 +20,12 @@ use image::RgbaImage;
 
 use crate::{
     capture::Rect,
+    pixel_format::NativeFrame,
     pointer::{Pointer, pointer_in_frame},
     screen::MonitorInfo,
 };
 
-/// One frame of the recorded area, at its own size.
+/// One frame of the recorded area, at its own size, as RGBA.
 pub struct Grabbed {
     pub image: RgbaImage,
     /// Where the pointer's hot spot was, in the frame's pixels from its
@@ -29,9 +34,46 @@ pub struct Grabbed {
     pub pointer: Option<(i32, i32)>,
 }
 
+/// Result of grabbing a frame in the capture backend's native pixel format
+/// (`BGRA` or `RGBA`) for MP4 recording.
+pub enum NativeGrab {
+    /// A new or updated frame in its native 32-bit pixel layout.
+    Frame {
+        frame: NativeFrame,
+        /// Where the pointer's hot spot was, in the frame's pixels from its
+        /// top-left corner.
+        pointer: Option<(i32, i32)>,
+        /// Monotonic revision of the underlying captured screen frame when the
+        /// backend can report unchanged frames without re-copying.
+        generation: Option<u64>,
+    },
+    /// The captured pixels (and drawn cursor, if any) are unchanged from the
+    /// requested `reuse_generation`, so the caller can reuse its previously
+    /// converted YUV buffer directly. Only the Windows and macOS sources
+    /// track revisions.
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos", test)),
+        allow(dead_code)
+    )]
+    Unchanged { pointer: Option<(i32, i32)> },
+}
+
 /// Grabs frames of one area of one monitor.
 pub trait FrameSource {
     fn grab(&mut self) -> Result<Grabbed, String>;
+    /// Grabs one frame in the source's native 32-bit pixel layout (`BGRA` on
+    /// platforms that capture BGRA, skipping CPU BGRA→RGBA channel swaps).
+    /// When `reuse_generation` is `Some(gen)` and the underlying frame has not
+    /// changed since `gen`, backends that track revisions may return
+    /// [`NativeGrab::Unchanged`].
+    fn grab_native(&mut self, _reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+        let Grabbed { image, pointer } = self.grab()?;
+        Ok(NativeGrab::Frame {
+            frame: NativeFrame::from_rgba(image),
+            pointer,
+            generation: None,
+        })
+    }
     /// Waits up to `timeout` until `grab` gives this source's own frames
     /// rather than a fallback reader's, and says whether it does. Scroll
     /// capture needs every frame it joins from one reader.
@@ -76,10 +118,35 @@ pub fn open_synchronous(monitor: &MonitorInfo, rect: Rect) -> Result<Box<dyn Fra
     Ok(Box::new(RegionSource::open(monitor, rect, false)?))
 }
 
+/// Copies `rect` out of a 4-byte-per-pixel image of `width` × `height` whose
+/// rows are `pitch` bytes apart, as GPU buffers often are. Returns the clipped
+/// `(width, height, tightly_packed_bytes)`, or `None` when `rect` is outside
+/// the image or `raw` is too short.
+pub fn crop_rows_raw(
+    raw: &[u8],
+    width: u32,
+    height: u32,
+    pitch: usize,
+    rect: Rect,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let rect = crate::capture::clip_rect(rect, (width, height))?;
+    let row_bytes = rect.width as usize * 4;
+    if rect.x == 0 && rect.y == 0 && rect.width == width && pitch == row_bytes {
+        let total = row_bytes.checked_mul(rect.height as usize)?;
+        return Some((rect.width, rect.height, raw.get(..total)?.to_vec()));
+    }
+    let mut out = Vec::with_capacity(row_bytes.checked_mul(rect.height as usize)?);
+    for row in 0..rect.height as usize {
+        let start = (rect.y as usize + row) * pitch + rect.x as usize * 4;
+        out.extend_from_slice(raw.get(start..start + row_bytes)?);
+    }
+    Some((rect.width, rect.height, out))
+}
+
 /// Copies `rect` out of an RGBA image of `width` × `height` whose rows are
 /// `pitch` bytes apart, as GPU buffers often are. `None` when `rect` is
 /// outside the image or `raw` is too short.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn crop_rows(
     raw: &[u8],
     width: u32,
@@ -87,18 +154,86 @@ pub fn crop_rows(
     pitch: usize,
     rect: Rect,
 ) -> Option<RgbaImage> {
-    let rect = crate::capture::clip_rect(rect, (width, height))?;
-    let row_bytes = rect.width as usize * 4;
-    let mut out = Vec::with_capacity(row_bytes * rect.height as usize);
-    for row in 0..rect.height as usize {
-        let start = (rect.y as usize + row) * pitch + rect.x as usize * 4;
-        out.extend_from_slice(raw.get(start..start + row_bytes)?);
-    }
-    RgbaImage::from_raw(rect.width, rect.height, out)
+    let (w, h, out) = crop_rows_raw(raw, width, height, pitch, rect)?;
+    RgbaImage::from_raw(w, h, out)
 }
 
-/// Grabs the area with xcap one frame at a time: X11, and elsewhere when
-/// the faster way could not start.
+/// Persistent X11 `GetImage` reader delivering native BGRA frames without
+/// per-frame reconnects or BGRX→RGBA swapping.
+#[cfg(target_os = "linux")]
+struct X11BgraReader {
+    conn: x11rb::rust_connection::RustConnection,
+    root: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl X11BgraReader {
+    fn open() -> Option<Self> {
+        use x11rb::{connection::Connection as _, protocol::xproto::ImageOrder};
+        if crate::portal::is_wayland() {
+            return None;
+        }
+        let (conn, screen_num) = x11rb::connect(None).ok()?;
+        let setup = conn.setup();
+        if setup.image_byte_order != ImageOrder::LSB_FIRST {
+            return None;
+        }
+        let screen = setup.roots.get(screen_num)?;
+        if screen.root_depth != 24 && screen.root_depth != 32 {
+            return None;
+        }
+        let bpp = setup
+            .pixmap_formats
+            .iter()
+            .find(|fmt| fmt.depth == screen.root_depth)?
+            .bits_per_pixel;
+        if bpp != 32 {
+            return None;
+        }
+        let visual_is_bgrx = screen
+            .allowed_depths
+            .iter()
+            .filter(|d| d.depth == screen.root_depth)
+            .flat_map(|d| d.visuals.iter())
+            .find(|v| v.visual_id == screen.root_visual)
+            .is_some_and(|v| {
+                v.red_mask == 0x00ff_0000
+                    && v.green_mask == 0x0000_ff00
+                    && v.blue_mask == 0x0000_00ff
+            });
+        if !visual_is_bgrx {
+            return None;
+        }
+        let root = screen.root;
+        Some(Self { conn, root })
+    }
+
+    fn grab(&self, origin: (i32, i32), rect: Rect) -> Option<NativeFrame> {
+        use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+        if rect.x < 0 || rect.y < 0 || rect.width == 0 || rect.height == 0 {
+            return None;
+        }
+        let x = i16::try_from(origin.0.checked_add(rect.x)?).ok()?;
+        let y = i16::try_from(origin.1.checked_add(rect.y)?).ok()?;
+        let width = u16::try_from(rect.width).ok()?;
+        let height = u16::try_from(rect.height).ok()?;
+        let reply = self
+            .conn
+            .get_image(ImageFormat::Z_PIXMAP, self.root, x, y, width, height, !0)
+            .ok()?
+            .reply()
+            .ok()?;
+        NativeFrame::from_raw(
+            rect.width,
+            rect.height,
+            crate::pixel_format::ColorOrder::Bgra,
+            reply.data,
+        )
+    }
+}
+
+/// Grabs the area one frame at a time: X11 (native BGRA via `x11rb`, falling
+/// back to `xcap`), and elsewhere when the faster way could not start.
 struct RegionSource {
     monitor: xcap::Monitor,
     rect: Rect,
@@ -106,6 +241,8 @@ struct RegionSource {
     scale: f64,
     show_cursor: bool,
     pointer: Option<Pointer>,
+    #[cfg(target_os = "linux")]
+    x11: Option<X11BgraReader>,
 }
 
 impl RegionSource {
@@ -123,6 +260,8 @@ impl RegionSource {
             scale: desktop_scale(info),
             show_cursor,
             pointer: Pointer::open(),
+            #[cfg(target_os = "linux")]
+            x11: X11BgraReader::open(),
         })
     }
 
@@ -148,20 +287,46 @@ impl RegionSource {
         crate::capture::crop(&image, self.rect)
             .ok_or_else(|| "the recorded area is off screen".to_owned())
     }
+
+    fn grab_raw(&self) -> Result<NativeFrame, String> {
+        #[cfg(target_os = "linux")]
+        if let Some(x11) = &self.x11
+            && let Some(frame) = x11.grab(self.origin, self.rect)
+        {
+            return Ok(frame);
+        }
+        Ok(NativeFrame::from_rgba(self.grab_image()?))
+    }
 }
 
 impl FrameSource for RegionSource {
     fn grab(&mut self) -> Result<Grabbed, String> {
-        let mut image = self.grab_image()?;
+        match self.grab_native(None)? {
+            NativeGrab::Frame { frame, pointer, .. } => Ok(Grabbed {
+                image: frame.into_rgba(),
+                pointer,
+            }),
+            NativeGrab::Unchanged { .. } => {
+                unreachable!("grab_native(None) always returns a frame")
+            }
+        }
+    }
+
+    fn grab_native(&mut self, _reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+        let mut frame = self.grab_raw()?;
         let (origin, scale, rect, show) = (self.origin, self.scale, self.rect, self.show_cursor);
         let pointer = self.pointer.as_mut().and_then(|pointer| {
             let at = pointer_in_frame(pointer.position()?, origin, scale, rect);
             if show {
-                pointer.draw(&mut image, at);
+                pointer.draw(&mut frame, at);
             }
             Some(at)
         });
-        Ok(Grabbed { image, pointer })
+        Ok(NativeGrab::Frame {
+            frame,
+            pointer,
+            generation: None,
+        })
     }
 }
 
@@ -174,83 +339,237 @@ fn desktop_scale(info: &MonitorInfo) -> f64 {
     }
 }
 
-/// Windows: DXGI desktop duplication through xcap's recorder.
+/// Windows: native BGRA DXGI desktop duplication, reusing one staging texture
+/// and cropping only the recorded area without CPU BGRA→RGBA swapping.
 #[cfg(target_os = "windows")]
 mod win {
     use std::{
+        slice,
         sync::{
             Arc, Mutex,
             atomic::{AtomicBool, Ordering},
-            mpsc::{self, RecvTimeoutError, Sender},
+            mpsc,
         },
-        time::Duration,
+        thread::{self, JoinHandle},
+        time::{Duration, Instant},
     };
 
-    use xcap::{Frame, Monitor};
+    use windows::{
+        Win32::{
+            Foundation::{HMODULE, POINT},
+            Graphics::{
+                Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
+                Direct3D11::{
+                    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+                    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+                    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource,
+                    ID3D11Texture2D,
+                },
+                Dxgi::{
+                    Common::{
+                        DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+                    },
+                    CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
+                    DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter, IDXGIDevice, IDXGIFactory1,
+                    IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+                },
+                Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
+            },
+        },
+        core::Interface,
+    };
 
-    use super::{FrameSource, Grabbed, RegionSource, crop_rows};
-    use crate::pointer::pointer_in_frame;
-    use crate::{capture::Rect, screen::MonitorInfo};
+    use super::{FrameSource, Grabbed, NativeGrab, RegionSource, crop_rows_raw};
+    use crate::{
+        capture::Rect,
+        pixel_format::{ColorOrder, NativeFrame},
+        pointer::pointer_in_frame,
+        screen::MonitorInfo,
+    };
 
-    /// How long the duplication thread waits for a frame before it looks
-    /// for a Start or Stop.
-    const POLL: Duration = Duration::from_millis(100);
+    /// How long `AcquireNextFrame` waits before checking `stop`.
+    const ACQUIRE_TIMEOUT_MS: u32 = 50;
     /// How long opening a monitor's duplication may take.
     const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
-    /// One monitor's desktop duplication, opened once and kept for the
-    /// life of the app: xcap's duplication thread never ends, so opening
-    /// one per recording would leave a live duplication behind each time,
-    /// until DXGI refused to open more. Recordings start and stop it.
-    struct Duplicator {
-        monitor: u32,
-        commands: Mutex<Sender<bool>>,
-        /// The newest frame of the whole monitor while started.
-        latest: Arc<Mutex<Option<Frame>>>,
-        /// False once xcap's thread has ended (the duplication was lost,
-        /// say to a mode change), so the next recording opens a new one.
-        alive: Arc<AtomicBool>,
+    type Latest = Arc<Mutex<Option<(u64, Arc<NativeFrame>)>>>;
+
+    /// Finds the DXGI adapter and output for `h_monitor` (or matching
+    /// `monitor_id` if `h_monitor` is invalid) and opens desktop duplication.
+    unsafe fn open_duplication(
+        h_monitor: HMONITOR,
+        monitor_id: u32,
+    ) -> Result<(ID3D11Device, ID3D11DeviceContext, IDXGIOutputDuplication), String> {
+        unsafe {
+            let factory: IDXGIFactory1 =
+                CreateDXGIFactory1().map_err(|err| format!("CreateDXGIFactory1: {err}"))?;
+            let mut adapter_index = 0;
+            loop {
+                let adapter = match factory.EnumAdapters1(adapter_index) {
+                    Ok(adapter) => adapter,
+                    Err(err) if err.code() == DXGI_ERROR_NOT_FOUND => break,
+                    Err(err) => return Err(format!("EnumAdapters1: {err}")),
+                };
+                adapter_index += 1;
+
+                let mut output_index = 0;
+                loop {
+                    let output = match adapter.EnumOutputs(output_index) {
+                        Ok(output) => output,
+                        Err(err) if err.code() == DXGI_ERROR_NOT_FOUND => break,
+                        Err(err) => return Err(format!("EnumOutputs: {err}")),
+                    };
+                    output_index += 1;
+
+                    let desc = output
+                        .GetDesc()
+                        .map_err(|err| format!("IDXGIOutput::GetDesc: {err}"))?;
+                    let matches = if !h_monitor.is_invalid() {
+                        desc.Monitor == h_monitor
+                    } else {
+                        desc.Monitor.0 as usize as u32 == monitor_id
+                    };
+                    if !matches {
+                        continue;
+                    }
+
+                    let base_adapter: IDXGIAdapter = adapter
+                        .cast()
+                        .map_err(|err| format!("IDXGIAdapter cast: {err}"))?;
+                    let mut d3d_device = None;
+                    let mut d3d_context = None;
+                    D3D11CreateDevice(
+                        Some(&base_adapter),
+                        D3D_DRIVER_TYPE_UNKNOWN,
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut d3d_device),
+                        None,
+                        Some(&mut d3d_context),
+                    )
+                    .map_err(|err| format!("D3D11CreateDevice: {err}"))?;
+                    let d3d_device = d3d_device
+                        .ok_or_else(|| "D3D11CreateDevice returned no device".to_owned())?;
+                    let d3d_context = d3d_context
+                        .ok_or_else(|| "D3D11CreateDevice returned no context".to_owned())?;
+                    let dxgi_device: IDXGIDevice = d3d_device
+                        .cast()
+                        .map_err(|err| format!("IDXGIDevice cast: {err}"))?;
+                    let output1: IDXGIOutput1 = output
+                        .cast()
+                        .map_err(|err| format!("IDXGIOutput1 cast: {err}"))?;
+                    let duplication = output1
+                        .DuplicateOutput(&dxgi_device)
+                        .map_err(|err| format!("DuplicateOutput: {err}"))?;
+                    return Ok((d3d_device, d3d_context, duplication));
+                }
+            }
+        }
+        Err("could not find a DXGI output for the monitor".to_owned())
     }
 
-    /// The duplications opened so far, one a monitor.
-    static DUPLICATORS: Mutex<Vec<Arc<Duplicator>>> = Mutex::new(Vec::new());
-
-    impl Duplicator {
-        /// The monitor's duplication, opened the first time it is asked
-        /// for or after the last one was lost.
-        fn get(monitor: u32) -> Result<Arc<Self>, String> {
-            let mut all = DUPLICATORS.lock().unwrap_or_else(|p| p.into_inner());
-            all.retain(|known| known.alive.load(Ordering::SeqCst));
-            if let Some(known) = all.iter().find(|known| known.monitor == monitor) {
-                return Ok(Arc::clone(known));
+    /// Copies the recorded `rect` from `source_texture` into a tightly packed
+    /// BGRA [`NativeFrame`], reusing `staging` across frames.
+    unsafe fn copy_rect_bgra(
+        d3d_device: &ID3D11Device,
+        d3d_context: &ID3D11DeviceContext,
+        source_texture: &ID3D11Texture2D,
+        staging: &mut Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>,
+        rect: Rect,
+    ) -> Result<Option<NativeFrame>, String> {
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            source_texture.GetDesc(&mut desc);
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+                && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            {
+                return Err(format!("unsupported DXGI format {:?}", desc.Format));
             }
-            let opened = Arc::new(Self::open(monitor)?);
-            all.push(Arc::clone(&opened));
-            Ok(opened)
-        }
+            let needs_new = !matches!(
+                staging,
+                Some((w, h, fmt, _))
+                    if *w == desc.Width && *h == desc.Height && *fmt == desc.Format
+            );
+            if needs_new {
+                let mut staging_desc = desc;
+                staging_desc.BindFlags = 0;
+                staging_desc.MiscFlags = 0;
+                staging_desc.Usage = D3D11_USAGE_STAGING;
+                staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                let mut texture = None;
+                d3d_device
+                    .CreateTexture2D(&staging_desc, None, Some(&mut texture))
+                    .map_err(|err| format!("CreateTexture2D: {err}"))?;
+                let texture =
+                    texture.ok_or_else(|| "CreateTexture2D returned no texture".to_owned())?;
+                *staging = Some((desc.Width, desc.Height, desc.Format, texture));
+            }
+            let Some((_, _, _, staging_tex)) = staging.as_ref() else {
+                return Ok(None);
+            };
+            let dst_res: ID3D11Resource = staging_tex
+                .cast()
+                .map_err(|err| format!("staging resource cast: {err}"))?;
+            let src_res: ID3D11Resource = source_texture
+                .cast()
+                .map_err(|err| format!("source resource cast: {err}"))?;
+            d3d_context.CopyResource(Some(&dst_res), Some(&src_res));
 
-        /// Opens the duplication on a thread of its own, which keeps xcap's
-        /// recorder (not `Send`) and copies its frames into `latest`.
-        fn open(monitor: u32) -> Result<Self, String> {
-            let (commands, received) = mpsc::channel::<bool>();
-            let (ready, opened) = mpsc::channel::<Result<(), String>>();
-            let latest = Arc::new(Mutex::new(None));
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            d3d_context
+                .Map(Some(&dst_res), 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|err| format!("Map staging texture: {err}"))?;
+            let pitch = mapped.RowPitch as usize;
+            let raw =
+                slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * desc.Height as usize);
+            let cropped = crop_rows_raw(raw, desc.Width, desc.Height, pitch, rect)
+                .and_then(|(w, h, data)| NativeFrame::from_raw(w, h, ColorOrder::Bgra, data));
+            d3d_context.Unmap(Some(&dst_res), 0);
+            Ok(cropped)
+        }
+    }
+
+    pub struct Duplication {
+        latest: Latest,
+        alive: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+        /// Grabs frames until duplication has sent one, and places the pointer.
+        fallback: RegionSource,
+        /// Last cursor state drawn onto a reused frame, for static-frame reuse.
+        last_pointer: Option<(i32, i32)>,
+        last_cursor_id: usize,
+    }
+
+    impl Duplication {
+        pub fn open(info: &MonitorInfo, rect: Rect, show_cursor: bool) -> Result<Self, String> {
+            let fallback = RegionSource::open(info, rect, show_cursor)?;
+            let monitor_id = fallback.monitor.id().map_err(|err| err.to_string())?;
+            let center = POINT {
+                x: info.x + (info.width as i32) / 2,
+                y: info.y + (info.height as i32) / 2,
+            };
+            let h_monitor_raw =
+                unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) }.0 as usize;
+
+            let latest: Latest = Arc::new(Mutex::new(None));
             let alive = Arc::new(AtomicBool::new(true));
-            let (slot, living) = (Arc::clone(&latest), Arc::clone(&alive));
-            std::thread::Builder::new()
+            let stop = Arc::new(AtomicBool::new(false));
+            let (ready, opened) = mpsc::channel::<Result<(), String>>();
+
+            let slot = Arc::clone(&latest);
+            let living = Arc::clone(&alive);
+            let stopping = Arc::clone(&stop);
+            let worker = thread::Builder::new()
                 .name("grab-it-duplication".into())
                 .spawn(move || {
-                    let recorder = Monitor::all()
-                        .map_err(|err| err.to_string())
-                        .and_then(|monitors| {
-                            monitors
-                                .into_iter()
-                                .find(|candidate| candidate.id().ok() == Some(monitor))
-                                .ok_or_else(|| "the monitor is no longer connected".to_owned())
-                        })
-                        .and_then(|found| found.video_recorder().map_err(|err| err.to_string()));
-                    let (recorder, frames) = match recorder {
-                        Ok(opened) => opened,
+                    let h_monitor = HMONITOR(h_monitor_raw as *mut std::ffi::c_void);
+                    let opened_dupl = unsafe { open_duplication(h_monitor, monitor_id) };
+                    let (d3d_device, d3d_context, duplication) = match opened_dupl {
+                        Ok(dupl) => dupl,
                         Err(err) => {
                             living.store(false, Ordering::SeqCst);
                             let _ = ready.send(Err(err));
@@ -258,92 +577,102 @@ mod win {
                         }
                     };
                     let _ = ready.send(Ok(()));
-                    // Frames that arrive while stopped were captured for
-                    // the last recording (or none) and are thrown away.
-                    let mut started = false;
-                    loop {
-                        while let Ok(start) = received.try_recv() {
-                            started = start;
-                            // Each recording waits for a fresh frame rather
-                            // than take one left from the last.
-                            *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                            let changed = if start {
-                                recorder.start()
-                            } else {
-                                recorder.stop()
-                            };
-                            if let Err(err) = changed {
-                                eprintln!("Grab-it: desktop duplication: {err}");
+
+                    let mut staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)> = None;
+                    let mut generation: u64 = 0;
+                    while !stopping.load(Ordering::SeqCst) {
+                        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+                        let mut resource: Option<IDXGIResource> = None;
+                        let acquired = unsafe {
+                            duplication.AcquireNextFrame(
+                                ACQUIRE_TIMEOUT_MS,
+                                &mut frame_info,
+                                &mut resource,
+                            )
+                        };
+                        match acquired {
+                            Ok(()) => {
+                                let copy_result = if frame_info.LastPresentTime != 0 {
+                                    resource
+                                        .ok_or_else(|| {
+                                            "AcquireNextFrame gave no resource".to_owned()
+                                        })
+                                        .and_then(|res| {
+                                            res.cast::<ID3D11Texture2D>()
+                                                .map_err(|err| err.to_string())
+                                        })
+                                        .and_then(|tex| unsafe {
+                                            copy_rect_bgra(
+                                                &d3d_device,
+                                                &d3d_context,
+                                                &tex,
+                                                &mut staging,
+                                                rect,
+                                            )
+                                        })
+                                } else {
+                                    Ok(None)
+                                };
+                                let released = unsafe { duplication.ReleaseFrame() };
+                                match copy_result {
+                                    Ok(Some(frame)) => {
+                                        generation += 1;
+                                        *slot.lock().unwrap_or_else(|p| p.into_inner()) =
+                                            Some((generation, Arc::new(frame)));
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => {
+                                        eprintln!("Grab-it: desktop duplication: {err}");
+                                        break;
+                                    }
+                                }
+                                if let Err(err) = released {
+                                    eprintln!("Grab-it: desktop duplication release: {err}");
+                                    break;
+                                }
                             }
-                        }
-                        match frames.recv_timeout(POLL) {
-                            Ok(frame) if started => {
-                                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(frame);
+                            Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                            Err(err) => {
+                                eprintln!("Grab-it: desktop duplication lost: {err}");
+                                break;
                             }
-                            Ok(_) => {}
-                            Err(RecvTimeoutError::Timeout) => {}
-                            // xcap's thread ended: the duplication is gone.
-                            Err(RecvTimeoutError::Disconnected) => break,
                         }
                     }
                     living.store(false, Ordering::SeqCst);
                     *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 })
                 .map_err(|err| err.to_string())?;
-            opened
-                .recv_timeout(OPEN_TIMEOUT)
-                .map_err(|_| "desktop duplication did not open".to_owned())??;
+
+            let Ok(result) = opened.recv_timeout(OPEN_TIMEOUT) else {
+                // A duplication that opens after this gives up would hold the
+                // output until the app quits: have it close at once.
+                stop.store(true, Ordering::SeqCst);
+                return Err("desktop duplication did not open".to_owned());
+            };
+            result?;
+
             Ok(Self {
-                monitor,
-                commands: Mutex::new(commands),
                 latest,
                 alive,
-            })
-        }
-
-        fn send(&self, start: bool) {
-            let _ = self
-                .commands
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .send(start);
-        }
-    }
-
-    pub struct Duplication {
-        duplicator: Arc<Duplicator>,
-        /// Grabs frames until duplication has sent one, and places the
-        /// pointer.
-        fallback: RegionSource,
-    }
-
-    impl Duplication {
-        pub fn open(info: &MonitorInfo, rect: Rect, show_cursor: bool) -> Result<Self, String> {
-            let fallback = RegionSource::open(info, rect, show_cursor)?;
-            let monitor = fallback.monitor.id().map_err(|err| err.to_string())?;
-            let duplicator = Duplicator::get(monitor)?;
-            // Grabs fall back to GDI until a frame of this recording comes:
-            // the thread may not see Start for up to a poll.
-            *duplicator.latest.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            duplicator.send(true);
-            Ok(Self {
-                duplicator,
+                stop,
+                worker: Some(worker),
                 fallback,
+                last_pointer: None,
+                last_cursor_id: 0,
             })
         }
     }
 
     impl FrameSource for Duplication {
-        /// Duplication sends its first frame up to a poll after Start, and
-        /// only once the screen changes; until then grabs come from GDI.
+        /// Duplication sends its first frame only once the screen changes;
+        /// until then grabs come from GDI.
         fn settle(&mut self, timeout: Duration) -> bool {
-            let deadline = std::time::Instant::now() + timeout;
+            let deadline = Instant::now() + timeout;
             loop {
-                if !self.duplicator.alive.load(Ordering::SeqCst) {
+                if !self.alive.load(Ordering::SeqCst) {
                     return false;
                 }
                 let has_frame = self
-                    .duplicator
                     .latest
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -351,61 +680,82 @@ mod win {
                 if has_frame {
                     return true;
                 }
-                if std::time::Instant::now() >= deadline {
+                if Instant::now() >= deadline {
                     return false;
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(10));
             }
         }
 
         fn grab(&mut self) -> Result<Grabbed, String> {
+            match self.grab_native(None)? {
+                NativeGrab::Frame { frame, pointer, .. } => Ok(Grabbed {
+                    image: frame.into_rgba(),
+                    pointer,
+                }),
+                NativeGrab::Unchanged { .. } => {
+                    unreachable!("grab_native(None) always returns a frame")
+                }
+            }
+        }
+
+        fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
             // A lost duplication (a full-screen app, a UAC prompt, the lock
             // screen) sends nothing more: GDI takes over for the rest.
-            if !self.duplicator.alive.load(Ordering::SeqCst) {
-                return self.fallback.grab();
+            if !self.alive.load(Ordering::SeqCst) {
+                return self.fallback.grab_native(None);
             }
-            let cropped = {
-                let latest = self
-                    .duplicator
-                    .latest
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                latest.as_ref().and_then(|frame| {
-                    let pitch = frame.raw.len() / frame.height.max(1) as usize;
-                    crop_rows(
-                        &frame.raw,
-                        frame.width,
-                        frame.height,
-                        pitch,
-                        self.fallback.rect,
-                    )
-                })
-            };
-            let Some(mut image) = cropped else {
-                return self.fallback.grab();
+            let snapshot = self
+                .latest
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let Some((generation, frame_arc)) = snapshot else {
+                return self.fallback.grab_native(None);
             };
             let source = &mut self.fallback;
             let (origin, scale, rect, show) =
                 (source.origin, source.scale, source.rect, source.show_cursor);
-            let pointer = source.pointer.as_mut().and_then(|pointer| {
-                let at = pointer_in_frame(pointer.position()?, origin, scale, rect);
-                if show {
-                    pointer.draw(&mut image, at);
+            let (pointer, cursor_id) = match source.pointer.as_mut() {
+                Some(pointer) => {
+                    let at = pointer
+                        .position()
+                        .map(|pos| pointer_in_frame(pos, origin, scale, rect));
+                    (at, pointer.cursor_id())
                 }
-                Some(at)
-            });
-            Ok(Grabbed { image, pointer })
+                None => (None, 0),
+            };
+            if reuse_generation == Some(generation)
+                && (!show || (pointer == self.last_pointer && cursor_id == self.last_cursor_id))
+            {
+                return Ok(NativeGrab::Unchanged { pointer });
+            }
+            let mut frame = (*frame_arc).clone();
+            if show && let (Some(ptr), Some(at)) = (source.pointer.as_mut(), pointer) {
+                ptr.draw(&mut frame, at);
+            }
+            self.last_pointer = pointer;
+            self.last_cursor_id = cursor_id;
+            Ok(NativeGrab::Frame {
+                frame,
+                pointer,
+                generation: Some(generation),
+            })
         }
     }
 
     impl Drop for Duplication {
         fn drop(&mut self) {
-            self.duplicator.send(false);
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
         }
     }
 }
 
-/// macOS: Grab-it's own AVCaptureScreenInput session, cropped to the area.
+/// macOS: Grab-it's own AVCaptureScreenInput session, cropped to the area and
+/// kept in native BGRA without CPU channel swapping.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::{
@@ -415,7 +765,6 @@ mod mac {
     };
 
     use dispatch2::{DispatchQueue, DispatchQueueAttr};
-    use image::RgbaImage;
     use objc2::{
         AllocAnyThread, DefinedClass, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
     };
@@ -433,14 +782,18 @@ mod mac {
     };
     use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 
-    use super::{FrameSource, Grabbed};
-    use crate::pointer::{Pointer, pointer_in_frame};
-    use crate::{capture::Rect, screen::MonitorInfo};
+    use super::{FrameSource, Grabbed, NativeGrab, crop_rows_raw};
+    use crate::{
+        capture::Rect,
+        pixel_format::{ColorOrder, NativeFrame},
+        pointer::{Pointer, pointer_in_frame},
+        screen::MonitorInfo,
+    };
 
     /// How long the session gets to send its first frame.
     const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
-    type Latest = Arc<Mutex<Option<Arc<RgbaImage>>>>;
+    type Latest = Arc<Mutex<Option<(u64, Arc<NativeFrame>)>>>;
 
     define_class!(
         #[unsafe(super(NSObject))]
@@ -458,8 +811,10 @@ mod mac {
                 sample_buffer: &CMSampleBuffer,
                 _connection: &AVCaptureConnection,
             ) {
-                if let Some(image) = unsafe { to_image(sample_buffer) } {
-                    *self.ivars().lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(image));
+                if let Some(frame) = unsafe { to_bgra_frame(sample_buffer) } {
+                    let mut slot = self.ivars().lock().unwrap_or_else(|p| p.into_inner());
+                    let next_gen = slot.as_ref().map_or(1, |(generation, _)| generation + 1);
+                    *slot = Some((next_gen, Arc::new(frame)));
                 }
             }
         }
@@ -472,18 +827,18 @@ mod mac {
         }
     }
 
-    /// The sample's BGRA pixels as an RGBA image.
-    unsafe fn to_image(sample_buffer: &CMSampleBuffer) -> Option<RgbaImage> {
+    /// The sample's native BGRA pixels packed tightly without channel swapping.
+    unsafe fn to_bgra_frame(sample_buffer: &CMSampleBuffer) -> Option<NativeFrame> {
         let pixels = unsafe { sample_buffer.image_buffer() }?;
         unsafe { CVPixelBufferLockBaseAddress(&pixels, CVPixelBufferLockFlags::ReadOnly) };
-        let image = unsafe { locked_to_image(&pixels) };
+        let frame = unsafe { locked_to_bgra(&pixels) };
         unsafe { CVPixelBufferUnlockBaseAddress(&pixels, CVPixelBufferLockFlags::ReadOnly) };
-        image
+        frame
     }
 
-    /// Copies a locked BGRA pixel buffer directly into a packed RGBA image in
-    /// one pass (skipping a separate row copy + in-place channel swap).
-    unsafe fn locked_to_image(pixels: &CVPixelBuffer) -> Option<RgbaImage> {
+    /// Copies a locked `32BGRA` pixel buffer directly into a tightly packed
+    /// BGRA [`NativeFrame`] with no R↔B swap.
+    unsafe fn locked_to_bgra(pixels: &CVPixelBuffer) -> Option<NativeFrame> {
         if CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA {
             return None;
         }
@@ -496,17 +851,14 @@ mod mac {
             return None;
         }
         let data = unsafe { slice::from_raw_parts(base.cast::<u8>(), pitch * height) };
-        let mut rgba = vec![0u8; row_bytes * height];
-        for row in 0..height {
-            let src_row = &data[row * pitch..row * pitch + row_bytes];
-            let dst_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
-            let (src_chunks, _) = src_row.as_chunks::<4>();
-            let (dst_chunks, _) = dst_row.as_chunks_mut::<4>();
-            for (dst, &[b, g, r, a]) in dst_chunks.iter_mut().zip(src_chunks) {
-                *dst = [r, g, b, a];
-            }
-        }
-        RgbaImage::from_raw(width as u32, height as u32, rgba)
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: width as u32,
+            height: height as u32,
+        };
+        let (w, h, packed) = crop_rows_raw(data, width as u32, height as u32, pitch, whole)?;
+        NativeFrame::from_raw(w, h, ColorOrder::Bgra, packed)
     }
 
     pub struct ScreenInput {
@@ -597,7 +949,7 @@ mod mac {
                     rect,
                 };
                 let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
-                while !source.has_frame() {
+                while source.latest_frame().is_none() {
                     if Instant::now() >= deadline {
                         return Err("the display sent no frames".to_owned());
                     }
@@ -607,20 +959,11 @@ mod mac {
             }
         }
 
-        fn has_frame(&self) -> bool {
+        fn latest_frame(&self) -> Option<(u64, Arc<NativeFrame>)> {
             self.latest
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .is_some()
-        }
-
-        fn frame(&self) -> Option<RgbaImage> {
-            let shared = self
-                .latest
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone()?;
-            Some((*shared).clone())
+                .clone()
         }
     }
 
@@ -634,11 +977,23 @@ mod mac {
         }
 
         fn grab(&mut self) -> Result<Grabbed, String> {
-            let image = self
-                .frame()
+            match self.grab_native(None)? {
+                NativeGrab::Frame { frame, pointer, .. } => Ok(Grabbed {
+                    image: frame.into_rgba(),
+                    pointer,
+                }),
+                NativeGrab::Unchanged { .. } => {
+                    unreachable!("grab_native(None) always returns a frame")
+                }
+            }
+        }
+
+        fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            let (generation, frame_arc) = self
+                .latest_frame()
                 .ok_or_else(|| "the display stopped sending frames".to_owned())?;
             // The session picks the frames' size; the pointer follows it.
-            let ratio = f64::from(image.width()) / f64::from(self.rect.width.max(1));
+            let ratio = f64::from(frame_arc.width) / f64::from(self.rect.width.max(1));
             let pointer = self.pointer.position().map(|position| {
                 let (x, y) = pointer_in_frame(position, self.origin, self.scale, self.rect);
                 (
@@ -646,7 +1001,14 @@ mod mac {
                     (f64::from(y) * ratio).round() as i32,
                 )
             });
-            Ok(Grabbed { image, pointer })
+            if reuse_generation == Some(generation) {
+                return Ok(NativeGrab::Unchanged { pointer });
+            }
+            Ok(NativeGrab::Frame {
+                frame: (*frame_arc).clone(),
+                pointer,
+                generation: Some(generation),
+            })
         }
     }
 
@@ -703,5 +1065,19 @@ mod tests {
         assert!(crop_rows(&raw, 3, 2, pitch, off).is_none());
         // A short buffer is refused rather than read past.
         assert!(crop_rows(&raw[..20], 3, 2, pitch, rect).is_none());
+    }
+
+    #[test]
+    fn tightly_packed_full_frame_uses_fast_copy_path() {
+        let raw: Vec<u8> = (0u8..48).collect();
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 3,
+        };
+        let (w, h, out) = crop_rows_raw(&raw, 4, 3, 16, whole).unwrap();
+        assert_eq!((w, h), (4, 3));
+        assert_eq!(out, raw);
     }
 }

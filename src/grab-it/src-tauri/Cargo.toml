@@ -65,6 +65,9 @@ rusqlite = { version = "0.42", features = ["bundled"] }
 # ocrs 0.12 is the newest release on rten 0.24, whose MSRV (1.89) the
 # project's toolchain meets; rten 0.25+ needs Rust 1.94. The `onnx` feature
 # loads the published .onnx models (the .rten ones are no longer hosted).
+# Converts recording frames to YUV a few rows a thread (pixel_format.rs);
+# ocrs already builds it.
+rayon = "1"
 ocrs = { version = "=0.12.2", default-features = false, features = ["onnx"] }
 rten = { version = "0.24", default-features = false, features = ["onnx_format"] }
 # Already in the tree through rten; builds the face detector's input (faces.rs).
@@ -155,8 +158,13 @@ windows = { version = "0.61", features = [
     "Media_Ocr",
     "Storage_Streams",
     "Win32_Foundation",
+    # Native BGRA DXGI desktop duplication for recordings (frames.rs).
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     # Shows and hides the capture overlay without a fade (freeze.rs).
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     # Attaches the command line to the terminal it was run from (cli.rs).
     "Win32_System_Console",
@@ -255,6 +263,11 @@ required-features = ["bench"]
 
 [[bench]]
 name = "library"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "record"
 harness = false
 required-features = ["bench"]
 

@@ -12,8 +12,8 @@ use chrono::{Local, TimeZone};
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use grab_it_lib::bench::{
     CaptureMode, CursorImage, Foreground, FrameSource, Grabbed, InputEvent, InputKind, Overlays,
-    RecordControls, Rect, Tile, Video, VideoSpec, X264, bgra_to_rgba, crop, draw_cursor,
-    encode_for_page, record_gif_paced, save_and_prepare_capture, stitch, video_size,
+    PixelFormat, RecordControls, Rect, Tile, Video, VideoSpec, X264, bgra_to_rgba, crop,
+    draw_cursor, encode_for_page, record_gif_paced, save_and_prepare_capture, stitch, video_size,
 };
 use image::{Rgba, RgbaImage};
 use tempfile::TempDir;
@@ -247,6 +247,7 @@ fn bench_record_video(c: &mut Criterion) {
     if let Some(ffmpeg_path) = ffmpeg_path.as_deref() {
         let spec = VideoSpec {
             input: (1920, 1080),
+            input_format: PixelFormat::Rgba,
             output: video_size((1920, 1080)),
             fps: 60,
             bits_per_pixel: 0.2,

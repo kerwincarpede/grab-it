@@ -36,6 +36,7 @@ mod overlay;
 mod panel;
 mod permissions;
 mod pin;
+mod pixel_format;
 mod pointer;
 #[cfg(target_os = "linux")]
 mod portal;
@@ -79,7 +80,9 @@ pub mod bench {
     pub use crate::capture::{CaptureMode, Foreground, Rect, Tile, bgra_to_rgba, crop, stitch};
     pub use crate::codes::decode as decode_codes;
     pub use crate::faces::Faces;
-    pub use crate::ffmpeg::{Video, VideoSpec, X264, video_size};
+    pub use crate::ffmpeg::{
+        Video, VideoSpec, X264, choose_encoder, executable_name, find_in, system_dirs, video_size,
+    };
     pub use crate::frame_overlays::Overlays;
     pub use crate::frames::{FrameSource, Grabbed};
     pub use crate::input::{InputEvent, InputKind};
@@ -89,6 +92,7 @@ pub mod bench {
     };
     pub use crate::ocr::Ocr;
     pub use crate::overlay::encode_for_page;
+    pub use crate::pixel_format::{ColorOrder, FrameConverter, NativeFrame, PixelFormat};
     pub use crate::pointer::{CursorImage, draw_cursor};
     pub use crate::record::{Controls as RecordControls, record_gif, record_gif_paced};
     pub use crate::search::SearchQuery;

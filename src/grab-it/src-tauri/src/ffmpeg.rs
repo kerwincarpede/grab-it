@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::rt::AppHandle;
+use crate::{pixel_format::PixelFormat, rt::AppHandle};
 use image::RgbaImage;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -548,8 +548,8 @@ fn make_executable(_path: &Path) -> io::Result<()> {
 pub struct Encoder {
     /// ffmpeg's name for it.
     pub name: &'static str,
-    /// The pixel format frames are converted to for it.
-    pix_fmt: &'static str,
+    /// The pixel format frames are encoded in.
+    pix_fmt: PixelFormat,
     /// VA-API takes its frames on the GPU, uploaded from `pix_fmt`.
     vaapi: bool,
     /// Optional `-preset` argument for encoders whose default is too slow for
@@ -558,7 +558,7 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    const fn new(name: &'static str, pix_fmt: &'static str) -> Self {
+    const fn new(name: &'static str, pix_fmt: PixelFormat) -> Self {
         Self {
             name,
             pix_fmt,
@@ -566,16 +566,23 @@ impl Encoder {
             preset: None,
         }
     }
+
+    /// The 4:2:0 pixel format this encoder takes directly without software
+    /// colour conversion (`yuv420p` for most encoders, `nv12` for QSV and
+    /// VA-API).
+    pub const fn pixel_format(self) -> PixelFormat {
+        self.pix_fmt
+    }
 }
 
-pub const VIDEOTOOLBOX: Encoder = Encoder::new("h264_videotoolbox", "yuv420p");
-pub const NVENC: Encoder = Encoder::new("h264_nvenc", "yuv420p");
-pub const QSV: Encoder = Encoder::new("h264_qsv", "nv12");
-pub const AMF: Encoder = Encoder::new("h264_amf", "yuv420p");
-pub const MEDIA_FOUNDATION: Encoder = Encoder::new("h264_mf", "yuv420p");
+pub const VIDEOTOOLBOX: Encoder = Encoder::new("h264_videotoolbox", PixelFormat::Yuv420p);
+pub const NVENC: Encoder = Encoder::new("h264_nvenc", PixelFormat::Yuv420p);
+pub const QSV: Encoder = Encoder::new("h264_qsv", PixelFormat::Nv12);
+pub const AMF: Encoder = Encoder::new("h264_amf", PixelFormat::Yuv420p);
+pub const MEDIA_FOUNDATION: Encoder = Encoder::new("h264_mf", PixelFormat::Yuv420p);
 pub const VAAPI: Encoder = Encoder {
     name: "h264_vaapi",
-    pix_fmt: "nv12",
+    pix_fmt: PixelFormat::Nv12,
     vaapi: true,
     preset: None,
 };
@@ -585,13 +592,13 @@ pub const VAAPI: Encoder = Encoder {
 /// keeps up without sacrificing CABAC/subpixel text crispness at target bitrate.
 pub const X264: Encoder = Encoder {
     name: "libx264",
-    pix_fmt: "yuv420p",
+    pix_fmt: PixelFormat::Yuv420p,
     vaapi: false,
     preset: Some("veryfast"),
 };
 /// Cisco's software encoder, in every build Grab-it downloads: the last
 /// resort.
-pub const OPENH264: Encoder = Encoder::new("libopenh264", "yuv420p");
+pub const OPENH264: Encoder = Encoder::new("libopenh264", PixelFormat::Yuv420p);
 
 /// The encoders to try on `os` (`std::env::consts::OS`), in order:
 /// the platform's hardware encoders, then x264, then OpenH264.
@@ -635,15 +642,18 @@ fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
         NEXT_PROBE.fetch_add(1, Ordering::Relaxed),
         encoder.name
     ));
+    let input_format = encoder.pixel_format();
     let spec = VideoSpec {
         input: PROBE_SIZE,
+        input_format,
         output: PROBE_SIZE,
         fps: 30,
         bits_per_pixel: 0.1,
     };
     let result = (|| -> FfmpegResult<()> {
         let mut video = Video::start(ffmpeg, encoder, &spec, &output)?;
-        video.write(&RgbaImage::new(PROBE_SIZE.0, PROBE_SIZE.1))?;
+        let probe_frame = vec![0u8; input_format.frame_bytes(PROBE_SIZE.0, PROBE_SIZE.1)];
+        video.write_raw(&probe_frame)?;
         video.finish_within(PROBE_TIMEOUT)?;
         match fs::metadata(&output) {
             Ok(meta) if meta.len() > 0 => Ok(()),
@@ -675,8 +685,10 @@ pub fn video_size(input: (u32, u32)) -> (u32, u32) {
 /// What a video is made of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoSpec {
-    /// The size of the frames written.
+    /// The size of the frames written to ffmpeg's stdin.
     pub input: (u32, u32),
+    /// The pixel format of the frames written to ffmpeg's stdin.
+    pub input_format: PixelFormat,
     /// The size of the video, from [`video_size`].
     pub output: (u32, u32),
     pub fps: u32,
@@ -692,7 +704,7 @@ impl VideoSpec {
     }
 }
 
-/// ffmpeg's arguments to encode raw RGBA frames from stdin with `encoder`
+/// ffmpeg's arguments to encode raw frames from stdin with `encoder`
 /// into the MP4 `output`.
 pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
@@ -704,13 +716,19 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
         push("-vaapi_device");
         push(VAAPI_DEVICE);
     }
-    for arg in ["-f", "rawvideo", "-pix_fmt", "rgba", "-s"] {
+    for arg in [
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        spec.input_format.ffmpeg_name(),
+        "-s",
+    ] {
         push(arg);
     }
     push(&format!("{}x{}", spec.input.0, spec.input.1));
     push("-framerate");
     push(&spec.fps.to_string());
-    for arg in ["-i", "pipe:0", "-vf"] {
+    for arg in ["-i", "pipe:0"] {
         push(arg);
     }
     let mut filters = Vec::new();
@@ -720,11 +738,16 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
             spec.output.0, spec.output.1
         ));
     }
-    filters.push(format!("format={}", encoder.pix_fmt));
+    if spec.input_format != encoder.pix_fmt || encoder.vaapi {
+        filters.push(format!("format={}", encoder.pix_fmt.ffmpeg_name()));
+    }
     if encoder.vaapi {
         filters.push("hwupload".to_owned());
     }
-    push(&filters.join(","));
+    if !filters.is_empty() {
+        push("-vf");
+        push(&filters.join(","));
+    }
     push("-c:v");
     push(encoder.name);
     if let Some(preset) = encoder.preset {
@@ -763,6 +786,8 @@ pub struct Video {
     /// Reads what ffmpeg says, so its stderr never fills up and blocks it.
     stderr: Option<JoinHandle<String>>,
     frame_size: (u32, u32),
+    input_format: PixelFormat,
+    frame_bytes: usize,
 }
 
 impl Video {
@@ -795,11 +820,20 @@ impl Video {
             stdin,
             stderr,
             frame_size: spec.input,
+            input_format: spec.input_format,
+            frame_bytes: spec.input_format.frame_bytes(spec.input.0, spec.input.1),
         })
     }
 
-    /// Writes one frame, which must be the size the video was started with.
+    /// Writes one RGBA frame, which must match the size and `PixelFormat::Rgba`
+    /// the video was started with.
     pub fn write(&mut self, frame: &RgbaImage) -> FfmpegResult<()> {
+        if self.input_format != PixelFormat::Rgba {
+            return Err(FfmpegError::Encode(format!(
+                "expected {} frame bytes, got RGBA image",
+                self.input_format.ffmpeg_name()
+            )));
+        }
         if frame.dimensions() != self.frame_size {
             return Err(FfmpegError::Encode(format!(
                 "a frame was {}×{}, not {}×{}",
@@ -809,10 +843,24 @@ impl Video {
                 self.frame_size.1
             )));
         }
+        self.write_raw(frame.as_raw())
+    }
+
+    /// Writes one raw frame in the [`PixelFormat`] and size the video was
+    /// started with.
+    pub fn write_raw(&mut self, bytes: &[u8]) -> FfmpegResult<()> {
+        if bytes.len() != self.frame_bytes {
+            return Err(FfmpegError::Encode(format!(
+                "a {} frame was {} bytes, not {}",
+                self.input_format.ffmpeg_name(),
+                bytes.len(),
+                self.frame_bytes
+            )));
+        }
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(FfmpegError::Encode("the video is finished".to_owned()));
         };
-        if let Err(err) = stdin.write_all(frame.as_raw()) {
+        if let Err(err) = stdin.write_all(bytes) {
             // ffmpeg stopped reading: it has most likely said why.
             let said = self.close(PROBE_TIMEOUT, || false).err();
             return Err(said.unwrap_or_else(|| FfmpegError::Encode(err.to_string())));
@@ -1875,18 +1923,23 @@ At least one output file must be specified";
     }
 
     #[test]
-    fn frames_are_piped_in_as_rgba_and_written_as_yuv420p_with_faststart() {
+    fn frames_are_piped_in_their_format_and_skip_unnecessary_filters() {
+        let join = |args: Vec<OsString>| {
+            args.into_iter()
+                .map(|arg| arg.into_string().unwrap())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // RGBA input with scaling still builds scale + format filter.
         let spec = VideoSpec {
             input: (3840, 2160),
+            input_format: PixelFormat::Rgba,
             output: (1920, 1080),
             fps: 30,
             bits_per_pixel: 0.2,
         };
-        let args: Vec<String> = encode_args(OPENH264, &spec, Path::new("/tmp/clip.mp4"))
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect();
-        let joined = args.join(" ");
+        let joined = join(encode_args(OPENH264, &spec, Path::new("/tmp/clip.mp4")));
         assert!(
             joined.contains("-f rawvideo -pix_fmt rgba -s 3840x2160 -framerate 30 -i pipe:0"),
             "{joined}"
@@ -1904,20 +1957,45 @@ At least one output file must be specified";
             "{joined}"
         );
 
-        let vaapi = encode_args(
-            VAAPI,
-            &VideoSpec {
-                output: spec.input,
-                ..spec
-            },
-            Path::new("clip.mp4"),
-        )
-        .into_iter()
-        .map(|arg| arg.into_string().unwrap())
-        .collect::<Vec<_>>()
-        .join(" ");
+        // Pre-scaled yuv420p input matching software/hardware yuv420p encoders
+        // omits -vf completely (no swscale pass in ffmpeg).
+        let yuv_spec = VideoSpec {
+            input: (1920, 1080),
+            input_format: PixelFormat::Yuv420p,
+            output: (1920, 1080),
+            fps: 60,
+            bits_per_pixel: 0.2,
+        };
+        for encoder in [X264, OPENH264, VIDEOTOOLBOX, NVENC, AMF, MEDIA_FOUNDATION] {
+            let cmd = join(encode_args(encoder, &yuv_spec, Path::new("clip.mp4")));
+            assert!(
+                cmd.contains("-f rawvideo -pix_fmt yuv420p -s 1920x1080 -framerate 60 -i pipe:0"),
+                "{cmd}"
+            );
+            assert!(
+                !cmd.contains("-vf"),
+                "unexpected -vf for {}: {cmd}",
+                encoder.name
+            );
+        }
+
+        // Pre-scaled nv12 input matching QSV omits -vf completely.
+        let nv12_spec = VideoSpec {
+            input_format: PixelFormat::Nv12,
+            ..yuv_spec
+        };
+        let qsv = join(encode_args(QSV, &nv12_spec, Path::new("clip.mp4")));
         assert!(
-            vaapi.contains("-vaapi_device /dev/dri/renderD128 -f rawvideo"),
+            qsv.contains("-f rawvideo -pix_fmt nv12 -s 1920x1080 -framerate 60 -i pipe:0"),
+            "{qsv}"
+        );
+        assert!(!qsv.contains("-vf"), "{qsv}");
+
+        // VA-API always uploads to GPU surfaces; with nv12 input at output size
+        // it omits scale and only negotiates format=nv12,hwupload.
+        let vaapi = join(encode_args(VAAPI, &nv12_spec, Path::new("clip.mp4")));
+        assert!(
+            vaapi.contains("-vaapi_device /dev/dri/renderD128 -f rawvideo -pix_fmt nv12"),
             "{vaapi}"
         );
         assert!(
@@ -2200,6 +2278,7 @@ At least one output file must be specified";
     fn the_bitrate_is_bits_per_pixel_per_frame() {
         let spec = |bits_per_pixel| VideoSpec {
             input: (1280, 720),
+            input_format: PixelFormat::Yuv420p,
             output: (1280, 720),
             fps: 30,
             bits_per_pixel,
@@ -2498,6 +2577,72 @@ At least one output file must be specified";
             "got {result:?}"
         );
         assert!(!to.exists());
+    }
+
+    #[test]
+    fn real_ffmpeg_encodes_converted_yuv420p_and_nv12_with_accurate_colours() {
+        let Some(ffmpeg_path) = find_in(
+            &system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            executable_name(),
+        )
+        .into_iter()
+        .next() else {
+            return;
+        };
+        let Some(encoder) = choose_encoder(&ffmpeg_path) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let target_rgb = [220u8, 70, 40];
+        let mut bgra_data = Vec::with_capacity(640 * 360 * 4);
+        for _ in 0..640 * 360 {
+            bgra_data.extend_from_slice(&[target_rgb[2], target_rgb[1], target_rgb[0], 255]);
+        }
+        let bgra_frame = crate::pixel_format::NativeFrame::from_raw(
+            640,
+            360,
+            crate::pixel_format::ColorOrder::Bgra,
+            bgra_data,
+        )
+        .unwrap();
+
+        for input_format in [PixelFormat::Yuv420p, PixelFormat::Nv12] {
+            let output = dir
+                .path()
+                .join(format!("{}.mp4", input_format.ffmpeg_name()));
+            let out_size = (320, 180);
+            let mut conv =
+                crate::pixel_format::FrameConverter::new((640, 360), out_size, input_format);
+            let mut frame_bytes = Vec::new();
+            conv.convert(&bgra_frame, &mut frame_bytes);
+            let spec = VideoSpec {
+                input: out_size,
+                input_format,
+                output: out_size,
+                fps: 30,
+                bits_per_pixel: 0.2,
+            };
+            let mut video = Video::start(&ffmpeg_path, encoder, &spec, &output).unwrap();
+            for _ in 0..6 {
+                video.write_raw(&frame_bytes).unwrap();
+            }
+            video.finish().unwrap();
+
+            let decoded = video_frame(&ffmpeg_path, &output, 0, out_size.0)
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(decoded.dimensions(), out_size);
+            let pixel = decoded.get_pixel(160, 90).0;
+            for c in 0..3 {
+                assert!(
+                    pixel[c].abs_diff(target_rgb[c]) <= 12,
+                    "{} decoded {pixel:?} vs expected {target_rgb:?}",
+                    input_format.ffmpeg_name()
+                );
+            }
+        }
     }
 
     /// FFmpeg-Builds still publishes every pinned build with the pinned

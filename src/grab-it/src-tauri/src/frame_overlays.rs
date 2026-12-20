@@ -22,6 +22,7 @@ use image::RgbaImage;
 
 use crate::{
     input::{self, InputEvent, InputKind},
+    pixel_format::{ColorOrder, NativeFrame},
     pointer::div255,
 };
 
@@ -158,6 +159,39 @@ impl Overlays {
         self.draw(frame, now);
     }
 
+    /// Draws the rings and label into a frame in its native pixel order
+    /// (`RGBA` or `BGRA`), as [`Self::apply`] does. Says whether anything was
+    /// drawn.
+    pub fn apply_native(
+        &mut self,
+        frame: &mut NativeFrame,
+        pointer: Option<(i32, i32)>,
+        now: Instant,
+    ) -> bool {
+        if let Some(input) = &self.input {
+            let events = input.take();
+            self.add(events, pointer);
+        }
+        self.draw_canvas(
+            &mut Canvas {
+                pixels: &mut frame.data,
+                width: frame.width,
+                height: frame.height,
+                order: frame.order,
+            },
+            now,
+        )
+    }
+
+    /// Whether a ring or the label is showing, or clicks or keys are waiting
+    /// to be taken. While it is false, an unchanged frame can be written
+    /// again as it was.
+    pub fn may_draw(&self) -> bool {
+        !self.rings.is_empty()
+            || self.label.is_some()
+            || self.input.as_ref().is_some_and(input::Capture::has_events)
+    }
+
     /// Takes in the clicks and keys since the last frame. A click is placed
     /// where the pointer is in this frame, and left out when that is not
     /// known.
@@ -181,19 +215,37 @@ impl Overlays {
 
     /// Draws what is still showing at `now` and forgets what has faded.
     pub fn draw(&mut self, frame: &mut RgbaImage, now: Instant) {
+        let (width, height) = frame.dimensions();
+        self.draw_canvas(
+            &mut Canvas {
+                pixels: frame.as_mut(),
+                width,
+                height,
+                order: ColorOrder::Rgba,
+            },
+            now,
+        );
+    }
+
+    /// Draws what is still showing at `now` and forgets what has faded. Says
+    /// whether anything was drawn.
+    fn draw_canvas(&mut self, frame: &mut Canvas<'_>, now: Instant) -> bool {
         let scale = self.scale;
+        let mut drew = false;
         self.rings.retain(|ring| {
             let age = now.saturating_duration_since(ring.at);
             let Some(alpha) = ring_alpha(age) else {
                 return false;
             };
             draw_ring(frame, ring.centre, ring_radius(age) * scale, scale, alpha);
+            drew = true;
             true
         });
         if let Some(label) = &self.label {
             match label_alpha(now.saturating_duration_since(label.at)) {
                 Some(alpha) => {
-                    let frame_size = frame.dimensions();
+                    drew = true;
+                    let frame_size = (frame.width, frame.height);
                     let scale_bits = scale.to_bits();
                     let matches = self.cached_label.as_ref().is_some_and(|cached| {
                         cached.text == label.text
@@ -213,7 +265,16 @@ impl Overlays {
                 }
             }
         }
+        drew
     }
+}
+
+/// A frame's packed 32-bit pixels, in either channel order.
+struct Canvas<'a> {
+    pixels: &'a mut [u8],
+    width: u32,
+    height: u32,
+    order: ColorOrder,
 }
 
 /// Frame pixels per point for a monitor of `scale_factor`.
@@ -240,7 +301,7 @@ fn blend_pixel(dst: &mut [u8; 4], colour: [u8; 3], alpha: u32) {
 /// A ring of `radius` pixels around `centre`, with a faint disc inside.
 /// Exploits 4-way quadrant symmetry so `sqrt` runs at most once for up to
 /// four symmetric pixels, and skips `sqrt` completely inside the inner disc.
-fn draw_ring(frame: &mut RgbaImage, centre: (i32, i32), radius: f32, scale: f32, alpha: f32) {
+fn draw_ring(frame: &mut Canvas<'_>, centre: (i32, i32), radius: f32, scale: f32, alpha: f32) {
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.0 {
         return;
@@ -248,7 +309,7 @@ fn draw_ring(frame: &mut RgbaImage, centre: (i32, i32), radius: f32, scale: f32,
     let half_width = RING_WIDTH * scale / 2.0;
     let reach = (radius + half_width + 1.0).ceil() as i64;
     let (cx, cy) = (i64::from(centre.0), i64::from(centre.1));
-    let (frame_w, frame_h) = (i64::from(frame.width()), i64::from(frame.height()));
+    let (frame_w, frame_h) = (i64::from(frame.width), i64::from(frame.height));
     if cx + reach < 0 || cx - reach >= frame_w || cy + reach < 0 || cy - reach >= frame_h {
         return;
     }
@@ -258,14 +319,15 @@ fn draw_ring(frame: &mut RgbaImage, centre: (i32, i32), radius: f32, scale: f32,
     let inner = (radius - half_width - 0.5).max(0.0);
     let inner_sq = inner * inner;
     let disc_alpha = (DISC_OPACITY * alpha * 255.0).round() as u32;
-    let stride = frame.width() as usize * 4;
-    let raw = frame.as_mut();
+    let stride = frame.width as usize * 4;
+    let colour = frame.order.arrange(RING_COLOUR);
+    let raw = &mut *frame.pixels;
 
     let mut plot = |x: i64, y: i64, a_u32: u32| {
         if x >= 0 && x < frame_w && y >= 0 && y < frame_h {
             let off = y as usize * stride + x as usize * 4;
             let dst: &mut [u8; 4] = (&mut raw[off..off + 4]).try_into().unwrap();
-            blend_pixel(dst, RING_COLOUR, a_u32);
+            blend_pixel(dst, colour, a_u32);
         }
     };
 
@@ -475,12 +537,12 @@ fn rasterize_label(text: &str, frame_size: (u32, u32), scale: f32) -> Option<Cac
 }
 
 /// Composites a cached premultiplied RGBA keystroke label onto `frame` at `alpha`.
-fn blit_cached_label(frame: &mut RgbaImage, label: &CachedLabel, alpha: f32) {
+fn blit_cached_label(frame: &mut Canvas<'_>, label: &CachedLabel, alpha: f32) {
     let alpha_u32 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
     if alpha_u32 == 0 {
         return;
     }
-    let (frame_w, frame_h) = (i64::from(frame.width()), i64::from(frame.height()));
+    let (frame_w, frame_h) = (i64::from(frame.width), i64::from(frame.height));
     let x_start = label.left.max(0);
     let y_start = label.top.max(0);
     let x_end = (label.left + i64::from(label.width)).min(frame_w);
@@ -489,8 +551,9 @@ fn blit_cached_label(frame: &mut RgbaImage, label: &CachedLabel, alpha: f32) {
         return;
     }
     let src_stride = label.width as usize;
-    let dst_stride = frame.width() as usize * 4;
-    let raw = frame.as_mut();
+    let dst_stride = frame.width as usize * 4;
+    let bgra = frame.order == ColorOrder::Bgra;
+    let raw = &mut *frame.pixels;
     let src_x0 = (x_start - label.left) as usize;
     let dst_x0 = x_start as usize;
     let count = (x_end - x_start) as usize;
@@ -505,6 +568,7 @@ fn blit_cached_label(frame: &mut RgbaImage, label: &CachedLabel, alpha: f32) {
                 if sa == 0 {
                     continue;
                 }
+                let (sr, sb) = if bgra { (sb, sr) } else { (sr, sb) };
                 let inv = 255 - u32::from(sa);
                 *dst = [
                     (u32::from(sr) + div255(u32::from(dst[0]) * inv)).min(255) as u8,
@@ -524,6 +588,7 @@ fn blit_cached_label(frame: &mut RgbaImage, label: &CachedLabel, alpha: f32) {
                 if sa == 0 {
                     continue;
                 }
+                let (sr, sb) = if bgra { (sb, sr) } else { (sr, sb) };
                 let ea = div255(u32::from(sa) * alpha_u32);
                 if ea == 0 {
                     continue;
@@ -755,7 +820,19 @@ mod tests {
         let scale = 2.0;
         let radius = 34.0;
         let alpha = 0.72;
-        draw_ring(&mut fast, centre, radius, scale, alpha);
+        let (width, height) = fast.dimensions();
+        draw_ring(
+            &mut Canvas {
+                pixels: fast.as_mut(),
+                width,
+                height,
+                order: ColorOrder::Rgba,
+            },
+            centre,
+            radius,
+            scale,
+            alpha,
+        );
 
         let half_width = RING_WIDTH * scale / 2.0;
         let reach = (radius + half_width + 1.0).ceil() as i64;
@@ -832,5 +909,48 @@ mod tests {
             "Ctrl Shift Alt 4"
         );
         assert!(changed(&wider) > first_changed);
+    }
+
+    #[test]
+    fn bgra_overlays_match_rgba_pixel_for_pixel() {
+        let start = Instant::now();
+        let events = vec![
+            InputEvent {
+                at: start,
+                kind: InputKind::Click,
+                position: None,
+            },
+            InputEvent {
+                at: start,
+                kind: InputKind::Keys("⌘ ⇧ 4".into()),
+                position: None,
+            },
+        ];
+        let mut rgba_overlays = Overlays::none();
+        let mut bgra_overlays = Overlays::none();
+        assert!(!bgra_overlays.may_draw());
+        rgba_overlays.add(events.clone(), Some((60, 50)));
+        bgra_overlays.add(events, Some((60, 50)));
+        assert!(bgra_overlays.may_draw());
+
+        let mut rgba = RgbaImage::from_pixel(320, 180, Rgba([30, 80, 170, 255]));
+        let bgra_data = [170, 80, 30, 255].repeat(320 * 180);
+        let mut bgra = NativeFrame::from_raw(320, 180, ColorOrder::Bgra, bgra_data).unwrap();
+
+        // Mid-fade, so the label is blended at partial alpha too.
+        let at = start + LABEL_HOLD + ms(100);
+        rgba_overlays.apply(&mut rgba, Some((60, 50)), start + ms(100));
+        assert!(bgra_overlays.apply_native(&mut bgra, Some((60, 50)), start + ms(100)));
+        rgba_overlays.apply(&mut rgba, None, at);
+        assert!(bgra_overlays.apply_native(&mut bgra, None, at));
+        assert_eq!(bgra.into_rgba(), rgba);
+
+        // Once the ring and the label have faded, nothing is drawn and an
+        // unchanged frame may be reused.
+        let mut faded =
+            NativeFrame::from_raw(320, 180, ColorOrder::Bgra, vec![0; 320 * 180 * 4]).unwrap();
+        let late = start + LABEL_HOLD + LABEL_FADE + ms(1);
+        assert!(!bgra_overlays.apply_native(&mut faded, None, late));
+        assert!(!bgra_overlays.may_draw());
     }
 }

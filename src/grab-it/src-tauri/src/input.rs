@@ -364,6 +364,13 @@ impl Capture {
             .map(Collector::take)
             .unwrap_or_default()
     }
+
+    /// Whether any clicks or key presses are waiting to be taken.
+    pub fn has_events(&self) -> bool {
+        lock(&SINK)
+            .as_ref()
+            .is_some_and(|collector| !collector.events.is_empty())
+    }
 }
 
 impl Drop for Capture {
