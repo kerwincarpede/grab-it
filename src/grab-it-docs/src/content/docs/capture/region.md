@@ -1,6 +1,6 @@
 ---
 title: Region
-description: Drag over any part of the screen, or click a window, with a pixel magnifier, squares and moving.
+description: Drag over any part of the screen, click a window, or click the desktop for the whole display, with a pixel magnifier, squares and moving.
 sidebar:
   order: 3
 ---
@@ -11,7 +11,7 @@ sidebar:
 
 **Settings → Capture → Show the toolbar for region captures** is off by default. Turn it on to open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar with **Capture → Region** picked and no area selected. Draw a new region, then press `Enter` or click **Capture**. You can also set a timer or switch to another mode.
 
-Every monitor freezes at once and dims, so menus, tooltips and videos stay exactly as they were. Each monitor gets its own overlay, so you can drag on whichever one you like.
+Every monitor freezes at once and dims, so menus, tooltips and videos stay exactly as they were. On macOS the overlay covers the menu bar, notifications and floating panels too, so nothing draws over the frozen screen. Each monitor gets its own overlay, so you can drag on whichever one you like.
 
 ## Drag a region
 
@@ -26,7 +26,7 @@ While you drag:
 | `Space` (hold) | Moves the whole selection instead of resizing it, then let go of `Space` to carry on resizing |
 | `Esc`, or right-click | Cancels; nothing is captured |
 
-When the toolbar is off, a hint at the top of the screen lists these keys too.
+When the toolbar is off, a hint at the top of the screen lists these keys too. It fades after 2 seconds, or as soon as your pointer comes near it, and shows again only if something goes wrong.
 
 ## The magnifier
 
@@ -34,7 +34,11 @@ A magnifier follows your pointer. It shows the pixels around it, enlarged, with 
 
 ## Or click a window
 
-A press that barely moves (less than a few pixels) is a click, not a drag. Hovering highlights the window under the pointer; click it to capture that window as it looked when the screen froze. See [Window](/grab-it/capture/window/).
+A press that barely moves (less than a few pixels) is a click, not a drag. Hovering outlines the window under the pointer and lifts the dim from it, so you see exactly what you'll get; click it to capture that window as it looked when the screen froze. See [Window](/grab-it/capture/window/).
+
+## Or click the desktop
+
+When the pointer is over anything that isn't a window, such as the wallpaper or a desktop icon, the dim clears from the whole display and its edge is outlined. Click there to capture the whole display you clicked on, as it looked when the screen froze. Only that display is captured, and it's captured at once, even with the toolbar on.
 
 ## What you get
 

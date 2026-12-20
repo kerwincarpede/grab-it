@@ -356,6 +356,13 @@ pub fn begin(app: &AppHandle, chooser: bool) -> Option<u64> {
 }
 
 impl Session {
+    /// Opened by Capture region with Settings → Capture's toolbar on: the
+    /// only All-in-one overlay that starts empty, as the action asks
+    /// (`actions.rs` restores the last region for every other chooser).
+    fn region_shortcut(&self) -> bool {
+        self.all_in_one && !self.restore_region
+    }
+
     /// The starting selection, if this session restores it on this display.
     fn initial_region(&self, label: &str, last: &LastRegionState) -> Option<Rect> {
         if !self.restore_region {
@@ -1072,7 +1079,7 @@ fn create_window(
     #[cfg(target_os = "macos")]
     crate::panel::make_panel(&window)?;
     #[cfg(target_os = "macos")]
-    raise_above_menu_bar(&window)?;
+    raise_above_everything(&window)?;
     // The bench's `cap60` switch keeps WebKit's 60 fps default, for an A/B.
     #[cfg(target_os = "macos")]
     if !bench_switch("cap60") {
@@ -1103,12 +1110,15 @@ fn forget(app: &AppHandle, label: &str) {
 }
 
 /// macOS: `always_on_top` puts the overlay at the floating level, under the
-/// menu bar and the Dock, which would then cover the frozen image. Lift it
-/// above both, and let it show over full-screen apps on any Space.
+/// menu bar, the Dock, notification banners, pop-up menus and other apps'
+/// floating panels, which would then draw over the frozen image. Lift it
+/// above all of them, and let it show over full-screen apps on any Space.
 #[cfg(target_os = "macos")]
-fn raise_above_menu_bar(window: &WebviewWindow) -> tauri::Result<()> {
-    /// `NSMainMenuWindowLevel` (24) + 1; the Dock is at 20.
-    const ABOVE_MENU_BAR: isize = 25;
+fn raise_above_everything(window: &WebviewWindow) -> tauri::Result<()> {
+    /// `NSScreenSaverWindowLevel` (1000). The menu bar is at 24, its status
+    /// items at 25, pop-up menus at 101 and notification banners below the
+    /// screen saver level.
+    const SCREEN_SAVER_LEVEL: isize = 1000;
     /// `NSWindowCollectionBehaviorCanJoinAllSpaces | FullScreenAuxiliary`.
     const ALL_SPACES: usize = 1 | (1 << 8);
 
@@ -1126,7 +1136,7 @@ fn raise_above_menu_bar(window: &WebviewWindow) -> tauri::Result<()> {
         // SAFETY: `ns_window` is this window's live NSWindow, used on the
         // main thread; both selectors take an NSInteger / NSUInteger.
         unsafe {
-            let _: () = objc2::msg_send![ns_window, setLevel: ABOVE_MENU_BAR];
+            let _: () = objc2::msg_send![ns_window, setLevel: SCREEN_SAVER_LEVEL];
             let _: () = objc2::msg_send![ns_window, setCollectionBehavior: ALL_SPACES];
         }
     })
@@ -1401,6 +1411,9 @@ pub struct OverlayInfo {
     pub intent: Intent,
     /// Opened by All-in-one: show the mode toolbar.
     pub all_in_one: bool,
+    /// Opened by Capture region with its toolbar on, not by Capture &
+    /// record…: a click on bare desktop still captures the display.
+    pub region_shortcut: bool,
     /// What the toolbar has chosen so far on another monitor, for a page
     /// that loads after the choice was made.
     pub choice: Option<Choice>,
@@ -1683,6 +1696,7 @@ pub fn overlay_info(
     let Phase::Open(session) = &mut *guard else {
         return None;
     };
+    let region_shortcut = session.region_shortcut();
     let frame = session.frames.get_mut(window.label())?;
     if INSTANT {
         frame.responded = true;
@@ -1691,6 +1705,7 @@ pub fn overlay_info(
         mode: session.mode,
         intent: session.intent,
         all_in_one: session.all_in_one,
+        region_shortcut,
         choice: session.choice,
         monitor_width: frame.monitor.width,
         monitor_height: frame.monitor.height,
@@ -3091,6 +3106,7 @@ mod tests {
             mode: CaptureMode::Region,
             intent: Intent::Capture,
             all_in_one: true,
+            region_shortcut: false,
             choice: Some(Choice {
                 intent: Some(Intent::Text),
                 mode: Some(CaptureMode::Region),
@@ -3205,9 +3221,11 @@ mod tests {
         };
         let last = LastRegionState(Mutex::new(Some(LastRegion { monitor, rect })));
         assert_eq!(session.initial_region("overlay-test", &last), None);
+        assert!(session.region_shortcut());
 
         session.restore_region = true;
         assert_eq!(session.initial_region("overlay-test", &last), Some(rect));
+        assert!(!session.region_shortcut());
     }
 
     #[test]
@@ -3287,6 +3305,7 @@ mod tests {
             mode: CaptureMode::Region,
             intent: Intent::Capture,
             all_in_one: true,
+            region_shortcut: false,
             choice: None,
             monitor_width: 1920,
             monitor_height: 1080,

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { emit } from "@tauri-apps/api/event";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import RegionOverlay from "./RegionOverlay";
+import RegionOverlay, { HINT_FADE_MS, HINT_NEAR } from "./RegionOverlay";
 import { FOLD_MS } from "./ChooserToolbar";
 import { CHOICE_EVENT, HOLD_EVENT, START_EVENT, type OverlayInfo } from "./api";
 import type { Box } from "./geometry";
@@ -36,6 +36,7 @@ function overlayInfo(info: Partial<OverlayInfo> = {}): OverlayInfo {
     mode: "region",
     intent: "capture",
     allInOne: false,
+    regionShortcut: false,
     choice: null,
     monitorWidth: 1000,
     monitorHeight: 800,
@@ -230,7 +231,7 @@ describe("RegionOverlay", () => {
     );
   });
 
-  it("highlights the window under the cursor and captures it on click", async () => {
+  it("outlines the window under the cursor and captures it on click", async () => {
     const calls = mockOverlay();
     render(<RegionOverlay />);
     const overlay = await ready();
@@ -240,13 +241,10 @@ describe("RegionOverlay", () => {
     await waitFor(() =>
       expect(screen.getByTestId("overlay-selection")).toHaveTextContent("Editor"),
     );
-    expect(screen.getByTestId("overlay-selection")).toHaveClass("overlay-window");
-    // Around it the frozen screen is blurred and tinted, with the window cut out.
-    const blur = screen.getByTestId("overlay-blur");
-    expect(blur).toHaveClass("overlay-backdrop");
-    expect(blur.style.clipPath).toContain("M110 100H290");
-    // The tint leaves the window clear too: four pieces around it, and one
-    // rounding off each corner.
+    const outline = screen.getByTestId("overlay-selection");
+    expect(outline).toHaveClass("overlay-window");
+    expect(outline.style).toMatchObject({ left: "100px", top: "100px", width: "200px", height: "150px" });
+    // The window shows as it is: cut out of the tint, rounded, and not blurred.
     const dim = screen.getByTestId("overlay-dim");
     expect(pieces(dim, ".overlay-dim-piece")).toEqual([
       "translate(0px, 0px) scale(1000, 100)",
@@ -260,6 +258,8 @@ describe("RegionOverlay", () => {
       "translate(100px, 240px)",
       "translate(290px, 240px)",
     ]);
+    expect(document.querySelector(".overlay-backdrop")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
     fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
     fireEvent.mouseUp(overlay, { button: 0, clientX: 151, clientY: 150 });
 
@@ -271,7 +271,46 @@ describe("RegionOverlay", () => {
     );
   });
 
-  it("does nothing on a click outside every window", async () => {
+  it("clears the tint and outlines the display while the pointer is over bare desktop", async () => {
+    mockOverlay();
+    render(<RegionOverlay />);
+    const overlay = await ready();
+    expect(screen.getByTestId("overlay-dim")).toBeInTheDocument();
+
+    fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+    await waitFor(() => expect(screen.queryByTestId("overlay-dim")).not.toBeInTheDocument());
+    expect(screen.getByTestId("overlay-display")).toHaveClass("overlay-screen-frame");
+
+    // Back over a window, only the window is clear.
+    fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
+    await waitFor(() => expect(screen.getByTestId("overlay-dim")).toBeInTheDocument());
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
+
+    // A drag from bare desktop dims around the region as ever.
+    fireEvent.mouseMove(overlay, { clientX: 500, clientY: 400 });
+    expect(screen.queryByTestId("overlay-dim")).not.toBeInTheDocument();
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 500, clientY: 400 });
+    fireEvent.mouseMove(overlay, { clientX: 700, clientY: 500 });
+    expect(pieces(screen.getByTestId("overlay-dim"), ".overlay-dim-piece")).toHaveLength(4);
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["All-in-one", { allInOne: true }],
+    ["Window", { mode: "window" }],
+  ] as const)("keeps the tint over bare desktop in %s", async (_name, options) => {
+    mockOverlay(options);
+    render(<RegionOverlay />);
+    const overlay = await ready();
+
+    fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+    const dim = screen.getByTestId("overlay-dim");
+    expect(dim).toHaveClass("overlay-dim-fill");
+    expect(dim).toBeEmptyDOMElement();
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
+  });
+
+  it("captures the whole display on a click on bare desktop", async () => {
     const calls = mockOverlay();
     render(<RegionOverlay />);
     const overlay = await ready();
@@ -279,7 +318,156 @@ describe("RegionOverlay", () => {
     fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
     fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
 
+    await waitFor(() =>
+      expect(last(calls)).toEqual({
+        cmd: "overlay_finish",
+        payload: {
+          selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
+          choice: null,
+        },
+      }),
+    );
+  });
+
+  it("captures the whole display on a click on bare desktop with the toolbar shown by Tab", async () => {
+    const calls = mockOverlay();
+    render(<RegionOverlay />);
+    const overlay = await ready();
+    fireEvent.keyDown(window, { key: "Tab", code: "Tab" });
+    expect(screen.getByRole("toolbar", { name: "Capture & record" })).toBeInTheDocument();
+
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
+    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
+
+    await waitFor(() =>
+      expect(calls.find((call) => call.cmd === "overlay_finish")?.payload).toMatchObject({
+        selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
+      }),
+    );
+  });
+
+  it("captures the whole display on a click on bare desktop with the toolbar on in Settings", async () => {
+    // Capture region with Show the toolbar for region captures on.
+    const calls = mockOverlay({
+      allInOne: true,
+      regionShortcut: true,
+      choice: { intent: "capture", mode: "region", delaySeconds: 0 },
+    });
+    render(<RegionOverlay />);
+    const overlay = await ready();
+    expect(screen.getByRole("toolbar", { name: "Capture & record" })).toBeInTheDocument();
+
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
+    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
+
+    await waitFor(() =>
+      expect(calls.find((call) => call.cmd === "overlay_finish")?.payload).toMatchObject({
+        selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
+      }),
+    );
+  });
+
+  it("does nothing on a click on bare desktop in All-in-one", async () => {
+    const calls = mockOverlay({ allInOne: true });
+    render(<RegionOverlay />);
+    const overlay = await ready();
+
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
+    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
+
     expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
+  });
+
+  describe("Region's hint, on screen", () => {
+    beforeEach(() => {
+      window.location.hash = "#/overlay?instant";
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      window.location.hash = "";
+    });
+
+    /** Timers the test moves on, which still run with the clock for the page to load. */
+    const fakeTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+
+    /** The hint's pill, around its status line. */
+    const hintPill = () => screen.getByRole("status").closest(".overlay-hint") as HTMLElement;
+
+    it("says what a drag and each click do, then fades for good after 2 s", async () => {
+      fakeTimers();
+      mockOverlay();
+      render(<RegionOverlay />);
+      const overlay = await ready();
+      expect(overlay).toHaveAttribute("data-shown", "true");
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Drag a region, click a window, or click the desktop for the whole display. Esc cancels.",
+      );
+      expect(hintPill()).toHaveAttribute("data-hidden", "false");
+
+      act(() => vi.advanceTimersByTime(HINT_FADE_MS - 500));
+      expect(hintPill()).toHaveAttribute("data-hidden", "false");
+      act(() => vi.advanceTimersByTime(500));
+      expect(hintPill()).toHaveAttribute("data-hidden", "true");
+
+      // Moving away does not bring it back.
+      fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+      expect(hintPill()).toHaveAttribute("data-hidden", "true");
+    });
+
+    it("fades for good once the pointer comes within 120 px of it", async () => {
+      // jsdom lays nothing out: the hint is a 400 × 50 pill at 300,12.
+      const layout = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        return (this.classList.contains("overlay-hint")
+          ? { left: 300, top: 12, width: 400, height: 50 }
+          : { left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
+      });
+      try {
+        mockOverlay();
+        render(<RegionOverlay />);
+        const overlay = await ready();
+
+        fireEvent.mouseMove(overlay, { clientX: 500, clientY: 62 + HINT_NEAR + 1 });
+        expect(hintPill()).toHaveAttribute("data-hidden", "false");
+        fireEvent.mouseMove(overlay, { clientX: 500, clientY: 62 + HINT_NEAR });
+        expect(hintPill()).toHaveAttribute("data-hidden", "true");
+
+        fireEvent.mouseMove(overlay, { clientX: 500, clientY: 700 });
+        expect(hintPill()).toHaveAttribute("data-hidden", "true");
+      } finally {
+        layout.mockRestore();
+      }
+    });
+
+    it("comes back for an error", async () => {
+      mockOverlay({}, {}, KNOWN_CAMERAS, {
+        overlay_finish: () => {
+          throw new Error("Could not save the capture");
+        },
+      });
+      fakeTimers();
+      render(<RegionOverlay />);
+      const overlay = await ready();
+      act(() => vi.advanceTimersByTime(HINT_FADE_MS));
+      expect(hintPill()).toHaveAttribute("data-hidden", "true");
+      vi.useRealTimers();
+
+      fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
+      fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
+
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not save the capture"));
+      expect(hintPill()).toHaveAttribute("data-hidden", "false");
+    });
+
+    it("stays in the Window capture's hint", async () => {
+      fakeTimers();
+      mockOverlay({ mode: "window" });
+      render(<RegionOverlay />);
+      await ready();
+      act(() => vi.advanceTimersByTime(HINT_FADE_MS * 2));
+      expect(screen.getByRole("status")).toHaveTextContent("Click a window");
+      expect(hintPill()).toHaveAttribute("data-hidden", "false");
+    });
   });
 
   it("only picks windows in window mode", async () => {
@@ -694,7 +882,7 @@ describe("RegionOverlay", () => {
       await ready();
       expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
       fireEvent.keyDown(window, { key: "2", code: "Digit2" });
-      expect(screen.getByRole("status")).toHaveTextContent("Drag to capture a region");
+      expect(screen.getByRole("status")).toHaveTextContent("Drag a region, click a window");
     });
 
     it("shows one toolbar: five modes, Capture's targets 1–3, Timer 8, a dimmed main button and Cancel", async () => {

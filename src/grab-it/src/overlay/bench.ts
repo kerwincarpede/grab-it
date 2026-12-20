@@ -70,7 +70,6 @@ const CSS: Record<string, string> = {
   leak: ".overlay,.overlay *{transition:all 0.01ms!important}",
   nowillchange:
     ".overlay-dim-piece,.overlay-frame-edge,.overlay-frame-tick,.overlay-frame .overlay-label{will-change:auto!important}",
-  nobackdrop: ".overlay-backdrop{display:none!important}",
   nohint: ".overlay-hint{display:none!important}",
   noimage: ".overlay-image{display:none!important}",
 };
