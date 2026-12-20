@@ -94,6 +94,9 @@ struct Frame {
     /// On Windows the page is ready to be shown. On macOS it has asked what
     /// to show.
     responded: bool,
+    /// macOS: the window has been switched to opaque once its frozen image
+    /// was painted.
+    opaque: bool,
 }
 
 /// What the overlay's selection is for. Mirrors `Intent` in
@@ -177,6 +180,52 @@ pub struct OverlayState(Mutex<Phase>);
 impl OverlayState {
     fn lock(&self) -> std::sync::MutexGuard<'_, Phase> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_open_session(&self, labels: &[&str]) {
+        let frames = labels
+            .iter()
+            .enumerate()
+            .map(|(index, &label)| {
+                (
+                    label.to_owned(),
+                    Frame {
+                        monitor: MonitorInfo {
+                            index,
+                            name: format!("monitor-{index}"),
+                            x: (index as i32) * 1920,
+                            y: 0,
+                            width: 1920,
+                            height: 1080,
+                            scale_factor: 1.0,
+                            is_primary: index == 0,
+                        },
+                        image: Arc::new(RgbaImage::new(4, 4)),
+                        encoded: Encoded::default(),
+                        responded: true,
+                        opaque: false,
+                    },
+                )
+            })
+            .collect();
+        *self.lock() = Phase::Open(Session {
+            id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+            mode: CaptureMode::Region,
+            intent: Intent::Capture,
+            all_in_one: false,
+            restore_region: false,
+            choice: None,
+            foreground: Foreground::default(),
+            previous_app: None,
+            opened: Instant::now(),
+            holders: Vec::new(),
+            frames,
+            windows: Vec::new(),
+            pointer: None,
+            #[cfg(target_os = "windows")]
+            freeze: None,
+        });
     }
 }
 
@@ -394,6 +443,17 @@ impl Session {
         if held {
             self.holders.push(label.to_owned());
         }
+    }
+
+    /// Marks `label`'s overlay opaque if this session owns it and it has not
+    /// been marked yet. Returns `Ok(true)` on the first transition, `Ok(false)`
+    /// when already opaque, and `Err` for a window outside this session.
+    fn mark_opaque(&mut self, label: &str) -> Result<bool, &'static str> {
+        let frame = self
+            .frames
+            .get_mut(label)
+            .ok_or("this window is not a capture overlay")?;
+        Ok(!std::mem::replace(&mut frame.opaque, true))
     }
 }
 
@@ -619,6 +679,7 @@ pub fn open(
                 encoded: encode_later(&image, started),
                 image,
                 responded: false,
+                opaque: false,
             },
         );
     }
@@ -885,10 +946,13 @@ const READY_TIMEOUT: Duration = Duration::from_millis(if cfg!(target_os = "windo
     1500
 });
 
-/// Shows and focuses an overlay that is still hidden. On macOS it takes
-/// the keyboard without activating Grab-it ([`crate::panel`]).
+/// Shows and focuses an overlay that is still hidden. On macOS transparency
+/// is reset before showing so a prewarmed spare always starts see-through, and
+/// it takes the keyboard without activating Grab-it ([`crate::panel`]).
 fn reveal(window: &WebviewWindow) -> tauri::Result<()> {
     if !window.is_visible()? {
+        #[cfg(target_os = "macos")]
+        set_window_opaque(window, false)?;
         window.show()?;
         #[cfg(target_os = "macos")]
         crate::panel::focus(window)?;
@@ -1380,8 +1444,17 @@ fn dismiss(app: &AppHandle, session: &Session, give_back: bool) {
     if let Some(freeze) = &session.freeze {
         freeze.close();
     }
-    for label in session.frames.keys() {
+    for (label, frame) in &session.frames {
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
         if let Some(window) = app.get_webview_window(label) {
+            // Order out and reset to transparent before destroying an opaque
+            // macOS overlay, so tearing down the webview cannot flash black.
+            #[cfg(target_os = "macos")]
+            if frame.opaque {
+                let _ = window.hide();
+                let _ = set_window_opaque(&window, false);
+            }
             let _ = window.destroy();
         }
     }
@@ -2535,23 +2608,91 @@ pub fn overlay_bench_log(line: String) {
     }
 }
 
-/// macOS: makes the overlay's window opaque, for the bench's `opaque`
-/// switch, to cost WindowServer blending a see-through window. Does nothing
-/// elsewhere or without the bench.
-#[tauri::command]
-#[specta::specta]
-pub fn overlay_bench_opaque(window: WebviewWindow) {
-    if !bench_switch("opaque") {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    make_opaque(&window);
-    #[cfg(not(target_os = "macos"))]
-    let _ = window;
+/// Whether an overlay should switch its `NSWindow` to opaque once its frozen
+/// image is painted: on macOS, unless the overlay bench disabled opacity
+/// (`noopaque`) or hid the frozen image (`noimage`).
+fn should_make_opaque(is_macos: bool, bench: Option<&str>) -> bool {
+    is_macos
+        && !bench
+            .is_some_and(|config| has_switch(config, "noopaque") || has_switch(config, "noimage"))
 }
 
+/// macOS: marks this overlay's window opaque once its frozen image has been
+/// decoded and painted, so WindowServer stops alpha-blending it over the live
+/// desktop. Does nothing on other platforms, or when the bench disables it.
+#[tauri::command]
+#[specta::specta]
+pub fn overlay_opaque(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, OverlayState>,
+) -> Result<(), String> {
+    let session_id = {
+        let mut guard = state.lock();
+        let Phase::Open(session) = &mut *guard else {
+            return Err("no capture in progress".into());
+        };
+        if !session.frames.contains_key(window.label()) {
+            return Err("this window is not a capture overlay".into());
+        }
+        if !should_make_opaque(cfg!(target_os = "macos"), bench_config()) {
+            return Ok(());
+        }
+        if !session.mark_opaque(window.label())? {
+            return Ok(());
+        }
+        trace(format_args!(
+            "{} made opaque in {:?}",
+            window.label(),
+            session.opened.elapsed()
+        ));
+        session.id
+    };
+    #[cfg(target_os = "macos")]
+    make_opaque_for_session(&app, &window, session_id).map_err(|err| err.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, session_id);
+    Ok(())
+}
+
+/// macOS: switches `window` to opaque on the main thread if `session_id` is
+/// still open and still owns `window`.
 #[cfg(target_os = "macos")]
-fn make_opaque(window: &WebviewWindow) {
+fn make_opaque_for_session(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    session_id: u64,
+) -> tauri::Result<()> {
+    let app = app.clone();
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        let still_open = matches!(
+            &*app.state::<OverlayState>().lock(),
+            Phase::Open(session)
+                if session.id == session_id && session.frames.contains_key(target.label())
+        );
+        if !still_open {
+            return;
+        }
+        apply_window_opaque(&target, true);
+    })
+}
+
+/// macOS: queues an opacity or transparency change for `window` on the main
+/// thread.
+#[cfg(target_os = "macos")]
+fn set_window_opaque(window: &WebviewWindow, opaque: bool) -> tauri::Result<()> {
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        apply_window_opaque(&target, opaque);
+    })
+}
+
+/// macOS: sets `window`'s `NSWindow` opaque with a black background once the
+/// frozen image is painted, or transparent with a clear background before
+/// showing or when resetting a window. Call on the main thread.
+#[cfg(target_os = "macos")]
+fn apply_window_opaque(window: &WebviewWindow, opaque: bool) {
     use objc2::runtime::{AnyClass, AnyObject, Bool};
 
     let Ok(ns_window) = window.ns_window() else {
@@ -2564,18 +2705,31 @@ fn make_opaque(window: &WebviewWindow) {
     let Some(colour) = AnyClass::get(c"NSColor") else {
         return;
     };
-    // SAFETY: `ns_window` is this window's live NSWindow. Commands that are
-    // not async run on the main thread, where AppKit may be used.
-    // `blackColor` returns a shared NSColor.
+    // SAFETY: `ns_window` is this window's live NSWindow, used on the main
+    // thread. `blackColor` and `clearColor` return shared NSColors;
+    // `isVisible`, `setBackgroundColor:` and `setOpaque:` are documented
+    // NSWindow methods.
     unsafe {
-        let black: *mut AnyObject = objc2::msg_send![colour, blackColor];
-        if black.is_null() {
-            return;
+        if opaque {
+            let visible: Bool = objc2::msg_send![ns_window, isVisible];
+            if !visible.as_bool() {
+                return;
+            }
+            let black: *mut AnyObject = objc2::msg_send![colour, blackColor];
+            if black.is_null() {
+                return;
+            }
+            let _: () = objc2::msg_send![ns_window, setBackgroundColor: black];
+            let _: () = objc2::msg_send![ns_window, setOpaque: Bool::YES];
+        } else {
+            let clear: *mut AnyObject = objc2::msg_send![colour, clearColor];
+            if clear.is_null() {
+                return;
+            }
+            let _: () = objc2::msg_send![ns_window, setOpaque: Bool::NO];
+            let _: () = objc2::msg_send![ns_window, setBackgroundColor: clear];
         }
-        let _: () = objc2::msg_send![ns_window, setBackgroundColor: black];
-        let _: () = objc2::msg_send![ns_window, setOpaque: Bool::YES];
     }
-    eprintln!("Grab-it overlay bench: window made opaque");
 }
 
 /// The CPU time spent so far, as `ws=<s> gpu=<s> app=<s>`, from `ps`.
@@ -3289,6 +3443,7 @@ mod tests {
                     image: Arc::new(RgbaImage::new(100, 100)),
                     encoded: Encoded::default(),
                     responded: false,
+                    opaque: false,
                 },
             )]),
             windows: Vec::new(),
@@ -3529,6 +3684,53 @@ mod tests {
         assert_eq!(ps_seconds("02:03"), 123.0);
         assert_eq!(ps_seconds("1:00:00"), 3600.0);
         assert_eq!(ps_seconds("2-00:00:01"), 172_801.0);
+    }
+
+    #[test]
+    fn only_macos_without_opacity_disabled_switches_to_opaque() {
+        assert!(should_make_opaque(true, None));
+        assert!(should_make_opaque(true, Some("")));
+        assert!(should_make_opaque(true, Some("noloupe,probe")));
+        assert!(!should_make_opaque(true, Some("noopaque")));
+        assert!(!should_make_opaque(true, Some("noloupe, noopaque")));
+        assert!(!should_make_opaque(true, Some("noimage")));
+        assert!(!should_make_opaque(false, None));
+        assert!(!should_make_opaque(false, Some("")));
+    }
+
+    #[test]
+    fn sessions_track_each_overlays_opacity_independently_and_reject_spares() {
+        let state = OverlayState::default();
+        state.seed_open_session(&["overlay-1", "overlay-2"]);
+        let mut guard = state.lock();
+        let Phase::Open(session) = &mut *guard else {
+            panic!("expected an open session");
+        };
+
+        assert!(!session.frames["overlay-1"].opaque);
+        assert!(!session.frames["overlay-2"].opaque);
+        assert_eq!(session.mark_opaque("overlay-1"), Ok(true));
+        assert!(session.frames["overlay-1"].opaque);
+        assert!(!session.frames["overlay-2"].opaque);
+        // Repeated calls for the same overlay are idempotent.
+        assert_eq!(session.mark_opaque("overlay-1"), Ok(false));
+        // A second display transitions on its own once its image is painted.
+        assert_eq!(session.mark_opaque("overlay-2"), Ok(true));
+        assert!(session.frames["overlay-2"].opaque);
+        // A prewarmed spare or unrelated window cannot be marked opaque.
+        assert_eq!(
+            session.mark_opaque("overlay-spare"),
+            Err("this window is not a capture overlay")
+        );
+        drop(guard);
+
+        // A new session starts transparent again even with reused labels.
+        state.seed_open_session(&["overlay-1"]);
+        let guard = state.lock();
+        let Phase::Open(next) = &*guard else {
+            panic!("expected a fresh open session");
+        };
+        assert!(!next.frames["overlay-1"].opaque);
     }
 
     #[test]

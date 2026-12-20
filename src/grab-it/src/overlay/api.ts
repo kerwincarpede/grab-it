@@ -199,9 +199,12 @@ export function overlayBenchLog(line: string): Promise<void> {
   return commands.overlayBenchLog(line);
 }
 
-/** macOS: makes the overlay's window opaque, for the bench's `opaque` switch. */
-export function overlayBenchOpaque(): Promise<void> {
-  return commands.overlayBenchOpaque();
+/**
+ * macOS: marks this overlay's window opaque once its frozen image has been
+ * decoded and painted, so WindowServer stops blending it over the desktop.
+ */
+export async function overlayOpaque(): Promise<void> {
+  await commands.overlayOpaque();
 }
 
 /**

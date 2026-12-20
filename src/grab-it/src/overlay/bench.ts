@@ -6,7 +6,7 @@
 // docs/analysis/capture-overlay-performance.md.
 import { flushSync } from "react-dom";
 import { routeHasFlag } from "../routes";
-import { overlayBenchConfig, overlayBenchLog, overlayBenchOpaque } from "./api";
+import { overlayBenchConfig, overlayBenchLog } from "./api";
 
 /** The overlay was opened for the bench (`#/overlay?bench`). */
 export function benchEnabled(hash: string = window.location.hash): boolean {
@@ -96,11 +96,6 @@ export async function setupBench(hash: string = window.location.hash): Promise<b
     document.head.appendChild(style);
   }
   return true;
-}
-
-/** Makes the overlay's window opaque, for the `opaque` switch. */
-export function benchOpaque(): Promise<void> {
-  return overlayBenchOpaque().catch(() => {});
 }
 
 function benchLog(line: unknown): Promise<void> {

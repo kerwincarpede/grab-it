@@ -95,8 +95,9 @@ What this round got wrong at first, so the next one does not:
   `drawImage` plus `getImageData` was tried and dropped: no change in the
   GPU process's CPU or in script time.
 - An opaque window once the image is painted (`opaque`) cut WindowServer's
-  CPU by 15 to 20% in two runs. Not built: it needs a signal that the image
-  is really on screen, or the window flashes black.
+  CPU by 15 to 20% in two runs. Built since (#386): the page waits for the
+  image to decode and two animation frames before calling `overlay_opaque`,
+  so the window does not flash black. The `noopaque` switch turns it off.
 
 New bench switches: `probe` (per frame, is each piece painted at the latest
 pointer position), `raw` (dispatch moves without flushing them), `lazy`
@@ -364,9 +365,9 @@ Ranked by likely payoff. Each says how to measure it with the bench.
    arrives), so WindowServer blends it over the live desktop on every
    frame. With 120 Hz rendering that is about a third of a core while a
    selection is on screen. Ideas:
-   - Mark the `NSWindow` opaque (`setOpaque: YES`, opaque background) once
-     the page reports the image painted (`overlay_ready` is already called
-     then).
+   - Done (#386): the `NSWindow` is marked opaque (`setOpaque: YES`, black
+     background) once the page has painted the image (`overlay_opaque`).
+     Compare against `noopaque` to see what it saves.
    - Fewer full-screen layers that change per frame. The tint's `clip-path`
      changes a full-screen layer; four edge rectangles moved by `transform`
      would not.
@@ -415,7 +416,7 @@ Ranked by likely payoff. Each says how to measure it with the bench.
 
 - The harness itself is committed: `src/grab-it/src/overlay/bench.ts`, its
   hooks in `RegionOverlay.tsx` and `Loupe.tsx`, and the `overlay_bench_*`
-  commands and the `cap60`, `png` and `opaque` switches in `overlay.rs`.
+  commands and the `cap60`, `png` and `noopaque` switches in `overlay.rs`.
   It replaced `bench.patch`, which had to be applied by hand.
 - [`capture-overlay-bench/run.sh`](capture-overlay-bench/run.sh): runs the bench and prints medians.
 - [`capture-overlay-bench/presented.sh`](capture-overlay-bench/presented.sh),

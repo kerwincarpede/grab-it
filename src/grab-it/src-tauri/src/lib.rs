@@ -496,7 +496,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             overlay::overlay_show_toolbar,
             overlay::overlay_bench_config,
             overlay::overlay_bench_log,
-            overlay::overlay_bench_opaque,
+            overlay::overlay_opaque,
             overlay::overlay_ready,
             overlay::overlay_finish,
             overlay::overlay_choose,
