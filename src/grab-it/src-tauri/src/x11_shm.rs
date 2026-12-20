@@ -5,8 +5,9 @@
 //! reusable shared-memory segment that Xorg writes pixels into directly.
 //!
 //! Callers fall back to xcap whenever running on Wayland, when MIT-SHM is
-//! unavailable (such as over remote X11 forwarding), when allocation fails, or
-//! when `GRAB_IT_DISABLE_X11_SHM` is set.
+//! unavailable, when the display is not a local Unix socket (such as over
+//! `ssh -X` forwarding), when allocation fails, or when
+//! `GRAB_IT_DISABLE_X11_SHM` is set.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -70,6 +71,28 @@ pub fn should_use() -> bool {
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         std::env::var_os("XDG_SESSION_TYPE").as_deref(),
     ) && !is_disabled_value(std::env::var_os(DISABLE_SHM_ENV).as_deref())
+}
+
+/// True when `display` (a `DISPLAY` value) reaches the X server over a local
+/// Unix socket that `socket_exists` finds, the only transport that can share
+/// memory. `ssh -X` sets `localhost:10.0`, a TCP relay that drops the file
+/// descriptors MIT-SHM 1.2 sends, which x11rb treats as a fatal assert.
+fn is_local_display(display: Option<&str>, socket_exists: impl Fn(&str) -> bool) -> bool {
+    let Some(parsed) = display.and_then(|name| {
+        x11rb::reexports::x11rb_protocol::parse_display::parse_display_with_file_exists_callback(
+            name,
+            &socket_exists,
+        )
+        .ok()
+    }) else {
+        return false;
+    };
+    (parsed.host.is_empty() || parsed.host == "unix")
+        && parsed
+            .protocol
+            .as_deref()
+            .is_none_or(|protocol| protocol == "unix")
+        && socket_exists(&format!("/tmp/.X11-unix/X{}", parsed.display))
 }
 
 fn is_wayland_env(wayland_display: Option<&OsStr>, session_type: Option<&OsStr>) -> bool {
@@ -466,6 +489,14 @@ impl X11ShmCapturer {
     }
 
     fn connect_inner() -> Result<Self, ShmError> {
+        let display = std::env::var("DISPLAY").ok();
+        if !is_local_display(display.as_deref(), |path| {
+            std::path::Path::new(path).exists()
+        }) {
+            return Err(ShmError::Unsupported(
+                "MIT-SHM needs a local X11 display".to_owned(),
+            ));
+        }
         let (conn, screen_num) = x11rb::connect(None)
             .map_err(|err| ShmError::Transient(format!("could not connect to X11: {err}")))?;
         let has_shm = conn
@@ -1066,6 +1097,22 @@ mod tests {
     }
 
     #[test]
+    fn only_local_unix_socket_displays_use_mit_shm() {
+        let x0 = |path: &str| path == "/tmp/.X11-unix/X0";
+        assert!(is_local_display(Some(":0"), x0));
+        assert!(is_local_display(Some(":0.0"), x0));
+        assert!(is_local_display(Some("unix/:0"), x0));
+        // `ssh -X` forwarding and remote displays go over TCP.
+        assert!(!is_local_display(Some("localhost:10.0"), |_| true));
+        assert!(!is_local_display(Some("192.168.1.5:0"), |_| true));
+        assert!(!is_local_display(Some("tcp/localhost:0"), |_| true));
+        // No socket: x11rb would fall back to TCP localhost.
+        assert!(!is_local_display(Some(":1"), x0));
+        assert!(!is_local_display(None, x0));
+        assert!(!is_local_display(Some("not a display"), x0));
+    }
+
+    #[test]
     fn row_stride_and_required_bytes_respect_scanline_padding() {
         // 32 bpp needs no extra padding at 32-bit scanline pad.
         assert_eq!(row_stride(1920, 32, 32), Some(1920 * 4));
@@ -1492,10 +1539,10 @@ mod tests {
     #[test]
     #[ignore = "requires a live X11 display without MIT-SHM (run under Xvfb -extension MIT-SHM)"]
     fn live_x11_falls_back_to_xcap_when_mit_shm_is_unavailable() {
-        if X11ShmCapturer::connect().is_ok() {
-            eprintln!("skipped: this X11 display has MIT-SHM; run under Xvfb -extension MIT-SHM");
-            return;
-        }
+        assert!(
+            X11ShmCapturer::connect().is_err(),
+            "expected MIT-SHM to be absent on this Xvfb"
+        );
         let frozen = crate::screen::capture_monitors().expect("fallback screen::capture_monitors");
         assert!(!frozen.is_empty());
         let region = Rect {
