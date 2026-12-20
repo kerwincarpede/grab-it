@@ -2873,7 +2873,12 @@ fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
     );
 
     // An overlay belonging to the active session succeeds and is idempotent.
-    h.app.state::<OverlayState>().seed_open_session(&[LABEL]);
-    assert_eq!(h.ok("overlay_opaque", json!({})), Value::Null);
-    assert_eq!(h.ok("overlay_opaque", json!({})), Value::Null);
+    // Not on macOS: there it reaches AppKit, and the mock runtime's window
+    // handle is not a real NSView.
+    #[cfg(not(target_os = "macos"))]
+    {
+        h.app.state::<OverlayState>().seed_open_session(&[LABEL]);
+        assert_eq!(h.ok("overlay_opaque", json!({})), Value::Null);
+        assert_eq!(h.ok("overlay_opaque", json!({})), Value::Null);
+    }
 }
