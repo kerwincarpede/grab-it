@@ -643,9 +643,13 @@ mod win {
                 })
                 .map_err(|err| err.to_string())?;
 
-            opened
-                .recv_timeout(OPEN_TIMEOUT)
-                .map_err(|_| "desktop duplication did not open".to_owned())??;
+            let Ok(result) = opened.recv_timeout(OPEN_TIMEOUT) else {
+                // A duplication that opens after this gives up would hold the
+                // output until the app quits: have it close at once.
+                stop.store(true, Ordering::SeqCst);
+                return Err("desktop duplication did not open".to_owned());
+            };
+            result?;
 
             Ok(Self {
                 latest,
