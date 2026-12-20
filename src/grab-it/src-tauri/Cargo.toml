@@ -199,16 +199,19 @@ objc2-core-video = "0.3"
 # Already in the tree: the handler for the microphone prompt
 # (permissions.rs).
 block2 = "0.6"
-# The system sound on macOS 13+ (audio/system_mac.rs): an audio-only
-# ScreenCaptureKit stream, read as Core Audio buffer lists. Linked weakly
-# (build.rs) so Grab-it still starts where ScreenCaptureKit is missing.
+# ScreenCaptureKit on macOS: screenshots on 14+ (screencapturekit.rs),
+# video recording on 12.3+ (frames.rs), and system sound on 13+
+# (audio/system_mac.rs). Linked weakly (build.rs) so Grab-it still starts
+# where ScreenCaptureKit is missing.
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
     "std",
+    "SCScreenshotManager",
     "SCShareableContent",
     "SCStream",
     "block2",
     "dispatch2",
     "objc2-core-foundation",
+    "objc2-core-graphics",
     "objc2-core-media",
 ] }
 objc2-core-audio-types = "0.3"
@@ -268,6 +271,11 @@ required-features = ["bench"]
 
 [[bench]]
 name = "record"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "screencapturekit"
 harness = false
 required-features = ["bench"]
 
