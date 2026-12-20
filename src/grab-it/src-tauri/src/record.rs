@@ -41,7 +41,6 @@ use chrono::{DateTime, Local};
 use image::{
     Delay, Frame, RgbaImage,
     codecs::gif::{GifEncoder, Repeat},
-    imageops::{self, FilterType},
 };
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -1009,15 +1008,20 @@ pub fn start_with(
         .spawn(move || {
             let session = recorder;
             let controls = Arc::clone(&session.controls);
+            let queued_at = Instant::now();
             let counted = count_down(
                 &controls,
                 Duration::from_secs(u64::from(recording.countdown)),
             );
             let result = if counted {
-                // The overlay was closed a moment ago; give the desktop time
-                // to repaint so the first frame shows the screen, not the
-                // overlay.
-                std::thread::sleep(SETTLE_DELAY);
+                // The overlay was closed when this thread started; only wait
+                // the remainder of SETTLE_DELAY (a countdown already let the
+                // desktop repaint).
+                if let Some(remaining) = SETTLE_DELAY.checked_sub(queued_at.elapsed())
+                    && !remaining.is_zero()
+                {
+                    std::thread::sleep(remaining);
+                }
                 session.update(&handle, |status| {
                     status.phase = if controls.stopped() {
                         Phase::Saving
@@ -1376,19 +1380,35 @@ fn record_mp4(
                 microphone: *source == SoundSource::Microphone,
             })
             .collect();
-        // The video is kept, silent.
-        let (muxed, denoised) = mux_removing_noise(
-            noise_model.filter(|_| sources.contains(&SoundSource::Microphone)),
-            |model| ffmpeg::add_audio(&ready.path, path, &tracks, model, pacer.duration()),
-        );
+        // The video is kept, silent. When a microphone is present, write the
+        // unmixed sound sidecar in parallel with muxing the MP4.
+        let has_mic = sources.contains(&SoundSource::Microphone);
+        let noise_for_mux = noise_model.filter(|_| has_mic);
+        let sidecar = sound_path(path);
+        let ((muxed, denoised), sidecar_err) = std::thread::scope(|scope| {
+            let sidecar_job = has_mic.then(|| {
+                let ffmpeg_path = &ready.path;
+                let tracks = &tracks;
+                let duration = pacer.duration();
+                let sidecar = &sidecar;
+                scope.spawn(move || ffmpeg::write_sound(ffmpeg_path, tracks, duration, sidecar))
+            });
+            let mux_result = mux_removing_noise(noise_for_mux, |model| {
+                ffmpeg::add_audio(&ready.path, path, &tracks, model, pacer.duration())
+            });
+            let sidecar_err = sidecar_job.and_then(|job| match job.join() {
+                Ok(Ok(())) => None,
+                Ok(Err(err)) => Some(err.to_string()),
+                Err(_) => Some("sound sidecar worker panicked".to_owned()),
+            });
+            (mux_result, sidecar_err)
+        });
         track.remove_noise = denoised;
-        // Written from the same WAVs before they are dropped. The video
-        // is fine without it: its sound is then only the mixed track.
-        if muxed.is_ok()
-            && sources.contains(&SoundSource::Microphone)
-            && let Err(err) =
-                ffmpeg::write_sound(&ready.path, &tracks, pacer.duration(), &sound_path(path))
-        {
+        if muxed.is_err() {
+            if has_mic {
+                let _ = fs::remove_file(&sidecar);
+            }
+        } else if let Some(err) = sidecar_err {
             eprintln!("Grab-it: no sound sidecar: {err}");
         }
         muxed
@@ -1428,11 +1448,25 @@ fn mux_removing_noise<E: std::fmt::Display>(
 
 /// Grabs frames into the GIF at `path` until `stop` is set or the time is
 /// up, drawing `overlays` into each. Returns how long the recording runs.
-fn record_gif(
+pub fn record_gif(
     source: &mut dyn FrameSource,
     path: &Path,
     controls: &Controls,
     overlays: &mut Overlays,
+) -> Result<Duration, String> {
+    record_gif_paced(source, path, controls, overlays, FRAME_INTERVAL)
+}
+
+/// Longest single GIF frame delay when coalescing identical consecutive frames
+/// (well under GIF's 16-bit centisecond cap of 655.35 s).
+const MAX_COALESCED_DELAY: Duration = Duration::from_secs(60);
+
+pub fn record_gif_paced(
+    source: &mut dyn FrameSource,
+    path: &Path,
+    controls: &Controls,
+    overlays: &mut Overlays,
+    interval: Duration,
 ) -> Result<Duration, String> {
     let file = File::create(path).map_err(|err| format!("could not create the file: {err}"))?;
     let mut encoder = GifEncoder::new_with_speed(BufWriter::new(file), QUANTISER_SPEED);
@@ -1442,8 +1476,8 @@ fn record_gif(
 
     // Moved on by each pause, so a pause does not count towards the limit.
     let mut started = Instant::now();
-    // Each frame is shown until the next one was grabbed, so the GIF plays
-    // back in real time even when a frame took longer than the interval.
+    // Each frame is shown until the next distinct one is grabbed, so the GIF
+    // plays back in real time and static stretches do not re-run NeuQuant/LZW.
     let mut pending: Option<(RgbaImage, Instant)> = None;
     let mut total = Duration::ZERO;
     loop {
@@ -1459,10 +1493,23 @@ fn record_gif(
                 break;
             }
         };
-        if let Some((previous, since)) = pending.take() {
-            total += write_frame(&mut encoder, previous, grabbed_at - since)?;
+        if let Some((previous, since)) = pending.as_ref() {
+            if frame.dimensions() != previous.dimensions() {
+                // The monitor changed resolution: keep what was recorded.
+                eprintln!("Grab-it: recording ended early: the recorded area changed size");
+                break;
+            }
+            let elapsed = grabbed_at.saturating_duration_since(*since);
+            if frame.as_raw() == previous.as_raw() && elapsed < MAX_COALESCED_DELAY {
+                // Identical consecutive frame: keep extending its delay instead
+                // of quantizing and encoding duplicate pixels.
+            } else if let Some((previous, _)) = pending.take() {
+                total += write_frame(&mut encoder, previous, elapsed)?;
+                pending = Some((frame, grabbed_at));
+            }
+        } else {
+            pending = Some((frame, grabbed_at));
         }
-        pending = Some((frame, grabbed_at));
 
         if controls.paused() {
             // The frame before the pause is shown only as long as it was
@@ -1477,8 +1524,8 @@ fn record_gif(
             break;
         }
         let spent = grabbed_at.elapsed();
-        if spent < FRAME_INTERVAL {
-            std::thread::sleep(FRAME_INTERVAL - spent);
+        if spent < interval {
+            std::thread::sleep(interval - spent);
         }
     }
     if let Some((last, since)) = pending {
@@ -1487,6 +1534,56 @@ fn record_gif(
         total += write_frame(&mut encoder, last, shown)?;
     }
     Ok(total)
+}
+
+/// Fast fixed-point bilinear downscaler for RGBA frames, roughly 10× faster
+/// than `imageops::resize(..., FilterType::Triangle)` on 1080p→720p GIF frames.
+fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+    let (src_w, src_h) = src.dimensions();
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return RgbaImage::new(dst_w.max(1), dst_h.max(1));
+    }
+    let src_raw = src.as_raw();
+    let src_stride = src_w as usize * 4;
+    let dst_w_u = dst_w as usize;
+    let dst_h_u = dst_h as usize;
+
+    // Precompute horizontal sample coordinates and 8-bit lerp weights once.
+    let mut x_map = Vec::with_capacity(dst_w_u);
+    let max_x = (src_w - 1) as usize;
+    for dx in 0..dst_w_u {
+        let sx = ((dx as f64 + 0.5) * f64::from(src_w) / f64::from(dst_w) - 0.5)
+            .clamp(0.0, max_x as f64);
+        let x0 = sx.floor() as usize;
+        let x1 = (x0 + 1).min(max_x);
+        let fx = ((sx - x0 as f64) * 256.0).round() as u32;
+        x_map.push((x0 * 4, x1 * 4, fx));
+    }
+
+    let mut out = vec![0u8; dst_w_u * dst_h_u * 4];
+    let max_y = (src_h - 1) as usize;
+    for dy in 0..dst_h_u {
+        let sy = ((dy as f64 + 0.5) * f64::from(src_h) / f64::from(dst_h) - 0.5)
+            .clamp(0.0, max_y as f64);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(max_y);
+        let fy = ((sy - y0 as f64) * 256.0).round() as u32;
+        let inv_fy = 256 - fy;
+        let row0 = &src_raw[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &src_raw[y1 * src_stride..(y1 + 1) * src_stride];
+        let dst_row = &mut out[dy * dst_w_u * 4..(dy + 1) * dst_w_u * 4];
+
+        for (dx, &(x0, x1, fx)) in x_map.iter().enumerate() {
+            let inv_fx = 256 - fx;
+            let dst = &mut dst_row[dx * 4..dx * 4 + 4];
+            for c in 0..4 {
+                let top = u32::from(row0[x0 + c]) * inv_fx + u32::from(row0[x1 + c]) * fx;
+                let bot = u32::from(row1[x0 + c]) * inv_fx + u32::from(row1[x1 + c]) * fx;
+                dst[c] = ((top * inv_fy + bot * fy + 32768) >> 16) as u8;
+            }
+        }
+    }
+    RgbaImage::from_raw(dst_w, dst_h, out).expect("buffer size matches dst_w * dst_h * 4")
 }
 
 /// The recorded area with `overlays` drawn in, scaled down for a GIF.
@@ -1500,7 +1597,7 @@ fn grab(source: &mut dyn FrameSource, overlays: &mut Overlays) -> Result<RgbaIma
     Ok(if size == cropped.dimensions() {
         cropped
     } else {
-        imageops::resize(&cropped, size.0, size.1, FilterType::Triangle)
+        downscale_rgba(&cropped, size.0, size.1)
     })
 }
 
@@ -1984,5 +2081,59 @@ mod tests {
             Duration::from_millis(250)
         );
         assert_eq!(frames[1].buffer().get_pixel(0, 0), &Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn gif_coalesces_identical_consecutive_frames_and_stops_on_resize() {
+        struct Seq(Vec<RgbaImage>, usize);
+        impl FrameSource for Seq {
+            fn grab(&mut self) -> Result<Grabbed, String> {
+                if self.1 >= self.0.len() {
+                    return Err("done".into());
+                }
+                let image = self.0[self.1].clone();
+                self.1 += 1;
+                Ok(Grabbed {
+                    image,
+                    pointer: None,
+                })
+            }
+        }
+
+        let red = RgbaImage::from_pixel(8, 8, Rgba([255, 0, 0, 255]));
+        let blue = RgbaImage::from_pixel(8, 8, Rgba([0, 0, 255, 255]));
+        let resized = RgbaImage::from_pixel(16, 16, Rgba([0, 255, 0, 255]));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("coalesced.gif");
+        let mut source = Seq(
+            vec![red.clone(), red.clone(), red, blue.clone(), blue, resized],
+            0,
+        );
+        let controls = Controls::default();
+        let mut overlays = Overlays::none();
+        record_gif_paced(
+            &mut source,
+            &path,
+            &controls,
+            &mut overlays,
+            Duration::from_millis(5),
+        )
+        .unwrap();
+
+        let decoder = GifDecoder::new(std::io::BufReader::new(File::open(&path).unwrap())).unwrap();
+        let frames = decoder.into_frames().collect_frames().unwrap();
+        // 3 red + 2 blue coalesced into 2 frames; resized frame ended recording cleanly.
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].buffer().get_pixel(0, 0), &Rgba([255, 0, 0, 255]));
+        assert_eq!(frames[1].buffer().get_pixel(0, 0), &Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn downscale_rgba_preserves_solid_colours_and_dimensions() {
+        let src = RgbaImage::from_pixel(1920, 1080, Rgba([42, 128, 210, 255]));
+        let small = downscale_rgba(&src, 1280, 720);
+        assert_eq!(small.dimensions(), (1280, 720));
+        assert_eq!(small.get_pixel(0, 0), &Rgba([42, 128, 210, 255]));
+        assert_eq!(small.get_pixel(1279, 719), &Rgba([42, 128, 210, 255]));
     }
 }

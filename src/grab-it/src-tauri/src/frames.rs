@@ -79,7 +79,7 @@ pub fn open_synchronous(monitor: &MonitorInfo, rect: Rect) -> Result<Box<dyn Fra
 /// Copies `rect` out of an RGBA image of `width` × `height` whose rows are
 /// `pitch` bytes apart, as GPU buffers often are. `None` when `rect` is
 /// outside the image or `raw` is too short.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn crop_rows(
     raw: &[u8],
     width: u32,
@@ -433,14 +433,14 @@ mod mac {
     };
     use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 
-    use super::{FrameSource, Grabbed, crop_rows};
+    use super::{FrameSource, Grabbed};
     use crate::pointer::{Pointer, pointer_in_frame};
     use crate::{capture::Rect, screen::MonitorInfo};
 
     /// How long the session gets to send its first frame.
     const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
-    type Latest = Arc<Mutex<Option<RgbaImage>>>;
+    type Latest = Arc<Mutex<Option<Arc<RgbaImage>>>>;
 
     define_class!(
         #[unsafe(super(NSObject))]
@@ -459,7 +459,7 @@ mod mac {
                 _connection: &AVCaptureConnection,
             ) {
                 if let Some(image) = unsafe { to_image(sample_buffer) } {
-                    *self.ivars().lock().unwrap_or_else(|p| p.into_inner()) = Some(image);
+                    *self.ivars().lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(image));
                 }
             }
         }
@@ -481,7 +481,8 @@ mod mac {
         image
     }
 
-    /// Copies a pixel buffer whose base address is locked.
+    /// Copies a locked BGRA pixel buffer directly into a packed RGBA image in
+    /// one pass (skipping a separate row copy + in-place channel swap).
     unsafe fn locked_to_image(pixels: &CVPixelBuffer) -> Option<RgbaImage> {
         if CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA {
             return None;
@@ -490,21 +491,22 @@ mod mac {
         let height = CVPixelBufferGetHeight(pixels);
         let pitch = CVPixelBufferGetBytesPerRow(pixels);
         let base = CVPixelBufferGetBaseAddress(pixels);
-        if base.is_null() || width == 0 || height == 0 {
+        let row_bytes = width.checked_mul(4)?;
+        if base.is_null() || width == 0 || height == 0 || pitch < row_bytes {
             return None;
         }
         let data = unsafe { slice::from_raw_parts(base.cast::<u8>(), pitch * height) };
-        let whole = Rect {
-            x: 0,
-            y: 0,
-            width: width as u32,
-            height: height as u32,
-        };
-        let mut image = crop_rows(data, width as u32, height as u32, pitch, whole)?;
-        for pixel in image.pixels_mut() {
-            pixel.0.swap(0, 2);
+        let mut rgba = vec![0u8; row_bytes * height];
+        for row in 0..height {
+            let src_row = &data[row * pitch..row * pitch + row_bytes];
+            let dst_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
+            let (src_chunks, _) = src_row.as_chunks::<4>();
+            let (dst_chunks, _) = dst_row.as_chunks_mut::<4>();
+            for (dst, &[b, g, r, a]) in dst_chunks.iter_mut().zip(src_chunks) {
+                *dst = [r, g, b, a];
+            }
         }
-        Some(image)
+        RgbaImage::from_raw(width as u32, height as u32, rgba)
     }
 
     pub struct ScreenInput {
@@ -595,7 +597,7 @@ mod mac {
                     rect,
                 };
                 let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
-                while source.frame().is_none() {
+                while !source.has_frame() {
                     if Instant::now() >= deadline {
                         return Err("the display sent no frames".to_owned());
                     }
@@ -605,11 +607,20 @@ mod mac {
             }
         }
 
-        fn frame(&self) -> Option<RgbaImage> {
+        fn has_frame(&self) -> bool {
             self.latest
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .clone()
+                .is_some()
+        }
+
+        fn frame(&self) -> Option<RgbaImage> {
+            let shared = self
+                .latest
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()?;
+            Some((*shared).clone())
         }
     }
 

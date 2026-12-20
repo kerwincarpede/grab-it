@@ -94,8 +94,9 @@ pub fn capture_monitors() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
         .collect()
 }
 
-/// All monitors stitched into one image.
-pub fn capture_all() -> Result<RgbaImage, String> {
+/// All monitors stitched into one image, along with the monitor list read
+/// for the capture so callers do not have to enumerate monitors again.
+pub fn capture_all_with_monitors() -> Result<(RgbaImage, Vec<MonitorInfo>), String> {
     let frames = capture_monitors()?;
     let tiles: Vec<Tile<'_>> = frames
         .iter()
@@ -107,16 +108,30 @@ pub fn capture_all() -> Result<RgbaImage, String> {
             image,
         })
         .collect();
-    stitch(&tiles).ok_or_else(|| "no monitors found".into())
+    let image = stitch(&tiles).ok_or_else(|| "no monitors found".to_owned())?;
+    let monitors = frames.into_iter().map(|(info, _)| info).collect();
+    Ok((image, monitors))
 }
 
-/// One monitor, by its index in [`monitors`].
-pub fn capture_monitor(index: usize) -> Result<RgbaImage, String> {
+/// All monitors stitched into one image.
+pub fn capture_all() -> Result<RgbaImage, String> {
+    capture_all_with_monitors().map(|(image, _)| image)
+}
+
+/// One monitor, by its index in [`monitors`], along with its [`MonitorInfo`].
+pub fn capture_monitor_with_info(index: usize) -> Result<(RgbaImage, MonitorInfo), String> {
     let monitors = all_monitors()?;
     let monitor = monitors
         .get(index)
         .ok_or_else(|| format!("monitor {} is no longer connected", index + 1))?;
-    monitor_image(monitor, "could not capture the monitor")
+    let image = monitor_image(monitor, "could not capture the monitor")?;
+    let info = monitor_info(index, monitor)?;
+    Ok((image, info))
+}
+
+/// One monitor, by its index in [`monitors`].
+pub fn capture_monitor(index: usize) -> Result<RgbaImage, String> {
+    capture_monitor_with_info(index).map(|(image, _)| image)
 }
 
 /// One window by id, including parts covered by other windows where the
@@ -447,21 +462,25 @@ pub fn desktop() -> Desktop {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let own_pid = std::process::id();
+        let Ok(all) = Window::all() else {
+            return Desktop {
+                foreground: Foreground::default(),
+                windows: Vec::new(),
+                active_app: None,
+            };
+        };
         Desktop {
-            foreground: foreground(),
-            windows: windows(),
+            foreground: foreground_from(&all, own_pid),
+            windows: windows_from(&all, own_pid),
             active_app: None,
         }
     }
 }
 
-/// Visible, non-minimized windows, front to back, skipping Grab-it's own.
+/// Visible, non-minimized windows from a pre-fetched `Window::all()` list.
 #[cfg(not(target_os = "macos"))]
-pub fn windows() -> Vec<WindowInfo> {
-    let own_pid = std::process::id();
-    let Ok(all) = Window::all() else {
-        return Vec::new();
-    };
+fn windows_from(all: &[Window], own_pid: u32) -> Vec<WindowInfo> {
     let mut windows: Vec<(i32, WindowInfo)> = all
         .iter()
         .filter(|window| !window.is_minimized().unwrap_or(false))
@@ -491,6 +510,22 @@ pub fn windows() -> Vec<WindowInfo> {
     windows.into_iter().map(|(_, info)| info).collect()
 }
 
+/// The focused window's app and title from a pre-fetched `Window::all()` list.
+#[cfg(not(target_os = "macos"))]
+fn foreground_from(all: &[Window], own_pid: u32) -> Foreground {
+    let focused = all
+        .iter()
+        .find(|window| window.is_focused().unwrap_or(false) && window.pid().ok() != Some(own_pid));
+    let non_empty = |text: String| (!text.is_empty()).then_some(text);
+    match focused {
+        Some(window) => Foreground {
+            app: window.app_name().ok().and_then(non_empty),
+            window_title: window.title().ok().and_then(non_empty),
+        },
+        None => Foreground::default(),
+    }
+}
+
 /// The focused window's app and title, if the platform reports one.
 pub fn foreground() -> Foreground {
     #[cfg(target_os = "macos")]
@@ -499,20 +534,10 @@ pub fn foreground() -> Foreground {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let own_pid = std::process::id();
-        let focused = Window::all().ok().and_then(|all| {
-            all.into_iter().find(|window| {
-                window.is_focused().unwrap_or(false) && window.pid().ok() != Some(own_pid)
-            })
-        });
-        let non_empty = |text: String| (!text.is_empty()).then_some(text);
-        match focused {
-            Some(window) => Foreground {
-                app: window.app_name().ok().and_then(non_empty),
-                window_title: window.title().ok().and_then(non_empty),
-            },
-            None => Foreground::default(),
-        }
+        let Ok(all) = Window::all() else {
+            return Foreground::default();
+        };
+        foreground_from(&all, std::process::id())
     }
 }
 
@@ -603,14 +628,17 @@ mod mac {
     use crate::capture::Rect;
 
     /// The value under `key`, or null when the window has none.
-    fn value(dictionary: &CFDictionary, key: &str) -> *const c_void {
-        let key = CFString::from_str(key);
-        let key_ref = key.as_ref() as *const CFString;
+    fn value(dictionary: &CFDictionary, key: &CFString) -> *const c_void {
+        let key_ref = key as *const CFString;
         // SAFETY: `key_ref` is a live CFString, as CFDictionary keys are.
         unsafe { dictionary.value(key_ref.cast()) }
     }
 
-    fn number<T: Default>(dictionary: &CFDictionary, key: &str, kind: CFNumberType) -> Option<T> {
+    fn number<T: Default>(
+        dictionary: &CFDictionary,
+        key: &CFString,
+        kind: CFNumberType,
+    ) -> Option<T> {
         let number = value(dictionary, key) as *const CFNumber;
         if number.is_null() {
             return None;
@@ -622,11 +650,11 @@ mod mac {
         read.then_some(out)
     }
 
-    fn int(dictionary: &CFDictionary, key: &str) -> Option<i32> {
+    fn int(dictionary: &CFDictionary, key: &CFString) -> Option<i32> {
         number(dictionary, key, CFNumberType::IntType)
     }
 
-    fn string(dictionary: &CFDictionary, key: &str) -> String {
+    fn string(dictionary: &CFDictionary, key: &CFString) -> String {
         let string = value(dictionary, key) as *const CFString;
         if string.is_null() {
             return String::new();
@@ -635,8 +663,8 @@ mod mac {
         unsafe { (*string).to_string() }
     }
 
-    fn bounds(dictionary: &CFDictionary) -> Option<CGRect> {
-        let bounds = value(dictionary, "kCGWindowBounds") as *const CFDictionary;
+    fn bounds(dictionary: &CFDictionary, key: &CFString) -> Option<CGRect> {
+        let bounds = value(dictionary, key) as *const CFDictionary;
         if bounds.is_null() {
             return None;
         }
@@ -656,10 +684,20 @@ mod mac {
         ) else {
             return Vec::new();
         };
-        let mut listed = Vec::new();
+        let key_sharing = CFString::from_str("kCGWindowSharingState");
+        let key_number = CFString::from_str("kCGWindowNumber");
+        let key_bounds = CFString::from_str("kCGWindowBounds");
+        let key_owner = CFString::from_str("kCGWindowOwnerName");
+        let key_name = CFString::from_str("kCGWindowName");
+        let key_pid = CFString::from_str("kCGWindowOwnerPID");
+        let key_layer = CFString::from_str("kCGWindowLayer");
+        let key_alpha = CFString::from_str("kCGWindowAlpha");
+
+        let count = windows.count();
+        let mut listed = Vec::with_capacity(count as usize);
         // Whether each owner is an app, looked up once per process.
         let mut apps: HashMap<i32, bool> = HashMap::new();
-        for i in 0..windows.count() {
+        for i in 0..count {
             // SAFETY: `i` is within the array, whose items are dictionaries.
             let dictionary = unsafe { windows.value_at_index(i) } as *const CFDictionary;
             if dictionary.is_null() {
@@ -667,19 +705,21 @@ mod mac {
             }
             // SAFETY: not null, and kept alive by `windows`.
             let dictionary = unsafe { &*dictionary };
-            if int(dictionary, "kCGWindowSharingState") == Some(0) {
+            if int(dictionary, &key_sharing) == Some(0) {
                 continue;
             }
-            let (Some(id), Some(rect)) = (int(dictionary, "kCGWindowNumber"), bounds(dictionary))
-            else {
+            let (Some(id), Some(rect)) = (
+                int(dictionary, &key_number),
+                bounds(dictionary, &key_bounds),
+            ) else {
                 continue;
             };
-            let app_name = string(dictionary, "kCGWindowOwnerName");
-            let title = string(dictionary, "kCGWindowName");
+            let app_name = string(dictionary, &key_owner);
+            let title = string(dictionary, &key_name);
             if title == "StatusIndicator" && app_name == "Window Server" {
                 continue;
             }
-            let pid = int(dictionary, "kCGWindowOwnerPID").unwrap_or(-1);
+            let pid = int(dictionary, &key_pid).unwrap_or(-1);
             let is_app = pid >= 0
                 && *apps.entry(pid).or_insert_with(|| {
                     NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some()
@@ -687,9 +727,8 @@ mod mac {
             listed.push(ListedWindow {
                 id: id as u32,
                 pid: pid as u32,
-                layer: int(dictionary, "kCGWindowLayer").unwrap_or(0),
-                alpha: number(dictionary, "kCGWindowAlpha", CFNumberType::DoubleType)
-                    .unwrap_or(1.0),
+                layer: int(dictionary, &key_layer).unwrap_or(0),
+                alpha: number(dictionary, &key_alpha, CFNumberType::DoubleType).unwrap_or(1.0),
                 app_name,
                 title,
                 rect: Rect {

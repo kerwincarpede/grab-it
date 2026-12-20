@@ -12,12 +12,18 @@
 //!
 //! Sizes are in points, times the monitor's scale factor in pixels.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use image::RgbaImage;
 
-use crate::input::{self, InputEvent, InputKind};
+use crate::{
+    input::{self, InputEvent, InputKind},
+    pointer::div255,
+};
 
 /// How long a click ring takes to fade out.
 pub const RING_FADE: Duration = Duration::from_millis(500);
@@ -47,6 +53,14 @@ const LABEL_OPACITY: f32 = 0.8;
 const LABEL_TEXT_COLOUR: [u8; 3] = [255, 255, 255];
 
 static FONT: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold-keys.ttf");
+
+/// Parsed keystroke font, cached for the life of the process.
+fn cached_font() -> Option<&'static FontRef<'static>> {
+    static PARSED: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
+    PARSED
+        .get_or_init(|| FontRef::try_from_slice(FONT).ok())
+        .as_ref()
+}
 
 /// How opaque a ring is `age` after its click: from 1 down to 0 over
 /// [`RING_FADE`], then None, when it is gone.
@@ -82,6 +96,21 @@ struct Label {
     at: Instant,
 }
 
+/// Pre-rasterized keystroke label bitmap (premultiplied RGBA) cached across
+/// consecutive frames so text shaping, rounded-rect SDF and glyph outlining
+/// run once per keystroke change instead of 60 times a second.
+struct CachedLabel {
+    text: String,
+    frame_size: (u32, u32),
+    scale_bits: u32,
+    left: i64,
+    top: i64,
+    width: u32,
+    height: u32,
+    /// Premultiplied `[r, g, b, a]` per pixel, row-major.
+    pixels: Vec<[u8; 4]>,
+}
+
 /// What is drawn over the frames of one recording.
 pub struct Overlays {
     input: Option<input::Capture>,
@@ -89,6 +118,7 @@ pub struct Overlays {
     scale: f32,
     rings: Vec<Ring>,
     label: Option<Label>,
+    cached_label: Option<CachedLabel>,
 }
 
 impl Overlays {
@@ -99,6 +129,7 @@ impl Overlays {
             scale: 1.0,
             rings: Vec::new(),
             label: None,
+            cached_label: None,
         }
     }
 
@@ -130,7 +161,7 @@ impl Overlays {
     /// Takes in the clicks and keys since the last frame. A click is placed
     /// where the pointer is in this frame, and left out when that is not
     /// known.
-    fn add(&mut self, events: Vec<InputEvent>, pointer: Option<(i32, i32)>) {
+    pub fn add(&mut self, events: Vec<InputEvent>, pointer: Option<(i32, i32)>) {
         for event in events {
             match event.kind {
                 InputKind::Click => {
@@ -149,7 +180,7 @@ impl Overlays {
     }
 
     /// Draws what is still showing at `now` and forgets what has faded.
-    fn draw(&mut self, frame: &mut RgbaImage, now: Instant) {
+    pub fn draw(&mut self, frame: &mut RgbaImage, now: Instant) {
         let scale = self.scale;
         self.rings.retain(|ring| {
             let age = now.saturating_duration_since(ring.at);
@@ -161,8 +192,25 @@ impl Overlays {
         });
         if let Some(label) = &self.label {
             match label_alpha(now.saturating_duration_since(label.at)) {
-                Some(alpha) => draw_label(frame, &label.text, scale, alpha),
-                None => self.label = None,
+                Some(alpha) => {
+                    let frame_size = frame.dimensions();
+                    let scale_bits = scale.to_bits();
+                    let matches = self.cached_label.as_ref().is_some_and(|cached| {
+                        cached.text == label.text
+                            && cached.frame_size == frame_size
+                            && cached.scale_bits == scale_bits
+                    });
+                    if !matches {
+                        self.cached_label = rasterize_label(&label.text, frame_size, scale);
+                    }
+                    if let Some(cached) = &self.cached_label {
+                        blit_cached_label(frame, cached, alpha);
+                    }
+                }
+                None => {
+                    self.label = None;
+                    self.cached_label = None;
+                }
             }
         }
     }
@@ -177,40 +225,91 @@ fn frame_scale(scale_factor: f64) -> f32 {
     }
 }
 
-/// Blends `colour` over one pixel at `alpha`, 0 to 1.
-fn blend(frame: &mut RgbaImage, x: i64, y: i64, colour: [u8; 3], alpha: f32) {
-    if alpha <= 0.0
-        || x < 0
-        || y < 0
-        || x >= i64::from(frame.width())
-        || y >= i64::from(frame.height())
-    {
-        return;
-    }
-    let alpha = alpha.min(1.0);
-    let pixel = frame.get_pixel_mut(x as u32, y as u32);
-    for (channel, value) in colour.iter().enumerate() {
-        let under = f32::from(pixel.0[channel]);
-        pixel.0[channel] = (under + (f32::from(*value) - under) * alpha).round() as u8;
-    }
-    pixel.0[3] = 255;
+/// Blends straight `colour` over one RGBA pixel at integer `alpha` (0..=255).
+#[inline]
+fn blend_pixel(dst: &mut [u8; 4], colour: [u8; 3], alpha: u32) {
+    let inv = 255 - alpha;
+    *dst = [
+        div255(u32::from(dst[0]) * inv + u32::from(colour[0]) * alpha) as u8,
+        div255(u32::from(dst[1]) * inv + u32::from(colour[1]) * alpha) as u8,
+        div255(u32::from(dst[2]) * inv + u32::from(colour[2]) * alpha) as u8,
+        255,
+    ];
 }
 
 /// A ring of `radius` pixels around `centre`, with a faint disc inside.
+/// Exploits 4-way quadrant symmetry so `sqrt` runs at most once for up to
+/// four symmetric pixels, and skips `sqrt` completely inside the inner disc.
 fn draw_ring(frame: &mut RgbaImage, centre: (i32, i32), radius: f32, scale: f32, alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
     let half_width = RING_WIDTH * scale / 2.0;
     let reach = (radius + half_width + 1.0).ceil() as i64;
     let (cx, cy) = (i64::from(centre.0), i64::from(centre.1));
-    for y in cy - reach..=cy + reach {
-        for x in cx - reach..=cx + reach {
-            // From the pixel's centre to the click.
-            let dx = (x - cx) as f32;
-            let dy = (y - cy) as f32;
-            let distance = (dx * dx + dy * dy).sqrt();
-            let line = (half_width + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0);
-            let inside = (radius - distance + 0.5).clamp(0.0, 1.0);
-            let coverage = line * RING_OPACITY + (1.0 - line) * inside * DISC_OPACITY;
-            blend(frame, x, y, RING_COLOUR, coverage * alpha);
+    let (frame_w, frame_h) = (i64::from(frame.width()), i64::from(frame.height()));
+    if cx + reach < 0 || cx - reach >= frame_w || cy + reach < 0 || cy - reach >= frame_h {
+        return;
+    }
+
+    let outer = radius + half_width + 0.5;
+    let outer_sq = outer * outer;
+    let inner = (radius - half_width - 0.5).max(0.0);
+    let inner_sq = inner * inner;
+    let disc_alpha = (DISC_OPACITY * alpha * 255.0).round() as u32;
+    let stride = frame.width() as usize * 4;
+    let raw = frame.as_mut();
+
+    let mut plot = |x: i64, y: i64, a_u32: u32| {
+        if x >= 0 && x < frame_w && y >= 0 && y < frame_h {
+            let off = y as usize * stride + x as usize * 4;
+            let dst: &mut [u8; 4] = (&mut raw[off..off + 4]).try_into().unwrap();
+            blend_pixel(dst, RING_COLOUR, a_u32);
+        }
+    };
+
+    for dy in 0..=reach {
+        let dy_f = dy as f32;
+        let dy_sq = dy_f * dy_f;
+        if dy_sq >= outer_sq {
+            break;
+        }
+        let y_pos = cy + dy;
+        let y_neg = cy - dy;
+        let has_y_pos = y_pos >= 0 && y_pos < frame_h;
+        let has_y_neg = dy != 0 && y_neg >= 0 && y_neg < frame_h;
+        if !has_y_pos && !has_y_neg {
+            continue;
+        }
+        let max_dx = (outer_sq - dy_sq).sqrt().floor() as i64;
+        for dx in 0..=max_dx {
+            let dx_f = dx as f32;
+            let dist_sq = dx_f * dx_f + dy_sq;
+            let a_u32 = if dist_sq <= inner_sq {
+                disc_alpha
+            } else {
+                let distance = dist_sq.sqrt();
+                let line = (half_width + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0);
+                let inside = (radius - distance + 0.5).clamp(0.0, 1.0);
+                let coverage = line * RING_OPACITY + (1.0 - line) * inside * DISC_OPACITY;
+                ((coverage * alpha * 255.0).round() as u32).min(255)
+            };
+            if a_u32 == 0 {
+                continue;
+            }
+            if has_y_pos {
+                plot(cx + dx, y_pos, a_u32);
+                if dx != 0 {
+                    plot(cx - dx, y_pos, a_u32);
+                }
+            }
+            if has_y_neg {
+                plot(cx + dx, y_neg, a_u32);
+                if dx != 0 {
+                    plot(cx - dx, y_neg, a_u32);
+                }
+            }
         }
     }
 }
@@ -262,54 +361,185 @@ fn label_layout(
     ((left, top), (width, height), size)
 }
 
-/// The keystroke label at the bottom centre of `frame`.
-fn draw_label(frame: &mut RgbaImage, text: &str, scale: f32, alpha: f32) {
-    let Ok(font) = FontRef::try_from_slice(FONT) else {
-        return;
-    };
+/// Rasterizes the keystroke label pill and its glyphs once into a premultiplied
+/// RGBA sprite so subsequent frames only need a fast integer blit.
+fn rasterize_label(text: &str, frame_size: (u32, u32), scale: f32) -> Option<CachedLabel> {
+    let font = cached_font()?;
     let ((left, top), (width, height), size) = label_layout(
-        frame.dimensions(),
-        |size| measure(&font, text, size).0,
+        frame_size,
+        |size| measure(font, text, size).0,
         |size| {
-            let (_, ascent, descent) = measure(&font, text, size);
+            let (_, ascent, descent) = measure(font, text, size);
             ascent - descent
         },
         scale,
     );
-    let radius = (LABEL_RADIUS * scale).min(height / 2.0);
-    let half = (width / 2.0, height / 2.0);
-    let centre = (left + half.0, top + half.1);
-    for y in top.floor() as i64..(top + height).ceil() as i64 {
-        for x in left.floor() as i64..(left + width).ceil() as i64 {
-            let pixel = (x as f32 + 0.5, y as f32 + 0.5);
-            let coverage =
-                (0.5 - rounded_rect_distance(pixel, centre, half, radius)).clamp(0.0, 1.0);
-            blend(
-                frame,
-                x,
-                y,
-                LABEL_BACKGROUND,
-                coverage * LABEL_OPACITY * alpha,
-            );
-        }
-    }
+    let bg_x0 = left.floor() as i64;
+    let bg_x1 = (left + width).ceil() as i64;
+    let bg_y0 = top.floor() as i64;
+    let bg_y1 = (top + height).ceil() as i64;
 
     let scaled = font.as_scaled(PxScale::from(size));
     let baseline = top + LABEL_PADDING.1 * scale + scaled.ascent();
-    let mut x = left + LABEL_PADDING.0 * scale;
+    let mut cursor_x = left + LABEL_PADDING.0 * scale;
+    let mut glyphs = Vec::with_capacity(text.len());
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (bg_x0, bg_y0, bg_x1, bg_y1);
     for c in text.chars() {
         let id = scaled.glyph_id(c);
-        let glyph = id.with_scale_and_position(size, point(x, baseline));
-        x += scaled.h_advance(id);
-        let Some(outlined) = font.outline_glyph(glyph) else {
-            continue;
-        };
+        let glyph = id.with_scale_and_position(size, point(cursor_x, baseline));
+        cursor_x += scaled.h_advance(id);
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            min_x = min_x.min(bounds.min.x as i64);
+            min_y = min_y.min(bounds.min.y as i64);
+            max_x = max_x.max(bounds.max.x.ceil() as i64);
+            max_y = max_y.max(bounds.max.y.ceil() as i64);
+            glyphs.push(outlined);
+        }
+    }
+    let sprite_w = (max_x - min_x).max(0) as usize;
+    let sprite_h = (max_y - min_y).max(0) as usize;
+    if sprite_w == 0 || sprite_h == 0 {
+        return None;
+    }
+
+    let mut buf = vec![[0.0f32; 4]; sprite_w * sprite_h];
+    let radius = (LABEL_RADIUS * scale).min(height / 2.0);
+    let half = (width / 2.0, height / 2.0);
+    let centre = (left + half.0, top + half.1);
+    let bg_r = f32::from(LABEL_BACKGROUND[0]);
+    let bg_g = f32::from(LABEL_BACKGROUND[1]);
+    let bg_b = f32::from(LABEL_BACKGROUND[2]);
+    for y in bg_y0..bg_y1 {
+        let sy = (y - min_y) as usize;
+        for x in bg_x0..bg_x1 {
+            let pixel = (x as f32 + 0.5, y as f32 + 0.5);
+            let cov = (0.5 - rounded_rect_distance(pixel, centre, half, radius)).clamp(0.0, 1.0);
+            let a = cov * LABEL_OPACITY;
+            if a > 0.0 {
+                let idx = sy * sprite_w + (x - min_x) as usize;
+                buf[idx] = [bg_r * a, bg_g * a, bg_b * a, a];
+            }
+        }
+    }
+
+    let tx_r = f32::from(LABEL_TEXT_COLOUR[0]);
+    let tx_g = f32::from(LABEL_TEXT_COLOUR[1]);
+    let tx_b = f32::from(LABEL_TEXT_COLOUR[2]);
+    for outlined in glyphs {
         let bounds = outlined.px_bounds();
+        let gx0 = bounds.min.x as i64 - min_x;
+        let gy0 = bounds.min.y as i64 - min_y;
         outlined.draw(|gx, gy, coverage| {
-            let px = bounds.min.x as i64 + i64::from(gx);
-            let py = bounds.min.y as i64 + i64::from(gy);
-            blend(frame, px, py, LABEL_TEXT_COLOUR, coverage * alpha);
+            let a = coverage.clamp(0.0, 1.0);
+            if a <= 0.0 {
+                return;
+            }
+            let sx = gx0 + i64::from(gx);
+            let sy = gy0 + i64::from(gy);
+            if sx < 0 || sy < 0 || sx >= sprite_w as i64 || sy >= sprite_h as i64 {
+                return;
+            }
+            let idx = sy as usize * sprite_w + sx as usize;
+            let inv = 1.0 - a;
+            let dst = &mut buf[idx];
+            dst[0] = dst[0] * inv + tx_r * a;
+            dst[1] = dst[1] * inv + tx_g * a;
+            dst[2] = dst[2] * inv + tx_b * a;
+            dst[3] = dst[3] * inv + a;
         });
+    }
+
+    let pixels = buf
+        .into_iter()
+        .map(|[r, g, b, a]| {
+            [
+                r.clamp(0.0, 255.0).round() as u8,
+                g.clamp(0.0, 255.0).round() as u8,
+                b.clamp(0.0, 255.0).round() as u8,
+                (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ]
+        })
+        .collect();
+
+    Some(CachedLabel {
+        text: text.to_owned(),
+        frame_size,
+        scale_bits: scale.to_bits(),
+        left: min_x,
+        top: min_y,
+        width: sprite_w as u32,
+        height: sprite_h as u32,
+        pixels,
+    })
+}
+
+/// Composites a cached premultiplied RGBA keystroke label onto `frame` at `alpha`.
+fn blit_cached_label(frame: &mut RgbaImage, label: &CachedLabel, alpha: f32) {
+    let alpha_u32 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+    if alpha_u32 == 0 {
+        return;
+    }
+    let (frame_w, frame_h) = (i64::from(frame.width()), i64::from(frame.height()));
+    let x_start = label.left.max(0);
+    let y_start = label.top.max(0);
+    let x_end = (label.left + i64::from(label.width)).min(frame_w);
+    let y_end = (label.top + i64::from(label.height)).min(frame_h);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+    let src_stride = label.width as usize;
+    let dst_stride = frame.width() as usize * 4;
+    let raw = frame.as_mut();
+    let src_x0 = (x_start - label.left) as usize;
+    let dst_x0 = x_start as usize;
+    let count = (x_end - x_start) as usize;
+
+    if alpha_u32 == 255 {
+        for y in y_start..y_end {
+            let src_start = (y - label.top) as usize * src_stride + src_x0;
+            let src_row = &label.pixels[src_start..src_start + count];
+            let dst_start = y as usize * dst_stride + dst_x0 * 4;
+            let dst_row = &mut raw[dst_start..dst_start + count * 4];
+            for (dst, &[sr, sg, sb, sa]) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row) {
+                if sa == 0 {
+                    continue;
+                }
+                let inv = 255 - u32::from(sa);
+                *dst = [
+                    (u32::from(sr) + div255(u32::from(dst[0]) * inv)).min(255) as u8,
+                    (u32::from(sg) + div255(u32::from(dst[1]) * inv)).min(255) as u8,
+                    (u32::from(sb) + div255(u32::from(dst[2]) * inv)).min(255) as u8,
+                    255,
+                ];
+            }
+        }
+    } else {
+        for y in y_start..y_end {
+            let src_start = (y - label.top) as usize * src_stride + src_x0;
+            let src_row = &label.pixels[src_start..src_start + count];
+            let dst_start = y as usize * dst_stride + dst_x0 * 4;
+            let dst_row = &mut raw[dst_start..dst_start + count * 4];
+            for (dst, &[sr, sg, sb, sa]) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row) {
+                if sa == 0 {
+                    continue;
+                }
+                let ea = div255(u32::from(sa) * alpha_u32);
+                if ea == 0 {
+                    continue;
+                }
+                let inv = 255 - ea;
+                let pr = div255(u32::from(sr) * alpha_u32);
+                let pg = div255(u32::from(sg) * alpha_u32);
+                let pb = div255(u32::from(sb) * alpha_u32);
+                *dst = [
+                    (pr + div255(u32::from(dst[0]) * inv)).min(255) as u8,
+                    (pg + div255(u32::from(dst[1]) * inv)).min(255) as u8,
+                    (pb + div255(u32::from(dst[2]) * inv)).min(255) as u8,
+                    255,
+                ];
+            }
+        }
     }
 }
 
@@ -515,5 +745,92 @@ mod tests {
         assert_eq!(frame_scale(0.5), 1.0);
         assert_eq!(frame_scale(f64::NAN), 1.0);
         assert_eq!(frame_scale(9.0), 4.0);
+    }
+
+    #[test]
+    fn draw_ring_matches_brute_force_reference() {
+        let mut fast = RgbaImage::from_pixel(120, 120, Rgba([40, 80, 120, 255]));
+        let mut reference = fast.clone();
+        let centre = (58, 61);
+        let scale = 2.0;
+        let radius = 34.0;
+        let alpha = 0.72;
+        draw_ring(&mut fast, centre, radius, scale, alpha);
+
+        let half_width = RING_WIDTH * scale / 2.0;
+        let reach = (radius + half_width + 1.0).ceil() as i64;
+        for y in i64::from(centre.1) - reach..=i64::from(centre.1) + reach {
+            for x in i64::from(centre.0) - reach..=i64::from(centre.0) + reach {
+                if x < 0 || y < 0 || x >= 120 || y >= 120 {
+                    continue;
+                }
+                let dx = (x - i64::from(centre.0)) as f32;
+                let dy = (y - i64::from(centre.1)) as f32;
+                let distance = (dx * dx + dy * dy).sqrt();
+                let line = (half_width + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0);
+                let inside = (radius - distance + 0.5).clamp(0.0, 1.0);
+                let coverage = line * RING_OPACITY + (1.0 - line) * inside * DISC_OPACITY;
+                let a = (coverage * alpha).clamp(0.0, 1.0);
+                if a <= 0.0 {
+                    continue;
+                }
+                let pixel = reference.get_pixel_mut(x as u32, y as u32);
+                for (c, &v) in RING_COLOUR.iter().enumerate() {
+                    let under = f32::from(pixel.0[c]);
+                    pixel.0[c] = (under + (f32::from(v) - under) * a).round() as u8;
+                }
+                pixel.0[3] = 255;
+            }
+        }
+        // Integer quantization of alpha introduces at most ±1 LSB difference.
+        for (a, b) in fast.as_raw().iter().zip(reference.as_raw()) {
+            assert!(a.abs_diff(*b) <= 1, "fast={a} ref={b}");
+        }
+    }
+
+    #[test]
+    fn label_cache_invalidates_on_text_change_and_blits_while_fading() {
+        let start = Instant::now();
+        let mut overlays = Overlays::none();
+        overlays.add(
+            vec![InputEvent {
+                at: start,
+                kind: InputKind::Keys("A".into()),
+                position: None,
+            }],
+            None,
+        );
+        let mut first = black(400, 200);
+        overlays.draw(&mut first, start);
+        let first_changed = changed(&first);
+        assert!(first_changed > 0);
+        assert_eq!(overlays.cached_label.as_ref().unwrap().text, "A");
+
+        // Fading halfway should still draw the label at lower brightness.
+        let mut fading = black(400, 200);
+        overlays.draw(&mut fading, start + LABEL_HOLD + LABEL_FADE / 2);
+        let peak_full = first.pixels().map(|p| p.0[0]).max().unwrap();
+        let peak_fade = fading.pixels().map(|p| p.0[0]).max().unwrap();
+        assert!(
+            peak_fade > 40 && peak_fade < peak_full,
+            "full={peak_full} fade={peak_fade}"
+        );
+
+        // New text invalidates the cached sprite and widens the drawn label.
+        overlays.add(
+            vec![InputEvent {
+                at: start + ms(200),
+                kind: InputKind::Keys("Ctrl Shift Alt 4".into()),
+                position: None,
+            }],
+            None,
+        );
+        let mut wider = black(400, 200);
+        overlays.draw(&mut wider, start + ms(200));
+        assert_eq!(
+            overlays.cached_label.as_ref().unwrap().text,
+            "Ctrl Shift Alt 4"
+        );
+        assert!(changed(&wider) > first_changed);
     }
 }

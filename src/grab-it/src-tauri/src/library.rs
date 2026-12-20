@@ -1320,34 +1320,28 @@ pub struct ScanResult {
     pub refreshed: Vec<PreparedShot>,
 }
 
-/// Reads a capture's meta sidecar and size, and makes its thumbnail if
-/// missing. Touches only files, so it runs without the library lock.
-pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
-    let path = canonical(png);
-    let thumb_path = thumb_path(&path);
-    if !is_edited(&path) {
-        ensure_thumbnail(&path, &thumb_path)?;
-    }
-    let meta = read_meta(&path);
+/// Builds a [`PreparedShot`] for an image capture given its canonical `path`,
+/// thumbnail path, optional sidecar `meta`, pixel `dimensions`, and file size.
+fn build_prepared_shot(
+    path: PathBuf,
+    thumb_path: PathBuf,
+    meta: Option<&CaptureMeta>,
+    (width, height): (u32, u32),
+    bytes: Option<u64>,
+) -> PreparedShot {
     let captured_at = meta
-        .as_ref()
         .and_then(|meta| DateTime::parse_from_rfc3339(&meta.captured_at).ok())
         .map(|time| time.timestamp_millis())
         .unwrap_or_else(|| modified_millis(&path));
-    let (width, height) = match &meta {
-        Some(meta) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
-        _ => image::image_dimensions(&path)?,
-    };
-    let mode = meta.as_ref().and_then(|meta| {
+    let mode = meta.and_then(|meta| {
         serde_json::to_value(meta.mode)
             .ok()
             .and_then(|value| value.as_str().map(str::to_owned))
     });
     let (app, window_title) = meta
-        .map(|meta| (meta.app, meta.window_title))
+        .map(|meta| (meta.app.clone(), meta.window_title.clone()))
         .unwrap_or_default();
-    let bytes = fs::metadata(&path).map(|meta| meta.len()).ok();
-    Ok(PreparedShot {
+    PreparedShot {
         kind: ShotKind::Image,
         path,
         thumb_path,
@@ -1359,7 +1353,57 @@ pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
         height,
         duration_ms: None,
         bytes,
-    })
+    }
+}
+
+/// Prepares a just-saved capture using the in-memory `image` and `meta`,
+/// writing its thumbnail without re-opening or re-decoding the PNG on disk.
+pub(crate) fn prepare_capture_from_image(
+    png: &Path,
+    image: &image::RgbaImage,
+    meta: &CaptureMeta,
+    bytes: u64,
+) -> LibraryResult<PreparedShot> {
+    let path = canonical(png);
+    let thumb_path = thumb_path(&path);
+    if !is_edited(&path) && !thumb_path.is_file() {
+        write_thumbnail_rgba(image, &thumb_path)?;
+    }
+    let dimensions = if meta.width > 0 && meta.height > 0 {
+        (meta.width, meta.height)
+    } else {
+        image.dimensions()
+    };
+    Ok(build_prepared_shot(
+        path,
+        thumb_path,
+        Some(meta),
+        dimensions,
+        Some(bytes),
+    ))
+}
+
+/// Reads a capture's meta sidecar and size, and makes its thumbnail if
+/// missing. Touches only files, so it runs without the library lock.
+pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
+    let path = canonical(png);
+    let thumb_path = thumb_path(&path);
+    if !is_edited(&path) {
+        ensure_thumbnail(&path, &thumb_path)?;
+    }
+    let meta = read_meta(&path);
+    let dimensions = match &meta {
+        Some(meta) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
+        _ => image::image_dimensions(&path)?,
+    };
+    let bytes = fs::metadata(&path).map(|meta| meta.len()).ok();
+    Ok(build_prepared_shot(
+        path,
+        thumb_path,
+        meta.as_ref(),
+        dimensions,
+        bytes,
+    ))
 }
 
 /// Reads a recording's length, size and file size: `duration_ms` when the
@@ -1711,13 +1755,34 @@ pub fn save_thumbnail(
     Ok(())
 }
 
-/// Saves `image`, fitted inside [`THUMB_SIZE`], as the PNG `thumb`.
-fn write_thumbnail(image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
-    let small = if image.width() > THUMB_SIZE || image.height() > THUMB_SIZE {
-        image.thumbnail(THUMB_SIZE, THUMB_SIZE)
+/// Dimensions fitting `(width, height)` inside `max × max`, preserving
+/// aspect ratio (matching `DynamicImage::thumbnail`).
+fn thumbnail_size(width: u32, height: u32, max: u32) -> (u32, u32) {
+    let wratio = f64::from(max) / f64::from(width.max(1));
+    let hratio = f64::from(max) / f64::from(height.max(1));
+    let ratio = f64::min(wratio, hratio);
+    let nw = ((f64::from(width) * ratio).round() as u64).max(1);
+    let nh = ((f64::from(height) * ratio).round() as u64).max(1);
+    if nw > u64::from(u32::MAX) {
+        let ratio = f64::from(u32::MAX) / f64::from(width);
+        (
+            u32::MAX,
+            ((f64::from(height) * ratio).round() as u32).max(1),
+        )
+    } else if nh > u64::from(u32::MAX) {
+        let ratio = f64::from(u32::MAX) / f64::from(height);
+        (((f64::from(width) * ratio).round() as u32).max(1), u32::MAX)
     } else {
-        image.clone()
-    };
+        (nw as u32, nh as u32)
+    }
+}
+
+/// Writes `thumb` atomically by encoding into a unique sibling temp file and
+/// renaming it into place.
+fn write_thumb_atomic(
+    thumb: &Path,
+    encode: impl FnOnce(io::BufWriter<fs::File>) -> image::ImageResult<()>,
+) -> LibraryResult<()> {
     if let Some(dir) = thumb.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -1730,14 +1795,108 @@ fn write_thumbnail(image: &image::DynamicImage, thumb: &Path) -> LibraryResult<(
         std::process::id(),
         NEXT_TMP.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = small
-        .save_with_format(&tmp, image::ImageFormat::Png)
+    let written = fs::File::create(&tmp)
         .map_err(LibraryError::from)
+        .and_then(|file| encode(io::BufWriter::new(file)).map_err(LibraryError::from))
         .and_then(|()| fs::rename(&tmp, thumb).map_err(LibraryError::from));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+/// Fast streaming box-filter downscaler for RGBA thumbnails, scanning source
+/// rows sequentially into an L1-resident row accumulator instead of calling
+/// `GenericImageView::get_pixel` per source pixel.
+fn box_thumbnail_rgba(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::RgbaImage {
+    let (src_w, src_h) = src.dimensions();
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return image::RgbaImage::new(dst_w.max(1), dst_h.max(1));
+    }
+    let src_raw = src.as_raw();
+    let src_stride = src_w as usize * 4;
+    let dst_w_u = dst_w as usize;
+    let dst_h_u = dst_h as usize;
+
+    let mut x_ranges = Vec::with_capacity(dst_w_u);
+    for dx in 0..dst_w_u {
+        let x0 = dx * src_w as usize / dst_w_u;
+        let x1 = ((dx + 1) * src_w as usize / dst_w_u)
+            .max(x0 + 1)
+            .min(src_w as usize);
+        x_ranges.push((x0, x1));
+    }
+
+    let mut out = Vec::with_capacity(dst_w_u * dst_h_u * 4);
+    let mut accum = vec![[0u32; 4]; dst_w_u];
+    for dy in 0..dst_h_u {
+        let y0 = dy * src_h as usize / dst_h_u;
+        let y1 = ((dy + 1) * src_h as usize / dst_h_u)
+            .max(y0 + 1)
+            .min(src_h as usize);
+        let y_count = (y1 - y0) as u32;
+        accum.fill([0; 4]);
+        for y in y0..y1 {
+            let row = &src_raw[y * src_stride..(y + 1) * src_stride];
+            for (acc, &(x0, x1)) in accum.iter_mut().zip(&x_ranges) {
+                for &[r, g, b, a] in row[x0 * 4..x1 * 4].as_chunks::<4>().0 {
+                    acc[0] += u32::from(r);
+                    acc[1] += u32::from(g);
+                    acc[2] += u32::from(b);
+                    acc[3] += u32::from(a);
+                }
+            }
+        }
+        for (acc, &(x0, x1)) in accum.iter().zip(&x_ranges) {
+            let count = y_count * (x1 - x0) as u32;
+            let half = count / 2;
+            out.extend_from_slice(&[
+                ((acc[0] + half) / count) as u8,
+                ((acc[1] + half) / count) as u8,
+                ((acc[2] + half) / count) as u8,
+                ((acc[3] + half) / count) as u8,
+            ]);
+        }
+    }
+    image::RgbaImage::from_raw(dst_w, dst_h, out).expect("buffer size matches dst_w * dst_h * 4")
+}
+
+/// Saves an RGBA `image`, fitted inside [`THUMB_SIZE`], as the PNG `thumb`.
+fn write_thumbnail_rgba(image: &image::RgbaImage, thumb: &Path) -> LibraryResult<()> {
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+    let resized;
+    let small = if image.width() > THUMB_SIZE || image.height() > THUMB_SIZE {
+        let (nw, nh) = thumbnail_size(image.width(), image.height(), THUMB_SIZE);
+        resized = box_thumbnail_rgba(image, nw, nh);
+        &resized
+    } else {
+        image
+    };
+    write_thumb_atomic(thumb, |mut writer| {
+        PngEncoder::new(&mut writer).write_image(
+            small.as_raw(),
+            small.width(),
+            small.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
+        io::Write::flush(&mut writer).map_err(image::ImageError::IoError)
+    })
+}
+
+/// Saves `image`, fitted inside [`THUMB_SIZE`], as the PNG `thumb`.
+fn write_thumbnail(image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
+    if let image::DynamicImage::ImageRgba8(rgba) = image {
+        return write_thumbnail_rgba(rgba, thumb);
+    }
+    let small = if image.width() > THUMB_SIZE || image.height() > THUMB_SIZE {
+        image.thumbnail(THUMB_SIZE, THUMB_SIZE)
+    } else {
+        image.clone()
+    };
+    write_thumb_atomic(thumb, |mut writer| {
+        small.write_with_encoder(image::codecs::png::PngEncoder::new(&mut writer))?;
+        io::Write::flush(&mut writer).map_err(image::ImageError::IoError)
+    })
 }
 
 fn read_meta(png: &Path) -> Option<CaptureMeta> {
@@ -2211,6 +2370,19 @@ impl LibraryState {
         self.lock().insert(&prepared)
     }
 
+    /// Adds a just-saved capture without re-reading the PNG or meta sidecar
+    /// from disk.
+    pub(crate) fn add_capture_image(
+        &self,
+        png: &Path,
+        image: &image::RgbaImage,
+        meta: &CaptureMeta,
+        bytes: u64,
+    ) -> LibraryResult<Shot> {
+        let prepared = prepare_capture_from_image(png, image, meta, bytes)?;
+        self.lock().insert(&prepared)
+    }
+
     /// Copies a shot beside itself (see [`Library::copy_target`]) with its
     /// sidecars and thumbnail, and adds the copy, with the original's tags
     /// and notes. Files are copied without the lock, so a long recording
@@ -2300,12 +2472,7 @@ pub fn rescan_now(app: &AppHandle, save_folder: &Path) {
     }
 }
 
-/// Adds a just-saved capture to the library.
-pub fn record_capture(app: &AppHandle, png: &Path) {
-    let Some(state) = app.try_state::<LibraryState>() else {
-        return;
-    };
-    let result = state.add_capture(png);
+fn finish_record_capture(app: &AppHandle, png: &Path, result: LibraryResult<Shot>) {
     match result {
         Ok(_) => {
             let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
@@ -2317,6 +2484,29 @@ pub fn record_capture(app: &AppHandle, png: &Path) {
             png.display()
         ),
     }
+}
+
+/// Adds a just-saved capture to the library, reusing the in-memory `image`
+/// and `meta` so the PNG is not decoded back from disk.
+pub(crate) fn record_capture_image(
+    app: &AppHandle,
+    png: &Path,
+    image: &image::RgbaImage,
+    meta: &CaptureMeta,
+    bytes: u64,
+) {
+    let Some(state) = app.try_state::<LibraryState>() else {
+        return;
+    };
+    finish_record_capture(app, png, state.add_capture_image(png, image, meta, bytes));
+}
+
+/// Adds a just-saved capture to the library.
+pub fn record_capture(app: &AppHandle, png: &Path) {
+    let Some(state) = app.try_state::<LibraryState>() else {
+        return;
+    };
+    finish_record_capture(app, png, state.add_capture(png));
 }
 
 /// Adds a just-saved recording, or an export of one, to the library.
@@ -4578,5 +4768,35 @@ mod tests {
             fs::read_to_string(capture::annotations_path(&png)).unwrap(),
             "{}"
         );
+    }
+
+    #[test]
+    fn box_thumbnail_rgba_matches_thumbnail_dimensions_and_preserves_solid_colours() {
+        for &(w, h) in &[
+            (1920, 1080),
+            (3840, 2160),
+            (1080, 1920),
+            (1000, 1000),
+            (100_000, 1),
+            (1, 100_000),
+        ] {
+            let got = thumbnail_size(w, h, THUMB_SIZE);
+            let want =
+                image::DynamicImage::ImageRgba8(image::RgbaImage::new(w.min(4000), h.min(4000)));
+            if w <= 4000 && h <= 4000 {
+                let expected = want.thumbnail(THUMB_SIZE, THUMB_SIZE);
+                assert_eq!(got, (expected.width(), expected.height()), "{w}x{h}");
+            } else {
+                assert!(got.0 >= 1 && got.1 >= 1);
+                assert!(got.0 <= THUMB_SIZE && got.1 <= THUMB_SIZE);
+            }
+        }
+
+        let solid = image::RgbaImage::from_pixel(1920, 1080, image::Rgba([17, 130, 240, 255]));
+        let (tw, th) = thumbnail_size(1920, 1080, THUMB_SIZE);
+        let thumb = box_thumbnail_rgba(&solid, tw, th);
+        assert_eq!(thumb.dimensions(), (400, 225));
+        assert_eq!(thumb.get_pixel(0, 0), &image::Rgba([17, 130, 240, 255]));
+        assert_eq!(thumb.get_pixel(399, 224), &image::Rgba([17, 130, 240, 255]));
     }
 }

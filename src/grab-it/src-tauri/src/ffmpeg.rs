@@ -552,6 +552,9 @@ pub struct Encoder {
     pix_fmt: &'static str,
     /// VA-API takes its frames on the GPU, uploaded from `pix_fmt`.
     vaapi: bool,
+    /// Optional `-preset` argument for encoders whose default is too slow for
+    /// real-time screen recording (e.g. `libx264`).
+    preset: Option<&'static str>,
 }
 
 impl Encoder {
@@ -560,6 +563,7 @@ impl Encoder {
             name,
             pix_fmt,
             vaapi: false,
+            preset: None,
         }
     }
 }
@@ -573,11 +577,18 @@ pub const VAAPI: Encoder = Encoder {
     name: "h264_vaapi",
     pix_fmt: "nv12",
     vaapi: true,
+    preset: None,
 };
 /// x264, the better software encoder. It is GPL, so the LGPL builds
 /// Grab-it downloads leave it out, but most ffmpegs installed from a
-/// package manager have it.
-pub const X264: Encoder = Encoder::new("libx264", "yuv420p");
+/// package manager have it. Uses `veryfast` so real-time 1080p60 recording
+/// keeps up without sacrificing CABAC/subpixel text crispness at target bitrate.
+pub const X264: Encoder = Encoder {
+    name: "libx264",
+    pix_fmt: "yuv420p",
+    vaapi: false,
+    preset: Some("veryfast"),
+};
 /// Cisco's software encoder, in every build Grab-it downloads: the last
 /// resort.
 pub const OPENH264: Encoder = Encoder::new("libopenh264", "yuv420p");
@@ -716,6 +727,10 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     push(&filters.join(","));
     push("-c:v");
     push(encoder.name);
+    if let Some(preset) = encoder.preset {
+        push("-preset");
+        push(preset);
+    }
     push("-b:v");
     push(&spec.bitrate().to_string());
     // A keyframe every two seconds, so players can seek.
@@ -1908,6 +1923,16 @@ At least one output file must be specified";
         assert!(
             vaapi.contains("-vf format=nv12,hwupload -c:v h264_vaapi"),
             "{vaapi}"
+        );
+
+        let x264 = encode_args(X264, &spec, Path::new("clip.mp4"))
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            x264.contains("-c:v libx264 -preset veryfast -b:v"),
+            "{x264}"
         );
     }
 

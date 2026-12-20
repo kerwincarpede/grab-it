@@ -4,7 +4,7 @@
 
 use std::{
     fs, io,
-    io::{BufWriter, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -113,9 +113,16 @@ pub fn clip_rect(rect: Rect, size: (u32, u32)) -> Option<Rect> {
 /// Copies `rect` out of `image`, clipped to its bounds.
 pub fn crop(image: &RgbaImage, rect: Rect) -> Option<RgbaImage> {
     let rect = clip_rect(rect, image.dimensions())?;
-    Some(
-        imageops::crop_imm(image, rect.x as u32, rect.y as u32, rect.width, rect.height).to_image(),
-    )
+    let src_stride = image.width() as usize * 4;
+    let dst_stride = rect.width as usize * 4;
+    let x_offset = rect.x as usize * 4;
+    let src = image.as_raw();
+    let mut out = Vec::with_capacity(dst_stride * rect.height as usize);
+    for row in 0..rect.height as usize {
+        let start = (rect.y as usize + row) * src_stride + x_offset;
+        out.extend_from_slice(&src[start..start + dst_stride]);
+    }
+    RgbaImage::from_raw(rect.width, rect.height, out)
 }
 
 /// Screen pixels as Windows hands them over (blue, green, red, then a byte
@@ -185,11 +192,85 @@ pub fn stitch_layout(tiles: &[Tile<'_>]) -> Option<((u32, u32), Vec<Rect>)> {
     Some((size, places))
 }
 
+/// Copies `src` into `dst` at `(x, y)` row by row, clipping to `dst`'s bounds.
+fn blit_rgba(dst: &mut RgbaImage, src: &RgbaImage, x: i32, y: i32) {
+    let (dst_w, dst_h) = (i64::from(dst.width()), i64::from(dst.height()));
+    let (src_w, src_h) = (i64::from(src.width()), i64::from(src.height()));
+    let (x0, y0) = (i64::from(x), i64::from(y));
+    let start_x = x0.max(0);
+    let start_y = y0.max(0);
+    let end_x = (x0 + src_w).min(dst_w);
+    let end_y = (y0 + src_h).min(dst_h);
+    if end_x <= start_x || end_y <= start_y {
+        return;
+    }
+    let copy_bytes = (end_x - start_x) as usize * 4;
+    let src_x_off = (start_x - x0) as usize * 4;
+    let dst_x_off = start_x as usize * 4;
+    let src_stride = src.width() as usize * 4;
+    let dst_stride = dst.width() as usize * 4;
+    let src_raw = src.as_raw();
+    let dst_raw = dst.as_mut();
+    for row in 0..(end_y - start_y) as usize {
+        let sy = (start_y - y0) as usize + row;
+        let dy = start_y as usize + row;
+        let s = sy * src_stride + src_x_off;
+        let d = dy * dst_stride + dst_x_off;
+        dst_raw[d..d + copy_bytes].copy_from_slice(&src_raw[s..s + copy_bytes]);
+    }
+}
+
 /// Joins every monitor's image into one, following the desktop layout.
 /// Gaps between monitors stay transparent.
 pub fn stitch(tiles: &[Tile<'_>]) -> Option<RgbaImage> {
     let (size, places) = stitch_layout(tiles)?;
-    let mut out = RgbaImage::new(size.0.max(1), size.1.max(1));
+    let out_size = (size.0.max(1), size.1.max(1));
+    if tiles.len() == 1 {
+        let tile = &tiles[0];
+        let place = places[0];
+        if place.x == 0
+            && place.y == 0
+            && tile.image.dimensions() == out_size
+            && (place.width, place.height) == out_size
+        {
+            return Some(tile.image.clone());
+        }
+    }
+    // Fast path for side-by-side monitors of identical height covering the full
+    // width without gaps: stream rows directly into a fresh Vec without
+    // zero-filling the entire combined canvas first.
+    if tiles.len() > 1
+        && tiles.iter().zip(&places).all(|(tile, place)| {
+            place.y == 0
+                && place.height == out_size.1
+                && tile.image.dimensions() == (place.width, place.height)
+        })
+    {
+        let mut ordered: Vec<(i32, &RgbaImage)> = places
+            .iter()
+            .zip(tiles)
+            .map(|(place, tile)| (place.x, tile.image))
+            .collect();
+        ordered.sort_by_key(|(x, _)| *x);
+        let mut cursor = 0i32;
+        let contiguous = ordered.iter().all(|(x, image)| {
+            let ok = *x == cursor;
+            cursor = cursor.saturating_add(image.width() as i32);
+            ok
+        }) && cursor as u32 == out_size.0;
+        if contiguous {
+            let mut out = Vec::with_capacity(out_size.0 as usize * out_size.1 as usize * 4);
+            for row in 0..out_size.1 as usize {
+                for (_, image) in &ordered {
+                    let stride = image.width() as usize * 4;
+                    let start = row * stride;
+                    out.extend_from_slice(&image.as_raw()[start..start + stride]);
+                }
+            }
+            return RgbaImage::from_raw(out_size.0, out_size.1, out);
+        }
+    }
+    let mut out = RgbaImage::new(out_size.0, out_size.1);
     for (tile, place) in tiles.iter().zip(places) {
         let resized;
         let image = if tile.image.dimensions() == (place.width, place.height) {
@@ -203,7 +284,7 @@ pub fn stitch(tiles: &[Tile<'_>]) -> Option<RgbaImage> {
             );
             &resized
         };
-        imageops::replace(&mut out, image, i64::from(place.x), i64::from(place.y));
+        blit_rgba(&mut out, image, place.x, place.y);
     }
     Some(out)
 }
@@ -345,6 +426,21 @@ pub fn save_capture(
     )
 }
 
+/// Encodes `image` as a PNG into memory so callers (disk save and macOS
+/// clipboard) can reuse the bytes without encoding twice. Uses `PngEncoder`'s
+/// default (`CompressionType::Fast` with `fdeflate` + `FilterType::Adaptive`),
+/// which minimizes both encode time and output size on desktop screenshots.
+pub(crate) fn encode_png_fast(image: &RgbaImage) -> Result<Vec<u8>, image::ImageError> {
+    let mut bytes = Vec::with_capacity((image.as_raw().len() / 8).max(4096));
+    PngEncoder::new(&mut bytes).write_image(
+        image,
+        image.width(),
+        image.height(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(bytes)
+}
+
 /// [`save_capture`], keeping the mouse `pointer` in `meta.json`.
 pub fn save_capture_with_pointer(
     destination: &SaveDestination,
@@ -355,6 +451,30 @@ pub fn save_capture_with_pointer(
     pointer: Option<CapturedPointer>,
     time: DateTime<Local>,
 ) -> Result<SavedCapture, SaveError> {
+    let (saved, _, _) = save_capture_encoded(
+        destination,
+        image,
+        mode,
+        foreground,
+        scale_factor,
+        pointer,
+        time,
+    )?;
+    Ok(saved)
+}
+
+/// Saves `image` and its `meta.json`, also returning the metadata and encoded
+/// PNG bytes so callers (the Library and clipboard) do not have to re-read
+/// or re-encode the file.
+pub(crate) fn save_capture_encoded(
+    destination: &SaveDestination,
+    image: &RgbaImage,
+    mode: CaptureMode,
+    foreground: &Foreground,
+    scale_factor: Option<f64>,
+    pointer: Option<CapturedPointer>,
+    time: DateTime<Local>,
+) -> Result<(SavedCapture, CaptureMeta, Vec<u8>), SaveError> {
     let meta = CaptureMeta {
         version: 1,
         captured_at: time.to_rfc3339(),
@@ -368,18 +488,13 @@ pub fn save_capture_with_pointer(
     };
     let mut json = serde_json::to_string_pretty(&meta)?;
     json.push('\n');
-    let (path, file) =
+    let png_bytes = encode_png_fast(image)?;
+    let (path, mut file) =
         destination.reserve(ORIGINALS_DIR, &time, foreground.app.as_deref(), "png")?;
     let meta_path = meta_path(&path);
-    let write = || -> Result<(), SaveError> {
-        let mut png = BufWriter::new(file);
-        PngEncoder::new(&mut png).write_image(
-            image,
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
-        png.flush()?;
+    let mut write = || -> Result<(), SaveError> {
+        file.write_all(&png_bytes)?;
+        file.flush()?;
         let mut sidecar = fs::File::options()
             .write(true)
             .create_new(true)
@@ -395,7 +510,7 @@ pub fn save_capture_with_pointer(
         let _ = fs::remove_file(&path);
         return Err(err);
     }
-    Ok(SavedCapture { path, meta_path })
+    Ok((SavedCapture { path, meta_path }, meta, png_bytes))
 }
 
 #[cfg(test)]
@@ -698,5 +813,92 @@ mod tests {
         .unwrap();
         let text = fs::read_to_string(&saved.meta_path).unwrap();
         assert!(!text.contains("pointer"), "{text}");
+    }
+
+    #[test]
+    fn crop_matches_imageops_crop_imm() {
+        let image = RgbaImage::from_fn(20, 15, |x, y| {
+            Rgba([(x * 11) as u8, (y * 13) as u8, (x + y) as u8, 255])
+        });
+        let r = rect(3, 4, 10, 7);
+        let fast = crop(&image, r).unwrap();
+        let reference = imageops::crop_imm(&image, 3, 4, 10, 7).to_image();
+        assert_eq!(fast, reference);
+    }
+
+    #[test]
+    fn stitch_fast_paths_and_gap_fallback_preserve_pixels() {
+        let left = RgbaImage::from_fn(4, 3, |x, y| Rgba([10 + x as u8, y as u8, 1, 255]));
+        let right = RgbaImage::from_fn(4, 3, |x, y| Rgba([50 + x as u8, y as u8, 2, 255]));
+
+        // Single unscaled tile fast path.
+        let single = stitch(&[Tile {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 3,
+            image: &left,
+        }])
+        .unwrap();
+        assert_eq!(single, left);
+
+        // Contiguous side-by-side monitors (passed out of order).
+        let dual = stitch(&[
+            Tile {
+                x: 4,
+                y: 0,
+                width: 4,
+                height: 3,
+                image: &right,
+            },
+            Tile {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 3,
+                image: &left,
+            },
+        ])
+        .unwrap();
+        assert_eq!(dual.dimensions(), (8, 3));
+        assert_eq!(dual.get_pixel(1, 2), left.get_pixel(1, 2));
+        assert_eq!(dual.get_pixel(5, 2), right.get_pixel(1, 2));
+
+        // Non-contiguous monitors with a gap fall back to transparent canvas.
+        let gapped = stitch(&[
+            Tile {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 3,
+                image: &left,
+            },
+            Tile {
+                x: 6,
+                y: 0,
+                width: 4,
+                height: 3,
+                image: &right,
+            },
+        ])
+        .unwrap();
+        assert_eq!(gapped.dimensions(), (10, 3));
+        assert_eq!(gapped.get_pixel(4, 0), &Rgba([0, 0, 0, 0]));
+        assert_eq!(gapped.get_pixel(7, 1), right.get_pixel(1, 1));
+    }
+
+    #[test]
+    fn blit_rgba_clips_negative_and_overflowing_offsets() {
+        let mut dst = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 255]));
+        let src = RgbaImage::from_fn(3, 3, |x, y| Rgba([x as u8 + 1, y as u8 + 1, 9, 255]));
+        blit_rgba(&mut dst, &src, -1, -1);
+        assert_eq!(dst.get_pixel(0, 0), &Rgba([2, 2, 9, 255]));
+        assert_eq!(dst.get_pixel(1, 1), &Rgba([3, 3, 9, 255]));
+        assert_eq!(dst.get_pixel(2, 2), &Rgba([0, 0, 0, 255]));
+        // Completely off-canvas does nothing.
+        let before = dst.clone();
+        blit_rgba(&mut dst, &src, 10, 10);
+        blit_rgba(&mut dst, &src, -10, -10);
+        assert_eq!(dst, before);
     }
 }

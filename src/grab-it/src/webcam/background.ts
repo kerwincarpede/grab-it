@@ -84,7 +84,10 @@ export function startSegmenting(
         sent.height = height;
       }
       sentContext!.drawImage(video, 0, 0, width, height);
-      smallContext!.drawImage(video, 0, 0, MASK_SIZE, MASK_SIZE);
+      // Downscale from `sent` rather than reading `video` again: guarantees
+      // the mask matches the exact frame composited later and avoids decoding
+      // the video frame twice.
+      smallContext!.drawImage(sent, 0, 0, MASK_SIZE, MASK_SIZE);
       frame = smallContext!.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data;
     } catch (err) {
       fail(err);

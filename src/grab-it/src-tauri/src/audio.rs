@@ -158,11 +158,26 @@ impl<W: Write + Seek> WavWriter<W> {
     }
 
     pub fn write(&mut self, samples: &[i16]) -> io::Result<()> {
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flat_map(|sample| sample.to_le_bytes())
-            .collect();
-        self.write_bytes(&bytes)
+        let mut buf = [0u8; 4096];
+        for chunk in samples.chunks(buf.len() / 2) {
+            for (dst, sample) in buf.as_chunks_mut::<2>().0.iter_mut().zip(chunk) {
+                *dst = sample.to_le_bytes();
+            }
+            self.write_bytes(&buf[..chunk.len() * 2])?;
+        }
+        Ok(())
+    }
+
+    /// Writes `sample_count` zero 16-bit samples without heap allocation.
+    pub fn write_silence(&mut self, sample_count: usize) -> io::Result<()> {
+        const ZEROS: [u8; 4096] = [0u8; 4096];
+        let mut remaining = sample_count.saturating_mul(2);
+        while remaining > 0 {
+            let n = remaining.min(ZEROS.len());
+            self.write_bytes(&ZEROS[..n])?;
+            remaining -= n;
+        }
+        Ok(())
     }
 
     /// Writes samples already in the WAV's little-endian 16-bit form.
@@ -287,15 +302,13 @@ impl Sink {
         let Some(writer) = self.writer.as_mut() else {
             return;
         };
-        let quiet;
-        let samples = if self.muted {
-            quiet = vec![0; samples.len()];
-            &quiet[..]
+        let written = if self.muted {
+            writer.write_silence(samples.len())
         } else {
             self.meter.heard(samples);
-            samples
+            writer.write(samples)
         };
-        match writer.write(samples) {
+        match written {
             Ok(()) => {
                 if silence > 0 {
                     self.holes.push((self.frames, self.frames + silence));

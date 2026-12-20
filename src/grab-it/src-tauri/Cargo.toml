@@ -239,6 +239,11 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 # Each bench needs the `bench` feature, so `cargo clippy --all-targets` and
 # `cargo test` without it skip them.
 [[bench]]
+name = "capture"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
 name = "detect"
 harness = false
 required-features = ["bench"]

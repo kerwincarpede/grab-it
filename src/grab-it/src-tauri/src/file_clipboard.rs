@@ -74,28 +74,41 @@ fn write_guide<E>(
 
 #[cfg(any(target_os = "macos", test))]
 fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .map_err(|err| format!("could not encode the clipboard image: {err}"))?;
-    Ok(bytes.into_inner())
+    crate::capture::encode_png_fast(image)
+        .map_err(|err| format!("could not encode the clipboard image: {err}"))
 }
 
 /// Copies pixels to the clipboard. Call from a worker thread because macOS
 /// waits for the main thread to publish the pasteboard item.
 pub fn copy_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
-    CopySound::Confirm.written(write_image(app, image), || clipboard_sound::confirm(app))
+    copy_image_with_png(app, image, None)
 }
 
-fn write_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
+/// Copies pixels to the clipboard, reusing already-encoded `png` bytes on
+/// macOS when available so the image is not encoded twice.
+pub(crate) fn copy_image_with_png(
+    app: &AppHandle,
+    image: &RgbaImage,
+    png: Option<Vec<u8>>,
+) -> Result<(), String> {
+    CopySound::Confirm.written(write_image(app, image, png), || {
+        clipboard_sound::confirm(app)
+    })
+}
+
+fn write_image(app: &AppHandle, image: &RgbaImage, png: Option<Vec<u8>>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let png = png_bytes(image)?;
+        let png = match png {
+            Some(bytes) => bytes,
+            None => png_bytes(image)?,
+        };
         let tiff = mac::tiff_bytes(&png);
         on_main_thread(app, move || mac::write_image(png, tiff))
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = png;
         let clip = tauri::image::Image::new(image.as_raw(), image.width(), image.height());
         app.clipboard()
             .write_image(&clip)

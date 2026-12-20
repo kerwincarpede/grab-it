@@ -264,9 +264,12 @@ pub struct CssPoint {
 /// Where the recording toolbar would open on `monitor`, as the centre of
 /// its pill in the CSS pixels of an overlay covering that monitor: the
 /// Record overlay's setup toolbar opens centred on the same point.
-pub fn bar_centre_on(app: &AppHandle, monitor: &MonitorInfo) -> Option<CssPoint> {
-    let monitors = app.available_monitors().ok()?;
-    let found = monitor_for(monitor, &monitors)?;
+fn bar_centre_in(
+    app: &AppHandle,
+    monitor: &MonitorInfo,
+    monitors: &[tauri::Monitor],
+) -> Option<CssPoint> {
+    let found = monitor_for(monitor, monitors)?;
     let display = display_of(found);
     let size = pill_size(app, &display);
     let spot = memory(app).spots.get(&display.key).copied();
@@ -276,14 +279,18 @@ pub fn bar_centre_on(app: &AppHandle, monitor: &MonitorInfo) -> Option<CssPoint>
     Some(CssPoint { x, y })
 }
 
-/// Whether the pointer is on `monitor`. Where the pointer cannot be read,
-/// the primary monitor counts as the one it is on.
-pub fn pointer_on(app: &AppHandle, monitor: &MonitorInfo) -> bool {
-    let Ok(pointer) = app.cursor_position() else {
+/// Whether the pointer is on `monitor`, using pre-fetched `cursor` and
+/// `monitors` so multi-monitor lookups do not re-query the OS per display.
+pub(crate) fn pointer_on_with(
+    app: &AppHandle,
+    monitor: &MonitorInfo,
+    cursor: Option<(f64, f64)>,
+    monitors: &[tauri::Monitor],
+) -> bool {
+    let Some(pointer) = cursor else {
         return monitor.is_primary;
     };
-    let monitors = app.available_monitors().unwrap_or_default();
-    let Some(found) = monitor_for(monitor, &monitors) else {
+    let Some(found) = monitor_for(monitor, monitors) else {
         return monitor.is_primary;
     };
     let area = Area {
@@ -292,7 +299,28 @@ pub fn pointer_on(app: &AppHandle, monitor: &MonitorInfo) -> bool {
         width: found.size().width,
         height: found.size().height,
     };
-    holds_pointer(app, (pointer.x, pointer.y), area, found.scale_factor())
+    holds_pointer(app, pointer, area, found.scale_factor())
+}
+
+/// Both `pointer_here` and `bar_centre` for an overlay on `monitor`, reading
+/// the monitor list once instead of twice.
+pub(crate) fn overlay_placement(
+    app: &AppHandle,
+    monitor: &MonitorInfo,
+) -> (bool, Option<CssPoint>) {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let cursor = app.cursor_position().ok().map(|p| (p.x, p.y));
+    let pointer_here = pointer_on_with(app, monitor, cursor, &monitors);
+    let bar_centre = bar_centre_in(app, monitor, &monitors);
+    (pointer_here, bar_centre)
+}
+
+/// Whether the pointer is on `monitor`. Where the pointer cannot be read,
+/// the primary monitor counts as the one it is on.
+pub fn pointer_on(app: &AppHandle, monitor: &MonitorInfo) -> bool {
+    let cursor = app.cursor_position().ok().map(|p| (p.x, p.y));
+    let monitors = app.available_monitors().unwrap_or_default();
+    pointer_on_with(app, monitor, cursor, &monitors)
 }
 
 /// macOS gives the pointer in pixels at the main display's scale, and each

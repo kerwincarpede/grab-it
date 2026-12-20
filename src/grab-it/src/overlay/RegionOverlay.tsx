@@ -676,7 +676,8 @@ function RegionOverlay() {
     };
   }, []);
 
-  const view = viewport();
+  const { width: viewWidth, height: viewHeight } = viewport();
+  const view = useMemo(() => ({ width: viewWidth, height: viewHeight }), [viewWidth, viewHeight]);
 
   // The overlay bench (`#/overlay?bench`): once the image is painted, replay
   // a hover and a drag. Off, `setupBench` resolves false having called nothing.
@@ -737,6 +738,7 @@ function RegionOverlay() {
   // the pointer came near it. Only an error brings it back.
   const [hintGone, setHintGone] = useState(false);
   const hint = useRef<HTMLDivElement>(null);
+  const hintRect = useRef<Box | null>(null);
   const fadesHint = regionCapture && !hintGone;
   useEffect(() => {
     if (!fadesHint || !shown) return;
@@ -1140,26 +1142,28 @@ function RegionOverlay() {
   }
 
   function onMouseMove(event: MouseEvent) {
-    setPointerOn(true);
     // Over a toolbar the pointer stands for where it last rested, so the
     // main button acts on the window or pixel pointed at, not on what lies
     // under the toolbar or what the pointer crossed on its way there.
     if (!drag && !grab && !gripping && onToolbar(event)) {
       // The loupe and crosshair go while the pointer is on the toolbar.
+      setPointerOn(true);
       setOverBar(true);
       trail.current = reachedToolbar(trail.current, event.timeStamp);
       const target = pointedAt(trail.current);
       if (target) setPointer(target);
       return;
     }
-    setOverBar(false);
     const point = pointOf(event);
     trail.current = movedTo(trail.current, point, event.timeStamp);
-    if (fadesHint && hint.current) {
-      const { left, top, width, height } = hint.current.getBoundingClientRect();
-      if (distanceTo({ x: left, y: top, width, height }, point) <= HINT_NEAR) setHintGone(true);
+    let hideHint = false;
+    if (fadesHint && hintRect.current) {
+      if (distanceTo(hintRect.current, point) <= HINT_NEAR) hideHint = true;
     }
     const follow = () => {
+      setPointerOn(true);
+      setOverBar(false);
+      if (hideHint) setHintGone(true);
       if (gripping) setSetupAt(gripped(gripping, point));
       if (grab) setPicked(grabbed(grab, point, event.shiftKey));
       if (drag) {
@@ -1424,6 +1428,32 @@ function RegionOverlay() {
         : HINTS[intent]);
   // What the hint shows: a change of line or keys folds it to its new width.
   const hintMode = [hintText, allInOne, source, held !== null, canDrag].join("|");
+
+  // Cache the hint's bounding box whenever it appears, moves or finishes
+  // folding, avoiding forced layout reads on every pointer move while
+  // `fadesHint` is on.
+  useLayoutEffect(() => {
+    const element = hint.current;
+    if (!fadesHint || !showHint || !element) {
+      hintRect.current = null;
+      return;
+    }
+    const measure = () => {
+      const { left, top: rectTop, width, height } = element.getBoundingClientRect();
+      hintRect.current = { x: left, y: rectTop, width, height };
+    };
+    measure();
+    element.addEventListener("transitionend", measure);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function") {
+      observer = new ResizeObserver(measure);
+      observer.observe(element);
+    }
+    return () => {
+      element.removeEventListener("transitionend", measure);
+      observer?.disconnect();
+    };
+  }, [fadesHint, showHint, hintMode, hintAt.top, hintAt.left, view.width, view.height]);
 
   // Measured once laid out: the panel's height follows its text and its
   // place follows the held area.

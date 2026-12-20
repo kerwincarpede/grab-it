@@ -76,14 +76,21 @@ mod ipc_tests;
 pub mod bench {
     use std::path::{Path, PathBuf};
 
-    pub use crate::capture::{CaptureMode, Foreground};
+    pub use crate::capture::{CaptureMode, Foreground, Rect, Tile, bgra_to_rgba, crop, stitch};
     pub use crate::codes::decode as decode_codes;
     pub use crate::faces::Faces;
+    pub use crate::ffmpeg::{Video, VideoSpec, X264, video_size};
+    pub use crate::frame_overlays::Overlays;
+    pub use crate::frames::{FrameSource, Grabbed};
+    pub use crate::input::{InputEvent, InputKind};
     pub use crate::library::{
         Library, LibraryResult, PreparedShot, RescanReport, Shot, ShotKind, ensure_thumbnail,
         export_shot, prepare_capture, thumb_path,
     };
     pub use crate::ocr::Ocr;
+    pub use crate::overlay::encode_for_page;
+    pub use crate::pointer::{CursorImage, draw_cursor};
+    pub use crate::record::{Controls as RecordControls, record_gif, record_gif_paced};
     pub use crate::search::SearchQuery;
 
     /// Saves the benchmark's fixture with the default flat layout.
@@ -103,6 +110,36 @@ pub mod bench {
             scale_factor,
             time,
         )
+    }
+
+    /// Saves a capture and prepares its Library entry (including thumbnail),
+    /// matching the hot path of `actions::save`.
+    pub fn save_and_prepare_capture(
+        save_folder: &Path,
+        image: &image::RgbaImage,
+        mode: CaptureMode,
+        foreground: &Foreground,
+        scale_factor: Option<f64>,
+        time: chrono::DateTime<chrono::Local>,
+    ) -> Result<(crate::capture::SavedCapture, PreparedShot), String> {
+        let (saved, meta, png_bytes) = crate::capture::save_capture_encoded(
+            &crate::media::SaveDestination::flat(save_folder),
+            image,
+            mode,
+            foreground,
+            scale_factor,
+            None,
+            time,
+        )
+        .map_err(|err| err.to_string())?;
+        let prepared = crate::library::prepare_capture_from_image(
+            &saved.path,
+            image,
+            &meta,
+            png_bytes.len() as u64,
+        )
+        .map_err(|err| err.to_string())?;
+        Ok((saved, prepared))
     }
 
     /// The OCR models as the app bundles them.

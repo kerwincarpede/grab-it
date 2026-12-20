@@ -314,12 +314,17 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 })
             }
             CaptureJob::Screen => {
-                let foreground = screen::foreground();
-                let scale = monitor_scale(None);
-                let snapshot = pointer::snapshot();
-                screen::capture_all().map(|image| {
+                let (foreground, snapshot, captured) = std::thread::scope(|scope| {
+                    let fg = scope.spawn(screen::foreground);
+                    let snapshot = pointer::snapshot();
+                    let captured = screen::capture_all_with_monitors();
+                    (fg.join().unwrap_or_default(), snapshot, captured)
+                });
+                captured.map(|(image, monitors)| {
+                    let scale = capture::stitched_scale(
+                        monitors.iter().map(|monitor| monitor.scale_factor),
+                    );
                     let pointer = snapshot.as_ref().and_then(|snapshot| {
-                        let monitors = screen::monitors().ok()?;
                         snapshot.place_on_desktop(&monitors, image.dimensions())
                     });
                     finish(
@@ -333,20 +338,22 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 })
             }
             CaptureJob::Monitor(index) => {
-                let foreground = screen::foreground();
-                let scale = monitor_scale(Some(index));
-                let snapshot = pointer::snapshot();
-                screen::capture_monitor(index).map(|image| {
+                let (foreground, snapshot, captured) = std::thread::scope(|scope| {
+                    let fg = scope.spawn(screen::foreground);
+                    let snapshot = pointer::snapshot();
+                    let captured = screen::capture_monitor_with_info(index);
+                    (fg.join().unwrap_or_default(), snapshot, captured)
+                });
+                captured.map(|(image, monitor)| {
                     let pointer = snapshot.as_ref().and_then(|snapshot| {
-                        let monitors = screen::monitors().ok()?;
-                        snapshot.place_on_monitor(monitors.get(index)?, image.dimensions(), None)
+                        snapshot.place_on_monitor(&monitor, image.dimensions(), None)
                     });
                     finish(
                         &app,
                         &image,
                         CaptureMode::Monitor,
                         &foreground,
-                        scale,
+                        Some(monitor.scale_factor),
                         pointer,
                     )
                 })
@@ -444,7 +451,7 @@ fn save(
         pointer,
     } = shot;
     let clip_pointer = pointer.clone().filter(|_| show_pointer);
-    let saved = capture::save_capture_with_pointer(
+    let (saved, meta, png_bytes) = capture::save_capture_encoded(
         &destination,
         image,
         mode,
@@ -454,19 +461,19 @@ fn save(
         Local::now(),
     )
     .map_err(|err| err.to_string())?;
-    crate::library::record_capture(app, &saved.path);
+    crate::library::record_capture_image(app, &saved.path, image, &meta, png_bytes.len() as u64);
     if !copy {
         return Ok((saved, false));
     }
     let drawn;
-    let image = match &clip_pointer {
+    let (image, pre_encoded_png) = match &clip_pointer {
         Some(pointer) => {
             drawn = crate::pointer::with_pointer(image, pointer);
-            &drawn
+            (&drawn, None)
         }
-        None => image,
+        None => (image, Some(png_bytes)),
     };
-    let copied = match crate::file_clipboard::copy_image(app, image) {
+    let copied = match crate::file_clipboard::copy_image_with_png(app, image, pre_encoded_png) {
         Ok(()) => true,
         Err(err) => {
             // The file is saved; a clipboard failure is not worth losing it over.

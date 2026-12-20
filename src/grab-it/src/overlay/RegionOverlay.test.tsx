@@ -3488,5 +3488,29 @@ describe("scrolling capture", () => {
         await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_finish"));
       });
     });
+
+    it("does not force layout reads on pointer moves while hovering or dragging", async () => {
+      mockOverlay({ allInOne: true });
+      render(<RegionOverlay />);
+      const overlay = await ready();
+      const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+      try {
+        // Hover moves over the canvas with the toolbar visible should not measure layout.
+        for (let i = 0; i < 10; i++) {
+          fireEvent.mouseMove(overlay, { clientX: 100 + i * 20, clientY: 120 + i * 10 });
+        }
+        expect(measure).not.toHaveBeenCalled();
+
+        // Dragging a selection should also avoid layout reads on each move.
+        fireEvent.mouseDown(overlay, { button: 0, clientX: 120, clientY: 140 });
+        measure.mockClear();
+        for (let i = 1; i <= 10; i++) {
+          fireEvent.mouseMove(overlay, { clientX: 120 + i * 25, clientY: 140 + i * 15 });
+        }
+        expect(measure).not.toHaveBeenCalled();
+      } finally {
+        measure.mockRestore();
+      }
+    });
   });
 });
