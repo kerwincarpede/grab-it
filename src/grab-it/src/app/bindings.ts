@@ -269,11 +269,11 @@ export const commands = {
 	 */
 	overlayBenchLog: (line: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_bench_log", { line }, options),
 	/**
-	 *  macOS: makes the overlay's window opaque, for the bench's `opaque`
-	 *  switch, to cost WindowServer blending a see-through window. Does nothing
-	 *  elsewhere or without the bench.
+	 *  macOS: marks this overlay's window opaque once its frozen image has been
+	 *  decoded and painted, so WindowServer stops alpha-blending it over the live
+	 *  desktop. Does nothing on other platforms, or when the bench disables it.
 	 */
-	overlayBenchOpaque: (options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_bench_opaque", undefined, options),
+	overlayOpaque: (options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_opaque", undefined, options),
 	/**
 	 *  The page is ready to be shown: on X11 with its frozen image, on Windows
 	 *  as soon as it knows what to show, the frozen screen being on show under
@@ -3290,7 +3290,7 @@ export type MockCommandHandlers = {
     overlayShowToolbar: () => null | Promise<null>,
     overlayBenchConfig: () => string | null | Promise<string | null>,
     overlayBenchLog: (args: { line: string }) => void | Promise<void>,
-    overlayBenchOpaque: () => void | Promise<void>,
+    overlayOpaque: () => null | Promise<null>,
     overlayReady: () => null | Promise<null>,
     overlayFinish: (args: { selection: Selection_Deserialize; choice: Choice_Deserialize | null }) => null | Promise<null>,
     overlayChoose: (args: { choice: Choice_Deserialize }) => null | Promise<null>,
@@ -3486,7 +3486,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "overlay_show_toolbar": return mockCommandHandler(mockHandlers.overlayShowToolbar, "overlay_show_toolbar", args);
             case "overlay_bench_config": return mockCommandHandler(mockHandlers.overlayBenchConfig, "overlay_bench_config", args);
             case "overlay_bench_log": return mockCommandHandler(mockHandlers.overlayBenchLog, "overlay_bench_log", args);
-            case "overlay_bench_opaque": return mockCommandHandler(mockHandlers.overlayBenchOpaque, "overlay_bench_opaque", args);
+            case "overlay_opaque": return mockCommandHandler(mockHandlers.overlayOpaque, "overlay_opaque", args);
             case "overlay_ready": return mockCommandHandler(mockHandlers.overlayReady, "overlay_ready", args);
             case "overlay_finish": return mockCommandHandler(mockHandlers.overlayFinish, "overlay_finish", args);
             case "overlay_choose": return mockCommandHandler(mockHandlers.overlayChoose, "overlay_choose", args);

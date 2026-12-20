@@ -6,7 +6,7 @@
 # Usage: run.sh <label> <switches> [runs]
 #   switches: comma-separated, "" for none. cap60, png, noloupe, nolensdraw,
 #             nodim, noguides, noblend, nobackdrop, noselection, noimage, nohint,
-#             nowillchange, opaque, leak, lazy, raw, probe (see the write-up)
+#             nowillchange, noopaque, leak, lazy, raw, probe (see the write-up)
 # Logs go to $BENCH_OUT (default: $TMPDIR/grab-it-bench).
 set -u
 # A running Grab-it Dev shares the bench's identifier: it would take the

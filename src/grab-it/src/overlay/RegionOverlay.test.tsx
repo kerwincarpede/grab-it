@@ -114,6 +114,7 @@ function mockOverlay(
       remember_cameras: () => null,
       // The overlay always sends every recording setting, so they read back as sent.
       set_recording: ({ recording: sent }) => settings(sent as RecordingSettings),
+      overlay_opaque: () => null,
       overlay_ready: () => null,
       record_bar_remember: () => null,
       overlay_finish: () => null,
@@ -1838,6 +1839,206 @@ describe("RegionOverlay", () => {
 
       expect(screen.getByTestId("overlay-selection")).toHaveTextContent("400 × 400");
     });
+
+    it("marks the window opaque only after the frozen image decodes and paints two frames", async () => {
+      Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
+      const frames: FrameRequestCallback[] = [];
+      let nextFrame = 1;
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+        frames.push(cb);
+        return nextFrame++;
+      });
+      const cancelRaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      let resolveDecode!: () => void;
+      const decodePromise = new Promise<void>((resolve) => {
+        resolveDecode = resolve;
+      });
+      try {
+        const calls = mockOverlay();
+        const { container } = render(<RegionOverlay />);
+        await ready();
+        const image = await waitFor(() => {
+          const found = container.querySelector("img");
+          expect(found).not.toBeNull();
+          return found as HTMLImageElement;
+        });
+        Object.defineProperty(image, "naturalWidth", { value: 2000 });
+        Object.defineProperty(image, "naturalHeight", { value: 1600 });
+        Object.defineProperty(image, "decode", { configurable: true, value: () => decodePromise });
+
+        // Not opaque before load or while decode is still in flight.
+        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+        fireEvent.load(image);
+        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+        expect(frames).toHaveLength(0);
+
+        await act(async () => {
+          resolveDecode();
+          await decodePromise;
+        });
+
+        // After decode, wait two animation frames so WebKit composites the image first.
+        await waitFor(() => expect(frames).toHaveLength(1));
+        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+
+        act(() => {
+          frames.shift()?.(16);
+        });
+        expect(frames).toHaveLength(1);
+        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+
+        act(() => {
+          frames.shift()?.(32);
+        });
+        await waitFor(() => expect(calls.filter((call) => call.cmd === "overlay_opaque")).toHaveLength(1));
+      } finally {
+        raf.mockRestore();
+        cancelRaf.mockRestore();
+        Reflect.deleteProperty(URL, "createObjectURL");
+        Reflect.deleteProperty(URL, "revokeObjectURL");
+      }
+    });
+
+    it("stays transparent if the frozen image fails to decode or has zero size", async () => {
+      Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
+      const frames: FrameRequestCallback[] = [];
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+        frames.push(cb);
+        return frames.length;
+      });
+      try {
+        // Case 1: img.decode() rejects.
+        const calls = mockOverlay();
+        const { container, unmount } = render(<RegionOverlay />);
+        await ready();
+        const image = await waitFor(() => {
+          const found = container.querySelector("img");
+          expect(found).not.toBeNull();
+          return found as HTMLImageElement;
+        });
+        Object.defineProperty(image, "naturalWidth", { value: 2000 });
+        Object.defineProperty(image, "naturalHeight", { value: 1600 });
+        Object.defineProperty(image, "decode", {
+          configurable: true,
+          value: () => Promise.reject(new Error("corrupt bmp")),
+        });
+        fireEvent.load(image);
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(frames).toHaveLength(0);
+        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+        unmount();
+
+        // Case 2: image loads with zero dimensions.
+        const zeroCalls = mockOverlay();
+        const zero = render(<RegionOverlay />);
+        await ready();
+        const zeroImage = await waitFor(() => {
+          const found = zero.container.querySelector("img");
+          expect(found).not.toBeNull();
+          return found as HTMLImageElement;
+        });
+        Object.defineProperty(zeroImage, "naturalWidth", { value: 0 });
+        Object.defineProperty(zeroImage, "naturalHeight", { value: 0 });
+        fireEvent.load(zeroImage);
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(frames).toHaveLength(0);
+        expect(zeroCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+        zero.unmount();
+      } finally {
+        raf.mockRestore();
+        Reflect.deleteProperty(URL, "createObjectURL");
+        Reflect.deleteProperty(URL, "revokeObjectURL");
+      }
+    });
+
+    it("skips marking the window opaque when cancelled or unmounted mid-paint", async () => {
+      Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
+      const frames: FrameRequestCallback[] = [];
+      let nextFrame = 1;
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+        frames.push(cb);
+        return nextFrame++;
+      });
+      const cancelRaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      try {
+        // Case 1: Esc cancels before the first frame fires.
+        const cancelCalls = mockOverlay();
+        const first = render(<RegionOverlay />);
+        await ready();
+        const firstImg = await waitFor(() => {
+          const found = first.container.querySelector("img");
+          expect(found).not.toBeNull();
+          return found as HTMLImageElement;
+        });
+        Object.defineProperty(firstImg, "naturalWidth", { value: 2000 });
+        Object.defineProperty(firstImg, "naturalHeight", { value: 1600 });
+        fireEvent.load(firstImg);
+        await waitFor(() => expect(frames).toHaveLength(1));
+
+        fireEvent.keyDown(window, { key: "Escape" });
+        act(() => {
+          frames.shift()?.(16);
+        });
+        expect(frames).toHaveLength(0);
+        expect(cancelCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+        first.unmount();
+
+        // Case 2: Esc cancels between the first and second frame.
+        const midCancelCalls = mockOverlay();
+        const second = render(<RegionOverlay />);
+        await ready();
+        const secondImg = await waitFor(() => {
+          const found = second.container.querySelector("img");
+          expect(found).not.toBeNull();
+          return found as HTMLImageElement;
+        });
+        Object.defineProperty(secondImg, "naturalWidth", { value: 2000 });
+        Object.defineProperty(secondImg, "naturalHeight", { value: 1600 });
+        fireEvent.load(secondImg);
+        await waitFor(() => expect(frames).toHaveLength(1));
+        act(() => {
+          frames.shift()?.(16);
+        });
+        expect(frames).toHaveLength(1);
+        fireEvent.keyDown(window, { key: "Escape" });
+        act(() => {
+          frames.shift()?.(32);
+        });
+        expect(midCancelCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+        second.unmount();
+
+        // Case 3: unmounting between frames cancels both pending animation frames.
+        const unmountCalls = mockOverlay();
+        const third = render(<RegionOverlay />);
+        await ready();
+        const thirdImg = await waitFor(() => {
+          const found = third.container.querySelector("img");
+          expect(found).not.toBeNull();
+          return found as HTMLImageElement;
+        });
+        Object.defineProperty(thirdImg, "naturalWidth", { value: 2000 });
+        Object.defineProperty(thirdImg, "naturalHeight", { value: 1600 });
+        fireEvent.load(thirdImg);
+        await waitFor(() => expect(frames).toHaveLength(1));
+        act(() => {
+          frames.shift()?.(16);
+        });
+        expect(frames).toHaveLength(1);
+        cancelRaf.mockClear();
+        third.unmount();
+        expect(cancelRaf).toHaveBeenCalledTimes(2);
+        expect(unmountCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+      } finally {
+        raf.mockRestore();
+        cancelRaf.mockRestore();
+        Reflect.deleteProperty(URL, "createObjectURL");
+        Reflect.deleteProperty(URL, "revokeObjectURL");
+      }
+    });
   });
 
   describe("with the frozen image loaded", () => {
@@ -1899,6 +2100,8 @@ describe("RegionOverlay", () => {
 
       await waitFor(() => expect(overlay).toHaveAttribute("data-shown", "true"));
       expect(calls.filter((call) => call.cmd === "overlay_ready")).toHaveLength(1);
+      // Non-instant overlays (X11) are already opaque and never call overlay_opaque.
+      expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
     });
 
     it.each([
@@ -1965,7 +2168,7 @@ describe("RegionOverlay", () => {
       window.location.hash = "#/overlay?windows";
       try {
         Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
-        mockOverlay();
+        const calls = mockOverlay();
         const { container } = render(<RegionOverlay />);
         const overlay = await ready();
         await emit("overlay-revealed");
@@ -1979,8 +2182,12 @@ describe("RegionOverlay", () => {
           expect(img).not.toBeNull();
           return img as HTMLImageElement;
         });
+        Object.defineProperty(image, "naturalWidth", { value: 2000 });
+        Object.defineProperty(image, "naturalHeight", { value: 1600 });
         fireEvent.load(image);
         await waitFor(() => expect(screen.getByTestId("overlay-loupe")).toBeInTheDocument());
+        // Windows overlays keep their native frozen screen underneath and never call overlay_opaque.
+        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
       } finally {
         window.location.hash = "";
       }

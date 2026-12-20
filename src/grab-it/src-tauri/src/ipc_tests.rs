@@ -2855,3 +2855,25 @@ fn recording_waveform_refuses_unknown_sources_and_waits_for_ffmpeg() {
             .contains("ffmpeg is not ready yet")
     );
 }
+
+#[test]
+fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
+    use crate::overlay::OverlayState;
+    let h = Harness::new();
+
+    assert_eq!(h.err("overlay_opaque", json!({})), "no capture in progress");
+
+    // An open session that owns another display rejects a spare or other window.
+    h.app
+        .state::<OverlayState>()
+        .seed_open_session(&["overlay-other"]);
+    assert_eq!(
+        h.err("overlay_opaque", json!({})),
+        "this window is not a capture overlay"
+    );
+
+    // An overlay belonging to the active session succeeds and is idempotent.
+    h.app.state::<OverlayState>().seed_open_session(&[LABEL]);
+    assert_eq!(h.ok("overlay_opaque", json!({})), Value::Null);
+    assert_eq!(h.ok("overlay_opaque", json!({})), Value::Null);
+}

@@ -27,6 +27,7 @@ import {
   overlayHeldElsewhere,
   overlayImage,
   overlayInfo,
+  overlayOpaque,
   overlayReady,
   rememberScrollByHand,
   setupLevel,
@@ -75,7 +76,7 @@ import {
   type Size,
 } from "./geometry";
 import Loupe from "./Loupe";
-import { benchMark, benchOpaque, benchSwitch, runBench, setupBench } from "./bench";
+import { benchMark, benchSwitch, runBench, setupBench } from "./bench";
 import RecordSetup, { ChipMenu, RecordOptionsFields } from "./RecordSetup";
 import ScrollGuide from "./ScrollGuide";
 import { nextGuideEdge, showsGuide, type GuideEdge } from "./guidePlace";
@@ -431,6 +432,8 @@ function RegionOverlay() {
   const [info, setInfo] = useState<OverlayInfo | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
+  // The frozen image decoded with non-zero dimensions, ready to paint on screen.
+  const [imagePainted, setImagePainted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [pointer, setPointer] = useState<Point | null>(null);
@@ -452,6 +455,7 @@ function RegionOverlay() {
   // The pointer is over a toolbar, a chip or their popovers.
   const [overBar, setOverBar] = useState(false);
   const reported = useRef(false);
+  const madeOpaque = useRef(false);
   // All-in-one's toolbar: the mode picked, and the Timer in seconds.
   const [tool, setTool] = useState<Tool>("region");
   const [timer, setTimer] = useState(0);
@@ -679,6 +683,27 @@ function RegionOverlay() {
   const { width: viewWidth, height: viewHeight } = viewport();
   const view = useMemo(() => ({ width: viewWidth, height: viewHeight }), [viewWidth, viewHeight]);
 
+  // macOS (`#/overlay?instant`): the window starts see-through so it can
+  // appear ahead of its frozen image. Wait two animation frames after the
+  // decoded image commits so WebKit has composited it to the screen before
+  // switching the NSWindow to opaque (avoiding a black flash).
+  useEffect(() => {
+    if (!instant || !imagePainted || error !== null || madeOpaque.current) return;
+    let second: number | null = null;
+    const first = requestAnimationFrame(() => {
+      if (done.current) return;
+      second = requestAnimationFrame(() => {
+        if (done.current) return;
+        madeOpaque.current = true;
+        overlayOpaque().catch(() => {});
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      if (second !== null) cancelAnimationFrame(second);
+    };
+  }, [error, imagePainted, instant]);
+
   // The overlay bench (`#/overlay?bench`): once the image is painted, replay
   // a hover and a drag. Off, `setupBench` resolves false having called nothing.
   const root = useRef<HTMLDivElement>(null);
@@ -691,7 +716,6 @@ function RegionOverlay() {
       if (!on) return;
       requestAnimationFrame(() => {
         benchMark("painted");
-        if (benchSwitch("opaque")) void benchOpaque();
         void runBench(target);
       });
     });
@@ -1523,12 +1547,18 @@ function RegionOverlay() {
             const img = event.currentTarget;
             // Decode before asking the backend to show the window.
             benchMark("loaded");
+            let decodedOk = true;
             const decoded = typeof img.decode === "function" ? img.decode() : Promise.resolve();
             decoded
-              .catch(() => {})
+              .catch(() => {
+                decodedOk = false;
+              })
               .finally(() => {
                 benchMark("decoded");
                 setImage(img);
+                if (decodedOk && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setImagePainted(true);
+                }
               });
           }}
         />
