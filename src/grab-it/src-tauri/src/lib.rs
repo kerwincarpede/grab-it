@@ -67,6 +67,8 @@ mod update;
 mod waveform;
 mod webcam;
 mod windows;
+#[cfg(target_os = "linux")]
+mod x11_shm;
 mod zoom;
 
 #[cfg(test)]
@@ -85,7 +87,9 @@ pub mod bench {
         Video, VideoSpec, X264, choose_encoder, executable_name, find_in, system_dirs, video_size,
     };
     pub use crate::frame_overlays::Overlays;
-    pub use crate::frames::{FrameSource, Grabbed};
+    #[cfg(target_os = "linux")]
+    pub use crate::frames::open_without_shm;
+    pub use crate::frames::{FrameSource, Grabbed, open as open_frames};
     pub use crate::input::{InputEvent, InputKind};
     pub use crate::library::{
         Library, LibraryResult, PreparedShot, RescanReport, Shot, ShotKind, ensure_thumbnail,
@@ -96,8 +100,15 @@ pub mod bench {
     pub use crate::pixel_format::{ColorOrder, FrameConverter, NativeFrame, PixelFormat};
     pub use crate::pointer::{CursorImage, draw_cursor};
     pub use crate::record::{Controls as RecordControls, record_gif, record_gif_paced};
+    #[cfg(target_os = "linux")]
+    pub use crate::screen::capture_monitors_xcap;
+    pub use crate::screen::{MonitorInfo, capture_monitor, capture_monitors, monitors};
     pub use crate::screencapturekit::bgra_rows_to_rgba;
     pub use crate::search::SearchQuery;
+    #[cfg(target_os = "linux")]
+    pub use crate::x11_shm::{
+        ByteOrder, DISABLE_SHM_ENV, PixelLayout, X11ShmCapturer, decode_zpixmap,
+    };
 
     /// Saves the benchmark's fixture with the default flat layout.
     pub fn save_capture(

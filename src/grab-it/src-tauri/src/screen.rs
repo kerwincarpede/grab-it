@@ -71,6 +71,13 @@ fn monitor_image(monitor: &Monitor, context: &str) -> Result<RgbaImage, String> 
     if let Some(image) = fixture::stand_in(|| Ok((monitor.width()?, monitor.height()?))) {
         return image.map_err(|e| err(context, e));
     }
+    #[cfg(target_os = "linux")]
+    if crate::x11_shm::should_use()
+        && let Ok(output_id) = monitor.id()
+        && let Ok(image) = crate::x11_shm::capture_output(output_id)
+    {
+        return Ok(image);
+    }
     monitor.capture_image().map_err(|e| err(context, e))
 }
 
@@ -84,7 +91,7 @@ fn window_image(window: &Window, context: &str) -> Result<RgbaImage, String> {
 }
 
 /// Whether the e2e capture fixture should replace real screen reads.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn using_e2e_fixture() -> bool {
     #[cfg(feature = "e2e")]
     {
@@ -94,6 +101,22 @@ fn using_e2e_fixture() -> bool {
     {
         false
     }
+}
+
+/// Captures every monitor directly through xcap without MIT-SHM, used by
+/// benchmarks to compare against [`capture_monitors`] on the same display.
+#[cfg(all(feature = "bench", target_os = "linux"))]
+pub fn capture_monitors_xcap() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
+    all_monitors()?
+        .iter()
+        .enumerate()
+        .map(|(index, monitor)| {
+            let image = monitor
+                .capture_image()
+                .map_err(|e| err("could not capture the screen", e))?;
+            Ok((monitor_info(index, monitor)?, image))
+        })
+        .collect()
 }
 
 /// Every monitor's info and image, captured as close together as possible.
@@ -138,6 +161,22 @@ pub fn capture_monitors() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
                 }
             }
         }
+    }
+    #[cfg(target_os = "linux")]
+    if !using_e2e_fixture()
+        && crate::x11_shm::should_use()
+        && let Ok(output_ids) = monitors
+            .iter()
+            .map(Monitor::id)
+            .collect::<Result<Vec<_>, _>>()
+        && let Ok(images) = crate::x11_shm::capture_outputs(&output_ids)
+    {
+        return monitors
+            .iter()
+            .enumerate()
+            .zip(images)
+            .map(|((index, monitor), image)| Ok((monitor_info(index, monitor)?, image)))
+            .collect();
     }
     monitors
         .iter()
@@ -241,7 +280,7 @@ mod fixture {
     pub const CAPTURE_VAR: &str = "GRAB_IT_E2E_CAPTURE";
 
     /// Whether `GRAB_IT_E2E_CAPTURE` is set to a non-empty path.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn active() -> bool {
         std::env::var_os(CAPTURE_VAR).is_some_and(|path| !path.is_empty())
     }
