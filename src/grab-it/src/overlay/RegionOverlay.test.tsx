@@ -244,12 +244,22 @@ describe("RegionOverlay", () => {
     const outline = screen.getByTestId("overlay-selection");
     expect(outline).toHaveClass("overlay-window");
     expect(outline.style).toMatchObject({ left: "100px", top: "100px", width: "200px", height: "150px" });
-    // The window keeps the same tint as the rest: nothing cut out or blurred.
+    // The window shows as it is: cut out of the tint, rounded, and not blurred.
     const dim = screen.getByTestId("overlay-dim");
-    expect(dim).toHaveClass("overlay-dim-fill");
-    expect(dim).toBeEmptyDOMElement();
-    expect(dim.style.clipPath).toBe("");
+    expect(pieces(dim, ".overlay-dim-piece")).toEqual([
+      "translate(0px, 0px) scale(1000, 100)",
+      "translate(0px, 250px) scale(1000, 550)",
+      "translate(0px, 100px) scale(100, 150)",
+      "translate(300px, 100px) scale(700, 150)",
+    ]);
+    expect(pieces(dim, ".overlay-dim-corner")).toEqual([
+      "translate(100px, 100px)",
+      "translate(290px, 100px)",
+      "translate(100px, 240px)",
+      "translate(290px, 240px)",
+    ]);
     expect(document.querySelector(".overlay-backdrop")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
     fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
     fireEvent.mouseUp(overlay, { button: 0, clientX: 151, clientY: 150 });
 
@@ -259,6 +269,45 @@ describe("RegionOverlay", () => {
         payload: { selection: { kind: "window", id: 7 }, choice: null },
       }),
     );
+  });
+
+  it("clears the tint and outlines the display while the pointer is over bare desktop", async () => {
+    mockOverlay();
+    render(<RegionOverlay />);
+    const overlay = await ready();
+    expect(screen.getByTestId("overlay-dim")).toBeInTheDocument();
+
+    fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+    await waitFor(() => expect(screen.queryByTestId("overlay-dim")).not.toBeInTheDocument());
+    expect(screen.getByTestId("overlay-display")).toHaveClass("overlay-screen-frame");
+
+    // Back over a window, only the window is clear.
+    fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
+    await waitFor(() => expect(screen.getByTestId("overlay-dim")).toBeInTheDocument());
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
+
+    // A drag from bare desktop dims around the region as ever.
+    fireEvent.mouseMove(overlay, { clientX: 500, clientY: 400 });
+    expect(screen.queryByTestId("overlay-dim")).not.toBeInTheDocument();
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 500, clientY: 400 });
+    fireEvent.mouseMove(overlay, { clientX: 700, clientY: 500 });
+    expect(pieces(screen.getByTestId("overlay-dim"), ".overlay-dim-piece")).toHaveLength(4);
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["All-in-one", { allInOne: true }],
+    ["Window", { mode: "window" }],
+  ] as const)("keeps the tint over bare desktop in %s", async (_name, options) => {
+    mockOverlay(options);
+    render(<RegionOverlay />);
+    const overlay = await ready();
+
+    fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+    const dim = screen.getByTestId("overlay-dim");
+    expect(dim).toHaveClass("overlay-dim-fill");
+    expect(dim).toBeEmptyDOMElement();
+    expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
   });
 
   it("captures the whole display on a click on bare desktop", async () => {

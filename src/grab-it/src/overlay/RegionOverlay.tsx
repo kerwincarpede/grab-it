@@ -50,6 +50,7 @@ import {
   frameParts,
   fromImagePixels,
   handlePoint,
+  holeCorners,
   HANDLES,
   imageSize,
   isDrag,
@@ -138,6 +139,12 @@ const SCROLL_GUIDE_BOTTOM = 24;
 const SCROLL_GUIDE_TOP_GAP = 8;
 /** How far in from the held area's left edge Image starts here sits, clear of the corner handle. */
 const SCROLL_START_INSET = 16;
+/**
+ * The hovered window's rounded corners, in CSS px. Matches `.overlay-window`
+ * and `.overlay-dim-corner`.
+ */
+const WINDOW_RADIUS = 10;
+
 /** Room Capture & record's toolbar takes, gap included, in CSS px. */
 const TOOLBAR_ROOM = 58;
 /** The toolbar's gap from the bottom edge, when it moves there out of a selection's way. */
@@ -236,7 +243,7 @@ function toImageUrl(bytes: ArrayBuffer): string | null {
   return URL.createObjectURL(new Blob([bytes], { type: imageType(bytes) }));
 }
 
-/** The corners of a box, in the order `frameParts` gives them. */
+/** The corners of a box, in the order `holeCorners` and `frameParts` give them. */
 const CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
 
 interface SelectionFrameProps {
@@ -799,12 +806,16 @@ function RegionOverlay() {
   const framed = dragging ? selection : held;
   const hovered =
     canPickWindow && !dragging && !held && pointer ? topmostAt(pickable, pointer) : undefined;
+  // In Region, the pointer over bare desktop, where a click captures the
+  // whole display: the tint clears from it and its edge is outlined.
+  const overDesktop =
+    regionCapture && canPickWindow && pointer !== null && !hovered && !framed && !drag && !overBar;
+  // What a click captures shows as it is: a hovered window is cut out of
+  // the tint, rounded like the windows, as a selection is.
   const highlight = framed ?? hovered?.box ?? null;
-  // A hovered window keeps the same tint as the rest of the screen and is
-  // only outlined; only a selection is cut out of the tint. On Windows the
-  // scaled WebView can clip stretched tint pieces at its logical size, so
-  // the selection is cut out of a viewport-sized background there.
-  const dimPath = windows && framed ? cutoutPath(framed, view, 0) : undefined;
+  // On Windows the scaled WebView can clip stretched tint pieces at its
+  // logical size. Cut the selection out of a viewport-sized background.
+  const dimPath = windows && highlight ? cutoutPath(highlight, view, framed ? 0 : WINDOW_RADIUS) : undefined;
 
   function cancel() {
     if (done.current) return;
@@ -1492,19 +1503,34 @@ function RegionOverlay() {
           }}
         />
       )}
-      {intent !== "color" && (
+      {intent !== "color" && !overDesktop && (
         // Colours have to be judged as they are, so the colour picker never dims.
         <div
-          // A hole that appears or goes does so at once.
-          key={framed ? "hole" : "whole"}
-          className={windows || !framed ? "overlay-dim overlay-dim-fill" : "overlay-dim"}
+          // A hole that appears or goes does so at once; only a move from
+          // one window to the next glides.
+          key={highlight ? "hole" : "whole"}
+          className={windows || !highlight ? "overlay-dim overlay-dim-fill" : "overlay-dim"}
           data-testid="overlay-dim"
           style={dimPath ? { clipPath: dimPath } : undefined}
         >
-          {!windows && framed && surround(framed, view).map((piece, at) => (
+          {!windows && highlight && surround(highlight, view).map((piece, at) => (
             <span key={at} className="overlay-dim-piece" style={{ transform: stretch(piece) }} />
           ))}
+          {!windows &&
+            highlight &&
+            !framed &&
+            holeCorners(highlight, WINDOW_RADIUS).map((corner, at) => (
+              <span
+                key={at}
+                className="overlay-dim-corner"
+                data-corner={CORNERS[at]}
+                style={{ transform: moveTo(corner) }}
+              />
+            ))}
         </div>
+      )}
+      {overDesktop && (
+        <div className="overlay-screen-frame" data-testid="overlay-display" aria-hidden="true" />
       )}
       {selection && dragging && placement && (
         <SelectionFrame box={selection} label={label ?? ""} placement={placement} />

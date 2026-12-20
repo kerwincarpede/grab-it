@@ -34,11 +34,11 @@ A magnifier follows your pointer. It shows the pixels around it, enlarged, with 
 
 ## Or click a window
 
-A press that barely moves (less than a few pixels) is a click, not a drag. Hovering outlines the window under the pointer; click it to capture that window as it looked when the screen froze. See [Window](/grab-it/capture/window/).
+A press that barely moves (less than a few pixels) is a click, not a drag. Hovering outlines the window under the pointer and lifts the dim from it, so you see exactly what you'll get; click it to capture that window as it looked when the screen froze. See [Window](/grab-it/capture/window/).
 
 ## Or click the desktop
 
-Click anywhere that isn't a window, such as the wallpaper or a desktop icon, to capture the whole display you clicked on, as it looked when the screen froze. Only that display is captured, and it's captured at once, even with the toolbar on.
+When the pointer is over anything that isn't a window, such as the wallpaper or a desktop icon, the dim clears from the whole display and its edge is outlined. Click there to capture the whole display you clicked on, as it looked when the screen froze. Only that display is captured, and it's captured at once, even with the toolbar on.
 
 ## What you get
 

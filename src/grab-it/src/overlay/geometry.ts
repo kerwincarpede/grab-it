@@ -396,7 +396,8 @@ export function toHex(red: number, green: number, blue: number): string {
 
 /**
  * A CSS `clip-path` covering the whole `viewport` except `box`, cut out with
- * rounded corners of `radius`: the tint around a selection on Windows.
+ * rounded corners of `radius`: the tint around a selection or a hovered
+ * window on Windows.
  * The path keeps the same commands for every box, so the browser can
  * animate from one box to the next.
  */
@@ -452,6 +453,18 @@ export function surround(hole: Box | null, viewport: Size): [Box, Box, Box, Box]
     { x: 0, y: bottom, width, height: height - bottom },
     { x: 0, y: top, width: left, height: bottom - top },
     { x: right, y: top, width: width - right, height: bottom - top },
+  ];
+}
+
+/** Where the piece that rounds off each corner of `hole` goes: its top-left. */
+export function holeCorners(hole: Box, radius: number): [Point, Point, Point, Point] {
+  const right = hole.x + hole.width - radius;
+  const bottom = hole.y + hole.height - radius;
+  return [
+    { x: hole.x, y: hole.y },
+    { x: right, y: hole.y },
+    { x: hole.x, y: bottom },
+    { x: right, y: bottom },
   ];
 }
 

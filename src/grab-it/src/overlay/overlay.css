@@ -82,8 +82,14 @@
   background: var(--overlay-dim);
 }
 
+/* Glide between hovered windows when Windows uses a cutout. */
+.overlay[data-dragging="false"][data-selected="false"] .overlay-dim-fill {
+  transition: clip-path 90ms ease-out;
+}
+
 /* Outside Windows, the selection moves four stretched pieces without repainting. */
-.overlay-dim-piece {
+.overlay-dim-piece,
+.overlay-dim-corner {
   position: absolute;
   top: 0;
   left: 0;
@@ -97,7 +103,33 @@
   background: var(--overlay-dim);
 }
 
-.overlay[data-dragging="false"] .overlay-dim-piece {
+/* Rounds off a corner of the hole around a hovered window. 10px: its radius. */
+.overlay-dim-corner {
+  --at: 0 0;
+
+  width: 10px;
+  height: 10px;
+  background: radial-gradient(
+    circle at var(--at),
+    transparent 9.5px,
+    var(--overlay-dim) 10.5px
+  );
+}
+
+.overlay-dim-corner[data-corner="top-left"] {
+  --at: 100% 100%;
+}
+
+.overlay-dim-corner[data-corner="top-right"] {
+  --at: 0 100%;
+}
+
+.overlay-dim-corner[data-corner="bottom-left"] {
+  --at: 100% 0;
+}
+
+.overlay[data-dragging="false"] .overlay-dim-piece,
+.overlay[data-dragging="false"] .overlay-dim-corner {
   transition: transform 90ms ease-out;
 }
 
@@ -314,10 +346,10 @@
 }
 
 /*
- * A hovered window keeps the same tint as the rest of the screen, so
- * nothing looks lifted above the overlay: it only gets a crisp outline in
- * the selection's colour, rounded like the windows themselves. A short
- * glide from one window to the next.
+ * A hovered window is shown as it is, cut out of the tint with no blur, so
+ * it is clear a click captures it: it gets a crisp outline in the
+ * selection's colour, rounded like the windows themselves. A short glide
+ * from one window to the next.
  */
 .overlay-window {
   position: absolute;
@@ -986,7 +1018,9 @@
   .overlay-hint,
   .overlay-toolbar,
   .overlay-tip,
-  .overlay[data-dragging="false"] .overlay-dim-piece {
+  .overlay[data-dragging="false"][data-selected="false"] .overlay-dim-fill,
+  .overlay[data-dragging="false"] .overlay-dim-piece,
+  .overlay[data-dragging="false"] .overlay-dim-corner {
     transition: none;
     animation: none;
   }
@@ -1327,7 +1361,10 @@
   content: "";
 }
 
-/* A whole display picked: outlined just inside its edge. */
+/*
+ * A whole display picked, or about to be by a click on bare desktop in
+ * Region: outlined just inside its edge.
+ */
 .overlay-screen-frame {
   position: absolute;
   inset: 0;

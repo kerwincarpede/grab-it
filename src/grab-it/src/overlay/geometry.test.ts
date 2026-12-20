@@ -13,6 +13,7 @@ import {
   frameParts,
   fromImagePixels,
   handlePoint,
+  holeCorners,
   imagePixelAt,
   imageSize,
   isDrag,
@@ -470,6 +471,17 @@ describe("surround", () => {
       { x: 0, y: 800, width: 1000, height: 0 },
       { x: 0, y: 700, width: 0, height: 100 },
       { x: 150, y: 700, width: 850, height: 100 },
+    ]);
+  });
+});
+
+describe("holeCorners", () => {
+  it("puts a rounding piece inside each corner of the hole", () => {
+    expect(holeCorners({ x: 100, y: 50, width: 300, height: 200 }, 10)).toEqual([
+      { x: 100, y: 50 },
+      { x: 390, y: 50 },
+      { x: 100, y: 240 },
+      { x: 390, y: 240 },
     ]);
   });
 });
