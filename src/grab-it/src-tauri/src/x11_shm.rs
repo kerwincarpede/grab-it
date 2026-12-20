@@ -936,7 +936,7 @@ enum PoolState {
     Uninit,
     Ready {
         display: Option<OsString>,
-        capturer: X11ShmCapturer,
+        capturer: Box<X11ShmCapturer>,
     },
     Unavailable {
         display: Option<OsString>,
@@ -980,7 +980,7 @@ pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
                 Ok(capturer) => {
                     *pool = PoolState::Ready {
                         display: current_display.clone(),
-                        capturer,
+                        capturer: Box::new(capturer),
                     };
                 }
                 Err(ShmError::Unsupported(msg)) => {
@@ -1271,7 +1271,7 @@ mod tests {
             green_mask: 0x000f_fc00,
             blue_mask: 0x0000_03ff,
         };
-        let pixel: u32 = (1023 << 20) | (512 << 10) | 0;
+        let pixel: u32 = (1023 << 20) | (512 << 10);
         let image = decode_zpixmap(&pixel.to_le_bytes(), 1, 1, layout_10bit).unwrap();
         assert_eq!(image.get_pixel(0, 0), &Rgba([255, 128, 0, 255]));
 
@@ -1492,10 +1492,10 @@ mod tests {
     #[test]
     #[ignore = "requires a live X11 display without MIT-SHM (run under Xvfb -extension MIT-SHM)"]
     fn live_x11_falls_back_to_xcap_when_mit_shm_is_unavailable() {
-        assert!(
-            X11ShmCapturer::connect().is_err(),
-            "expected MIT-SHM to be absent on this Xvfb"
-        );
+        if X11ShmCapturer::connect().is_ok() {
+            eprintln!("skipped: this X11 display has MIT-SHM; run under Xvfb -extension MIT-SHM");
+            return;
+        }
         let frozen = crate::screen::capture_monitors().expect("fallback screen::capture_monitors");
         assert!(!frozen.is_empty());
         let region = Rect {
