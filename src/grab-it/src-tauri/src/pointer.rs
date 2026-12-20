@@ -47,37 +47,57 @@ pub struct CursorImage {
     pub argb: Vec<u32>,
 }
 
+/// Exact rounded division by 255 for all `v` in `0..=65025` (`(v + 127) / 255`).
+#[inline]
+pub(crate) fn div255(v: u32) -> u32 {
+    (v + 128 + ((v + 128) >> 8)) >> 8
+}
+
 /// Draws `cursor` over `frame` with its hot spot at `pointer`, in frame
 /// pixels, clipping whatever falls outside the frame.
 pub fn draw_cursor(frame: &mut RgbaImage, cursor: &CursorImage, pointer: (i32, i32)) {
     let left = i64::from(pointer.0) - i64::from(cursor.hot.0);
     let top = i64::from(pointer.1) - i64::from(cursor.hot.1);
-    for cy in 0..cursor.height {
-        let y = top + i64::from(cy);
-        if y < 0 || y >= i64::from(frame.height()) {
-            continue;
-        }
-        for cx in 0..cursor.width {
-            let x = left + i64::from(cx);
-            if x < 0 || x >= i64::from(frame.width()) {
-                continue;
-            }
-            let Some(&argb) = cursor.argb.get((cy * cursor.width + cx) as usize) else {
-                return;
-            };
+    let (frame_w, frame_h) = (i64::from(frame.width()), i64::from(frame.height()));
+    let (cur_w, cur_h) = (i64::from(cursor.width), i64::from(cursor.height));
+    let x_start = left.max(0);
+    let y_start = top.max(0);
+    let x_end = (left + cur_w).min(frame_w);
+    let y_end = (top + cur_h).min(frame_h);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+    let cur_stride = cursor.width as usize;
+    let dst_stride = frame.width() as usize * 4;
+    let cx0 = (x_start - left) as usize;
+    let dx0 = x_start as usize;
+    let count = (x_end - x_start) as usize;
+    let raw = frame.as_mut();
+
+    for y in y_start..y_end {
+        let cy = (y - top) as usize;
+        let src_start = cy * cur_stride + cx0;
+        let Some(src_row) = cursor.argb.get(src_start..src_start + count) else {
+            return;
+        };
+        let dst_start = y as usize * dst_stride + dx0 * 4;
+        let dst_row = &mut raw[dst_start..dst_start + count * 4];
+        for (dst, &argb) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row) {
             let alpha = argb >> 24;
             if alpha == 0 {
                 continue;
             }
-            let source = [(argb >> 16) & 0xff, (argb >> 8) & 0xff, argb & 0xff];
-            let pixel = frame.get_pixel_mut(x as u32, y as u32);
-            for (channel, value) in source.iter().enumerate() {
-                let under = u32::from(pixel.0[channel]);
-                // Premultiplied: the colour already carries its alpha.
-                let blended = value + (under * (255 - alpha) + 127) / 255;
-                pixel.0[channel] = blended.min(255) as u8;
-            }
-            pixel.0[3] = 255;
+            let r = (argb >> 16) & 0xff;
+            let g = (argb >> 8) & 0xff;
+            let b = argb & 0xff;
+            let inv = 255 - alpha;
+            // Premultiplied: the colour already carries its alpha.
+            *dst = [
+                (r + div255(u32::from(dst[0]) * inv)).min(255) as u8,
+                (g + div255(u32::from(dst[1]) * inv)).min(255) as u8,
+                (b + div255(u32::from(dst[2]) * inv)).min(255) as u8,
+                255,
+            ];
         }
     }
 }

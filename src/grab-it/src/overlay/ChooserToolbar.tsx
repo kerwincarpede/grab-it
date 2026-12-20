@@ -158,45 +158,65 @@ function arrowWithinGroup(event: KeyboardEvent<HTMLDivElement>) {
  * the pill's own timing (see `.overlay-mode-label`). The pill goes straight
  * to where the picked button ends up once they finish: as measured now,
  * the labels have only begun to move, and nothing renders again while the
- * pointer rests on the toolbar to correct it. It is measured after every
- * render; `picked` names it for tests and styles.
+ * pointer rests on the toolbar to correct it. Measured when the selection
+ * or layout changes and whenever the group resizes (such as late font
+ * loads or zoom changes), so pointer moves do not force layout reads;
+ * `picked` names it for tests and styles.
  */
-function Slider({ label, picked, children }: { label: string; picked: string | null; children: ReactNode }) {
+function Slider({
+  label,
+  picked,
+  layout,
+  children,
+}: {
+  label: string;
+  picked: string | null;
+  layout?: ToolbarLayout;
+  children: ReactNode;
+}) {
   const group = useRef<HTMLDivElement>(null);
   const slide = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const pill = slide.current;
     const box = group.current;
     if (!pill || !box) return;
-    pill.dataset.picked = picked ?? "";
-    const labels = [...box.querySelectorAll<HTMLElement>(".overlay-mode-label")];
-    // Each label's width once it has opened or closed.
-    const ends = new Map<HTMLElement, number>();
-    for (const each of labels) {
-      const open = each.dataset.open === "true";
-      const end = open ? (each.firstElementChild?.getBoundingClientRect().width ?? 0) : 0;
-      ends.set(each, end);
-      each.style.width = `${end}px`;
-    }
-    const button = box.querySelector<HTMLElement>('[data-picked="true"]');
-    if (!button) {
-      pill.style.opacity = "0";
-      return;
-    }
-    // How far a label still has to go, read after its new width is set:
-    // it is still where it was, as its transition has only just begun.
-    const still = (each: HTMLElement | null) => (each ? (ends.get(each) ?? 0) - each.getBoundingClientRect().width : 0);
-    // The button sits in its tooltip's anchor, so its place is the anchor's.
-    const anchor = (button.parentElement as HTMLElement | null) ?? button;
-    let left = anchor.getBoundingClientRect().left - box.getBoundingClientRect().left;
-    for (const each of labels) {
-      if (anchor.compareDocumentPosition(each) & Node.DOCUMENT_POSITION_PRECEDING) left += still(each);
-    }
-    const width = button.getBoundingClientRect().width + still(button.querySelector(".overlay-mode-label"));
-    pill.style.opacity = "1";
-    pill.style.width = `${width}px`;
-    pill.style.transform = `translateX(${left}px)`;
-  });
+    const place = () => {
+      pill.dataset.picked = picked ?? "";
+      const labels = [...box.querySelectorAll<HTMLElement>(".overlay-mode-label")];
+      // Each label's width once it has opened or closed.
+      const ends = new Map<HTMLElement, number>();
+      for (const each of labels) {
+        const open = each.dataset.open === "true";
+        const end = open ? (each.firstElementChild?.getBoundingClientRect().width ?? 0) : 0;
+        ends.set(each, end);
+        each.style.width = `${end}px`;
+      }
+      const button = box.querySelector<HTMLElement>('[data-picked="true"]');
+      if (!button) {
+        pill.style.opacity = "0";
+        return;
+      }
+      // How far a label still has to go, read after its new width is set:
+      // it is still where it was, as its transition has only just begun.
+      const still = (each: HTMLElement | null) =>
+        each ? (ends.get(each) ?? 0) - each.getBoundingClientRect().width : 0;
+      // The button sits in its tooltip's anchor, so its place is the anchor's.
+      const anchor = (button.parentElement as HTMLElement | null) ?? button;
+      let left = anchor.getBoundingClientRect().left - box.getBoundingClientRect().left;
+      for (const each of labels) {
+        if (anchor.compareDocumentPosition(each) & Node.DOCUMENT_POSITION_PRECEDING) left += still(each);
+      }
+      const width = button.getBoundingClientRect().width + still(button.querySelector(".overlay-mode-label"));
+      pill.style.opacity = "1";
+      pill.style.width = `${width}px`;
+      pill.style.transform = `translateX(${left}px)`;
+    };
+    place();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [picked, label, layout]);
   return (
     <div className="overlay-toolbar-group overlay-slider" role="group" aria-label={label} ref={group}>
       <span className="overlay-slide" aria-hidden="true" ref={slide} data-testid="overlay-slide" />
@@ -230,19 +250,42 @@ export function Fold({
   const fold = useRef<HTMLDivElement>(null);
   const contents = useRef<HTMLDivElement>(null);
   const width = useRef(0);
+  const measured = useRef(false);
   const shown = useRef(mode);
   // The fold's end, kept across renders: the toolbar re-renders often
   // (pointer moves, the loupe, the microphone level) while a fold runs.
   const ending = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(ending.current), []);
+  useEffect(() => {
+    const inner = contents.current;
+    let observer: ResizeObserver | undefined;
+    if (inner && typeof ResizeObserver === "function") {
+      observer = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (entry) {
+          width.current = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+          measured.current = true;
+        }
+      });
+      observer.observe(inner);
+    }
+    return () => {
+      observer?.disconnect();
+      window.clearTimeout(ending.current);
+    };
+  }, []);
   useLayoutEffect(() => {
     const element = fold.current;
     if (!element || !contents.current) return;
+    const folding = element.dataset.folding === "true";
+    // Skip forced layout reads on unrelated re-renders (such as 120 Hz pointer
+    // moves) once the resting width is known.
+    if (shown.current === mode && !folding && measured.current) return;
     const from = width.current;
     // The contents' own box, which sizes itself: the fold's scrollWidth
     // would count the hidden tooltips that reach past the last control.
     const to = contents.current.getBoundingClientRect().width;
     width.current = to;
+    measured.current = true;
     const end = () => {
       window.clearTimeout(ending.current);
       ending.current = window.setTimeout(() => {
@@ -252,7 +295,7 @@ export function Fold({
     };
     if (shown.current === mode) {
       // Mid-fold, the contents changed width: carry on to the new one.
-      if (element.dataset.folding === "true" && from !== to) {
+      if (folding && from !== to) {
         element.style.width = `${to}px`;
         end();
       }
@@ -475,7 +518,7 @@ export function ChooserToolbar({
         </div>
       ) : (
         <>
-          <Slider label="Modes" picked={mode}>
+          <Slider label="Modes" picked={mode} layout={layout}>
             {MODES.map(modeButton)}
           </Slider>
           <Fold mode={mode}>
@@ -483,7 +526,7 @@ export function ChooserToolbar({
             {hasTargets && (
               <div className="overlay-fold-part">
                 <span className="overlay-toolbar-gap" aria-hidden="true" />
-                <Slider label={recording ? "What to record" : "What to capture"} picked={pickedTarget}>
+                <Slider label={recording ? "What to record" : "What to capture"} picked={pickedTarget} layout={layout}>
                   {TARGETS.map(targetButton)}
                 </Slider>
               </div>

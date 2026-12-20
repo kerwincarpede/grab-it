@@ -28,9 +28,11 @@ function context2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
  * Draws the pixels around `centre` one-to-one onto the tiny canvas (CSS scales
  * it up with crisp pixels) and returns the centre pixel's colour.
  */
-function drawLens(canvas: HTMLCanvasElement, image: HTMLImageElement | HTMLCanvasElement, centre: Point) {
-  const context = context2d(canvas);
-  if (!context) return null;
+function drawLens(
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement | HTMLCanvasElement,
+  centre: Point,
+) {
   context.imageSmoothingEnabled = false;
   // Past the image's edge there is nothing to draw, so show it as black.
   context.fillStyle = "#000";
@@ -73,6 +75,7 @@ interface LoupeProps {
  */
 function Loupe({ image, pointer, scale, viewport, pixel: shownPixel, onColour }: LoupeProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const contextRef = useRef<CanvasRenderingContext2D | null>(null);
   const swatch = useRef<HTMLSpanElement>(null);
   const colour = useRef<HTMLSpanElement>(null);
 
@@ -87,7 +90,12 @@ function Loupe({ image, pointer, scale, viewport, pixel: shownPixel, onColour }:
   useEffect(() => {
     // The bench's `nolensdraw` switch shows the loupe without drawing it.
     if (!canvas.current || !image || benchSwitch("nolensdraw")) return;
-    const hex = drawLens(canvas.current, image, { x: pixel.x, y: pixel.y });
+    if (!contextRef.current || contextRef.current.canvas !== canvas.current) {
+      contextRef.current = context2d(canvas.current);
+    }
+    const context = contextRef.current;
+    if (!context) return;
+    const hex = drawLens(context, image, { x: pixel.x, y: pixel.y });
     // Written straight to the DOM: the colour is only known after drawing, and
     // putting it in state would render the overlay twice per pointer move.
     if (colour.current) colour.current.textContent = hex ?? UNKNOWN_COLOUR;

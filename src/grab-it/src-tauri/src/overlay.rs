@@ -577,6 +577,9 @@ pub fn open(
     // The overlay on the display the pointer is on is shown last, so it
     // takes the keyboard.
     let mut pointer_label = None;
+    let cursor = app.cursor_position().ok().map(|p| (p.x, p.y));
+    let available = app.available_monitors().unwrap_or_default();
+    let frame_count = frames.len();
     for (monitor, image) in frames {
         let (position, size) = if cfg!(target_os = "windows") {
             // xcap supplies the physical pixel rectangle of the frozen
@@ -603,7 +606,9 @@ pub fn open(
                 label
             }
         };
-        if pointer_label.is_none() && crate::record_bar::pointer_on(app, &monitor) {
+        if pointer_label.is_none()
+            && crate::record_bar::pointer_on_with(app, &monitor, cursor, &available)
+        {
             pointer_label = Some(label.clone());
         }
         let image = Arc::new(image);
@@ -689,7 +694,9 @@ pub fn open(
 
     trace(format_args!("overlay requested in {:?}", started.elapsed()));
 
-    follow_pointer(app, id);
+    if frame_count > 1 {
+        follow_pointer(app, id);
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(READY_TIMEOUT);
@@ -797,11 +804,11 @@ fn encode_later(image: &Arc<RgbaImage>, started: Instant) -> Encoded {
     encoded
 }
 
-/// `image` as the overlay's page is sent it: an uncompressed BMP on macOS,
-/// where WebKit took about 100 ms to decode a 5K screen as PNG (the loupe
-/// and the hover blur have nothing to draw until then) and under 30 ms as
-/// a BMP. Elsewhere a PNG, until the BMP has been tried in those webviews.
-fn encode_for_page(image: &RgbaImage) -> Result<Vec<u8>, String> {
+/// `image` as the overlay's page is sent it: an uncompressed 32-bit `BI_RGB`
+/// BGRA BMP on macOS (where ImageIO decodes it in ~6–7 ms vs ~21–26 ms for
+/// V5 `BI_BITFIELDS` and ~100 ms for PNG), and a fast-encoded PNG elsewhere
+/// until BMP is verified on WebView2 and WebKitGTK.
+pub fn encode_for_page(image: &RgbaImage) -> Result<Vec<u8>, String> {
     // The bench's `png` switch sends a PNG on macOS too, for an A/B.
     if cfg!(target_os = "macos") && !bench_switch("png") {
         encode_bmp(image)
@@ -810,25 +817,26 @@ fn encode_for_page(image: &RgbaImage) -> Result<Vec<u8>, String> {
     }
 }
 
-/// `image` as an uncompressed BMP. The frozen image only travels to the
-/// page, so nothing is gained by compressing it. The pixels are stored
-/// top-down in the image's own RGBA order, with bit masks saying so, so
-/// writing it is one copy. A BITMAPV5HEADER, since macOS's ImageIO refuses
-/// bit masks with alpha in the older headers.
+/// `image` as an uncompressed 32-bit top-down BGRA BMP (`BITMAPINFOHEADER`,
+/// `BI_RGB`). The frozen image only travels to the page, so nothing is gained
+/// by compressing it, and standard `BI_RGB` 32-bit BGRA takes the fastest
+/// native decode path in macOS ImageIO (~3.5× faster than `BITMAPV5HEADER`
+/// `BI_BITFIELDS`).
 fn encode_bmp(image: &RgbaImage) -> Result<Vec<u8>, String> {
     const FILE_HEADER: u32 = 14;
-    const INFO_HEADER: u32 = 124;
+    const INFO_HEADER: u32 = 40;
     const OFFSET: u32 = FILE_HEADER + INFO_HEADER;
-    /// `BI_BITFIELDS`: the channels are where the masks say.
-    const BITFIELDS: u32 = 3;
-    /// `LCS_sRGB`, as the bytes spell it.
-    const SRGB: u32 = 0x7352_4742;
-    /// `LCS_GM_IMAGES`: perceptual rendering.
-    const PERCEPTUAL: u32 = 4;
+    /// `BI_RGB`: uncompressed 32-bit BGRA.
+    const BI_RGB: u32 = 0;
 
     let (width, height) = image.dimensions();
     let too_large = || "the screen is too large to send to the overlay".to_string();
-    let pixels = image.as_raw();
+    let pixel_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(too_large)?;
+    let pixels = image.as_raw().get(..pixel_bytes).ok_or_else(too_large)?;
     let data_size = u32::try_from(pixels.len()).map_err(|_| too_large())?;
     let file_size = data_size.checked_add(OFFSET).ok_or_else(too_large)?;
     let width = i32::try_from(width).map_err(|_| too_large())?;
@@ -847,36 +855,27 @@ fn encode_bmp(image: &RgbaImage) -> Result<Vec<u8>, String> {
     bmp.extend_from_slice(&height.to_le_bytes());
     bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
     bmp.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
-    bmp.extend_from_slice(&BITFIELDS.to_le_bytes());
+    bmp.extend_from_slice(&BI_RGB.to_le_bytes());
     bmp.extend_from_slice(&data_size.to_le_bytes());
     bmp.extend_from_slice(&2835u32.to_le_bytes()); // 72 dpi, in pixels per metre
     bmp.extend_from_slice(&2835u32.to_le_bytes());
     bmp.extend_from_slice(&[0; 8]); // palette: none
-    // Red, green, blue and alpha masks: bytes 0 to 3 of each pixel.
-    for mask in [0x0000_00ffu32, 0x0000_ff00, 0x00ff_0000, 0xff00_0000] {
-        bmp.extend_from_slice(&mask.to_le_bytes());
-    }
-    bmp.extend_from_slice(&SRGB.to_le_bytes());
-    bmp.extend_from_slice(&[0; 36 + 12]); // endpoints and gamma, unused with sRGB
-    bmp.extend_from_slice(&PERCEPTUAL.to_le_bytes());
-    bmp.extend_from_slice(&[0; 12]); // no embedded profile; reserved
     debug_assert_eq!(bmp.len(), OFFSET as usize);
-    bmp.extend_from_slice(pixels);
+
+    bmp.resize(file_size as usize, 0);
+    let (src_chunks, src_tail) = pixels.as_chunks::<4>();
+    let (dst_chunks, dst_tail) = bmp[OFFSET as usize..].as_chunks_mut::<4>();
+    debug_assert!(src_tail.is_empty() && dst_tail.is_empty());
+    for (dst, &[r, g, b, a]) in dst_chunks.iter_mut().zip(src_chunks) {
+        *dst = [b, g, r, a];
+    }
     Ok(bmp)
 }
 
-/// `image` as PNG, compressed lightly: it only travels to the page.
+/// `image` as PNG, compressed lightly with `fdeflate` + adaptive filtering
+/// (smaller and faster to encode on desktop screenshots than `NoFilter`).
 fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
-    let mut png = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new_with_quality(
-        &mut png,
-        image::codecs::png::CompressionType::Fast,
-        image::codecs::png::FilterType::NoFilter,
-    );
-    image
-        .write_with_encoder(encoder)
-        .map_err(|err| err.to_string())?;
-    Ok(png)
+    capture::encode_png_fast(image).map_err(|err| err.to_string())
 }
 
 /// How long an overlay's page may take to respond.
@@ -1638,19 +1637,21 @@ fn opens_editor(
 
 /// Every frozen monitor joined into one image, following the desktop
 /// layout, with the editor scale for the combined image.
-fn stitch_frames(frames: &HashMap<String, Frame>) -> Result<(RgbaImage, Option<f64>), String> {
-    let tiles: Vec<capture::Tile<'_>> = frames
-        .values()
-        .map(|frame| capture::Tile {
-            x: frame.monitor.x,
-            y: frame.monitor.y,
-            width: frame.monitor.width,
-            height: frame.monitor.height,
-            image: &frame.image,
+fn stitch_parts(
+    parts: &[(MonitorInfo, Arc<RgbaImage>)],
+) -> Result<(RgbaImage, Option<f64>), String> {
+    let tiles: Vec<capture::Tile<'_>> = parts
+        .iter()
+        .map(|(monitor, image)| capture::Tile {
+            x: monitor.x,
+            y: monitor.y,
+            width: monitor.width,
+            height: monitor.height,
+            image: image.as_ref(),
         })
         .collect();
     let image = capture::stitch(&tiles).ok_or("no monitors found")?;
-    let scale = capture::stitched_scale(frames.values().map(|frame| frame.monitor.scale_factor));
+    let scale = capture::stitched_scale(parts.iter().map(|(monitor, _)| monitor.scale_factor));
     Ok((image, scale))
 }
 
@@ -1692,32 +1693,63 @@ pub fn overlay_info(
             let preferences = &settings.get().preferences;
             (preferences.toolbar_tick, preferences.copy_to_clipboard)
         });
-    let mut guard = state.lock();
-    let Phase::Open(session) = &mut *guard else {
-        return None;
-    };
-    let region_shortcut = session.region_shortcut();
-    let frame = session.frames.get_mut(window.label())?;
-    if INSTANT {
-        frame.responded = true;
-    }
-    Some(OverlayInfo {
-        mode: session.mode,
-        intent: session.intent,
-        all_in_one: session.all_in_one,
+    let (
+        mode,
+        intent,
+        all_in_one,
         region_shortcut,
-        choice: session.choice,
-        monitor_width: frame.monitor.width,
-        monitor_height: frame.monitor.height,
-        image_width: frame.image.width(),
-        windows: windows_on_monitor(&frame.monitor, &session.windows),
+        choice,
+        monitor,
+        image_width,
+        windows,
+        last_region,
+        held_elsewhere,
+    ) = {
+        let mut guard = state.lock();
+        let Phase::Open(session) = &mut *guard else {
+            return None;
+        };
+        let region_shortcut = session.region_shortcut();
+        let frame = session.frames.get_mut(window.label())?;
+        if INSTANT {
+            frame.responded = true;
+        }
+        let monitor = frame.monitor.clone();
+        let image_width = frame.image.width();
+        let windows = windows_on_monitor(&monitor, &session.windows);
+        let last_region = session.initial_region(window.label(), &last);
+        let held_elsewhere = session.held_elsewhere(window.label());
+        (
+            session.mode,
+            session.intent,
+            session.all_in_one,
+            region_shortcut,
+            session.choice,
+            monitor,
+            image_width,
+            windows,
+            last_region,
+            held_elsewhere,
+        )
+    };
+    let (pointer_here, bar_centre) = crate::record_bar::overlay_placement(&app, &monitor);
+    Some(OverlayInfo {
+        mode,
+        intent,
+        all_in_one,
+        region_shortcut,
+        choice,
+        monitor_width: monitor.width,
+        monitor_height: monitor.height,
+        image_width,
+        windows,
         top_inset: top_inset(&window),
-        pointer_here: crate::record_bar::pointer_on(&app, &frame.monitor),
-        bar_centre: crate::record_bar::bar_centre_on(&app, &frame.monitor),
-        monitor_name: frame.monitor.name.clone(),
-        last_region: session.initial_region(window.label(), &last),
+        pointer_here,
+        bar_centre,
+        monitor_name: monitor.name,
+        last_region,
         scroll_by_hand,
-        held_elsewhere: session.held_elsewhere(window.label()),
+        held_elsewhere,
         toolbar_tick,
         copy_to_clipboard,
     })
@@ -2202,18 +2234,29 @@ fn finish_session(
             actions::start_after(&app, actions::Action::Screen, delay);
             return Ok(());
         }
-        let (image, scale) = stitch_frames(&session.frames)?;
-        let monitors: Vec<MonitorInfo> = session
+        if session.frames.is_empty() {
+            return Err("no monitors found".into());
+        }
+        let parts: Vec<(MonitorInfo, Arc<RgbaImage>)> = session
             .frames
             .values()
-            .map(|frame| frame.monitor.clone())
+            .map(|frame| (frame.monitor.clone(), Arc::clone(&frame.image)))
             .collect();
-        let pointer = session
-            .pointer
-            .as_ref()
-            .and_then(|snapshot| snapshot.place_on_desktop(&monitors, image.dimensions()));
+        let snapshot = session.pointer.clone();
         let foreground = session.foreground.clone();
         std::thread::spawn(move || {
+            let (image, scale) = match stitch_parts(&parts) {
+                Ok(result) => result,
+                Err(err) => {
+                    actions::report_failure(&app, &err);
+                    return;
+                }
+            };
+            let monitors: Vec<MonitorInfo> =
+                parts.into_iter().map(|(monitor, _)| monitor).collect();
+            let pointer = snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.place_on_desktop(&monitors, image.dimensions()));
             actions::finish(
                 &app,
                 &image,
@@ -2221,7 +2264,7 @@ fn finish_session(
                 &foreground,
                 scale,
                 pointer,
-            )
+            );
         });
         return Ok(());
     }
@@ -2275,7 +2318,7 @@ fn finish_session(
         return Ok(());
     }
 
-    let (image, mode, foreground, pointer) = match selection {
+    match selection {
         Selection::Point {
             x,
             y,
@@ -2291,7 +2334,7 @@ fn finish_session(
             let pixel = frame.image.get_pixel(px, py).0;
             let rgb = [pixel[0], pixel[1], pixel[2]];
             std::thread::spawn(move || actions::finish_colour(&app, rgb));
-            return Ok(());
+            Ok(())
         }
         Selection::Region {
             rect,
@@ -2304,11 +2347,8 @@ fn finish_session(
                 frame.monitor.scale_factor,
             );
             let pixels = capture::css_to_image_rect(rect, scale, frame.image.dimensions())
+                .and_then(|rect| capture::clip_rect(rect, frame.image.dimensions()))
                 .ok_or("the selection is empty")?;
-            let image = capture::crop(&frame.image, pixels).ok_or("the selection is empty")?;
-            let pointer = session.pointer.as_ref().and_then(|snapshot| {
-                snapshot.place_on_monitor(&frame.monitor, frame.image.dimensions(), Some(pixels))
-            });
             if intent == Intent::Capture {
                 *app.state::<LastRegionState>().lock() = Some(LastRegion {
                     monitor: frame.monitor.clone(),
@@ -2320,20 +2360,42 @@ fn finish_session(
                     return Ok(());
                 }
             }
-            (
-                image,
-                CaptureMode::Region,
-                session.foreground.clone(),
-                pointer,
-            )
+            let source = Arc::clone(&frame.image);
+            let monitor = frame.monitor.clone();
+            let foreground = session.foreground.clone();
+            let snapshot = session.pointer.clone();
+            std::thread::spawn(move || {
+                let Some(image) = capture::crop(&source, pixels) else {
+                    actions::report_failure(&app, "the selection is empty");
+                    return;
+                };
+                match intent {
+                    Intent::Text => actions::finish_text(&app, &image),
+                    Intent::Capture | Intent::Colour | Intent::Record | Intent::Scroll => {
+                        let pointer = snapshot.as_ref().and_then(|snapshot| {
+                            snapshot.place_on_monitor(&monitor, source.dimensions(), Some(pixels))
+                        });
+                        actions::finish(
+                            &app,
+                            &image,
+                            CaptureMode::Region,
+                            &foreground,
+                            Some(monitor.scale_factor),
+                            pointer,
+                        );
+                    }
+                }
+            });
+            Ok(())
         }
         Selection::Window { id } => {
             let picked = session
                 .windows
                 .iter()
                 .find(|w| w.id == id)
-                .ok_or("the window is no longer there")?;
-            let foreground = screen::foreground_of(picked);
+                .ok_or("the window is no longer there")?
+                .clone();
+            let foreground = screen::foreground_of(&picked);
             if let Some(delay) = delay {
                 let scale = frame.monitor.scale_factor;
                 let area = picked.rect;
@@ -2355,31 +2417,48 @@ fn finish_session(
                 });
                 return Ok(());
             }
-            let image = window_image(frame, picked)?;
-            let pointer = session
-                .pointer
-                .as_ref()
-                .and_then(|snapshot| snapshot.place_in_area(picked.rect, image.dimensions()));
-            (image, CaptureMode::Window, foreground, pointer)
+            let monitor = frame.monitor.clone();
+            let source = Arc::clone(&frame.image);
+            let snapshot = session.pointer.clone();
+            std::thread::spawn(move || {
+                let image = match window_image_from(&monitor, &source, &picked) {
+                    Ok(image) => image,
+                    Err(err) => {
+                        actions::report_failure(&app, &err);
+                        return;
+                    }
+                };
+                match intent {
+                    Intent::Text => actions::finish_text(&app, &image),
+                    Intent::Capture | Intent::Colour | Intent::Record | Intent::Scroll => {
+                        let pointer = snapshot.as_ref().and_then(|snapshot| {
+                            snapshot.place_in_area(picked.rect, image.dimensions())
+                        });
+                        actions::finish(
+                            &app,
+                            &image,
+                            CaptureMode::Window,
+                            &foreground,
+                            Some(monitor.scale_factor),
+                            pointer,
+                        );
+                    }
+                }
+            });
+            Ok(())
         }
         // Handled above.
-        Selection::Screen => return Err("the selection is empty".into()),
-    };
-
-    let scale = frame.monitor.scale_factor;
-    std::thread::spawn(move || match intent {
-        Intent::Text => actions::finish_text(&app, &image),
-        Intent::Capture | Intent::Colour | Intent::Record | Intent::Scroll => {
-            actions::finish(&app, &image, mode, &foreground, Some(scale), pointer)
-        }
-    });
-    Ok(())
+        Selection::Screen => Err("the selection is empty".into()),
+    }
 }
 
 /// A window as it looked when the screen froze. A window that spills onto
 /// another monitor is captured on its own through xcap instead.
-fn window_image(frame: &Frame, window: &WindowInfo) -> Result<RgbaImage, String> {
-    let monitor = &frame.monitor;
+fn window_image_from(
+    monitor: &MonitorInfo,
+    source: &RgbaImage,
+    window: &WindowInfo,
+) -> Result<RgbaImage, String> {
     let relative = Rect {
         x: window.rect.x - monitor.x,
         y: window.rect.y - monitor.y,
@@ -2387,13 +2466,13 @@ fn window_image(frame: &Frame, window: &WindowInfo) -> Result<RgbaImage, String>
     };
     let fits = relative.x >= 0
         && relative.y >= 0
-        && relative.x as u32 + relative.width <= monitor.width
-        && relative.y as u32 + relative.height <= monitor.height;
+        && u64::from(relative.x as u32) + u64::from(relative.width) <= u64::from(monitor.width)
+        && u64::from(relative.y as u32) + u64::from(relative.height) <= u64::from(monitor.height);
     if !fits && let Ok(image) = screen::capture_window(window.id) {
         return Ok(image);
     }
-    let pixels = monitor_to_image_rect(relative, monitor, frame.image.dimensions());
-    capture::crop(&frame.image, pixels).ok_or_else(|| "the window is off screen".into())
+    let pixels = monitor_to_image_rect(relative, monitor, source.dimensions());
+    capture::crop(source, pixels).ok_or_else(|| "the window is off screen".into())
 }
 
 // The overlay bench: with `GRAB_IT_OVERLAY_BENCH` set (even to ""), the
@@ -2901,40 +2980,41 @@ mod tests {
     }
 
     #[test]
-    fn frozen_frames_are_sent_as_top_down_rgba_bitmaps() {
-        let image = RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, y as u8, 7, 200]));
+    fn frozen_frames_are_sent_as_top_down_bgra_bitmaps() {
+        let image = RgbaImage::from_fn(3, 2, |x, y| {
+            image::Rgba([x as u8 + 10, y as u8 + 20, 7, 200])
+        });
         let bmp = encode_bmp(&image).unwrap();
 
         assert_eq!(&bmp[..2], b"BM");
         assert_eq!(u32_at(&bmp, 2) as usize, bmp.len());
         let offset = u32_at(&bmp, 10) as usize;
-        assert_eq!(offset, 14 + 124);
-        // A BITMAPV5HEADER: ImageIO refuses alpha bit masks in older ones.
-        assert_eq!(u32_at(&bmp, 14), 124);
+        assert_eq!(offset, 14 + 40);
+        // A BITMAPINFOHEADER: BI_RGB 32-bit BGRA is the native fast path on all platforms.
+        assert_eq!(u32_at(&bmp, 14), 40);
         assert_eq!(u32_at(&bmp, 18), 3);
         // Negative height: the rows run top to bottom.
         assert_eq!(u32_at(&bmp, 22) as i32, -2);
         assert_eq!(u16::from_le_bytes([bmp[28], bmp[29]]), 32);
-        assert_eq!(u32_at(&bmp, 30), 3, "BI_BITFIELDS");
+        assert_eq!(u32_at(&bmp, 30), 0, "BI_RGB");
         assert_eq!(u32_at(&bmp, 34) as usize, 3 * 2 * 4);
-        let masks: Vec<u32> = (0..4).map(|i| u32_at(&bmp, 54 + i * 4)).collect();
-        assert_eq!(masks, [0xff, 0xff00, 0xff_0000, 0xff00_0000]);
-        assert_eq!(&bmp[70..74], b"BGRs", "LCS_sRGB");
-        // The pixels follow unchanged, in the image's own order.
-        assert_eq!(&bmp[offset..], image.as_raw().as_slice());
+        // The pixels follow in BGRA order, and round-trip cleanly through a BMP decoder.
+        let first = &bmp[offset..offset + 4];
+        assert_eq!(first, [7, 20, 10, 200]);
+        let decoded = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (3, 2));
+        for (got, want) in decoded.pixels().zip(image.pixels()) {
+            assert_eq!(&got.0[..3], &want.0[..3]);
+        }
     }
 
     #[test]
     fn picked_windows_are_cropped_from_the_frozen_frame() {
-        let frame = Frame {
-            monitor: monitor(100, 0, 4, 4),
-            image: Arc::new(RgbaImage::from_fn(4, 4, |x, y| {
-                image::Rgba([x as u8, y as u8, 0, 255])
-            })),
-            encoded: Encoded::default(),
-            responded: false,
-        };
-        let image = window_image(&frame, &window(1, 101, 2, 2, 2)).unwrap();
+        let mon = monitor(100, 0, 4, 4);
+        let source = RgbaImage::from_fn(4, 4, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let image = window_image_from(&mon, &source, &window(1, 101, 2, 2, 2)).unwrap();
         assert_eq!(image.dimensions(), (2, 2));
         assert_eq!(image.get_pixel(0, 0), &image::Rgba([1, 2, 0, 255]));
     }
@@ -3163,26 +3243,23 @@ mod tests {
 
     #[test]
     fn screen_stitches_every_frozen_monitor() {
-        let frame = |x: i32, value: u8| Frame {
-            monitor: MonitorInfo {
-                scale_factor: f64::from(value),
-                ..monitor(x, 0, 2, 2)
-            },
-            image: Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([value, 0, 0, 255]))),
-            encoded: Encoded::default(),
-            responded: false,
+        let part = |x: i32, value: u8| {
+            (
+                MonitorInfo {
+                    scale_factor: f64::from(value),
+                    ..monitor(x, 0, 2, 2)
+                },
+                Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([value, 0, 0, 255]))),
+            )
         };
-        let frames = HashMap::from([
-            ("overlay-2".to_owned(), frame(2, 2)),
-            ("overlay-1".to_owned(), frame(0, 1)),
-        ]);
-        let (image, scale) = stitch_frames(&frames).unwrap();
+        let parts = vec![part(2, 2), part(0, 1)];
+        let (image, scale) = stitch_parts(&parts).unwrap();
         assert_eq!(image.dimensions(), (4, 2));
         assert_eq!(image.get_pixel(0, 0).0[0], 1);
         assert_eq!(image.get_pixel(3, 1).0[0], 2);
         let expected_scale = if cfg!(target_os = "macos") { 2.0 } else { 1.0 };
         assert_eq!(scale, Some(expected_scale));
-        assert!(stitch_frames(&HashMap::new()).is_err());
+        assert!(stitch_parts(&[]).is_err());
     }
 
     #[test]

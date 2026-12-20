@@ -158,18 +158,26 @@ export function translate(box: Box, delta: Point): Box {
 export const HANDLES = ["nw", "ne", "sw", "se", "n", "s", "w", "e"] as const;
 export type Handle = (typeof HANDLES)[number];
 
+const HANDLE_W = 1;
+const HANDLE_E = 2;
+const HANDLE_N = 4;
+const HANDLE_S = 8;
+const HANDLE_BITS: Record<Handle, number> = {
+  nw: HANDLE_N | HANDLE_W,
+  ne: HANDLE_N | HANDLE_E,
+  sw: HANDLE_S | HANDLE_W,
+  se: HANDLE_S | HANDLE_E,
+  n: HANDLE_N,
+  s: HANDLE_S,
+  w: HANDLE_W,
+  e: HANDLE_E,
+};
+
 /** Where each handle sits on `box`: its corners and the middle of its edges. */
 export function handlePoint(box: Box, handle: Handle): Point {
-  const x = handle.includes("w")
-    ? box.x
-    : handle.includes("e")
-      ? box.x + box.width
-      : box.x + box.width / 2;
-  const y = handle.includes("n")
-    ? box.y
-    : handle.includes("s")
-      ? box.y + box.height
-      : box.y + box.height / 2;
+  const bits = HANDLE_BITS[handle];
+  const x = bits & HANDLE_W ? box.x : bits & HANDLE_E ? box.x + box.width : box.x + box.width / 2;
+  const y = bits & HANDLE_N ? box.y : bits & HANDLE_S ? box.y + box.height : box.y + box.height / 2;
   return { x, y };
 }
 
@@ -194,10 +202,11 @@ export function resizeBox(
   const top = box.y;
   const right = box.x + box.width;
   const bottom = box.y + box.height;
-  const west = handle.includes("w");
-  const east = handle.includes("e");
-  const north = handle.includes("n");
-  const south = handle.includes("s");
+  const bits = HANDLE_BITS[handle];
+  const west = (bits & HANDLE_W) !== 0;
+  const east = (bits & HANDLE_E) !== 0;
+  const north = (bits & HANDLE_N) !== 0;
+  const south = (bits & HANDLE_S) !== 0;
 
   if (!ratio) {
     const x0 = west ? clampTo(left + delta.x, bounds.width) : left;
@@ -325,15 +334,9 @@ export function snapToImage(box: Box, scale: number): Box {
   const s = scale > 0 ? scale : 1;
   const left = Math.round(box.x * s);
   const top = Math.round(box.y * s);
-  return fromImagePixels(
-    {
-      x: left,
-      y: top,
-      width: Math.round((box.x + box.width) * s) - left,
-      height: Math.round((box.y + box.height) * s) - top,
-    },
-    s,
-  );
+  const width = Math.round((box.x + box.width) * s) - left;
+  const height = Math.round((box.y + box.height) * s) - top;
+  return fromImagePixels({ x: left, y: top, width, height }, s);
 }
 
 /** The size of a CSS-pixel box in image pixels, as it will be captured. */
@@ -394,6 +397,12 @@ export function toHex(red: number, green: number, blue: number): string {
   return `#${channel(red)}${channel(green)}${channel(blue)}`.toUpperCase();
 }
 
+/** Rounds to two decimal places without intermediate string allocation. */
+function round2(value: number): number {
+  const rounded = (value >= 0 ? Math.round(value * 100) : -Math.round(-value * 100)) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
 /**
  * A CSS `clip-path` covering the whole `viewport` except `box`, cut out with
  * rounded corners of `radius`: the tint around a selection or a hovered
@@ -404,14 +413,24 @@ export function toHex(red: number, green: number, blue: number): string {
 export function cutoutPath(box: Box, viewport: Size, radius: number): string {
   const r = Math.max(0, Math.min(radius, box.width / 2, box.height / 2));
   const { x, y, width: w, height: h } = box;
-  const n = (value: number) => Number(value.toFixed(2));
-  const outer = `M0 0H${n(viewport.width)}V${n(viewport.height)}H0Z`;
-  const hole =
-    `M${n(x + r)} ${n(y)}H${n(x + w - r)}A${n(r)} ${n(r)} 0 0 1 ${n(x + w)} ${n(y + r)}` +
-    `V${n(y + h - r)}A${n(r)} ${n(r)} 0 0 1 ${n(x + w - r)} ${n(y + h)}` +
-    `H${n(x + r)}A${n(r)} ${n(r)} 0 0 1 ${n(x)} ${n(y + h - r)}` +
-    `V${n(y + r)}A${n(r)} ${n(r)} 0 0 1 ${n(x + r)} ${n(y)}Z`;
-  return `path(evenodd, "${outer} ${hole}")`;
+  const r2 = round2(r);
+  const vw = round2(viewport.width);
+  const vh = round2(viewport.height);
+  const x0 = round2(x);
+  const x1 = round2(x + w);
+  const y0 = round2(y);
+  const y1 = round2(y + h);
+  const xr0 = round2(x + r);
+  const xr1 = round2(x + w - r);
+  const yr0 = round2(y + r);
+  const yr1 = round2(y + h - r);
+  return (
+    `path(evenodd, "M0 0H${vw}V${vh}H0Z ` +
+    `M${xr0} ${y0}H${xr1}A${r2} ${r2} 0 0 1 ${x1} ${yr0}` +
+    `V${yr1}A${r2} ${r2} 0 0 1 ${xr1} ${y1}` +
+    `H${xr0}A${r2} ${r2} 0 0 1 ${x0} ${yr1}` +
+    `V${yr0}A${r2} ${r2} 0 0 1 ${xr0} ${y0}Z")`
+  );
 }
 
 /**
@@ -423,14 +442,12 @@ export function cutoutPath(box: Box, viewport: Size, radius: number): string {
  * selection to draw again on every pointer move.
  */
 export function stretch(box: Box): string {
-  const n = (value: number) => Number(value.toFixed(2));
-  return `translate(${n(box.x)}px, ${n(box.y)}px) scale(${n(box.width)}, ${n(box.height)})`;
+  return `translate(${round2(box.x)}px, ${round2(box.y)}px) scale(${round2(box.width)}, ${round2(box.height)})`;
 }
 
 /** A CSS transform that moves an element at the origin to `point`. */
 export function moveTo(point: Point): string {
-  const n = (value: number) => Number(value.toFixed(2));
-  return `translate(${n(point.x)}px, ${n(point.y)}px)`;
+  return `translate(${round2(point.x)}px, ${round2(point.y)}px)`;
 }
 
 /**

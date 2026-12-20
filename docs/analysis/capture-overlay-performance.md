@@ -332,10 +332,13 @@ Where a 4112 × 2658 freeze goes (standalone, xcap 0.7.1 path):
 | BITMAPINFOHEADER + masks (56) | `BI_BITFIELDS` RGBA masks, top-down | ok | 25 ms |
 | BITMAPINFOHEADER (40) | `BI_RGB` (BGRX), top-down or bottom-up | ok | 6 to 7 ms |
 
-`encode_bmp` uses V5 with RGBA masks, so writing it is one copy of the
-frame. A `BI_RGB` BMP decodes about 15 ms faster but needs the pixels in
-BGRA. xcap swaps BGRA→RGBA itself, so taking the frame without that swap
-(see below) would make `BI_RGB` free as well.
+`encode_bmp` now writes the 40-byte `BITMAPINFOHEADER` `BI_RGB` (32-bit
+top-down BGRA) layout on macOS, taking ImageIO's ~6 to 7 ms fast decode
+path instead of ~21 to 26 ms for V5 `BI_BITFIELDS`. Windows and Linux stay
+on fast-encoded PNG until BMP decoding and IPC payload overhead are
+measured on WebView2 and WebKitGTK. xcap still swaps BGRA→RGBA itself, so
+taking the frame without that swap (see below) would eliminate the
+remaining channel swap as well.
 
 ## What changed in d0be414
 
@@ -347,10 +350,10 @@ BGRA. xcap swaps BGRA→RGBA itself, so taking the frame without that swap
     a WebKit without them changes nothing.
   - wry creates a fresh `WKWebViewConfiguration` per webview, so other
     windows keep the default.
-- `overlay::encode_for_page`: a V5 BMP on macOS (`encode_bmp`), still a PNG
-  elsewhere because BMP was not tried in WebView2 or WebKitGTK. The page
-  picks the Blob type from the magic bytes (`imageType` in
-  `src/overlay/api.ts`).
+- `overlay::encode_for_page`: a BMP on macOS (`encode_bmp`, later updated
+  from V5 to 40-byte `BI_RGB` BGRA), still a PNG elsewhere because BMP has
+  not been measured in WebView2 or WebKitGTK. The page picks the Blob type
+  from the magic bytes (`imageType` in `src/overlay/api.ts`).
 
 ## Open opportunities
 

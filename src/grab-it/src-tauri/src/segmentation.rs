@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rten::Model;
+use rten::{Model, NodeId};
 use rten_tensor::{NdTensor, prelude::*};
 use tauri::Manager;
 
@@ -91,6 +91,8 @@ pub fn models_dir(resources: &Path) -> PathBuf {
 /// A loaded person segmenter.
 pub struct Segmenter {
     model: Model,
+    input_id: NodeId,
+    output_id: NodeId,
 }
 
 impl Segmenter {
@@ -98,7 +100,17 @@ impl Segmenter {
     pub fn load(dir: &Path) -> SegmentationResult<Self> {
         let model = Model::load_file(dir.join(MODEL))
             .map_err(|err| SegmentationError::Model(format!("{MODEL}: {err}")))?;
-        Ok(Self { model })
+        let input_id = model
+            .node_id(INPUT_NODE)
+            .map_err(|err| SegmentationError::Model(format!("{MODEL}: {err}")))?;
+        let output_id = model
+            .node_id(OUTPUT_NODE)
+            .map_err(|err| SegmentationError::Model(format!("{MODEL}: {err}")))?;
+        Ok(Self {
+            model,
+            input_id,
+            output_id,
+        })
     }
 
     /// How likely each pixel of `frame`, [`FRAME_SIZE`] square RGBA, is the
@@ -107,28 +119,23 @@ impl Segmenter {
         if frame.len() != FRAME_BYTES {
             return Err(SegmentationError::Frame(frame.len()));
         }
-        // NCHW RGB scaled to 0..1, with no other normalisation; alpha is
-        // ignored.
-        let mut input = NdTensor::<f32, 4>::zeros([1, 3, FRAME_SIZE, FRAME_SIZE]);
-        for (i, pixel) in frame.as_chunks::<4>().0.iter().enumerate() {
-            let (y, x) = (i / FRAME_SIZE, i % FRAME_SIZE);
-            for channel in 0..3 {
-                input[[0, channel, y, x]] = f32::from(pixel[channel]) / 255.;
-            }
+        // NCHW RGB scaled to 0..1, written directly to three contiguous planes;
+        // alpha is ignored.
+        const PLANE: usize = FRAME_SIZE * FRAME_SIZE;
+        const INV_255: f32 = 1.0 / 255.0;
+        let mut data = vec![0.0f32; 3 * PLANE];
+        let (r_plane, rest) = data.split_at_mut(PLANE);
+        let (g_plane, b_plane) = rest.split_at_mut(PLANE);
+        for (i, &[r, g, b, _]) in frame.as_chunks::<4>().0.iter().enumerate() {
+            r_plane[i] = f32::from(r) * INV_255;
+            g_plane[i] = f32::from(g) * INV_255;
+            b_plane[i] = f32::from(b) * INV_255;
         }
+        let input = NdTensor::from_data([1, 3, FRAME_SIZE, FRAME_SIZE], data);
 
-        let node = |name: &str| {
-            self.model
-                .node_id(name)
-                .map_err(|err| SegmentationError::Model(format!("{MODEL}: {err}")))
-        };
         let [alphas] = self
             .model
-            .run_n(
-                vec![(node(INPUT_NODE)?, input.into())],
-                [node(OUTPUT_NODE)?],
-                None,
-            )
+            .run_n(vec![(self.input_id, input.into())], [self.output_id], None)
             .map_err(|err| SegmentationError::Engine(err.to_string()))?;
         let alphas: NdTensor<f32, 4> = alphas
             .try_into()

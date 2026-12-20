@@ -89,7 +89,7 @@ jobs:
             lint=true
             case "${path#src/grab-it/}" in
               src-tauri/benches/*|src-tauri/@(Cargo.*|build.rs|.cargo/*|tauri.conf.json)|src-tauri/@(tests/fixtures|fixtures|face-models|ocr-models)/*) time=true ;;
-              src-tauri/src/@(capture|codes|editor|faces|ffmpeg|lib|library|ocr|pointer|record|search|settings|storage).rs) time=true ;;
+              src-tauri/src/@(capture|codes|editor|faces|ffmpeg|frame_overlays|frames|lib|library|ocr|overlay|pointer|record|screen|search|settings|storage).rs) time=true ;;
               src/*.bench.ts|src/editor/@(arrowStyles|callout|cut|flatten|model|orient|pointer|render|sidecar|stamps|tools).ts|src/overlay/geometry.ts|src/recording/@(clips|edits|zooms).ts|src/test/*) time=true ;;
               package*.json|vitest*.ts|vite*.ts|tsconfig*.json|.github/workflows/bench.yml|.github/scripts/@(*bench*|install_linux_deps.py)|.cargo/*|*rust-toolchain*|.npmrc) time=true ;;
             esac
