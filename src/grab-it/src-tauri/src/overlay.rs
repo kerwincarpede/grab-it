@@ -804,13 +804,13 @@ fn encode_later(image: &Arc<RgbaImage>, started: Instant) -> Encoded {
     encoded
 }
 
-/// `image` as the overlay's page is sent it: an uncompressed 32-bit BGRA
-/// BMP (`BITMAPINFOHEADER`, `BI_RGB`), which avoids PNG compression overhead
-/// and uses the standard 32-bit BMP layout decoded by macOS ImageIO, Windows
-/// WebView2 (Chromium) and Linux WebKitGTK (WebCore's `BMPImageDecoder`).
+/// `image` as the overlay's page is sent it: an uncompressed 32-bit `BI_RGB`
+/// BGRA BMP on macOS (where ImageIO decodes it in ~6–7 ms vs ~21–26 ms for
+/// V5 `BI_BITFIELDS` and ~100 ms for PNG), and a fast-encoded PNG elsewhere
+/// until BMP is verified on WebView2 and WebKitGTK.
 pub fn encode_for_page(image: &RgbaImage) -> Result<Vec<u8>, String> {
-    // The bench's `png` switch sends a PNG instead, for an A/B.
-    if !bench_switch("png") {
+    // The bench's `png` switch sends a PNG on macOS too, for an A/B.
+    if cfg!(target_os = "macos") && !bench_switch("png") {
         encode_bmp(image)
     } else {
         encode_png(image)
@@ -820,8 +820,8 @@ pub fn encode_for_page(image: &RgbaImage) -> Result<Vec<u8>, String> {
 /// `image` as an uncompressed 32-bit top-down BGRA BMP (`BITMAPINFOHEADER`,
 /// `BI_RGB`). The frozen image only travels to the page, so nothing is gained
 /// by compressing it, and standard `BI_RGB` 32-bit BGRA takes the fastest
-/// native decode path in ImageIO (~3.5× faster than `BITMAPV5HEADER`
-/// `BI_BITFIELDS`) as well as Chromium/WebView2 and WebCore's `BMPImageDecoder`.
+/// native decode path in macOS ImageIO (~3.5× faster than `BITMAPV5HEADER`
+/// `BI_BITFIELDS`).
 fn encode_bmp(image: &RgbaImage) -> Result<Vec<u8>, String> {
     const FILE_HEADER: u32 = 14;
     const INFO_HEADER: u32 = 40;
@@ -872,18 +872,10 @@ fn encode_bmp(image: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(bmp)
 }
 
-/// `image` as PNG, compressed lightly: it only travels to the page.
+/// `image` as PNG, compressed lightly with `fdeflate` + adaptive filtering
+/// (smaller and faster to encode on desktop screenshots than `NoFilter`).
 fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
-    let mut png = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new_with_quality(
-        &mut png,
-        image::codecs::png::CompressionType::Fast,
-        image::codecs::png::FilterType::NoFilter,
-    );
-    image
-        .write_with_encoder(encoder)
-        .map_err(|err| err.to_string())?;
-    Ok(png)
+    capture::encode_png_fast(image).map_err(|err| err.to_string())
 }
 
 /// How long an overlay's page may take to respond.
@@ -1661,15 +1653,6 @@ fn stitch_parts(
     let image = capture::stitch(&tiles).ok_or("no monitors found")?;
     let scale = capture::stitched_scale(parts.iter().map(|(monitor, _)| monitor.scale_factor));
     Ok((image, scale))
-}
-
-#[cfg(test)]
-fn stitch_frames(frames: &HashMap<String, Frame>) -> Result<(RgbaImage, Option<f64>), String> {
-    let parts: Vec<(MonitorInfo, Arc<RgbaImage>)> = frames
-        .values()
-        .map(|frame| (frame.monitor.clone(), Arc::clone(&frame.image)))
-        .collect();
-    stitch_parts(&parts)
 }
 
 /// The image pixel under a point in the overlay's CSS pixels, clamped to
@@ -2471,11 +2454,6 @@ fn finish_session(
 
 /// A window as it looked when the screen froze. A window that spills onto
 /// another monitor is captured on its own through xcap instead.
-#[cfg(test)]
-fn window_image(frame: &Frame, window: &WindowInfo) -> Result<RgbaImage, String> {
-    window_image_from(&frame.monitor, &frame.image, window)
-}
-
 fn window_image_from(
     monitor: &MonitorInfo,
     source: &RgbaImage,
@@ -3034,15 +3012,9 @@ mod tests {
 
     #[test]
     fn picked_windows_are_cropped_from_the_frozen_frame() {
-        let frame = Frame {
-            monitor: monitor(100, 0, 4, 4),
-            image: Arc::new(RgbaImage::from_fn(4, 4, |x, y| {
-                image::Rgba([x as u8, y as u8, 0, 255])
-            })),
-            encoded: Encoded::default(),
-            responded: false,
-        };
-        let image = window_image(&frame, &window(1, 101, 2, 2, 2)).unwrap();
+        let mon = monitor(100, 0, 4, 4);
+        let source = RgbaImage::from_fn(4, 4, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let image = window_image_from(&mon, &source, &window(1, 101, 2, 2, 2)).unwrap();
         assert_eq!(image.dimensions(), (2, 2));
         assert_eq!(image.get_pixel(0, 0), &image::Rgba([1, 2, 0, 255]));
     }
@@ -3271,26 +3243,23 @@ mod tests {
 
     #[test]
     fn screen_stitches_every_frozen_monitor() {
-        let frame = |x: i32, value: u8| Frame {
-            monitor: MonitorInfo {
-                scale_factor: f64::from(value),
-                ..monitor(x, 0, 2, 2)
-            },
-            image: Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([value, 0, 0, 255]))),
-            encoded: Encoded::default(),
-            responded: false,
+        let part = |x: i32, value: u8| {
+            (
+                MonitorInfo {
+                    scale_factor: f64::from(value),
+                    ..monitor(x, 0, 2, 2)
+                },
+                Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([value, 0, 0, 255]))),
+            )
         };
-        let frames = HashMap::from([
-            ("overlay-2".to_owned(), frame(2, 2)),
-            ("overlay-1".to_owned(), frame(0, 1)),
-        ]);
-        let (image, scale) = stitch_frames(&frames).unwrap();
+        let parts = vec![part(2, 2), part(0, 1)];
+        let (image, scale) = stitch_parts(&parts).unwrap();
         assert_eq!(image.dimensions(), (4, 2));
         assert_eq!(image.get_pixel(0, 0).0[0], 1);
         assert_eq!(image.get_pixel(3, 1).0[0], 2);
         let expected_scale = if cfg!(target_os = "macos") { 2.0 } else { 1.0 };
         assert_eq!(scale, Some(expected_scale));
-        assert!(stitch_frames(&HashMap::new()).is_err());
+        assert!(stitch_parts(&[]).is_err());
     }
 
     #[test]
