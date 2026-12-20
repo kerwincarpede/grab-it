@@ -6,13 +6,13 @@ import {
   boxFromPoints,
   clampedDelta,
   clipToView,
+  distanceTo,
   contains,
   dragBox,
   floatingPosition,
   frameParts,
   fromImagePixels,
   handlePoint,
-  holeCorners,
   imagePixelAt,
   imageSize,
   isDrag,
@@ -474,14 +474,18 @@ describe("surround", () => {
   });
 });
 
-describe("holeCorners", () => {
-  it("puts a rounding piece inside each corner of the hole", () => {
-    expect(holeCorners({ x: 100, y: 50, width: 300, height: 200 }, 10)).toEqual([
-      { x: 100, y: 50 },
-      { x: 390, y: 50 },
-      { x: 100, y: 240 },
-      { x: 390, y: 240 },
-    ]);
+describe("distanceTo", () => {
+  const box = { x: 100, y: 50, width: 300, height: 200 };
+
+  it("is 0 inside the box and on its edges", () => {
+    expect(distanceTo(box, { x: 200, y: 100 })).toBe(0);
+    expect(distanceTo(box, { x: 400, y: 250 })).toBe(0);
+  });
+
+  it("measures straight out from an edge, and diagonally from a corner", () => {
+    expect(distanceTo(box, { x: 200, y: 370 })).toBe(120);
+    expect(distanceTo(box, { x: 40, y: 100 })).toBe(60);
+    expect(distanceTo(box, { x: 430, y: 290 })).toBe(50);
   });
 });
 

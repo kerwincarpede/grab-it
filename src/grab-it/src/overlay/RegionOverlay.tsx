@@ -44,12 +44,12 @@ import {
   clampedDelta,
   contains,
   cutoutPath,
+  distanceTo,
   hintTop,
   dragBox,
   frameParts,
   fromImagePixels,
   handlePoint,
-  holeCorners,
   HANDLES,
   imageSize,
   isDrag,
@@ -73,9 +73,8 @@ import {
   type Point,
   type Size,
 } from "./geometry";
-import { drawBackdrop } from "./backdrop";
 import Loupe from "./Loupe";
-import { benchMark, benchOpaque, benchSpan, benchSwitch, runBench, setupBench } from "./bench";
+import { benchMark, benchOpaque, benchSwitch, runBench, setupBench } from "./bench";
 import RecordSetup, { ChipMenu, RecordOptionsFields } from "./RecordSetup";
 import ScrollGuide from "./ScrollGuide";
 import { nextGuideEdge, showsGuide, type GuideEdge } from "./guidePlace";
@@ -100,7 +99,7 @@ const SIZE_LABEL: Size = { width: 130, height: 30 };
 const TITLE_LABEL: Size = { width: 320, height: 30 };
 
 const HINTS: Record<OverlayIntent, string> = {
-  capture: "Drag to capture a region, or click a window. Esc cancels.",
+  capture: "Drag a region, click a window, or click the desktop for the whole display. Esc cancels.",
   text: "Drag over the text to copy it. Esc cancels.",
   color: "Click to copy the colour under the cursor. Esc cancels.",
   scroll: "Drag an area or click a window, then press Enter to start scrolling. Esc cancels.",
@@ -123,6 +122,10 @@ const SETUP_HALF = 23;
 const SETUP_HINT_GAP = 10;
 /** The hint's height (`.overlay-hint`), in CSS px. */
 const HINT_HEIGHT = 50;
+/** How long Region's hint stays once the overlay is shown, in ms. */
+export const HINT_FADE_MS = 2000;
+/** How near Region's hint the pointer may come before it goes, in CSS px. */
+export const HINT_NEAR = 120;
 /** How near the edge the setup toolbar's centre may be dragged. */
 const SETUP_EDGE = 40;
 /** Scroll's guide's height until it has been measured, and its widest, in CSS px. */
@@ -135,12 +138,6 @@ const SCROLL_GUIDE_BOTTOM = 24;
 const SCROLL_GUIDE_TOP_GAP = 8;
 /** How far in from the held area's left edge Image starts here sits, clear of the corner handle. */
 const SCROLL_START_INSET = 16;
-/**
- * The hovered window's rounded corners, in CSS px. Matches `.overlay-window`
- * and `.overlay-dim-corner`.
- */
-const WINDOW_RADIUS = 10;
-
 /** Room Capture & record's toolbar takes, gap included, in CSS px. */
 const TOOLBAR_ROOM = 58;
 /** The toolbar's gap from the bottom edge, when it moves there out of a selection's way. */
@@ -239,7 +236,7 @@ function toImageUrl(bytes: ArrayBuffer): string | null {
   return URL.createObjectURL(new Blob([bytes], { type: imageType(bytes) }));
 }
 
-/** The corners of a box, in the order `holeCorners` and `frameParts` give them. */
+/** The corners of a box, in the order `frameParts` gives them. */
 const CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
 
 interface SelectionFrameProps {
@@ -396,8 +393,9 @@ function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) 
 
 /**
  * Shows one monitor, frozen, fullscreen. What a selection means depends on
- * the intent: "capture" drags a region or clicks a window (window mode only
- * clicks windows), "text" only drags, and "color" picks the pixel under a
+ * the intent: "capture" drags a region or clicks a window, and a click on
+ * bare desktop captures the whole display (window mode only clicks
+ * windows), "text" only drags, and "color" picks the pixel under a
  * click. While dragging, Shift keeps the selection square and Space moves it.
  * Esc or right-click cancels.
  *
@@ -447,11 +445,6 @@ function RegionOverlay() {
   // The pointer is over a toolbar, a chip or their popovers.
   const [overBar, setOverBar] = useState(false);
   const reported = useRef(false);
-  const backdrop = useRef<HTMLCanvasElement>(null);
-  // The blurred screen around a hovered window has been drawn.
-  const [backdropReady, setBackdropReady] = useState(false);
-  // The last window hovered, so the blur keeps its hole while it fades out.
-  const [lastHovered, setLastHovered] = useState<Box | null>(null);
   // All-in-one's toolbar: the mode picked, and the Timer in seconds.
   const [tool, setTool] = useState<Tool>("region");
   const [timer, setTimer] = useState(0);
@@ -728,15 +721,20 @@ function RegionOverlay() {
   const picksArea = intent === "capture" || intent === "record" || intent === "scroll";
   const canDrag = intent === "text" || (picksArea && !windowMode && !screenSource);
   const canPickWindow = picksArea && !screenSource;
-
-  // Blurred once per image (and viewport size), not on every hover. In
-  // All-in-one the canvas comes back with a mode that picks windows.
+  // A screenshot of a region from its own shortcut, toolbar shown or not:
+  // a click on bare desktop captures this display, and the hint fades.
+  const regionCapture = intent === "capture" && info !== null && !info.allInOne && !windowMode;
+  // Region's hint has gone for good: 2 s after the overlay is shown, or once
+  // the pointer came near it. Only an error brings it back.
+  const [hintGone, setHintGone] = useState(false);
+  const hint = useRef<HTMLDivElement>(null);
+  const fadesHint = regionCapture && !hintGone;
   useEffect(() => {
-    if (!image || !backdrop.current) return;
-    const drawStarted = performance.now();
-    setBackdropReady(drawBackdrop(backdrop.current, image, view.width, view.height));
-    benchSpan("backdropMs", performance.now() - drawStarted);
-  }, [image, view.width, view.height, canPickWindow]);
+    if (!fadesHint || !shown) return;
+    const timer = window.setTimeout(() => setHintGone(true), HINT_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [fadesHint, shown]);
+
   const pickable = useMemo<PickableWindow[]>(() => {
     if (!info) return [];
     const monitor = { width: info.monitorWidth, height: info.monitorHeight };
@@ -800,12 +798,11 @@ function RegionOverlay() {
   const hovered =
     canPickWindow && !dragging && !held && pointer ? topmostAt(pickable, pointer) : undefined;
   const highlight = framed ?? hovered?.box ?? null;
-  // On Windows the scaled WebView can clip stretched tint pieces at its
-  // logical size. Cut the selection out of a viewport-sized background.
-  const dimPath = windows && highlight ? cutoutPath(highlight, view, framed ? 0 : WINDOW_RADIUS) : undefined;
-  // Boxes are memoized with the windows, so this settles in one extra render.
-  if (hovered && hovered.box !== lastHovered) setLastHovered(hovered.box);
-  const blurHole = hovered && !dragging ? hovered.box : lastHovered;
+  // A hovered window keeps the same tint as the rest of the screen and is
+  // only outlined; only a selection is cut out of the tint. On Windows the
+  // scaled WebView can clip stretched tint pieces at its logical size, so
+  // the selection is cut out of a viewport-sized background there.
+  const dimPath = windows && framed ? cutoutPath(framed, view, 0) : undefined;
 
   function cancel() {
     if (done.current) return;
@@ -1145,6 +1142,10 @@ function RegionOverlay() {
     setOverBar(false);
     const point = pointOf(event);
     trail.current = movedTo(trail.current, point, event.timeStamp);
+    if (fadesHint && hint.current) {
+      const { left, top, width, height } = hint.current.getBoundingClientRect();
+      if (distanceTo({ x: left, y: top, width, height }, point) <= HINT_NEAR) setHintGone(true);
+    }
     const follow = () => {
       if (gripping) setSetupAt(gripped(gripping, point));
       if (grab) setPicked(grabbed(grab, point, event.shiftKey));
@@ -1234,7 +1235,11 @@ function RegionOverlay() {
       return;
     }
     const under = canPickWindow ? topmostAt(pickable, end) : undefined;
-    if (!under) return;
+    if (!under) {
+      // Bare desktop: the whole display, as frozen.
+      if (regionCapture) finish({ kind: "region", rect: fullView, viewportWidth: view.width });
+      return;
+    }
     // A recording holds the window's area, to be set up and started.
     if ((intent === "record" || intent === "scroll") && adjustable) {
       const clipped = clipToView(under.box, view);
@@ -1488,39 +1493,16 @@ function RegionOverlay() {
       {intent !== "color" && (
         // Colours have to be judged as they are, so the colour picker never dims.
         <div
-          // A hole that appears or goes does so at once; only a move from
-          // one window to the next glides.
-          key={highlight ? "hole" : "whole"}
-          className={windows || !highlight ? "overlay-dim overlay-dim-fill" : "overlay-dim"}
+          // A hole that appears or goes does so at once.
+          key={framed ? "hole" : "whole"}
+          className={windows || !framed ? "overlay-dim overlay-dim-fill" : "overlay-dim"}
           data-testid="overlay-dim"
           style={dimPath ? { clipPath: dimPath } : undefined}
         >
-          {!windows && highlight && surround(highlight, view).map((piece, at) => (
+          {!windows && framed && surround(framed, view).map((piece, at) => (
             <span key={at} className="overlay-dim-piece" style={{ transform: stretch(piece) }} />
           ))}
-          {!windows &&
-            highlight &&
-            !framed &&
-            holeCorners(highlight, WINDOW_RADIUS).map((corner, at) => (
-              <span
-                key={at}
-                className="overlay-dim-corner"
-                data-corner={CORNERS[at]}
-                style={{ transform: moveTo(corner) }}
-              />
-            ))}
         </div>
-      )}
-      {/* Around a hovered window the frozen screen is blurred; the window itself stays sharp. */}
-      {canPickWindow && (
-        <canvas
-          ref={backdrop}
-          className="overlay-backdrop"
-          data-testid="overlay-blur"
-          data-active={backdropReady && hovered && !framed ? "true" : "false"}
-          aria-hidden="true"
-          style={blurHole ? { clipPath: cutoutPath(blurHole, view, WINDOW_RADIUS) } : undefined}
-        />
       )}
       {selection && dragging && placement && (
         <SelectionFrame box={selection} label={label ?? ""} placement={placement} />
@@ -1727,8 +1709,9 @@ function RegionOverlay() {
       )}
       {showHint && (
         <div
+          ref={hint}
           className="overlay-hint"
-          data-hidden={active && !error ? "true" : "false"}
+          data-hidden={(active || (regionCapture && hintGone)) && !error ? "true" : "false"}
           data-anchored={hintAt.left === undefined ? "false" : "true"}
           style={hintAt.left === undefined ? { top: hintAt.top } : { top: hintAt.top, left: hintAt.left }}
         >

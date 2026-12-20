@@ -51,6 +51,13 @@ export function contains(box: Box, point: Point): boolean {
   );
 }
 
+/** How far `point` is from the nearest edge of `box`: 0 inside it. */
+export function distanceTo(box: Box, point: Point): number {
+  const dx = Math.max(box.x - point.x, 0, point.x - (box.x + box.width));
+  const dy = Math.max(box.y - point.y, 0, point.y - (box.y + box.height));
+  return Math.hypot(dx, dy);
+}
+
 /** The frontmost item under `point`; items are ordered front to back. */
 export function topmostAt<T extends { box: Box }>(items: T[], point: Point): T | undefined {
   return items.find((item) => contains(item.box, point));
@@ -389,9 +396,9 @@ export function toHex(red: number, green: number, blue: number): string {
 
 /**
  * A CSS `clip-path` covering the whole `viewport` except `box`, cut out with
- * rounded corners of `radius`: the blurred screen around a hovered window.
+ * rounded corners of `radius`: the tint around a selection on Windows.
  * The path keeps the same commands for every box, so the browser can
- * animate from one window to the next.
+ * animate from one box to the next.
  */
 export function cutoutPath(box: Box, viewport: Size, radius: number): string {
   const r = Math.max(0, Math.min(radius, box.width / 2, box.height / 2));
@@ -445,18 +452,6 @@ export function surround(hole: Box | null, viewport: Size): [Box, Box, Box, Box]
     { x: 0, y: bottom, width, height: height - bottom },
     { x: 0, y: top, width: left, height: bottom - top },
     { x: right, y: top, width: width - right, height: bottom - top },
-  ];
-}
-
-/** Where the piece that rounds off each corner of `hole` goes: its top-left. */
-export function holeCorners(hole: Box, radius: number): [Point, Point, Point, Point] {
-  const right = hole.x + hole.width - radius;
-  const bottom = hole.y + hole.height - radius;
-  return [
-    { x: hole.x, y: hole.y },
-    { x: right, y: hole.y },
-    { x: hole.x, y: bottom },
-    { x: right, y: bottom },
   ];
 }
 

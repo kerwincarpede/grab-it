@@ -1072,7 +1072,7 @@ fn create_window(
     #[cfg(target_os = "macos")]
     crate::panel::make_panel(&window)?;
     #[cfg(target_os = "macos")]
-    raise_above_menu_bar(&window)?;
+    raise_above_everything(&window)?;
     // The bench's `cap60` switch keeps WebKit's 60 fps default, for an A/B.
     #[cfg(target_os = "macos")]
     if !bench_switch("cap60") {
@@ -1103,12 +1103,15 @@ fn forget(app: &AppHandle, label: &str) {
 }
 
 /// macOS: `always_on_top` puts the overlay at the floating level, under the
-/// menu bar and the Dock, which would then cover the frozen image. Lift it
-/// above both, and let it show over full-screen apps on any Space.
+/// menu bar, the Dock, notification banners, pop-up menus and other apps'
+/// floating panels, which would then draw over the frozen image. Lift it
+/// above all of them, and let it show over full-screen apps on any Space.
 #[cfg(target_os = "macos")]
-fn raise_above_menu_bar(window: &WebviewWindow) -> tauri::Result<()> {
-    /// `NSMainMenuWindowLevel` (24) + 1; the Dock is at 20.
-    const ABOVE_MENU_BAR: isize = 25;
+fn raise_above_everything(window: &WebviewWindow) -> tauri::Result<()> {
+    /// `NSScreenSaverWindowLevel` (1000). The menu bar is at 24, its status
+    /// items at 25, pop-up menus at 101 and notification banners below the
+    /// screen saver level.
+    const SCREEN_SAVER_LEVEL: isize = 1000;
     /// `NSWindowCollectionBehaviorCanJoinAllSpaces | FullScreenAuxiliary`.
     const ALL_SPACES: usize = 1 | (1 << 8);
 
@@ -1126,7 +1129,7 @@ fn raise_above_menu_bar(window: &WebviewWindow) -> tauri::Result<()> {
         // SAFETY: `ns_window` is this window's live NSWindow, used on the
         // main thread; both selectors take an NSInteger / NSUInteger.
         unsafe {
-            let _: () = objc2::msg_send![ns_window, setLevel: ABOVE_MENU_BAR];
+            let _: () = objc2::msg_send![ns_window, setLevel: SCREEN_SAVER_LEVEL];
             let _: () = objc2::msg_send![ns_window, setCollectionBehavior: ALL_SPACES];
         }
     })

@@ -22,8 +22,6 @@
 /* Capture overlay: the frozen monitor fills the window. */
 .overlay {
   --overlay-accent: #2f81f7;
-  /* A hovered window's edge: a violet that reads on light and dark apps. */
-  --overlay-window: 167 139 250;
   /*
    * A cool slate rather than black: it darkens a light screen and lifts a
    * dark one, so the tint shows on either.
@@ -84,14 +82,8 @@
   background: var(--overlay-dim);
 }
 
-/* Glide between hovered windows when Windows uses a cutout. */
-.overlay[data-dragging="false"][data-selected="false"] .overlay-dim-fill {
-  transition: clip-path 90ms ease-out;
-}
-
 /* Outside Windows, the selection moves four stretched pieces without repainting. */
-.overlay-dim-piece,
-.overlay-dim-corner {
+.overlay-dim-piece {
   position: absolute;
   top: 0;
   left: 0;
@@ -105,33 +97,7 @@
   background: var(--overlay-dim);
 }
 
-/* Rounds off a corner of the hole around a hovered window. 10px: its radius. */
-.overlay-dim-corner {
-  --at: 0 0;
-
-  width: 10px;
-  height: 10px;
-  background: radial-gradient(
-    circle at var(--at),
-    transparent 9.5px,
-    var(--overlay-dim) 10.5px
-  );
-}
-
-.overlay-dim-corner[data-corner="top-left"] {
-  --at: 100% 100%;
-}
-
-.overlay-dim-corner[data-corner="top-right"] {
-  --at: 0 100%;
-}
-
-.overlay-dim-corner[data-corner="bottom-left"] {
-  --at: 100% 0;
-}
-
-.overlay[data-dragging="false"] .overlay-dim-piece,
-.overlay[data-dragging="false"] .overlay-dim-corner {
+.overlay[data-dragging="false"] .overlay-dim-piece {
   transition: transform 90ms ease-out;
 }
 
@@ -348,18 +314,15 @@
 }
 
 /*
- * A hovered window is shown as it is: no tint on it at all. Everything
- * around it steps back, darker and blurred (`.overlay-backdrop`, with the
- * window cut out), and the window gets a crisp violet edge with a faint
- * glow, rounded like the windows themselves. A short glide from one window
- * to the next.
+ * A hovered window keeps the same tint as the rest of the screen, so
+ * nothing looks lifted above the overlay: it only gets a crisp outline in
+ * the selection's colour, rounded like the windows themselves. A short
+ * glide from one window to the next.
  */
 .overlay-window {
   position: absolute;
   border-radius: 10px;
-  box-shadow:
-    0 0 0 2px rgb(var(--overlay-window)),
-    0 0 10px rgb(var(--overlay-window) / 16%);
+  box-shadow: 0 0 0 2px var(--overlay-accent);
   pointer-events: none;
   transition:
     left 90ms ease-out,
@@ -373,28 +336,6 @@
   from {
     opacity: 0;
   }
-}
-
-/*
- * The frozen screen again, blurred and darkened ahead of time into a small
- * canvas (backdrop.ts) that is stretched over the screen, with the hovered
- * window cut out. Nothing is blurred while the pointer moves.
- */
-.overlay-backdrop {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    opacity 120ms ease-out,
-    clip-path 90ms ease-out;
-  will-change: opacity, clip-path;
-}
-
-.overlay-backdrop[data-active="true"] {
-  opacity: 1;
 }
 
 .overlay-label {
@@ -1045,10 +986,7 @@
   .overlay-hint,
   .overlay-toolbar,
   .overlay-tip,
-  .overlay-backdrop,
-  .overlay[data-dragging="false"][data-selected="false"] .overlay-dim-fill,
-  .overlay[data-dragging="false"] .overlay-dim-piece,
-  .overlay[data-dragging="false"] .overlay-dim-corner {
+  .overlay[data-dragging="false"] .overlay-dim-piece {
     transition: none;
     animation: none;
   }
@@ -1359,7 +1297,6 @@
 /* Window picks a window in violet, hovered and held. */
 .overlay[data-source="window"] {
   --overlay-accent: #a78bfa;
-  --overlay-window: 167 139 250;
 }
 
 /* The picked window's or display's name, beside its outline. */
