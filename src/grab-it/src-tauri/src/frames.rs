@@ -128,10 +128,10 @@ pub fn open(
     Ok(Box::new(RegionSource::open(monitor, rect, show_cursor)?))
 }
 
-/// Opens the xcap-only [`RegionSource`] directly, used by benchmarks to compare
-/// against the X11 MIT-SHM path on the same display.
+/// Opens [`RegionSource`] (X11 `GetImage`, then xcap) directly, used by
+/// benchmarks to compare against the X11 MIT-SHM path on the same display.
 #[cfg(all(feature = "bench", target_os = "linux"))]
-pub fn open_xcap_only(
+pub fn open_without_shm(
     monitor: &MonitorInfo,
     rect: Rect,
     show_cursor: bool,

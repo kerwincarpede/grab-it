@@ -1,7 +1,7 @@
 //! X11 MIT-SHM capture benchmarks:
 //! - Headless BGRX-to-RGBA ZPixmap decode at 1920×1080 (runs everywhere on Linux).
-//! - Live X11 single-monitor freeze and 1080p `FrameSource::grab()` comparing
-//!   MIT-SHM against xcap's `xcb_get_image` path when `DISPLAY` is available
+//! - Live X11 monitor freeze (MIT-SHM against xcap) and 1080p recording grab
+//!   (MIT-SHM against the plain `GetImage` reader) when `DISPLAY` is available
 //!   (for example under `xvfb-run -a -s "-screen 0 1920x1080x24"`).
 
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -12,7 +12,7 @@ fn x11_shm(c: &mut Criterion) {
 
     use grab_it_lib::bench::{
         ByteOrder, PixelLayout, Rect, capture_monitors, capture_monitors_xcap, decode_zpixmap,
-        monitors, open_frames, open_xcap_only,
+        monitors, open_frames, open_without_shm,
     };
 
     // Synthetic 1920×1080 BGRX buffer: benchmarks the pixel decode path even
@@ -62,14 +62,20 @@ fn x11_shm(c: &mut Criterion) {
         height: primary.height.min(1080),
     };
     let mut shm_source = open_frames(primary, region, 60, false).expect("open MIT-SHM source");
-    let mut xcap_source = open_xcap_only(primary, region, false).expect("open xcap source");
+    let mut get_image_source =
+        open_without_shm(primary, region, false).expect("open GetImage source");
 
+    // Recording grabs frames in their native pixel order (`grab_native`).
     let mut grab_group = c.benchmark_group("x11_region_grab_1080p");
     grab_group.bench_function("mit_shm", |b| {
-        b.iter(|| shm_source.grab().expect("MIT-SHM region grab"))
+        b.iter(|| shm_source.grab_native(None).expect("MIT-SHM region grab"))
     });
-    grab_group.bench_function("xcap", |b| {
-        b.iter(|| xcap_source.grab().expect("xcap region grab"))
+    grab_group.bench_function("get_image", |b| {
+        b.iter(|| {
+            get_image_source
+                .grab_native(None)
+                .expect("GetImage region grab")
+        })
     });
     grab_group.finish();
 }

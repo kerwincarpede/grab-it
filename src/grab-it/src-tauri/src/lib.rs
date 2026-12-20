@@ -88,7 +88,7 @@ pub mod bench {
     };
     pub use crate::frame_overlays::Overlays;
     #[cfg(target_os = "linux")]
-    pub use crate::frames::open_xcap_only;
+    pub use crate::frames::open_without_shm;
     pub use crate::frames::{FrameSource, Grabbed, open as open_frames};
     pub use crate::input::{InputEvent, InputKind};
     pub use crate::library::{
