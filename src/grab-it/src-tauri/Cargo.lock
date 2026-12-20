@@ -2268,6 +2268,7 @@ dependencies = [
  "image",
  "interprocess",
  "keyring",
+ "libc",
  "lzma-rust2",
  "objc2",
  "objc2-app-kit",

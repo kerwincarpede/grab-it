@@ -1,9 +1,10 @@
 //! Grabbing a recording's frames fast enough for 60 fps, per platform.
 //!
-//! - **X11**: reads only the recorded area directly as native BGRA over a
-//!   reused `x11rb` connection when the display uses a 32-bit LSB-first BGRX
-//!   visual (falling back to `xcap::Monitor::capture_region` otherwise), and
-//!   draws the pointer in native pixel order from the XFixes cursor image.
+//! - **X11**: reads only the recorded area through MIT-SHM into a reused
+//!   shared-memory segment, as native BGRA when the display uses a 32-bit
+//!   LSB-first BGRX visual. Without MIT-SHM it uses `GetImage` over a reused
+//!   `x11rb` connection, then `xcap::Monitor::capture_region`. The pointer is
+//!   drawn in native pixel order from the XFixes cursor image.
 //! - **Windows**: grabs frames straight from DXGI desktop duplication in
 //!   native BGRA (reusing one staging texture and cropping only the recorded
 //!   area, with GDI fallback), and draws the pointer with `GetCursorInfo` and
@@ -116,7 +117,25 @@ pub fn open(
         Ok(source) => return Ok(Box::new(source)),
         Err(err) => eprintln!("Grab-it: recording without desktop duplication: {err}"),
     }
+    #[cfg(target_os = "linux")]
+    if crate::x11_shm::should_use() {
+        match x11::ShmSource::open(monitor, rect, show_cursor) {
+            Ok(source) => return Ok(Box::new(source)),
+            Err(err) => eprintln!("Grab-it: recording without MIT-SHM: {err}"),
+        }
+    }
     let _ = fps;
+    Ok(Box::new(RegionSource::open(monitor, rect, show_cursor)?))
+}
+
+/// Opens the xcap-only [`RegionSource`] directly, used by benchmarks to compare
+/// against the X11 MIT-SHM path on the same display.
+#[cfg(all(feature = "bench", target_os = "linux"))]
+pub fn open_xcap_only(
+    monitor: &MonitorInfo,
+    rect: Rect,
+    show_cursor: bool,
+) -> Result<Box<dyn FrameSource>, String> {
     Ok(Box::new(RegionSource::open(monitor, rect, show_cursor)?))
 }
 
@@ -124,6 +143,12 @@ pub fn open(
 /// hiding capture controls when the next image must reflect that hide.
 /// Unlike `open`, every `grab` requests a new screen image from the OS.
 pub fn open_synchronous(monitor: &MonitorInfo, rect: Rect) -> Result<Box<dyn FrameSource>, String> {
+    #[cfg(target_os = "linux")]
+    if crate::x11_shm::should_use()
+        && let Ok(source) = x11::ShmSource::open(monitor, rect, false)
+    {
+        return Ok(Box::new(source));
+    }
     Ok(Box::new(RegionSource::open(monitor, rect, false)?))
 }
 
@@ -361,6 +386,170 @@ fn desktop_scale(info: &MonitorInfo) -> f64 {
         info.scale_factor
     } else {
         1.0
+    }
+}
+
+/// Linux X11: reads only the recorded region into a reusable MIT-SHM segment,
+/// falling back to xcap if MIT-SHM fails mid-recording while the region is
+/// still in bounds.
+#[cfg(target_os = "linux")]
+mod x11 {
+    use super::{FrameSource, Grabbed, NativeGrab, desktop_scale};
+    use crate::{
+        capture::Rect,
+        pixel_format::NativeFrame,
+        pointer::{Pointer, pointer_in_frame},
+        screen::MonitorInfo,
+        x11_shm::{X11ShmCapturer, capture_rect_in_root},
+    };
+
+    pub struct ShmSource {
+        capturer: X11ShmCapturer,
+        output_id: u32,
+        /// Monitor-relative rectangle being recorded, in monitor image pixels.
+        rect: Rect,
+        /// Monitor origin in X11 root-window pixels.
+        monitor_origin: (i32, i32),
+        /// Capture rectangle in X11 root-window pixels.
+        root_rect: Rect,
+        scale: f64,
+        show_cursor: bool,
+        pointer: Option<Pointer>,
+        /// Fallback xcap monitor handle if MIT-SHM fails mid-recording.
+        fallback_monitor: xcap::Monitor,
+        use_fallback: bool,
+    }
+
+    impl ShmSource {
+        pub fn open(info: &MonitorInfo, rect: Rect, show_cursor: bool) -> Result<Self, String> {
+            if rect.x < 0 || rect.y < 0 || rect.width == 0 || rect.height == 0 {
+                return Err("the recorded area is off screen".to_owned());
+            }
+            let monitors =
+                xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
+            let fallback_monitor = monitors
+                .into_iter()
+                .nth(info.index)
+                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
+            let output_id = fallback_monitor
+                .id()
+                .map_err(|err| format!("could not read monitor id: {err}"))?;
+
+            let mut capturer = X11ShmCapturer::connect()?;
+            let monitor_rect = capturer.monitor_rect(output_id)?;
+            let root_size = capturer.root_size()?;
+            let root_rect = capture_rect_in_root(monitor_rect, rect, root_size)?;
+            // Allocate and attach the SHM segment up front so any remote X11
+            // or permission failure falls back to xcap before recording starts.
+            capturer.prepare_for(root_rect.width, root_rect.height)?;
+            capturer.subscribe_randr_changes();
+
+            Ok(Self {
+                capturer,
+                output_id,
+                rect,
+                monitor_origin: (monitor_rect.x, monitor_rect.y),
+                root_rect,
+                scale: desktop_scale(info),
+                show_cursor,
+                pointer: Pointer::open(),
+                fallback_monitor,
+                use_fallback: false,
+            })
+        }
+
+        fn grab_fallback(&self) -> Result<NativeFrame, String> {
+            self.fallback_monitor
+                .capture_region(
+                    self.rect.x as u32,
+                    self.rect.y as u32,
+                    self.rect.width,
+                    self.rect.height,
+                )
+                .map(NativeFrame::from_rgba)
+                .map_err(|err| format!("could not capture the recorded area: {err}"))
+        }
+
+        fn grab_frame(&mut self) -> Result<NativeFrame, String> {
+            if self.use_fallback {
+                return self.grab_fallback();
+            }
+            if self.capturer.take_randr_change() {
+                self.refresh_bounds()?;
+            }
+            match self.capturer.capture_root_rect_native(self.root_rect) {
+                Ok(frame) => Ok(frame),
+                Err(err) => self.recover_or_fallback(err),
+            }
+        }
+
+        fn refresh_bounds(&mut self) -> Result<(), String> {
+            let monitor_rect = self.capturer.monitor_rect(self.output_id)?;
+            let root_size = self.capturer.root_size()?;
+            let updated = capture_rect_in_root(monitor_rect, self.rect, root_size)?;
+            self.monitor_origin = (monitor_rect.x, monitor_rect.y);
+            self.root_rect = updated;
+            Ok(())
+        }
+
+        /// Distinguishes a resolution shrink or unplugged monitor (which ends
+        /// the recording cleanly) from a monitor move (which updates the root
+        /// offset and retries) or an SHM error (which falls back to xcap).
+        fn recover_or_fallback(&mut self, initial_err: String) -> Result<NativeFrame, String> {
+            if let (Ok(monitor_rect), Ok(root_size)) = (
+                self.capturer.monitor_rect(self.output_id),
+                self.capturer.root_size(),
+            ) {
+                let updated = capture_rect_in_root(monitor_rect, self.rect, root_size)?;
+                if updated != self.root_rect {
+                    self.monitor_origin = (monitor_rect.x, monitor_rect.y);
+                    self.root_rect = updated;
+                    if let Ok(frame) = self.capturer.capture_root_rect_native(self.root_rect) {
+                        return Ok(frame);
+                    }
+                }
+            } else if let Ok(monitors) = self.capturer.randr_monitors()
+                && crate::x11_shm::resolve_monitor_rect(&monitors, self.output_id).is_none()
+            {
+                return Err("the monitor is no longer connected".to_owned());
+            }
+
+            eprintln!("Grab-it: switching recording to xcap after MIT-SHM error: {initial_err}");
+            self.use_fallback = true;
+            self.grab_fallback()
+        }
+    }
+
+    impl FrameSource for ShmSource {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            match self.grab_native(None)? {
+                NativeGrab::Frame { frame, pointer, .. } => Ok(Grabbed {
+                    image: frame.into_rgba(),
+                    pointer,
+                }),
+                NativeGrab::Unchanged { .. } => {
+                    unreachable!("grab_native(None) always returns a frame")
+                }
+            }
+        }
+
+        fn grab_native(&mut self, _reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            let mut frame = self.grab_frame()?;
+            let (origin, scale, rect, show) =
+                (self.monitor_origin, self.scale, self.rect, self.show_cursor);
+            let pointer = self.pointer.as_mut().and_then(|pointer| {
+                let at = pointer_in_frame(pointer.position()?, origin, scale, rect);
+                if show {
+                    pointer.draw(&mut frame, at);
+                }
+                Some(at)
+            });
+            Ok(NativeGrab::Frame {
+                frame,
+                pointer,
+                generation: None,
+            })
+        }
     }
 }
 
