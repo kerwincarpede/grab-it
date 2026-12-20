@@ -2281,6 +2281,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-vision",
  "ocrs",
+ "rayon",
  "rdev",
  "rten",
  "rten-generate",

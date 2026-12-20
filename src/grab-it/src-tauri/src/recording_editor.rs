@@ -2032,6 +2032,7 @@ fn render(
     let result = (|| -> Result<(), String> {
         let spec = VideoSpec {
             input: (plan.width, plan.height),
+            input_format: crate::pixel_format::PixelFormat::Rgba,
             output: (plan.width, plan.height),
             fps,
             bits_per_pixel,

@@ -53,8 +53,9 @@ use crate::{
     commands::{SettingsState, lock},
     ffmpeg::{self, Video, VideoSpec},
     frame_overlays::Overlays,
-    frames::{self, FrameSource, Grabbed},
+    frames::{self, FrameSource, Grabbed, NativeGrab},
     media::SaveDestination,
+    pixel_format::FrameConverter,
     quick::{self, QuickItem},
     screen::MonitorInfo,
     settings::{RecordingFormat, RecordingSettings},
@@ -745,7 +746,7 @@ pub struct CursorTrack {
 }
 
 impl CursorTrack {
-    pub fn new(spec: &VideoSpec) -> Self {
+    pub fn new(grabbed: (u32, u32), spec: &VideoSpec) -> Self {
         Self {
             version: 1,
             width: spec.output.0,
@@ -754,7 +755,7 @@ impl CursorTrack {
             positions: Vec::new(),
             audio: None,
             remove_noise: false,
-            grabbed: spec.input,
+            grabbed,
         }
     }
 
@@ -1279,32 +1280,46 @@ fn record_mp4(
         }
     };
     mute(&sounds);
-    let Grabbed {
-        image: mut frame,
+    let NativeGrab::Frame {
+        mut frame,
         mut pointer,
-    } = source.grab()?;
-    overlays.apply(&mut frame, pointer, Instant::now());
-    let input = frame.dimensions();
+        generation: mut last_generation,
+    } = source.grab_native(None)?
+    else {
+        return Err("the display sent no initial frame".to_owned());
+    };
+    let mut had_overlay = overlays.apply_native(&mut frame, pointer, Instant::now());
+    let grabbed_size = frame.dimensions();
+    let output_size = ffmpeg::video_size(grabbed_size);
+    let target_format = ready.encoder.pixel_format();
     let spec = VideoSpec {
-        input,
-        output: ffmpeg::video_size(input),
+        input: output_size,
+        input_format: target_format,
+        output: output_size,
         fps: recording.fps,
         bits_per_pixel: recording.quality.bits_per_pixel(),
     };
+    let mut converter = FrameConverter::new(grabbed_size, output_size, target_format);
+    let mut encoded_frame = vec![0u8; converter.output_bytes()];
+    converter.convert(&frame, &mut encoded_frame);
     let mut video =
         Video::start(&ready.path, ready.encoder, &spec, path).map_err(|err| err.to_string())?;
-    let mut track = CursorTrack::new(&spec);
+    let mut track = CursorTrack::new(grabbed_size, &spec);
     let started = Instant::now();
     let mut pacer = Pacer::new(spec.fps);
     loop {
-        video.write(&frame).map_err(|err| err.to_string())?;
+        video
+            .write_raw(&encoded_frame)
+            .map_err(|err| err.to_string())?;
         track.push(pointer, 1);
         // Stop is checked between repeats, so it is never kept waiting.
         for _ in 0..pacer.wrote_frame(started.elapsed()) {
             if controls.stopped() {
                 break;
             }
-            video.write(&frame).map_err(|err| err.to_string())?;
+            video
+                .write_raw(&encoded_frame)
+                .map_err(|err| err.to_string())?;
             pacer.repeated();
             track.push(pointer, 1);
         }
@@ -1326,13 +1341,29 @@ fn record_mp4(
         if due > now {
             std::thread::sleep(due - now);
         }
-        (frame, pointer) = match source.grab() {
-            Ok(Grabbed { mut image, pointer }) if image.dimensions() == input => {
-                overlays.apply(&mut image, pointer, Instant::now());
-                (image, pointer)
+        // Only allow skipping a copy + YUV pass when neither the previous frame
+        // nor this frame has click rings or keystroke labels.
+        let reuse_generation = if !had_overlay && !overlays.may_draw() {
+            last_generation
+        } else {
+            None
+        };
+        match source.grab_native(reuse_generation) {
+            Ok(NativeGrab::Unchanged { pointer: new_ptr }) => {
+                pointer = new_ptr;
+            }
+            Ok(NativeGrab::Frame {
+                frame: mut next,
+                pointer: new_ptr,
+                generation,
+            }) if next.dimensions() == grabbed_size => {
+                had_overlay = overlays.apply_native(&mut next, new_ptr, Instant::now());
+                converter.convert(&next, &mut encoded_frame);
+                pointer = new_ptr;
+                last_generation = generation;
             }
             // The monitor changed resolution: keep what was recorded.
-            Ok(_) => {
+            Ok(NativeGrab::Frame { .. }) => {
                 eprintln!("Grab-it: recording ended early: the recorded area changed size");
                 break;
             }
@@ -1342,7 +1373,7 @@ fn record_mp4(
                 eprintln!("Grab-it: recording ended early: {err}");
                 break;
             }
-        };
+        }
     }
     video.finish().map_err(|err| err.to_string())?;
     // Each sound that was heard, and when it starts against the first frame.
@@ -1919,12 +1950,13 @@ mod tests {
     fn the_sound_sources_are_saved_in_stream_order_and_absent_before() {
         let spec = VideoSpec {
             input: (640, 360),
+            input_format: crate::pixel_format::PixelFormat::Yuv420p,
             output: (640, 360),
             fps: 30,
             bits_per_pixel: 0.2,
         };
         let json = |track: &CursorTrack| serde_json::to_value(track).unwrap();
-        let mut track = CursorTrack::new(&spec);
+        let mut track = CursorTrack::new((640, 360), &spec);
         // Not set: no `audio` at all, as recordings made before it read.
         assert!(json(&track).get("audio").is_none());
         track.audio = Some(vec![SoundSource::Microphone, SoundSource::System]);
@@ -1998,14 +2030,17 @@ mod tests {
 
     #[test]
     fn the_pointer_is_saved_for_every_frame_in_video_pixels() {
-        // Grabbed at 1001×600, so the video is 1000×600.
+        // Grabbed at 1001×600, so the video is 1000×600 (already pre-scaled
+        // before piping to ffmpeg).
+        let output = ffmpeg::video_size((1001, 600));
         let spec = VideoSpec {
-            input: (1001, 600),
-            output: ffmpeg::video_size((1001, 600)),
+            input: output,
+            input_format: crate::pixel_format::PixelFormat::Yuv420p,
+            output,
             fps: 60,
             bits_per_pixel: 0.2,
         };
-        let mut track = CursorTrack::new(&spec);
+        let mut track = CursorTrack::new((1001, 600), &spec);
         track.push(Some((10, 20)), 1);
         // A late grab: the frame and its repeat share the place.
         track.push(None, 2);
@@ -2135,5 +2170,130 @@ mod tests {
         assert_eq!(small.dimensions(), (1280, 720));
         assert_eq!(small.get_pixel(0, 0), &Rgba([42, 128, 210, 255]));
         assert_eq!(small.get_pixel(1279, 719), &Rgba([42, 128, 210, 255]));
+    }
+
+    #[test]
+    fn record_mp4_pipes_native_bgra_as_yuv_and_reuses_unchanged_frames() {
+        let Some(ffmpeg_path) = ffmpeg::find_in(
+            &ffmpeg::system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            ffmpeg::executable_name(),
+        )
+        .into_iter()
+        .next() else {
+            return;
+        };
+        let Some(encoder) = ffmpeg::choose_encoder(&ffmpeg_path) else {
+            return;
+        };
+
+        struct NativeBgraSource {
+            calls: usize,
+            unchanged_returned: usize,
+        }
+
+        impl FrameSource for NativeBgraSource {
+            fn grab(&mut self) -> Result<Grabbed, String> {
+                unreachable!("record_mp4 should call grab_native, not grab");
+            }
+
+            fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+                self.calls += 1;
+                match self.calls {
+                    1 => {
+                        let mut data = Vec::with_capacity(640 * 360 * 4);
+                        for _ in 0..640 * 360 {
+                            data.extend_from_slice(&[200, 100, 40, 255]); // BGRA -> RGB(40, 100, 200)
+                        }
+                        Ok(NativeGrab::Frame {
+                            frame: crate::pixel_format::NativeFrame::from_raw(
+                                640,
+                                360,
+                                crate::pixel_format::ColorOrder::Bgra,
+                                data,
+                            )
+                            .unwrap(),
+                            pointer: Some((100, 50)),
+                            generation: Some(1),
+                        })
+                    }
+                    2..=4 if reuse_generation == Some(1) => {
+                        self.unchanged_returned += 1;
+                        Ok(NativeGrab::Unchanged {
+                            pointer: Some((100, 50)),
+                        })
+                    }
+                    5 => {
+                        let mut data = Vec::with_capacity(640 * 360 * 4);
+                        for _ in 0..640 * 360 {
+                            data.extend_from_slice(&[40, 200, 100, 255]);
+                        }
+                        Ok(NativeGrab::Frame {
+                            frame: crate::pixel_format::NativeFrame::from_raw(
+                                640,
+                                360,
+                                crate::pixel_format::ColorOrder::Bgra,
+                                data,
+                            )
+                            .unwrap(),
+                            pointer: Some((200, 120)),
+                            generation: Some(2),
+                        })
+                    }
+                    _ => Err("end of test sequence".to_owned()),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.mp4");
+        let ready = ffmpeg::Ready {
+            path: ffmpeg_path.clone(),
+            encoder,
+        };
+        let recording = RecordingSettings {
+            fps: 60,
+            ..RecordingSettings::default()
+        };
+        let controls = Controls::default();
+        let mut overlays = Overlays::none();
+        let mut source = NativeBgraSource {
+            calls: 0,
+            unchanged_returned: 0,
+        };
+
+        let (duration, note) = record_mp4(
+            &mut source,
+            &path,
+            &controls,
+            &ready,
+            &recording,
+            Vec::new(),
+            Vec::new(),
+            None,
+            &mut overlays,
+        )
+        .unwrap();
+        assert!(note.is_none());
+        assert!(duration > Duration::ZERO);
+        assert_eq!(source.unchanged_returned, 3);
+        assert!(fs::metadata(&path).unwrap().len() > 0);
+
+        let decoded = ffmpeg::video_frame(&ffmpeg_path, &path, 0, 640)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(decoded.dimensions(), (640, 360));
+        let px = decoded.get_pixel(320, 180).0;
+        assert!(
+            px[0].abs_diff(40) <= 12 && px[1].abs_diff(100) <= 12 && px[2].abs_diff(200) <= 12,
+            "{px:?}"
+        );
+
+        let cursor_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(cursor_path(&path)).unwrap()).unwrap();
+        assert_eq!(cursor_json["width"], 640);
+        assert_eq!(cursor_json["height"], 360);
+        assert!(cursor_json["positions"].as_array().unwrap().len() >= 5);
     }
 }

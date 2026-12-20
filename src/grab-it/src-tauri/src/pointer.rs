@@ -18,7 +18,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use image::{ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
-use crate::capture::Rect;
+use crate::{capture::Rect, pixel_format::ColorOrder};
 
 pub use platform::Pointer;
 
@@ -56,9 +56,30 @@ pub(crate) fn div255(v: u32) -> u32 {
 /// Draws `cursor` over `frame` with its hot spot at `pointer`, in frame
 /// pixels, clipping whatever falls outside the frame.
 pub fn draw_cursor(frame: &mut RgbaImage, cursor: &CursorImage, pointer: (i32, i32)) {
+    let (width, height) = frame.dimensions();
+    draw_cursor_raw(
+        frame.as_mut(),
+        width,
+        height,
+        ColorOrder::Rgba,
+        cursor,
+        pointer,
+    );
+}
+
+/// Draws `cursor` over a packed 32-bit pixel buffer (`RGBA` or `BGRA`) with its
+/// hot spot at `pointer`, clipping whatever falls outside `width` × `height`.
+pub fn draw_cursor_raw(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    order: ColorOrder,
+    cursor: &CursorImage,
+    pointer: (i32, i32),
+) {
     let left = i64::from(pointer.0) - i64::from(cursor.hot.0);
     let top = i64::from(pointer.1) - i64::from(cursor.hot.1);
-    let (frame_w, frame_h) = (i64::from(frame.width()), i64::from(frame.height()));
+    let (frame_w, frame_h) = (i64::from(width), i64::from(height));
     let (cur_w, cur_h) = (i64::from(cursor.width), i64::from(cursor.height));
     let x_start = left.max(0);
     let y_start = top.max(0);
@@ -68,11 +89,11 @@ pub fn draw_cursor(frame: &mut RgbaImage, cursor: &CursorImage, pointer: (i32, i
         return;
     }
     let cur_stride = cursor.width as usize;
-    let dst_stride = frame.width() as usize * 4;
+    let dst_stride = width as usize * 4;
     let cx0 = (x_start - left) as usize;
     let dx0 = x_start as usize;
     let count = (x_end - x_start) as usize;
-    let raw = frame.as_mut();
+    let (r_i, g_i, b_i) = order.rgb_indices();
 
     for y in y_start..y_end {
         let cy = (y - top) as usize;
@@ -81,7 +102,9 @@ pub fn draw_cursor(frame: &mut RgbaImage, cursor: &CursorImage, pointer: (i32, i
             return;
         };
         let dst_start = y as usize * dst_stride + dx0 * 4;
-        let dst_row = &mut raw[dst_start..dst_start + count * 4];
+        let Some(dst_row) = pixels.get_mut(dst_start..dst_start + count * 4) else {
+            return;
+        };
         for (dst, &argb) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row) {
             let alpha = argb >> 24;
             if alpha == 0 {
@@ -92,12 +115,10 @@ pub fn draw_cursor(frame: &mut RgbaImage, cursor: &CursorImage, pointer: (i32, i
             let b = argb & 0xff;
             let inv = 255 - alpha;
             // Premultiplied: the colour already carries its alpha.
-            *dst = [
-                (r + div255(u32::from(dst[0]) * inv)).min(255) as u8,
-                (g + div255(u32::from(dst[1]) * inv)).min(255) as u8,
-                (b + div255(u32::from(dst[2]) * inv)).min(255) as u8,
-                255,
-            ];
+            dst[r_i] = (r + div255(u32::from(dst[r_i]) * inv)).min(255) as u8;
+            dst[g_i] = (g + div255(u32::from(dst[g_i]) * inv)).min(255) as u8;
+            dst[b_i] = (b + div255(u32::from(dst[b_i]) * inv)).min(255) as u8;
+            dst[3] = 255;
         }
     }
 }
@@ -347,13 +368,13 @@ pub fn with_pointer(image: &RgbaImage, pointer: &CapturedPointer) -> RgbaImage {
 /// The pointer on X11: its place and image through XFixes.
 #[cfg(target_os = "linux")]
 mod platform {
-    use image::RgbaImage;
     use x11rb::{
         connection::Connection as _, protocol::xfixes::ConnectionExt as _,
         rust_connection::RustConnection,
     };
 
-    use super::{CursorImage, draw_cursor};
+    use super::{CursorImage, draw_cursor_raw};
+    use crate::pixel_format::NativeFrame;
 
     pub struct Pointer {
         conn: RustConnection,
@@ -381,9 +402,17 @@ mod platform {
             Some((f64::from(reply.x), f64::from(reply.y)))
         }
 
-        pub fn draw(&mut self, frame: &mut RgbaImage, at: (i32, i32)) {
+        /// Draws the pointer onto a native 32-bit frame (`RGBA` or `BGRA`).
+        pub fn draw(&mut self, frame: &mut NativeFrame, at: (i32, i32)) {
             if let Some(cursor) = &self.cursor {
-                draw_cursor(frame, cursor, at);
+                draw_cursor_raw(
+                    &mut frame.data,
+                    frame.width,
+                    frame.height,
+                    frame.order,
+                    cursor,
+                    at,
+                );
             }
         }
 
@@ -412,6 +441,7 @@ mod platform {
     use image::RgbaImage;
 
     use super::CursorImage;
+    use crate::pixel_format::{ColorOrder, NativeFrame};
 
     /// A pointer with its hot spot and size.
     type Measured = (HCURSOR, (i32, i32), (i32, i32));
@@ -483,7 +513,17 @@ mod platform {
             Some((hot, size))
         }
 
-        pub fn draw(&mut self, frame: &mut RgbaImage, at: (i32, i32)) {
+        /// Opaque identifier of the cursor handle last seen by [`Self::position`],
+        /// used to detect cursor shape changes even when the pointer stands still.
+        pub fn cursor_id(&self) -> usize {
+            self.current.map_or(0, |cursor| cursor.0 as usize)
+        }
+
+        /// Draws the pointer onto a native 32-bit frame (`BGRA` copies scanlines
+        /// directly into and out of the GDI DIB without channel swapping).
+        pub fn draw(&mut self, frame: &mut NativeFrame, at: (i32, i32)) {
+            let (pixels, frame_width, frame_height, order) =
+                (&mut frame.data, frame.width, frame.height, frame.order);
             let Some(cursor) = self.current else {
                 return;
             };
@@ -494,7 +534,17 @@ mod platform {
                 return;
             }
             let (left, top) = (at.0 - hot.0, at.1 - hot.1);
-            unsafe { draw_icon(frame, HICON::from(cursor), (left, top), (width, height)) };
+            unsafe {
+                draw_icon_raw(
+                    pixels,
+                    frame_width,
+                    frame_height,
+                    order,
+                    HICON::from(cursor),
+                    (left, top),
+                    (width, height),
+                )
+            };
         }
 
         /// The pointer last seen by [`Pointer::position`], drawn once over
@@ -511,8 +561,24 @@ mod platform {
             let mut white =
                 RgbaImage::from_pixel(size.0, size.1, image::Rgba([255, 255, 255, 255]));
             unsafe {
-                draw_icon(&mut black, HICON::from(cursor), (0, 0), (width, height));
-                draw_icon(&mut white, HICON::from(cursor), (0, 0), (width, height));
+                draw_icon_raw(
+                    black.as_mut(),
+                    size.0,
+                    size.1,
+                    ColorOrder::Rgba,
+                    HICON::from(cursor),
+                    (0, 0),
+                    (width, height),
+                );
+                draw_icon_raw(
+                    white.as_mut(),
+                    size.0,
+                    size.1,
+                    ColorOrder::Rgba,
+                    HICON::from(cursor),
+                    (0, 0),
+                    (width, height),
+                );
             }
             Some((
                 CursorImage::from_backgrounds(&black, &white, (hot.0 as u32, hot.1 as u32)),
@@ -521,12 +587,29 @@ mod platform {
         }
     }
 
-    /// Draws `icon` with its top-left corner at `corner` in `frame`: the
-    /// pixels under it are copied into a bitmap, the icon is drawn over
-    /// them there, and the result is copied back.
-    unsafe fn draw_icon(frame: &mut RgbaImage, icon: HICON, corner: (i32, i32), size: (i32, i32)) {
-        let (frame_width, frame_height) = (frame.width() as i32, frame.height() as i32);
+    /// Draws `icon` with its top-left corner at `corner` in a packed 32-bit
+    /// pixel buffer (`RGBA` or `BGRA`): the pixels under it are copied into a
+    /// 32-bit BGRA DIB, the icon is drawn over them there, and the result is
+    /// copied back. When `order` is `BGRA`, rows are copied directly without
+    /// swapping channels.
+    unsafe fn draw_icon_raw(
+        pixels: &mut [u8],
+        frame_width: u32,
+        frame_height: u32,
+        order: ColorOrder,
+        icon: HICON,
+        corner: (i32, i32),
+        size: (i32, i32),
+    ) {
+        let (frame_w, frame_h) = (frame_width as i32, frame_height as i32);
         let (width, height) = size;
+        let x_start = (-corner.0).max(0).min(width);
+        let x_end = (frame_w - corner.0).clamp(0, width);
+        let y_start = (-corner.1).max(0).min(height);
+        let y_end = (frame_h - corner.1).clamp(0, height);
+        if x_start >= x_end || y_start >= y_end {
+            return;
+        }
         unsafe {
             let dc = CreateCompatibleDC(None);
             if dc.is_invalid() {
@@ -554,26 +637,66 @@ mod platform {
             let previous = SelectObject(dc, bitmap.into());
             let patch =
                 std::slice::from_raw_parts_mut(bits.cast::<u8>(), (width * height * 4) as usize);
-            let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < frame_width && y < frame_height;
-            for y in 0..height {
-                for x in 0..width {
-                    let (fx, fy) = (corner.0 + x, corner.1 + y);
-                    if inside(fx, fy) {
-                        let [r, g, b, _] = frame.get_pixel(fx as u32, fy as u32).0;
-                        let at = ((y * width + x) * 4) as usize;
-                        patch[at..at + 4].copy_from_slice(&[b, g, r, 255]);
+            let frame_stride = frame_width as usize * 4;
+            let patch_stride = width as usize * 4;
+            let span_bytes = (x_end - x_start) as usize * 4;
+            for y in y_start..y_end {
+                let f_off =
+                    (corner.1 + y) as usize * frame_stride + (corner.0 + x_start) as usize * 4;
+                let p_off = y as usize * patch_stride + x_start as usize * 4;
+                match order {
+                    ColorOrder::Bgra => {
+                        patch[p_off..p_off + span_bytes]
+                            .copy_from_slice(&pixels[f_off..f_off + span_bytes]);
+                    }
+                    ColorOrder::Rgba => {
+                        for (src, dst) in pixels[f_off..f_off + span_bytes]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(
+                                patch[p_off..p_off + span_bytes]
+                                    .as_chunks_mut::<4>()
+                                    .0
+                                    .iter_mut(),
+                            )
+                        {
+                            dst[0] = src[2];
+                            dst[1] = src[1];
+                            dst[2] = src[0];
+                            dst[3] = 255;
+                        }
                     }
                 }
             }
             if DrawIconEx(dc, 0, 0, icon, width, height, 0, None, DI_NORMAL).is_ok() {
                 let _ = GdiFlush();
-                for y in 0..height {
-                    for x in 0..width {
-                        let (fx, fy) = (corner.0 + x, corner.1 + y);
-                        if inside(fx, fy) {
-                            let at = ((y * width + x) * 4) as usize;
-                            let (b, g, r) = (patch[at], patch[at + 1], patch[at + 2]);
-                            frame.put_pixel(fx as u32, fy as u32, image::Rgba([r, g, b, 255]));
+                for y in y_start..y_end {
+                    let f_off =
+                        (corner.1 + y) as usize * frame_stride + (corner.0 + x_start) as usize * 4;
+                    let p_off = y as usize * patch_stride + x_start as usize * 4;
+                    match order {
+                        ColorOrder::Bgra => {
+                            pixels[f_off..f_off + span_bytes]
+                                .copy_from_slice(&patch[p_off..p_off + span_bytes]);
+                        }
+                        ColorOrder::Rgba => {
+                            for (src, dst) in patch[p_off..p_off + span_bytes]
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .zip(
+                                    pixels[f_off..f_off + span_bytes]
+                                        .as_chunks_mut::<4>()
+                                        .0
+                                        .iter_mut(),
+                                )
+                            {
+                                dst[0] = src[2];
+                                dst[1] = src[1];
+                                dst[2] = src[0];
+                                dst[3] = 255;
+                            }
                         }
                     }
                 }
@@ -590,7 +713,7 @@ mod platform {
 /// drawing to AVFoundation.
 #[cfg(target_os = "macos")]
 mod platform {
-    use image::{ImageFormat, RgbaImage};
+    use image::ImageFormat;
     use objc2::{rc::Retained, runtime::AnyObject};
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSCursor,
@@ -599,6 +722,7 @@ mod platform {
     use objc2_foundation::NSDictionary;
 
     use super::CursorImage;
+    use crate::pixel_format::NativeFrame;
 
     pub struct Pointer;
 
@@ -615,7 +739,7 @@ mod platform {
             Some((point.x, point.y))
         }
 
-        pub fn draw(&mut self, _frame: &mut RgbaImage, _at: (i32, i32)) {}
+        pub fn draw(&mut self, _frame: &mut NativeFrame, _at: (i32, i32)) {}
 
         /// The pointer showing now, with its pixels per point.
         pub fn image(&mut self) -> Option<(CursorImage, f64)> {
@@ -653,7 +777,7 @@ mod platform {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 mod platform {
-    use image::RgbaImage;
+    use crate::pixel_format::NativeFrame;
 
     pub struct Pointer;
 
@@ -666,7 +790,7 @@ mod platform {
             None
         }
 
-        pub fn draw(&mut self, _frame: &mut RgbaImage, _at: (i32, i32)) {}
+        pub fn draw(&mut self, _frame: &mut NativeFrame, _at: (i32, i32)) {}
 
         pub fn image(&mut self) -> Option<(super::CursorImage, f64)> {
             None
@@ -677,6 +801,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pixel_format::NativeFrame;
 
     fn snapshot(position: (f64, f64)) -> Snapshot {
         Snapshot {
@@ -823,5 +948,24 @@ mod tests {
         draw_cursor(&mut frame, &cursor, (0, 0));
         assert_eq!(frame.get_pixel(0, 0), &Rgba([0, 255, 0, 255]));
         assert_eq!(frame.get_pixel(1, 1), &Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn bgra_cursor_drawing_matches_rgba_after_conversion() {
+        let mut rgba = RgbaImage::from_pixel(6, 6, Rgba([20, 40, 200, 255]));
+        let mut bgra_data = Vec::with_capacity(6 * 6 * 4);
+        for _ in 0..36 {
+            bgra_data.extend_from_slice(&[200, 40, 20, 255]);
+        }
+        let mut bgra = NativeFrame::from_raw(6, 6, ColorOrder::Bgra, bgra_data).unwrap();
+        let cursor = CursorImage {
+            width: 2,
+            height: 2,
+            hot: (1, 1),
+            argb: vec![0xffff0000, 0x00000000, 0x80804020, 0xff00ff00],
+        };
+        draw_cursor(&mut rgba, &cursor, (3, 3));
+        draw_cursor_raw(&mut bgra.data, 6, 6, ColorOrder::Bgra, &cursor, (3, 3));
+        assert_eq!(bgra.into_rgba(), rgba);
     }
 }
