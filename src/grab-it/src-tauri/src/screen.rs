@@ -280,7 +280,7 @@ mod fixture {
     pub const CAPTURE_VAR: &str = "GRAB_IT_E2E_CAPTURE";
 
     /// Whether `GRAB_IT_E2E_CAPTURE` is set to a non-empty path.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn active() -> bool {
         std::env::var_os(CAPTURE_VAR).is_some_and(|path| !path.is_empty())
     }
