@@ -721,9 +721,11 @@ function RegionOverlay() {
   const picksArea = intent === "capture" || intent === "record" || intent === "scroll";
   const canDrag = intent === "text" || (picksArea && !windowMode && !screenSource);
   const canPickWindow = picksArea && !screenSource;
-  // A screenshot of a region from its own shortcut, toolbar shown or not:
-  // a click on bare desktop captures this display, and the hint fades.
-  const regionCapture = intent === "capture" && info !== null && !info.allInOne && !windowMode;
+  // A screenshot of a region from its own shortcut, toolbar shown or not
+  // (by Tab or by Settings): a click on bare desktop captures this display,
+  // and the hint fades.
+  const regionCapture =
+    intent === "capture" && info !== null && (!info.allInOne || info.regionShortcut) && !windowMode;
   // Region's hint has gone for good: 2 s after the overlay is shown, or once
   // the pointer came near it. Only an error brings it back.
   const [hintGone, setHintGone] = useState(false);

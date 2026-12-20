@@ -36,6 +36,7 @@ function overlayInfo(info: Partial<OverlayInfo> = {}): OverlayInfo {
     mode: "region",
     intent: "capture",
     allInOne: false,
+    regionShortcut: false,
     choice: null,
     monitorWidth: 1000,
     monitorHeight: 800,
@@ -284,6 +285,27 @@ describe("RegionOverlay", () => {
     render(<RegionOverlay />);
     const overlay = await ready();
     fireEvent.keyDown(window, { key: "Tab", code: "Tab" });
+    expect(screen.getByRole("toolbar", { name: "Capture & record" })).toBeInTheDocument();
+
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
+    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
+
+    await waitFor(() =>
+      expect(calls.find((call) => call.cmd === "overlay_finish")?.payload).toMatchObject({
+        selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
+      }),
+    );
+  });
+
+  it("captures the whole display on a click on bare desktop with the toolbar on in Settings", async () => {
+    // Capture region with Show the toolbar for region captures on.
+    const calls = mockOverlay({
+      allInOne: true,
+      regionShortcut: true,
+      choice: { intent: "capture", mode: "region", delaySeconds: 0 },
+    });
+    render(<RegionOverlay />);
+    const overlay = await ready();
     expect(screen.getByRole("toolbar", { name: "Capture & record" })).toBeInTheDocument();
 
     fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });

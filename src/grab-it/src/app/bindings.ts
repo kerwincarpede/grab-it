@@ -1617,6 +1617,11 @@ export type OverlayInfo_Deserialize = {
 	/**  Opened by All-in-one: show the mode toolbar. */
 	allInOne: boolean,
 	/**
+	 *  Opened by Capture region with its toolbar on, not by Capture &
+	 *  record…: a click on bare desktop still captures the display.
+	 */
+	regionShortcut: boolean,
+	/**
 	 *  What the toolbar has chosen so far on another monitor, for a page
 	 *  that loads after the choice was made.
 	 */
@@ -1681,6 +1686,11 @@ export type OverlayInfo_Serialize = {
 	intent: Intent,
 	/**  Opened by All-in-one: show the mode toolbar. */
 	allInOne: boolean,
+	/**
+	 *  Opened by Capture region with its toolbar on, not by Capture &
+	 *  record…: a click on bare desktop still captures the display.
+	 */
+	regionShortcut: boolean,
 	/**
 	 *  What the toolbar has chosen so far on another monitor, for a page
 	 *  that loads after the choice was made.

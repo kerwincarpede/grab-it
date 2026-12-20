@@ -356,6 +356,13 @@ pub fn begin(app: &AppHandle, chooser: bool) -> Option<u64> {
 }
 
 impl Session {
+    /// Opened by Capture region with Settings → Capture's toolbar on: the
+    /// only All-in-one overlay that starts empty, as the action asks
+    /// (`actions.rs` restores the last region for every other chooser).
+    fn region_shortcut(&self) -> bool {
+        self.all_in_one && !self.restore_region
+    }
+
     /// The starting selection, if this session restores it on this display.
     fn initial_region(&self, label: &str, last: &LastRegionState) -> Option<Rect> {
         if !self.restore_region {
@@ -1404,6 +1411,9 @@ pub struct OverlayInfo {
     pub intent: Intent,
     /// Opened by All-in-one: show the mode toolbar.
     pub all_in_one: bool,
+    /// Opened by Capture region with its toolbar on, not by Capture &
+    /// record…: a click on bare desktop still captures the display.
+    pub region_shortcut: bool,
     /// What the toolbar has chosen so far on another monitor, for a page
     /// that loads after the choice was made.
     pub choice: Option<Choice>,
@@ -1686,6 +1696,7 @@ pub fn overlay_info(
     let Phase::Open(session) = &mut *guard else {
         return None;
     };
+    let region_shortcut = session.region_shortcut();
     let frame = session.frames.get_mut(window.label())?;
     if INSTANT {
         frame.responded = true;
@@ -1694,6 +1705,7 @@ pub fn overlay_info(
         mode: session.mode,
         intent: session.intent,
         all_in_one: session.all_in_one,
+        region_shortcut,
         choice: session.choice,
         monitor_width: frame.monitor.width,
         monitor_height: frame.monitor.height,
@@ -3094,6 +3106,7 @@ mod tests {
             mode: CaptureMode::Region,
             intent: Intent::Capture,
             all_in_one: true,
+            region_shortcut: false,
             choice: Some(Choice {
                 intent: Some(Intent::Text),
                 mode: Some(CaptureMode::Region),
@@ -3208,9 +3221,11 @@ mod tests {
         };
         let last = LastRegionState(Mutex::new(Some(LastRegion { monitor, rect })));
         assert_eq!(session.initial_region("overlay-test", &last), None);
+        assert!(session.region_shortcut());
 
         session.restore_region = true;
         assert_eq!(session.initial_region("overlay-test", &last), Some(rect));
+        assert!(!session.region_shortcut());
     }
 
     #[test]
@@ -3290,6 +3305,7 @@ mod tests {
             mode: CaptureMode::Region,
             intent: Intent::Capture,
             all_in_one: true,
+            region_shortcut: false,
             choice: None,
             monitor_width: 1920,
             monitor_height: 1080,
