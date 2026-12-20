@@ -49,6 +49,7 @@ mod recording_editor;
 mod recording_suggest;
 mod rt;
 mod screen;
+mod screencapturekit;
 mod scroll;
 mod scroll_bar;
 mod search;
@@ -95,6 +96,7 @@ pub mod bench {
     pub use crate::pixel_format::{ColorOrder, FrameConverter, NativeFrame, PixelFormat};
     pub use crate::pointer::{CursorImage, draw_cursor};
     pub use crate::record::{Controls as RecordControls, record_gif, record_gif_paced};
+    pub use crate::screencapturekit::bgra_rows_to_rgba;
     pub use crate::search::SearchQuery;
 
     /// Saves the benchmark's fixture with the default flat layout.

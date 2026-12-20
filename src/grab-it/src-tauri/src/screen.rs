@@ -1,4 +1,5 @@
-//! Grabbing pixels with xcap on X11, Windows and macOS.
+//! Grabbing pixels with ScreenCaptureKit (macOS 14+) and xcap on X11,
+//! Windows and older macOS.
 
 use image::RgbaImage;
 use xcap::{Monitor, Window};
@@ -82,9 +83,63 @@ fn window_image(window: &Window, context: &str) -> Result<RgbaImage, String> {
     window.capture_image().map_err(|e| err(context, e))
 }
 
+/// Whether the e2e capture fixture should replace real screen reads.
+#[cfg(target_os = "macos")]
+fn using_e2e_fixture() -> bool {
+    #[cfg(feature = "e2e")]
+    {
+        fixture::active()
+    }
+    #[cfg(not(feature = "e2e"))]
+    {
+        false
+    }
+}
+
 /// Every monitor's info and image, captured as close together as possible.
 pub fn capture_monitors() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
-    all_monitors()?
+    let monitors = all_monitors()?;
+    #[cfg(target_os = "macos")]
+    if !using_e2e_fixture() && crate::screencapturekit::screenshot_available() {
+        let infos: Vec<MonitorInfo> = monitors
+            .iter()
+            .enumerate()
+            .map(|(index, monitor)| monitor_info(index, monitor))
+            .collect::<Result<_, _>>()?;
+        let specs: Option<Vec<(u32, f64)>> = monitors
+            .iter()
+            .zip(&infos)
+            .map(|(monitor, info)| monitor.id().ok().map(|id| (id, info.scale_factor)))
+            .collect();
+        if let Some(specs) = specs {
+            match crate::screencapturekit::capture_displays(&specs) {
+                Ok(images) => {
+                    return monitors
+                        .iter()
+                        .zip(infos)
+                        .zip(images)
+                        .map(|((monitor, info), captured)| {
+                            let image = match captured {
+                                Ok(image) => image,
+                                Err(err) => {
+                                    eprintln!(
+                                        "Grab-it: capturing display {} without ScreenCaptureKit: {err}",
+                                        info.index + 1
+                                    );
+                                    monitor_image(monitor, "could not capture the screen")?
+                                }
+                            };
+                            Ok((info, image))
+                        })
+                        .collect();
+                }
+                Err(err) => {
+                    eprintln!("Grab-it: capturing screens without ScreenCaptureKit: {err}");
+                }
+            }
+        }
+    }
+    monitors
         .iter()
         .enumerate()
         .map(|(index, monitor)| {
@@ -124,8 +179,8 @@ pub fn capture_monitor_with_info(index: usize) -> Result<(RgbaImage, MonitorInfo
     let monitor = monitors
         .get(index)
         .ok_or_else(|| format!("monitor {} is no longer connected", index + 1))?;
-    let image = monitor_image(monitor, "could not capture the monitor")?;
     let info = monitor_info(index, monitor)?;
+    let image = one_monitor_image(monitor, info.scale_factor)?;
     Ok((image, info))
 }
 
@@ -134,9 +189,36 @@ pub fn capture_monitor(index: usize) -> Result<RgbaImage, String> {
     capture_monitor_with_info(index).map(|(image, _)| image)
 }
 
+/// One monitor's pixels through ScreenCaptureKit on macOS 14+, or xcap.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn one_monitor_image(monitor: &Monitor, scale_factor: f64) -> Result<RgbaImage, String> {
+    #[cfg(target_os = "macos")]
+    if !using_e2e_fixture()
+        && crate::screencapturekit::screenshot_available()
+        && let Ok(display_id) = monitor.id()
+    {
+        match crate::screencapturekit::capture_display(display_id, scale_factor) {
+            Ok(image) => return Ok(image),
+            Err(err) => {
+                eprintln!("Grab-it: capturing monitor without ScreenCaptureKit: {err}");
+            }
+        }
+    }
+    monitor_image(monitor, "could not capture the monitor")
+}
+
 /// One window by id, including parts covered by other windows where the
 /// platform allows it.
 pub fn capture_window(id: u32) -> Result<RgbaImage, String> {
+    #[cfg(target_os = "macos")]
+    if !using_e2e_fixture() && crate::screencapturekit::screenshot_available() {
+        match crate::screencapturekit::capture_window(id) {
+            Ok(image) => return Ok(image),
+            Err(err) => {
+                eprintln!("Grab-it: capturing window without ScreenCaptureKit: {err}");
+            }
+        }
+    }
     let windows = Window::all().map_err(|e| err("could not list windows", e))?;
     let window = windows
         .into_iter()
@@ -157,6 +239,12 @@ mod fixture {
 
     /// Names the PNG that stands in for the screen.
     pub const CAPTURE_VAR: &str = "GRAB_IT_E2E_CAPTURE";
+
+    /// Whether `GRAB_IT_E2E_CAPTURE` is set to a non-empty path.
+    #[cfg(target_os = "macos")]
+    pub fn active() -> bool {
+        std::env::var_os(CAPTURE_VAR).is_some_and(|path| !path.is_empty())
+    }
 
     /// The fixture at the size `size` reports, or `None` when
     /// `GRAB_IT_E2E_CAPTURE` is unset and the screen should be read.

@@ -8,10 +8,11 @@
 //!   native BGRA (reusing one staging texture and cropping only the recorded
 //!   area, with GDI fallback), and draws the pointer with `GetCursorInfo` and
 //!   `DrawIconEx` directly on BGRA scanlines.
-//! - **macOS**: Grab-it runs its own `AVCaptureScreenInput` session cropped
-//!   to the area and keeps its `kCVPixelFormatType_32BGRA` pixels in native
-//!   BGRA without swapping channels; AVFoundation draws the pointer when
-//!   `capturesCursor` is set.
+//! - **macOS**: ScreenCaptureKit's `SCStream` (macOS 12.3+) captures only
+//!   the area, honours `showsCursor` and keeps its pixels in native BGRA.
+//!   Older macOS, or a stream that cannot start, falls back to Grab-it's own
+//!   `AVCaptureScreenInput` session cropped to the area, also in native BGRA,
+//!   which draws the pointer when `capturesCursor` is set.
 //!
 //! Each frame also says where the pointer was, for the `.cursor.json`
 //! sidecar (see record.rs), whether or not it is drawn.
@@ -98,9 +99,17 @@ pub fn open(
     show_cursor: bool,
 ) -> Result<Box<dyn FrameSource>, String> {
     #[cfg(target_os = "macos")]
-    match mac::ScreenInput::open(monitor, rect, fps, show_cursor) {
-        Ok(source) => return Ok(Box::new(source)),
-        Err(err) => eprintln!("Grab-it: recording without AVFoundation: {err}"),
+    {
+        if crate::screencapturekit::stream_available() {
+            match mac::ScreenStream::open(monitor, rect, fps, show_cursor) {
+                Ok(source) => return Ok(Box::new(source)),
+                Err(err) => eprintln!("Grab-it: recording without ScreenCaptureKit: {err}"),
+            }
+        }
+        match mac::ScreenInput::open(monitor, rect, fps, show_cursor) {
+            Ok(source) => return Ok(Box::new(source)),
+            Err(err) => eprintln!("Grab-it: recording without AVFoundation: {err}"),
+        }
     }
     #[cfg(target_os = "windows")]
     match win::Duplication::open(monitor, rect, show_cursor) {
@@ -243,6 +252,8 @@ struct RegionSource {
     pointer: Option<Pointer>,
     #[cfg(target_os = "linux")]
     x11: Option<X11BgraReader>,
+    #[cfg(target_os = "macos")]
+    sc_region: Option<crate::screencapturekit::RegionConfig>,
 }
 
 impl RegionSource {
@@ -262,6 +273,8 @@ impl RegionSource {
             pointer: Pointer::open(),
             #[cfg(target_os = "linux")]
             x11: X11BgraReader::open(),
+            #[cfg(target_os = "macos")]
+            sc_region: crate::screencapturekit::region_config(info, rect),
         })
     }
 
@@ -276,10 +289,22 @@ impl RegionSource {
             .map_err(|err| format!("could not capture the recorded area: {err}"))
     }
 
-    /// xcap's macOS regions are in points; the whole monitor is grabbed
-    /// and cropped instead.
+    /// Uses `SCScreenshotManager` on macOS 14+ to capture only the region;
+    /// falls back to grabbing the whole monitor with xcap and cropping, as
+    /// xcap's macOS regions are in points.
     #[cfg(target_os = "macos")]
     fn grab_image(&self) -> Result<RgbaImage, String> {
+        if crate::screencapturekit::screenshot_available()
+            && let Ok(display_id) = self.monitor.id()
+            && let Some(region) = self.sc_region
+        {
+            match crate::screencapturekit::capture_display_region(display_id, region) {
+                Ok(image) => return Ok(image),
+                Err(err) => {
+                    eprintln!("Grab-it: synchronous capture without ScreenCaptureKit: {err}");
+                }
+            }
+        }
         let image = self
             .monitor
             .capture_image()
@@ -754,8 +779,9 @@ mod win {
     }
 }
 
-/// macOS: Grab-it's own AVCaptureScreenInput session, cropped to the area and
-/// kept in native BGRA without CPU channel swapping.
+/// macOS: ScreenCaptureKit `SCStream` (12.3+) and the `AVCaptureScreenInput`
+/// fallback, both cropped to the area and kept in native BGRA without CPU
+/// channel swapping.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::{
@@ -788,10 +814,81 @@ mod mac {
         pixel_format::{ColorOrder, NativeFrame},
         pointer::{Pointer, pointer_in_frame},
         screen::MonitorInfo,
+        screencapturekit::{VideoStream, region_config, scale_pointer_to_frame},
     };
 
-    /// How long the session gets to send its first frame.
+    /// How long the AVFoundation fallback gets to send its first frame.
     const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// ScreenCaptureKit video recording (`SCStream`, macOS 12.3+).
+    pub struct ScreenStream {
+        stream: VideoStream,
+        pointer: Pointer,
+        origin: (i32, i32),
+        scale: f64,
+        rect: Rect,
+    }
+
+    impl ScreenStream {
+        pub fn open(
+            info: &MonitorInfo,
+            rect: Rect,
+            fps: u32,
+            show_cursor: bool,
+        ) -> Result<Self, String> {
+            let monitors =
+                xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
+            let display = monitors
+                .get(info.index)
+                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?
+                .id()
+                .map_err(|err| err.to_string())?;
+            let region = region_config(info, rect)
+                .ok_or_else(|| "the recorded area is off screen".to_owned())?;
+            let stream = VideoStream::start(display, region, fps, show_cursor)?;
+            Ok(Self {
+                stream,
+                pointer: Pointer,
+                origin: (info.x, info.y),
+                scale: super::desktop_scale(info),
+                rect: region.clipped,
+            })
+        }
+    }
+
+    impl FrameSource for ScreenStream {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            match self.grab_native(None)? {
+                NativeGrab::Frame { frame, pointer, .. } => Ok(Grabbed {
+                    image: frame.into_rgba(),
+                    pointer,
+                }),
+                NativeGrab::Unchanged { .. } => {
+                    unreachable!("grab_native(None) always returns a frame")
+                }
+            }
+        }
+
+        fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            let (generation, frame) = self.stream.latest()?;
+            let pointer = self.pointer.position().map(|position| {
+                let at = pointer_in_frame(position, self.origin, self.scale, self.rect);
+                scale_pointer_to_frame(
+                    at,
+                    (self.rect.width, self.rect.height),
+                    (frame.width, frame.height),
+                )
+            });
+            if reuse_generation == Some(generation) {
+                return Ok(NativeGrab::Unchanged { pointer });
+            }
+            Ok(NativeGrab::Frame {
+                frame: (*frame).clone(),
+                pointer,
+                generation: Some(generation),
+            })
+        }
+    }
 
     type Latest = Arc<Mutex<Option<(u64, Arc<NativeFrame>)>>>;
 
