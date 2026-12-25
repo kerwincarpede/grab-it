@@ -139,7 +139,7 @@ npm run bench -- overlay/geometry                                               
 - The Rust benches in `src-tauri/benches/` reach the app through the `bench` module in `lib.rs`, which only the `bench` feature builds. The `bench` profile skips link-time optimisation, so its times compare commits rather than measure the shipped app.
 - Live X11 benches in `x11_shm` run only with a display. Benches that encode are skipped without an ffmpeg; `GRAB_IT_BENCH_FFMPEG` names one for `capture`.
 - Frontend benches sit beside their modules as `*.bench.ts`. jsdom has no canvas, so they time layout and pixel maths, not drawing.
-- After adding a bench or changing what one imports, update the path list in `bench.yml`.
+- After adding a bench or changing what one imports, update the path list in `bench.yml`. Never name a bench `new`, `base` or `change`: criterion uses those folder names itself, and `bench.yml` finds results by them.
 
 To compare a Rust change with `main`, add `-- --save-baseline main` on `main` and `-- --baseline main` on the branch. For the frontend, write a JSON report on each side and compare them from the repository root:
 

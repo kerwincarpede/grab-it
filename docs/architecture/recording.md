@@ -228,7 +228,7 @@ With Blur or Colour, `background.ts` sends each frame as 256×256 RGBA to the `w
 | Input Monitoring | At the start of a recording with clicks or keys | Recorded without them |
 | Camera | When a page first opens the camera | The bubble says "Camera not allowed" |
 
-The reasons macOS shows for the microphone and camera are in `src-tauri/Info.plist`.
+The reasons macOS shows for the microphone and camera are in `src-tauri/Info.plist`. Tauri signs with the hardened runtime, so `src-tauri/Entitlements.plist` must keep the camera and audio-input entitlements: without them macOS refuses both and never asks.
 
 ## Finding ffmpeg
 

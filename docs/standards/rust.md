@@ -13,7 +13,7 @@ These apply to `src/grab-it/src-tauri/`. Each feature has its own module in `src
 
 ## Windows and threads
 
-- A new window label must match a pattern in `capabilities/*.json`, or its page can call nothing. Add a permission only to the capability of the window that needs it.
+- A new window label must match a pattern in `capabilities/*.json`, or its page cannot listen for events or be dragged. Add a permission only to the capability of the window that needs it.
 - Never create a window on the main thread inside a synchronous command or event callback: Windows deadlocks. See [capture](../architecture/capture.md#rules-for-every-window).
 - Never block the main thread with encoding, file access or OCR. The overlay has to appear at once.
 

@@ -24,7 +24,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `tray.rs`, `hub.rs`, `hub/` | The tray icon and menu; the small window a tray click opens |
 | `panel.rs`, `windows.rs` | macOS windows that take keys without activating the app; opening the main, editor and guide windows |
 | `file_clipboard.rs`, `clipboard_sound.rs` | Every clipboard write, and the sound that confirms it |
-| `feedback.rs` | The prefilled issue form that Send feedback opens |
+| `feedback.rs` | The prefilled issue form that Send feedback opens. Its `version` and `os` query keys must match the field ids in `.github/ISSUE_TEMPLATE/` |
 
 `routes.ts` maps the page's hash to a window (`#/overlay`, `#/quick`, `#/pin`).
 
