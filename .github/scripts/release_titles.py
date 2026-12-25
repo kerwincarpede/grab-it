@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""Names Edge releases and finds abandoned drafts.
-
-    release_titles.py title --releases RELEASES.json --version VERSION
-    release_titles.py stale-drafts --releases RELEASES.json --version VERSION
-
---releases holds every release (as `GET /releases` returns them, all pages
-in one array). --version is the version being published, such as 0.15.9.
-
-`title` prints `name=0.15.9-rc-3`: the Nth Edge release since the
-current Stable one. Lower versions still being built count too, so two
-overlapping releases never share a number. promote.yml renames a promoted
-release to its plain version, `0.15.9`.
-
-`stale-drafts` prints the ids of drafts for lower versions that are more
-than a day old. Their runs failed and nothing is building them; retrying
-such a commit reserves its version again.
-"""
 
 import argparse
 import json
@@ -25,7 +8,6 @@ from pathlib import Path
 
 VERSION_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
-# How long a draft may belong to a run that is still queued or building.
 DRAFT_LIFETIME = timedelta(days=1)
 
 
@@ -43,7 +25,6 @@ def created(release):
 
 
 def edge_title(releases, version, now):
-    """The title for the Edge release of `version`."""
     version = version.strip().removeprefix("v")
     key = parse_version(version)
     stable = max(
@@ -69,7 +50,6 @@ def edge_title(releases, version, now):
 
 
 def stale_drafts(releases, version, now):
-    """Drafts for lower versions whose runs have long stopped."""
     key = parse_version(version)
     return [
         r["id"]
@@ -82,7 +62,7 @@ def stale_drafts(releases, version, now):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Names Edge releases and finds abandoned drafts.")
     parser.add_argument("command", choices=["title", "stale-drafts"])
     parser.add_argument("--releases", required=True)
     parser.add_argument("--version", required=True)

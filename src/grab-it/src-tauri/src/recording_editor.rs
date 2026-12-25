@@ -1,29 +1,3 @@
-//! The recording editor's backend: which MP4 each recording editor window
-//! shows, serving it to the page, its edits sidecar, and exporting the
-//! edited copy.
-//!
-//! The recording is never written here. Edits (trim, backdrop, zooms) live in
-//! `<recording>.edits.json`; Export renders them into a new
-//! `<name> (edited).mp4` beside the original. The page plays the recording
-//! from the `grab-it-video` URI scheme ([`VIDEO_SCHEME`]), which serves only
-//! MP4s in the recordings folder, a range at a time.
-//!
-//! The edits can join other MP4s from the same recordings folder into a
-//! sequence of clips ([`ExportClip`]), each a stretch of its recording. The
-//! recording the editor opened sets the output size and frame rate; other
-//! recordings are fitted inside its video box with black bars. A gap
-//! ([`ExportGap`]) between clips renders as the backdrop with a black video
-//! box, and silence.
-//!
-//! On export the page paints the backdrop (fill and shadow) and a mask of
-//! the video's rounded corners as PNGs at the output size. ffmpeg decodes
-//! each clip in turn as raw RGBA at the size it takes on the backdrop;
-//! each frame is laid over the backdrop through the mask ([`Composer`])
-//! and piped into the same H.264 encoder recordings use. Each clip's
-//! trimmed sound is then joined in order and added as AAC. With zooms, a
-//! clip's frames are decoded larger instead, and each is cut to its zoomed
-//! view ([`crate::zoom`]) before it is laid over the backdrop.
-
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -61,41 +35,19 @@ use crate::{
     zoom::{self, CursorPath, View, Zoom},
 };
 
-/// The URI scheme the page plays recordings from. Mirrors `VIDEO_SCHEME` in
-/// src/recording/api.ts.
 pub const VIDEO_SCHEME: &str = "grab-it-video";
-/// The newest edits sidecar format version this build reads and writes:
-/// 2 adds clips, 3 adds gaps, 4 adds month-qualified source references,
-/// [`CAPTIONS_VERSION`] adds caption cues, and [`TRACKS_VERSION`] adds
-/// named video and audio `tracks`.
 pub const EDITS_VERSION: u64 = TRACKS_VERSION;
-/// The edits sidecar version that adds caption cues. Older builds refuse to
-/// open a recording whose sidecar is at this version, and never overwrite
-/// it, so nothing is lost. Mirrors `CAPTIONS_VERSION` in
-/// src/recording/edits.ts.
 pub const CAPTIONS_VERSION: u64 = 5;
-/// The edits sidecar version that adds `tracks`; every tracks gate reads
-/// it. Mirrors `TRACKS_VERSION` in src/recording/edits.ts.
 pub const TRACKS_VERSION: u64 = 6;
-/// Ends the name of the edits sidecar beside an MP4.
 pub const EDITS_SUFFIX: &str = ".edits.json";
-/// The request header carrying the export plan as URI-encoded JSON.
 pub const EXPORT_PLAN_HEADER: &str = "x-recording-export";
-/// Emitted to the exporting window with an [`ExportProgress`].
 pub const EXPORT_PROGRESS_EVENT: &str = "recording-export-progress";
-/// The most bytes one ranged request is answered with, so a long recording
-/// is never read into memory whole.
 pub const MAX_CHUNK: u64 = 4 * 1024 * 1024;
-/// The frame rate assumed for a recording whose pointer sidecar is gone.
 const DEFAULT_FPS: u32 = 30;
-/// The largest side an export may have; the page keeps to 1920.
 const MAX_EXPORT_SIDE: u32 = 4096;
-/// The largest recording a zoomed export decodes frames at.
 const MAX_SOURCE_SIDE: u32 = 8192;
-/// How long adding the trimmed sound may take.
 const MUX_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The recording each recording editor window shows, by window label.
 #[derive(Default)]
 pub struct RecordingEditorState {
     editors: Mutex<HashMap<String, RecordingFile>>,
@@ -119,7 +71,6 @@ impl RecordingEditorState {
         self.editors.lock().unwrap_or_else(|err| err.into_inner())
     }
 
-    /// Registers the file and its validated root before the webview opens.
     pub(crate) fn register(
         &self,
         label: &str,
@@ -206,23 +157,10 @@ fn check_cancelled(flag: &AtomicBool) -> Result<(), String> {
     }
 }
 
-/// The edits sidecar of a recording: `<name>.mp4` gives `<name>.edits.json`.
 pub fn edits_path(video: &Path) -> PathBuf {
     sidecar_path(video, EDITS_SUFFIX)
 }
 
-/// Accepts `{version: 1, ...}` with an optional `trim` object holding
-/// `startMs` and `endMs` and an optional `zooms` list, or `{version: 2,
-/// ...}` which may also hold a `clips` list of `{id, source, startMs,
-/// endMs}`. Version 3 adds gaps of `{id, gapMs}`, and version 4 permits
-/// month-qualified clip and zoom sources. [`CAPTIONS_VERSION`] adds `captions`, a
-/// `{burnIn, cues, style?}` object whose cues are `{id, source?, startMs,
-/// endMs, text}`. [`TRACKS_VERSION`] adds `tracks`, a list of `{id, name,
-/// kind: "video" | "audio", locked?, clips}`: Video 1's clips are the
-/// sequence, as `clips` holds it, and every other track's are clips with an
-/// `atMs`. Within a known version an entry that is not understood is
-/// skipped, not refused (docs/standards/saved-data.md): the page drops
-/// unknown zooms, tracks and clips, so here `tracks` need only be a list.
 pub fn validate_edits(value: &Value) -> Result<(), String> {
     let Some(version @ 1..=EDITS_VERSION) = value.get("version").and_then(Value::as_u64) else {
         return Err(format!(
@@ -267,9 +205,6 @@ pub fn validate_edits(value: &Value) -> Result<(), String> {
     }
 }
 
-/// Captions are `{burnIn, cues: [{id, source?, startMs, endMs, text}],
-/// style?}`; cues need [`CAPTIONS_VERSION`], so older builds refuse to open
-/// the recording and never overwrite its sidecar: nothing is lost.
 fn validate_captions(captions: Option<&Value>, version: u64) -> Result<(), String> {
     let captions = match captions {
         None | Some(Value::Null) => return Ok(()),
@@ -318,7 +253,6 @@ fn validate_captions(captions: Option<&Value>, version: u64) -> Result<(), Strin
     })
 }
 
-/// A clip plays a stretch of one source, or is a gap of a specified length.
 fn validate_clip(clip: &Value, version: u64) -> Result<(), String> {
     let text = |key: &str| {
         clip.get(key)
@@ -354,9 +288,6 @@ fn validate_clip(clip: &Value, version: u64) -> Result<(), String> {
     }
 }
 
-/// Reads `<recording>.edits.json`. A missing file is `Ok(None)`; an
-/// unreadable or unknown sidecar is an error so it is never overwritten by
-/// mistake.
 pub fn read_edits(video: &Path) -> Result<Option<Value>, String> {
     let path = edits_path(video);
     let text = match fs::read_to_string(&path) {
@@ -370,8 +301,6 @@ pub fn read_edits(video: &Path) -> Result<Option<Value>, String> {
     Ok(Some(value))
 }
 
-/// Writes the sidecar through a temporary file so a crash never leaves a
-/// half-written one.
 pub fn write_edits(video: &Path, edits: &Value) -> Result<(), String> {
     validate_edits(edits)?;
     let path = edits_path(video);
@@ -383,13 +312,10 @@ pub fn write_edits(video: &Path, edits: &Value) -> Result<(), String> {
         .map_err(|err| format!("could not save the edits: {err}"))
 }
 
-/// The frame rate a recording was made at, from its pointer sidecar, else
-/// [`DEFAULT_FPS`].
 pub fn recording_fps(video: &Path) -> u32 {
     sidecar_fps(video).unwrap_or(DEFAULT_FPS)
 }
 
-/// The frame rate in a recording's pointer sidecar, if it has one.
 fn sidecar_fps(video: &Path) -> Option<u32> {
     fs::read(cursor_path(video))
         .ok()
@@ -399,8 +325,6 @@ fn sidecar_fps(video: &Path) -> Option<u32> {
         .filter(|fps| (1..=240).contains(fps))
 }
 
-/// The frame rate of the first video stream in what `ffmpeg -i` prints
-/// about a file (`Stream #0:0 ... 60 fps, 60 tbr ...`), rounded.
 pub fn parse_stream_fps(said: &str) -> Option<u32> {
     said.lines()
         .filter(|line| line.contains("Stream #") && line.contains("Video:"))
@@ -412,9 +336,6 @@ pub fn parse_stream_fps(said: &str) -> Option<u32> {
         })
 }
 
-/// The frame rate an export of `video` is made at: its pointer sidecar's,
-/// else the file's own as ffmpeg reads it (an earlier export has no
-/// sidecar), else [`DEFAULT_FPS`].
 fn export_fps(ffmpeg: &Path, video: &Path) -> u32 {
     if let Some(fps) = sidecar_fps(video) {
         return fps;
@@ -436,8 +357,6 @@ fn export_fps(ffmpeg: &Path, video: &Path) -> u32 {
                     text
                 })
             });
-            // ffmpeg exits with an error here (no output named), after
-            // printing what the file holds.
             ffmpeg::wait_for(&mut child, Duration::from_secs(10));
             reader.and_then(|reader| reader.join().ok())
         });
@@ -447,8 +366,6 @@ fn export_fps(ffmpeg: &Path, video: &Path) -> u32 {
         .unwrap_or(DEFAULT_FPS)
 }
 
-/// Where an export of `original` goes: `<name> (edited).mp4` beside it, or
-/// `<name> (edited 2).mp4` and so on when that is taken. Never the original.
 pub fn edited_path(original: &Path) -> PathBuf {
     let stem = original
         .file_stem()
@@ -468,16 +385,11 @@ pub fn edited_path(original: &Path) -> PathBuf {
     }
 }
 
-/// What one source of a recording's sound is. Mirrors `AudioKind` in
-/// src/recording/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioKind {
     Microphone,
     System,
-    /// The microphone and system sound in one track, which can only be
-    /// edited together: recordings made before the sources were kept, or
-    /// whose sound sidecar could not be written.
     Mixed,
 }
 
@@ -490,21 +402,14 @@ impl From<SoundSource> for AudioKind {
     }
 }
 
-/// One source of a recording's sound and where to read it: an audio
-/// stream of the MP4 or of its sound sidecar, lined up with the video.
-/// Waveforms and per-source mixing build on these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioSource {
     pub kind: AudioKind,
-    /// The file holding it.
     pub file: PathBuf,
-    /// Its audio stream in `file`, as ffmpeg's `a:<stream>` counts.
     pub stream: usize,
 }
 
-/// The field `key` of a recording's pointer sidecar, or `None` when the
-/// sidecar, or that field, is missing or unreadable.
 fn sidecar_field(video: &Path, key: &str) -> Option<Value> {
     fs::read(cursor_path(video))
         .ok()
@@ -512,32 +417,20 @@ fn sidecar_field(video: &Path, key: &str) -> Option<Value> {
         .and_then(|mut value| value.get_mut(key).map(Value::take))
 }
 
-/// The sources in a recording's pointer sidecar's `audio`, or `None` when
-/// the sidecar, or its `audio`, is missing or unreadable.
 fn sidecar_audio(video: &Path) -> Option<Vec<SoundSource>> {
     sidecar_field(video, "audio").and_then(|audio| serde_json::from_value(audio).ok())
 }
 
-/// Whether background noise was removed from the microphone in the MP4's
-/// sound, as its pointer sidecar's `removeNoise` says. False when that is
-/// absent: the recording was made without it, or before it could be.
 pub fn sidecar_remove_noise(video: &Path) -> bool {
     sidecar_field(video, "removeNoise").and_then(|value| value.as_bool()) == Some(true)
 }
 
-/// A recording's sound sidecar when it holds the microphone apart, which
-/// an export can mix again with or without noise removal: the microphone
-/// is its `a:0`, and system sound, when recorded, its `a:1`. Both are
-/// unfiltered and lined up with the video.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptSound {
     pub file: PathBuf,
-    /// Whether system sound is its `a:1`.
     pub system: bool,
 }
 
-/// The kept sound among `sources`, `video`'s [`audio_sources`], or `None`
-/// when its microphone is not kept apart in the sound sidecar.
 fn kept_sound_in(video: &Path, sources: &[AudioSource]) -> Option<KeptSound> {
     match sources {
         [microphone, rest @ ..]
@@ -558,26 +451,16 @@ fn kept_sound_in(video: &Path, sources: &[AudioSource]) -> Option<KeptSound> {
     }
 }
 
-/// `video`'s kept sound, or `None` when its microphone is not kept apart.
-/// Never probes the MP4: a recording without a sound sidecar has none.
 pub fn kept_sound(video: &Path) -> Option<KeptSound> {
     kept_sound_in(video, &audio_sources_with(video, || false))
 }
 
-/// The sources of `video`'s sound. `ffmpeg` probes an older recording
-/// for whether it has sound at all; without it such a recording lists
-/// none.
 pub fn audio_sources(video: &Path, ffmpeg: Option<&Path>) -> Vec<AudioSource> {
     audio_sources_with(video, || {
         ffmpeg.is_some_and(|ffmpeg| ffmpeg::probe_file(ffmpeg, video).audio)
     })
 }
 
-/// [`audio_sources`], with `has_audio` saying whether the MP4 has a sound
-/// stream. With the sound sidecar, each source in the pointer sidecar's
-/// `audio` is its stream there. Without it, the MP4's one track is that
-/// source, or mixed when it holds two. A recording made before `audio`
-/// was saved is mixed when it has sound.
 fn audio_sources_with(video: &Path, has_audio: impl FnOnce() -> bool) -> Vec<AudioSource> {
     let in_video = |kind: AudioKind| AudioSource {
         kind,
@@ -610,31 +493,18 @@ fn audio_sources_with(video: &Path, has_audio: impl FnOnce() -> bool) -> Vec<Aud
     }
 }
 
-/// Mirrors `RecordingInfo` in src/recording/api.ts.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingInfo {
     pub path: PathBuf,
     pub file_name: String,
-    /// The recording's source reference within the recordings folder.
     pub source: String,
-    /// The folder the file picker starts in, containing flat files and months.
     pub recordings_folder: PathBuf,
-    /// The saved sidecar, or `None` when the recording has no edits yet.
     pub edits: Option<Value>,
-    /// The frame rate it was recorded at.
     pub fps: u32,
-    /// The pointer's smoothed path from `<recording>.cursor.json`, which
-    /// follow-the-pointer zooms centre on; the export uses the same one.
     pub cursor: Option<CursorPath>,
-    /// Each source of its sound, by kind, in [`audio_sources`]' order:
-    /// empty when it is silent.
     pub audio: Vec<AudioKind>,
-    /// Whether background noise was removed from the microphone in the
-    /// MP4's sound, from its pointer sidecar.
     pub remove_noise: bool,
-    /// Whether the sound sidecar keeps its microphone apart, so an export
-    /// can remove background noise or leave it in ([`kept_sound`]).
     pub separate_microphone: bool,
 }
 
@@ -659,7 +529,6 @@ pub async fn recording_info(
     let cursor = CursorPath::load(&path);
     let ffmpeg = ffmpeg::ready(&app).map(|ready| ready.path);
     let video = path.clone();
-    // An older recording is probed by ffmpeg: off the async runtime.
     let (audio, separate_microphone) = tauri::async_runtime::spawn_blocking(move || {
         let sources = audio_sources(&video, ffmpeg.as_deref());
         let separate = kept_sound_in(&video, &sources).is_some();
@@ -695,38 +564,20 @@ pub fn recording_save_edits(
     write_edits(&recording.path, &edits)
 }
 
-/// A recording a clip of the sequence plays. Mirrors `RecordingSource` in
-/// src/recording/api.ts.
 #[derive(Debug, Clone, Serialize, specta::Type)]
-// Named apart from the settings' `RecordingSource` in the bindings. A
-// struct's name never reaches the JSON, so the wire format is unchanged.
 #[serde(rename = "RecordingClipSource", rename_all = "camelCase")]
 pub struct RecordingSource {
     pub path: PathBuf,
     pub file_name: String,
-    /// The recording's source reference within the recordings folder.
     pub source: String,
-    /// The frame rate it was recorded at.
     pub fps: u32,
-    /// Its pointer path, for follow-the-pointer zooms.
     pub cursor: Option<CursorPath>,
-    /// Whether it holds sound.
     pub has_audio: bool,
-    /// Each source of its sound, by kind, in [`audio_sources`]' order, as
-    /// `RecordingInfo.audio` lists the opened recording's: what its
-    /// waveform lanes draw. Before ffmpeg is ready an older recording
-    /// lists none.
     pub audio: Vec<AudioKind>,
-    /// Whether background noise was removed from the microphone in the
-    /// MP4's sound, from its pointer sidecar.
     pub remove_noise: bool,
-    /// Whether the sound sidecar keeps its microphone apart, so an export
-    /// can remove background noise or leave it in ([`kept_sound`]).
     pub separate_microphone: bool,
 }
 
-/// A source is a bare MP4 name or `YYYY-MM/name.mp4`, with a portable
-/// slash as the separator in edits and IPC.
 fn is_source(source: &str) -> bool {
     let file = match source.split_once('/') {
         Some((month, file)) if is_month_folder(month.as_ref()) => file,
@@ -738,7 +589,6 @@ fn is_source(source: &str) -> bool {
         && is_mp4(Path::new(file))
 }
 
-/// Resolves a clip reference within the recording editor's media root.
 fn source_file(recordings: &Path, source: &str) -> Result<PathBuf, String> {
     if is_source(source)
         && let Some(path) = allowed_video(recordings, &recordings.join(source))
@@ -750,8 +600,6 @@ fn source_file(recordings: &Path, source: &str) -> Result<PathBuf, String> {
     ))
 }
 
-/// The root for an earlier save folder, or for a file named through a
-/// recordings-folder alias rather than its canonical path.
 fn named_recordings_root(original: &Path) -> Option<&Path> {
     let parent = original.parent()?;
     let root = if parent.file_name().is_some_and(is_month_folder) {
@@ -764,10 +612,6 @@ fn named_recordings_root(original: &Path) -> Option<&Path> {
         .map(|_| root)
 }
 
-/// What the editor needs to play and export `file_name` from the
-/// recordings folder as a clip. Refuses any other file, or one that is
-/// gone. Whether it has sound is asked of ffmpeg; before ffmpeg is ready
-/// it is assumed to have some.
 #[tauri::command]
 #[specta::specta]
 pub async fn recording_source(
@@ -780,7 +624,6 @@ pub async fn recording_source(
     load_source(&app, path, file_name).await
 }
 
-/// Resolves the file picker result to a source in the editor's recordings folder.
 #[tauri::command]
 #[specta::specta]
 pub async fn recording_pick_source(
@@ -829,9 +672,6 @@ async fn load_source(
     .map_err(|err| format!("could not read the recording: {err}"))
 }
 
-// --- Serving the recording ------------------------------------------------
-
-/// The canonical MP4 a request names, within the flat or monthly layout.
 pub fn allowed_video(recordings: &Path, requested: &Path) -> Option<PathBuf> {
     recording_reference(recordings, requested).map(|recording| recording.path)
 }
@@ -865,19 +705,14 @@ fn recording_reference(recordings: &Path, requested: &Path) -> Option<RecordingF
     })
 }
 
-/// A `Range` header that cannot be met, answered with 416.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsatisfiable;
 
-/// The bytes a `Range` header asks for, inclusive, in a file of `len`
-/// bytes; `Ok(None)` means the whole file. An open-ended range is cut to
-/// [`MAX_CHUNK`].
 pub fn parse_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, Unsatisfiable> {
     let Some(header) = header else {
         return Ok(None);
     };
     let spec = header.trim().strip_prefix("bytes=").ok_or(Unsatisfiable)?;
-    // Only the first range of a list is served.
     let spec = spec.split(',').next().unwrap_or("").trim();
     let (start, end) = spec.split_once('-').ok_or(Unsatisfiable)?;
     let (start, end) = (start.trim(), end.trim());
@@ -886,7 +721,6 @@ pub fn parse_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>,
     }
     let last = len - 1;
     let (from, to) = if start.is_empty() {
-        // The last `end` bytes.
         let suffix: u64 = end.parse().map_err(|_| Unsatisfiable)?;
         if suffix == 0 {
             return Err(Unsatisfiable);
@@ -924,8 +758,6 @@ fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
         .unwrap_or_default()
 }
 
-/// Answers a request for `path` (already allowed), with `range` its
-/// `Range` header: the whole file when it is small, else a part of it.
 pub fn video_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
     let len = match fs::metadata(path) {
         Ok(meta) => meta.len(),
@@ -933,7 +765,6 @@ pub fn video_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
     };
     let span = match parse_range(range, len) {
         Ok(Some(span)) => Some(span),
-        // A player that asks for everything gets the start of a long file.
         Ok(None) if len > MAX_CHUNK => Some((0, MAX_CHUNK - 1)),
         Ok(None) => None,
         Err(Unsatisfiable) => {
@@ -964,8 +795,6 @@ pub fn video_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
         .header(header::CONTENT_TYPE, "video/mp4")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, bytes.len())
-        // The page draws frames into a canvas for the blurred backdrop, and
-        // on Linux fetches the file a range at a time (see src/recording/api.ts).
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -980,8 +809,6 @@ pub fn video_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
     builder.body(bytes).unwrap_or_default()
 }
 
-/// The file a request's URI names: `grab-it-video://localhost/<path>`, or
-/// `http://grab-it-video.localhost/<path>` on Windows, the path URI-encoded.
 pub fn requested_path(uri_path: &str) -> Option<PathBuf> {
     let encoded = uri_path.strip_prefix('/').unwrap_or(uri_path);
     percent_decode(encoded)
@@ -990,9 +817,7 @@ pub fn requested_path(uri_path: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Serves MP4s in the recordings folder associated with this webview.
 pub fn serve_video(app: &AppHandle, label: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-    // A fetch with a Range header from the page's origin asks first.
     if request.method() == tauri::http::Method::OPTIONS {
         return preflight();
     }
@@ -1012,7 +837,6 @@ pub fn serve_video(app: &AppHandle, label: &str, request: &Request<Vec<u8>>) -> 
     video_response(&path, range)
 }
 
-/// The answer to a CORS preflight: any origin may GET with a `Range`.
 pub fn preflight() -> Response<Vec<u8>> {
     Response::builder()
         .status(StatusCode::NO_CONTENT)
@@ -1023,34 +847,23 @@ pub fn preflight() -> Response<Vec<u8>> {
         .unwrap_or_default()
 }
 
-// --- Exporting -------------------------------------------------------------
-
-/// One clip of an export: a stretch of a recording, fitted inside the
-/// video box. Mirrors `ExportClip` in src/recording/api.ts.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportClip {
-    /// The file name of its recording in the recordings folder.
     pub source: String,
-    /// The stretch kept, in its recording's time.
     pub start_ms: u64,
     pub end_ms: u64,
-    /// Its recording's own size, which frames are cut from.
     pub source_width: u32,
     pub source_height: u32,
-    /// Where it sits inside the video box, and the size it takes there;
-    /// the rest of the box is black.
     pub x: u32,
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    /// Its zooms, in its recording's time; none leaves every frame whole.
     #[serde(default)]
     pub zooms: Vec<Zoom>,
 }
 
 impl ExportClip {
-    /// Refuses a clip that could not be decoded into a `video` box.
     pub fn check(&self, (video_width, video_height): (u32, u32)) -> Result<(), String> {
         if self.width == 0
             || self.height == 0
@@ -1072,9 +885,6 @@ impl ExportClip {
         self.zooms.iter().try_for_each(Zoom::check)
     }
 
-    /// The size frames are decoded at: the size the clip takes in the
-    /// video box, or with zooms, as large as the deepest zoom needs to
-    /// stay sharp, up to its recording's own size.
     pub fn decode_size(&self) -> (u32, u32) {
         if self.zooms.is_empty() {
             return (self.width, self.height);
@@ -1087,23 +897,17 @@ impl ExportClip {
         (side(source_w), side(source_h))
     }
 
-    /// How long it plays.
     pub fn duration_ms(&self) -> u64 {
         self.end_ms.saturating_sub(self.start_ms)
     }
 }
 
-/// A stretch of the sequence with no clip: the backdrop with a black video
-/// box, and silence. Mirrors `ExportGap` in src/recording/api.ts.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportGap {
-    /// How long it lasts.
     pub gap_ms: u64,
 }
 
-/// One entry of an export's sequence: a gap or a clip. Mirrors
-/// `ExportEntry` in src/recording/api.ts.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum ExportEntry {
@@ -1118,7 +922,6 @@ impl From<ExportClip> for ExportEntry {
 }
 
 impl ExportEntry {
-    /// The clip, or `None` for a gap.
     pub fn clip(&self) -> Option<&ExportClip> {
         match self {
             Self::Clip(clip) => Some(clip),
@@ -1126,7 +929,6 @@ impl ExportEntry {
         }
     }
 
-    /// Refuses an entry that could not be rendered into a `video` box.
     pub fn check(&self, video: (u32, u32)) -> Result<(), String> {
         match self {
             Self::Clip(clip) => clip.check(video),
@@ -1135,7 +937,6 @@ impl ExportEntry {
         }
     }
 
-    /// How long it plays.
     pub fn duration_ms(&self) -> u64 {
         match self {
             Self::Clip(clip) => clip.duration_ms(),
@@ -1144,48 +945,29 @@ impl ExportEntry {
     }
 }
 
-// Round boundaries, not individual lengths, so many tiny slices do not
-// lengthen the picture or put it out of step with sound and captions.
 fn frames_until(ms: u64, fps: u32) -> u64 {
     u64::try_from((u128::from(ms) * u128::from(fps)).div_ceil(1000)).unwrap_or(u64::MAX)
 }
 
-/// What an export makes, from the page. Mirrors `ExportPlan` in
-/// src/recording/api.ts. Sizes are in output pixels.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPlan {
-    /// The sequence, played in order: clips and the gaps between them.
     pub clips: Vec<ExportEntry>,
-    /// The output's size, even both ways.
     pub width: u32,
     pub height: u32,
-    /// Where the video box's top-left corner goes, and its size there.
     pub x: u32,
     pub y: u32,
     pub video_width: u32,
     pub video_height: u32,
-    /// How many bytes of the body are the backdrop PNG; the rest is the
-    /// mask PNG. 0, with an empty body, when there is no backdrop.
     pub backdrop_bytes: usize,
-    /// Whether background noise is removed from the microphone of every
-    /// clip whose recording keeps it apart. Other clips keep the sound
-    /// they were recorded with.
     #[serde(default)]
     pub remove_noise: bool,
-    /// Images laid over the finished frames for a stretch of the output,
-    /// such as captions. Their PNGs follow the mask in the body, in order.
     #[serde(default)]
     pub overlays: Vec<ExportOverlay>,
-    /// Every stretch of sound on the timeline, mixed together; absent
-    /// for each clip's own sound joined in order, as before tracks.
     #[serde(default)]
     pub audio: Option<Vec<ExportAudio>>,
 }
 
-/// An image laid over every output frame from `start_ms` until `end_ms`,
-/// in the exported sequence's time, with its top-left corner at `x`, `y`
-/// in output pixels. Mirrors `ExportOverlay` in src/recording/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportOverlay {
@@ -1195,13 +977,10 @@ pub struct ExportOverlay {
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    /// How many bytes of the body its PNG takes.
     pub bytes: usize,
 }
 
 impl ExportOverlay {
-    /// Refuses an overlay that shows for no time or would not fit in a
-    /// `width` × `height` output.
     fn check(&self, (width, height): (u32, u32)) -> Result<(), String> {
         if self.start_ms >= self.end_ms {
             return Err("an overlay must end after it starts".to_owned());
@@ -1218,9 +997,6 @@ impl ExportOverlay {
     }
 }
 
-/// An overlay's PNG, read from the body, and when it shows. The PNG is
-/// decoded only when its time comes and dropped once it has passed, so a
-/// long export holds the pixels of only the overlays on screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayImage {
     pub start_ms: u64,
@@ -1228,17 +1004,14 @@ pub struct OverlayImage {
     pub x: u32,
     pub y: u32,
     pub png: Vec<u8>,
-    /// The decoded image while it shows.
     pub image: Option<RgbaImage>,
 }
 
 impl OverlayImage {
-    /// Whether it shows on the frame `ms` into the output.
     fn shows_at(&self, ms: u64) -> bool {
         (self.start_ms..self.end_ms).contains(&ms)
     }
 
-    /// The decoded image, decoding the PNG the first time.
     fn decoded(&mut self) -> Result<&RgbaImage, String> {
         match &mut self.image {
             Some(image) => Ok(image),
@@ -1246,7 +1019,6 @@ impl OverlayImage {
         }
     }
 
-    /// Lays `image` over `frame` at `(x, y)` with its own transparency.
     fn draw(image: &RgbaImage, x: u32, y: u32, frame: &mut RgbaImage) {
         let (left, top) = (x, y);
         let (frame_width, frame_height) = frame.dimensions();
@@ -1271,9 +1043,6 @@ impl OverlayImage {
     }
 }
 
-/// Lays every overlay showing `ms` into the output over `frame`, in order,
-/// decoding each as its time comes and dropping the pixels of those whose
-/// time has passed. Frames come in order, so a dropped one never shows again.
 fn draw_overlays(
     frame: &mut RgbaImage,
     overlays: &mut [OverlayImage],
@@ -1290,13 +1059,10 @@ fn draw_overlays(
     Ok(())
 }
 
-/// How far into the output frame `index` is, at `fps`.
 fn frame_ms(index: u64, fps: u32) -> u64 {
     index * 1000 / u64::from(fps.max(1))
 }
 
-/// One clip on an audio track: a stretch of a recording's sound placed at
-/// `at_ms` on the timeline. Mirrors `ExportAudio` in src/recording/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportAudio {
@@ -1307,7 +1073,6 @@ pub struct ExportAudio {
 }
 
 impl ExportPlan {
-    /// Refuses a plan that could not be encoded or would not fit.
     pub fn check(&self) -> Result<(), String> {
         let even = |side: u32| side >= 2 && side.is_multiple_of(2) && side <= MAX_EXPORT_SIDE;
         if !even(self.width) || !even(self.height) {
@@ -1347,7 +1112,6 @@ impl ExportPlan {
         Ok(())
     }
 
-    /// Ignore saved placements that would contribute no sound to this export.
     fn keep_audible_placements(&mut self) {
         let end_ms = self.duration_ms();
         if let Some(audio) = &mut self.audio {
@@ -1355,37 +1119,27 @@ impl ExportPlan {
         }
     }
 
-    /// How many frames the export holds at `fps`, over all its clips and gaps.
     pub fn frames(&self, fps: u32) -> u64 {
         frames_until(self.duration_ms(), fps)
     }
 
-    /// How long the export plays.
     pub fn duration_ms(&self) -> u64 {
         self.clips.iter().map(ExportEntry::duration_ms).sum()
     }
 }
 
-/// How far an export is, in frames. Mirrors `ExportProgress` in
-/// src/recording/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ExportProgress {
     pub done: u64,
     pub total: u64,
 }
 
-/// Seconds as ffmpeg takes them, to the millisecond.
 fn seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
-// An integer time base for both frame boundaries and millisecond edits.
 const TICKS_PER_FRAME: u128 = 1_000_000;
 
-/// ffmpeg's arguments to decode `clip`'s stretch of `input` as raw RGBA
-/// frames on stdout, scaled to [`ExportClip::decode_size`], at a constant
-/// `fps`. Keep the seek's preroll so the filter can sample the frame
-/// already on screen at the cut, including a slow recording's last frame.
 fn decode_args(
     input: &Path,
     clip: &ExportClip,
@@ -1426,24 +1180,16 @@ fn decode_args(
     args
 }
 
-/// Where a clip's sound is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundFrom<'a> {
-    /// Nothing: a gap, or a recording without sound.
     Silence,
-    /// The MP4's own sound, as it was recorded.
     Video(&'a Path),
-    /// The sound sidecar's unfiltered sources, mixed as the recording
-    /// mixed them. With `noise_model`, background noise is first removed
-    /// from the microphone alone with that RNNoise model.
     Kept {
         kept: &'a KeptSound,
         noise_model: Option<&'a Path>,
     },
 }
 
-/// One entry's sound: a stretch of its recording, or silence as long as
-/// the stretch.
 pub struct ClipSound<'a> {
     pub start_ms: u64,
     pub end_ms: u64,
@@ -1451,7 +1197,6 @@ pub struct ClipSound<'a> {
 }
 
 impl<'a> ClipSound<'a> {
-    /// `entry`'s sound: read `from` for a clip, silence for a gap.
     pub fn of(entry: &ExportEntry, from: SoundFrom<'a>) -> Self {
         match entry {
             ExportEntry::Clip(clip) => Self {
@@ -1472,12 +1217,6 @@ impl<'a> ClipSound<'a> {
     }
 }
 
-/// Where `source`'s sound is read from when the export removes
-/// background noise (`remove_noise`) or not: the MP4, as recorded, when
-/// its sound already matches, otherwise its kept sound mixed again,
-/// through `noise_model` when removing noise. A recording that does not
-/// keep its microphone apart always gives its MP4. Refuses to remove
-/// noise without the model.
 fn sound_from<'a>(
     source: Option<&'a ClipSource>,
     remove_noise: bool,
@@ -1500,11 +1239,9 @@ fn sound_from<'a>(
     }
 }
 
-/// Why an export that removes background noise cannot.
 pub(crate) const NO_NOISE_MODEL: &str = "the background noise model is missing from this install of \
      Grab-it; reinstall it, or turn off Remove background noise";
 
-/// The file `clip`'s sound is read from, or `None` for silence.
 pub fn clip_sound_file<'a>(clip: &ClipSound<'a>) -> Option<&'a Path> {
     match clip.from {
         SoundFrom::Silence => None,
@@ -1513,12 +1250,6 @@ pub fn clip_sound_file<'a>(clip: &ClipSound<'a>) -> Option<&'a Path> {
     }
 }
 
-/// Adds to `filters` the graph that brings `clip`'s sound, from ffmpeg
-/// input `input` (`None` for silence), to `[a<index>]`: 48 kHz stereo,
-/// exactly the clip's length, its microphone denoised when asked and
-/// mixed with system sound as recording mixed them. The export and the
-/// editor's audio auditions share it, so an audition sounds as the
-/// export will.
 pub fn push_clip_sound(
     filters: &mut Vec<String>,
     clip: &ClipSound<'_>,
@@ -1534,15 +1265,12 @@ pub fn push_clip_sound(
                     seconds(clip.end_ms),
                 )
             };
-            // The stretch, ready for the format every clip shares.
             let sound = match clip.from {
                 SoundFrom::Kept { kept, noise_model } => {
                     let denoise = noise_model
                         .map(|model| format!("{},", ffmpeg::noise_filter(model)))
                         .unwrap_or_default();
                     if kept.system {
-                        // Trimmed before noise removal, so only the
-                        // stretch kept goes through the model.
                         filters.push(format!(
                             "{}{denoise}{}[m{index}]",
                             trim(0),
@@ -1556,9 +1284,6 @@ pub fn push_clip_sound(
                 }
                 _ => trim(0),
             };
-            // Padded with silence and cut to the clip's length, so a
-            // sound track that ends early never pulls later clips'
-            // sound ahead of their frames.
             filters.push(format!(
                 "{sound}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
                  apad,atrim=duration={}[a{index}]",
@@ -1573,16 +1298,11 @@ pub fn push_clip_sound(
     }
 }
 
-/// One stretch of sound placed on the timeline: `sound` delayed `at_ms`.
 pub struct PlacedSound<'a> {
     pub at_ms: u64,
     pub sound: ClipSound<'a>,
 }
 
-/// ffmpeg's arguments to write `output` from the silent `video` with every
-/// `sounds` stretch, each brought to 48 kHz stereo as `push_clip_sound`
-/// does (noise removal included), delayed to its place with `adelay`,
-/// mixed over silence and cut to `duration_ms`, as AAC.
 pub fn mixed_sound_args(
     video: &Path,
     sounds: &[PlacedSound<'_>],
@@ -1594,7 +1314,6 @@ pub fn mixed_sound_args(
         .map(OsString::from)
         .collect();
     args.push(video.as_os_str().to_owned());
-    // Silence as long as the export, so the mix always has its length.
     let mut filters = vec![format!(
         "anullsrc=r=48000:cl=stereo,atrim=duration={},\
          aformat=sample_fmts=fltp:channel_layouts=stereo[bed]",
@@ -1628,9 +1347,6 @@ pub fn mixed_sound_args(
     args
 }
 
-/// The arguments that map the picture and sound into `output`. Each ends
-/// at the planned time (rounded to a whole frame for picture), so
-/// `-shortest` would risk dropping a frame that starts before the cut.
 fn push_mux_tail(args: &mut Vec<OsString>, output: &Path) {
     for arg in [
         "-map",
@@ -1651,14 +1367,6 @@ fn push_mux_tail(args: &mut Vec<OsString>, output: &Path) {
     args.push(output.as_os_str().to_owned());
 }
 
-/// ffmpeg's arguments to write `output` from the silent `video` with each
-/// clip's stretch of its recording's sound, resampled to 48 kHz stereo
-/// and joined in order, as AAC. Each clip's sound is exactly its length:
-/// padded with silence where its recording's sound stops early, and
-/// silence throughout when its recording has none or it is a gap. A clip
-/// read from its kept sound has its stretch of the microphone, denoised
-/// when asked, mixed with its stretch of system sound, as recording
-/// mixed them.
 pub fn clip_sound_args(video: &Path, clips: &[ClipSound<'_>], output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
         .into_iter()
@@ -1686,8 +1394,6 @@ pub fn clip_sound_args(video: &Path, clips: &[ClipSound<'_>], output: &Path) -> 
     args
 }
 
-/// Draws a decoded clip frame into the black video box at the clip's
-/// place. `boxed` is `video_width` × `video_height` RGBA.
 pub fn place_in_box(frame: &[u8], clip: &ExportClip, boxed: &mut [u8], video_width: u32) {
     let (bw, cw) = (video_width as usize, clip.width as usize);
     let (cx, cy) = (clip.x as usize, clip.y as usize);
@@ -1698,22 +1404,17 @@ pub fn place_in_box(frame: &[u8], clip: &ExportClip, boxed: &mut [u8], video_wid
     }
 }
 
-/// A box of opaque black pixels.
 fn black(width: u32, height: u32) -> Vec<u8> {
     [0u8, 0, 0, 255].repeat(width as usize * height as usize)
 }
 
-/// Lays each decoded frame over the backdrop through the mask.
 pub struct Composer {
     backdrop: RgbaImage,
-    /// The mask's alpha, one byte per output pixel: how much of the video
-    /// shows there.
     mask: Vec<u8>,
     plan: ExportPlan,
 }
 
 impl Composer {
-    /// `backdrop` and `mask` must be the plan's output size.
     pub fn new(backdrop: RgbaImage, mask: &RgbaImage, plan: &ExportPlan) -> Result<Self, String> {
         let size = (plan.width, plan.height);
         if backdrop.dimensions() != size || mask.dimensions() != size {
@@ -1730,9 +1431,6 @@ impl Composer {
         })
     }
 
-    /// The output frame for one decoded `frame`, `video_width` ×
-    /// `video_height` RGBA. Video frames are opaque, so the result is too
-    /// wherever the backdrop is.
     pub fn compose(&self, frame: &[u8]) -> RgbaImage {
         let mut out = self.backdrop.clone();
         let (width, vw, vh) = (
@@ -1768,27 +1466,20 @@ impl Composer {
     }
 }
 
-/// Reads a PNG from the export request's body.
 fn decode_png(bytes: &[u8], what: &str) -> Result<RgbaImage, String> {
     image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .map(|image| image.into_rgba8())
         .map_err(|err| format!("could not read the {what}: {err}"))
 }
 
-/// The width and height a PNG says it has, read from its header without
-/// decoding its pixels.
 fn png_size(bytes: &[u8]) -> Result<(u32, u32), String> {
     image::ImageReader::with_format(io::Cursor::new(bytes), image::ImageFormat::Png)
         .into_dimensions()
         .map_err(|err| format!("could not read the overlay: {err}"))
 }
 
-/// The backdrop and mask images, when sent, and the overlays' PNGs.
 type ExportBody = (Option<(RgbaImage, RgbaImage)>, Vec<OverlayImage>);
 
-/// Splits the export request's body into the backdrop and mask images
-/// and the overlays' PNGs, which come last. Each overlay's size is checked
-/// from its PNG's header; its pixels are decoded only while it shows.
 fn read_body(body: &[u8], plan: &ExportPlan) -> Result<ExportBody, String> {
     let overlay_bytes = plan
         .overlays
@@ -1823,8 +1514,6 @@ fn read_body(body: &[u8], plan: &ExportPlan) -> Result<ExportBody, String> {
     Ok((layers, overlays))
 }
 
-/// Splits the body's layers, everything before the overlays, into the
-/// backdrop and mask images.
 fn backdrop_and_mask(
     body: &[u8],
     plan: &ExportPlan,
@@ -1845,40 +1534,26 @@ fn backdrop_and_mask(
     )))
 }
 
-/// The recording behind one clip of an export.
 struct ClipSource {
     path: PathBuf,
-    /// The pointer path follow-the-pointer zooms centre on.
     cursor: Option<CursorPath>,
     has_audio: bool,
-    /// Whether the MP4's microphone had background noise removed.
     remove_noise: bool,
-    /// Its microphone kept apart, when it is.
     kept: Option<KeptSound>,
 }
 
-/// One export to render.
 struct ExportJob<'a> {
     output: &'a Path,
     plan: ExportPlan,
-    /// Each clip's recording, in the plan's order; `None` for a gap.
     sources: Vec<Option<ClipSource>>,
-    /// The recording of each of the plan's `audio`, in its order.
     audio_sources: Vec<ClipSource>,
-    /// The backdrop and mask, or none for the video alone.
     layers: Option<(RgbaImage, RgbaImage)>,
-    /// What is laid over the finished frames, and when.
     overlays: Vec<OverlayImage>,
-    /// The opened recording's frame rate, which every clip is decoded at.
     fps: u32,
     bits_per_pixel: f64,
-    /// The RNNoise model, when the plan removes background noise and it
-    /// is installed.
     noise_model: Option<PathBuf>,
 }
 
-/// Decodes `clip` of `input` at `fps` and calls `frame` with each frame,
-/// `clip.decode_size()` RGBA, until ffmpeg runs out. Returns the frame count.
 fn decode_clip(
     ffmpeg_path: &Path,
     input: &Path,
@@ -1933,15 +1608,12 @@ fn decode_clip(
     }
 }
 
-/// An export's sound: the audio tracks mixed, or each clip's own sound
-/// joined in order (a plan without `audio`).
 enum ExportSound<'a> {
     Mixed(Vec<PlacedSound<'a>>),
     Joined(Vec<ClipSound<'a>>),
 }
 
 impl ExportSound<'_> {
-    /// ffmpeg's arguments to add this sound to the silent `video`.
     fn args(&self, video: &Path, duration_ms: u64, output: &Path) -> Vec<OsString> {
         match self {
             Self::Mixed(sounds) => mixed_sound_args(video, sounds, duration_ms, output),
@@ -1950,9 +1622,6 @@ impl ExportSound<'_> {
     }
 }
 
-/// Where `plan`'s sound comes from: each of its `audio` from the matching
-/// `audio_sources` recording, or each clip's from `sources`, picked by
-/// `sound_from` so noise removal applies either way.
 fn export_sound<'a>(
     plan: &ExportPlan,
     sources: &'a [Option<ClipSource>],
@@ -1991,11 +1660,6 @@ fn export_sound<'a>(
         .map(ExportSound::Mixed)
 }
 
-/// Renders `job` with `ready`'s ffmpeg, calling `progress` as frames are
-/// written. Each clip is decoded in turn into one encoder, at the opened
-/// recording's frame rate. The silent video is written beside the output
-/// first and the sound added from it, so the output only ever holds a
-/// finished export.
 fn render(
     ready: &ffmpeg::Ready,
     job: ExportJob<'_>,
@@ -2018,13 +1682,10 @@ fn render(
     if sources.len() != plan.clips.len() {
         return Err("every clip needs its recording".to_owned());
     }
-    // Where each clip's sound comes from, settled before minutes of
-    // encoding.
     let sound = export_sound(plan, &sources, &audio_sources, noise_model.as_deref())?;
     let composer = layers
         .map(|(backdrop, mask)| Composer::new(backdrop, &mask, plan))
         .transpose()?;
-    // Without a backdrop the video fills the export by itself.
     if composer.is_none() && (plan.video_width, plan.video_height) != (plan.width, plan.height) {
         return Err("an export without a backdrop must be the video's size".to_owned());
     }
@@ -2043,7 +1704,6 @@ fn render(
         let video_box = (plan.video_width, plan.video_height);
         let mut done: u64 = 0;
         let mut last_percent = None;
-        // A gap's frame: the backdrop with a black video box, or all black.
         let gap_frame = || -> Result<RgbaImage, String> {
             let boxed = black(plan.video_width, plan.video_height);
             match &composer {
@@ -2068,7 +1728,6 @@ fn render(
             end_ms += entry.duration_ms();
             let count = frames_until(end_ms, fps) - done;
             if count == 0 {
-                // No output frame falls within this sub-frame stretch.
                 continue;
             }
             let (clip, source) = match (entry, source) {
@@ -2096,9 +1755,7 @@ fn render(
             };
             let decoded_size = clip.decode_size();
             let clip_size = (clip.width, clip.height);
-            // Each zoomed frame's view, at the clip's size in the box.
             let mut zoomed = vec![0; clip.width as usize * clip.height as usize * 4];
-            // The video box, black around a clip that does not fill it.
             let fills = clip_size == video_box;
             let mut boxed = if fills {
                 Vec::new()
@@ -2145,10 +1802,6 @@ fn render(
                 count,
                 &mut render,
             )?;
-            // Media duration is saved to the nearest millisecond. Retry only
-            // the final scheduled sample, within that rounding tolerance of
-            // the saved end. Sample one tick inside picture when EOF is
-            // exactly at the inclusive lower bound of the rounding interval.
             let last_sample = first_sample + u128::from(count - 1) * TICKS_PER_FRAME;
             let earliest_rounded_end = u128::from(clip.end_ms) * ticks_per_ms - ticks_per_ms / 2;
             if frames == count - 1 && last_sample >= earliest_rounded_end {
@@ -2163,8 +1816,6 @@ fn render(
                     |buffer, _| render(buffer, count - 1),
                 )?;
             }
-            // A short read means there is less picture than the export requires,
-            // even when an audio stream continues past the video.
             if frames < count {
                 return Err(format!(
                     "the trimmed stretch of {} holds too few frames",
@@ -2194,18 +1845,12 @@ fn render(
     result
 }
 
-/// Requests cancellation of the export running in this editor window.
 #[tauri::command]
 #[specta::specta]
 pub fn recording_export_cancel(window: WebviewWindow, state: State<'_, RecordingEditorState>) {
     state.cancel_export(window.label());
 }
 
-/// Exports the window's recording as the plan in the [`EXPORT_PLAN_HEADER`]
-/// header says, with the backdrop and mask PNGs in the body. Saves
-/// `<name> (edited).mp4` beside it, shows it on the Quick Access card, and
-/// returns its path. Progress goes to the window as
-/// [`EXPORT_PROGRESS_EVENT`].
 #[tauri::command]
 pub async fn recording_export(
     request: tauri::ipc::Request<'_>,
@@ -2237,8 +1882,6 @@ pub async fn recording_export(
     let path = allowed_video(&original.recordings_folder, &original.path)
         .ok_or("the recording is no longer in the recordings folder")?;
     let cancelled = state.begin_export(&label, &path)?;
-    // Minutes of decoding and encoding: on a thread of its own, not the
-    // async runtime's.
     let result = tauri::async_runtime::spawn_blocking(move || {
         export(&app, &ready, &original, plan, &body, &label, &cancelled)
     })
@@ -2247,9 +1890,6 @@ pub async fn recording_export(
     result.map_err(|err| format!("the export stopped: {err}"))?
 }
 
-/// The recording each clip of `plan` plays, from `recordings`; `None` for
-/// a gap. A clip of any other file, or of one that is gone, refuses the
-/// export.
 fn clip_sources(
     ffmpeg_path: &Path,
     recordings: &Path,
@@ -2268,8 +1908,6 @@ fn clip_sources(
         .collect()
 }
 
-/// The recording of each of `plan`'s `audio`, probed as `clip_sources`
-/// probes clips; none when the plan has no `audio`.
 fn sound_sources(
     ffmpeg_path: &Path,
     recordings: &Path,
@@ -2286,8 +1924,6 @@ fn sound_sources(
         .collect()
 }
 
-/// Recordings-folder recording `source`, probed for sound; stops when
-/// `cancelled`.
 fn probe_source(
     ffmpeg_path: &Path,
     recordings: &Path,
@@ -2307,8 +1943,6 @@ fn probe_source(
     })
 }
 
-/// Renders `plan`'s sequence beside `original`, the recording the editor
-/// opened, then shows the export on the Quick Access card. Returns its path.
 fn export(
     app: &AppHandle,
     ready: &ffmpeg::Ready,
@@ -2337,10 +1971,8 @@ fn export(
         .try_state::<SettingsState>()
         .map(|state| lock(&state).get().recording.quality.bits_per_pixel())
         .unwrap_or_else(|| crate::settings::RecordingQuality::High.bits_per_pixel());
-    // Every clip comes from the recordings folder the editor opened from.
     let sources = clip_sources(&ready.path, &recording.recordings_folder, &plan, cancelled)?;
     let audio_sources = sound_sources(&ready.path, &recording.recordings_folder, &plan, cancelled)?;
-    // Missing, an export that removes noise from a clip is refused.
     let noise_model = if plan.remove_noise {
         crate::noise::bundled_model(app)
     } else {
@@ -2379,8 +2011,6 @@ fn export(
     Ok(output)
 }
 
-/// A cue a subtitle file holds, in the exported sequence's time. Mirrors
-/// `SubtitleCue` in src/recording/captions.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleCue {
@@ -2389,7 +2019,6 @@ pub struct SubtitleCue {
     pub text: String,
 }
 
-/// The subtitle formats Save subtitles… writes, chosen by the extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubtitleFormat {
     Srt,
@@ -2411,7 +2040,6 @@ impl SubtitleFormat {
     }
 }
 
-/// `ms` as `HH:MM:SS` and milliseconds after `separator`.
 fn subtitle_time(ms: u64, separator: char) -> String {
     format!(
         "{:02}:{:02}:{:02}{separator}{:03}",
@@ -2422,7 +2050,6 @@ fn subtitle_time(ms: u64, separator: char) -> String {
     )
 }
 
-/// A cue's lines, without blank ones, which would end the cue early.
 fn subtitle_lines(text: &str) -> Vec<&str> {
     text.lines()
         .map(str::trim)
@@ -2430,8 +2057,6 @@ fn subtitle_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `line` with every `-->`, which SRT reads as a timing line, shortened
-/// to `->`, again until none is left (`--->` holds one after a pass).
 fn without_arrows(line: &str) -> String {
     let mut line = line.to_owned();
     while line.contains("-->") {
@@ -2440,8 +2065,6 @@ fn without_arrows(line: &str) -> String {
     line
 }
 
-/// `cues` as a subtitle file, in start order. Cues that show for no time
-/// or hold no text are left out.
 fn subtitles(format: SubtitleFormat, cues: &[SubtitleCue]) -> String {
     let mut cues: Vec<&SubtitleCue> = cues
         .iter()
@@ -2469,7 +2092,6 @@ fn subtitles(format: SubtitleFormat, cues: &[SubtitleCue]) -> String {
         for line in subtitle_lines(&cue.text) {
             match format {
                 SubtitleFormat::Srt => out.push_str(&without_arrows(line)),
-                // WebVTT reads markup in cue text, and `-->` ends it.
                 SubtitleFormat::WebVtt => out.push_str(
                     &line
                         .replace('&', "&amp;")
@@ -2484,9 +2106,6 @@ fn subtitles(format: SubtitleFormat, cues: &[SubtitleCue]) -> String {
     out
 }
 
-/// Saves `cues`, in the exported sequence's time, to `path` the user
-/// chose: SRT, or WebVTT for a `.vtt` path. Only a recording editor saves
-/// subtitles.
 #[tauri::command]
 #[specta::specta]
 pub fn recording_save_subtitles(
@@ -2503,8 +2122,6 @@ pub fn recording_save_subtitles(
     write_subtitles(&path, &subtitles(format, &cues))
 }
 
-/// Writes `text` to a temporary file beside `path`, then renames it over
-/// `path`, so a failed save leaves an existing file as it was.
 fn write_subtitles(path: &Path, text: &str) -> Result<(), String> {
     let mut name = path.file_name().map(OsString::from).unwrap_or_default();
     name.push(".tmp");
@@ -2513,7 +2130,6 @@ fn write_subtitles(path: &Path, text: &str) -> Result<(), String> {
         .and_then(|()| fs::rename(&tmp, path))
         .map_err(|err| {
             let _ = fs::remove_file(&tmp);
-            // The page says it could not save them; this says why.
             err.to_string()
         })
 }
@@ -2525,8 +2141,6 @@ mod tests {
     use image::Rgba;
     use serde_json::json;
 
-    /// A recording in a folder of its own, with a pointer sidecar holding
-    /// `cursor` when given, and a sound sidecar when `sound`.
     fn recording_with(cursor: Option<&str>, sound: bool) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let video = dir.path().join("clip.mp4");
@@ -2570,13 +2184,11 @@ mod tests {
 
     #[test]
     fn without_the_sound_sidecar_the_videos_one_track_is_used() {
-        // The sound sidecar failed: the two are mixed in the MP4.
         let (_dir, video) = recording_with(Some(r#"{"audio":["microphone","system"]}"#), false);
         assert_eq!(
             audio_sources_with(&video, || panic!("not probed")),
             [source(AudioKind::Mixed, &video, 0)]
         );
-        // System sound alone has no sound sidecar: the MP4's track is it.
         let (_dir, video) = recording_with(Some(r#"{"audio":["system"]}"#), false);
         assert_eq!(
             audio_sources_with(&video, || panic!("not probed")),
@@ -2598,7 +2210,6 @@ mod tests {
             [source(AudioKind::Mixed, &video, 0)]
         );
         assert!(audio_sources_with(&video, || false).is_empty());
-        // No pointer sidecar, or one that cannot be read, is the same.
         let (_dir, video) = recording_with(None, false);
         assert_eq!(
             audio_sources_with(&video, || true),
@@ -2611,7 +2222,6 @@ mod tests {
             audio_sources_with(&video, || true),
             [source(AudioKind::Mixed, &video, 0)]
         );
-        // Without ffmpeg, nothing is probed.
         assert!(audio_sources(&video, None).is_empty());
     }
 
@@ -2648,13 +2258,10 @@ mod tests {
         );
         assert!(sidecar_remove_noise(&video));
 
-        // System sound alone has no microphone to remove noise from.
         let (_dir, video) = recording_with(Some(r#"{"audio":["system"]}"#), true);
         assert_eq!(kept_sound(&video), None);
-        // Without the sound sidecar, the MP4's one track cannot be split.
         let (_dir, video) = recording_with(Some(both), false);
         assert_eq!(kept_sound(&video), None);
-        // An older recording, or one whose sidecar says something else.
         let (_dir, video) = recording_with(None, false);
         assert_eq!(kept_sound(&video), None);
         assert!(!sidecar_remove_noise(&video));
@@ -2662,9 +2269,6 @@ mod tests {
         assert!(!sidecar_remove_noise(&video));
     }
 
-    /// A clip's recording at `/rec/clip.mp4`, with sound, its MP4
-    /// denoised when `remove_noise`, and its microphone kept apart when
-    /// `kept`.
     fn sounding(remove_noise: bool, kept: bool) -> ClipSource {
         ClipSource {
             path: PathBuf::from("/rec/clip.mp4"),
@@ -2682,7 +2286,6 @@ mod tests {
     fn the_kept_sound_is_used_only_when_the_toggle_differs_from_the_mp4() {
         let model = Path::new("/opt/bd.rnnn");
         let video = Path::new("/rec/clip.mp4");
-        // As recorded: the MP4's own sound, either way.
         for remove_noise in [false, true] {
             let source = sounding(remove_noise, true);
             assert_eq!(
@@ -2690,8 +2293,6 @@ mod tests {
                 Ok(SoundFrom::Video(video))
             );
         }
-        // Turned on for a recording made without it: denoised from the
-        // kept sound.
         let plain = sounding(false, true);
         assert_eq!(
             sound_from(Some(&plain), true, Some(model)),
@@ -2700,7 +2301,6 @@ mod tests {
                 noise_model: Some(model),
             })
         );
-        // Turned off for a recording made with it: the kept sound as heard.
         let denoised = sounding(true, true);
         assert_eq!(
             sound_from(Some(&denoised), false, Some(model)),
@@ -2709,13 +2309,11 @@ mod tests {
                 noise_model: None,
             })
         );
-        // Without a kept microphone a clip exports as it is.
         let older = sounding(false, false);
         assert_eq!(
             sound_from(Some(&older), true, Some(model)),
             Ok(SoundFrom::Video(video))
         );
-        // Silence for a gap or a recording without sound.
         assert_eq!(sound_from(None, true, Some(model)), Ok(SoundFrom::Silence));
         let silent = ClipSource {
             has_audio: false,
@@ -2734,7 +2332,6 @@ mod tests {
             sound_from(Some(&plain), true, None),
             Err(NO_NOISE_MODEL.to_owned())
         );
-        // Turning it off needs no model.
         let denoised = sounding(true, true);
         assert!(sound_from(Some(&denoised), false, None).is_ok());
     }
@@ -2946,7 +2543,6 @@ mod tests {
             .join(" ")
     }
 
-    /// 1.25 s to 9.5 s of a 1920×1080 recording, filling a 960×540 box.
     fn clip() -> ExportClip {
         ExportClip {
             source: "clip.mp4".to_owned(),
@@ -2995,8 +2591,6 @@ mod tests {
         };
         let input = dir.path().join("clip.mp4");
         let output = dir.path().join("edited.mp4");
-        // Paint only the last input frame green, so the EOF test verifies
-        // that the export recovers that frame rather than any earlier one.
         let timescale = (input_fps * 200).to_string();
         ffmpeg::run(
             &ready.path,
@@ -3135,7 +2729,6 @@ mod tests {
         assert!(last[1] > 200 && last[0] < 40, "last pixel: {last:?}");
         fs::remove_file(&output).unwrap();
 
-        // The same seek cannot be padded if its requested end is well past EOF.
         let outside = ExportClip {
             end_ms: end_ms + 50,
             ..cut.clone()
@@ -3148,8 +2741,6 @@ mod tests {
         assert!(!output.exists());
 
         if audio_tail {
-            // The only frame after a 1 ms gap falls at source time
-            // 2002.333 ms, after the 2 s picture ends.
             let off_grid = ExportClip {
                 start_ms: 1970,
                 end_ms: 2020,
@@ -3193,7 +2784,6 @@ mod tests {
     #[ignore = "needs ffmpeg with libx264 installed"]
     fn ffmpeg_boundary_recovers_only_the_last_sample_at_the_rounded_end() {
         ffmpeg_boundary_export(30, 30, 32, 0, 1067, false, None);
-        // Thirty-one 200-tick packets and one 199-tick packet end at 1066.5 ms.
         ffmpeg_boundary_export(30, 30, 32, 0, 1067, false, Some(199));
     }
 
@@ -3218,7 +2808,6 @@ mod tests {
             Duration::from_secs(10),
         )
         .unwrap();
-        // Damage packets in the middle of the media data, leaving the MP4 index intact.
         let mut bytes = fs::read(&input).unwrap();
         let tag = bytes.windows(4).position(|chunk| chunk == b"mdat").unwrap();
         let size = u32::from_be_bytes(bytes[tag - 4..tag].try_into().unwrap()) as usize;
@@ -3296,7 +2885,6 @@ mod tests {
         assert!(!sidecar_path(&output, ".exporting.mp4").exists());
     }
 
-    // Exercise the real pipes and child cleanup without requiring a system encoder.
     #[cfg(unix)]
     fn render_fixture(dir: &Path) -> ffmpeg::Ready {
         use std::os::unix::fs::PermissionsExt;
@@ -3458,7 +3046,6 @@ esac
             assert_eq!(result.err().as_deref(), Some("Export cancelled"));
         });
         assert!(start.elapsed() < Duration::from_secs(10));
-        // Without audio there is nothing to probe.
         assert!(
             sound_sources(&ready.path, dir.path(), &self::plan(), &cancelled)
                 .is_ok_and(|sources| sources.is_empty())
@@ -3551,7 +3138,6 @@ esac
             ))
             .is_err()
         );
-        // No cues needs no new version.
         assert!(validate_edits(&with(1, json!({ "burnIn": false, "cues": [] }))).is_ok());
         assert!(validate_edits(&with(CAPTIONS_VERSION, json!([]))).is_err());
         assert!(validate_edits(&with(CAPTIONS_VERSION, json!({ "burnIn": "yes" }))).is_err());
@@ -3615,11 +3201,9 @@ esac
             ))
             .is_ok()
         );
-        // Tracks are new in `TRACKS_VERSION`.
         let mut older = tracks(json!([clip.clone()]), json!([]));
         older["version"] = json!(TRACKS_VERSION - 1);
         assert!(validate_edits(&older).is_err());
-        // Entries it does not understand are skipped by the page, not refused.
         assert!(validate_edits(&tracks(json!([clip.clone()]), json!([clip.clone()]))).is_ok());
         assert!(
             validate_edits(
@@ -3630,7 +3214,6 @@ esac
         assert!(validate_edits(&json!({ "version": TRACKS_VERSION, "tracks": {} })).is_err());
     }
 
-    /// A recording at `path` with sound, kept apart as `kept` when given.
     fn heard_at(path: &str, kept: Option<KeptSound>) -> ClipSource {
         ClipSource {
             path: PathBuf::from(path),
@@ -3672,7 +3255,6 @@ esac
             placed.iter().map(|each| each.at_ms).collect::<Vec<_>>(),
             [500, 3000]
         );
-        // Noise is removed from the kept microphone, as for a clip.
         assert_eq!(
             placed[0].sound.from,
             SoundFrom::Kept {
@@ -3688,14 +3270,12 @@ esac
         assert!(args.contains("arnndn"), "{args}");
         assert!(args.contains("amix"), "{args}");
         assert!(!args.contains("concat"), "{args}");
-        // Each sound needs its recording.
         assert_eq!(
             export_sound(&plan, &sources, &audio_sources[..1], Some(model))
                 .err()
                 .as_deref(),
             Some("every sound needs its recording")
         );
-        // Without audio, each clip's own sound is joined.
         let joined = export_sound(&self::plan(), &sources, &[], None).unwrap();
         assert!(matches!(joined, ExportSound::Joined(ref sounds) if sounds.len() == 1));
         assert!(
@@ -3716,9 +3296,7 @@ esac
         assert!(
             validate_edits(&json!({ "version": 3, "clips": [clip.clone(), gap(1500.0)] })).is_ok()
         );
-        // A version 3 sidecar without gaps is still fine.
         assert!(validate_edits(&json!({ "version": 3, "clips": [clip.clone()] })).is_ok());
-        // Gaps are new in version 3.
         assert!(
             validate_edits(&json!({ "version": 2, "clips": [clip.clone(), gap(1500.0)] })).is_err()
         );
@@ -3742,12 +3320,10 @@ esac
             }))
             .is_ok()
         );
-        // Clips are new in version 2.
         assert!(
             validate_edits(&json!({ "version": 1, "clips": [clip("a.mp4", 0.0, 1.0)] })).is_err()
         );
         assert!(validate_edits(&json!({ "version": 2, "clips": {} })).is_err());
-        // A clip names a file in the recordings folder, nothing further.
         for source in ["../a.mp4", "sub/a.mp4", "C:\\a.mp4", ""] {
             assert!(
                 validate_edits(&json!({ "version": 2, "clips": [clip(source, 0.0, 1.0)] }))
@@ -3810,7 +3386,6 @@ esac
 
     #[test]
     fn an_earlier_export_keeps_its_frame_rate() {
-        // What `ffmpeg -i` says about a 60 fps export, which has no sidecar.
         let said = "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip (edited).mp4':\n  \
                     Duration: 00:00:08.25, start: 0.000000, bitrate: 4016 kb/s\n  \
                     Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), \
@@ -3861,7 +3436,6 @@ esac
             allowed_video(&recordings, &clip),
             Some(fs::canonicalize(&clip).unwrap())
         );
-        // `..` is seen through.
         assert_eq!(
             allowed_video(&recordings, &recordings.join("..").join("secret.mp4")),
             None
@@ -3915,8 +3489,6 @@ esac
         });
         write_edits(&own, &edits).unwrap();
 
-        // The Library hands the editor a canonical path, so none of its
-        // components has the configured alias's name.
         let state = RecordingEditorState::default();
         let own = fs::canonicalize(own).unwrap();
         state.register("editor", &own, &configured).unwrap();
@@ -3928,7 +3500,6 @@ esac
         );
         assert_eq!(read_edits(&recording.path).unwrap(), Some(edits));
 
-        // The window keeps the root it opened with.
         fs::remove_file(configured).unwrap();
         assert_eq!(
             state.source_for("editor", "another.mp4").unwrap(),
@@ -3951,13 +3522,11 @@ esac
         let len = 10 * MAX_CHUNK;
         assert_eq!(parse_range(None, len), Ok(None));
         assert_eq!(parse_range(Some("bytes=0-99"), len), Ok(Some((0, 99))));
-        // Open-ended ranges are answered a chunk at a time.
         assert_eq!(
             parse_range(Some("bytes=100-"), len),
             Ok(Some((100, 100 + MAX_CHUNK - 1)))
         );
         assert_eq!(parse_range(Some("bytes=100-"), 500), Ok(Some((100, 499))));
-        // The end is cut to the file, and a suffix counts from the end.
         assert_eq!(parse_range(Some("bytes=10-9999"), 500), Ok(Some((10, 499))));
         assert_eq!(parse_range(Some("bytes=-100"), 500), Ok(Some((400, 499))));
         assert_eq!(parse_range(Some("bytes=0-1, 5-9"), 500), Ok(Some((0, 1))));
@@ -3984,7 +3553,6 @@ esac
         assert_eq!(whole.status(), StatusCode::OK);
         assert_eq!(whole.body(), b"0123456789");
 
-        // The page reads Content-Range when it fetches the file in parts.
         assert!(
             part.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS]
                 .to_str()
@@ -4043,7 +3611,6 @@ esac
             clips: vec![self::clip().into(), clip.into()],
             ..plan()
         };
-        // Every clip has a positive length, fits in the box and has its size.
         assert!(
             with(ExportClip {
                 end_ms: 1250,
@@ -4087,7 +3654,6 @@ esac
         assert_eq!(plan.check(), Ok(()));
         assert_eq!(plan.duration_ms(), 8500);
         assert_eq!(plan.frames(30), 30 + 150 + 75);
-        // A plan of gaps alone has nothing to show, and a gap has a length.
         let gaps = ExportPlan {
             clips: vec![ExportEntry::Gap(ExportGap { gap_ms: 1000 })],
             ..plan.clone()
@@ -4135,7 +3701,6 @@ esac
         let gap = ExportEntry::Gap(ExportGap { gap_ms: 1500 });
         let sounds = [
             ClipSound::of(&first.into(), SoundFrom::Video(original)),
-            // A gap is silent even when handed a file.
             ClipSound::of(&gap, SoundFrom::Video(original)),
         ];
         assert_eq!(
@@ -4178,7 +3743,6 @@ esac
         assert_eq!(plan.check(), Ok(()));
         assert_eq!(plan.duration_ms(), 10_250);
         assert_eq!(plan.frames(30), 248 + 60);
-        // A clip narrower than the box is decoded at its own size there.
         assert_eq!(plan.clips[1].clip().unwrap().decode_size(), (676, 540));
     }
 
@@ -4260,12 +3824,9 @@ esac
 
     #[test]
     fn zoomed_frames_are_decoded_large_enough_to_stay_sharp() {
-        // The clip takes 960×540: no zoom needs only that.
         assert_eq!(clip().decode_size(), (960, 540));
-        // Twice as deep needs the full 1920×1080.
         assert_eq!(zoomed(vec![area_zoom(2.0)]).decode_size(), (1920, 1080));
         assert_eq!(zoomed(vec![area_zoom(1.5)]).decode_size(), (1440, 810));
-        // Never past the recording's own size.
         assert_eq!(zoomed(vec![area_zoom(4.0)]).decode_size(), (1920, 1080));
         assert!(
             strings(decode_args(
@@ -4357,7 +3918,6 @@ esac
         mask.put_pixel(1, 0, Rgba([255, 255, 255, 255]));
         mask.put_pixel(2, 0, Rgba([255, 255, 255, 255]));
         mask.put_pixel(1, 1, Rgba([255, 255, 255, 255]));
-        // A rounded corner: half the video shows.
         mask.put_pixel(2, 1, Rgba([255, 255, 255, 128]));
         let composer = Composer::new(backdrop, &mask, &plan).unwrap();
         let red = [255, 0, 0, 255].repeat(4);
@@ -4456,7 +4016,6 @@ esac
             ..plan()
         };
         assert_eq!(with(overlay(0, 1000)).check(), Ok(()));
-        // The output is 1080×1920.
         assert_eq!(
             with(ExportOverlay {
                 x: 880,
@@ -4538,7 +4097,6 @@ esac
         assert_eq!(read_backdrop.get_pixel(0, 0), &Rgba([1, 2, 3, 255]));
         assert_eq!(read_mask.get_pixel(1, 1).0[3], 0);
         assert_eq!(read.len(), 2);
-        // Kept as PNGs, decoded only when they show.
         assert!(read.iter().all(|overlay| overlay.image.is_none()));
         assert_eq!(read[0].png, first);
         assert_eq!((read[1].start_ms, read[1].end_ms), (500, 900));
@@ -4548,7 +4106,6 @@ esac
             &Rgba([7, 7, 7, 128])
         );
 
-        // Without a backdrop the overlays are the whole body.
         let alone = ExportPlan {
             backdrop_bytes: 0,
             ..plan.clone()
@@ -4557,7 +4114,6 @@ esac
         assert!(layers.is_none());
         assert_eq!(read.len(), 2);
 
-        // Missing or wrongly sized overlays refuse the export.
         assert!(
             read_body(
                 &[backdrop.clone(), mask.clone(), first.clone()].concat(),
@@ -4579,7 +4135,6 @@ esac
     fn overlays_are_laid_over_the_frames_they_show_on() {
         let mut image = RgbaImage::new(2, 1);
         image.put_pixel(0, 0, Rgba([255, 255, 255, 255]));
-        // Half see-through.
         image.put_pixel(1, 0, Rgba([255, 255, 255, 128]));
         let mut png = Vec::new();
         image
@@ -4595,7 +4150,6 @@ esac
         }];
         let frame = || RgbaImage::from_pixel(4, 2, Rgba([0, 0, 0, 255]));
 
-        // Not decoded before its time.
         let mut before = frame();
         draw_overlays(&mut before, &mut overlays, 999).unwrap();
         assert_eq!(before, frame());
@@ -4610,7 +4164,6 @@ esac
         assert_eq!(shown.get_pixel(3, 1), &Rgba([0, 0, 0, 255]));
         assert_eq!(shown.get_pixel(1, 0), &Rgba([0, 0, 0, 255]));
 
-        // Dropped once its time has passed.
         let mut after = frame();
         draw_overlays(&mut after, &mut overlays, 2000).unwrap();
         assert_eq!(after, frame());
@@ -4623,7 +4176,6 @@ esac
         RgbaImage::new(2, 2)
             .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        // The header still reads, but the pixel data is cut off.
         png.truncate(png.len() - 16);
         assert_eq!(png_size(&png), Ok((2, 2)));
         let mut overlays = [OverlayImage {
@@ -4711,7 +4263,6 @@ esac
         write_subtitles(&path, "new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         assert!(!dir.path().join("talk.srt.tmp").exists());
-        // A folder where the file would go cannot be replaced by a file.
         let folder = dir.path().join("folder.srt");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("inside"), "kept").unwrap();

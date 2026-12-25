@@ -33,7 +33,6 @@ interface SettingsDialogProps {
   onClose: () => void;
 }
 
-/** Settings over the Grab-it window: its pages down the left, one at a time. */
 function SettingsDialog({ section, onSection, onClose }: SettingsDialogProps) {
   return (
     <Dialog title="Settings" hideTitle className="settings-dialog" onClose={onClose}>

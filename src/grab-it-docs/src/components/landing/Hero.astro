@@ -1,8 +1,4 @@
 ---
-// The hero: a headline that marks itself up (a box and a numbered step are
-// drawn round "Mark it."), the calls to action, the demo of one first run
-// of the app (HeroDemo.astro), which leans back in space and settles flat as
-// it scrolls in, and the three keys it takes.
 import HeroDemo from './HeroDemo.astro';
 ---
 
@@ -45,7 +41,6 @@ import HeroDemo from './HeroDemo.astro';
 	import { onScrollProgress } from './reveal';
 	import { detectOs, osNames } from './os';
 
-	// The demo leans back in space and settles flat as it scrolls in.
 	const tilt = document.querySelector<HTMLElement>('[data-tilt]');
 	if (tilt && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
 		onScrollProgress(tilt, (p) => tilt.style.setProperty('--p', p.toFixed(4)), { start: 1.15, end: 0.55 });
@@ -81,7 +76,6 @@ import HeroDemo from './HeroDemo.astro';
 	.gi-title > span:last-child {
 		display: block;
 	}
-	/* The headline marks itself up, like a capture in the editor. */
 	.gi-mark {
 		position: relative;
 		margin: 0 0.12em;
@@ -139,7 +133,6 @@ import HeroDemo from './HeroDemo.astro';
 		gap: 12px;
 		margin-top: 36px;
 	}
-	/* The entrance: each line rises out of a soft blur, one after another. */
 	.gi-in {
 		opacity: 0;
 		transform: translateY(18px);

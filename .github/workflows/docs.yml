@@ -1,10 +1,5 @@
 name: Docs
 
-# Builds the Starlight site in src/grab-it-docs on pull requests that touch it,
-# and deploys it to GitHub Pages (https://kerwincarpede.github.io/grab-it/)
-# when such a change reaches main. Pages must use "GitHub Actions" as its
-# source:
-#   gh api -X POST repos/kerwincarpede/grab-it/pages -f build_type=workflow
 on:
   pull_request:
     paths:
@@ -19,7 +14,6 @@ on:
       - .github/workflows/docs.yml
   workflow_dispatch:
 
-# A newer push supersedes an older build, but a deployment is never cut short.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -28,8 +22,6 @@ permissions:
   contents: read
 
 env:
-  # actions/checkout runs `git init`; naming the initial branch keeps git from
-  # printing its hint about the default branch name.
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
@@ -46,7 +38,6 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      # Only the docs workspace's dependencies; the app's are not needed here.
       - name: Install dependencies
         run: npm ci --workspace grab-it-docs
 

@@ -1,5 +1,3 @@
-//! Commands the frontend calls with `invoke`.
-
 use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
@@ -38,12 +36,10 @@ pub fn set_save_folder(
     let settings = lock(&state)
         .set_save_folder(&path)
         .map_err(|err| err.to_string())?;
-    // Captures already in the new folder join the library; older ones stay.
     crate::library::rescan_in_background(&app, settings.save_folder.clone());
     Ok(settings)
 }
 
-/// Saves the folder layout and naming options for new media.
 #[tauri::command]
 #[specta::specta]
 pub fn set_save_layout(
@@ -55,7 +51,6 @@ pub fn set_save_layout(
         .map_err(|err| err.to_string())
 }
 
-/// Saves whether successful clipboard copies play a confirmation sound.
 #[tauri::command]
 #[specta::specta]
 pub fn set_copy_sound(
@@ -71,7 +66,6 @@ pub fn set_copy_sound(
     Ok(settings)
 }
 
-/// Saves the copy sound's volume as a percent, clamped to 0–100.
 #[tauri::command]
 #[specta::specta]
 pub fn set_copy_sound_volume(
@@ -87,8 +81,6 @@ pub fn set_copy_sound_volume(
     Ok(settings)
 }
 
-/// Saves the capture and AI preferences. Without `ai`, the AI settings
-/// are kept.
 #[tauri::command]
 #[specta::specta]
 pub fn set_preferences(
@@ -101,13 +93,10 @@ pub fn set_preferences(
     let settings = store
         .set_preferences(preferences)
         .map_err(|err| err.to_string())?;
-    // Still locked, so the describing queue cannot start on a capture
-    // that turning it on for new captures only skips.
     crate::ai::settings_saved(&app, &before, &settings.preferences.ai);
     Ok(settings)
 }
 
-/// Saves how Grab-it looks and applies the text size to the open window.
 #[tauri::command]
 #[specta::specta]
 pub fn set_appearance(
@@ -123,13 +112,8 @@ pub fn set_appearance(
     Ok(settings)
 }
 
-/// Emitted with the saved [`crate::settings::Appearance`] when a keyboard
-/// shortcut changes the text size, so an open Settings shows it.
-/// Mirrors `APPEARANCE_CHANGED_EVENT` in src/settings/api.ts.
 pub const APPEARANCE_CHANGED_EVENT: &str = "appearance-changed";
 
-/// ⌘+, ⌘− and ⌘0 in the Grab-it window: saves the text size one step
-/// bigger or smaller, or back to the default, and eases the window to it.
 #[tauri::command]
 #[specta::specta]
 pub fn step_text_size(
@@ -151,8 +135,6 @@ pub fn step_text_size(
     Ok(settings)
 }
 
-/// Saves how screen recordings are made. Choosing MP4 gets ffmpeg ready
-/// in the background, downloading it the first time.
 #[tauri::command]
 #[specta::specta]
 pub fn set_recording(
@@ -169,8 +151,6 @@ pub fn set_recording(
     Ok(settings)
 }
 
-/// Saves how long each kind of item is kept and how cleanup removes them.
-/// The next cleanup, at startup, daily or from the Library, uses them.
 #[tauri::command]
 #[specta::specta]
 pub fn set_retention(
@@ -182,7 +162,6 @@ pub fn set_retention(
         .map_err(|err| err.to_string())
 }
 
-/// Shows or hides the Dock icon (macOS) and remembers the choice.
 #[tauri::command]
 #[specta::specta]
 pub fn set_show_in_dock(
@@ -197,8 +176,6 @@ pub fn set_show_in_dock(
     Ok(settings)
 }
 
-/// Remembers the Who scrolls? card picked in a scrolling capture's guide,
-/// so the next capture starts with it.
 #[tauri::command]
 #[specta::specta]
 pub fn remember_scroll_by_hand(
@@ -211,7 +188,6 @@ pub fn remember_scroll_by_hand(
         .map_err(|err| err.to_string())
 }
 
-/// Remembers the chosen folder for the next image, Library or guide export.
 #[tauri::command]
 #[specta::specta]
 pub fn set_last_export_folder(
@@ -226,8 +202,6 @@ pub fn set_last_export_folder(
         .map_err(|err| err.to_string())
 }
 
-/// Turns Settings › AI agents' access switch on or off. The control
-/// connection reads it with every request, so it applies at once.
 #[tauri::command]
 #[specta::specta]
 pub fn set_agent_access(
@@ -239,9 +213,6 @@ pub fn set_agent_access(
         .map_err(|err| err.to_string())
 }
 
-/// Settings › Updates: switches between Stable and Edge, forgets the
-/// update the old channel offered and checks the new one. Refused while an
-/// update installs, so the install and the setting always agree.
 #[tauri::command]
 #[specta::specta]
 pub fn set_update_channel(
@@ -264,7 +235,6 @@ pub fn set_update_channel(
     Ok(settings)
 }
 
-/// The annotation editor's remembered colour, tool, widths and options.
 #[tauri::command]
 #[specta::specta]
 pub fn get_editor_preferences(state: State<'_, SettingsState>) -> EditorPreferences {
@@ -282,7 +252,6 @@ pub fn set_editor_preferences(
         .map_err(|err| err.to_string())
 }
 
-/// Replaces the editor's saved backdrop presets; returns them as kept.
 #[tauri::command]
 #[specta::specta]
 pub fn set_backdrop_presets(
@@ -294,7 +263,6 @@ pub fn set_backdrop_presets(
         .map_err(|err| err.to_string())
 }
 
-/// Replaces the editor's saved favourite colours; returns them as kept.
 #[tauri::command]
 #[specta::specta]
 pub fn set_favorite_colors(
@@ -306,7 +274,6 @@ pub fn set_favorite_colors(
         .map_err(|err| err.to_string())
 }
 
-/// Turns framing new captures with the last backdrop on or off.
 #[tauri::command]
 #[specta::specta]
 pub fn set_auto_backdrop(
@@ -318,7 +285,6 @@ pub fn set_auto_backdrop(
         .map_err(|err| err.to_string())
 }
 
-/// Turns showing the pointer in new captures on or off.
 #[tauri::command]
 #[specta::specta]
 pub fn set_show_pointer(
@@ -330,7 +296,6 @@ pub fn set_show_pointer(
         .map_err(|err| err.to_string())
 }
 
-/// Clears the one-time notice that Grab-it turned describing on.
 #[tauri::command]
 #[specta::specta]
 pub fn dismiss_ai_notice(state: State<'_, SettingsState>) -> Result<Settings, String> {
@@ -339,16 +304,12 @@ pub fn dismiss_ai_notice(state: State<'_, SettingsState>) -> Result<Settings, St
         .map_err(|err| err.to_string())
 }
 
-/// Opens a window or starts a capture by its `--open` name (`region`,
-/// `settings`, `library`…), for the Welcome window's buttons.
 #[tauri::command]
 #[specta::specta]
 pub fn open_target(target: String, app: AppHandle) -> Result<(), String> {
     let target = crate::cli::parse_open_target(["grab-it", "--open", target.as_str()])
         .map_err(|err| err.to_string())?
         .ok_or("nothing to open")?;
-    // Off the main thread: a window must not be created from inside a
-    // synchronous command.
     std::thread::spawn(move || {
         if let Err(err) = crate::windows::open(&app, target) {
             eprintln!("Grab-it: {err}");
@@ -357,8 +318,6 @@ pub fn open_target(target: String, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether Grab-it starts when the user signs in. The operating system
-/// holds this, not `settings.json`, so it is asked each time.
 #[tauri::command]
 #[specta::specta]
 pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
@@ -368,8 +327,6 @@ pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
         .map_err(|err| format!("could not read the start-up setting: {err}"))
 }
 
-/// Turns starting at sign-in on or off. Returns the setting as the system
-/// now reports it.
 #[tauri::command]
 #[specta::specta]
 pub fn set_autostart(enabled: bool, app: AppHandle) -> Result<bool, String> {
@@ -386,7 +343,6 @@ pub fn set_autostart(enabled: bool, app: AppHandle) -> Result<bool, String> {
         .map_err(|err| format!("could not read the start-up setting: {err}"))
 }
 
-/// The saved settings and any hotkey the system would not register.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeysUpdate {

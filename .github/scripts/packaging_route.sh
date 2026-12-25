@@ -2,7 +2,6 @@
 set -eu
 package=true
 if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-  # Count both sides of renames in the tested merge tree's diff.
   git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/pr-paths"
   package=false
   while IFS= read -r -d '' path; do

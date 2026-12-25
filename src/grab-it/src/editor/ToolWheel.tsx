@@ -5,23 +5,15 @@ import { ringPosition } from "./tools";
 
 
 interface ToolWheelProps {
-  /** The wheel's centre, in pixels from the canvas's top-left corner. */
   at: Point;
   active: Tool;
   onPick: (tool: Tool) => void;
-  /** Called with the pointer down that landed outside the wheel. */
   onClose: (event: PointerEvent) => void;
 }
 
-/**
- * A ring of every tool around the pointer, opened by a right-click on the
- * canvas. Clicking a tool picks it; a click anywhere else closes the wheel
- * (Escape is handled with the editor's other keys).
- */
 export default function ToolWheel({ at, active, onPick, onClose }: ToolWheelProps) {
   const ref = useRef<HTMLDivElement>(null);
 
-  // Focus the current tool, so the keyboard can move around the ring.
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
   }, []);

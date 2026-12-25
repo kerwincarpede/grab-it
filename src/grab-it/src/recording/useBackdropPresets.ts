@@ -4,13 +4,6 @@ import { parseBackdropPresets, type SavedBackdrop } from "../editor/preferences"
 import { parseBackdrop } from "../editor/sidecar";
 import type { Backdrop } from "../editor/model";
 
-/**
- * The backdrop presets saved from the capture editor, shared with it
- * through settings.json, and the last backdrop it picked (what a new
- * backdrop starts from). `presets` is null until they are read, or when
- * they cannot be, which hides them. Changes are made on the stored list,
- * one at a time, so one made in an editor window meanwhile is never lost.
- */
 export function useBackdropPresets(onError: (message: string) => void) {
   const [presets, setPresets] = useState<SavedBackdrop[] | null>(null);
   const [lastBackdrop, setLastBackdrop] = useState<Backdrop | null>(null);
@@ -36,7 +29,6 @@ export function useBackdropPresets(onError: (message: string) => void) {
         show(parseBackdropPresets(prefs.backdropPresets));
         setLastBackdrop(parseBackdrop(prefs.backdrop));
       })
-      // No presets on show, and none written over.
       .catch(() => undefined);
     return () => {
       cancelled = true;
@@ -49,13 +41,11 @@ export function useBackdropPresets(onError: (message: string) => void) {
     queue.current = queue.current.then(step).catch((err: unknown) => onError(`Could not save presets: ${String(err instanceof Error ? err.message : err)}`));
   };
 
-  /** Shows the presets as settings.json holds them now. */
   const refresh = () => {
     if (!presetsRef.current) return;
     enqueue(async () => show(await stored()));
   };
 
-  /** Changes the presets with `update`, on show at once and then on the stored list. */
   const change = (update: (presets: SavedBackdrop[]) => SavedBackdrop[]) => {
     if (!presetsRef.current) return;
     show(update(presetsRef.current));

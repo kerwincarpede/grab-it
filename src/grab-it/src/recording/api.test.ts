@@ -7,7 +7,6 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   invoke: vi.fn(async () => "/recordings/clip (edited).mp4"),
 }));
 
-/** A scheme that answers `bytes=<from>-` with at most `chunk` bytes of `file`, as video_response does. */
 function scheme(file: Uint8Array, chunk: number) {
   return vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
     const range = new Headers(init?.headers).get("Range") ?? "";

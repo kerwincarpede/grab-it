@@ -1,16 +1,3 @@
-//! macOS Screen Recording, Microphone and Input Monitoring permissions.
-//! Without the first, captures come back with only the desktop wallpaper,
-//! so Grab-it checks first and offers to open System Settings. The second
-//! is asked for before a recording with Audio set to Microphone; its prompt
-//! shows Info.plist's `NSMicrophoneUsageDescription`. The third is asked
-//! for before a recording with Show clicks or Show keystrokes, whose input
-//! hooks (input.rs) see nothing without it. Other platforms need no
-//! permission.
-//!
-//! The Welcome window's Permissions page asks for all of them, and the
-//! camera, at the first launch (the `permission_*` commands below); the
-//! `ensure_*` checks stay as the fallback for anything not granted then.
-
 use std::sync::atomic::AtomicBool;
 
 use serde::Serialize;
@@ -22,8 +9,6 @@ use crate::{
     settings::PermissionSetup,
 };
 
-/// Returns true when capturing may go ahead. On macOS, without permission,
-/// asks the system to register Grab-it and offers to open System Settings.
 #[cfg(target_os = "macos")]
 pub fn ensure_screen_capture(app: &AppHandle) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -36,13 +21,9 @@ pub fn ensure_screen_capture(app: &AppHandle) -> bool {
 
     const SETTINGS_URL: &str = Permission::ScreenRecording.settings_url();
 
-    // SAFETY: both functions take no arguments and only query or request
-    // the permission; they are safe to call from any thread.
     if unsafe { CGPreflightScreenCaptureAccess() } {
         return true;
     }
-    // Adds Grab-it to the Screen Recording list, so the user can tick it.
-    // SAFETY: as above.
     let _ = unsafe { CGRequestScreenCaptureAccess() };
 
     app.dialog()
@@ -65,19 +46,14 @@ pub fn ensure_screen_capture(app: &AppHandle) -> bool {
     false
 }
 
-/// Returns true when capturing may go ahead. Only macOS asks for permission.
 #[cfg(not(target_os = "macos"))]
 pub fn ensure_screen_capture(_app: &AppHandle) -> bool {
     true
 }
 
-/// How long the system's microphone prompt is waited for.
 #[cfg(target_os = "macos")]
 const MICROPHONE_PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Returns true when the microphone may be recorded. On macOS the first
-/// time, asks the user and waits for the answer, so call this off the main
-/// thread. Once refused, offers to open System Settings instead.
 #[cfg(target_os = "macos")]
 pub fn ensure_microphone(app: &AppHandle) -> bool {
     use block2::RcBlock;
@@ -87,11 +63,9 @@ pub fn ensure_microphone(app: &AppHandle) -> bool {
 
     const SETTINGS_URL: &str = Permission::Microphone.settings_url();
 
-    // SAFETY: a constant AVFoundation exports.
     let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
         return false;
     };
-    // SAFETY: AVMediaTypeAudio is one of the two media types it takes.
     let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio) };
     if status == AVAuthorizationStatus::Authorized {
         return true;
@@ -101,8 +75,6 @@ pub fn ensure_microphone(app: &AppHandle) -> bool {
         let handler = RcBlock::new(move |granted: Bool| {
             let _ = sender.send(granted.as_bool());
         });
-        // SAFETY: as above; the handler may be called on any thread, and
-        // only sends on a channel.
         unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &handler) };
         return answer
             .recv_timeout(MICROPHONE_PROMPT_TIMEOUT)
@@ -129,15 +101,11 @@ pub fn ensure_microphone(app: &AppHandle) -> bool {
     false
 }
 
-/// Returns true when the microphone may be recorded. Only macOS asks.
 #[cfg(not(target_os = "macos"))]
 pub fn ensure_microphone(_app: &AppHandle) -> bool {
     true
 }
 
-/// Returns true when global mouse and keyboard events may be watched. On
-/// macOS, without Input Monitoring, asks the system for it, which shows
-/// its prompt the first time, and offers to open System Settings.
 #[cfg(target_os = "macos")]
 pub fn ensure_input_monitoring(app: &AppHandle) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -150,14 +118,9 @@ pub fn ensure_input_monitoring(app: &AppHandle) -> bool {
 
     const SETTINGS_URL: &str = Permission::InputMonitoring.settings_url();
 
-    // SAFETY: both functions take no arguments and only query or request
-    // the permission; they are safe to call from any thread.
     if unsafe { CGPreflightListenEventAccess() } {
         return true;
     }
-    // Shows the system's prompt the first time, and adds Grab-it to the
-    // Input Monitoring list so the user can tick it.
-    // SAFETY: as above.
     if unsafe { CGRequestListenEventAccess() } {
         return true;
     }
@@ -184,14 +147,11 @@ pub fn ensure_input_monitoring(app: &AppHandle) -> bool {
     false
 }
 
-/// Returns true when global mouse and keyboard events may be watched. Only
-/// macOS asks.
 #[cfg(not(target_os = "macos"))]
 pub fn ensure_input_monitoring(_app: &AppHandle) -> bool {
     true
 }
 
-/// The permissions the Permissions page lists, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Permission {
@@ -202,7 +162,6 @@ pub enum Permission {
 }
 
 impl Permission {
-    /// Its pane in System Settings → Privacy & Security.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub const fn settings_url(self) -> &'static str {
         match self {
@@ -222,20 +181,15 @@ impl Permission {
     }
 }
 
-/// Where one permission stands. Mirrors `Access` in src/welcome/permissions.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Access {
     Allowed,
-    /// Asked for and not granted, or (Screen Recording and Input
-    /// Monitoring) granted but not seen until Grab-it restarts.
     Off,
     NotAsked,
 }
 
-/// What `permission_status` reports. Mirrors `PermissionStatus` in
-/// src/welcome/permissions.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionStatus {
@@ -243,16 +197,11 @@ pub struct PermissionStatus {
     pub input_monitoring: Access,
     pub microphone: Access,
     pub camera: Access,
-    /// Allow all ran and setup is not finished.
     pub resume: bool,
-    /// Allow all ran since Grab-it started, so a grant of Screen Recording
-    /// or Input Monitoring only shows after a restart. Unlike `resume`, a
-    /// restart clears it.
     pub asked_this_launch: bool,
 }
 
 impl PermissionStatus {
-    /// Every permission allowed: what systems without them report.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     const ALL_ALLOWED: Self = Self {
         screen_recording: Access::Allowed,
@@ -264,17 +213,11 @@ impl PermissionStatus {
     };
 }
 
-/// True when launch should open the Welcome window: Screen Recording, which
-/// every capture needs, is not allowed, or Allow all ran and setup is waiting
-/// to be finished after a restart. Microphone, Camera and Input Monitoring
-/// never asked for do not reopen it, so Skip for now sticks: the per-feature
-/// checks ask for those when a feature first needs them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn should_open_welcome(status: &PermissionStatus) -> bool {
     status.screen_recording != Access::Allowed || status.resume
 }
 
-/// Allow all ran in this process.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static ASKED_THIS_LAUNCH: AtomicBool = AtomicBool::new(false);
 
@@ -292,7 +235,6 @@ fn save_setup(app: &AppHandle, change: impl FnOnce(&mut PermissionSetup)) {
     }
 }
 
-/// Where each permission stands, without asking for any.
 pub fn status(app: &AppHandle) -> PermissionStatus {
     let setup = setup(app);
     #[cfg(target_os = "macos")]
@@ -336,7 +278,6 @@ mod mac {
         fn CGRequestListenEventAccess() -> bool;
     }
 
-    /// How long each of the system's prompts is waited for.
     const PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
     #[derive(Clone, Copy)]
@@ -346,7 +287,6 @@ mod mac {
     }
 
     fn media_type(media: Media) -> Option<&'static AVMediaType> {
-        // SAFETY: constants AVFoundation exports.
         unsafe {
             match media {
                 Media::Audio => AVMediaTypeAudio,
@@ -356,21 +296,14 @@ mod mac {
     }
 
     pub fn screen_recording_granted() -> bool {
-        // SAFETY: takes no arguments and only queries the permission.
         unsafe { CGPreflightScreenCaptureAccess() }
     }
 
     pub fn input_monitoring_granted() -> bool {
-        // SAFETY: as above.
         unsafe { CGPreflightListenEventAccess() }
     }
 
-    /// Shows the Screen Recording and Input Monitoring prompts, which add
-    /// Grab-it to each list. Neither waits for an answer, and a grant is
-    /// only seen once Grab-it restarts.
     pub fn request_screen_and_input() {
-        // SAFETY: both take no arguments and only request the permission;
-        // they are safe to call from any thread.
         unsafe {
             if !CGPreflightScreenCaptureAccess() {
                 let _ = CGRequestScreenCaptureAccess();
@@ -385,8 +318,6 @@ mod mac {
         let Some(kind) = media_type(media) else {
             return Access::Off;
         };
-        // SAFETY: AVMediaTypeAudio and AVMediaTypeVideo are the two media
-        // types it takes.
         let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(kind) };
         if status == AVAuthorizationStatus::Authorized {
             Access::Allowed
@@ -397,8 +328,6 @@ mod mac {
         }
     }
 
-    /// Shows the system's prompt for `media` when it was never asked for,
-    /// and waits for the answer, as `ensure_microphone` does.
     pub fn request_media(media: Media) {
         if media_access(media) != Access::NotAsked {
             return;
@@ -410,17 +339,10 @@ mod mac {
         let handler = RcBlock::new(move |granted: Bool| {
             let _ = sender.send(granted.as_bool());
         });
-        // SAFETY: as above; the handler may be called on any thread, and
-        // only sends on a channel.
         unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(kind, &handler) };
         let _ = answer.recv_timeout(PROMPT_TIMEOUT);
     }
 
-    /// Captures one pixel of the screen and throws it away. On macOS 15
-    /// and later, the first capture through the older APIs shows the alert
-    /// asking to let Grab-it bypass the system private window picker, even
-    /// with Screen Recording on; no API asks for it ahead of time, so this
-    /// shows it now instead of on the first real capture.
     pub fn prime_capture() {
         use std::ffi::c_void;
 
@@ -437,11 +359,8 @@ mod mac {
             fn CGImageRelease(image: *mut c_void);
         }
 
-        /// kCGWindowListOptionOnScreenOnly.
         const ON_SCREEN_ONLY: u32 = 1 << 0;
-        /// kCGNullWindowID.
         const NULL_WINDOW_ID: u32 = 0;
-        /// kCGWindowImageDefault.
         const IMAGE_DEFAULT: u32 = 0;
 
         if !screen_recording_granted() {
@@ -454,8 +373,6 @@ mod mac {
                 height: 1.0,
             },
         };
-        // SAFETY: takes plain values and returns a new image, or null,
-        // which the caller owns; CGImageRelease accepts null.
         unsafe {
             let image =
                 CGWindowListCreateImage(pixel, ON_SCREEN_ONLY, NULL_WINDOW_ID, IMAGE_DEFAULT);
@@ -464,32 +381,25 @@ mod mac {
     }
 }
 
-/// Asks for every permission, then reports where they stand. Blocks while
-/// the Microphone and Camera prompts wait for answers, so call this off the
-/// main thread.
 pub fn request_all(app: &AppHandle) -> PermissionStatus {
     #[cfg(target_os = "macos")]
     {
-        // Remembered first, so quitting during a prompt still resumes setup.
         save_setup(app, |setup| setup.resume = true);
         ASKED_THIS_LAUNCH.store(true, std::sync::atomic::Ordering::Relaxed);
         mac::request_media(mac::Media::Audio);
         mac::request_media(mac::Media::Video);
         save_setup(app, |setup| setup.asked = true);
-        // Together, so both are answered before the one restart.
         mac::request_screen_and_input();
     }
     status(app)
 }
 
-/// Where each permission stands, for the Permissions page, which polls it.
 #[tauri::command]
 #[specta::specta]
 pub fn permission_status(app: AppHandle) -> PermissionStatus {
     status(&app)
 }
 
-/// Allow all: asks for each permission in turn.
 #[tauri::command]
 #[specta::specta]
 pub async fn permission_request_all(app: AppHandle) -> Result<PermissionStatus, String> {
@@ -498,10 +408,6 @@ pub async fn permission_request_all(app: AppHandle) -> Result<PermissionStatus, 
         .map_err(|err| err.to_string())
 }
 
-/// Setup reopened after Allow all's restart with nothing missing: one
-/// throwaway capture, so macOS 15+ shows its window-picker alert now rather
-/// than on the first real capture. Does nothing without Screen Recording,
-/// or off macOS.
 #[tauri::command]
 #[specta::specta]
 pub async fn permission_prime_capture() -> Result<(), String> {
@@ -513,22 +419,18 @@ pub async fn permission_prime_capture() -> Result<(), String> {
     .map_err(|err| err.to_string())
 }
 
-/// Skip for now or Continue: launches stop reopening the Welcome window for
-/// an unfinished setup.
 #[tauri::command]
 #[specta::specta]
 pub fn permission_finish(app: AppHandle) {
     save_setup(&app, |setup| setup.resume = false);
 }
 
-/// Restarts Grab-it, so it sees Screen Recording and Input Monitoring.
 #[tauri::command]
 #[specta::specta]
 pub fn permission_restart(app: AppHandle) {
     app.restart();
 }
 
-/// Opens `permission`'s pane in System Settings. Only macOS has one.
 #[tauri::command]
 #[specta::specta]
 pub fn permission_open_settings(permission: Permission) -> Result<(), String> {
@@ -547,8 +449,6 @@ pub fn permission_open_settings(permission: Permission) -> Result<(), String> {
     }
 }
 
-/// Whether Grab-it may send synthetic input, asked without a prompt. Only
-/// macOS asks; elsewhere it is always allowed.
 pub fn accessibility_trusted() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -556,26 +456,22 @@ pub fn accessibility_trusted() -> bool {
         unsafe extern "C" {
             fn AXIsProcessTrusted() -> bool;
         }
-        // SAFETY: a plain query with no arguments.
         unsafe { AXIsProcessTrusted() }
     }
     #[cfg(not(target_os = "macos"))]
     true
 }
 
-/// System Settings' Accessibility pane.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
-/// Whether automatic scrolling is allowed, for the Scroll guide. Never prompts.
 #[tauri::command]
 #[specta::specta]
 pub fn accessibility_status() -> bool {
     accessibility_trusted()
 }
 
-/// Opens the Accessibility pane, for the Scroll guide's Open Settings.
 #[tauri::command]
 #[specta::specta]
 pub fn accessibility_open_settings() -> Result<(), String> {

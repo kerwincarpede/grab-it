@@ -1,12 +1,5 @@
-//! Shared settings for outbound HTTPS.
-
 use ureq::tls::{RootCerts, TlsConfig};
 
-/// TLS settings for every HTTP agent: certificates are verified against the
-/// roots the operating system trusts (Security.framework on macOS, CryptoAPI
-/// on Windows, the system CA bundle on Linux) rather than ureq's bundled
-/// Mozilla roots, so an organisation root CA installed by IT, such as a
-/// TLS-inspecting proxy's, is trusted as it is by the browser.
 pub fn tls_config() -> TlsConfig {
     TlsConfig::builder()
         .root_certs(RootCerts::PlatformVerifier)

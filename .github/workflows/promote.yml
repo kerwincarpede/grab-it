@@ -1,12 +1,5 @@
 name: Promote to Stable
 
-# Makes an Edge pre-release, as release.yml published it, the latest
-# release, which Stable copies of Grab-it update to. Nothing is rebuilt: the
-# Edge build's installers are the Stable ones. Run it from main:
-#   Actions → Promote to Stable → Run workflow, or
-#   gh workflow run promote.yml                  # the newest Edge release
-#   gh workflow run promote.yml -f version=0.9.3
-# The job waits in the stable environment until the owner approves it.
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +8,6 @@ on:
         type: string
         default: ''
 
-# One promotion at a time; a second waits rather than cancelling the first.
 concurrency:
   group: promote
   queue: max
@@ -24,15 +16,11 @@ permissions:
   contents: read
 
 env:
-  # actions/checkout runs `git init`; naming the initial branch keeps git from
-  # printing its hint about the default branch name.
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
 
 jobs:
-  # One job, so the stable environment asks for approval once. It holds
-  # HOMEBREW_TAP_TOKEN and only main may deploy to it.
   promote:
     name: Promote
     runs-on: ubuntu-24.04
@@ -48,7 +36,6 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      # Refuses a draft, and any version that is not newer than Stable.
       - name: Choose the Edge release
         id: chosen
         env:
@@ -63,8 +50,6 @@ jobs:
           cat chosen.txt
           cat chosen.txt >> "$GITHUB_OUTPUT"
 
-      # Published releases are immutable. Validate and reuse the manifest
-      # uploaded before publication rather than trying to replace its asset.
       - name: Check the published updater manifest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,8 +59,6 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p latest.json
           python3 .github/scripts/check_manifest.py latest.json "$VERSION"
 
-      # Stable copies read releases/latest, so from here they offer it.
-      # The title changes from "0.15.9-rc-3" to "0.15.9".
       - name: Publish as the latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,13 +69,6 @@ jobs:
             -F prerelease=false -f make_latest=true -f name="$VERSION" -F body=@body.md \
             --jq '"Promoted \(.tag_name) to Stable: \(.html_url)"'
 
-      # Homebrew users install the universal .dmg through the cask in
-      # kerwincarpede/homebrew-tap:
-      #   brew install --cask kerwincarpede/tap/grab-it
-      # Each Stable release points the cask at its own .dmg. The push needs
-      # the HOMEBREW_TAP_TOKEN secret in the stable environment
-      # (fine-grained, contents: write on the tap); without it the release
-      # is still promoted and the cask stays as it was.
       - name: Check for the tap token
         id: token
         env:

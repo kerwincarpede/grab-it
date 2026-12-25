@@ -1,45 +1,24 @@
-/**
- * Waveform lanes: where each clip draws its own recording's sound on the
- * timeline. A recording's peaks (`recordingWaveform`) are one byte for
- * each 10 ms of the whole file; a clip shows those of its kept stretch at
- * its place on the timeline, and gaps stay empty.
- */
 import type { AudioKind } from "./api";
 import { clipLength, clipStarts, isGap, type Clip } from "./clips";
 
-/** How many ms one peak covers. */
 export const PEAK_MS = 10;
-/** One bar's width on the canvas, in px; bars are drawn a pixel apart. */
 export const BAR_PX = 2;
 
-/** The kinds lanes are drawn for, in their order top to bottom. */
 export const LANE_KINDS: readonly AudioKind[] = ["microphone", "system", "mixed"];
 
-/** What is known of one recording source's peaks. */
 export type PeaksState = { status: "loading" } | { status: "ready"; peaks: Uint8Array } | { status: "failed"; error: string };
 
-/** One clip's stretch of sound in a lane. */
 export interface LaneSegment {
-  /** The clip it belongs to. */
   clipId: string;
-  /** Its recording, and which of its sound sources the lane draws. */
   source: string;
   audio: number;
-  /** Where it starts on the timeline, in ms. */
   atMs: number;
-  /** How long it runs on the timeline, in ms. */
   lengthMs: number;
-  /** The recording's time at its start, in ms. */
   fromMs: number;
-  /** The kept stretch on the timeline; outside it the bars are dimmed. */
   keptStartMs: number;
   keptEndMs: number;
 }
 
-/**
- * The kinds of sound any clip of `clips` has, in lane order, from
- * `audioOf` (each recording's sources, or null until they are known).
- */
 export function laneKinds(clips: Clip[], audioOf: (source: string) => readonly AudioKind[] | null): AudioKind[] {
   const present = new Set<AudioKind>();
   for (const clip of clips) {
@@ -49,12 +28,6 @@ export function laneKinds(clips: Clip[], audioOf: (source: string) => readonly A
   return LANE_KINDS.filter((kind) => present.has(kind));
 }
 
-/**
- * The stretches lane `kind` draws. Joined, each clip with that kind takes
- * its place in the sequence. Otherwise the timeline is the opened
- * recording's own time: its one clip spans `durationMs`, the ends outside
- * `kept` (the trim on screen, else the clip's own) dimmed.
- */
 export function laneSegments(
   clips: Clip[],
   kind: AudioKind,
@@ -83,15 +56,6 @@ export function laneSegments(
   return segments;
 }
 
-/**
- * The stretches lane `kind` draws when the sound is arranged on audio
- * tracks apart from the pictures (see tracks.ts): each audio-track clip in
- * `sound` whose recording has that kind, at its own `atMs` in sequence
- * time. `offsetMs` is where sequence time 0 sits on the timeline (the
- * trim's start for one recording); nothing is drawn past `durationMs`, and
- * past `outputEndMs`, sequence time where the output ends (a trimmed
- * recording's end), the bars are dimmed as trimmed-away ends are.
- */
 export function soundSegments(
   sound: readonly { id: string; source: string; startMs: number; endMs: number; atMs: number }[],
   kind: AudioKind,
@@ -113,14 +77,12 @@ export function soundSegments(
   return segments;
 }
 
-/** One bar of a lane: `x` px into the visible lane, `height` 0 to 1 of it. */
 export interface LaneBar {
   x: number;
   height: number;
   dim: boolean;
 }
 
-/** Where a segment shows in the visible lane, in px, and what is known of its peaks. */
 export interface LaneSpan {
   segment: LaneSegment;
   x: number;
@@ -128,18 +90,12 @@ export interface LaneSpan {
   state: PeaksState | undefined;
 }
 
-/** The visible stretch of the timeline and its width in px. */
 export interface LaneView {
   startMs: number;
   endMs: number;
   width: number;
 }
 
-/**
- * The bars and segment spans of a lane for `view`. Each `BAR_PX` column
- * takes the loudest peak its stretch of a clip's recording holds; columns
- * over a gap, or a clip whose peaks have not arrived, have no bar.
- */
 export function layoutLane(segments: LaneSegment[], peaksOf: (segment: LaneSegment) => PeaksState | undefined, view: LaneView): { bars: LaneBar[]; spans: LaneSpan[] } {
   const bars: LaneBar[] = [];
   const spans: LaneSpan[] = [];
@@ -175,5 +131,4 @@ export function layoutLane(segments: LaneSegment[], peaksOf: (segment: LaneSegme
   return { bars, spans };
 }
 
-/** The key a recording source's peaks are kept under. */
 export const peaksKey = (source: string, audio: number) => `${audio}:${source}`;

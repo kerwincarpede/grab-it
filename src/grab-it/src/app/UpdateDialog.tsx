@@ -55,7 +55,6 @@ function Head({ title, lead, icon }: { title: string; lead: string; icon?: "ok" 
   );
 }
 
-/** What the updater is doing, and the choices it needs from the user. */
 function UpdateDialog({ status, onClose, onInstall, onLater, onCheck }: UpdateDialogProps) {
   let body;
   switch (status.state) {

@@ -1,16 +1,8 @@
-//! Joins scrolled frames into one long image by following what moves.
-//!
-//! Each frame is cut into strips across the scroll axis. Every strip votes
-//! for how far its rows moved; the largest group of strips that agree is the
-//! page, and the rest (sidebars, sticky headers, a changing tab title) count
-//! as fixed for that pair. Frames are placed on a canvas by position, so every
-//! row of the page is written once.
 use image::{Rgba, RgbaImage, imageops};
 use std::{collections::HashMap, sync::Arc};
 
 pub const MAX_LENGTH: u32 = 30_000;
 const STRIPS: u32 = 48;
-/// A strip needs this many feature rows to vote or to count as fixed.
 const TEXTURED: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,12 +41,10 @@ fn dims(axis: Axis, across: u32, along: u32) -> (u32, u32) {
 fn strip_count(image: &RgbaImage, axis: Axis) -> u32 {
     STRIPS.min(length(image, other(axis))).max(1)
 }
-/// The span across the axis that strip `s` of `strips` covers.
 fn strip_span(cross: u32, strips: u32, s: u32) -> (u32, u32) {
     (s * cross / strips, (s + 1) * cross / strips)
 }
 
-/// One hash per (strip, row along the axis): `sig[strip][row]`.
 fn signatures(image: &RgbaImage, axis: Axis) -> Vec<Vec<u64>> {
     let n = length(image, axis);
     let cross = length(image, other(axis));
@@ -87,31 +77,21 @@ fn signatures(image: &RgbaImage, axis: Axis) -> Vec<Vec<u64>> {
 
 #[derive(Debug, Clone)]
 struct Match {
-    /// Rows the content moved toward the start by (negative: toward the end).
     offset: i64,
     head: u32,
     tail: u32,
-    /// Rows at the end of the reference frame the page moved away from that
-    /// do not line up with the new frame: a window's translucent outline, a
-    /// fade or a sticky bar drawn over the page.
     edge: u32,
-    /// Textured strips that stayed where they were while the page moved.
     fixed: Vec<bool>,
-    /// Strips with enough feature rows to vote.
     textured: Vec<bool>,
     support: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Miss {
-    /// The frame shows the same content where it was: the page has stopped.
     Still,
-    /// Something moved, but no offset explains it.
     Lost,
 }
 
-/// Finds how far `next` scrolled from `last`. `hint` is the step that was
-/// asked for (automatic mode), used only to break ties.
 fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<Match, Miss> {
     let strips = last.len();
     let h = last.first().map_or(0, Vec::len);
@@ -119,8 +99,6 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
         return Err(Miss::Lost);
     }
     let max = (h * 3 / 4) as i64;
-    // A feature is a row that differs from the row before it, keyed by both:
-    // text edges, rules, and the boundary between two plain bands.
     let key = |sig: &[u64], y: usize| (sig[y - 1], sig[y]);
     let mut votes: HashMap<i64, u32> = HashMap::new();
     let mut per_strip: Vec<HashMap<i64, u32>> = vec![HashMap::new(); strips];
@@ -154,9 +132,6 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
             }
         }
     }
-    // Each strip names the offset most of its features moved by. Strips
-    // agree in groups: the page, and anything that moves differently or not
-    // at all (sidebars, a banner scrolling away, a sticky header).
     let best: Vec<Option<(i64, u32)>> = (0..strips)
         .map(|s| {
             per_strip[s]
@@ -196,9 +171,6 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
     }
     let mut why = Why::Vote;
     let mut chosen = groups.first().copied();
-    // Ties go to the automatic step asked for: a group near it wins only
-    // when it has nearly as many strips as the largest one. Its rival is
-    // then that near-equal group, so the ambiguity check is skipped.
     let top_members = groups.first().map_or(0, |g| g.1);
     if let Some(hint) = hint
         && let Some(g) = groups
@@ -211,8 +183,6 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
         chosen = Some(*g);
     }
     let still: u32 = (0..strips).map(stay).sum();
-    // Sparse pages: no strip has enough features of its own, but together
-    // they can still agree (the edge between two plain bands).
     if chosen.is_none() {
         let mut ranked: Vec<(i64, u32)> = votes
             .iter()
@@ -236,16 +206,12 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
         Some((offset, _, _)) => offset,
         None => {
             let moved: u32 = votes.values().copied().max().unwrap_or(0);
-            // Still only when the textured strips mostly stayed: a blinking
-            // caret or an animation is still, a page that jumped too far is not.
             let changed = (0..strips)
                 .filter(|&s| textured[s] && (stay(s) as usize) * 2 < features[s].len())
                 .count();
             if still > moved * 3 && still >= 24 && changed < needed {
                 return Err(Miss::Still);
             }
-            // Nothing to vote with (a plain band): the step asked for stands
-            // if every row agrees with it.
             let Some(hint) = hint.filter(|h| *h != 0) else {
                 return Err(Miss::Lost);
             };
@@ -266,17 +232,12 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
             hint
         }
     };
-    // Textured strips that do not follow the page are fixed for this pair.
     let fixed: Vec<bool> = (0..strips)
         .map(|s| {
             if why == Why::Pooled {
                 let with = *per_strip[s].get(&offset).unwrap_or(&0);
                 textured[s] && stay(s) as usize * 2 > features[s].len() && with * 5 < stay(s)
             } else {
-                // Rows the page brought into view cannot line up with
-                // anything, so they are no evidence that a strip stayed: it
-                // needs enough features that could have lined up, or some
-                // that stayed where they were.
                 let overlapping = features[s]
                     .iter()
                     .filter(|&&y| (1..h as i64).contains(&(y as i64 + offset)))
@@ -316,7 +277,6 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
     };
     let head = (0..h).take_while(|&y| same(y)).count();
     let tail = (0..h - head).take_while(|&y| same(h - 1 - y)).count();
-    // Verify on features only: plain rows agree with any offset.
     let (mut hit, mut total) = (0u64, 0u64);
     for &s in &moving {
         for &y in &features[s] {
@@ -333,7 +293,6 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
     } else {
         hit as f64 / total as f64
     };
-    // Under 60% of the moving strips' feature rows lining up is a guess.
     if support < 0.6 {
         return Err(Miss::Lost);
     }
@@ -349,22 +308,15 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
     })
 }
 
-/// What one frame did to the stitched image.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Push {
-    /// The frame added new rows.
     Grew,
-    /// The frame lined up but showed nothing new (scrolled back).
     Placed,
-    /// The content did not move.
     Still,
-    /// Something moved, but the frame could not be placed.
     Lost,
-    /// The image has reached its length limit.
     Capped,
 }
 
-/// The most common colour of each strip, read from one frame.
 fn strip_colours(image: &RgbaImage, axis: Axis) -> Vec<Rgba<u8>> {
     let n = length(image, axis);
     let cross = length(image, other(axis));
@@ -393,9 +345,6 @@ fn strip_colours(image: &RgbaImage, axis: Axis) -> Vec<Rgba<u8>> {
         .collect()
 }
 
-/// Rows at one end of `reference` (its end when `at_end`) that do not line
-/// up with `next` placed `offset` rows further along: a held window's
-/// outline, which is not the page. Only the `moving` strips are compared.
 fn unmatched_rows(
     reference: &[Vec<u64>],
     next: &[Vec<u64>],
@@ -422,9 +371,6 @@ fn unmatched_rows(
     }
 }
 
-/// Rows at one end of `image` (its end when `at_end`) where its outermost
-/// pixels across the axis leave the colour they keep along the rest of
-/// their length: a held window's rounded corners, showing the desktop.
 fn corner_rows(image: &RgbaImage, axis: Axis, at_end: bool) -> u32 {
     let n = length(image, axis);
     let cross = length(image, other(axis));
@@ -441,7 +387,6 @@ fn corner_rows(image: &RgbaImage, axis: Axis, at_end: bool) -> u32 {
         let Some((colour, count)) = counts.into_iter().max_by_key(|(_, count)| *count) else {
             return 0;
         };
-        // Only an edge that keeps one colour, like a window's outline.
         if count * 4 < n * 3 {
             return 0;
         }
@@ -461,7 +406,6 @@ fn corner_rows(image: &RgbaImage, axis: Axis, at_end: bool) -> u32 {
     (rows as u32).min(n / 8)
 }
 
-/// Copies `src`'s rows `from..to` along `axis` to `dst` at row `at`.
 fn place(dst: &mut RgbaImage, src: &RgbaImage, axis: Axis, from: i64, to: i64, at: i64) {
     if to <= from {
         return;
@@ -495,7 +439,6 @@ fn fill(dst: &mut RgbaImage, axis: Axis, along: (i64, i64), across: (u32, u32), 
     }
 }
 
-/// Fixed side strips seen so far, for the "show once at top" rule.
 struct Sides {
     colours: Vec<Rgba<u8>>,
     fixed_seen: Vec<bool>,
@@ -511,20 +454,12 @@ pub struct Stitcher {
     pub(crate) reverse: Option<bool>,
     pub capped: bool,
     pub(crate) limit: u32,
-    /// The first frame, kept until the axis is known.
     first: Option<RgbaImage>,
-    /// Canvas position of the reference frame's first row.
     pos: i64,
-    /// Canvas position of the image's first row.
     lo: i64,
-    /// The first frame's span on the canvas.
     first_span: (i64, i64),
-    /// Rows of fixed edge at the image's start and end.
     header: Option<u32>,
     footer: Option<u32>,
-    /// The frames that wrote the image's start and end, with their canvas
-    /// positions, so their outline and corners are rewritten whenever the
-    /// image grows past them, even after the reference has moved on.
     start_frame: (Arc<RgbaImage>, i64),
     end_frame: (Arc<RgbaImage>, i64),
     sides: Option<Sides>,
@@ -560,14 +495,10 @@ impl Stitcher {
             sides: None,
         }
     }
-    /// Adds a frame without a step to prefer.
     #[cfg(test)]
     pub fn push(&mut self, next: RgbaImage) -> bool {
         self.push_with_hint(next, None) == Push::Grew
     }
-    /// Adds a frame. `hint` is the automatic step asked for, in image pixels
-    /// along the scroll axis (vertical until one is known), positive toward
-    /// content not yet seen in the forward direction.
     pub fn push_with_hint(&mut self, next: RgbaImage, hint: Option<i64>) -> Push {
         if self.capped {
             return Push::Capped;
@@ -631,7 +562,6 @@ impl Stitcher {
         }
     }
 
-    /// Places `next` on the canvas and writes the rows the image lacks.
     fn compose(&mut self, axis: Axis, next: &RgbaImage, next_sig: &[Vec<u64>], m: &Match) -> bool {
         let n = i64::from(length(next, axis));
         let cross = length(next, other(axis));
@@ -641,9 +571,6 @@ impl Stitcher {
         let lo = self.lo;
         let hi = lo + i64::from(length(&self.image, axis));
         let limit = i64::from(self.limit);
-        // The edge of the frame that wrote the image's end (or start) is
-        // not the page: rewrite it from inside the new frame. That frame is
-        // the reference unless the user scrolled back in between.
         let moving: Vec<usize> = (0..m.fixed.len()).filter(|&s| !m.fixed[s]).collect();
         let edge = |(frame, pos): &(Arc<RgbaImage>, i64), at_end: bool| {
             let rows = if *pos == old_pos {
@@ -729,9 +656,6 @@ impl Stitcher {
         true
     }
 
-    /// Notes which strips follow the page and fills the ones that never do
-    /// with their most common colour outside the first frame, so a fixed
-    /// sidebar shows once at the top.
     fn record_sides(&mut self, m: &Match, added: Option<(i64, i64)>) {
         let Some(axis) = self.axis else { return };
         let Some(sides) = self.sides.as_mut() else {
@@ -802,7 +726,6 @@ pub(crate) mod tests {
             ])
         })
     }
-    /// A row of page content, distinct for every page row and column.
     fn page(v: u32, c: u32) -> Rgba<u8> {
         Rgba([
             ((v * 37 + c * 13) % 251) as u8,
@@ -811,7 +734,6 @@ pub(crate) mod tests {
             255,
         ])
     }
-    /// A sidebar that never scrolls: its own text, on a plain background.
     fn sidebar(x: u32, y: u32) -> Rgba<u8> {
         if y % 6 < 2 && !x.is_multiple_of(3) {
             Rgba([((y * 11 + x * 5) % 200) as u8, 40, 90, 255])
@@ -819,7 +741,6 @@ pub(crate) mod tests {
             Rgba([240, 240, 245, 255])
         }
     }
-    /// A docs page: a fixed sidebar on the left, a page scrolled by `offset`.
     fn docs(offset: u32) -> RgbaImage {
         RgbaImage::from_fn(96, 120, |x, y| {
             if x < 24 {
@@ -906,8 +827,6 @@ pub(crate) mod tests {
         )));
         assert!(s.push(frame(Axis::Vertical, 10, false)));
     }
-    /// Two panes moving by different amounts: `left` px wide by `a`, the
-    /// rest by `b`, with different content.
     fn panes(left: u32, a: u32, b: u32) -> RgbaImage {
         RgbaImage::from_fn(96, 120, |x, y| {
             if x < left {
@@ -939,7 +858,6 @@ pub(crate) mod tests {
             assert_eq!(s.push_with_hint(docs(step * 40), Some(40)), Push::Grew);
         }
         assert_eq!(s.image.height(), 120 + 160);
-        // The page is joined in order, each row once.
         for y in 0..s.image.height() {
             assert_eq!(*s.image.get_pixel(60, y), page(y, 60), "row {y}");
         }
@@ -961,8 +879,6 @@ pub(crate) mod tests {
             );
         }
     }
-    /// A plain right-hand margin under a dark banner, with one block of
-    /// text that reaches into it further down the page.
     fn margin(v: u32, x: u32) -> Rgba<u8> {
         if v < 80 {
             Rgba([20, 30, 60, 255])
@@ -974,9 +890,6 @@ pub(crate) mod tests {
     }
     #[test]
     fn text_reaching_a_plain_margin_is_not_painted_over() {
-        // The block first shows in rows the page has just brought into
-        // view, where nothing can line up: that is not a fixed strip, and
-        // the banner's colour must not be dragged down the image.
         let framed = |offset: u32| {
             RgbaImage::from_fn(96, 120, |x, y| {
                 if x < 72 {
@@ -997,9 +910,6 @@ pub(crate) mod tests {
             }
         }
     }
-    /// A page with a classic scrollbar along its right edge: a plain track,
-    /// an arrow at each end that never moves and a thumb that moves less
-    /// than the page. Each arrow row has its own shade.
     fn scrollbar(offset: u32) -> RgbaImage {
         RgbaImage::from_fn(96, 120, |x, y| {
             if x < 90 {
@@ -1015,8 +925,6 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_scrollbars_arrows_are_not_repeated_down_the_image() {
-        // The arrow strip has few features where the page overlaps, but
-        // its arrows stayed put: it is fixed, and shows once at the top.
         let mut s = Stitcher::new(scrollbar(0));
         for step in 1..=4 {
             assert_eq!(s.push_with_hint(scrollbar(step * 40), Some(40)), Push::Grew);
@@ -1031,7 +939,6 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_changing_title_bar_does_not_block_the_page() {
-        // The top rows change on every frame but never move with the page.
         let titled = |offset: u32, title: u32| {
             RgbaImage::from_fn(64, 120, |x, y| {
                 if y < 10 {
@@ -1054,8 +961,6 @@ pub(crate) mod tests {
     }
     #[test]
     fn plain_bands_follow_the_step_asked_for() {
-        // Wide plain bands with one edge each: too few features to vote on
-        // their own, but every row agrees with the step asked for.
         let band = |v: u32| if (v / 50).is_multiple_of(2) { 255 } else { 30 };
         let banded = |offset: u32| {
             RgbaImage::from_fn(64, 120, |_, y| {
@@ -1070,9 +975,7 @@ pub(crate) mod tests {
     #[test]
     fn a_frame_too_far_away_is_lost_and_the_reference_moves_on_only_when_placed() {
         let mut s = Stitcher::new(docs(0));
-        // More than three quarters of the area away: nothing lines up.
         assert_eq!(s.push_with_hint(docs(110), None), Push::Lost);
-        // Scrolling back a little lines up with the reference again.
         assert_eq!(s.push_with_hint(docs(50), None), Push::Grew);
         assert_eq!(s.image.height(), 170);
     }
@@ -1110,10 +1013,8 @@ pub(crate) mod tests {
 
     const WALLPAPER: Rgba<u8> = Rgba([92, 37, 69, 255]);
     const BACKGROUND: Rgba<u8> = Rgba([12, 13, 15, 255]);
-    /// Radius of a held window's rounded corners, in pixels.
     const RADIUS: u32 = 8;
     const HEADER: u32 = 12;
-    /// The page inside a held window: plain margins around a column.
     fn column(v: u32, x: u32) -> Rgba<u8> {
         if (24..456).contains(&x) {
             page(v, x)
@@ -1121,18 +1022,13 @@ pub(crate) mod tests {
             BACKGROUND
         }
     }
-    /// Mixes the translucent outline macOS draws around a window over `under`.
     fn outlined(under: Rgba<u8>) -> Rgba<u8> {
         let mix = |c: u8| ((u16::from(c) + 60) / 2) as u8;
         Rgba([mix(under[0]), mix(under[1]), mix(under[2]), 255])
     }
-    /// A browser window held as an area on macOS, its page scrolled by
-    /// `offset`: a fixed header with a 1 px rule, a translucent outline along
-    /// the window's edges and rounded bottom corners that show the wallpaper.
     fn held(offset: u32) -> RgbaImage {
         held_with(offset, false)
     }
-    /// A held window, with a fixed sidebar beside the page when `side`.
     fn held_with(offset: u32, side: bool) -> RgbaImage {
         let (w, h) = (480, 160);
         RgbaImage::from_fn(w, h, |x, y| {
@@ -1168,8 +1064,6 @@ pub(crate) mod tests {
         }
         let height = s.image.height();
         assert_eq!(height, 160 + 160);
-        // Below the header, every row is the page's own, down to the last
-        // frame's outline.
         for y in HEADER..height - 1 {
             for x in RADIUS..480 - RADIUS {
                 assert_eq!(*s.image.get_pixel(x, y), column(y, x), "row {y}, x {x}");
@@ -1191,8 +1085,6 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_held_windows_edge_is_rewritten_after_scrolling_back_a_little() {
-        // Down, back a little (trackpad momentum), then on: the image's end
-        // still comes from the frame before the one scrolled back to.
         let mut s = Stitcher::new(held(0));
         assert_eq!(s.push_with_hint(held(40), None), Push::Grew);
         assert_eq!(s.push_with_hint(held(20), None), Push::Placed);
@@ -1212,14 +1104,11 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_held_windows_start_is_rewritten_after_scrolling_on_a_little() {
-        // Upward, on a little, then up again: the image's start still comes
-        // from the frame before the one scrolled to.
         let mut s = Stitcher::new(held(120));
         assert_eq!(s.push_with_hint(held(80), None), Push::Grew);
         assert_eq!(s.push_with_hint(held(100), None), Push::Placed);
         assert_eq!(s.push_with_hint(held(60), None), Push::Grew);
         assert_eq!(s.image.height(), 220);
-        // The page joins in order below the newest frame's header.
         for y in HEADER..s.image.height() - RADIUS {
             for x in RADIUS..480 - RADIUS {
                 assert_eq!(
@@ -1230,8 +1119,6 @@ pub(crate) mod tests {
             }
         }
     }
-    /// A held window with no header: an outline on all four edges and
-    /// rounded corners at the top and bottom, its page scrolled by `offset`.
     fn framed(offset: u32) -> RgbaImage {
         let (w, h) = (480, 160);
         RgbaImage::from_fn(w, h, |x, y| {
@@ -1252,9 +1139,6 @@ pub(crate) mod tests {
     }
     #[test]
     fn a_framed_windows_start_is_rewritten_after_scrolling_on_a_little() {
-        // Upward, on a little, then up again, in a window whose top edge is
-        // its outline and rounded corners: the image's start still comes
-        // from the frame before the one scrolled to.
         let mut s = Stitcher::new(framed(120));
         assert_eq!(s.push_with_hint(framed(80), None), Push::Grew);
         assert_eq!(s.push_with_hint(framed(100), None), Push::Placed);
@@ -1285,8 +1169,6 @@ pub(crate) mod tests {
                 Push::Grew
             );
         }
-        // The first frame's sidebar shows down to its rounded corners; the
-        // rows rewritten from the next frame take the sidebar's colour.
         for y in HEADER..160 - RADIUS {
             assert_eq!(*s.image.get_pixel(31, y), sidebar(31, y), "row {y}");
         }

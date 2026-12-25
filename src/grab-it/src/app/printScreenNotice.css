@@ -1,5 +1,3 @@
-/* Windows' Print screen setting clashes with a PrintScreen hotkey
-   (PrintScreenNotice.tsx), on the welcome page and in Settings. */
 .printscreen-notice {
   display: flex;
   flex-direction: column;
@@ -65,8 +63,6 @@
   gap: 8px;
 }
 
-/* The secondary button keeps an edge and a fill against the tinted notice,
-   which a plain .btn loses in dark mode. */
 .printscreen-notice .btn:not(.btn-primary) {
   background: var(--panel);
   border-color: var(--border-strong);

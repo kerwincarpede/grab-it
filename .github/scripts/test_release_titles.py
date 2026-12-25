@@ -1,5 +1,3 @@
-"""Tests for release_titles.py: python3 -m unittest discover .github/scripts"""
-
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -39,7 +37,6 @@ class EdgeTitle(unittest.TestCase):
         self.assertEqual(self.title(releases, "0.1.1"), "0.1.1-rc-2")
 
     def test_a_lower_version_still_building_keeps_its_number(self):
-        # 0.15.4 finishes first while 0.15.3 is still building.
         releases = [release("v0.15.2"), release("v0.15.3", age=timedelta(minutes=20), draft=True)]
         self.assertEqual(self.title(releases, "0.15.4"), "0.15.4-rc-2")
 

@@ -155,7 +155,6 @@ describe("WebcamBubble", () => {
         ],
       ]),
     );
-    // Listing them never opens another camera.
     expect(media.requests).toHaveLength(1);
   });
 
@@ -249,7 +248,6 @@ describe("WebcamBubble", () => {
     media = fakeMedia({ fail: { name: "NotFoundError" } });
     render(<WebcamBubble options={SQUIRCLE} />);
     const message = await screen.findByRole("status");
-    // fireEvent returns false when the default action was prevented.
     expect(fireEvent.mouseDown(message, { button: 0 })).toBe(false);
     expect(fireEvent.mouseDown(screen.getByTestId("webcam"), { button: 0 })).toBe(false);
   });
@@ -264,12 +262,10 @@ describe("WebcamBubble", () => {
   });
 });
 
-/** A 2D context that draws nothing, for jsdom, which has no canvas. */
 function fakeContext(canvas?: HTMLCanvasElement) {
   const context = {
     canvas,
     globalCompositeOperation: "source-over",
-    /** What each `drawImage` drew, with the composite operation it drew with. */
     draws: [] as [string, unknown][],
     drawImage: vi.fn((source: unknown) => {
       context.draws.push([context.globalCompositeOperation, source]);
@@ -282,16 +278,11 @@ function fakeContext(canvas?: HTMLCanvasElement) {
   return context;
 }
 
-/** Where the video frame callbacks live, which jsdom's videos lack. */
 type FrameCallbacks = {
   requestVideoFrameCallback?: (callback: () => void) => number;
   cancelVideoFrameCallback?: (handle: number) => void;
 };
 
-/**
- * Gives jsdom's videos a 640×480 picture and `requestVideoFrameCallback`,
- * with each frame delivered by `next`. Returns what puts them back.
- */
 function fakeFrames() {
   const proto = HTMLVideoElement.prototype as unknown as FrameCallbacks;
   const width = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, "videoWidth");
@@ -303,7 +294,6 @@ function fakeFrames() {
   Object.defineProperty(HTMLVideoElement.prototype, "videoWidth", { get: () => 640, configurable: true });
   Object.defineProperty(HTMLVideoElement.prototype, "videoHeight", { get: () => 480, configurable: true });
   return {
-    /** Delivers a frame to whatever is waiting for one. */
     next() {
       const callbacks = waiting;
       waiting = [];
@@ -379,14 +369,12 @@ describe("startSegmenting", () => {
     await waitFor(() => expect(drawn).toHaveBeenCalledTimes(1));
     expect(segment).toHaveBeenCalledWith(expect.any(Uint8ClampedArray));
     expect([person.width, person.height]).toEqual([640, 480]);
-    // The small, sent, mask and person canvases, in that order.
     const [, sent, masks, cutOut] = contexts;
     expect(sent.drawImage).toHaveBeenCalledWith(video, 0, 0, 640, 480);
     expect(masks.putImageData).toHaveBeenCalledTimes(1);
     const alpha = masks.putImageData.mock.calls[0][0] as { data: Uint8ClampedArray };
     expect(alpha.data[3]).toBe(255);
     expect(cutOut.canvas).toBe(person);
-    // The frame that was sent, then the mask keeping only the person in it.
     expect(cutOut.draws).toEqual([
       ["source-over", sent.canvas],
       ["destination-in", masks.canvas],
@@ -471,7 +459,6 @@ describe("WebcamBubble with a background", () => {
     frames = null;
   });
 
-  /** Fakes the canvas, and `webcam_segment` answering with `answer`. Returns the frames it was sent. */
   function segmenting(answer: () => ArrayBuffer | Promise<ArrayBuffer>) {
     frames = fakeFrames();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
@@ -492,7 +479,6 @@ describe("WebcamBubble with a background", () => {
 
   const mask = () => new Uint8Array(MASK_SIZE * MASK_SIZE).fill(255).buffer;
 
-  /** Waits `ms` of real time, letting every promise waiting before it settle. */
   const settle = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
   it("keeps the pulse until the first mask is drawn, then blurs the room", async () => {
@@ -503,7 +489,6 @@ describe("WebcamBubble with a background", () => {
     await waitFor(() => expect(bubble).toHaveAttribute("data-live", "true"));
     fireEvent.playing(container.querySelector("video.webcam-video")!);
     await act(() => settle(250));
-    // Settled, but the room is never shown with a background chosen.
     expect(bubble).toHaveAttribute("data-shown", "false");
     expect(container.querySelector(".webcam-waiting")).not.toBeNull();
 
@@ -512,7 +497,6 @@ describe("WebcamBubble with a background", () => {
     expect(sent).toHaveLength(1);
     expect(bubble).toHaveAttribute("data-background", "blur");
     expect(container.querySelector("video.webcam-video")).toHaveStyle({ filter: "blur(12px)" });
-    // The blurred copy behind it reaches past the bubble's edge.
     expect(container.querySelector(".webcam-backing")).toBeVisible();
     expect(container.querySelector("video.webcam-backing-video")).toHaveStyle({ filter: "blur(12px)" });
     expect(container.querySelector("canvas.webcam-person")).not.toBeNull();
@@ -568,10 +552,8 @@ describe("WebcamBubble with a background", () => {
     expect(container.querySelector("canvas")).toBeNull();
     expect(container.querySelector<HTMLVideoElement>("video.webcam-video")?.style.filter).toBe("");
     expect(container.querySelector(".webcam-backing")).not.toBeVisible();
-    // The plain camera fades in as it would with no background.
     fireEvent.playing(container.querySelector("video.webcam-video")!);
     await waitFor(() => expect(bubble).toHaveAttribute("data-shown", "true"));
-    // Nothing more is sent.
     act(() => frames!.next());
     expect(sent).toHaveLength(1);
     expect(frames!.waiting()).toBe(0);

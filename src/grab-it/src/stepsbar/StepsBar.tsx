@@ -7,21 +7,15 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/**
- * The pill shown while a step capture runs (src-tauri/src/steps_bar.rs):
- * says so, with a Stop that ends it and opens the guide.
- */
 function StepsBar() {
   const [stopping, setStopping] = useState(false);
 
-  // The window is see-through: only the pill may paint.
   useLayoutEffect(() => {
     document.documentElement.classList.add("stepsbar-clear");
     return () => document.documentElement.classList.remove("stepsbar-clear");
   }, []);
 
   function stop() {
-    // Once: the pill closes as the capture stops.
     setStopping(true);
     stopSteps().catch((err: unknown) => {
       console.error(`Grab-it: ${errorText(err)}`);

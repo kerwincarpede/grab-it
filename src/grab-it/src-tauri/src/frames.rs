@@ -1,23 +1,3 @@
-//! Grabbing a recording's frames fast enough for 60 fps, per platform.
-//!
-//! - **X11**: reads only the recorded area through MIT-SHM into a reused
-//!   shared-memory segment, as native BGRA when the display uses a 32-bit
-//!   LSB-first BGRX visual. Without MIT-SHM it uses `GetImage` over a reused
-//!   `x11rb` connection, then `xcap::Monitor::capture_region`. The pointer is
-//!   drawn in native pixel order from the XFixes cursor image.
-//! - **Windows**: grabs frames straight from DXGI desktop duplication in
-//!   native BGRA (reusing one staging texture and cropping only the recorded
-//!   area, with GDI fallback), and draws the pointer with `GetCursorInfo` and
-//!   `DrawIconEx` directly on BGRA scanlines.
-//! - **macOS**: ScreenCaptureKit's `SCStream` (macOS 12.3+) captures only
-//!   the area, honours `showsCursor` and keeps its pixels in native BGRA.
-//!   Older macOS, or a stream that cannot start, falls back to Grab-it's own
-//!   `AVCaptureScreenInput` session cropped to the area, also in native BGRA,
-//!   which draws the pointer when `capturesCursor` is set.
-//!
-//! Each frame also says where the pointer was, for the `.cursor.json`
-//! sidecar (see record.rs), whether or not it is drawn.
-
 use image::RgbaImage;
 
 use crate::{
@@ -27,32 +7,17 @@ use crate::{
     screen::MonitorInfo,
 };
 
-/// One frame of the recorded area, at its own size, as RGBA.
 pub struct Grabbed {
     pub image: RgbaImage,
-    /// Where the pointer's hot spot was, in the frame's pixels from its
-    /// top-left corner. It may lie outside the frame. `None` when the
-    /// platform could not say.
     pub pointer: Option<(i32, i32)>,
 }
 
-/// Result of grabbing a frame in the capture backend's native pixel format
-/// (`BGRA` or `RGBA`) for MP4 recording.
 pub enum NativeGrab {
-    /// A new or updated frame in its native 32-bit pixel layout.
     Frame {
         frame: NativeFrame,
-        /// Where the pointer's hot spot was, in the frame's pixels from its
-        /// top-left corner.
         pointer: Option<(i32, i32)>,
-        /// Monotonic revision of the underlying captured screen frame when the
-        /// backend can report unchanged frames without re-copying.
         generation: Option<u64>,
     },
-    /// The captured pixels (and drawn cursor, if any) are unchanged from the
-    /// requested `reuse_generation`, so the caller can reuse its previously
-    /// converted YUV buffer directly. Only the Windows and macOS sources
-    /// track revisions.
     #[cfg_attr(
         not(any(target_os = "windows", target_os = "macos", test)),
         allow(dead_code)
@@ -60,14 +25,8 @@ pub enum NativeGrab {
     Unchanged { pointer: Option<(i32, i32)> },
 }
 
-/// Grabs frames of one area of one monitor.
 pub trait FrameSource {
     fn grab(&mut self) -> Result<Grabbed, String>;
-    /// Grabs one frame in the source's native 32-bit pixel layout (`BGRA` on
-    /// platforms that capture BGRA, skipping CPU BGRA→RGBA channel swaps).
-    /// When `reuse_generation` is `Some(gen)` and the underlying frame has not
-    /// changed since `gen`, backends that track revisions may return
-    /// [`NativeGrab::Unchanged`].
     fn grab_native(&mut self, _reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
         let Grabbed { image, pointer } = self.grab()?;
         Ok(NativeGrab::Frame {
@@ -76,23 +35,14 @@ pub trait FrameSource {
             generation: None,
         })
     }
-    /// Waits up to `timeout` until `grab` gives this source's own frames
-    /// rather than a fallback reader's, and says whether it does. Scroll
-    /// capture needs every frame it joins from one reader.
     fn settle(&mut self, _timeout: std::time::Duration) -> bool {
         true
     }
-    /// Whether frames leave the pointer out when the source was opened
-    /// without it. Scroll capture parks the pointer over the area, so a
-    /// reader that draws it anyway would bake it into the saved image.
     fn hides_pointer(&self) -> bool {
         true
     }
 }
 
-/// Opens the fastest way this platform has to grab `rect` of `monitor`.
-/// `rect` is in the pixels of the monitor's image. `fps` is the most
-/// frames a second that will be asked for.
 pub fn open(
     monitor: &MonitorInfo,
     rect: Rect,
@@ -128,8 +78,6 @@ pub fn open(
     Ok(Box::new(RegionSource::open(monitor, rect, show_cursor)?))
 }
 
-/// Opens [`RegionSource`] (X11 `GetImage`, then xcap) directly, used by
-/// benchmarks to compare against the X11 MIT-SHM path on the same display.
 #[cfg(all(feature = "bench", target_os = "linux"))]
 pub fn open_without_shm(
     monitor: &MonitorInfo,
@@ -139,9 +87,6 @@ pub fn open_without_shm(
     Ok(Box::new(RegionSource::open(monitor, rect, show_cursor)?))
 }
 
-/// Opens a synchronous screen reader, with no cached video frames. Use after
-/// hiding capture controls when the next image must reflect that hide.
-/// Unlike `open`, every `grab` requests a new screen image from the OS.
 pub fn open_synchronous(monitor: &MonitorInfo, rect: Rect) -> Result<Box<dyn FrameSource>, String> {
     #[cfg(target_os = "linux")]
     if crate::x11_shm::should_use()
@@ -152,10 +97,6 @@ pub fn open_synchronous(monitor: &MonitorInfo, rect: Rect) -> Result<Box<dyn Fra
     Ok(Box::new(RegionSource::open(monitor, rect, false)?))
 }
 
-/// Copies `rect` out of a 4-byte-per-pixel image of `width` × `height` whose
-/// rows are `pitch` bytes apart, as GPU buffers often are. Returns the clipped
-/// `(width, height, tightly_packed_bytes)`, or `None` when `rect` is outside
-/// the image or `raw` is too short.
 pub fn crop_rows_raw(
     raw: &[u8],
     width: u32,
@@ -177,9 +118,6 @@ pub fn crop_rows_raw(
     Some((rect.width, rect.height, out))
 }
 
-/// Copies `rect` out of an RGBA image of `width` × `height` whose rows are
-/// `pitch` bytes apart, as GPU buffers often are. `None` when `rect` is
-/// outside the image or `raw` is too short.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn crop_rows(
     raw: &[u8],
@@ -192,8 +130,6 @@ pub fn crop_rows(
     RgbaImage::from_raw(w, h, out)
 }
 
-/// Persistent X11 `GetImage` reader delivering native BGRA frames without
-/// per-frame reconnects or BGRX→RGBA swapping.
 #[cfg(target_os = "linux")]
 struct X11BgraReader {
     conn: x11rb::rust_connection::RustConnection,
@@ -266,8 +202,6 @@ impl X11BgraReader {
     }
 }
 
-/// Grabs the area one frame at a time: X11 (native BGRA via `x11rb`, falling
-/// back to `xcap`), and elsewhere when the faster way could not start.
 struct RegionSource {
     monitor: xcap::Monitor,
     rect: Rect,
@@ -314,9 +248,6 @@ impl RegionSource {
             .map_err(|err| format!("could not capture the recorded area: {err}"))
     }
 
-    /// Uses `SCScreenshotManager` on macOS 14+ to capture only the region;
-    /// falls back to grabbing the whole monitor with xcap and cropping, as
-    /// xcap's macOS regions are in points.
     #[cfg(target_os = "macos")]
     fn grab_image(&self) -> Result<RgbaImage, String> {
         if crate::screencapturekit::screenshot_available()
@@ -380,7 +311,6 @@ impl FrameSource for RegionSource {
     }
 }
 
-/// Image pixels per desktop unit.
 fn desktop_scale(info: &MonitorInfo) -> f64 {
     if cfg!(target_os = "macos") && info.scale_factor.is_finite() && info.scale_factor > 0.0 {
         info.scale_factor
@@ -389,9 +319,6 @@ fn desktop_scale(info: &MonitorInfo) -> f64 {
     }
 }
 
-/// Linux X11: reads only the recorded region into a reusable MIT-SHM segment,
-/// falling back to xcap if MIT-SHM fails mid-recording while the region is
-/// still in bounds.
 #[cfg(target_os = "linux")]
 mod x11 {
     use super::{FrameSource, Grabbed, NativeGrab, desktop_scale};
@@ -406,16 +333,12 @@ mod x11 {
     pub struct ShmSource {
         capturer: X11ShmCapturer,
         output_id: u32,
-        /// Monitor-relative rectangle being recorded, in monitor image pixels.
         rect: Rect,
-        /// Monitor origin in X11 root-window pixels.
         monitor_origin: (i32, i32),
-        /// Capture rectangle in X11 root-window pixels.
         root_rect: Rect,
         scale: f64,
         show_cursor: bool,
         pointer: Option<Pointer>,
-        /// Fallback xcap monitor handle if MIT-SHM fails mid-recording.
         fallback_monitor: xcap::Monitor,
         use_fallback: bool,
     }
@@ -439,8 +362,6 @@ mod x11 {
             let monitor_rect = capturer.monitor_rect(output_id)?;
             let root_size = capturer.root_size()?;
             let root_rect = capture_rect_in_root(monitor_rect, rect, root_size)?;
-            // Allocate and attach the SHM segment up front so any remote X11
-            // or permission failure falls back to xcap before recording starts.
             capturer.prepare_for(root_rect.width, root_rect.height)?;
             capturer.subscribe_randr_changes();
 
@@ -492,9 +413,6 @@ mod x11 {
             Ok(())
         }
 
-        /// Distinguishes a resolution shrink or unplugged monitor (which ends
-        /// the recording cleanly) from a monitor move (which updates the root
-        /// offset and retries) or an SHM error (which falls back to xcap).
         fn recover_or_fallback(&mut self, initial_err: String) -> Result<NativeFrame, String> {
             if let (Ok(monitor_rect), Ok(root_size)) = (
                 self.capturer.monitor_rect(self.output_id),
@@ -553,8 +471,6 @@ mod x11 {
     }
 }
 
-/// Windows: native BGRA DXGI desktop duplication, reusing one staging texture
-/// and cropping only the recorded area without CPU BGRA→RGBA swapping.
 #[cfg(target_os = "windows")]
 mod win {
     use std::{
@@ -602,15 +518,11 @@ mod win {
         screen::MonitorInfo,
     };
 
-    /// How long `AcquireNextFrame` waits before checking `stop`.
     const ACQUIRE_TIMEOUT_MS: u32 = 50;
-    /// How long opening a monitor's duplication may take.
     const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
     type Latest = Arc<Mutex<Option<(u64, Arc<NativeFrame>)>>>;
 
-    /// Finds the DXGI adapter and output for `h_monitor` (or matching
-    /// `monitor_id` if `h_monitor` is invalid) and opens desktop duplication.
     unsafe fn open_duplication(
         h_monitor: HMONITOR,
         monitor_id: u32,
@@ -685,8 +597,6 @@ mod win {
         Err("could not find a DXGI output for the monitor".to_owned())
     }
 
-    /// Copies the recorded `rect` from `source_texture` into a tightly packed
-    /// BGRA [`NativeFrame`], reusing `staging` across frames.
     unsafe fn copy_rect_bgra(
         d3d_device: &ID3D11Device,
         d3d_context: &ID3D11DeviceContext,
@@ -751,9 +661,7 @@ mod win {
         alive: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
         worker: Option<JoinHandle<()>>,
-        /// Grabs frames until duplication has sent one, and places the pointer.
         fallback: RegionSource,
-        /// Last cursor state drawn onto a reused frame, for static-frame reuse.
         last_pointer: Option<(i32, i32)>,
         last_cursor_id: usize,
     }
@@ -858,8 +766,6 @@ mod win {
                 .map_err(|err| err.to_string())?;
 
             let Ok(result) = opened.recv_timeout(OPEN_TIMEOUT) else {
-                // A duplication that opens after this gives up would hold the
-                // output until the app quits: have it close at once.
                 stop.store(true, Ordering::SeqCst);
                 return Err("desktop duplication did not open".to_owned());
             };
@@ -878,8 +784,6 @@ mod win {
     }
 
     impl FrameSource for Duplication {
-        /// Duplication sends its first frame only once the screen changes;
-        /// until then grabs come from GDI.
         fn settle(&mut self, timeout: Duration) -> bool {
             let deadline = Instant::now() + timeout;
             loop {
@@ -914,8 +818,6 @@ mod win {
         }
 
         fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
-            // A lost duplication (a full-screen app, a UAC prompt, the lock
-            // screen) sends nothing more: GDI takes over for the rest.
             if !self.alive.load(Ordering::SeqCst) {
                 return self.fallback.grab_native(None);
             }
@@ -968,9 +870,6 @@ mod win {
     }
 }
 
-/// macOS: ScreenCaptureKit `SCStream` (12.3+) and the `AVCaptureScreenInput`
-/// fallback, both cropped to the area and kept in native BGRA without CPU
-/// channel swapping.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::{
@@ -1006,10 +905,8 @@ mod mac {
         screencapturekit::{VideoStream, region_config, scale_pointer_to_frame},
     };
 
-    /// How long the AVFoundation fallback gets to send its first frame.
     const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// ScreenCaptureKit video recording (`SCStream`, macOS 12.3+).
     pub struct ScreenStream {
         stream: VideoStream,
         pointer: Pointer,
@@ -1113,7 +1010,6 @@ mod mac {
         }
     }
 
-    /// The sample's native BGRA pixels packed tightly without channel swapping.
     unsafe fn to_bgra_frame(sample_buffer: &CMSampleBuffer) -> Option<NativeFrame> {
         let pixels = unsafe { sample_buffer.image_buffer() }?;
         unsafe { CVPixelBufferLockBaseAddress(&pixels, CVPixelBufferLockFlags::ReadOnly) };
@@ -1122,8 +1018,6 @@ mod mac {
         frame
     }
 
-    /// Copies a locked `32BGRA` pixel buffer directly into a tightly packed
-    /// BGRA [`NativeFrame`] with no R↔B swap.
     unsafe fn locked_to_bgra(pixels: &CVPixelBuffer) -> Option<NativeFrame> {
         if CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA {
             return None;
@@ -1174,7 +1068,6 @@ mod mac {
                 .id()
                 .map_err(|err| err.to_string())?;
             let scale = super::desktop_scale(info);
-            // In points, from the display's bottom-left corner.
             let crop = CGRect {
                 origin: CGPoint {
                     x: f64::from(rect.x) / scale,
@@ -1254,10 +1147,6 @@ mod mac {
     }
 
     impl FrameSource for ScreenInput {
-        /// AVCaptureScreenInput draws the pointer into some frames even with
-        /// `capturesCursor` off: a live scroll capture showed it in the
-        /// saved image every few steps, though the setter runs before the
-        /// input joins the session. Recordings are not checked here.
         fn hides_pointer(&self) -> bool {
             false
         }
@@ -1278,7 +1167,6 @@ mod mac {
             let (generation, frame_arc) = self
                 .latest_frame()
                 .ok_or_else(|| "the display stopped sending frames".to_owned())?;
-            // The session picks the frames' size; the pointer follows it.
             let ratio = f64::from(frame_arc.width) / f64::from(self.rect.width.max(1));
             let pointer = self.pointer.position().map(|position| {
                 let (x, y) = pointer_in_frame(position, self.origin, self.scale, self.rect);
@@ -1312,7 +1200,6 @@ mod tests {
 
     #[test]
     fn rows_with_padding_are_cropped_to_the_area() {
-        // 3×2 pixels, each row padded to 16 bytes as a GPU might.
         let pitch = 16;
         let mut raw = vec![0u8; pitch * 2];
         for y in 0..2 {
@@ -1331,7 +1218,6 @@ mod tests {
         assert_eq!(image.dimensions(), (2, 2));
         assert_eq!(image.get_pixel(0, 0), &Rgba([1, 0, 7, 255]));
         assert_eq!(image.get_pixel(1, 1), &Rgba([2, 1, 7, 255]));
-        // Clipped to the image; nothing at all left is None.
         let wide = Rect {
             x: 2,
             y: 1,
@@ -1349,7 +1235,6 @@ mod tests {
             height: 1,
         };
         assert!(crop_rows(&raw, 3, 2, pitch, off).is_none());
-        // A short buffer is refused rather than read past.
         assert!(crop_rows(&raw[..20], 3, 2, pitch, rect).is_none());
     }
 

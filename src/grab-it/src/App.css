@@ -1,8 +1,3 @@
-/* Shared look for Grab-it's windows. Colours are tokens, redefined for
-   dark mode; each window's own stylesheet builds on them. */
-/* Shared look for Grab-it's windows ("Graphite"): one neutral grey family,
-   one periwinkle accent, Instrument Sans throughout. Colours are tokens,
-   redefined for dark mode; each window's own stylesheet builds on them. */
 :root {
   --bg: #ffffff;
   --surface: #f4f5f7;
@@ -18,7 +13,6 @@
   --accent-edge: rgb(75 98 227 / 28%);
   --on-accent: #ffffff;
   --success: #1f8a4c;
-  /* Tag tints: each tag sets --tag-hue; these set how light its ink is. */
   --tag-sat: 58%;
   --tag-ink: 38%;
   --danger: #d13b44;
@@ -56,8 +50,6 @@
   --on-float: #f1f2f5;
   --green-dot: #2fb36f;
 
-  /* Tints are kept for the few places that still mark a kind (categories);
-     the window itself uses plain icons. */
   --tint-blue-bg: var(--fill);
   --tint-blue-fg: var(--text-muted);
   --tint-violet-bg: var(--fill);
@@ -79,8 +71,6 @@
   --tint-gray-bg: var(--fill);
   --tint-gray-fg: var(--text-muted);
 
-  /* Instrument Sans for everything; Geist Mono only where digits must
-     line up in a canvas (the overlay's readouts). Both are bundled. */
   --font-sans: "Instrument Sans Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
@@ -175,7 +165,6 @@ kbd,
   letter-spacing: 0.02em;
 }
 
-/* A titled group of settings on its own surface. */
 .card {
   margin-bottom: 16px;
   padding: 16px 18px;
@@ -196,7 +185,6 @@ kbd,
   font-weight: 600;
 }
 
-/* An input without a type is a text field too. */
 input:not([type]),
 input[type="text"],
 input[type="search"],
@@ -242,8 +230,6 @@ button {
     border-color 120ms;
 }
 
-/* :where keeps these as weak as the plain `button` rule, so a window's own
-   button classes override the hover without having to out-specify it. */
 button:where(:hover:not(:disabled)) {
   background: var(--accent-hover);
 }
@@ -306,7 +292,6 @@ button.danger {
   text-align: center;
 }
 
-/* A bold title over its hint. */
 .choice-title {
   display: block;
   font-weight: 600;
@@ -319,7 +304,6 @@ button.danger {
   text-align: center;
 }
 
-/* Settings: AI descriptions. */
 .ai-settings {
   display: block;
 }
@@ -368,9 +352,6 @@ button.danger {
   color: var(--danger);
 }
 
-/* ── Modern controls, shared by the Grab-it window and the hub ────────── */
-
-/* A small rounded square holding an icon or a letter, in one of the tints. */
 .icon-chip {
   display: grid;
   flex: none;
@@ -397,7 +378,6 @@ button.danger {
 .tint-teal { --chip-bg: var(--tint-teal-bg); --chip-fg: var(--tint-teal-fg); }
 .tint-gray { --chip-bg: var(--tint-gray-bg); --chip-fg: var(--tint-gray-fg); }
 
-/* The gradient call to action: New capture, Capture region. */
 .cta {
   display: flex;
   align-items: center;
@@ -422,7 +402,6 @@ button.danger {
   letter-spacing: 0;
 }
 
-/* A rounded pill button: filters, Repeat, Change…. */
 .pill {
   display: inline-flex;
   align-items: center;
@@ -452,7 +431,6 @@ button.danger {
   flex: none;
 }
 
-/* Settings as grouped rows: label and hint on the left, the control on the right. */
 .settings-title {
   margin-bottom: 6px;
 }
@@ -554,7 +532,6 @@ label.row {
   text-overflow: ellipsis;
 }
 
-/* A switch: a real checkbox with role="switch", drawn as a track and knob. */
 input.switch {
   position: relative;
   flex: none;
@@ -599,7 +576,6 @@ input.switch:disabled {
   opacity: 0.5;
 }
 
-/* A segmented control: a radio group drawn as one track. */
 .segmented {
   display: flex;
   flex-wrap: wrap;
@@ -652,7 +628,6 @@ input.switch:disabled {
   opacity: 0.6;
 }
 
-/* A primary pill: Save, Save hotkeys. */
 .pill.is-primary {
   color: var(--on-cta);
   background: var(--cta);
@@ -663,13 +638,11 @@ input.switch:disabled {
   background: var(--cta-hover);
 }
 
-/* A text field or menu on the right of a row. */
 .row .row-field {
   flex: none;
   width: 240px;
 }
 
-/* A colour well, such as the webcam background's. */
 .row .row-color {
   flex: none;
   width: 56px;
@@ -696,7 +669,6 @@ input.switch:disabled {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-/* A field with a small button beside it, together as wide as a plain field. */
 .row .row-field-with-action {
   display: flex;
   gap: 6px;
@@ -708,7 +680,6 @@ input.switch:disabled {
   min-width: 0;
 }
 
-/* A round button that shows only an icon; its name is in aria-label. */
 .pill.icon-only {
   justify-content: center;
   width: 34px;
@@ -716,7 +687,6 @@ input.switch:disabled {
   padding: 0;
 }
 
-/* The save folder: a read-only path, set in mono like a value, not a box. */
 .row input.mono-value {
   width: 100%;
   height: auto;
@@ -747,9 +717,6 @@ input.switch:disabled {
   align-self: flex-start;
 }
 
-/* ── Graphite controls, shared by the Grab-it window, its dialogs and the hub ── */
-
-/* Scrollbars: a thin rounded thumb that darkens on hover, no track. */
 ::-webkit-scrollbar {
   width: 12px;
   height: 12px;
@@ -780,7 +747,6 @@ input.switch:disabled {
   }
 }
 
-/* Settings → Appearance: a text size slider between a small and a large A. */
 .scale-slider {
   display: flex;
   align-items: center;
@@ -850,7 +816,6 @@ input.switch:disabled {
   text-align: right;
 }
 
-/* Settings → Appearance: where the popup goes, as four tiny screens. */
 .corner-picker {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -933,7 +898,6 @@ label:has(input:checked) .corner-card::after {
   white-space: nowrap;
 }
 
-/* A quiet button; .btn-primary is the one blue action in a view. */
 .btn {
   display: inline-flex;
   flex: none;
@@ -1043,7 +1007,6 @@ label:has(input:checked) .corner-card::after {
   }
 }
 
-/* Keys as small caps: ⌘ ⇧ 2. */
 .keys {
   display: inline-flex;
   flex: none;
@@ -1072,29 +1035,18 @@ label:has(input:checked) .corner-card::after {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    /*
-     * None, rather than a very short one. With any duration at all, every
-     * element transitions every property it changes, having `all` as its
-     * default: whatever follows the pointer (a selection, a crop handle) was
-     * drawn a frame behind it, each move starting a transition of its own.
-     */
     transition: none !important;
   }
 }
 
-/* Tag chips, in every window: tinted by their own --tag-hue (see tagColor.ts).
-   Declared here, on the chip, so each resolves its own hue. */
 .tag,
 .tag-link {
-  /* The tag's ink, and its fill and edge as translucent washes of the same hue. */
   --tag-color: hsl(var(--tag-hue, 220) var(--tag-sat) var(--tag-ink));
   --tag-fill: hsl(var(--tag-hue, 220) var(--tag-sat) var(--tag-ink) / 13%);
   --tag-fill-hover: hsl(var(--tag-hue, 220) var(--tag-sat) var(--tag-ink) / 22%);
   --tag-edge: hsl(var(--tag-hue, 220) var(--tag-sat) var(--tag-ink) / 28%);
 }
 
-/* Each kind of library item keeps one colour, in light and dark: the
-   Library's storage popover and Settings' Storage page use them. */
 :root {
   --kind-image: #2a78d6;
   --kind-gif: #eb6834;
@@ -1109,7 +1061,6 @@ label:has(input:checked) .corner-card::after {
   }
 }
 
-/* Settings › Storage: a swatch of the kind's colour beside its name. */
 .storage-kind {
   display: inline-flex;
   align-items: center;
@@ -1128,7 +1079,6 @@ label:has(input:checked) .corner-card::after {
   font-weight: 600;
 }
 
-/* A short confirmation over the page, e.g. before a shorter Keep setting. */
 .confirm-dialog {
   width: 360px;
 }

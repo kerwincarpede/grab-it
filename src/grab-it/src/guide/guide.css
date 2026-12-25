@@ -6,7 +6,6 @@
   background: var(--bg);
   color: var(--text);
   min-height: 100vh;
-  /* .window caps every window at 720px; the steps grow with this one. */
   max-width: none;
   box-sizing: border-box;
 }
@@ -178,7 +177,6 @@
   gap: 6px;
 }
 
-/* The large view: the image fitted to the window, its description below. */
 .guide-view {
   gap: 12px;
   padding-bottom: 20px;
@@ -201,7 +199,6 @@
   overflow-wrap: anywhere;
 }
 
-/* A copy of the Library's .toast, which this window does not load. */
 .guide-toast {
   position: fixed;
   bottom: 20px;
@@ -250,7 +247,6 @@
   }
 }
 
-/* Full size, out of sight: only flattened. */
 .guide-step-stage {
   position: absolute;
   left: -100000px;

@@ -1,6 +1,3 @@
-//! Writing a capture's thumbnail, and exporting it to PNG, JPG and WebP,
-//! from a 1920×1080 capture generated in a temporary folder at the start.
-
 use std::{fs, hint::black_box};
 
 use chrono::{Local, TimeZone};
@@ -12,8 +9,6 @@ use grab_it_lib::bench::{
 use image::{Rgba, RgbaImage};
 use tempfile::TempDir;
 
-/// A screen-like 1920×1080 image: a gradient behind bands of "text", so it
-/// compresses about as well as a real capture rather than to nothing.
 fn screen_image() -> RgbaImage {
     RgbaImage::from_fn(1920, 1080, |x, y| {
         let line = (y / 24) % 3 != 2 && (x / 8 + y / 24) % 11 < 7 && y % 24 < 14;
@@ -68,8 +63,6 @@ fn encode(c: &mut Criterion) {
             BatchSize::PerIteration,
         )
     });
-    // A PNG export of a PNG capture copies the original's bytes; JPG and
-    // WebP encode it.
     for extension in ["png", "jpg", "webp"] {
         let target = exports.join(format!("export.{extension}"));
         group.bench_function(format!("export_{extension}"), |b| {

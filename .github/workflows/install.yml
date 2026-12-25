@@ -1,11 +1,5 @@
 name: Install
 
-# Smoke-tests the one-line installer (src/grab-it-docs/public/install.sh,
-# served at https://kerwincarpede.github.io/grab-it/install.sh) by installing
-# the latest published release with it, once for each kind of install it
-# does: the .app on macOS, the .deb on Ubuntu, the .rpm on Fedora and the
-# AppImage on Arch. Each job runs the script from stdin, as
-# `curl ... | sh` does.
 on:
   pull_request:
     paths:
@@ -21,8 +15,6 @@ permissions:
   contents: read
 
 env:
-  # actions/checkout runs `git init`; naming the initial branch keeps git from
-  # printing its hint about the default branch name.
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
@@ -87,7 +79,6 @@ jobs:
     runs-on: ubuntu-24.04
     container: fedora:latest
     steps:
-      # The image has curl but not always tar, and neither jq nor python3.
       - name: Install the script's requirements
         run: dnf install -y tar jq
 

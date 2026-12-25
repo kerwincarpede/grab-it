@@ -2,25 +2,15 @@ import { useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { clampCentre, viewRect } from "./zooms";
 
 interface ZoomAreaPickerProps {
-  /** The zoom's scale: the area is this many times smaller than the frame. */
   scale: number;
-  /** The area's centre, as fractions of the frame. */
   x: number;
   y: number;
-  /** Moves the area while the pointer is down. */
   onPreview: (x: number, y: number) => void;
-  /** Keeps the area: saved to the sidecar. */
   onCommit: (x: number, y: number) => void;
 }
 
-/** How far the arrow keys move the area, as a share of the frame; with Shift, ten times as far. */
 const KEY_STEP = 0.01;
 
-/**
- * Laid over the unzoomed video while an area zoom is selected: the area
- * it zooms in on, with the rest dimmed. Pressing or dragging anywhere
- * centres the area there, kept inside the frame; the arrow keys nudge it.
- */
 export default function ZoomAreaPicker({ scale, x, y, onPreview, onCommit }: ZoomAreaPickerProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const moved = useRef<[number, number] | null>(null);

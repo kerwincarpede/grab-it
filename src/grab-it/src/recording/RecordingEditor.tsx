@@ -122,13 +122,10 @@ import {
 
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
-/** Why an edit was refused during a preview of suggested cuts. */
 const PREVIEW_BLOCKS_EDITS = "Stop the preview or apply the suggested cuts before editing.";
 
-/** The error text `recording_transcribe` and a page-side cancel stop with. */
 const TRANSCRIBE_CANCELLED = "Transcribing cancelled";
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err);
-/** The Captions panel's style choices, one row each. */
 const CAPTION_STYLE_CONTROLS: { label: string; key: keyof CaptionStyle; options: { value: string; label: string }[] }[] = [
   { label: "Look", key: "look", options: CAPTION_LOOKS },
   { label: "Size", key: "size", options: CAPTION_SIZES },
@@ -169,27 +166,19 @@ const PauseIcon = () => (
   </svg>
 );
 
-/** Whether a key press belongs to a field or control rather than the window. */
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.matches("input, textarea, select, button, [role='slider']") || target.isContentEditable;
 }
 
-/** Whether a key press edits text in a field, where Undo and Redo belong to the field. */
 function isEditingText(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable || target.matches("textarea, select")) return true;
   return target instanceof HTMLInputElement && !["range", "checkbox", "radio", "button", "color", "file"].includes(target.type);
 }
 
-/** The wheel gesture that zooms the timeline, as the platform names its key. */
 const ZOOM_WHEEL = isMacPlatform() ? "⌘ + scroll" : "Ctrl + scroll";
 
-/** Whether `clips` is more than one clip of the recording `own`: then the timeline is the joined sequence's. */
-/**
- * The stretch of one recording `edits` keep: with tracks the sidecar holds
- * it as Video 1's one clip, not as `trim`.
- */
 function keptOf(edits: RecordingEdits, durationMs: number): Trim {
   const only = edits.tracks && edits.clips?.length === 1 ? edits.clips[0] : null;
   return only && !isGap(only) ? { startMs: only.startMs, endMs: only.endMs } : trimOf(edits, durationMs);
@@ -197,24 +186,16 @@ function keptOf(edits: RecordingEdits, durationMs: number): Trim {
 
 const isJoined = (clips: Clip[], own: string) => clips.length > 1 || (clips.length === 1 && clips[0].source !== own);
 
-/**
- * Where timeline time `ms` falls. Joined, the timeline is the sequence;
- * otherwise it is the opened recording's own time, cut by its trim.
- * `joinedView` holds the timeline as the sequence even for one clip of
- * the opened recording, as other video tracks over it do.
- */
 function positionIn(clips: Clip[], own: string, ms: number, joinedView = false): ClipAt | null {
   if (clips.length === 0) return null;
   if (!joinedView && !isJoined(clips, own)) return { index: 0, clip: clips[0], sourceMs: ms };
   return toSource(clips, ms);
 }
 
-/** The timeline time of `sourceMs` in clip `index`. */
 function timelineMs(clips: Clip[], own: string, index: number, sourceMs: number, joinedView = false): number {
   return joinedView || isJoined(clips, own) ? toSequence(clips, index, sourceMs) : sourceMs;
 }
 
-/** How far clip `index` is shifted onto the timeline, and the stretch it takes there. */
 function spanOf(clips: Clip[], own: string, index: number, ownDurationMs: number, joinedView = false): { offset: number; low: number; high: number } {
   if (!joinedView && !isJoined(clips, own)) return { offset: 0, low: 0, high: ownDurationMs };
   const start = clipStarts(clips)[index] ?? 0;
@@ -222,22 +203,17 @@ function spanOf(clips: Clip[], own: string, index: number, ownDurationMs: number
   return { offset: start - clip.startMs, low: start, high: start + clipLength(clip) };
 }
 
-/** The recording of clip `index`, or over a gap of the nearest clip before it, else after it. */
 function sourceNear(clips: Clip[], index: number): string | null {
   for (let i = index; i >= 0; i--) if (!isGap(clips[i])) return clips[i].source;
   for (let i = index + 1; i < clips.length; i++) if (!isGap(clips[i])) return clips[i].source;
   return null;
 }
 
-/** Why an edit of a clip on a locked track was refused. */
 const LOCKED_CLIP = "That clip's track is locked. Unlock it first.";
 
-/** What Remove background noise does, on the top bar. */
 const NOISE_USE = "Remove background noise from the microphone when exporting. The preview plays as recorded.";
-/** Why Remove background noise is off for this sequence. */
 const NOISE_UNAVAILABLE = "Only newer recordings with a microphone can remove background noise";
 
-/** Why a recording's sound shows as Mixed sound. */
 const MIXED_SOUND_HINT = "This recording's microphone and system sound are mixed into one track, so they can only be edited together.";
 
 const SOURCE_NAMES: Record<AudioKind, string> = {
@@ -246,7 +222,6 @@ const SOURCE_NAMES: Record<AudioKind, string> = {
   mixed: "Mixed sound",
 };
 
-/** The status bar's line naming a recording's sound sources; nothing for a silent one. */
 function SoundSources({ audio }: { audio: AudioKind[] }) {
   if (audio.length === 0) return null;
   if (audio.includes("mixed")) return <span title={MIXED_SOUND_HINT}>{SOURCE_NAMES.mixed}</span>;
@@ -266,93 +241,55 @@ function saveText(status: SaveStatus): string {
   }
 }
 
-/**
- * The recording editor: plays an MP4 recording on its backdrop, with a
- * timeline to trim its start and end and a row of zooms under it, and
- * exports the result as a new MP4 beside it. Edits are kept in `<recording>.edits.json` as they are made;
- * the recording itself is never changed.
- */
 export default function RecordingEditor() {
   const [info, setInfo] = useState<RecordingInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** Every edit made in this window, one entry per commit; the present is what the sidecar holds. */
   const [history, setHistory] = useState<History<RecordingEdits>>(() => initHistory(emptyEdits()));
   const edits = history.present;
-  /** A sidecar this version cannot read is never written over. */
   const [readOnly, setReadOnly] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [message, setMessage] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  /** What each clip's recording is, by file name, once its metadata has loaded. */
   const [meta, setMeta] = useState<Record<string, SourceMeta>>({});
-  /** The other recordings clips play, from `recording_source`. */
   const [sourceInfo, setSourceInfo] = useState<Record<string, RecordingSource>>({});
-  /** Recordings that are gone or cannot be played; Export waits for them. */
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const requested = useRef(new Set<string>());
   const [clipDraft, setClipDraft] = useState<Clip[] | null>(null);
   const [suggestOpen, setSuggestOpen] = useState(false);
-  /**
-   * The sequence with the suggested cuts, while Suggest edits previews
-   * them. Nothing is saved meanwhile: every edit waits until the preview
-   * ends, and only Apply keeps the cuts.
-   */
   const [suggestPreview, setSuggestPreview] = useState<Clip[] | null>(null);
-  /**
-   * Where a preview of one suggested cut stops on its own: `endMs` of
-   * `clips`, which holds only while `clips` is the preview playing.
-   */
   const [previewStop, setPreviewStop] = useState<{ clips: Clip[]; endMs: number; returnMs?: number } | null>(null);
-  /** Suggest edits' proposals, hatched on the clip track while its panel is open. */
   const [shownCuts, setShownCuts] = useState<ShownCuts | null>(null);
-  /** A proposal clicked on the clip track, for Suggest edits to bring into focus. */
   const [cutFocusRequest, setCutFocusRequest] = useState<{ id: string } | null>(null);
-  /** The tracks as the previewed cuts leave them, beside `suggestPreview`. */
   const [suggestTracks, setSuggestTracks] = useState<Tracks["tracks"] | null>(null);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  /** While playing over a gap: when its clock started and the playhead then. */
   const gapClockRef = useRef<{ at: number; ms: number } | null>(null);
-  /** Whether playback is going through a gap, so the paused video is not a stop. */
   const throughGapRef = useRef(false);
-  /** Where to put the video once the recording it switches to has loaded. */
   const pendingRef = useRef<{ source: string; sourceMs: number; play: boolean } | null>(null);
-  /** The recording whose position the player on show has taken. */
   const loadedRef = useRef<string | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
   const [playing, setPlaying] = useState(false);
-  /** The timeline's zoom in pixels a second, kept only while the editor is open; null fits it. */
   const [timelineScale, setTimelineScale] = useState<TimelineScale>(null);
-  /** The stretch of the timeline in view, which the waveforms draw; its width bounds the zoom. */
   const [timelineView, setTimelineView] = useState<TimelineView | null>(null);
   const timelineWidth = timelineView?.width ?? 0;
-  /** Bumped when a new frame shows, so the blurred backdrop follows it. */
   const [frameTick, setFrameTick] = useState(0);
 
   const [trimDraft, setTrimDraft] = useState<Trim | null>(null);
-  /** A backdrop still being dragged in the panel; undefined when none is. */
   const [backdropDraft, setBackdropDraft] = useState<Backdrop | null | undefined>(undefined);
   const [backdropOpen, setBackdropOpen] = useState(false);
-  /** Zooms still being dragged; null when none are. */
   const [zoomDraft, setZoomDraft] = useState<Zoom[] | null>(null);
   const [selectedZoomId, setSelectedZoomId] = useState<string | null>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
-  /** A caption still being dragged; null when none is. */
   const [captionDraft, setCaptionDraft] = useState<CueSpan | null>(null);
-  /** The selected showing of a cue: the cue and the clip it shows in. */
   const [selectedCueKey, setSelectedCueKey] = useState<string | null>(null);
-  /** The selected cue's text while it is typed, saved when the field is left. */
   const [cueTextDraft, setCueTextDraft] = useState<string | null>(null);
   const [captionsOpen, setCaptionsOpen] = useState(false);
   const captionsRef = useRef<HTMLDivElement>(null);
-  /** Transcribing: how far it has got; null when it is not. */
   const [transcribing, setTranscribing] = useState<TranscribeProgress | null>(null);
   const [cancellingTranscribe, setCancellingTranscribe] = useState(false);
-  /** Transcribing again waits for this confirmation, as it replaces the cues. */
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [captionsMessage, setCaptionsMessage] = useState<string | null>(null);
-  /** The speech model's state, asked for when the popover opens. */
   const [model, setModel] = useState<TranscribeModel | null>(null);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -388,52 +325,33 @@ export default function RecordingEditor() {
 
   const own = info?.source ?? "";
   const ownMeta = meta[own] as SourceMeta | undefined;
-  /** The opened recording's length; it sets the output's size and frame rate whatever the order. */
   const durationMs = ownMeta?.durationMs ?? 0;
   const videoSize = useMemo(() => (ownMeta ? { width: ownMeta.width, height: ownMeta.height } : null), [ownMeta]);
   const backdrop = backdropDraft !== undefined ? backdropDraft : (edits.backdrop ?? null);
-  /** Whether recording `source` has sound; one not yet probed is taken to. */
   const hasAudio = useCallback(
     (source: string) => (source === own ? (info?.audio.length ?? 0) > 0 : (sourceInfo[source]?.hasAudio ?? true)),
     [own, info, sourceInfo],
   );
   const sequenceClips = useMemo(() => clipsOf(edits, own, durationMs), [edits, own, durationMs]);
-  /** Every track (see tracks.ts); its `main` is the saved sequence, links included. */
   const tracks = useMemo(() => timelineOf(edits, sequenceClips, hasAudio), [edits, sequenceClips, hasAudio]);
   const savedClips = tracks.main;
-  /**
-   * The stretch of one recording kept: with tracks the sidecar holds it as
-   * Video 1's one clip, not as `trim`.
-   */
   const savedTrim = keptOf(edits, durationMs);
-  /** Whether the sound is arranged apart from the pictures, so it plays from the audio tracks. */
   const ownSound = needsTracks(tracks, hasAudio);
-  /** The tracks on show: while suggested cuts are previewed, as they leave them. */
   const shownTracks: Tracks = useMemo(() => (suggestPreview && suggestTracks ? { main: suggestPreview, tracks: suggestTracks } : tracks), [suggestPreview, suggestTracks, tracks]);
-  /** Clips chosen with Shift-click besides the selected clip, for Link. */
   const [trackSelection, setTrackSelection] = useState<ReadonlySet<string>>(() => new Set());
-  /** The extra video track chosen by clicking its name, for Add recording. */
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const clips = clipDraft ?? suggestPreview ?? savedClips;
-  /** Whether another video track holds a clip: the timeline is then the sequence, even for one clip of the opened recording. */
   const overlay = hasOverlay(shownTracks);
   const joined = overlay || isJoined(clips, own);
   const sequenceMs = sequenceDuration(clips);
-  /** The picture `list` (a main sequence) makes with the video tracks of `timeline`, the highest winning (see tracks.ts). */
   const pictureOf = (list: Clip[], timeline: Tracks = shownTracks) => (hasOverlay(timeline) ? flattenPicture({ ...timeline, main: list }) : list);
-  /** What the preview plays: the flattened picture, switching recording at each change. */
   const picture = useMemo(() => (overlay ? flattenPicture({ ...shownTracks, main: clips }) : clips), [overlay, shownTracks, clips]);
-  /** The timeline's length: the sequence, or the picture when another video track runs past it. */
   const timelineDuration = joined ? Math.max(sequenceMs, sequenceDuration(picture)) : durationMs;
   const at = positionIn(clips, own, currentMs, overlay);
   const shownAt = picture === clips ? at : positionIn(picture, own, currentMs, overlay);
-  /** Over a gap nothing plays: the video box is black and the sound silent. */
   const onGap = shownAt ? isGap(shownAt.clip) : false;
-  // Over a gap the player of the nearest clip stays on show, hidden, so it is ready.
   const currentSource = shownAt ? (sourceNear(picture, shownAt.index) ?? own) : own;
   const pathOf = (source: string): string | null => (!info ? null : source === own ? info.path : (sourceInfo[source]?.path ?? null));
-  // Keep the DOM order stable even when the user reorders clips. Moving a
-  // playing element in the DOM can reset its media pipeline in WebKitGTK.
   const previewSources = useMemo(
     () => [...new Set([...clips.filter((clip) => !isGap(clip)), ...tracks.tracks.flatMap((track) => (track.kind === "video" ? track.clips : []))].map((clip) => clip.source))].sort(),
     [clips, tracks],
@@ -449,20 +367,13 @@ export default function RecordingEditor() {
   const mainLocked = mainTrack(tracks).locked === true;
   const selectedClip = joined && !mainLocked ? (clips.find((clip) => clip.id === selectedClipId) ?? null) : null;
   const missingSource = previewSources.find((source) => missing.has(source)) ?? audioSources.find((source) => missing.has(source));
-  /** Recording `source`'s sound sources by kind, or null until known. */
   const audioOf = (source: string) => (source === own ? (info?.audio ?? null) : (sourceInfo[source]?.audio ?? null));
-  /** Whether the sound sidecar of recording `source` keeps its microphone apart. */
   const separateMicrophone = (source: string) => (source === own ? (info?.separateMicrophone ?? false) : (sourceInfo[source]?.separateMicrophone ?? false));
-  /** Noise can be removed when a recording in the mix keeps its microphone apart. */
   const canRemoveNoise = (plannedAudio ? audioSources : previewSources).some(separateMicrophone);
-  /** Until it is changed, the export follows how the opened recording was made. */
   const removeNoise = edits.removeNoise ?? info?.removeNoise ?? false;
-  // Proposals are hatched while Suggest edits is open, on the sequence they were proposed against.
   const hatchedCuts = suggestOpen && !suggestPreview && !clipDraft && shownCuts ? shownCuts.cuts : [];
-  /** Every clip's recording is there and its size known. */
   const canExport = !suggestPreview && !missingSource && previewSources.every((source) => meta[source] !== undefined) && audioSources.every((source) => pathOf(source) !== null);
 
-  // Zooms keep their recording's time; the timeline shows each on its clip.
   const allZooms = useMemo(() => edits.zooms ?? [], [edits.zooms]);
   const shown = useMemo(() => {
     const list: Zoom[] = [];
@@ -483,7 +394,6 @@ export default function RecordingEditor() {
   const zooms = zoomDraft ?? shown.list;
   const selectedZoom = zooms.find((zoom) => zoom.id === selectedZoomId) ?? null;
 
-  // Cues keep their recording's time; each shows in every clip playing it.
   const captions: Captions = useMemo(() => edits.captions ?? emptyCaptions(), [edits.captions]);
   const captionStyle: CaptionStyle = styleOf(edits.captions);
   const savedShowings = useMemo(() => cueShowings(captions.cues, clips, own, joined), [captions.cues, clips, own, joined]);
@@ -492,9 +402,7 @@ export default function RecordingEditor() {
     : savedShowings;
   const selectedShowing = showings.find((each) => each.key === selectedCueKey) ?? null;
   const playheadCue = showingAt(showings, currentMs);
-  /** Recordings the sequence plays, each transcribed once. */
   const sequenceSources = [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))];
-  // A preview that leaves the opened recording one clip plays that clip as its trim.
   const trim = joined ? { startMs: 0, endMs: timelineDuration } : suggestPreview ? { startMs: clips[0].startMs, endMs: clips[0].endMs } : (trimDraft ?? savedTrim);
   const layout = useMemo(() => (videoSize ? recordingLayout(videoSize, backdrop) : null), [videoSize, backdrop]);
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
@@ -514,11 +422,6 @@ export default function RecordingEditor() {
     [readOnly],
   );
 
-  /**
-   * One undo entry; an edit that leaves the sidecar as it was adds none.
-   * While suggested cuts are previewed, edits are refused, since they
-   * would be made on the unapproved cuts; Apply alone passes `applying`.
-   */
   const commitEdits = useCallback(
     (next: RecordingEdits, applying = false) => {
       if (suggestPreview && !applying) {
@@ -533,8 +436,6 @@ export default function RecordingEditor() {
     [history, save, suggestPreview],
   );
 
-  /** Moves the playhead to timeline time `ms` of `list`, switching recording when it must. */
-  /** `timeline` is the one just committed or previewed, whose other video tracks `list` plays under. */
   const seek = (ms: number, list: Clip[] = clips, timeline?: Tracks) => {
     const video = videoRef.current;
     setCurrentMs(ms);
@@ -542,7 +443,6 @@ export default function RecordingEditor() {
     const pos = positionIn(list === clips && !timeline ? picture : pictureOf(list, view), own, ms, hasOverlay(view));
     if (!pos) return;
     if (isGap(pos.clip)) {
-      // Nothing plays over a gap; when playing, its clock runs on to the next clip.
       pendingRef.current = null;
       gapClockRef.current = null;
       if (playing) {
@@ -551,7 +451,6 @@ export default function RecordingEditor() {
       }
       return;
     }
-    // Leaving a gap while playing starts the video again.
     const resume = throughGapRef.current && playing;
     throughGapRef.current = false;
     gapClockRef.current = null;
@@ -560,7 +459,6 @@ export default function RecordingEditor() {
       try {
         video.currentTime = pos.sourceMs / 1000;
       } catch {
-        // Not seekable yet: it opens at the start.
       }
       if (resume && video.paused) {
         try {
@@ -574,10 +472,6 @@ export default function RecordingEditor() {
     }
   };
 
-  // --- Clips --------------------------------------------------------------
-
-  // The mounted previews supply their own metadata. If the opened recording
-  // has no clips, its size is still needed for the output canvas.
   useEffect(() => {
     if (!info) return;
     for (const source of new Set([...previewSources, ...audioSources])) {
@@ -595,7 +489,6 @@ export default function RecordingEditor() {
     }
   }, [info, previewSources, audioSources, own, ownMeta]);
 
-  /** Drop locked or gone clips after a track edit or a history step. */
   const keepSelectable = (next: Tracks) => {
     const ids = new Set([...next.main, ...next.tracks.flatMap((track) => track.clips)].map((clip) => clip.id));
     const selectable = (id: string) => ids.has(id) && !isLockedClip(next, id);
@@ -603,10 +496,8 @@ export default function RecordingEditor() {
     setTrackSelection((chosen) => new Set([...chosen].filter(selectable)));
   };
 
-  /** Keeps `next` as every track: one undo entry. `sound` answers for recordings not yet probed. */
   const commitTracks = (next: Tracks, applying = false, sound: (source: string) => boolean = hasAudio) => {
     setClipDraft(null);
-    // A track lock protects its clips, including edits made through links.
     if (
       (mainTrack(tracks).locked && JSON.stringify(tracks.main) !== JSON.stringify(next.main)) ||
       tracks.tracks.some((track) => track.locked && JSON.stringify(track.clips) !== JSON.stringify(next.tracks.find((each) => each.id === track.id)?.clips ?? []))
@@ -619,10 +510,6 @@ export default function RecordingEditor() {
     return true;
   };
 
-  /**
-   * `next` as the sequence with its linked sound following it, trims
-   * clamped together; null, with a message, when it cannot be.
-   */
   const reconciled = (next: Clip[], sound: (source: string) => boolean = hasAudio): Tracks | null => {
     if (mainTrack(tracks).locked) {
       setClipDraft(null);
@@ -635,7 +522,6 @@ export default function RecordingEditor() {
       setMessage("That would put linked sound over another clip on its track. Unlink or move it first.");
       return null;
     }
-    // Linked clips on a locked track must stay as they are.
     const lockedChanged = result.tracks.some((track) => {
       const before = tracks.tracks.find((each) => each.id === track.id);
       return (track.locked || before?.locked) && JSON.stringify(track.clips) !== JSON.stringify(before?.clips);
@@ -648,14 +534,11 @@ export default function RecordingEditor() {
     return result;
   };
 
-  /** Keeps `next` as the sequence, its linked sound following it: one undo entry. */
   const commitClips = (next: Clip[], applying = false, sound: (source: string) => boolean = hasAudio) => {
     const result = reconciled(next, sound);
     return result && commitTracks(result, applying, sound) ? result : null;
   };
 
-  /** The clips selected for Link and Unlink: the selected clip and those Shift-clicked. */
-  // One recording has no clip row: its picture counts as chosen with any sound clip.
   const ownPicture = !joined && !mainLocked && savedClips.length === 1 ? savedClips[0].id : null;
   const chosenIds = useMemo(
     () => new Set([...trackSelection, ...(selectedClipId ? [selectedClipId] : []), ...(ownPicture && trackSelection.size > 0 ? [ownPicture] : [])]),
@@ -678,7 +561,6 @@ export default function RecordingEditor() {
     if ([...chosenIds].some((id) => isLockedClip(tracks, id))) setMessage(LOCKED_CLIP);
     else commitTracks(unlinkClips(tracks, chosenIds));
   };
-  /** Where the output ends, in sequence time: the later of Video 1's end and the last overlay clip's. Drags stop short of it. */
   const trackEndMs = Math.max(sequenceDuration(savedClips), sequenceDuration(flattenPicture(tracks)));
   const seekSequencePlace = (next: Tracks, ms: number) => {
     const nextOverlay = hasOverlay(next);
@@ -687,7 +569,6 @@ export default function RecordingEditor() {
     seek(Math.min(ms, end) + offset, next.main, next);
   };
 
-  /** Moves a clip off Video 1, with its links, to start at sequence time `atMs`. */
   const moveTrackClip = (id: string, atMs: number, toTrack?: string) => {
     const next = moveInTime(tracks, id, atMs, toTrack, trackEndMs);
     if (isRefusal(next)) setMessage(next.refused);
@@ -704,7 +585,6 @@ export default function RecordingEditor() {
     }
   };
 
-  /** Adds an empty track of `kind`: a video track on top, an audio track last. */
   const addTrackOf = (kind: TrackKind) => {
     const added = addTrack(tracks, kind);
     if (commitTracks(added.timeline) && kind === "video") setSelectedTrackId(added.id);
@@ -722,26 +602,18 @@ export default function RecordingEditor() {
     setSelectedCueKey(null);
   };
 
-  /** The extra video track Add recording places onto: the one chosen, or that of the selected clip. */
   const targetTrack = (() => {
     const chosen = selectedTrackId ?? (trackSelection.size === 1 ? trackOf(tracks, [...trackSelection][0])?.id : undefined);
     const track = tracks.tracks.find((each) => each.id === chosen);
     return track && track.kind === "video" && !isMain(track) ? track : null;
   })();
 
-  /**
-   * Ends a preview of suggested cuts, back to the saved sequence: at
-   * `toMs` of it when given. Playback stops with it, so the sequence
-   * without the cuts never plays on unasked.
-   */
   const endSuggestPreview = (toMs?: number) => {
     if (!suggestPreview) return;
     pause();
     setSuggestPreview(null);
     setMessage(null);
     seek(toMs ?? Math.min(currentMs, Math.max(sequenceDuration(savedClips), sequenceDuration(pictureOf(savedClips, tracks)))), savedClips, tracks);
-    // `seek` still sees the playing from before the pause: a recording it
-    // has to load, or a gap it lands in, must not set playback off again.
     if (pendingRef.current) pendingRef.current.play = false;
     throughGapRef.current = false;
   };
@@ -757,7 +629,6 @@ export default function RecordingEditor() {
     latestRef.current = { clips, at, commitClips, seek, meta, tracks, targetTrack, commitTracks, hasAudio, playheadMs: joined ? currentMs : currentMs - trim.startMs };
   });
 
-  /** Asks for a recording in the recordings folder and joins it after the clip under the playhead. */
   const addRecording = async () => {
     if (!info || exporting) return;
     let picked: string | null;
@@ -782,13 +653,11 @@ export default function RecordingEditor() {
         return left;
       });
       const latest = latestRef.current;
-      // The new source may not have reached React state yet.
       const sound = (source: string) => source === name ? found.hasAudio : latest.hasAudio(source);
       if (latest.targetTrack) {
         const placed = placeRecording(latest.tracks, latest.targetTrack.id, { source: name, startMs: 0, endMs: learned.durationMs }, latest.playheadMs, sound);
         if (isRefusal(placed)) setMessage(placed.refused);
         else if (latest.commitTracks(placed.timeline, false, sound)) {
-          // One recording's own time becomes sequence time under the overlay: the playhead keeps its place.
           latest.seek(latest.playheadMs, latest.clips, placed.timeline);
           setTrackSelection(new Set([placed.id]));
           setSelectedClipId(null);
@@ -824,7 +693,6 @@ export default function RecordingEditor() {
     seek(timelineMs(committed.main, own, index, committed.main[index].startMs, overlay), committed.main, committed);
   };
 
-  /** Deletes the selected clip or gap and closes the stretch it took (a ripple delete). */
   const removeSelectedClip = () => {
     if (!selectedClip || !canRemove(clips, selectedClip.id)) return;
     const index = clips.findIndex((clip) => clip.id === selectedClip.id);
@@ -837,12 +705,10 @@ export default function RecordingEditor() {
     const next = rippled.main;
     if (!commitTracks(rippled)) return;
     setSelectedClipId(null);
-    // The playhead goes to where the removed stretch was, now the start of what followed it.
     const pos = toSource(next, Math.min(start, sequenceDuration(next)));
     if (pos) seek(timelineMs(next, own, pos.index, pos.sourceMs, hasOverlay(rippled)), next, rippled);
   };
 
-  /** Deletes the selected clip and leaves a gap of its length; on a gap, closes it. */
   const leaveGapForSelected = () => {
     if (!selectedClip || !canRemove(clips, selectedClip.id)) return;
     if (isGap(selectedClip)) {
@@ -855,12 +721,10 @@ export default function RecordingEditor() {
     const committed = commitClips(next);
     if (!committed) return;
     seekSequencePlace(committed, playheadSeqMs);
-    // A gap merged into one before it keeps that one's id.
     const gap = next.find((clip) => clip.id === gapId) ?? toSource(next, currentMs)?.clip;
     setSelectedClipId(gap && isGap(gap) ? gap.id : null);
   };
 
-  /** Copies the selected clip right after itself, and selects the copy. */
   const duplicateSelectedClip = () => {
     if (!selectedClip || isGap(selectedClip)) return;
     const copyId = newClipId();
@@ -874,15 +738,8 @@ export default function RecordingEditor() {
     seek(timelineMs(committed.main, own, index, committed.main[index].startMs, overlay), committed.main, committed);
   };
 
-  /** The playhead in sequence time, as the tracks place clips. */
   const playheadSeqMs = joined || !at ? currentMs : toSequence(clips, at.index, at.sourceMs);
-  /** The clip Split cuts with its links; none cuts every unlocked track. */
   const splitChosen = selectedClip?.id ?? [...trackSelection][0] ?? undefined;
-  /**
-   * What Split cuts with its links: a selected clip under the playhead, else
-   * with another clip selected the Video 1 clip under the playhead; with
-   * nothing selected, every unlocked track's clip there (undefined).
-   */
   const splitTarget = !splitChosen
     ? undefined
     : clipPlaces(tracks).some((place) => place.id === splitChosen && place.atMs < playheadSeqMs && place.endMs > playheadSeqMs)
@@ -890,15 +747,12 @@ export default function RecordingEditor() {
       : at && !isGap(at.clip)
         ? at.clip.id
         : undefined;
-  /** Whether Split cuts something: a clip under the playhead on any unlocked track (or the chosen one), each part long enough. */
   const canSplitHere = !exporting && durationMs > 0 && canSplitAt(tracks, playheadSeqMs, splitTarget);
 
-  /** Splits the chosen group, or every eligible group, at the playhead. */
   const splitAtPlayhead = () => {
     if (!canSplitHere) return;
     const next = splitAt(tracks, playheadSeqMs, splitTarget);
     if (!commitTracks(next)) return;
-    // The playhead moves onto the second part only when the picture was split.
     if (at && next.main.length > tracks.main.length) seek(timelineMs(next.main, own, at.index + 1, at.sourceMs, overlay), next.main, next);
   };
 
@@ -906,7 +760,6 @@ export default function RecordingEditor() {
     setTrimDraft(null);
     const fitted = clampTrim(next, durationMs);
     if (edits.tracks) {
-      // Unlinked sound keeps playing at the same moment of the recording.
       const result = reconciled([{ ...savedClips[0], ...fitted }]);
       if (!result) return;
       const shifted = shiftUnlinked(result, result.main[0].startMs - savedClips[0].startMs);
@@ -917,12 +770,8 @@ export default function RecordingEditor() {
     }
   };
 
-  // --- Undo ---------------------------------------------------------------
-
-  /** Moves to `next` in the history, saves what it holds and keeps the playhead inside its trim. */
   const stepHistory = (next: History<RecordingEdits>) => {
     if (next === history || exporting) return;
-    // Undo and redo end a preview of suggested cuts first.
     setSuggestPreview(null);
     setMessage(null);
     setTrimDraft(null);
@@ -937,12 +786,10 @@ export default function RecordingEditor() {
       keepSelectable(nextTracks);
       const nextOverlay = hasOverlay(nextTracks);
       if (isJoined(nextClips, own) || nextOverlay) {
-        // The playhead stays where it was in the clip it was on, else goes to the start.
         const index = at ? nextClips.findIndex((clip) => clip.id === at.clip.id) : -1;
         if (index >= 0 && at) seek(timelineMs(nextClips, own, index, at.sourceMs, nextOverlay), nextClips, nextTracks);
         else seek(timelineMs(nextClips, own, 0, nextClips[0].startMs, nextOverlay), nextClips, nextTracks);
       } else {
-        // In the opened recording's own time: from a sequence, where the playhead was in its recording.
         const kept = keptOf(next.present, durationMs);
         const ms = !joined ? currentMs : at && !isGap(at.clip) && at.clip.source === own ? at.sourceMs : nextClips[0].startMs;
         seek(Math.min(Math.max(ms, kept.startMs), kept.endMs), nextClips, nextTracks);
@@ -963,9 +810,6 @@ export default function RecordingEditor() {
     commitEdits({ ...edits, backdrop: next });
   };
 
-  // --- Zooms --------------------------------------------------------------
-
-  /** Keeps `next`, the zooms as the timeline shows them, in their recordings' time. */
   const commitZooms = (next: Zoom[]) => {
     setZoomDraft(null);
     const before = new Map(shown.list.map((zoom) => [zoom.id, zoom]));
@@ -973,12 +817,10 @@ export default function RecordingEditor() {
     const placed = next.flatMap((zoom): Zoom[] => {
       const index = shown.owner.get(zoom.id) ?? positionIn(picture, own, zoom.startMs, overlay)?.index ?? 0;
       const clip = picture[index];
-      // A gap shows nothing to zoom on.
       if (isGap(clip)) return [];
       const { offset, low, high } = spanOf(picture, own, index, durationMs, overlay);
       const was = before.get(zoom.id);
       const original = originals.get(zoom.id);
-      // Unmoved, it keeps its own times, even the part its clip hides.
       if (was && original && was.startMs === zoom.startMs && was.endMs === zoom.endMs) return [{ ...original, scale: zoom.scale, focus: zoom.focus }];
       const startMs = Math.max(low, zoom.startMs) - offset;
       const endMs = Math.min(high, zoom.endMs) - offset;
@@ -989,7 +831,6 @@ export default function RecordingEditor() {
     return commitEdits({ ...edits, zooms: [...kept, ...placed].sort((a, b) => a.startMs - b.startMs) });
   };
 
-  // Zooms live in source time. The preview and export give them to the first matching piece.
   const keepsZoomOwner = (zoom: Zoom, index: number) => {
     const { offset } = spanOf(picture, own, index, durationMs, overlay);
     const sourceZoom = tagZoom({ ...zoom, startMs: zoom.startMs - offset, endMs: zoom.endMs - offset }, picture[index].source, own);
@@ -1001,7 +842,6 @@ export default function RecordingEditor() {
     if (!target || isGap(target.clip)) return null;
     const { high, low, offset } = spanOf(picture, own, target.index, durationMs, overlay);
     if (overlay && high - low < MIN_ZOOM_MS) return null;
-    // Respect zooms already on this recording, even if shown on an earlier copy.
     const mine = overlay
       ? zoomsIn(allZooms, target.clip, own).map((zoom) => ({ ...zoom, startMs: zoom.startMs + offset, endMs: zoom.endMs + offset }))
       : zooms;
@@ -1029,7 +869,6 @@ export default function RecordingEditor() {
 
   const setZoomFocus = (zoom: Zoom, kind: ZoomFocus["kind"]) => {
     if (zoom.focus.kind === kind) return;
-    // An area starts where the pointer was, when that is known.
     const index = shown.owner.get(zoom.id) ?? shownAt?.index ?? 0;
     const { offset } = spanOf(picture, own, index, durationMs, overlay);
     const [x, y] = clampCentre(cursorAt(cursorOf(picture[index]?.source ?? own), zoom.startMs - offset) ?? [0.5, 0.5], zoom.scale);
@@ -1038,7 +877,6 @@ export default function RecordingEditor() {
 
   const setZoomScale = (zoom: Zoom, scale: number, keep: boolean) => {
     let next = updateZoom(zooms, zoom.id, { scale });
-    // An area stays inside the frame at its new size.
     if (zoom.focus.kind === "area") {
       const [x, y] = clampCentre([zoom.focus.x, zoom.focus.y], scale);
       next = updateZoom(next, zoom.id, { focus: { kind: "area", x, y } });
@@ -1058,10 +896,7 @@ export default function RecordingEditor() {
     else setZoomDraft(next);
   };
 
-  // --- Playback -----------------------------------------------------------
-
   const pause = () => {
-    // A recording still loading for the next clip must not start once it has.
     if (pendingRef.current) pendingRef.current.play = false;
     throughGapRef.current = false;
     gapClockRef.current = null;
@@ -1069,12 +904,6 @@ export default function RecordingEditor() {
     setPlaying(false);
   };
 
-  /**
-   * Whether the video stopping now is only a clip ending, joined, with
-   * another clip after it: a clip that keeps its recording's end runs the
-   * video to its own end (and its `ended` and `pause`) first, and loading
-   * the next recording pauses it too.
-   */
   const handingOn = () => {
     const now = playRef.current;
     const video = videoRef.current;
@@ -1098,10 +927,8 @@ export default function RecordingEditor() {
   const play = () => {
     const video = videoRef.current;
     if (joined) {
-      // From the first clip when at (or past) the end of the last.
       const from = currentMs >= timelineDuration - 50 ? 0 : currentMs;
       if (from !== currentMs) seek(0);
-      // Over a gap the playhead runs on its own clock; the video waits for the next clip.
       const pos = positionIn(picture, own, from, overlay);
       if (pos && isGap(pos.clip)) {
         throughGapRef.current = true;
@@ -1114,7 +941,6 @@ export default function RecordingEditor() {
         return;
       }
     } else if (video) {
-      // From the trimmed start when at (or past) the trimmed end.
       const now = video.currentTime * 1000;
       if (now < trim.startMs || now >= trim.endMs - 50) seek(trim.startMs);
     }
@@ -1123,11 +949,6 @@ export default function RecordingEditor() {
 
   const toggle = () => (playing ? pause() : play());
 
-  /**
-   * Starts the video at timeline time `ms` of `list`, where `seek` has just
-   * put it, before `list` is on show: a preview of one cut plays at once.
-   */
-  /** Starts playback from `ms` of `list`, played under the other video tracks of `timeline` when given. */
   const playFrom = (list: Clip[], ms: number, timeline?: Tracks) => {
     if (playing) return;
     const pos = timeline ? positionIn(pictureOf(list, timeline), own, ms, hasOverlay(timeline)) : positionIn(list, own, ms);
@@ -1142,13 +963,10 @@ export default function RecordingEditor() {
     }
   };
 
-  // A preview of one suggested cut ends itself once the playhead passes a little after the cut.
   const stopAt = previewStop && previewStop.clips === suggestPreview ? previewStop.endMs : null;
   const stopReturnMs = previewStop?.returnMs;
   const stopRef = useRef<{ atMs: number; end: () => void } | null>(null);
 
-  // While playing, the playhead follows every frame and stops at the trimmed end.
-  // Joined, it goes on to the next clip at each clip's end, switching recording when it must.
   const endRef = useRef(trim.endMs);
   const playRef = useRef({ clips: picture, joined, own, at: shownAt, ms: currentMs });
   useEffect(() => {
@@ -1159,14 +977,12 @@ export default function RecordingEditor() {
         ? null
         : {
             atMs: stopAt,
-            // The playhead stays on the moment it stopped at, in the sequence as saved.
             end: () => endSuggestPreview(stopReturnMs),
           };
   });
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
-    /** Goes on from clip `index` to the one after it, which starts at sequence time `start`. */
     const enter = (video: HTMLVideoElement | null, index: number, start: number): boolean => {
       const now = playRef.current;
       const next = now.clips[index + 1] as Clip | undefined;
@@ -1182,7 +998,6 @@ export default function RecordingEditor() {
       playRef.current = { ...now, at: { index: index + 1, clip: next, sourceMs: next.startMs }, ms: start };
       setCurrentMs(start);
       if (isGap(next)) {
-        // Silence and a black box until the next clip: the video waits, paused.
         throughGapRef.current = true;
         gapClockRef.current = { at: performance.now(), ms: start };
         video?.pause();
@@ -1194,7 +1009,6 @@ export default function RecordingEditor() {
         video.currentTime = next.startMs / 1000;
         if (video.paused) startVideo(video);
       } else {
-        // The new recording plays from its clip's start once it loads.
         pendingRef.current = { source: next.source, sourceMs: next.startMs, play: true };
       }
       return true;
@@ -1208,8 +1022,6 @@ export default function RecordingEditor() {
       const video = videoRef.current;
       const gapNow = playRef.current;
       if (gapNow.joined && gapNow.at && isGap(gapNow.at.clip)) {
-        // A gap plays on the frame clock, from wherever the playhead is in it.
-        // A clip that has just become a gap under the playhead stops its video.
         if (video && !video.paused) {
           throughGapRef.current = true;
           video.pause();
@@ -1236,19 +1048,15 @@ export default function RecordingEditor() {
       const ms = video.currentTime * 1000;
       const now = playRef.current;
       if (now.joined && now.at) {
-        // Waiting for the next recording to load.
         if (pendingRef.current) {
           frame = requestAnimationFrame(step);
           return;
         }
         const { index, clip } = now.at;
-        // A clip that keeps its recording's end may never reach `endMs`:
-        // the video ends a little before, on its last frame.
         if (ms >= clip.endMs || video.ended) {
           if (index === now.clips.length - 1) {
             video.pause();
             setCurrentMs(sequenceDuration(now.clips));
-            // A cut's own preview that runs out before its stop ends here.
             stopRef.current?.end();
             return;
           }
@@ -1300,7 +1108,6 @@ export default function RecordingEditor() {
     try {
       video.currentTime = sourceMs / 1000;
     } catch {
-      // The first frame or canplay event retries a seek rejected during metadata loading.
       pendingRef.current = { source, sourceMs, play: pending?.play ?? false };
       return;
     }
@@ -1308,11 +1115,6 @@ export default function RecordingEditor() {
     if (pending?.play) startVideo(video);
   };
 
-  // Space plays and pauses, unless a control has the keyboard. Ctrl/⌘ Z
-  // undoes, and Ctrl/⌘ Shift Z or Ctrl Y redoes, unless a field has the text.
-  // Alt and the arrow keys move the selected clip; Delete removes it and
-  // Shift Delete leaves a gap. S splits at the playhead; Ctrl/⌘ D duplicates.
-  // Esc ends a preview of suggested cuts, unless a field or dialog has it.
   const keysRef = useRef({
     toggle,
     undoEdit,
@@ -1402,7 +1204,6 @@ export default function RecordingEditor() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // A click outside the captions panel closes it.
   useEffect(() => {
     if (!captionsOpen) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -1412,7 +1213,6 @@ export default function RecordingEditor() {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [captionsOpen]);
 
-  // A click outside the backdrop panel closes it.
   useEffect(() => {
     if (!backdropOpen) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -1421,8 +1221,6 @@ export default function RecordingEditor() {
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [backdropOpen]);
-
-  // --- Backdrop -----------------------------------------------------------
 
   const sources = useCallback(
     (): BackdropSources => {
@@ -1435,7 +1233,6 @@ export default function RecordingEditor() {
     [currentMeta, backdropImageEl],
   );
 
-  // The preview paints the backdrop as the export does; the video plays on top.
   const blurTick = backdrop?.fill === BACKDROP_FILLS.blur ? frameTick : 0;
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1447,7 +1244,6 @@ export default function RecordingEditor() {
     try {
       paintUnderlay(ctx, layout, backdrop, sources());
     } catch {
-      // A frame that cannot be drawn yet leaves the fill under it.
     }
   }, [layout, backdrop, sources, blurTick]);
 
@@ -1468,16 +1264,12 @@ export default function RecordingEditor() {
     if (saved !== current) commitBackdrop(saved);
   };
 
-  // --- Captions -----------------------------------------------------------
-
   const commitCaptions = (next: Captions) => commitEdits({ ...edits, captions: { ...next, cues: sortCues(next.cues) } });
 
-  /** Where showing `key` may reach on the timeline: its clip. */
   const cueRoom = (key: string) => {
     const showing = savedShowings.find((each) => each.key === key);
     if (!showing) return { low: 0, high: timelineDuration };
     const clip = spanOf(clips, own, showing.index, durationMs, overlay);
-    // Cues never overlap by hand: a showing stops at its neighbours in the same clip.
     let low = clip.low;
     let high = clip.high;
     for (const other of savedShowings) {
@@ -1488,12 +1280,6 @@ export default function RecordingEditor() {
     return { low, high };
   };
 
-  /**
-   * Keeps a showing's new place, moving its cue in its recording's time.
-   * A showing may be clipped to its clip, so a move shifts the whole cue by
-   * the same amount and a resize changes only the edge that was dragged:
-   * the part of the cue hidden outside the clip is kept.
-   */
   const commitCueSpan = (span: CueSpan) => {
     setCaptionDraft(null);
     const showing = savedShowings.find((each) => each.key === span.key);
@@ -1523,7 +1309,6 @@ export default function RecordingEditor() {
     commitCaptions({ ...captions, cues: removeCue(captions.cues, showing.cue.id) });
   };
 
-  /** Adds an empty cue at timeline time `ms`, on a clip and clear of the cues there. */
   const addCueAt = (ms: number) => {
     const target = positionIn(clips, own, ms, overlay);
     if (!target || isGap(target.clip) || (overlay && ms >= sequenceMs)) {
@@ -1548,7 +1333,6 @@ export default function RecordingEditor() {
     setCueTextDraft("");
   };
 
-  /** Keeps the selected cue's typed text. */
   const commitCueText = (showing: CueShowing, text: string) => {
     setCueTextDraft(null);
     if (text === showing.cue.text) return;
@@ -1559,10 +1343,8 @@ export default function RecordingEditor() {
 
   const setCaptionStyle = (change: Partial<CaptionStyle>) => commitCaptions(withStyle(captions, change));
 
-  /** The saved sequence's cues, in its exported time. */
   const savedSubtitles = useMemo(() => subtitleCues(captions.cues, savedClips, own), [captions.cues, savedClips, own]);
 
-  /** Asks where, then saves the captions as SRT or WebVTT, chosen by the file's extension. */
   const saveSubtitlesNow = async () => {
     if (!info || savedSubtitles.length === 0) return;
     setCaptionsMessage(null);
@@ -1576,11 +1358,6 @@ export default function RecordingEditor() {
     }
   };
 
-  /**
-   * Puts in the cues of the recordings in `done`, with the latest edits, for
-   * when transcribing ends after other edits. With `all`, every other cue
-   * goes; otherwise only `done`'s recordings' cues are replaced.
-   */
   const replaceCuesRef = useRef<(cues: Cue[], done: string[], all: boolean) => void>(() => undefined);
   useEffect(() => {
     replaceCuesRef.current = (cues: Cue[], done: string[], all: boolean) => {
@@ -1588,15 +1365,8 @@ export default function RecordingEditor() {
       commitCaptions({ ...captions, cues: [...kept, ...cues] });
     };
   });
-  /** Set by Cancel, so a cancel between two recordings still stops the run. */
   const transcribeCancelledRef = useRef(false);
 
-  /**
-   * Transcribes every recording in the sequence that has no transcript yet,
-   * reads the saved transcript of the rest, and replaces the cues with
-   * theirs. Cues already there wait for `confirmed`. When cancelled or
-   * failing part way, the recordings already done keep their new cues.
-   */
   const transcribe = async (confirmed: boolean) => {
     if (transcribing || readOnly) return;
     if (captions.cues.length > 0 && !confirmed) {
@@ -1622,7 +1392,6 @@ export default function RecordingEditor() {
           stopIfCancelled();
           transcript = await recordingTranscribe(source);
         }
-        // A recording's length cuts off any cue Whisper heard past its end.
         cues.push(...cuesFromTranscript(transcript, source, own, newCueId, meta[source]?.durationMs || undefined));
         done.push(source);
       }
@@ -1654,11 +1423,9 @@ export default function RecordingEditor() {
     }
   };
 
-  /** Each showing's caption painted as a PNG over the export's video box. */
   const captionOverlays = async (shape: { x: number; y: number; videoWidth: number; videoHeight: number }): Promise<ExportOverlayImage[]> => {
     if (!captions.burnIn) return [];
     const overlays: ExportOverlayImage[] = [];
-    // In the exported sequence's time: a lone trimmed recording is one clip from 0.
     for (const { cue, startMs, endMs } of cueShowings(captions.cues, savedClips, own, true)) {
       const painted = await cuePng(cue.text, captionStyle, shape.videoWidth, shape.videoHeight);
       if (!painted) continue;
@@ -1666,8 +1433,6 @@ export default function RecordingEditor() {
     }
     return overlays;
   };
-
-  // --- Export -------------------------------------------------------------
 
   const stopExport = async () => {
     setCancelling(true);
@@ -1691,7 +1456,6 @@ export default function RecordingEditor() {
       unlisten = await onExportProgress(setProgress).catch(() => null);
       const shape = recordingLayout(videoSize, edits.backdrop);
       const layers = edits.backdrop ? await exportLayers(shape, edits.backdrop, sources()) : null;
-      // Every video track flattened: the highest with a clip shows (see tracks.ts).
       const picture = flattenPicture(tracks);
       const owners = zoomOwners(picture, allZooms, own);
       const exportClips = picture.map((clip, index): ExportEntry => {
@@ -1750,7 +1514,6 @@ export default function RecordingEditor() {
     );
   }
 
-  // The video's place on the preview, as shares of the output.
   const share = (part: number, whole: number) => `${(part / whole) * 100}%`;
   const clipMs = joined ? timelineDuration : trim.endMs - trim.startMs;
   const fit =
@@ -1758,12 +1521,9 @@ export default function RecordingEditor() {
   const fitStyle = fit && layout ? { left: share(fit.x, layout.videoWidth), top: share(fit.y, layout.videoHeight), width: share(fit.width, layout.videoWidth), height: share(fit.height, layout.videoHeight) } : { inset: 0 };
   const percent = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
   const status = exporting ? `Exporting… ${percent}%` : (message ?? saveText(saveStatus));
-  // While an area zoom is chosen, the whole frame shows with the area on it.
   const picking = selectedZoom?.focus.kind === "area" && !playing && !exporting && (!overlay || (shownAt && shown.owner.get(selectedZoom.id) === shownAt.index));
-  /** The timeline zoom as shown: never past what its length and width allow. */
   const zoomLimit = maxZoom(timelineDuration, timelineWidth);
   const shownZoom = zoomFor(timelineScale, timelineDuration, timelineWidth);
-  // The view comes from the current clip's zooms, in its recording's time.
   const currentOffset = shownAt ? spanOf(picture, own, shownAt.index, durationMs, overlay).offset : 0;
   const currentZooms = overlay && !zoomDraft
     ? allZooms.filter((zoom) => shownAt && shown.owner.get(zoom.id) === shownAt.index)
@@ -2154,7 +1914,6 @@ export default function RecordingEditor() {
                 />
               );
             })}
-            {/* Sound plays on over gaps, as the export mixes it there. */}
             {ownSound && <TrackAudio clips={shownTracks.tracks.filter((track) => track.kind === "audio").flatMap((track) => track.clips)} pathOf={pathOf} currentMs={joined ? currentMs : currentMs - trim.startMs} playing={playing} />}
             {picking && selectedZoom?.focus.kind === "area" && (
               <ZoomAreaPicker
@@ -2187,7 +1946,6 @@ export default function RecordingEditor() {
           onSeek={seek}
           onTrimPreview={(next) => {
             setTrimDraft(next);
-            // The frame at the handle shows while it moves.
             seek(next.startMs !== trim.startMs ? next.startMs : next.endMs);
           }}
           onTrimCommit={commitTrim}
@@ -2217,7 +1975,6 @@ export default function RecordingEditor() {
               clips={clips}
               durationMs={timelineDuration}
               offsetMs={joined ? 0 : (clips[0]?.startMs ?? 0)}
-              // A lone clip is trimmed with the timeline's handles; here it only carries the hatches.
               editable={joined && !mainLocked}
               locked={mainLocked}
               cuts={hatchedCuts}
@@ -2358,16 +2115,13 @@ export default function RecordingEditor() {
               endSuggestPreview();
               return;
             }
-            // The panel gives sequence time; a lone clip of the opened recording plays in its own time, unless other video tracks hold clips.
             const previewTracks: Tracks = cutTracks ? { main: next, tracks: cutTracks } : tracks;
             const previewJoined = isJoined(next, own) || hasOverlay(previewTracks);
             const onTimeline = (ms: number) => (previewJoined ? ms : next[0].startMs + ms);
             setClipDraft(null);
             setSuggestPreview(next);
             setSuggestTracks(cutTracks ?? null);
-            // The stop never lies past the preview's end, where playback halts on its own.
             const lastMs = previewJoined ? Math.max(sequenceDuration(next), sequenceDuration(pictureOf(next, previewTracks))) : next[0].endMs;
-            // The saved sequence's time, too, is the recording's own when it is a lone clip of it.
             const savedTimeline = (ms: number) => (isJoined(savedClips, own) || hasOverlay(tracks) ? ms : savedClips[0].startMs + ms);
             setPreviewStop(
               endMs === undefined ? null : { clips: next, endMs: Math.min(onTimeline(endMs), lastMs), returnMs: returnMs === undefined ? undefined : savedTimeline(returnMs) },

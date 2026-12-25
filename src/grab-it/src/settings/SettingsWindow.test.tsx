@@ -45,11 +45,9 @@ const DEFAULT_HOTKEYS = {
 };
 
 interface Backend {
-  /** Undefined: the system cannot say, and `get_autostart` fails. */
   autostart?: boolean;
   afterCapture: AfterCapture;
   copyToClipboard: boolean;
-  /** Settings › Capture's region toolbar and done tick switches. */
   regionToolbar: boolean;
   toolbarTick: boolean;
   copySound: boolean;
@@ -57,56 +55,35 @@ interface Backend {
   recordingActive: boolean;
   previewError?: string;
   ai: AiPreferences;
-  /** What `ai_test_connection` answers; a thrown error when it starts with "error:". */
   testResult: string;
-  /** What `ai_list_models` answers; a thrown error when it is a string. */
   models?: string[] | string;
-  /** Where `ai_clis` finds Claude Code; null when it is not installed. */
   claudePath: string | null;
-  /** Where `ai_clis` finds Codex; null when it is not installed. */
   codexPath: string | null;
-  /** The editor section's auto-apply flag. */
   autoBackdrop?: boolean;
-  /** The editor section's pointer flag. */
   showPointer?: boolean;
   appearance?: Appearance;
   recording?: RecordingSettings;
   retention: Retention;
-  /** Each kind's count and size, as `library_storage` reads them. */
   usage: Record<KindName, { count: number; bytes: number }>;
-  /** What is older than any Keep setting and not protected, by kind; `library_storage` counts it as due when the kind is not kept forever. */
   older: Record<KindName, { count: number; bytes: number }>;
-  /** `library_storage` fails, as an older backend without it would. */
   storageFails?: boolean;
-  /** What `ffmpeg_status` answers. */
   ffmpeg: FfmpegStatus;
-  /** What `ffmpeg_retry` answers. */
   ffmpegAfterRetry: FfmpegStatus;
-  /** What `remember_cameras` was last given. */
   rememberedCameras?: unknown;
-  /** What `recording_microphones` answers. */
   microphones: Microphone[];
-  /** What `recording_system_audio` answers. */
   systemSound: boolean;
   saveFolder: string;
   saveLayout: SaveLayout;
   hotkeys: typeof DEFAULT_HOTKEYS;
   hotkeyWarnings: string[];
-  /** Windows' Print screen setting is on; off Windows it never is. */
   printScreenOn?: boolean;
-  /** Use PrintScreen for Grab-it leaves Windows' setting on. */
   printScreenStaysOn?: boolean;
   picked: string | null;
   setError?: string;
-  /** What `ai_capture_count` answers. */
   captureCount?: number;
-  /** Settings › AI agents' access switch. */
   agentAccess?: boolean;
-  /** Settings › Updates' channel; undefined as an older backend leaves it out. */
   updateChannel?: UpdateChannel;
-  /** The SKILL.md files `agent_skill_status` finds. */
   skillInstalled?: string[];
-  /** What `install_agent_skill` fails with, when it does. */
   installError?: string;
   calls: CommandCall[];
 }
@@ -183,7 +160,6 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         return settings();
       },
       set_recording: ({ recording }) => {
-        // "rounded" is the old name serde still reads for "round".
         const webcamShape = recording.webcamShape === "rounded" ? "round" : recording.webcamShape;
         backend.recording = { ...DEFAULT_RECORDING, ...recording, webcamShape: webcamShape ?? DEFAULT_RECORDING.webcamShape };
         return settings();
@@ -196,7 +172,6 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
       library_storage: ({ candidate }) => {
         if (backend.storageFails) throw new Error("unexpected command library_storage");
         const retention = candidate ?? backend.retention;
-        // Zero days, as Purge now asks, is everything unprotected.
         const due = (kind: KindName) =>
           retention[kind] === null
             ? { count: 0, bytes: 0 }
@@ -259,7 +234,6 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         backend.regionToolbar = preferences.regionToolbar ?? backend.regionToolbar;
         backend.toolbarTick = preferences.toolbarTick ?? backend.toolbarTick;
         const { automaticDescriptions, ...ai } = preferences.ai ?? {};
-        // Saved as the backend writes it: an unset switch is left out.
         backend.ai = { ...backend.ai, ...ai, ...(automaticDescriptions == null ? {} : { automaticDescriptions }) };
         return settings();
       },
@@ -523,7 +497,6 @@ describe("SettingsWindow", () => {
     const preview = screen.getByRole("button", { name: "Preview sound" });
     await waitFor(() => expect(preview).toBeEnabled());
     expect(toggle).not.toBeChecked();
-    // A play icon beside the toggle, with its name as the tooltip.
     expect(preview).toHaveAttribute("title", "Preview sound");
     expect(preview.querySelector("svg")).not.toBeNull();
     expect(preview.textContent).toBe("");
@@ -553,7 +526,6 @@ describe("SettingsWindow", () => {
     expect(screen.getByText("50%", { selector: ".scale-value[data-for='copy-sound-volume']" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: /Play a sound when copying/ })).not.toBeChecked();
 
-    // Dragging shows the value but saves and plays nothing until release.
     fireEvent.change(volume, { target: { value: "20" } });
     fireEvent.change(volume, { target: { value: "35" } });
     expect(screen.getByText("35%", { selector: ".scale-value[data-for='copy-sound-volume']" })).toBeInTheDocument();
@@ -570,7 +542,6 @@ describe("SettingsWindow", () => {
     fireEvent.keyUp(volume, { key: "Home" });
     await waitFor(() => expect(backend.copySoundVolume).toBe(0));
     expect(volume).toHaveValue("0");
-    // Releasing without a change saves nothing more.
     fireEvent.pointerUp(volume);
     expect(backend.calls.filter(({ cmd }) => cmd === "set_copy_sound_volume")).toHaveLength(2);
     expect(backend.calls.some(({ cmd }) => cmd === "preview_copy_sound")).toBe(false);
@@ -593,7 +564,6 @@ describe("SettingsWindow", () => {
     fireEvent.pointerUp(volume);
     expect(await screen.findByText("disk full")).toBeInTheDocument();
     expect(volume).toBeEnabled();
-    // The slider goes back to what copies and Preview still play at.
     await waitFor(() => expect(volume).toHaveValue("60"));
     expect(screen.getByText("60%", { selector: ".scale-value[data-for='copy-sound-volume']" })).toBeInTheDocument();
   });
@@ -712,7 +682,6 @@ describe("SettingsWindow", () => {
     expect(screen.getByLabelText("Open library")).toHaveValue("Alt+Shift+PrintScreen");
     expect(screen.getByLabelText("Capture & record…")).toHaveValue("Ctrl+Alt+PrintScreen");
     expect(screen.getByLabelText("Step capture")).toHaveValue("Ctrl+Alt+Shift+PrintScreen");
-    // Scrolling capture has no hotkey until one is set.
     expect(screen.getByLabelText("Scrolling capture")).toHaveValue("");
     expect(screen.getByLabelText("Scrolling capture")).toHaveAttribute("placeholder", "None");
     expect(screen.getByRole("button", { name: "Save hotkeys" })).toBeDisabled();
@@ -788,7 +757,6 @@ describe("SettingsWindow", () => {
     fireEvent.keyUp(region, { key: "PrintScreen", code: "PrintScreen", altKey: true });
     expect(region).toHaveValue("Alt+PrintScreen");
 
-    // Repeated key-up-only presses keep recording.
     fireEvent.keyUp(region, { key: "PrintScreen", code: "PrintScreen", ctrlKey: true });
     expect(region).toHaveValue("Ctrl+PrintScreen");
   });
@@ -804,7 +772,6 @@ describe("SettingsWindow", () => {
     fireEvent.keyUp(windowField, { key: "PrintScreen", code: "PrintScreen" });
     expect(windowField).toHaveValue("Alt+PrintScreen");
 
-    // The next press with no key down falls back to key up again.
     fireEvent.keyUp(windowField, { key: "PrintScreen", code: "PrintScreen", ctrlKey: true });
     expect(windowField).toHaveValue("Ctrl+PrintScreen");
   });
@@ -863,12 +830,10 @@ describe("SettingsWindow", () => {
       "pause_hotkeys",
     ]);
 
-    // Moving to another hotkey field keeps them paused.
     await userEvent.tab();
     expect(screen.getByLabelText("Window")).toHaveFocus();
     expect(commands(backend)).not.toContain("resume_hotkeys");
 
-    // Pressing the current Screen hotkey records it rather than capturing.
     await userEvent.keyboard("{Control>}[PrintScreen]{/Control}");
     expect(screen.getByLabelText("Window")).toHaveValue("Ctrl+PrintScreen");
 
@@ -911,12 +876,10 @@ describe("SettingsWindow AI descriptions", () => {
     expect(key).toHaveValue("sk-secret");
     expect(screen.getByText(/Only cloud providers need one/)).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: /Only describe new captures/ })).toBeChecked();
-    // Tidying text is on, but waits for AI to be turned on.
     const tidy = screen.getByRole("switch", { name: /Tidy up captured text/ });
     expect(tidy).toBeChecked();
     expect(tidy).toBeDisabled();
     expect(screen.getByText(/nothing leaves this computer; a cloud endpoint receives your screenshots/)).toBeInTheDocument();
-    // Nothing to re-describe while it is off.
     expect(screen.getByRole("button", { name: "Analyse all again…" })).toBeDisabled();
   });
 
@@ -931,7 +894,6 @@ describe("SettingsWindow AI descriptions", () => {
     await userEvent.click(use);
 
     expect(use).toBeChecked();
-    // Provider access alone describes nothing and tidies nothing.
     expect(describe).toBeEnabled();
     expect(describe).not.toBeChecked();
     expect(screen.getByRole("switch", { name: /Tidy up captured text/ })).not.toBeChecked();
@@ -967,12 +929,10 @@ describe("SettingsWindow AI descriptions", () => {
     const describe = screen.getByRole("switch", { name: /Describe captures with AI/ });
     const newOnly = screen.getByRole("switch", { name: /Only describe new captures/ });
     const tidy = screen.getByRole("switch", { name: /Tidy up captured text/ });
-    // Provider off: everything that depends on it is disabled.
     expect(describe).toBeDisabled();
     expect(newOnly).toBeDisabled();
     expect(tidy).toBeDisabled();
 
-    // Provider on, descriptions still off: tidying is available, new-only is not.
     await userEvent.click(use);
     expect(describe).toBeEnabled();
     expect(describe).not.toBeChecked();
@@ -995,12 +955,10 @@ describe("SettingsWindow AI descriptions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Describe 42 screenshots?")).toBeInTheDocument();
-    // Only what is still waiting is counted, and nothing is replaced.
     expect(backend.calls.find((call) => call.cmd === "ai_capture_count")?.payload).toEqual({ waiting: true });
     expect(screen.getByText("Earlier captures not yet described are sent to the provider.")).toBeInTheDocument();
     expect(screen.queryByText(/replaces the current descriptions/)).not.toBeInTheDocument();
     expect(commands(backend)).not.toContain("set_preferences");
-    // Cancelling the question saves nothing and keeps the draft.
     await userEvent.click(within(screen.getByText("Describe 42 screenshots?").closest(".row") as HTMLElement).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText("Describe 42 screenshots?")).not.toBeInTheDocument();
     expect(commands(backend)).not.toContain("set_preferences");
@@ -1044,7 +1002,6 @@ describe("SettingsWindow AI descriptions", () => {
 
     expect(await screen.findByText(/settings.json is read-only/)).toBeInTheDocument();
     expect(backend.ai.provider).toBe("claudeCode");
-    // The choice is still there to save again.
     expect(codex).toBeChecked();
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
 
@@ -1058,7 +1015,6 @@ describe("SettingsWindow AI descriptions", () => {
     render(<SettingsWindow />);
     const describe = await screen.findByRole("switch", { name: /Describe captures with AI/ });
     await waitFor(() => expect(describe).toBeEnabled());
-    // Saved before the switch existed, it reads as on.
     expect(describe).toBeChecked();
 
     await userEvent.click(describe);
@@ -1067,7 +1023,6 @@ describe("SettingsWindow AI descriptions", () => {
     await waitFor(() => expect(backend.ai.automaticDescriptions).toBe(false));
     expect(backend.ai.enabled).toBe(true);
     expect(commands(backend)).not.toContain("ai_capture_count");
-    // Nothing would describe them, so Analyse all again is not offered.
     await waitFor(() => expect(screen.getByRole("button", { name: "Analyse all again…" })).toBeDisabled());
   });
 
@@ -1120,7 +1075,6 @@ describe("SettingsWindow AI descriptions", () => {
     expect(preset).toHaveValue("openrouter");
     expect(screen.getByTestId("ai-setup")).toHaveTextContent("Create an API key at openrouter.ai/keys");
     expect(screen.getByTestId("ai-destination")).toHaveTextContent("to openrouter.ai.");
-    // Only filled in: nothing is saved until Save.
     expect(commands(backend)).not.toContain("set_preferences");
     expect(screen.getByText(/a cloud endpoint receives your screenshots/)).toHaveClass("ai-privacy-cloud");
 
@@ -1171,7 +1125,6 @@ describe("SettingsWindow AI descriptions", () => {
     expect(screen.getByLabelText("Endpoint URL")).toHaveValue("https://api.anthropic.com/v1");
     expect(model).toHaveValue("claude-haiku-5-5");
 
-    // Back to Ollama brings back the default local model.
     await userEvent.selectOptions(preset, "Ollama");
     expect(screen.getByLabelText("Endpoint URL")).toHaveValue("http://localhost:11434/v1");
     expect(model).toHaveValue("qwen3-vl:4b");
@@ -1188,11 +1141,9 @@ describe("SettingsWindow AI descriptions", () => {
     await waitFor(() => expect(preset).toBeEnabled());
     expect(key).toHaveValue("sk-openai");
 
-    // Picking the preset for the same endpoint keeps the key.
     await userEvent.selectOptions(preset, "OpenAI");
     expect(key).toHaveValue("sk-openai");
 
-    // Another preset empties it, and the test sends no key.
     await userEvent.selectOptions(preset, "OpenRouter");
     expect(key).toHaveValue("");
     await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
@@ -1200,7 +1151,6 @@ describe("SettingsWindow AI descriptions", () => {
     const tested = backend.calls.find((call) => call.cmd === "ai_test_connection")?.payload as { draft: AiPreferences };
     expect(tested.draft).toMatchObject({ endpoint: "https://openrouter.ai/api/v1", apiKey: null });
 
-    // So does typing another endpoint, and the save sends no key either.
     await userEvent.selectOptions(preset, "OpenAI");
     await userEvent.type(key, "sk-typed");
     const endpoint = screen.getByLabelText("Endpoint URL");
@@ -1253,7 +1203,6 @@ describe("SettingsWindow AI descriptions", () => {
     const tested = backend.calls.find((call) => call.cmd === "ai_test_connection")?.payload as { draft: AiPreferences };
     expect(tested.draft.model).toBe("llava:13b");
     expect(backend.ai.model).toBe("qwen3-vl:4b");
-    // Still a draft, to save or cancel.
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
@@ -1276,7 +1225,6 @@ describe("SettingsWindow AI descriptions", () => {
     ]);
     expect(menu).toHaveValue("openai/gpt-5-mini");
 
-    // A typed ID that starts like none of them still leaves every listed model a click away.
     const model = screen.getByLabelText("Model");
     await userEvent.clear(model);
     await userEvent.type(model, "my/own-model");
@@ -1286,7 +1234,6 @@ describe("SettingsWindow AI descriptions", () => {
     expect(model).toHaveValue("google/gemini-3-flash");
     expect(commands(backend)).not.toContain("set_preferences");
 
-    // Another server forgets the list.
     const endpoint = screen.getByLabelText("Endpoint URL");
     await userEvent.type(endpoint, "x");
     expect(screen.queryByLabelText("Listed models")).not.toBeInTheDocument();
@@ -1329,7 +1276,6 @@ describe("SettingsWindow AI descriptions", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Test connection" }));
 
     expect(await screen.findByText(/could not connect to http:\/\/localhost:11434/)).toHaveClass("ai-result-error");
-    // Nothing was typed, so nothing was saved.
     expect(commands(backend)).not.toContain("set_preferences");
   });
 
@@ -1364,14 +1310,12 @@ describe("SettingsWindow AI descriptions", () => {
     expect(commands(backend)).not.toContain("set_preferences");
     expect(screen.queryByLabelText("Endpoint URL")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
-    // Its own model instead.
     expect(screen.getByLabelText("Model")).toHaveValue("haiku");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(backend.ai).toEqual({ ...DEFAULT_AI_PREFERENCES, enabled: true, provider: "claudeCode" }));
     expect(screen.getByText(/Claude Code sends your screenshots.*to Anthropic/)).toHaveClass("ai-privacy-cloud");
     expect(screen.queryByTestId("ai-missing")).not.toBeInTheDocument();
 
-    // Back to the endpoint, with what it had.
     await userEvent.click(screen.getByRole("radio", { name: /OpenAI-compatible endpoint/ }));
     expect(await screen.findByLabelText("Endpoint URL")).toHaveValue("http://localhost:11434/v1");
   });
@@ -1392,7 +1336,6 @@ describe("SettingsWindow AI descriptions", () => {
     expect(await screen.findByTestId("ai-missing")).toHaveTextContent(/cannot find Claude Code/);
     expect(commands(backend)).toContain("ai_clis");
 
-    // Not a worry for someone using an endpoint.
     await userEvent.click(screen.getByRole("radio", { name: /OpenAI-compatible endpoint/ }));
     await waitFor(() => expect(screen.queryByTestId("ai-missing")).not.toBeInTheDocument());
   });
@@ -1456,7 +1399,6 @@ describe("SettingsWindow AI descriptions", () => {
     render(<SettingsWindow />);
     expect(await screen.findByTestId("ai-missing")).toHaveTextContent(/cannot find Codex: there is no codex command/);
 
-    // Claude Code is installed, so choosing it clears the warning.
     await userEvent.click(screen.getByRole("radio", { name: /Claude Code/ }));
     await waitFor(() => expect(screen.queryByTestId("ai-missing")).not.toBeInTheDocument());
   });
@@ -1493,7 +1435,6 @@ describe("SettingsWindow appearance", () => {
     expect(window).toHaveValue("110");
     expect(screen.getByText("110%", { selector: ".scale-value[data-for='text-scale']" })).toBeInTheDocument();
 
-    // Dragging shows the value; letting go saves it.
     fireEvent.change(window, { target: { value: "125" } });
     expect(screen.getByText("125%", { selector: ".scale-value[data-for='text-scale']" })).toBeInTheDocument();
     expect(backend.appearance).toMatchObject({ textScale: 110 });
@@ -1549,7 +1490,6 @@ describe("SettingsWindow recording", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Medium" }));
     await waitFor(() => expect(backend.recording).toEqual({ ...DEFAULT_RECORDING, format: "mp4", quality: "medium", fps: 30, showCursor: true }));
 
-    // A GIF has no quality to pick and needs no ffmpeg.
     await userEvent.click(screen.getByRole("radio", { name: "GIF" }));
     await waitFor(() => expect(backend.recording).toEqual({ ...DEFAULT_RECORDING, format: "gif", quality: "medium", fps: 30, showCursor: true }));
     expect(screen.queryByRole("radio", { name: "Medium" })).not.toBeInTheDocument();
@@ -1583,7 +1523,6 @@ describe("SettingsWindow recording", () => {
     const keystrokes = screen.getByRole("switch", { name: /Show keystrokes/ });
     expect(clicks).not.toBeChecked();
     expect(keystrokes).not.toBeChecked();
-    // jsdom is not a Mac: the hint says passwords cannot be told apart.
     expect(screen.getByText(keystrokesHint(false))).toBeInTheDocument();
 
     await userEvent.click(clicks);
@@ -1712,7 +1651,6 @@ describe("SettingsWindow recording", () => {
 
     await userEvent.selectOptions(audio, "system");
     await waitFor(() => expect(backend.recording).toEqual({ ...DEFAULT_RECORDING, audio: "system", microphone: null }));
-    // System sound alone has no microphone to pick.
     expect(screen.queryByRole("combobox", { name: "Microphone" })).not.toBeInTheDocument();
 
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Audio" }), "both");
@@ -1761,7 +1699,6 @@ describe("SettingsWindow recording", () => {
     await waitFor(() => expect(backend.recording).toEqual({ ...DEFAULT_RECORDING, audio: "microphone", removeNoise: true }));
     expect(noise).toBeChecked();
 
-    // Without a microphone there is nothing to clean up.
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Audio" }), "none");
     await waitFor(() => expect(backend.recording).toEqual({ ...DEFAULT_RECORDING, audio: "none", removeNoise: true }));
     expect(noise).toBeDisabled();
@@ -1801,7 +1738,6 @@ describe("SettingsWindow webcam", () => {
 
   it("leaves the webcam out by default, and asks for the camera when it is turned on", async () => {
     media = fakeMedia({
-      // Names and ids are hidden until a camera has been allowed.
       devices: [camera("", "")],
       devicesAfterOpen: [camera("cam-front", "FaceTime HD Camera"), camera("cam-usb", "USB Webcam")],
     });
@@ -1820,9 +1756,7 @@ describe("SettingsWindow webcam", () => {
     const picker = await screen.findByRole("combobox", { name: "Camera" });
     expect(await screen.findByRole("option", { name: "USB Webcam" })).toBeInTheDocument();
     expect(media.requests).toHaveLength(1);
-    // The camera opened to ask is closed straight away.
     expect(media.stopped).toBe(1);
-    // Named, the cameras are remembered for the setup toolbar.
     await waitFor(() =>
       expect(backend.rememberedCameras).toEqual([
         { id: "cam-front", name: "FaceTime HD Camera" },
@@ -1919,7 +1853,6 @@ describe("SettingsWindow webcam", () => {
     expect(screen.queryByRole("slider", { name: "Blur amount" })).not.toBeInTheDocument();
     await waitFor(() => expect(color).toBeEnabled());
     expect(color).toHaveValue("#202124");
-    // Picking saves once the picking stops.
     fireEvent.change(color, { target: { value: "#336699" } });
     expect(backend.recording?.webcamBackgroundColor).toBe("#202124");
     await waitFor(() =>
@@ -1931,7 +1864,6 @@ describe("SettingsWindow webcam", () => {
         webcamBackgroundColor: "#336699",
       }),
     );
-    // Leaving the field saves what was picked straight away.
     await waitFor(() => expect(color).toBeEnabled());
     fireEvent.change(color, { target: { value: "#aabbcc" } });
     fireEvent.blur(color);

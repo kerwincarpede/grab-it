@@ -27,7 +27,6 @@ function errorMessage(err: unknown): string {
   return "Something went wrong.";
 }
 
-/** 16px stroke icons; decorative, the buttons carry the names. */
 function Icon({ children }: { children: ReactNode }) {
   return (
     <svg
@@ -97,13 +96,7 @@ const ICONS = {
   ),
 };
 
-/**
- * The library id and stored OCR text of the capture at `path`, looked up
- * when it changes and again whenever the library does. Null until known, and
- * for a capture the library does not know.
- */
 function useStoredText(path: string | null): { id: number; text: ShotText } | null {
-  // Kept with the path it is for, so a new capture never shows the last one's text.
   const [stored, setStored] = useState<{ path: string; id: number; text: ShotText } | null>(null);
   useEffect(() => {
     if (!path) return;
@@ -126,22 +119,15 @@ function useThumbnail(item: QuickItem | null): string | null {
         setLoaded({ path, url: made });
       })
       .catch(() => {
-        // The card still offers its actions without a preview.
       });
     return () => {
       cancelled = true;
       if (made) URL.revokeObjectURL(made);
     };
   }, [path]);
-  // A thumbnail still loading for the previous capture is not this one's.
   return loaded && loaded.path === path ? loaded.url : null;
 }
 
-/**
- * The Quick Access card: what was just captured, with the next steps one
- * click away. It dismisses itself after a few seconds; resting the pointer
- * on it keeps it.
- */
 function QuickAccess() {
   const [current, setCurrent] = useState<QuickShown | null>(null);
   const item = current?.item ?? null;
@@ -152,17 +138,13 @@ function QuickAccess() {
   const dragActive = useRef(false);
   const pendingDrag = useRef<{ x: number; y: number; pointer: number; target: QuickShown } | null>(null);
   const suppressClick = useRef<number | null>(null);
-  /** Bumped for each new item, restarting the dismiss timer and its bar. */
   const [shown, setShown] = useState(0);
-  /** An action is under way; a second click must not start another. */
   const busy = useRef(false);
-  /** What the card shows, for reading outside a render. */
   const latest = useRef<QuickShown | null>(null);
   const thumbnail = useThumbnail(item);
   const stored = useStoredText(item?.kind === "capture" ? item.path : null);
 
   const show = useCallback((next: QuickShown | null) => {
-    // The window is reused after a dismissal: it can act again.
     busy.current = false;
     pendingDrag.current = null;
     suppressClick.current = null;
@@ -192,15 +174,12 @@ function QuickAccess() {
           return;
         }
         unlisten = stop;
-        // An item set while the subscription was being made sent its event
-        // to nobody: read once more now that events arrive.
         return quickInfo().then((fresh) => {
           if (cancelled || fresh === null) return;
           if (latest.current?.generation !== fresh.generation) show(fresh);
         });
       })
       .catch(() => {
-        // Without events the card still shows what it opened with.
       });
     return () => {
       cancelled = true;
@@ -211,22 +190,16 @@ function QuickAccess() {
   const run = useCallback((action: QuickAction, done?: string) => {
     const target = latest.current;
     if (!target || busy.current || dragActive.current) return;
-    // Copying and Show in folder leave the card up and may be repeated;
-    // the others end it, so a double-click must not run them twice.
     const ends = action !== "copy" && action !== "copyOriginal" && action !== "copyText" && action !== "reveal";
     if (ends) busy.current = true;
     setError(null);
     quickAction(action, target.generation)
       .then(() => {
-        // A newer item arrived meanwhile: this result is not about it.
         if (latest.current !== target) return;
         if (done) setFlash(done);
         if (ends) {
-          // The card is now hidden but keeps its page: clear it, so the
-          // next card does not open on this one's content for a frame.
           latest.current = null;
           setCurrent(null);
-          // A hidden window gets no mouse-leave; do not stay "hovered".
           setHovered(false);
         }
       })
@@ -237,7 +210,6 @@ function QuickAccess() {
       });
   }, []);
 
-  // Pointer capture keeps threshold detection working outside the source.
   const beginDrag = (event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0 || !latest.current || busy.current || dragActive.current) return;
     if ((event.target as HTMLElement).closest("button") && event.currentTarget.tagName !== "BUTTON") return;
@@ -263,7 +235,6 @@ function QuickAccess() {
         .finally(() => {
           dragActive.current = false;
           setDragging(false);
-          // A complete new lifetime after either a drop or cancellation.
           setShown((count) => count + 1);
         });
     };
@@ -278,7 +249,6 @@ function QuickAccess() {
     };
   }, []);
 
-  /** Copies the capture's stored OCR text; the card stays up, as for Copy. */
   const copyText = useCallback((id: number) => {
     const target = latest.current;
     if (!target) return;
@@ -315,8 +285,6 @@ function QuickAccess() {
   const hover = { onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) };
 
   if (!item) {
-    // Dismissed, or not yet told what to show: an empty card, unless
-    // something went wrong on the way.
     return (
       <main className="quick quick-message" data-testid="quick" {...hover}>
         {error && (
@@ -504,7 +472,6 @@ function QuickAccess() {
   if (item.kind === "text") {
     const tidy = item.tidy;
     const done = tidy?.state === "done" ? tidy : null;
-    // Something else was copied while the AI was reading: the tidied text waits for Copy.
     const waiting = done !== null && !done.copied;
     const format = done ? formatName(done.format, done.language) : null;
     const showActions = item.original !== undefined || waiting || flash !== null;
@@ -520,7 +487,6 @@ function QuickAccess() {
               </>
             )}
           </p>
-          {/* The AI's progress takes the count's place, leaving the preview room. */}
           {!tidy && <p className="quick-detail">{describeText(item.text)}</p>}
           {tidy?.state === "working" && (
             <p className="quick-detail quick-tidy" data-testid="quick-tidy">

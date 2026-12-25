@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import type { Tool } from "./model";
 
-/** Inline icons on a 24px grid, drawn 18px in the current text colour. */
 function Icon({ children }: { children: ReactNode }) {
   return (
     <svg
@@ -88,7 +87,6 @@ const TOOL_ICONS: Record<Tool, ReactNode> = {
   ),
 };
 
-/** Restore strips: the two parts pulled back apart. */
 export const RestoreStripsIcon = () => (
   <Icon>
     <path d="M4 3h16v5M4 3v5M4 21h16v-5M4 21v-5" />
@@ -132,21 +130,18 @@ export const ChevronDownIcon = () => (
   </Icon>
 );
 
-/** Points left: the previous (newer) capture. */
 export const ChevronLeftIcon = () => (
   <Icon>
     <path d="M14 6l-6 6 6 6" />
   </Icon>
 );
 
-/** Points right: the next (older) capture. */
 export const ChevronRightIcon = () => (
   <Icon>
     <path d="M10 6l6 6-6 6" />
   </Icon>
 );
 
-/** Two stacked squares, the front one raised. */
 export const BringForwardIcon = () => (
   <Icon>
     <path d="M14 14v5.5H4.5V10H10" />
@@ -154,7 +149,6 @@ export const BringForwardIcon = () => (
   </Icon>
 );
 
-/** Two stacked squares, the back one lowered. */
 export const SendBackwardIcon = () => (
   <Icon>
     <rect x="4.5" y="10" width="9.5" height="9.5" rx="1" fill="currentColor" fillOpacity="0.25" />

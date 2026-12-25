@@ -11,24 +11,16 @@ import {
 } from "../app/icons";
 import type { CaptureKind } from "../app/api";
 
-/**
- * Capture & record's modes, in the order of their number keys. Screen
- * captures as soon as it is picked; the others say what the next selection
- * is for.
- */
 export type Tool = "region" | "window" | "screen" | "text" | "color" | "record" | "scroll";
 
 export interface ToolInfo {
   tool: Tool;
   label: string;
   icon: ReactNode;
-  /** Its own global shortcut's capture kind, if it has one. */
   hotkey?: CaptureKind;
-  /** One line on what it does, for its tooltip. */
   use: string;
 }
 
-/** What to capture (keys 1 to 3), then the tools (4 to 7). */
 export const TARGETS: ToolInfo[] = [
   { tool: "region", label: "Region", icon: <RegionIcon />, hotkey: "region", use: "Drag an area, or click a window." },
   { tool: "window", label: "Window", icon: <WindowIcon />, hotkey: "window", use: "Click a window, or press Enter for the one under the pointer." },
@@ -42,10 +34,6 @@ export const TOOL_ITEMS: ToolInfo[] = [
 ];
 export const TOOLS: ToolInfo[] = [...TARGETS, ...TOOL_ITEMS];
 
-/**
- * The toolbar's five modes, in the order shown. Capture's targets are
- * Region, Window and Screen; Record picks among the same three.
- */
 export type Mode = "capture" | "record" | "text" | "color" | "scroll";
 
 export interface ModeInfo {
@@ -66,17 +54,13 @@ export const MODES: ModeInfo[] = [
   }),
 ];
 
-/** The mode a tool belongs to: Region, Window and Screen are Capture's. */
 export function modeOf(tool: Tool): Mode {
   return tool === "region" || tool === "window" || tool === "screen" ? "capture" : tool;
 }
 
-/** The Timer's settings in seconds, in the order a click steps through them. */
 export const TIMER_STEPS = [0, 3, 5, 10];
-/** The Timer's number key, after the modes'. */
 export const TIMER_KEY = TOOLS.length + 1;
 
-/** Capture & record's aspect ratio presets: width over height, or none. */
 export type RatioId = "free" | "16:9" | "4:3" | "1:1";
 export const RATIOS: { id: RatioId; label: string; value: number | null }[] = [
   { id: "free", label: "Free", value: null },
@@ -85,18 +69,6 @@ export const RATIOS: { id: RatioId; label: string; value: number | null }[] = [
   { id: "1:1", label: "1:1", value: 1 },
 ];
 
-/**
- * How much room the toolbar has: all labels (`wide`), unselected modes as
- * icon and key (`compact`), the ratios in one menu as well (`folded`), and
- * the middle section on a second row, with the actions wrapping too when
- * even one row of modes and actions is too wide (`stacked`).
- *
- * The widths are what one row needs with a region held, from the sizes in
- * overlay.css, plus the 32 px the toolbar keeps from the screen's edges:
- * about 1380 px with every label, 1110 px with modes as icons, 1050 px
- * with the ratios folded. Without a held region the row is narrower, so
- * these err towards the smaller layout.
- */
 export type ToolbarLayout = "wide" | "compact" | "folded" | "stacked";
 
 export function toolbarLayout(width: number): ToolbarLayout {

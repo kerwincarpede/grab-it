@@ -1,7 +1,4 @@
 ---
-// The landing page's own layout: head, theme, the 3D field behind the page
-// (field.ts), header and footer, and the scroll reveals (reveal.ts). Docs and
-// reference pages keep Starlight's layout.
 import '@fontsource-variable/instrument-sans';
 import '@fontsource-variable/geist-mono';
 import '../../styles/tokens.css';
@@ -44,8 +41,6 @@ const guide = [
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content={canonical} />
 		<meta name="color-scheme" content="dark light" />
-		{/* Before the first paint, as Starlight's ThemeProvider does: the theme
-		    picked on a docs page wins, otherwise the system setting. */}
 		<script is:inline>
 			(() => {
 				const stored = () => {
@@ -99,13 +94,11 @@ const guide = [
 
 	startReveals();
 
-	// The header gains its glass once the page has scrolled.
 	const head = document.querySelector<HTMLElement>('[data-head]');
 	const onScroll = () => head?.classList.toggle('is-stuck', window.scrollY > 24);
 	window.addEventListener('scroll', onScroll, { passive: true });
 	onScroll();
 
-	// The 3D field loads after the page, so it never holds up the first paint.
 	const canvas = document.querySelector<HTMLCanvasElement>('[data-field]');
 	if (canvas) {
 		const start = () => import('./field').then((m) => m.startField(canvas));
@@ -141,7 +134,6 @@ const guide = [
 		font-family: var(--gi-font-mono);
 	}
 
-	/* Buttons, shared by the header, hero and downloads */
 	.gi-btn {
 		display: inline-flex;
 		align-items: center;
@@ -175,7 +167,6 @@ const guide = [
 		font-size: 14px;
 	}
 
-	/* Section headings: the second line is quieter */
 	.gi-h2 {
 		margin: 0 auto;
 		text-align: center;
@@ -199,7 +190,6 @@ const guide = [
 		text-wrap: balance;
 	}
 
-	/* The tour animations' pause and play button */
 	.gi-tour-toggle {
 		position: absolute;
 		right: 10px;
@@ -222,8 +212,6 @@ const guide = [
 		background: rgb(13 16 22 / 90%);
 	}
 
-	/* Scroll reveals (reveal.ts): rise out of a soft blur, children one after
-	   another. The hidden state only applies once the script has run. */
 	[data-reveal],
 	[data-reveal] [data-reveal-child] {
 		transition:
@@ -256,7 +244,6 @@ const guide = [
 </style>
 
 <style>
-	/* The field sits behind everything, fading in once it has drawn. */
 	.gi-field {
 		position: fixed;
 		inset: 0;
@@ -273,7 +260,6 @@ const guide = [
 	:global(.gi-field-dim) .gi-field:global(.is-on) {
 		opacity: 0.4;
 	}
-	/* Keeps the text calm: darker down the middle and at the edges. */
 	.gi-vignette {
 		position: fixed;
 		inset: 0;

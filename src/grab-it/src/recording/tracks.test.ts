@@ -125,10 +125,9 @@ describe("tracks", () => {
     const timeline = defaultTimeline([a, b], sound);
     expect(isRefusal(moveInTime(timeline, "a-sound", 500))).toBe(true);
     const free = unlinkClips(timeline, new Set(["a-sound"]));
-    expect(isRefusal(moveInTime(free, "a-sound", 500))).toBe(true); // runs into b's sound
+    expect(isRefusal(moveInTime(free, "a-sound", 500))).toBe(true);
     const shifted = expectTimeline(moveInTime(unlinkClips(free, new Set(["b"])), "b-sound", 4500));
     expect(audio(shifted).find((clip) => clip.id === "b-sound")!.atMs).toBe(4500);
-    // With the timeline's end given, it starts just before it at the latest.
     const late = expectTimeline(moveInTime(unlinkClips(free, new Set(["b"])), "b-sound", 9000, undefined, 6000));
     expect(audio(late).find((clip) => clip.id === "b-sound")!.atMs).toBe(5900);
   });
@@ -145,14 +144,12 @@ describe("tracks", () => {
     expect(trimmed.main[0]).toMatchObject({ startMs: 1000, endMs: 4000 });
     expect(audio(trimmed)[0]).toMatchObject({ startMs: 1000, atMs: 0 });
     expect(audio(trimmed)[1].atMs).toBe(3000);
-    // b's recording ends at 3500, so its end grows only 500, picture and sound alike.
     const longer = expectTimeline(reconcile(timeline, [timeline.main[0], { ...timeline.main[1], endMs: 5000 }], sound, undefined, (source) => (source === "b.mp4" ? 3500 : 10_000)));
     expect(longer.main[1].endMs).toBe(3500);
     expect(audio(longer)[1].endMs).toBe(3500);
   });
 
   it("keeps pictures and sound with unequal offsets in step when trimming", () => {
-    // The picture starts 2 s into its recording, its linked sound 0.5 s into another.
     const picture: Clip = { id: "p", source: "a.mp4", startMs: 2000, endMs: 4000, link: "L" };
     const timeline: Timeline = {
       main: [picture],
@@ -162,7 +159,6 @@ describe("tracks", () => {
       ],
     };
     const trimmed = expectTimeline(reconcile(timeline, [{ ...picture, startMs: 500 }], sound));
-    // The sound can give only 500 ms, so the picture gives the same.
     expect(trimmed.main[0].startMs).toBe(1500);
     expect(audio(trimmed)[0]).toMatchObject({ startMs: 0, endMs: 2500, atMs: 0 });
   });
@@ -190,7 +186,6 @@ describe("tracks", () => {
     audio(timeline)[0].endMs = 3000;
     expect(canSplitAt(timeline, 2800, "a")).toBe(false);
     expect(splitAt(timeline, 2800, "a")).toBe(timeline);
-    // Ripple cuts still use a one-millisecond minimum.
     expect(splitAt(timeline, 2800, "a", 1).main).toHaveLength(2);
   });
 
@@ -241,16 +236,12 @@ describe("tracks", () => {
   it("makes linked sound follow edits of the sequence", () => {
     ids = 0;
     const timeline = defaultTimeline([a, b], sound);
-    // Trimmed: the sound is trimmed too, and later sound moves up.
     const trimmed = reconcile(timeline, [{ ...timeline.main[0], startMs: 1000 }, timeline.main[1]], sound, makeId)!;
     expect(audio(trimmed).map((clip) => [clip.startMs, clip.atMs])).toEqual([[1000, 0], [1000, 3000]]);
-    // Copied: the copy gets its own link and its own sound.
     const copied = reconcile(timeline, [timeline.main[0], { ...timeline.main[0], id: "copy" }, timeline.main[1]], sound, makeId)!;
     expect(copied.main[1].link).not.toBe(copied.main[0].link);
     expect(audio(copied).map((clip) => clip.atMs)).toEqual([0, 4000, 8000]);
-    // Removed: its sound goes.
     expect(audio(reconcile(timeline, [timeline.main[1]], sound, makeId)!).map((clip) => clip.id)).toEqual(["b-sound"]);
-    // Added: its sound lands on Audio 1, linked.
     const added = reconcile(timeline, [...timeline.main, { id: "c", source: "c.mp4", startMs: 0, endMs: 1000 }], sound, makeId)!;
     expect(audio(added)[audio(added).length - 1]).toMatchObject({ source: "c.mp4", atMs: 6000, link: added.main[2].link });
   });
@@ -279,12 +270,9 @@ describe("tracks", () => {
     const shifted = expectTimeline(moveInTime(free, "b-sound", 4500));
     const relinked = linkClips(shifted, new Set(["b", "b-sound"]), "L")!;
     expect(audio(relinked).find((clip) => clip.id === "b-sound")).toMatchObject({ atMs: 4000, link: "L" });
-    // Trimming the other clip moves the linked sound with its picture, no further.
     const trimmed = reconcile(relinked, [{ ...relinked.main[0], endMs: 3000 }, relinked.main[1]], sound, makeId)!;
     expect(audio(trimmed).find((clip) => clip.id === "b-sound")!.atMs).toBe(3000);
-    // Two pictures can't share one link.
     expect(linkClips(defaultTimeline([a, b], sound), new Set(["a", "b"]))).toBeNull();
-    // Unlinked sound linked to a picture it would then overlap is refused.
     const both = unlinkClips(defaultTimeline([a, b], sound), new Set(["a", "b"]));
     expect(linkClips(both, new Set(["a", "b-sound"]))).toBeNull();
   });
@@ -337,7 +325,6 @@ describe("more tracks", () => {
     if (isRefusal(placed)) throw new Error(placed.refused);
     const video2 = placed.timeline.tracks.find((track) => track.id === id)!;
     expect(video2.clips).toEqual([{ id: placed.id, source: "b.mp4", startMs: 1000, endMs: 3000, atMs: 1500, link: expect.any(String) }]);
-    // Audio 1 holds a's sound over 0-4000, so b's goes on a new Audio 2, linked.
     const audio2 = placed.timeline.tracks.find((track) => track.name === "Audio 2")!;
     expect(audio2.clips).toEqual([{ id: expect.any(String), source: "b.mp4", startMs: 1000, endMs: 3000, atMs: 1500, link: video2.clips[0].link }]);
     expect(isRefusal(placeRecording(placed.timeline, id, b, 2000, sound, makeId))).toBe(true);

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { PICKER_SECTIONS, pickLabel, stampDef, stampPick } from "./stamps";
 import { contrastColor } from "./tools";
 
-/** A picker entry drawn as the canvas draws it, `size` CSS pixels on its longer side. */
 export function StampPreview({ id, color, size = 24 }: { id: string; color: string; size?: number }) {
   const pick = stampPick(id);
   const def = pick ? stampDef(pick.name) : undefined;
@@ -36,23 +35,15 @@ export function StampPreview({ id, color, size = 24 }: { id: string; color: stri
 }
 
 interface StampPickerProps {
-  /** The pick on show: the selected stamp's, else the one the Stamp tool places. */
   value: string;
-  /** The drawing colour, for icons and keycaps. */
   color: string;
   onPick: (id: string) => void;
 }
 
-/**
- * The stamp button in the top bar and its popover: every bundled stamp in
- * sections, icons, pointers, keys and emoji. Picking one sets what the Stamp
- * tool places, and swaps a selected stamp for it.
- */
 export default function StampPicker({ value, color, onPick }: StampPickerProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
 
-  // A click outside, or Escape, closes the popover.
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {

@@ -79,7 +79,6 @@ describe("cues from a transcript", () => {
   });
 
   it("splits text written without spaces between characters, keeping the line and time limits", () => {
-    // One 100-character "word" over 20 s, as Whisper gives a Chinese segment.
     const text = "这是一个很长的句子".repeat(12).slice(0, 100);
     const transcript = { version: 1, model: "whisper-base", language: "zh", segments: [{ startMs: 0, endMs: 20_000, text, words: [{ text: ` ${text}`, startMs: 0, endMs: 20_000 }] }] };
     const cues = cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids());
@@ -96,7 +95,6 @@ describe("cues from a transcript", () => {
   });
 
   it("joins per-character words of unspaced text without spaces, and spaced words with one", () => {
-    // As segments_from_steps gives them: one trimmed word per character.
     const words = ["你", "好", "世", "界"].map((text, index) => ({ text, startMs: index * 500, endMs: (index + 1) * 500 }));
     const zh = { version: 1, model: "whisper-base", language: "zh", segments: [{ startMs: 0, endMs: 2000, text: "你好世界", words }] };
     expect(cuesFromTranscript(zh, "a.mp4", "a.mp4", ids()).map((cue) => cue.text)).toEqual(["你好世界"]);
@@ -108,8 +106,6 @@ describe("cues from a transcript", () => {
   });
 
   it("keeps cues inside their segment and the recording, and makes none past its end", () => {
-    // As a transcript saved before word times were placed: a 12 s recording
-    // whose words run past both their segment and the recording.
     const segment = (startMs: number, endMs: number, words: [string, number, number][]) => ({
       startMs,
       endMs,
@@ -149,7 +145,6 @@ describe("cues from a transcript", () => {
   });
 
   it("keeps fitted words' own ends, so no cue covers the quiet between them", () => {
-    // Fitted to voice at 0.5-1.5 s and 3.5-4.5 s, with quiet between.
     const before = words("The quick fox", 500, 1000 / 3).map((word, index) => (index === 2 ? { ...word, endMs: 1500 } : word));
     const after = words("jumps over it", 3500, 1000 / 3).map((word, index) => (index === 2 ? { ...word, endMs: 4500 } : word));
     const transcript: Transcript = {
@@ -240,7 +235,6 @@ describe("painting a cue", () => {
     expect(top.y).toBeLessThan(100);
   });
 
-  /** Measures as a font `em` wide per character does, at the font's size. */
   const sized = (em = 0.55) => {
     const fake = {
       font: "",
@@ -285,7 +279,6 @@ describe("painting a cue", () => {
 
   it("balances the lines of a paragraph so none is left with a short orphan", () => {
     const fake = sized();
-    // 46 characters: too long for one line, wrapped greedily as 42 + 3.
     const { lines } = fitCueLines("The quick brown fox jumps over the lazy dogs, ok", DEFAULT_CAPTION_STYLE, 1920, 1080, fake);
     expect(lines).toHaveLength(2);
     expect(Math.min(...lines.map((line) => line.length))).toBeGreaterThan(15);
@@ -306,7 +299,6 @@ describe("painting a cue", () => {
     const fake = sized(1);
     const text = "short words then Supercalifragilisticexpialidocious and a great many more words after it, far more than two lines hold";
     const { lines, fontPx } = fitCueLines(text, DEFAULT_CAPTION_STYLE, 400, 400, fake);
-    // 12 px at 400 × 400 Medium, stepped down to its floor of 8 px.
     expect(fontPx).toBe(8);
     expect(lines.length).toBeGreaterThan(2);
     for (const line of lines) expect(fake.measureText(line).width).toBeLessThanOrEqual(400 * 0.9);
@@ -351,10 +343,8 @@ describe("caption style", () => {
 });
 
 describe("painting each look", () => {
-  /** A canvas that records what is drawn on it. */
   const fakeCanvas = () => {
     const calls: string[] = [];
-    /** The lines stroked or filled, with the font they were drawn in. */
     const drawn: { text: string; width: number; fontPx: number }[] = [];
     const ctx = {
       font: "",
@@ -366,7 +356,6 @@ describe("painting each look", () => {
       textAlign: "",
       textBaseline: "",
       lineJoin: "",
-      // Each character half as wide as the font is tall, as the font says.
       measureText: function (this: { font: string }, text: string) {
         return { width: text.length * 0.5 * Number(/(\d+)px/.exec(this.font)?.[1] ?? 20) };
       },
@@ -397,7 +386,6 @@ describe("painting each look", () => {
     const text = "Captions wrap by how wide their words are drawn, so long ones step the font down";
     const style = (look: "box" | "outline" | "plain") => ({ look, size: "large" as const, position: "bottom" as const });
     const fitted = fitCueLines(text, style("box"), 400, 600, fakeCanvas().canvas.getContext("2d") as unknown as CanvasRenderingContext2D);
-    // Large on a narrow video steps the font down to keep two lines.
     expect(fitted.lines).toHaveLength(2);
     expect(fitted.fontPx).toBeLessThan(fitCueLines("Hi", style("box"), 400, 600, fakeCanvas().canvas.getContext("2d") as unknown as CanvasRenderingContext2D).fontPx);
     for (const look of ["box", "outline", "plain"] as const) {

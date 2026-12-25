@@ -53,7 +53,6 @@ describe("boxFromPoints", () => {
 
 describe("monitorToCss", () => {
   it("scales monitor units into the overlay's CSS pixels", () => {
-    // A 2560 px wide monitor at 2x shows a 1280 CSS px wide overlay.
     expect(
       monitorToCss(
         { x: 200, y: 100, width: 800, height: 600 },
@@ -112,7 +111,6 @@ describe("ratioHead", () => {
   });
 
   it("stops growing at the edge of the bounds", () => {
-    // 100 px of room below allows 160 wide at 16:10 even though the cursor asks for 300.
     expect(ratioHead({ x: 0, y: 100 }, { x: 300, y: 120 }, 1.6, { width: 1000, height: 200 })).toEqual({
       x: 160,
       y: 200,
@@ -197,7 +195,6 @@ describe("resizeBox", () => {
   it("keeps a ratio from an edge, centred on the other axis", () => {
     expect(resize("e", 100, 0, 2)).toEqual({ x: 100, y: 75, width: 300, height: 150 });
     expect(resize("s", 0, 50, 2)).toEqual({ x: 50, y: 100, width: 300, height: 150 });
-    // The box can only grow as far as its centre leaves room above and below.
     expect(
       resizeBox({ x: 0, y: 0, width: 100, height: 50 }, "e", { x: 900, y: 0 }, { bounds, ratio: 2 }),
     ).toEqual({ x: 0, y: 0, width: 100, height: 50 });
@@ -254,7 +251,6 @@ describe("fromImagePixels", () => {
   it("covers exactly the image pixels it was made from at any scale", () => {
     for (const scale of [1, 1.25, 1.5, 2, 3]) {
       const box = fromImagePixels({ x: 37, y: 11, width: 1280, height: 720 }, scale);
-      // As src-tauri's css_to_image_rect rounds: edges outwards.
       expect(Math.floor(box.x * scale)).toBe(37);
       expect(Math.floor(box.y * scale)).toBe(11);
       expect(Math.ceil((box.x + box.width) * scale)).toBe(37 + 1280);
@@ -326,7 +322,6 @@ describe("advanceDrag", () => {
   });
 
   it("moves the square, not the raw drag, when both keys are held", () => {
-    // The square is 100 tall, so it can only rise 100 before hitting the top.
     const moved = advanceDrag(
       drag,
       { x: 200, y: 150 },
@@ -559,10 +554,8 @@ describe("labelTransform", () => {
 
 describe("hintTop", () => {
   it("sits just below the menu bar or notch", () => {
-    // A 37-point notch on a 982-point-tall screen.
     expect(hintTop(37 / 982, 982)).toBe(49);
     expect(hintTop(0, 900)).toBe(12);
-    // Older backends say nothing; nonsense is ignored.
     expect(hintTop(undefined, 900)).toBe(12);
     expect(hintTop(Number.NaN, 900)).toBe(12);
     expect(hintTop(0.9, 1000)).toBe(212);

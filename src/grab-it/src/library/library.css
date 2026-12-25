@@ -1,6 +1,3 @@
-/* The library ("Graphite"): a title bar, one filter row, a grid of
-   same-shaped tiles grouped by day, and a details pane on the right.
-   Colours come from the tokens in App.css. */
 .library {
   --gutter: 20px;
   --tile-w: calc(var(--row-h, 200px) * 1.05);
@@ -19,8 +16,6 @@
   height: auto;
   min-height: 0;
 }
-
-/* ── Title bar and filters ───────────────────────────────────────────── */
 
 .library-top {
   position: relative;
@@ -70,8 +65,6 @@
   font-size: 13px;
 }
 
-/* Storage: the pill in the title bar and its popover. Each kind keeps one
-   colour, in light and dark (App.css, so Settings' Storage page has them). */
 :root {
   --storage-track: #e8eaee;
   --storage-other: var(--border-strong);
@@ -378,7 +371,6 @@
   padding: 12px var(--gutter) 4px;
 }
 
-/* Any time · Today · 7 days · 30 days */
 .segmented-bar {
   display: flex;
   flex: none;
@@ -411,7 +403,6 @@
   box-shadow: var(--seg-on-shadow), 0 0 0 1px var(--border);
 }
 
-/* A small button that opens a list or a menu. */
 .chip-menu,
 .filter-menu {
   position: relative;
@@ -560,7 +551,6 @@
   font-size: 12.5px;
 }
 
-/* The Filter menu: one row per filter. */
 .filter-popover {
   gap: 2px;
   width: 280px;
@@ -657,7 +647,6 @@
   border-color: var(--border);
 }
 
-/* Thumbnail size. */
 .zoom {
   display: flex;
   align-items: center;
@@ -701,8 +690,6 @@
   outline: 2px solid var(--accent);
   outline-offset: 4px;
 }
-
-/* ── Banners ─────────────────────────────────────────────────────────── */
 
 .ocr-status,
 .error-pill {
@@ -791,8 +778,6 @@
 .error-dismiss:where(:hover) {
   background: var(--fill-hover);
 }
-
-/* ── Body: the grid and the details pane ─────────────────────────────── */
 
 .library-body {
   position: relative;
@@ -890,7 +875,6 @@
   box-shadow: 0 0 0 2px var(--accent);
 }
 
-/* Every tile the same shape; the capture sits inside at its own. */
 .tile-frame {
   position: relative;
   display: grid;
@@ -1008,7 +992,6 @@
   border-radius: 4px;
 }
 
-/* Copy, Edit and Pin over the frame on hover. */
 .tile-actions {
   position: absolute;
   top: 6px;
@@ -1182,14 +1165,11 @@
   font-size: 13px;
 }
 
-/* ── Details pane ────────────────────────────────────────────────────── */
-
 .details {
   position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
-  /* The inline width is the user's; these keep it sensible as the window changes. */
   width: 400px;
   min-width: 360px;
   max-width: max(360px, min(720px, calc(100% - 360px)));
@@ -1199,7 +1179,6 @@
   animation: details-in 180ms var(--ease);
 }
 
-/* Focused only so its arrow keys keep stepping captures; the pane needs no ring. */
 .details:focus {
   outline: none;
 }
@@ -1211,7 +1190,6 @@
   }
 }
 
-/* The grab line on the left edge, with a grip that says it can be dragged. */
 .details-resizer {
   position: absolute;
   top: 0;
@@ -1255,7 +1233,6 @@
     height 120ms var(--ease);
 }
 
-/* Three dots: the usual "grab me" mark. */
 .details-grip::before {
   position: absolute;
   top: 50%;
@@ -1326,8 +1303,6 @@
   inset: 10px;
 }
 
-/* A recording: a play badge in the middle of its preview, its length in
-   the corner. Always dark, as they sit over the frame. */
 .rec-play {
   position: absolute;
   top: 50%;
@@ -1483,7 +1458,6 @@
   opacity: 0.88;
 }
 
-/* The text OCR found: selectable, so part of it can be copied. */
 .details-text {
   max-height: 180px;
   margin: 0;
@@ -1545,7 +1519,6 @@
   align-self: flex-start;
 }
 
-/* Tags as chips with an inline input; the AI's have a ✦. */
 .tag-editor {
   display: flex;
   flex-wrap: wrap;
@@ -1623,7 +1596,6 @@
   font-size: 12.5px;
 }
 
-/* Narrow windows: the details cover the grid instead of squeezing it. */
 @media (max-width: 860px) {
   .details {
     position: absolute;
@@ -1641,8 +1613,6 @@
   }
 }
 
-/* Keep forever: a star on the tile's top-left corner, shown on hover and
-   always once it is on, and in the details bar. */
 :root {
   --star: #e5a50a;
 }
@@ -1691,8 +1661,6 @@
   color: var(--star);
 }
 
-/* Storage: what cleanup would remove, striped over the end of each kind's
-   arc, and the popover's footer with Clean up or a running cleanup. */
 :root {
   --storage-hatch: rgb(255 255 255 / 62%);
 }
@@ -1781,8 +1749,6 @@
   transition: width 160ms linear;
 }
 
-/* The Clean up dialog: how to remove what is due, a second ask before
-   deleting for good, then progress with Stop and what went. */
 .clean-up-dialog {
   width: 420px;
 }
@@ -1926,8 +1892,6 @@
   margin-top: 18px;
 }
 
-/* The right-click menu on a tile: the popovers' surface, with a small
-   preview of what it acts on at the top. */
 .tile.is-menu-open .tile-frame {
   border-color: var(--accent-edge);
   box-shadow: 0 0 0 2px var(--accent-soft);
@@ -2084,7 +2048,6 @@
   background: var(--pop-edge);
 }
 
-/* Rename… turns its row into a name field, the extension kept beside it. */
 .shot-menu-rename {
   display: flex;
   flex-direction: column;
@@ -2142,7 +2105,6 @@
   line-height: 1.35;
 }
 
-/* Add tag opens its submenu beside the menu, on whichever side has room. */
 .shot-menu-item.is-expanded {
   background: var(--fill-hover);
 }
@@ -2186,7 +2148,6 @@
   color: inherit;
 }
 
-/* Some of the selected shots have the tag: a dash rather than a check. */
 .shot-menu-mixed {
   width: 8px;
   height: 2px;
@@ -2194,7 +2155,6 @@
   border-radius: 1px;
 }
 
-/* The bulk menu's header: the right-clicked shot with how many are selected. */
 .shot-menu-thumb.is-stack {
   overflow: visible;
   box-shadow: 3px -3px 0 -1px var(--surface), 3px -3px 0 0 var(--border);
@@ -2215,8 +2175,6 @@
   background: var(--accent);
   border-radius: 8px;
 }
-
-/* ── AI analysis on tiles ─────────────────────────────────────────────── */
 
 .tile-ai-badge {
   position: absolute;
@@ -2246,7 +2204,6 @@
   background: var(--accent);
 }
 
-/* A band of light that sweeps across the capture being analysed. */
 .tile-ai-sweep {
   position: absolute;
   inset: 0;
@@ -2279,7 +2236,6 @@
   flex: none;
 }
 
-/* Without a progress bar, the button takes its place on the right. */
 .ai-status span + .ai-cancel {
   margin-left: auto;
 }

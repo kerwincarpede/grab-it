@@ -15,7 +15,6 @@ describe("recordingLayout", () => {
     expect(size("1:1")).toEqual([1920, 1920]);
     expect(size("9:16")).toEqual([1080, 1920]);
     expect(size("4:3")).toEqual([1920, 1440]);
-    // Auto pads evenly: 2048×1208 scaled to 1920 wide.
     expect(size("auto")).toEqual([1920, 1132]);
   });
 
@@ -28,10 +27,8 @@ describe("recordingLayout", () => {
         expect(Math.max(layout.width, layout.height)).toBeLessThanOrEqual(MAX_EXPORT_SIDE);
         expect(layout.x + layout.videoWidth).toBeLessThanOrEqual(layout.width);
         expect(layout.y + layout.videoHeight).toBeLessThanOrEqual(layout.height);
-        // Centred, give or take the rounding.
         expect(Math.abs(layout.x - (layout.width - layout.x - layout.videoWidth))).toBeLessThanOrEqual(4);
         expect(Math.abs(layout.y - (layout.height - layout.y - layout.videoHeight))).toBeLessThanOrEqual(4);
-        // The video keeps its own shape.
         expect(layout.videoWidth / layout.videoHeight).toBeCloseTo(video.width / video.height, 1);
       }
     }

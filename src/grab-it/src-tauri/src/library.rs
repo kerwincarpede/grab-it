@@ -1,16 +1,3 @@
-//! The capture library: `library.db` in the app data directory.
-//!
-//! Each capture is one row in `shots`, keyed by its unique full path, with
-//! the fields from its `meta.json` sidecar, a 400 px thumbnail in its own
-//! save folder's `thumbs/`, tags and notes. The PNG and its sidecars stay
-//! the source of truth: rows are added for new files when a save folder is
-//! scanned, and a row is dropped only when its file is gone. Changing the
-//! save folder leaves older captures (and their rows) where they are.
-//!
-//! Recordings (MP4s and GIFs in the save folder's `recordings/`) are rows
-//! too, with `kind` saying which. They are never read by OCR or described,
-//! and their thumbnail is a frame ffmpeg decodes (a GIF's first, without it).
-
 use std::{
     collections::HashSet,
     fmt, fs, io,
@@ -40,16 +27,11 @@ use crate::{
 
 pub const LIBRARY_FILE: &str = "library.db";
 pub const THUMBS_DIR: &str = "thumbs";
-/// Thumbnails fit inside a square of this many pixels.
 pub const THUMB_SIZE: u32 = 400;
-/// Emitted to every window when shots are added, changed or removed.
 pub const LIBRARY_CHANGED_EVENT: &str = "library-changed";
-/// The most shots one page may hold.
 pub const MAX_PAGE: u32 = 500;
 const MAX_TAG_CHARS: usize = 64;
 
-/// The statement that (re)writes shot `$id`'s row in `shots_fts` from
-/// schema 3 on, with every indexed field.
 macro_rules! fts_v3_row {
     ($id:literal) => {
         concat!(
@@ -66,10 +48,7 @@ macro_rules! fts_v3_row {
     };
 }
 
-/// Schema migrations; `PRAGMA user_version` is how many have run.
-/// Append new ones, never edit old ones.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    // 1: shots and their tags.
     "CREATE TABLE shots (
         id INTEGER PRIMARY KEY,
         path TEXT NOT NULL UNIQUE,
@@ -89,10 +68,6 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (shot_id, tag)
     );
     CREATE INDEX shot_tags_tag ON shot_tags (tag);",
-    // 2: OCR text and the full-text index over it and the metadata.
-    // `ocr_state` is 0 while waiting for OCR, 1 when read, 2 when the
-    // image could not be read. Triggers keep `shots_fts` (rowid = shot id)
-    // in step with `shots` and `shot_tags`.
     "ALTER TABLE shots ADD COLUMN ocr_text TEXT;
     ALTER TABLE shots ADD COLUMN ocr_state INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX shots_ocr_queue ON shots (ocr_state, captured_at DESC, id DESC);
@@ -139,11 +114,6 @@ pub(crate) const MIGRATIONS: &[&str] = &[
            coalesce((SELECT group_concat(t.tag, ' ') FROM shot_tags t WHERE t.shot_id = s.id), ''),
            s.notes, coalesce(s.app, ''), coalesce(s.window_title, '')
     FROM shots s;",
-    // 3: AI descriptions. `ai_state` is 0 while waiting to be described,
-    // 1 when described, 2 when describing failed and 3 when skipped (made
-    // before describing was turned on, or cleared by the user). AI tags
-    // live apart from the user's tags. `shots_fts` is rebuilt with the
-    // description and AI tags as two more columns.
     concat!(
         "ALTER TABLE shots ADD COLUMN ai_description TEXT;
         ALTER TABLE shots ADD COLUMN ai_category TEXT;
@@ -200,21 +170,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
                s.notes, coalesce(s.app, ''), coalesce(s.window_title, ''), '', ''
         FROM shots s;"
     ),
-    // 4: recordings. `kind` is 'image' for a capture, 'video' for an MP4
-    // and 'gif' for a GIF recording; recordings know how long they run and
-    // their file size.
     "ALTER TABLE shots ADD COLUMN kind TEXT NOT NULL DEFAULT 'image';
     ALTER TABLE shots ADD COLUMN duration_ms INTEGER;
     ALTER TABLE shots ADD COLUMN bytes INTEGER;
     CREATE INDEX shots_kind ON shots (kind, captured_at DESC, id DESC);",
-    // 5: the Keep forever star. A starred item is never removed by cleanup.
     "ALTER TABLE shots ADD COLUMN keep INTEGER NOT NULL DEFAULT 0;",
-    // 6: where OCR found each line and word, as JSON (`ocr::OcrLine`s, in
-    // image pixels). NULL for recordings and for captures read before it.
     "ALTER TABLE shots ADD COLUMN ocr_words TEXT;",
 ];
 
-/// `ai_state` values, for tests; the queries spell them out.
 #[cfg(test)]
 pub const AI_WAITING: i64 = 0;
 #[cfg(test)]
@@ -229,20 +192,12 @@ pub enum LibraryError {
     Sql(rusqlite::Error),
     Io(io::Error),
     Image(image::ImageError),
-    /// No shot has this id.
     NotFound(i64),
-    /// A recording's preview needs ffmpeg, which is not ready.
     NoPreview,
-    /// An edited capture has no thumbnail yet; the Library draws one with
-    /// its edits.
     NoThumbnail,
-    /// A thumbnail was drawn from edits that have since been saved again.
     OutOfDate,
-    /// The database was written by a newer Grab-it.
     TooNew(i64),
-    /// A file cannot be given this name; says why.
     BadName(String),
-    /// Another file already has this name.
     NameTaken(String),
 }
 
@@ -291,8 +246,6 @@ impl From<image::ImageError> for LibraryError {
 
 pub type LibraryResult<T> = std::result::Result<T, LibraryError>;
 
-/// Which neighbour of a capture to step to, in Library order (newest
-/// first): `Newer` is the previous capture, `Older` the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Neighbour {
@@ -300,21 +253,16 @@ pub enum Neighbour {
     Older,
 }
 
-/// What a library item is. Mirrors `ShotKind` in src/library/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ShotKind {
-    /// A capture: a PNG in `originals/`.
     #[default]
     Image,
-    /// An MP4 recording.
     Video,
-    /// A GIF recording.
     Gif,
 }
 
 impl ShotKind {
-    /// How `kind` stores it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Image => "image",
@@ -331,8 +279,6 @@ impl ShotKind {
         }
     }
 
-    /// The kind of recording at `path`, by its extension; `None` when it
-    /// is not one.
     pub fn of_recording(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
         match ext.as_str() {
@@ -347,7 +293,6 @@ impl ShotKind {
     }
 }
 
-/// One capture or recording. Mirrors `Shot` in src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Shot {
@@ -356,7 +301,6 @@ pub struct Shot {
     pub path: PathBuf,
     pub file_name: String,
     pub thumb_path: PathBuf,
-    /// Milliseconds since the Unix epoch.
     pub captured_at: i64,
     pub mode: Option<String>,
     pub app: Option<String>,
@@ -365,66 +309,42 @@ pub struct Shot {
     pub height: u32,
     pub tags: Vec<String>,
     pub notes: String,
-    /// One or two sentences from the vision model, once described.
     pub ai_description: Option<String>,
-    /// One of `ai::CATEGORIES`, once described.
     pub ai_category: Option<String>,
-    /// Tags the vision model gave; the user's own are in `tags`.
     pub ai_tags: Vec<String>,
-    /// An image waiting in the AI queue to be described (or described
-    /// again), so the Library can mark it.
     pub ai_waiting: bool,
-    /// How long a recording runs, once known.
     pub duration_ms: Option<u64>,
-    /// A recording's file size, once known.
     pub bytes: Option<u64>,
-    /// Starred Keep forever: cleanup never removes it.
     pub keep: bool,
-    /// When its annotations sidecar was last saved, in milliseconds since
-    /// the Unix epoch; `None` for a capture never edited.
     pub edited_at: Option<i64>,
-    /// It has edits, and its thumbnail is missing or older than them, so
-    /// the Library draws a new one with the edits (see
-    /// [`library_save_thumbnail`]).
     pub thumb_stale: bool,
 }
 
-/// The columns [`shot_from_row`] reads, in order, from `shots` as `s`.
 pub(crate) const SHOT_COLUMNS: &str = "s.id, s.path, s.thumb_path, s.captured_at, s.mode, s.app, \
      s.window_title, s.width, s.height, s.notes, s.ai_description, s.ai_category, s.kind, \
      s.duration_ms, s.bytes, s.keep, s.ai_state";
-/// How many columns [`SHOT_COLUMNS`] holds.
 pub(crate) const SHOT_COLUMN_COUNT: usize = 17;
 
-/// The text in a shot, as far as OCR has got. Mirrors `ShotText` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum ShotText {
-    /// OCR has not read it yet.
     Waiting,
-    /// OCR read it; `text` is empty when it found none.
     Read { text: String },
-    /// OCR could not read the image.
     Failed,
 }
 
-/// One page of shots, newest first. Mirrors `ShotPage` in src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShotPage {
     pub shots: Vec<Shot>,
     pub offset: u32,
-    /// Every shot in the library.
     pub total: u32,
 }
 
-/// What a rescan changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RescanReport {
     pub added: usize,
     pub removed: usize,
-    /// Rows whose length or file size were filled in.
     pub refreshed: usize,
 }
 
@@ -434,18 +354,15 @@ impl RescanReport {
     }
 }
 
-/// A shot waiting to be described, with what helps describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiJob {
     pub id: i64,
     pub path: PathBuf,
-    /// `None` when OCR could not read the image.
     pub ocr_text: Option<String>,
     pub app: Option<String>,
     pub window_title: Option<String>,
 }
 
-/// What the vision model said about a shot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AiDescription {
     pub description: String,
@@ -453,15 +370,12 @@ pub struct AiDescription {
     pub tags: Vec<String>,
 }
 
-/// Progress of the describing queue: `done` counts described and failed
-/// shots, `total` every shot that is not skipped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AiCounts {
     pub done: u32,
     pub total: u32,
 }
 
-/// A shot waiting for OCR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OcrJob {
     pub id: i64,
@@ -473,7 +387,6 @@ pub struct Library {
 }
 
 impl Library {
-    /// Opens (or creates) the database at `path` and migrates it.
     pub fn open(path: &Path) -> LibraryResult<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -481,8 +394,6 @@ impl Library {
         Self::init(Connection::open(path)?)
     }
 
-    /// A library that lives only in memory, for tests and as a stand-in
-    /// when `library.db` cannot be opened.
     pub fn open_in_memory() -> LibraryResult<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -494,13 +405,10 @@ impl Library {
         Ok(library)
     }
 
-    /// The database connection, for queries that live in other modules
-    /// (see `search.rs`).
     pub(crate) fn connection(&self) -> &Connection {
         &self.conn
     }
 
-    /// The schema version, from `PRAGMA user_version`.
     pub fn schema_version(&self) -> LibraryResult<i64> {
         Ok(self
             .conn
@@ -522,29 +430,17 @@ impl Library {
         Ok(())
     }
 
-    /// Adds a capture, or refreshes its row when the path is already known.
-    /// Its thumbnail is created if missing. The app uses
-    /// [`LibraryState::add_capture`], which makes it without the lock.
     #[cfg(test)]
     pub fn add_capture(&mut self, png: &Path) -> LibraryResult<Shot> {
         let prepared = prepare_capture(png)?;
         self.insert(&prepared)
     }
 
-    /// Stores a capture read by [`prepare_capture`], or refreshes its row
-    /// when the path is already known. Tags and notes are kept.
     pub fn insert(&mut self, shot: &PreparedShot) -> LibraryResult<Shot> {
         let id = insert_prepared(&self.conn, shot)?;
         self.get(id)
     }
 
-    /// Brings the library up to date with `save_folder`: rows whose file is
-    /// gone are dropped (in any folder), new PNGs in its `originals/` are
-    /// added, and missing thumbnails are regenerated. Rows for captures in
-    /// other folders are kept while their files exist.
-    ///
-    /// Single-owner shortcut for tests; the app uses [`LibraryState::rescan`],
-    /// which does the file work without holding the lock.
     #[cfg(test)]
     pub fn rescan(&mut self, save_folder: &Path) -> LibraryResult<RescanReport> {
         let known = self.known()?;
@@ -552,8 +448,6 @@ impl Library {
         self.apply(&scan)
     }
 
-    /// Every row's id, path, thumbnail path and kind, and whether a
-    /// recording's length and a row's file size are known.
     pub fn known(&self) -> LibraryResult<Vec<KnownShot>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes IS NOT NULL
@@ -574,9 +468,6 @@ impl Library {
         Ok(known)
     }
 
-    /// Stores what [`scan_files`] found. The files are checked again, so a
-    /// capture recorded or restored while the scan ran is neither added
-    /// twice nor dropped.
     pub fn apply(&mut self, scan: &ScanResult) -> LibraryResult<RescanReport> {
         let mut report = RescanReport::default();
         let tx = self.conn.transaction()?;
@@ -621,14 +512,12 @@ impl Library {
         Ok(report)
     }
 
-    /// How many shots the library holds.
     pub fn count(&self) -> LibraryResult<u32> {
         Ok(self
             .conn
             .query_row("SELECT COUNT(*) FROM shots", [], |row| row.get(0))?)
     }
 
-    /// Up to `limit` shots, newest first, skipping the first `offset`.
     pub fn list(&self, offset: u32, limit: u32) -> LibraryResult<ShotPage> {
         let limit = limit.clamp(1, MAX_PAGE);
         let mut stmt = self.conn.prepare(&format!(
@@ -648,7 +537,6 @@ impl Library {
         })
     }
 
-    /// The id of the shot stored for `png`, however the path is spelled.
     pub fn id_for_path(&self, png: &Path) -> LibraryResult<Option<i64>> {
         let lookup = |path: &Path| {
             self.conn
@@ -682,7 +570,6 @@ impl Library {
         Ok(shot)
     }
 
-    /// Reads a shot's user and AI tags into it.
     pub(crate) fn fill_tags(&self, shot: &mut Shot) -> LibraryResult<()> {
         shot.tags = self.tags_in("shot_tags", shot.id)?;
         shot.ai_tags = self.tags_in("shot_ai_tags", shot.id)?;
@@ -699,8 +586,6 @@ impl Library {
         Ok(tags)
     }
 
-    /// Replaces a shot's tags. Tags are trimmed; empty ones and
-    /// case-insensitive duplicates are dropped.
     pub fn set_tags(&mut self, id: i64, tags: &[String]) -> LibraryResult<Shot> {
         let tags = normalize_tags(tags);
         let tx = self.conn.transaction()?;
@@ -732,7 +617,6 @@ impl Library {
         self.get(id)
     }
 
-    /// Stars or unstars a shot Keep forever.
     pub fn set_keep(&mut self, id: i64, keep: bool) -> LibraryResult<Shot> {
         let changed = self.conn.execute(
             "UPDATE shots SET keep = ?1 WHERE id = ?2",
@@ -744,8 +628,6 @@ impl Library {
         self.get(id)
     }
 
-    /// Deletes a shot's PNG, its sidecars and its thumbnail, then its row.
-    /// If the PNG cannot be removed nothing else is touched.
     pub fn delete(&mut self, id: i64) -> LibraryResult<Shot> {
         let shot = self.get(id)?;
         remove_if_present(&shot.path)?;
@@ -759,24 +641,16 @@ impl Library {
         Ok(shot)
     }
 
-    /// Drops a shot's row, leaving its files alone.
     pub(crate) fn forget(&mut self, id: i64) -> LibraryResult<()> {
         self.conn.execute("DELETE FROM shots WHERE id = ?1", [id])?;
         Ok(())
     }
 
-    /// Renames a shot's file to `name` (its extension is kept, and added
-    /// when `name` leaves it out), moving its sidecars and thumbnail with
-    /// it, and points its row at the new file. A name another file, or
-    /// another row, already has is refused, as are names a file cannot have
-    /// on any of the systems Grab-it runs on. If the file cannot be renamed
-    /// nothing else is touched.
     pub fn rename(&mut self, id: i64, name: &str) -> LibraryResult<Shot> {
         let shot = self.get(id)?;
         let Some(target) = self.rename_target(&shot, name)? else {
             return Ok(shot);
         };
-        // Images added in the editor move with the capture, so its sidecar still finds them.
         let (assets_from, assets_to) = (
             capture::assets_dir(&shot.path),
             capture::assets_dir(&target.path),
@@ -803,7 +677,6 @@ impl Library {
             params![path_text(&target.path), path_text(&target.thumb_path), id],
         );
         if let Err(err) = updated {
-            // Put the file back so the row still finds it.
             if let Err(back) = fs::rename(&target.path, &shot.path) {
                 eprintln!(
                     "Grab-it: could not rename {} back: {back}",
@@ -823,11 +696,6 @@ impl Library {
         self.get(id)
     }
 
-    /// `shot` as a rename to `name` leaves it, or `None` when the name is
-    /// the one it has. Refuses names a file cannot have, names whose file
-    /// or any sidecar's would be longer than [`MAX_NAME_BYTES`], and names
-    /// another file or row has (see [`Library::is_free`]). Touches nothing,
-    /// so a rename can be checked before its editor is closed.
     pub fn rename_target(&self, shot: &Shot, name: &str) -> LibraryResult<Option<Shot>> {
         let file_name = renamed_file_name(&shot.path, name)?;
         if file_name == shot.file_name {
@@ -849,8 +717,6 @@ impl Library {
         Ok(Some(target))
     }
 
-    /// Where a copy of `shot` goes: beside it, as "<name> copy", then
-    /// "<name> copy 2" and so on, the first name no file or row has.
     pub fn copy_target(&self, shot: &Shot) -> LibraryResult<Shot> {
         let stem = shot
             .path
@@ -878,10 +744,6 @@ impl Library {
         )))
     }
 
-    /// Whether `target`'s file and sidecars are free to be written: no file
-    /// is there, besides `current`'s own (a rename that only changes the
-    /// case of a name, on a disk that ignores case), and no other row has
-    /// its path. A thumbnail left there is Grab-it's own and is replaced.
     fn is_free(&self, target: &Shot, current: Option<&Shot>) -> LibraryResult<bool> {
         let taken = |to: &Path, from: Option<&Path>| {
             to.exists() && !from.is_some_and(|from| same_file(from, to))
@@ -892,7 +754,6 @@ impl Library {
         ) {
             return Ok(false);
         }
-        // A folder of added images under the new name would be taken over.
         if taken(
             &capture::assets_dir(&target.path),
             current
@@ -922,7 +783,6 @@ impl Library {
         Ok(row.is_none_or(|row| current.is_some_and(|shot| shot.id == row)))
     }
 
-    /// The newest shot still waiting for OCR, if any.
     pub fn next_for_ocr(&self) -> LibraryResult<Option<OcrJob>> {
         Ok(self
             .conn
@@ -940,10 +800,6 @@ impl Library {
             .optional()?)
     }
 
-    /// The image capture just newer or older than the one at `path`, in
-    /// Library order (`captured_at DESC, id DESC`), for stepping the editor.
-    /// Recordings are skipped. `None` when there is no such capture or the
-    /// Library does not know `path`.
     pub fn neighbour_image(
         &self,
         path: &Path,
@@ -976,7 +832,6 @@ impl Library {
             .map(PathBuf::from))
     }
 
-    /// How many shots are waiting for OCR.
     pub fn pending_ocr_count(&self) -> LibraryResult<u32> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM shots WHERE ocr_state = 0 AND kind = 'image'",
@@ -985,7 +840,6 @@ impl Library {
         )?)
     }
 
-    /// Stores the text OCR found in a shot; it becomes searchable at once.
     pub fn set_ocr_text(&mut self, id: i64, text: &str) -> LibraryResult<()> {
         let changed = self.conn.execute(
             "UPDATE shots SET ocr_text = ?1, ocr_state = 1 WHERE id = ?2",
@@ -997,8 +851,6 @@ impl Library {
         Ok(())
     }
 
-    /// Stores the lines OCR read in a shot: their text, searchable at once,
-    /// and their word boxes.
     pub fn set_ocr_lines(&mut self, id: i64, lines: &[OcrLine]) -> LibraryResult<()> {
         let words =
             serde_json::to_string(lines).map_err(|err| LibraryError::Io(io::Error::other(err)))?;
@@ -1012,9 +864,6 @@ impl Library {
         Ok(())
     }
 
-    /// The lines OCR read in a shot, with their word boxes; `None` for a
-    /// recording, a capture waiting for or failing OCR, or one read before
-    /// the boxes were stored.
     pub fn lines(&self, id: i64) -> LibraryResult<Option<Vec<OcrLine>>> {
         let words = self
             .conn
@@ -1038,7 +887,6 @@ impl Library {
         }
     }
 
-    /// The text OCR found in a shot, or why there is none yet.
     pub fn text(&self, id: i64) -> LibraryResult<ShotText> {
         let (state, text) = self
             .conn
@@ -1058,15 +906,12 @@ impl Library {
         })
     }
 
-    /// Marks a shot whose image OCR could not read, so it is not retried.
     pub fn mark_ocr_failed(&mut self, id: i64) -> LibraryResult<()> {
         self.conn
             .execute("UPDATE shots SET ocr_state = 2 WHERE id = ?1", [id])?;
         Ok(())
     }
 
-    /// The newest shot waiting to be described whose OCR is finished
-    /// (read, or failed: then it is described without text).
     pub fn next_for_ai(&self) -> LibraryResult<Option<AiJob>> {
         Ok(self
             .conn
@@ -1088,8 +933,6 @@ impl Library {
             .optional()?)
     }
 
-    /// How many captures a whole-library request would describe: every
-    /// image, or with `waiting` only those not yet described or skipped.
     pub fn ai_capture_count(&self, waiting: bool) -> LibraryResult<u32> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM shots WHERE kind = 'image' AND (?1 = 0 OR ai_state = 0)",
@@ -1098,7 +941,6 @@ impl Library {
         )?)
     }
 
-    /// How far the describing queue has got.
     pub fn ai_counts(&self) -> LibraryResult<AiCounts> {
         Ok(self.conn.query_row(
             "SELECT coalesce(sum(ai_state IN (1, 2)), 0), coalesce(sum(ai_state <> 3), 0)
@@ -1113,7 +955,6 @@ impl Library {
         )?)
     }
 
-    /// A shot's `ai_state`.
     #[cfg(test)]
     pub fn ai_state(&self, id: i64) -> LibraryResult<i64> {
         self.conn
@@ -1124,7 +965,6 @@ impl Library {
             .ok_or(LibraryError::NotFound(id))
     }
 
-    /// The model that wrote a shot's description, if any.
     #[cfg(test)]
     pub fn ai_model(&self, id: i64) -> LibraryResult<Option<String>> {
         self.conn
@@ -1135,7 +975,6 @@ impl Library {
             .ok_or(LibraryError::NotFound(id))
     }
 
-    /// Stores what `model` said about a shot; it becomes searchable at once.
     pub fn set_ai_description(
         &mut self,
         id: i64,
@@ -1163,8 +1002,6 @@ impl Library {
         Ok(())
     }
 
-    /// Takes one tag the AI added off a shot, leaving the rest of its
-    /// description alone.
     pub fn remove_ai_tag(&mut self, id: i64, tag: &str) -> LibraryResult<Shot> {
         self.conn.execute(
             "DELETE FROM shot_ai_tags WHERE shot_id = ?1 AND tag = ?2 COLLATE NOCASE",
@@ -1173,8 +1010,6 @@ impl Library {
         self.get(id)
     }
 
-    /// Marks a shot that could not be described, so it is not retried
-    /// until the user asks. An earlier description is kept.
     pub fn mark_ai_failed(&mut self, id: i64) -> LibraryResult<()> {
         let changed = self
             .conn
@@ -1185,8 +1020,6 @@ impl Library {
         Ok(())
     }
 
-    /// Queues one shot to be described again. Its current description
-    /// stays until the new one replaces it.
     pub fn requeue_ai(&mut self, id: i64) -> LibraryResult<()> {
         let changed = self.conn.execute(
             "UPDATE shots SET ai_state = 0 WHERE id = ?1 AND kind = 'image'",
@@ -1198,7 +1031,6 @@ impl Library {
         Ok(())
     }
 
-    /// Queues every shot, skipped ones included, to be described again.
     pub fn requeue_all_ai(&mut self) -> LibraryResult<usize> {
         Ok(self.conn.execute(
             "UPDATE shots SET ai_state = 0 WHERE ai_state <> 0 AND kind = 'image'",
@@ -1206,8 +1038,6 @@ impl Library {
         )?)
     }
 
-    /// Whether a shot still waits to be described: false once it was
-    /// described, cancelled or deleted.
     pub fn ai_waiting(&self, id: i64) -> LibraryResult<bool> {
         Ok(self
             .conn
@@ -1220,9 +1050,6 @@ impl Library {
             .is_some())
     }
 
-    /// Takes every waiting shot out of the AI queue: one with an earlier
-    /// description goes back to described and keeps it, the rest are
-    /// skipped until the user asks again.
     pub fn cancel_waiting_ai(&mut self) -> LibraryResult<usize> {
         Ok(self.conn.execute(
             "UPDATE shots SET ai_state = CASE WHEN ai_description IS NULL THEN 3 ELSE 1 END
@@ -1231,7 +1058,6 @@ impl Library {
         )?)
     }
 
-    /// Drops a shot's description, category and AI tags and skips it.
     pub fn clear_ai(&mut self, id: i64) -> LibraryResult<()> {
         let tx = self.conn.transaction()?;
         let changed = tx.execute(
@@ -1248,15 +1074,12 @@ impl Library {
         Ok(())
     }
 
-    /// Skips every shot still waiting to be described: describing was just
-    /// turned on for new captures only.
     pub fn skip_waiting_ai(&mut self) -> LibraryResult<usize> {
         Ok(self
             .conn
             .execute("UPDATE shots SET ai_state = 3 WHERE ai_state = 0", [])?)
     }
 
-    /// The text OCR found in a shot, or `None` while it waits for OCR.
     #[cfg(test)]
     pub fn ocr_text(&self, id: i64) -> LibraryResult<Option<String>> {
         self.conn
@@ -1267,30 +1090,22 @@ impl Library {
             .ok_or(LibraryError::NotFound(id))
     }
 
-    /// The shot's thumbnail PNG, regenerated if it is missing.
     #[cfg(test)]
     pub fn thumbnail(&self, id: i64) -> LibraryResult<Vec<u8>> {
         thumbnail_bytes(&self.get(id)?, None)
     }
 }
 
-/// A row as [`Library::known`] reads it for a rescan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownShot {
     pub id: i64,
     pub path: PathBuf,
     pub thumb_path: PathBuf,
     pub kind: ShotKind,
-    /// A recording's length is known (always true of a capture's row
-    /// that needs none).
     pub has_duration: bool,
-    /// The file's size is known. Captures stored before sizes were
-    /// recorded have none until a rescan fills it in.
     pub has_bytes: bool,
 }
 
-/// A capture's or recording's row, read from disk (with a capture's
-/// thumbnail made) without touching the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedShot {
     pub kind: ShotKind,
@@ -1302,26 +1117,17 @@ pub struct PreparedShot {
     pub window_title: Option<String>,
     pub width: u32,
     pub height: u32,
-    /// How long a recording runs, when known.
     pub duration_ms: Option<u64>,
-    /// The main file's size: the PNG's or the recording's.
     pub bytes: Option<u64>,
 }
 
-/// The file work of a rescan, for [`Library::apply`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanResult {
-    /// Rows whose file was missing.
     pub gone: Vec<i64>,
-    /// New captures and recordings in the save folder.
     pub new: Vec<PreparedShot>,
-    /// Known rows read again: recordings now that ffmpeg can say how long
-    /// they run, and rows stored without their file size.
     pub refreshed: Vec<PreparedShot>,
 }
 
-/// Builds a [`PreparedShot`] for an image capture given its canonical `path`,
-/// thumbnail path, optional sidecar `meta`, pixel `dimensions`, and file size.
 fn build_prepared_shot(
     path: PathBuf,
     thumb_path: PathBuf,
@@ -1356,8 +1162,6 @@ fn build_prepared_shot(
     }
 }
 
-/// Prepares a just-saved capture using the in-memory `image` and `meta`,
-/// writing its thumbnail without re-opening or re-decoding the PNG on disk.
 pub(crate) fn prepare_capture_from_image(
     png: &Path,
     image: &image::RgbaImage,
@@ -1383,8 +1187,6 @@ pub(crate) fn prepare_capture_from_image(
     ))
 }
 
-/// Reads a capture's meta sidecar and size, and makes its thumbnail if
-/// missing. Touches only files, so it runs without the library lock.
 pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
     let path = canonical(png);
     let thumb_path = thumb_path(&path);
@@ -1406,9 +1208,6 @@ pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
     ))
 }
 
-/// Reads a recording's length, size and file size: `duration_ms` when the
-/// recorder knows it, else what ffmpeg says, when it is ready. Its preview
-/// is made when it is first shown. Touches only files.
 pub fn prepare_recording(
     video: &Path,
     duration_ms: Option<u64>,
@@ -1446,9 +1245,6 @@ pub fn prepare_recording(
     })
 }
 
-/// The file side of a rescan: finds rows whose file is gone, regenerates
-/// missing thumbnails and prepares new media in the flat and monthly folders.
-/// Touches only files, so it runs without the library lock.
 pub fn scan_files(
     known: &[KnownShot],
     save_folder: &Path,
@@ -1457,8 +1253,6 @@ pub fn scan_files(
     let mut scan = ScanResult::default();
     for shot in known {
         if shot.path.is_file() && shot.kind.is_recording() {
-            // Previews are made when first shown; a length ffmpeg could
-            // not tell before is asked again, and a missing size is read.
             let wants_duration = !shot.has_duration && ffmpeg.is_some();
             if wants_duration || !shot.has_bytes {
                 match prepare_recording(&shot.path, None, ffmpeg) {
@@ -1470,15 +1264,11 @@ pub fn scan_files(
                 }
             }
         } else if shot.path.is_file() && !shot.has_bytes {
-            // Stored before sizes were recorded: read it again, which also
-            // makes a missing thumbnail.
             match prepare_capture(&shot.path) {
                 Ok(prepared) => scan.refreshed.push(prepared),
                 Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
             }
         } else if shot.path.is_file() {
-            // An edited capture's thumbnail is drawn by the Library with
-            // its edits, never from the original.
             if !is_edited(&shot.path)
                 && let Err(err) = ensure_thumbnail(&shot.path, &shot.thumb_path)
             {
@@ -1521,10 +1311,7 @@ pub fn scan_files(
     Ok(scan)
 }
 
-/// Upserts a prepared capture and returns its id.
 fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64> {
-    // A recording has no text to read and is not described: it starts out
-    // read (with no text) and skipped.
     let recording = shot.kind.is_recording();
     conn.execute(
         "INSERT INTO shots (path, thumb_path, captured_at, mode, app, window_title, width, height,
@@ -1565,10 +1352,6 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
     )?)
 }
 
-/// A shot's thumbnail PNG, made first when missing. An MP4's is a frame
-/// ffmpeg decodes, so it needs `ffmpeg`; a GIF's is its first frame. An
-/// edited capture's is never made from the original: without one it is
-/// [`LibraryError::NoThumbnail`].
 fn thumbnail_bytes(shot: &Shot, ffmpeg: Option<&Path>) -> LibraryResult<Vec<u8>> {
     if shot.kind == ShotKind::Video {
         ensure_video_thumbnail(&shot.path, &shot.thumb_path, shot.duration_ms, ffmpeg)?;
@@ -1582,8 +1365,6 @@ fn thumbnail_bytes(shot: &Shot, ffmpeg: Option<&Path>) -> LibraryResult<Vec<u8>>
     Ok(fs::read(&shot.thumb_path)?)
 }
 
-/// Makes the thumbnail of the MP4 at `video` from a frame ffmpeg decodes,
-/// unless it exists.
 pub fn ensure_video_thumbnail(
     video: &Path,
     thumb: &Path,
@@ -1641,13 +1422,10 @@ pub(crate) fn shot_from_row(row: &Row<'_>) -> rusqlite::Result<Shot> {
     })
 }
 
-/// Whether the capture at `png` has edits: an annotations sidecar on disk.
 fn is_edited(png: &Path) -> bool {
     capture::annotations_path(png).is_file()
 }
 
-/// When a capture's edits were saved, and whether its thumbnail is missing
-/// or older than them. Recordings have no edits.
 fn edit_state(kind: ShotKind, path: &Path, thumb: &Path) -> (Option<i64>, bool) {
     if kind.is_recording() {
         return (None, false);
@@ -1659,8 +1437,6 @@ fn edit_state(kind: ShotKind, path: &Path, thumb: &Path) -> (Option<i64>, bool) 
     (Some(edited_at), stale)
 }
 
-/// A file's modified time in milliseconds since the Unix epoch, or `None`
-/// when it is missing.
 fn modified_at(path: &Path) -> Option<i64> {
     fs::metadata(path)
         .ok()
@@ -1674,8 +1450,6 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The full path, resolving symlinks and `..` when the file exists, so the
-/// same capture always maps to the same row.
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
         if path.is_absolute() {
@@ -1688,8 +1462,6 @@ fn canonical(path: &Path) -> PathBuf {
     })
 }
 
-/// Where a thumbnail lives, using a separate cache directory for each month
-/// and keeping existing thumbnail paths for flat media.
 pub fn thumb_path(png: &Path) -> PathBuf {
     let parent = png.parent().unwrap_or_else(|| Path::new(""));
     let month = parent.file_name().filter(|name| is_month_folder(name));
@@ -1720,7 +1492,6 @@ pub fn thumb_path(png: &Path) -> PathBuf {
     cache.join(format!("{stem}.png"))
 }
 
-/// Writes a thumbnail fitting in [`THUMB_SIZE`] unless one already exists.
 pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     if thumb.is_file() {
         return Ok(());
@@ -1728,12 +1499,6 @@ pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     write_thumbnail(&image::open(png)?, thumb)
 }
 
-/// Saves the PNG `png`, the capture at `capture` drawn with the edits saved
-/// at `drawn_from` (ms, from [`ShotAnnotations::edited_at`]), fitted inside
-/// [`THUMB_SIZE`], as the thumbnail `thumb`. Edits saved again since are
-/// [`LibraryError::OutOfDate`] and nothing is written. The thumbnail is
-/// stamped with `drawn_from`, not the time it is written, so edits saved
-/// while it is written still leave it stale and it is drawn again.
 pub fn save_thumbnail(
     capture: &Path,
     png: &[u8],
@@ -1755,8 +1520,6 @@ pub fn save_thumbnail(
     Ok(())
 }
 
-/// Dimensions fitting `(width, height)` inside `max × max`, preserving
-/// aspect ratio (matching `DynamicImage::thumbnail`).
 fn thumbnail_size(width: u32, height: u32, max: u32) -> (u32, u32) {
     let wratio = f64::from(max) / f64::from(width.max(1));
     let hratio = f64::from(max) / f64::from(height.max(1));
@@ -1777,8 +1540,6 @@ fn thumbnail_size(width: u32, height: u32, max: u32) -> (u32, u32) {
     }
 }
 
-/// Writes `thumb` atomically by encoding into a unique sibling temp file and
-/// renaming it into place.
 fn write_thumb_atomic(
     thumb: &Path,
     encode: impl FnOnce(io::BufWriter<fs::File>) -> image::ImageResult<()>,
@@ -1786,9 +1547,6 @@ fn write_thumb_atomic(
     if let Some(dir) = thumb.parent() {
         fs::create_dir_all(dir)?;
     }
-    // Written beside the target first so a half-written thumbnail is never
-    // mistaken for a finished one. The name is unique so a rescan and the
-    // Library window can make the same thumbnail at once.
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     let tmp = thumb.with_extension(format!(
         "png.{}-{}.tmp",
@@ -1805,9 +1563,6 @@ fn write_thumb_atomic(
     written
 }
 
-/// Fast streaming box-filter downscaler for RGBA thumbnails, scanning source
-/// rows sequentially into an L1-resident row accumulator instead of calling
-/// `GenericImageView::get_pixel` per source pixel.
 fn box_thumbnail_rgba(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::RgbaImage {
     let (src_w, src_h) = src.dimensions();
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
@@ -1861,7 +1616,6 @@ fn box_thumbnail_rgba(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::
     image::RgbaImage::from_raw(dst_w, dst_h, out).expect("buffer size matches dst_w * dst_h * 4")
 }
 
-/// Saves an RGBA `image`, fitted inside [`THUMB_SIZE`], as the PNG `thumb`.
 fn write_thumbnail_rgba(image: &image::RgbaImage, thumb: &Path) -> LibraryResult<()> {
     use image::{ImageEncoder, codecs::png::PngEncoder};
     let resized;
@@ -1883,7 +1637,6 @@ fn write_thumbnail_rgba(image: &image::RgbaImage, thumb: &Path) -> LibraryResult
     })
 }
 
-/// Saves `image`, fitted inside [`THUMB_SIZE`], as the PNG `thumb`.
 fn write_thumbnail(image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
     if let image::DynamicImage::ImageRgba8(rgba) = image {
         return write_thumbnail_rgba(rgba, thumb);
@@ -1921,8 +1674,6 @@ fn media_entries(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
     Ok(entries.into_iter().flatten().filter_map(Result::ok))
 }
 
-/// Files in a media root and its direct YYYY-MM children. A symlink named
-/// like a month is not itself a month folder.
 fn media_in(root: &Path, matches_media: impl Fn(&Path) -> bool) -> LibraryResult<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in media_entries(root)? {
@@ -1942,8 +1693,6 @@ fn media_in(root: &Path, matches_media: impl Fn(&Path) -> bool) -> LibraryResult
     Ok(files)
 }
 
-/// The files that go with a shot besides its main file: its sidecars and
-/// its thumbnail. [`Library::delete`] removes them, and so does cleanup.
 pub(crate) fn extra_files(shot: &Shot) -> Vec<PathBuf> {
     let mut extras = vec![
         capture::meta_path(&shot.path),
@@ -1959,9 +1708,6 @@ pub(crate) fn extra_files(shot: &Shot) -> Vec<PathBuf> {
     extras
 }
 
-/// What goes to the Trash with a shot: its main file first, then its
-/// sidecars. Not its thumbnail, which is Grab-it's own and is made again
-/// if the item comes back, so it is deleted instead.
 pub(crate) fn trashed_files(shot: &Shot) -> Vec<PathBuf> {
     let mut files = vec![shot.path.clone()];
     files.extend(
@@ -1972,24 +1718,14 @@ pub(crate) fn trashed_files(shot: &Shot) -> Vec<PathBuf> {
     files
 }
 
-/// How many "<name> copy N" names a duplicate tries.
 const MAX_COPIES: u32 = 999;
 
-/// The longest name, in characters, a rename gives a file.
 const MAX_NAME_CHARS: usize = 200;
 
-/// The longest file name, in bytes, most disks take (ext4, APFS and NTFS
-/// all stop near 255). A rename checks it against every file it renames,
-/// sidecars included, so none is left behind under the old name.
 const MAX_NAME_BYTES: usize = 255;
 
-/// Characters no file name may hold on Windows, refused everywhere so the
-/// save folder can move between systems.
 const BAD_NAME_CHARS: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
-/// The file name a rename to `name` gives the file at `path`: `name`,
-/// trimmed, with the file's extension (kept when `name` already ends in
-/// it). Refuses names a file cannot have.
 pub(crate) fn renamed_file_name(path: &Path, name: &str) -> LibraryResult<String> {
     let bad = |why: &str| Err(LibraryError::BadName(why.to_owned()));
     let extension = path
@@ -2038,8 +1774,6 @@ pub(crate) fn renamed_file_name(path: &Path, name: &str) -> LibraryResult<String
     })
 }
 
-/// `shot` as it would be with its main file at `path`: its file name and
-/// thumbnail follow.
 fn moved_to(shot: &Shot, path: PathBuf) -> Shot {
     let mut moved = shot.clone();
     moved.file_name = path
@@ -2051,8 +1785,6 @@ fn moved_to(shot: &Shot, path: PathBuf) -> Shot {
     moved
 }
 
-/// Whether two paths name the same file on disk, as two spellings of one
-/// name do on a disk that ignores case.
 fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -2071,11 +1803,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Copies `shot`'s file, sidecars and thumbnail to `target`'s (from
-/// [`Library::copy_target`]) and returns the copy's row, which keeps the
-/// original's time, size and metadata. The file is never written over:
-/// if something took its name meanwhile, or it cannot be copied, nothing
-/// is left behind. Touches only files, so it runs without the lock.
 pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
     copy_new(&shot.path, &target.path)?;
     if let Err(err) = copy_assets(
@@ -2114,8 +1841,6 @@ pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
     })
 }
 
-/// Copies the images added to a capture in the editor (a flat folder) to
-/// its copy's folder, so the copy's sidecar finds them.
 fn copy_assets(from: &Path, to: &Path) -> LibraryResult<()> {
     let mut entries = match fs::read_dir(from) {
         Ok(entries) => entries,
@@ -2136,8 +1861,6 @@ fn copy_assets(from: &Path, to: &Path) -> LibraryResult<()> {
     result
 }
 
-/// Copies `from` to `to`, which must not exist yet; a half-written copy
-/// is removed.
 fn copy_new(from: &Path, to: &Path) -> LibraryResult<()> {
     let mut source = fs::File::open(from)?;
     let mut copy = match fs::OpenOptions::new().write(true).create_new(true).open(to) {
@@ -2159,11 +1882,8 @@ fn copy_new(from: &Path, to: &Path) -> LibraryResult<()> {
     Ok(())
 }
 
-/// The JPEG quality screenshots are exported at.
 const JPEG_QUALITY: u8 = 92;
 
-/// The image format a screenshot exported to `target` is written in, by
-/// its extension: PNG, JPG or WebP.
 fn export_format(target: &Path) -> Option<image::ImageFormat> {
     let extension = target.extension()?.to_string_lossy().to_ascii_lowercase();
     match extension.as_str() {
@@ -2174,9 +1894,6 @@ fn export_format(target: &Path) -> Option<image::ImageFormat> {
     }
 }
 
-/// Where an export of `shot` to `target` is written: `target` itself, or,
-/// when it is a folder, the shot's own file name there, as "<name> 2",
-/// "<name> 3" and so on when a file already has it.
 pub(crate) fn export_path(shot: &Shot, target: &Path) -> LibraryResult<PathBuf> {
     if !target.is_dir() {
         return Ok(target.to_path_buf());
@@ -2207,13 +1924,6 @@ pub(crate) fn export_path(shot: &Shot, target: &Path) -> LibraryResult<PathBuf> 
     )))
 }
 
-/// Exports `shot`'s original file to `target`, a file or a folder (see
-/// [`export_path`]), and returns where it went. A screenshot is written as
-/// PNG, JPG or WebP by the target's extension; a recording is copied as it
-/// is, so its target keeps its extension. The shot's own file and sidecars
-/// are never written over ([`crate::editor::check_export_target`]); any other
-/// file there is, as the save dialog has asked. The export is written beside
-/// the target first, so a failure leaves nothing half-written.
 pub fn export_shot(shot: &Shot, target: &Path) -> Result<PathBuf, String> {
     let target = export_path(shot, target).map_err(to_message)?;
     crate::editor::check_export_target(&shot.path, &target)?;
@@ -2243,7 +1953,6 @@ pub fn export_shot(shot: &Shot, target: &Path) -> Result<PathBuf, String> {
         let format = export_format(&target).ok_or(
             "A screenshot exports as .png, .jpg or .webp: give the file one of those names.",
         )?;
-        // A PNG to PNG export is the original's bytes.
         (format != image::ImageFormat::Png || source_extension != "png").then_some(format)
     };
     let name = target
@@ -2266,8 +1975,6 @@ pub fn export_shot(shot: &Shot, target: &Path) -> Result<PathBuf, String> {
     written.map(|()| target)
 }
 
-/// Writes `image` to `path` as `format`: a JPG without its alpha, a WebP
-/// losslessly.
 fn write_image(
     image: &image::DynamicImage,
     format: image::ImageFormat,
@@ -2298,8 +2005,6 @@ fn write_image(
         .map_err(|err| format!("could not export it: {err}"))
 }
 
-/// Deletes the images added to the capture at `png` in the editor, if it
-/// has any. A failure is logged, not returned: the capture is already gone.
 pub(crate) fn remove_assets(png: &Path) {
     let dir = capture::assets_dir(png);
     match fs::remove_dir_all(&dir) {
@@ -2317,8 +2022,6 @@ pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Trims tags, drops empty ones and keeps the first of case-insensitive
-/// duplicates. Long tags are cut to 64 characters.
 pub fn normalize_tags(tags: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tag in tags {
@@ -2341,7 +2044,6 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
-/// The app's library, managed as Tauri state.
 pub struct LibraryState(Mutex<Library>);
 
 impl LibraryState {
@@ -2355,23 +2057,17 @@ impl LibraryState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// [`Library::rescan`], holding the lock only to read and write rows:
-    /// thumbnails are made unlocked, so the Library window and new
-    /// captures are not held up by a scan of a large folder.
     pub fn rescan(&self, save_folder: &Path, ffmpeg: Option<&Path>) -> LibraryResult<RescanReport> {
         let known = self.lock().known()?;
         let scan = scan_files(&known, save_folder, ffmpeg)?;
         self.lock().apply(&scan)
     }
 
-    /// [`Library::add_capture`], making the thumbnail without the lock.
     pub fn add_capture(&self, png: &Path) -> LibraryResult<Shot> {
         let prepared = prepare_capture(png)?;
         self.lock().insert(&prepared)
     }
 
-    /// Adds a just-saved capture without re-reading the PNG or meta sidecar
-    /// from disk.
     pub(crate) fn add_capture_image(
         &self,
         png: &Path,
@@ -2383,10 +2079,6 @@ impl LibraryState {
         self.lock().insert(&prepared)
     }
 
-    /// Copies a shot beside itself (see [`Library::copy_target`]) with its
-    /// sidecars and thumbnail, and adds the copy, with the original's tags
-    /// and notes. Files are copied without the lock, so a long recording
-    /// does not hold up the Library.
     pub fn duplicate(&self, id: i64) -> LibraryResult<Shot> {
         let (shot, target) = {
             let library = self.lock();
@@ -2403,10 +2095,6 @@ impl LibraryState {
         library.set_tags(copy.id, &shot.tags)
     }
 
-    /// Moves a shot's file and sidecars to the Trash with `remove` (see
-    /// [`trashed_files`]), deletes its thumbnail and drops its row. If the
-    /// file cannot be moved nothing else is touched. The files are moved
-    /// without the lock: the Trash may be on another disk.
     pub fn trash(&self, id: i64, remove: &crate::storage::RemoveFiles) -> LibraryResult<Shot> {
         let shot = self.lock().get(id)?;
         remove(&trashed_files(&shot), crate::settings::Removal::Trash)?;
@@ -2420,15 +2108,12 @@ impl LibraryState {
         Ok(shot)
     }
 
-    /// A shot's thumbnail PNG, regenerated without the lock if missing.
     pub fn thumbnail(&self, id: i64, ffmpeg: Option<&Path>) -> LibraryResult<Vec<u8>> {
         let shot = self.lock().get(id)?;
         thumbnail_bytes(&shot, ffmpeg)
     }
 }
 
-/// Opens `library.db` in the app data directory. If that fails the library
-/// lives in memory for this run, so captures still work.
 pub fn open_for_app(data_dir: &Path) -> LibraryState {
     let path = data_dir.join(LIBRARY_FILE);
     let library = Library::open(&path).or_else(|err| {
@@ -2441,23 +2126,17 @@ pub fn open_for_app(data_dir: &Path) -> LibraryState {
     LibraryState::new(library.expect("an in-memory SQLite database always opens"))
 }
 
-/// Rescans `save_folder` off the calling thread and tells the windows when
-/// something changed.
 pub fn rescan_in_background(app: &AppHandle, save_folder: PathBuf) {
     let app = app.clone();
     std::thread::spawn(move || rescan_now(&app, &save_folder));
 }
 
-/// Rescans `save_folder` on the calling thread and tells the windows when
-/// something changed.
 pub fn rescan_now(app: &AppHandle, save_folder: &Path) {
     let Some(state) = app.try_state::<LibraryState>() else {
         return;
     };
     let ffmpeg = crate::ffmpeg::ready(app).map(|ready| ready.path);
     let report = state.rescan(save_folder, ffmpeg.as_deref());
-    // Captures found by the scan, or left over from an earlier run,
-    // wait for OCR and to be described.
     crate::ocr::wake(app);
     crate::ai::wake(app);
     match report {
@@ -2486,8 +2165,6 @@ fn finish_record_capture(app: &AppHandle, png: &Path, result: LibraryResult<Shot
     }
 }
 
-/// Adds a just-saved capture to the library, reusing the in-memory `image`
-/// and `meta` so the PNG is not decoded back from disk.
 pub(crate) fn record_capture_image(
     app: &AppHandle,
     png: &Path,
@@ -2501,7 +2178,6 @@ pub(crate) fn record_capture_image(
     finish_record_capture(app, png, state.add_capture_image(png, image, meta, bytes));
 }
 
-/// Adds a just-saved capture to the library.
 pub fn record_capture(app: &AppHandle, png: &Path) {
     let Some(state) = app.try_state::<LibraryState>() else {
         return;
@@ -2509,8 +2185,6 @@ pub fn record_capture(app: &AppHandle, png: &Path) {
     finish_record_capture(app, png, state.add_capture(png));
 }
 
-/// Adds a just-saved recording, or an export of one, to the library.
-/// `duration_ms` is how long the recorder says it runs.
 pub fn record_recording(app: &AppHandle, video: &Path, duration_ms: u64) {
     let Some(state) = app.try_state::<LibraryState>() else {
         return;
@@ -2533,10 +2207,6 @@ fn to_message(err: LibraryError) -> String {
     err.to_string()
 }
 
-// The library commands run on Tauri's thread pool (`async`), never the main
-// thread, so waiting for the lock or making a thumbnail cannot freeze the
-// windows or the tray.
-
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_list(
@@ -2547,10 +2217,6 @@ pub fn library_list(
     state.lock().list(offset, limit).map_err(to_message)
 }
 
-/// The ffmpeg to decode an MP4's preview with. While ffmpeg is still being
-/// checked or downloaded, as it is for a while after launch, waits for it
-/// (up to [`PREVIEW_FFMPEG_WAIT`]) rather than leave the tile without a
-/// preview until the Library is opened again.
 fn ffmpeg_for_preview(app: &AppHandle) -> Option<PathBuf> {
     use crate::ffmpeg::FfmpegStatus;
     let deadline = std::time::Instant::now() + PREVIEW_FFMPEG_WAIT;
@@ -2569,10 +2235,8 @@ fn ffmpeg_for_preview(app: &AppHandle) -> Option<PathBuf> {
     }
 }
 
-/// How long an MP4's preview waits for ffmpeg to be ready.
 const PREVIEW_FFMPEG_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A shot's thumbnail PNG bytes.
 #[tauri::command(async)]
 pub fn library_thumbnail(
     id: i64,
@@ -2609,7 +2273,6 @@ pub fn library_remove_ai_tag(
     state.lock().remove_ai_tag(id, &tag).map_err(to_message)
 }
 
-/// Stars or unstars a shot Keep forever.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_set_keep(
@@ -2630,7 +2293,6 @@ pub fn library_set_notes(
     state.lock().set_notes(id, &notes).map_err(to_message)
 }
 
-/// Deletes a shot from disk and the library, closing its editor first.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_delete(
@@ -2645,8 +2307,6 @@ pub fn library_delete(
     Ok(())
 }
 
-/// Closes the image or recording editor open on `path`, if any, before
-/// its file is moved or removed.
 fn close_editor(app: &AppHandle, path: &Path) {
     let editor = app.state::<EditorState>().label_for(path).or_else(|| {
         app.state::<crate::recording_editor::RecordingEditorState>()
@@ -2657,8 +2317,6 @@ fn close_editor(app: &AppHandle, path: &Path) {
     }
 }
 
-/// Moves a shot's file and sidecars to the system Trash and drops it from
-/// the library, closing its editor first.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_trash(
@@ -2675,9 +2333,6 @@ pub fn library_trash(
     Ok(())
 }
 
-/// Renames a shot's file, with its sidecars and thumbnail, and returns
-/// the shot as it now is. `name` is the new name; the file keeps its
-/// extension. Its editor is closed first, since it saves to the old path.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_rename(
@@ -2690,8 +2345,6 @@ pub fn library_rename(
     if !shot.path.is_file() {
         return Err(format!("{} no longer exists", shot.path.display()));
     }
-    // Checked before the editor is closed, so a name that is refused,
-    // whether not allowed or taken, leaves it open with its edits.
     let target = state
         .lock()
         .rename_target(&shot, &name)
@@ -2704,8 +2357,6 @@ pub fn library_rename(
     Ok(renamed)
 }
 
-/// Copies a shot beside itself as "<name> copy" with its sidecars, adds
-/// the copy to the library and returns it.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_duplicate(
@@ -2721,17 +2372,12 @@ pub fn library_duplicate(
     Ok(copy)
 }
 
-/// Whether [`library_open_with`] can ask which app to use here: through
-/// the OpenURI portal on Linux and the Open With dialog on Windows. macOS
-/// has no system chooser an app can show.
 #[tauri::command]
 #[specta::specta]
 pub fn library_open_with_supported() -> bool {
     cfg!(any(target_os = "linux", target_os = "windows"))
 }
 
-/// Asks the system which app to open a shot's file with, and opens it
-/// there. Resolves once the choice is made; backing out is not a failure.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_open_with(id: i64, app: AppHandle) -> Result<(), String> {
@@ -2742,7 +2388,6 @@ pub async fn library_open_with(id: i64, app: AppHandle) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        // The dialog is modal and blocks until it closes.
         tauri::async_runtime::spawn_blocking(move || open_with_dialog(&path))
             .await
             .map_err(|err| format!("the Open With dialog failed: {err}"))?
@@ -2754,17 +2399,14 @@ pub async fn library_open_with(id: i64, app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// Shows Windows' Open With dialog for `path`, which opens it in the app
-/// picked there.
 #[cfg(target_os = "windows")]
 fn open_with_dialog(path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    // `::windows` is the crate; `windows` alone is Grab-it's own module.
     use ::windows::Win32::Foundation::ERROR_CANCELLED;
     use ::windows::Win32::UI::Shell::{
         OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHOpenWithDialog,
     };
     use ::windows::core::{HRESULT, PCWSTR};
+    use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -2775,7 +2417,6 @@ fn open_with_dialog(path: &Path) -> Result<(), String> {
         pcszClass: PCWSTR::null(),
         oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC,
     };
-    // SAFETY: `info` and the name it points to outlive the call.
     match unsafe { SHOpenWithDialog(None, &info) } {
         Ok(()) => Ok(()),
         Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
@@ -2783,10 +2424,6 @@ fn open_with_dialog(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Opens a shot in its editor: a capture in the image editor, an MP4 in
-/// the recording editor. A GIF, which has no editor, plays. Async so the
-/// window is not created on the main thread inside a command, which
-/// deadlocks on Windows.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_open(id: i64, app: AppHandle) -> Result<(), String> {
@@ -2808,7 +2445,6 @@ pub async fn library_open(id: i64, app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// Opens a recording in the app that plays it.
 fn play(app: &AppHandle, path: &Path) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
@@ -2816,14 +2452,12 @@ fn play(app: &AppHandle, path: &Path) -> Result<(), String> {
         .map_err(|err| format!("could not play the recording: {err}"))
 }
 
-/// Plays a recording in the app that plays its kind of file.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_play(id: i64, app: AppHandle) -> Result<(), String> {
     play(&app, &existing_path(&app, id)?)
 }
 
-/// The path of a capture (not a recording) that is still on disk.
 fn existing_image(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
     let kind = app
         .state::<LibraryState>()
@@ -2837,7 +2471,6 @@ fn existing_image(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
     existing_path(app, id)
 }
 
-/// The path of a shot that is still on disk.
 fn existing_path(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
     let path = app
         .state::<LibraryState>()
@@ -2851,8 +2484,6 @@ fn existing_path(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// A capture's original PNG bytes, for the Library to draw it with its
-/// edits.
 #[tauri::command(async)]
 pub fn library_image(id: i64, app: AppHandle) -> Result<tauri::ipc::Response, String> {
     let path = existing_image(&app, id)?;
@@ -2861,24 +2492,15 @@ pub fn library_image(id: i64, app: AppHandle) -> Result<tauri::ipc::Response, St
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// A capture's saved annotations and pixels per point, for drawing it
-/// with its edits. Mirrors `ShotAnnotations` in src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShotAnnotations {
-    /// The sidecar, or `None` when the capture has no edits.
     pub annotations: Option<serde_json::Value>,
-    /// From the capture's `meta.json`; `None` when it was not recorded.
     pub scale_factor: Option<f64>,
-    /// When the sidecar read was saved (ms since the Unix epoch), to send
-    /// back with the thumbnail drawn from it; `None` without edits.
     pub edited_at: Option<i64>,
 }
 
-/// Reads `png`'s annotations sidecar and scale. An unreadable or unknown
-/// sidecar is an error, so the original is never passed off as edited.
 pub fn shot_annotations(png: &Path) -> Result<ShotAnnotations, String> {
-    // Read before the sidecar, so a save in between only makes it look older.
     let edited_at = modified_at(&capture::annotations_path(png));
     let annotations = crate::editor::read_annotations(png)?;
     let scale_factor = capture::valid_scale(read_meta(png).and_then(|meta| meta.scale_factor));
@@ -2889,15 +2511,12 @@ pub fn shot_annotations(png: &Path) -> Result<ShotAnnotations, String> {
     })
 }
 
-/// A capture's saved annotations and scale. See [`shot_annotations`].
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_annotations(id: i64, app: AppHandle) -> Result<ShotAnnotations, String> {
     shot_annotations(&existing_image(&app, id)?)
 }
 
-/// Saves the PNG in the request body, a capture drawn with its edits, as
-/// that capture's thumbnail, so it is drawn only once per edit.
 #[tauri::command(async)]
 pub fn library_save_thumbnail(
     request: tauri::ipc::Request<'_>,
@@ -2929,21 +2548,15 @@ pub fn library_save_thumbnail(
     save_thumbnail(&shot.path, png, &shot.thumb_path, drawn_from).map_err(to_message)
 }
 
-/// The header [`library_save_thumbnail`] reads the capture's id from.
 pub const THUMBNAIL_ID_HEADER: &str = "x-grab-it-shot";
-/// The header [`library_save_thumbnail`] reads, in ms, when the edits it
-/// was drawn from were saved.
 pub const THUMBNAIL_EDITED_HEADER: &str = "x-grab-it-edited";
 
-/// Copies a shot's original image to the clipboard.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy(id: i64, app: AppHandle) -> Result<(), String> {
     crate::quick::copy_file(&app, &existing_image(&app, id)?)
 }
 
-/// Puts a shot's file on the clipboard as a file, screenshot or
-/// recording, to paste into a file manager or attach in another app.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy_file(id: i64, app: AppHandle) -> Result<(), String> {
@@ -2951,9 +2564,6 @@ pub fn library_copy_file(id: i64, app: AppHandle) -> Result<(), String> {
     crate::file_clipboard::copy_files(&app, &[path])
 }
 
-/// Exports a shot's original file to `target`, a file or a folder, and
-/// returns the path written: a screenshot as PNG, JPG or WebP by the
-/// target's extension, a recording as a copy. See [`export_shot`].
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_export(
@@ -2967,15 +2577,12 @@ pub fn library_export(
     export_shot(&shot, &target)
 }
 
-/// The text in a shot, as far as OCR has got.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_text(id: i64, state: State<'_, LibraryState>) -> Result<ShotText, String> {
     state.lock().text(id).map_err(to_message)
 }
 
-/// The lines of text in a shot with their word boxes, in image pixels, or
-/// None when OCR has not read them (see [`Library::lines`]).
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_words(
@@ -2985,8 +2592,6 @@ pub fn library_words(
     state.lock().lines(id).map_err(to_message)
 }
 
-/// The library id of the capture at `path`, or None when the library does
-/// not know it, so windows that only have a path can use the id commands.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_shot_id(
@@ -2996,9 +2601,6 @@ pub fn library_shot_id(
     state.lock().id_for_path(&path).map_err(to_message)
 }
 
-/// Copies the text in a shot and returns it. A shot OCR has not read yet,
-/// or could not read, is read now, with the values of any codes in it, and
-/// what it finds is stored, so it is searchable and can be described.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy_text(id: i64, app: AppHandle) -> Result<String, String> {
@@ -3014,7 +2616,6 @@ pub fn library_copy_text(id: i64, app: AppHandle) -> Result<String, String> {
             let lines = crate::ocr::read_now(&app, &image)
                 .map_err(|err| format!("could not read the text: {err}"))?;
             let text = crate::ocr::lines_text(&lines);
-            // Stored before its codes are decoded, as the OCR queue does.
             match crate::ocr::store_text(&library, id, &lines, &image) {
                 Ok(stored) => {
                     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
@@ -3036,15 +2637,12 @@ pub fn library_copy_text(id: i64, app: AppHandle) -> Result<String, String> {
     Ok(text)
 }
 
-/// Floats a shot above other windows. Async for the same reason as
-/// [`library_open`].
 #[tauri::command]
 #[specta::specta]
 pub async fn library_pin(id: i64, app: AppHandle) -> Result<(), String> {
     crate::pin::open(&app, &existing_image(&app, id)?, false)
 }
 
-/// Shows a shot's file in the system file manager.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_reveal(id: i64, app: AppHandle) -> Result<(), String> {
@@ -3054,8 +2652,6 @@ pub fn library_reveal(id: i64, app: AppHandle) -> Result<(), String> {
         .map_err(|err| format!("could not show the capture in its folder: {err}"))
 }
 
-/// Opens the folder a shot's file is in, without picking the file out as
-/// [`library_reveal`] does.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_open_folder(id: i64, app: AppHandle) -> Result<(), String> {
@@ -3069,7 +2665,6 @@ pub fn library_open_folder(id: i64, app: AppHandle) -> Result<(), String> {
         .map_err(|err| format!("could not open the folder: {err}"))
 }
 
-/// Opens a shot's file in the app the system opens its kind of file with.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_open_external(id: i64, app: AppHandle) -> Result<(), String> {
@@ -3079,7 +2674,6 @@ pub fn library_open_external(id: i64, app: AppHandle) -> Result<(), String> {
         .map_err(|err| format!("could not open the file: {err}"))
 }
 
-/// Puts the full path of a shot's file on the clipboard and returns it.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy_path(id: i64, app: AppHandle) -> Result<String, String> {
@@ -3089,7 +2683,6 @@ pub fn library_copy_path(id: i64, app: AppHandle) -> Result<String, String> {
     Ok(path)
 }
 
-/// The current save folder, for the startup rescan.
 pub fn current_save_folder(app: &AppHandle) -> PathBuf {
     lock(&app.state::<SettingsState>())
         .get()
@@ -3147,7 +2740,6 @@ mod tests {
         for png in [&oldest, &middle, &newest] {
             library.add_capture(png).unwrap();
         }
-        // A recording between the middle and newest captures is skipped.
         record_gif(dir.path(), "Grab-it 2026-03-07 09-05-03.gif");
         library.rescan(dir.path()).unwrap();
         let canonical = |path: &Path| Some(fs::canonicalize(path).unwrap());
@@ -3158,7 +2750,6 @@ mod tests {
         assert_eq!(older(&middle), canonical(&oldest));
         assert_eq!(newer(&newest), None);
         assert_eq!(older(&oldest), None);
-        // A capture the Library does not know has no neighbours.
         assert_eq!(newer(&dir.path().join("elsewhere.png")), None);
     }
 
@@ -3200,7 +2791,6 @@ mod tests {
         assert_eq!(again.schema_version().unwrap(), MIGRATIONS.len() as i64);
     }
 
-    /// A 2-frame GIF recording in `<folder>/recordings/`.
     fn record_gif(folder: &Path, name: &str) -> PathBuf {
         use image::{Delay, Frame, codecs::gif::GifEncoder};
         let dir = folder.join(RECORDINGS_DIR);
@@ -3218,8 +2808,6 @@ mod tests {
         path
     }
 
-    /// An MP4 recording in `<folder>/recordings/`, with its sidecars. Its
-    /// bytes are not a real video: without ffmpeg nothing decodes them.
     fn record_mp4(folder: &Path, name: &str) -> PathBuf {
         let dir = folder.join(RECORDINGS_DIR);
         fs::create_dir_all(&dir).unwrap();
@@ -3238,7 +2826,6 @@ mod tests {
         shoot(dir.path(), 1, (40, 20));
         let gif = record_gif(dir.path(), "Grab-it 2026-03-07 09-05-02.gif");
         let mp4 = record_mp4(dir.path(), "Grab-it 2026-03-07 09-05-03.mp4");
-        // Not recordings.
         fs::write(dir.path().join(RECORDINGS_DIR).join("notes.txt"), b"x").unwrap();
         let mut library = Library::open_in_memory().unwrap();
 
@@ -3257,7 +2844,6 @@ mod tests {
         let mp4 = kind(&mp4);
         assert_eq!(mp4.kind, ShotKind::Video);
         assert_eq!(mp4.bytes, Some(18));
-        // Without ffmpeg an MP4's length and size are not known yet.
         assert_eq!((mp4.duration_ms, mp4.width), (None, 0));
         let thumbs = fs::canonicalize(dir.path().join(RECORDINGS_DIR))
             .unwrap()
@@ -3267,8 +2853,6 @@ mod tests {
             thumbs.join("Grab-it 2026-03-07 09-05-03.png")
         );
 
-        // Only the capture waits for OCR and to be described, even when
-        // every shot is queued again.
         assert_eq!(library.pending_ocr_count().unwrap(), 1);
         library.requeue_all_ai().unwrap();
         assert_eq!(library.ai_counts().unwrap().total, 1);
@@ -3296,7 +2880,6 @@ mod tests {
             .unwrap();
         assert_eq!(shot.duration_ms, Some(46_120));
 
-        // A rescan without the recorder's length keeps it.
         let again = library
             .insert(&prepare_recording(&mp4, None, None).unwrap())
             .unwrap();
@@ -3383,7 +2966,6 @@ mod tests {
                 text: "Read long ago".into()
             }
         );
-        // Not read again, and without boxes.
         assert!(library.next_for_ocr().unwrap().is_none());
         assert_eq!(library.lines(id).unwrap(), None);
 
@@ -3401,7 +2983,6 @@ mod tests {
         let shot = library
             .add_capture(&shoot(dir.path(), 1, (200, 60)))
             .unwrap();
-        // Unread: no boxes yet.
         assert_eq!(library.lines(shot.id).unwrap(), None);
 
         let word = |text: &str, x| OcrWord {
@@ -3541,7 +3122,6 @@ mod tests {
         let png = shoot(dir.path(), 1, (10, 10));
         let mut library = Library::open_in_memory().unwrap();
         let first = library.add_capture(&png).unwrap();
-        // The same file through a different spelling of its path.
         let indirect = png
             .parent()
             .unwrap()
@@ -3560,7 +3140,6 @@ mod tests {
         let mut library = Library::open_in_memory().unwrap();
         let shot = library.add_capture(&png).unwrap();
         assert_eq!(library.id_for_path(&png).unwrap(), Some(shot.id));
-        // The same file through a different spelling of its path.
         let indirect = png
             .parent()
             .unwrap()
@@ -3756,7 +3335,6 @@ mod tests {
         let mut library = Library::open_in_memory().unwrap();
         let kept = shoot(dir.path(), 1, (4, 4));
         let gone = shoot(dir.path(), 2, (4, 4));
-        // Not a PNG: ignored.
         fs::write(dir.path().join(ORIGINALS_DIR).join("notes.txt"), "x").unwrap();
 
         let report = library.rescan(dir.path()).unwrap();
@@ -3788,7 +3366,6 @@ mod tests {
         expected.sort_by(|a, b| b.cmp(a));
         assert_eq!(names(&library), expected);
 
-        // Nothing changed: nothing to do.
         assert!(!library.rescan(dir.path()).unwrap().changed());
     }
 
@@ -3887,7 +3464,6 @@ mod tests {
         let mut library = Library::open_in_memory().unwrap();
         let shot = library.add_capture(&png).unwrap();
         library.set_tags(shot.id, &["keep".into()]).unwrap();
-        // As a capture stored before sizes were recorded.
         library
             .conn
             .execute("UPDATE shots SET bytes = NULL WHERE id = ?1", [shot.id])
@@ -3905,7 +3481,6 @@ mod tests {
         let refreshed = library.get(shot.id).unwrap();
         assert_eq!(refreshed.bytes, Some(fs::metadata(&png).unwrap().len()));
         assert_eq!(refreshed.tags, vec!["keep"]);
-        // Known now: the next scan has nothing to do.
         assert!(!library.rescan(dir.path()).unwrap().changed());
     }
 
@@ -3948,23 +3523,19 @@ mod tests {
         library.set_tags(old_id, &["old".into()]).unwrap();
         assert_eq!(library.count().unwrap(), 1);
 
-        // The user picks a new folder; new captures land there.
         library.rescan(&second).unwrap();
         let new = shoot(&second, 2, (4, 4));
         library.add_capture(&new).unwrap();
         assert_eq!(library.count().unwrap(), 2);
-        // Captures in the old folder stay put and stay in the library.
         assert!(old.is_file());
         drop(library);
 
-        // Restart with the second folder, then switch back to the first.
         let mut library = Library::open(&db).unwrap();
         assert_eq!(library.rescan(&second).unwrap(), RescanReport::default());
         assert_eq!(library.rescan(&first).unwrap(), RescanReport::default());
         assert_eq!(library.count().unwrap(), 2);
         let shots = library.list(0, 10).unwrap().shots;
         assert_eq!(shots[1].tags, vec!["old"]);
-        // Each thumbnail lives in its own folder's thumbs/.
         assert!(
             shots[0]
                 .thumb_path
@@ -3976,8 +3547,6 @@ mod tests {
                 .starts_with(fs::canonicalize(&first).unwrap())
         );
 
-        // A capture removed from the old folder is dropped on the next scan,
-        // whichever folder is current.
         fs::remove_file(&old).unwrap();
         assert_eq!(
             library.rescan(&second).unwrap(),
@@ -3999,8 +3568,6 @@ mod tests {
         let png = shoot(dir.path(), 1, (4, 4));
         let mut library = Library::open_in_memory().unwrap();
 
-        // The scan's file work runs unlocked; meanwhile the capture is
-        // recorded through the usual path.
         let known = library.known().unwrap();
         let scan = scan_files(&known, dir.path(), None).unwrap();
         assert_eq!(scan.new.len(), 1);
@@ -4032,7 +3599,6 @@ mod tests {
     fn scanning_files_needs_no_library_and_makes_thumbnails() {
         let dir = TempDir::new().unwrap();
         let png = shoot(dir.path(), 1, (800, 400));
-        // Only the rows, read up front; the scan itself gets no `Library`.
         let scan = scan_files(&[], dir.path(), None).unwrap();
         assert_eq!(scan.gone, Vec::<i64>::new());
         assert_eq!(scan.new.len(), 1);
@@ -4043,7 +3609,6 @@ mod tests {
             image::image_dimensions(&shot.thumb_path).unwrap(),
             (THUMB_SIZE, 200)
         );
-        // No temporary thumbnails are left behind.
         let leftovers: Vec<_> = fs::read_dir(shot.thumb_path.parent().unwrap())
             .unwrap()
             .filter_map(|entry| entry.ok())
@@ -4077,7 +3642,6 @@ mod tests {
         assert!(fresh.thumb_path.is_file());
     }
 
-    /// Sets `path`'s modified time to `seconds` after the Unix epoch.
     fn touch(path: &Path, seconds: u64) {
         fs::File::options()
             .write(true)
@@ -4155,7 +3719,6 @@ mod tests {
         let edited = library.get(shot.id).unwrap();
         assert_eq!(edited.edited_at, Some(2_000_000));
         assert!(edited.thumb_stale);
-        // The old thumbnail is still served while the new one is drawn.
         assert_eq!(library.thumbnail(shot.id).unwrap(), original);
 
         save_thumbnail(&png, &png_bytes((800, 400)), &edited.thumb_path, 2_000_000).unwrap();
@@ -4192,7 +3755,6 @@ mod tests {
         touch(&sidecar, 2_000);
         let read = shot_annotations(&png).unwrap();
         assert_eq!(read.edited_at, Some(2_000_000));
-        // Saved again while the first edits were being drawn.
         touch(&sidecar, 3_000);
         let before = fs::read(&shot.thumb_path).unwrap();
 
@@ -4216,7 +3778,6 @@ mod tests {
 
         save_thumbnail(&png, &png_bytes((8, 8)), &shot.thumb_path, 2_000_000).unwrap();
         assert!(!library.get(shot.id).unwrap().thumb_stale);
-        // Edits saved after the check but before the write still leave it stale.
         touch(&sidecar, 2_500);
         assert!(library.get(shot.id).unwrap().thumb_stale);
     }
@@ -4329,7 +3890,6 @@ mod tests {
             library.rename(shot.id, "notes.v2").unwrap().file_name,
             "notes.v2.png"
         );
-        // The same name changes nothing.
         assert_eq!(
             library.rename(shot.id, "notes.v2").unwrap().file_name,
             "notes.v2.png"
@@ -4367,7 +3927,6 @@ mod tests {
         let shot = library.add_capture(&first).unwrap();
         let other = library.add_capture(&second).unwrap();
         let other_stem = second.file_stem().unwrap().to_string_lossy().into_owned();
-        // A sidecar left without its image still holds the name.
         fs::write(first.with_file_name("Orphan.annotations.json"), "{}").unwrap();
 
         assert!(matches!(
@@ -4408,7 +3967,6 @@ mod tests {
         assert!(second.is_file());
         assert_eq!(library.get(shot.id).unwrap().path, shot.path);
         assert_eq!(library.get(other.id).unwrap().path, other.path);
-        // Names that only look like reserved ones are fine.
         assert_eq!(
             library.rename(shot.id, "Console").unwrap().file_name,
             "Console.png"
@@ -4438,8 +3996,6 @@ mod tests {
         fs::write(capture::annotations_path(&png), "{}").unwrap();
         let mut library = Library::open_in_memory().unwrap();
         let shot = library.add_capture(&png).unwrap();
-        // 80 characters of 3 bytes: "<name>.png" fits in 255 bytes, but
-        // "<name>.annotations.json" does not.
         let name = "\u{8a9e}".repeat(80);
         assert!(format!("{name}.png").len() <= MAX_NAME_BYTES);
 
@@ -4451,7 +4007,6 @@ mod tests {
         assert!(capture::meta_path(&png).is_file());
         assert!(capture::annotations_path(&png).is_file());
         assert_eq!(library.get(shot.id).unwrap().path, shot.path);
-        // A shorter multibyte name is fine, sidecars and all.
         let renamed = library.rename(shot.id, &"\u{8a9e}".repeat(20)).unwrap();
         assert!(capture::annotations_path(&renamed.path).is_file());
     }
@@ -4575,8 +4130,6 @@ mod tests {
     #[test]
     fn trash_moves_the_file_and_sidecars_deletes_the_thumbnail_and_drops_the_row() {
         let dir = TempDir::new().unwrap();
-        // The library stores canonical paths: on macOS the temporary folder
-        // is under /var, a link to /private/var.
         let folder = dir.path().canonicalize().unwrap();
         let png = shoot(&folder, 1, (4, 4));
         fs::write(capture::annotations_path(&png), "{}").unwrap();
@@ -4664,7 +4217,6 @@ mod tests {
             &Rgba([10, 20, 30, 255]),
             "WebP is lossless"
         );
-        // Nothing is left beside the exports.
         let mut names: Vec<String> = fs::read_dir(&out)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -4742,7 +4294,6 @@ mod tests {
         let thumbnail = fs::read(&shot.thumb_path).unwrap();
 
         assert!(export_shot(&shot, &png).is_err());
-        // Another spelling of the same file.
         let spelled = png
             .parent()
             .unwrap()

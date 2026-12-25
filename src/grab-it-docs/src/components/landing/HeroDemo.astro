@@ -1,13 +1,4 @@
 ---
-// The hero's demo: one first run of the app, drawn in HTML and played from a
-// single timeline (hero/timeline.ts). PrtSc, a drag around a chart, let go, the
-// capture lifts off the screen into the Quick Access card, Annotate flies it
-// into the editor, an arrow is drawn and Copy lifts the result free. The
-// pointer drives the selection and the arrow, so it stays on them. It always
-// plays; under Reduce Motion it stays face-on. The steps below it are a quiet
-// caption line: four names on a hairline track that fills as each one plays.
-// Without JavaScript the scene shows its poster: the editor with the finished
-// arrow.
 import { sceneHTML } from './hero/scene';
 import './hero/scene.css';
 
@@ -87,7 +78,6 @@ const steps = ['Press PrtSc, drag', "Let go: it's copied", 'Annotate an arrow', 
 		cursor: pointer;
 		transition: color 0.4s ease;
 	}
-	/* The hairline track, with the step's progress drawn over it */
 	.gi-hd-steps button::before {
 		content: '';
 		position: absolute;

@@ -1,13 +1,3 @@
-//! Global hotkeys for the captures, the two capture tools and the library.
-//!
-//! The defaults are Ctrl+Alt+PrintScreen for Capture & record…, PrintScreen,
-//! Alt+PrintScreen and Ctrl+PrintScreen for region, window and screen,
-//! Shift+PrintScreen to capture text, Ctrl+Shift+PrintScreen to pick a colour
-//! Alt+Shift+PrintScreen to open the library and Ctrl+Alt+Shift+PrintScreen
-//! for step capture; on macOS Cmd+Shift+A, Cmd+Shift+2, Cmd+Shift+W,
-//! Cmd+Shift+F, Cmd+Shift+1, Cmd+Shift+9, Cmd+Shift+0 and Cmd+Shift+8. On Wayland they are bound through the GlobalShortcuts portal
-//! (see `portal.rs`), since apps cannot grab keys there themselves.
-
 use std::{
     collections::BTreeMap,
     str::FromStr,
@@ -32,28 +22,19 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Hotkeys {
-    /// Opens the overlay with a toolbar offering every capture mode.
     pub all_in_one: String,
     pub region: String,
     pub window: String,
     pub screen: String,
-    /// Reads the text in a region and copies it.
     pub text: String,
-    /// Copies the colour under the pointer.
     pub colour: String,
-    /// Opens the Grab-it window on the library.
     pub library: String,
-    /// Starts a step capture, or stops it and opens its guide. Settings
-    /// from before step capture get the default.
     #[serde(default = "default_steps")]
     pub steps: String,
-    /// Scrolling capture. Empty by default, and allowed to stay empty, which
-    /// registers nothing; settings from before it load as empty.
     #[serde(default)]
     pub scroll: String,
 }
 
-/// The step capture hotkey's default.
 pub fn default_steps() -> String {
     if cfg!(target_os = "macos") {
         "Cmd+Shift+8".into()
@@ -62,20 +43,16 @@ pub fn default_steps() -> String {
     }
 }
 
-/// What a hotkey does: start a capture or capture tool, or open the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyAction {
     Capture(Action),
     Library,
 }
 
-/// Does what a hotkey press asks. Never blocks the caller.
 pub fn run(app: &AppHandle, action: HotkeyAction) {
     match action {
         HotkeyAction::Capture(action) => actions::start_from_hotkey(app, action),
         HotkeyAction::Library => {
-            // Off the calling thread: creating a window from inside an event
-            // handler can deadlock.
             let app = app.clone();
             std::thread::spawn(move || {
                 if let Err(err) = crate::windows::show_library(&app) {
@@ -117,7 +94,6 @@ impl Default for Hotkeys {
 }
 
 impl Hotkeys {
-    /// Each hotkey with what it does and its name in Settings.
     pub fn entries(&self) -> [(HotkeyAction, &'static str, &str); 9] {
         use HotkeyAction::{Capture, Library};
         [
@@ -145,7 +121,6 @@ impl Hotkeys {
         ]
     }
 
-    /// Trims every hotkey and checks it parses and is not used twice.
     pub fn validated(&self) -> Result<Hotkeys, String> {
         let trimmed = Hotkeys {
             all_in_one: self.all_in_one.trim().to_owned(),
@@ -177,15 +152,11 @@ impl Hotkeys {
     }
 }
 
-/// The registered hotkeys and what each one starts.
 #[derive(Default)]
 pub struct HotkeyState {
     bound: Mutex<Vec<(Shortcut, HotkeyAction)>>,
     labels: Mutex<BindingLabels>,
-    /// Set while Settings records a hotkey, so pressing a current hotkey
-    /// there records it instead of starting a capture.
     paused: AtomicBool,
-    /// Set while a scrolling capture runs: Esc is registered to cancel it.
     escape: AtomicBool,
 }
 
@@ -195,11 +166,9 @@ impl HotkeyState {
     }
 }
 
-/// Platform-formatted shortcuts accepted by the system, keyed like Hotkeys.
 pub type BindingLabels = BTreeMap<String, String>;
 
 impl HotkeyAction {
-    /// Hotkeys that have none by default and register nothing when empty.
     pub fn may_be_empty(self) -> bool {
         self == Self::Capture(Action::Scroll)
     }
@@ -281,10 +250,6 @@ fn is_paused(app: &AppHandle) -> bool {
         .is_some_and(|state| state.paused.load(Ordering::SeqCst))
 }
 
-/// Stops the hotkeys from starting captures while Settings records one.
-///
-/// Outside Wayland the shortcuts are unregistered too, since the system
-/// would otherwise keep the keys from ever reaching the Settings window.
 pub fn pause(app: &AppHandle) {
     let Some(state) = app.try_state::<HotkeyState>() else {
         return;
@@ -304,20 +269,14 @@ pub fn pause(app: &AppHandle) {
     restore_escape(app);
 }
 
-/// Esc, which cancels a running scrolling capture.
 fn escape() -> Shortcut {
     Shortcut::new(None, Code::Escape)
 }
 
-/// The global-shortcut plugin, when it is running; the IPC tests have none.
 fn shortcuts(app: &AppHandle) -> Option<tauri::State<'_, GlobalShortcut<crate::rt::Rt>>> {
     app.try_state::<GlobalShortcut<crate::rt::Rt>>()
 }
 
-/// Runs `task` on the main thread, where [`apply`] and [`pause`] run and
-/// the plugin registers shortcuts, so holding, releasing and restoring Esc
-/// never interleave: each reads the flag and changes the registration in
-/// one step.
 fn on_main(app: &AppHandle, task: impl FnOnce(&AppHandle) + Send + 'static) {
     let handle = app.clone();
     if let Err(err) = app.run_on_main_thread(move || task(&handle)) {
@@ -325,24 +284,18 @@ fn on_main(app: &AppHandle, task: impl FnOnce(&AppHandle) + Send + 'static) {
     }
 }
 
-/// Marks Esc as held by a running scrolling capture.
 fn hold(state: &HotkeyState) {
     state.escape.store(true, Ordering::SeqCst);
 }
 
-/// Marks Esc as released; true when a capture held it.
 fn release(state: &HotkeyState) -> bool {
     state.escape.swap(false, Ordering::SeqCst)
 }
 
-/// Whether a running scrolling capture holds Esc.
 fn held(state: &HotkeyState) -> bool {
     state.escape.load(Ordering::SeqCst)
 }
 
-/// Registers Esc to cancel the scrolling capture that is starting. Its bar
-/// never takes the focus, so the key would otherwise go to the page being
-/// captured. A failure is logged: the bar's Cancel still works.
 pub fn hold_escape(app: &AppHandle) {
     on_main(app, |app| {
         let Some(state) = app.try_state::<HotkeyState>() else {
@@ -353,9 +306,6 @@ pub fn hold_escape(app: &AppHandle) {
     });
 }
 
-/// Releases Esc once the scrolling capture has ended, however it ended.
-/// Queued on the main thread after any earlier hold, so a release never
-/// undoes the next capture's Esc.
 pub fn release_escape(app: &AppHandle) {
     on_main(app, |app| {
         let Some(state) = app.try_state::<HotkeyState>() else {
@@ -373,9 +323,6 @@ pub fn release_escape(app: &AppHandle) {
     });
 }
 
-/// Registers Esc again after every hotkey was unregistered, while a
-/// scrolling capture still runs. Queued on the main thread, so it sees a
-/// release that happened while the hotkeys were being replaced.
 fn restore_escape(app: &AppHandle) {
     on_main(app, |app| {
         if app
@@ -403,7 +350,6 @@ fn register_escape(app: &AppHandle) {
     }
 }
 
-/// Undoes [`pause`], registering the saved hotkeys again.
 pub fn resume(app: &AppHandle) {
     let Some(state) = app.try_state::<HotkeyState>() else {
         return;
@@ -436,14 +382,12 @@ pub fn resume_hotkeys(app: AppHandle) {
     resume(&app);
 }
 
-/// The global-shortcut plugin, dispatching presses to captures.
 pub fn plugin() -> TauriPlugin {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, shortcut, event| {
             if event.state != ShortcutState::Pressed {
                 return;
             }
-            // Esc is only registered while a scrolling capture runs.
             if *shortcut == escape() {
                 crate::scroll::cancel_running(app);
                 return;
@@ -465,8 +409,6 @@ pub fn plugin() -> TauriPlugin {
         .build()
 }
 
-/// Replaces the registered hotkeys. Returns one message per hotkey that
-/// could not be registered, for example because another app holds it.
 pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
@@ -512,9 +454,6 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     problems
 }
 
-/// Registers the hotkeys at startup: through the portal on Wayland, else
-/// through the global-shortcut plugin. Failures are logged; the tray still
-/// starts every capture.
 pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
@@ -549,13 +488,11 @@ mod tests {
     fn esc_is_held_only_while_a_scrolling_capture_runs() {
         let state = HotkeyState::default();
         assert!(!held(&state));
-        // Nothing to release before a capture holds it.
         assert!(!release(&state));
         hold(&state);
         assert!(held(&state));
         assert!(release(&state));
         assert!(!held(&state));
-        // A second release, from a session that already ended, does nothing.
         assert!(!release(&state));
     }
 
@@ -619,7 +556,6 @@ mod tests {
             ..Hotkeys::default()
         };
         assert_eq!(blank.validated().unwrap().scroll, "");
-        // Settings from before scrolling capture load with it empty.
         let mut old = serde_json::to_value(Hotkeys::default()).unwrap();
         old.as_object_mut().unwrap().remove("scroll");
         let loaded: Hotkeys = serde_json::from_value(old).unwrap();

@@ -1,0 +1,211 @@
+# Video editor
+
+The window that plays an MP4 recording, edits it on a timeline (trims, clips, tracks, zooms, captions, a backdrop) and exports the result as a new MP4 beside it. The recording itself is never written. GIFs have no editor.
+
+Related docs: [recording](recording.md) for how the MP4 and its pointer and sound sidecars are made, [image editor](image-editor.md) for the backdrop, [releases](../releases.md) for where ffmpeg comes from, and [saved data](../standards/saved-data.md) for the compatibility rules every sidecar follows.
+
+## Files
+
+Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/src/recording/`.
+
+| Path | What it owns |
+| --- | --- |
+| `recording_editor.rs` | Which recording each window shows, the `grab-it-video` scheme, the edits sidecar, sound sources, export, subtitle files |
+| `zoom.rs` | The zoomed view at a moment, pointer smoothing, drawing a view for export |
+| `recording_suggest.rs` | Pauses in a recording's sound, and short auditions |
+| `waveform.rs` | Peaks for the waveform lanes, and their cache |
+| `transcribe.rs` | The Whisper model, transcription and the transcript sidecar |
+| `ffmpeg.rs` | Running and probing ffmpeg, the H.264 encoder (`Video`), the shared sound filters |
+| `RecordingEditor.tsx` | All editor state, the undo history, playback and export |
+| `api.ts` | Calls to Rust and the export plan's types |
+| `edits.ts` | Reading and writing the edits sidecar |
+| `clips.ts` | The sequence of clips and gaps, and conversion between sequence and recording time |
+| `tracks.ts` | Tracks, links, ripple edits, snapping and the flattened picture |
+| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts` | The logic of each feature, without React |
+| `Timeline.tsx` and the `*Track.tsx`, `TrackRows.tsx`, `WaveformLanes.tsx` rows | The timeline and the rows it scrolls |
+| `RecordingVideo.tsx`, `TrackAudio.tsx` | The preview's video players and its separate sound |
+
+## Windows and file access
+
+- `windows::show_recording_editor` opens one window per recording (`recording-<n>`, route `#/recording`) and focuses the existing one if the recording is already open. `RecordingEditorState::register` must run before the webview is built, because the page asks for its recording as soon as it loads.
+- Registration keeps the canonical recordings root the window opened with. Every later request resolves against that root, so the editor keeps working for a recording from an earlier save folder, or after the setting changes.
+- `allowed_video` is the security boundary for the scheme and every command that takes a recording. It canonicalises both paths and accepts only an MP4 directly in the root or in a direct `YYYY-MM` folder. Do not open a path from the page without it.
+- A **source** names a recording within the root: `name.mp4`, or `YYYY-MM/name.mp4` with a forward slash on every platform.
+- `recording_export`, `recording_audition` and `recording_waveform` carry raw bytes, so they are byte commands typed by hand in `api.ts`. The rest are in the generated bindings.
+
+### Playing the recording
+
+- The page plays from `grab-it-video://localhost/<encoded path>` (`http://grab-it-video.localhost/…` on Windows). `serve_video` caps open-ended ranges, and requests without a range, at 4 MB (`MAX_CHUNK`), so a long recording is never read into memory whole.
+- WebKitGTK's player loads only `http`, `https` and `blob:` URLs. On Linux (`playsFromBlob`) the page therefore fetches the whole file a range at a time (`fetchRecording`) and plays a blob. This needs the scheme's CORS preflight and its exposed `Content-Range` header.
+- On macOS `lib.rs` replies on the main thread. WebKit raises an exception that quits the app when a reply made on another thread reaches a request the player has cancelled, which it often does on play and seek.
+- The preview keeps one `RecordingVideo` for each recording and leaves it mounted, paused and hidden while another is on show. WebKitGTK does not reliably show a recording again in a new element or from a new URL. For the same reason the players are rendered in sorted order, because moving a playing element in the DOM can reset its pipeline, and `.recording-video[hidden]` uses `visibility` rather than `display: none`.
+
+## Edits sidecar
+
+`<name>.edits.json` holds every edit and is written as each change is committed. `recording_info` refuses a version it does not know, so the recording does not open and the sidecar is not overwritten. If Rust accepts the file but `parseEdits` cannot, the page opens read-only.
+
+A sidecar that uses everything looks like this:
+
+```json
+{
+  "version": 6,
+  "tracks": [
+    { "id": "video-1", "name": "Video 1", "kind": "video", "clips": [
+      { "id": "own", "source": "2026-03/2026-03-07 09-05-01.mp4", "startMs": 1250, "endMs": 9500, "link": "l1" },
+      { "id": "g1", "gapMs": 1500 },
+      { "id": "c2", "source": "2026-04/2026-04-08 14-20-11.mp4", "startMs": 0, "endMs": 4000 }
+    ] },
+    { "id": "audio-1", "name": "Audio 1", "kind": "audio", "locked": true, "clips": [
+      { "id": "s1", "source": "2026-03/2026-03-07 09-05-01.mp4", "startMs": 1250, "endMs": 9500, "atMs": 0, "link": "l1" }
+    ] }
+  ],
+  "backdrop": { "fill": "ocean", "padding": 64, "radius": 36, "radiusUnit": "pt", "shadow": true, "aspect": "9:16" },
+  "zooms": [
+    { "id": "z1", "startMs": 2000, "endMs": 4500, "scale": 2, "focus": { "kind": "area", "x": 0.25, "y": 0.4 } },
+    { "id": "z2", "source": "2026-04/2026-04-08 14-20-11.mp4", "startMs": 500, "endMs": 2500, "scale": 1.5, "focus": { "kind": "cursor" } }
+  ],
+  "removeNoise": true,
+  "captions": {
+    "burnIn": true,
+    "style": { "look": "outline", "size": "large", "position": "top" },
+    "cues": [{ "id": "q1", "startMs": 1300, "endMs": 2600, "text": "Click Save." }]
+  }
+}
+```
+
+Exactly one of these holds the sequence:
+
+- **`trim`** `{startMs, endMs}`: one clip of the sidecar's own recording. It is absent when the whole recording is kept.
+- **`clips`**: several clips and gaps, in the shape Video 1's clips have above but without `link`.
+- **`tracks`**: every track, top first. Video 1 (`video-1`) holds the sequence in order. Other tracks place each clip at `atMs` in sequence time, never overlapping on one track.
+
+The remaining fields:
+
+- `backdrop` is the image editor's. Its `aspect` is the export's shape.
+- `zooms` and `captions.cues` are in their recording's time, not the sequence's, so they move with their clip. `source` is absent for the sidecar's own recording. One that lies outside every clip stays saved but hidden.
+- `removeNoise` is absent until the user changes it. The export then follows how the opened recording was made.
+- `captions.style` is absent for the default look (Box, Medium, Bottom).
+
+Rules for changing it:
+
+- `versionForEdits` writes the lowest version that can hold the edits, so older builds keep reading the sidecars they can. `trim` alone needs 1, `clips` 2, a gap 3, a `YYYY-MM/` source on a clip or zoom 4, cues 5 (`CAPTIONS_VERSION`) and `tracks` 6 (`TRACKS_VERSION`). The constants are in both `edits.ts` and `recording_editor.rs`; change them together.
+- `withTimeline` writes `tracks` only when the timeline differs from the one its sequence would load as (`needsTracks`): an extra track, a clip that is unlinked or out of line, a lock or a rename.
+- The page drops zooms, tracks and clips it does not understand. `validate_edits` in Rust checks only that `tracks` and `zooms` are lists, but refuses the whole file for a malformed entry in `clips` or `captions.cues`.
+- `clips` and `tracks` name files. Renaming a recording moves its sidecar but does not rewrite any `source` that names it, in its own sidecar or another's.
+
+## Timeline model
+
+- Sequence time starts each clip at the sum of the earlier clips' kept lengths. Convert with `toSource` and `toSequence`, address media by source and milliseconds, and address clips by id.
+- The timeline has two time bases. One clip of the opened recording, with no other video track in use, shows the recording's own time with trim handles (`isJoined` is false). Anything else shows sequence time. `positionIn`, `timelineMs` and `spanOf` in `RecordingEditor.tsx` handle both.
+- In memory a gap is a `Clip` with `gap: true`, an empty `source`, and its length in `endMs`. Neighbouring gaps merge, and the merged gap keeps the first one's id (`movedIndex` allows for this).
+- A sequence always keeps at least one clip that plays a recording, and trims and splits leave at least 500 ms (`MIN_CLIP_MS`), or all of a shorter recording.
+- The opened recording sets the output size, the video box and the frame rate, whatever the order of clips. Other recordings are fitted inside that box with black bars (`fitInside`).
+- Every edit is one undo entry and one save, made through `commitEdits`. Drags work on drafts and commit when the pointer is let go.
+
+### Tracks and links
+
+- In memory the sequence is `RecordingEdits.clips`, and Video 1's entry in `tracks` holds no clips. Video 1 and Audio 1 always exist.
+- A recording's sound is a clip on an audio track, linked to its picture. A sidecar without `tracks` loads with one such clip on Audio 1 for each clip that has sound (`defaultTimeline`).
+- Clips that share a `link` move, trim, split, duplicate and delete together. Edits made with the sequence helpers in `clips.ts` must go through `reconcile`, which makes linked sound follow its picture and returns null if that would overlap another clip.
+- `linkClips` lines a group up with its Video 1 clip, or with its earliest clip when none is on Video 1. A clip linked to Video 1 cannot be dragged along its own track until it is unlinked (`moveInTime`).
+- `cutSpan` removes a stretch from every track and closes the space. Ripple delete and Suggest edits both use it. It refuses to cut into a clip that is not linked to the picture being removed, or to change a locked track.
+- Moving the trim start of a lone recording shifts its unlinked sound the other way (`shiftUnlinked`), so the sound stays at the same moment of the recording.
+- A lock also protects a track from edits made through links: if one clip in a group is locked or too short to split, the whole group is left alone.
+- A moved clip must start at least 100 ms before the end of the output (`END_MARGIN_MS`), so it stays in sight.
+
+### The picture
+
+- At each moment the highest video track with a clip there shows, filling the box. Where there is none, the picture is a gap. `flattenPicture` turns the video tracks into one sequence ending with the last video clip, and both the preview and the export use it.
+- Flattening can produce pieces shorter than any edit allows, down to less than a frame.
+- A zoom shows only on the first piece that holds it (`zoomOwners`), so an edit that would move it to an earlier piece is refused. A cue shows in every Video 1 clip that plays its time.
+
+## Preview playback
+
+- The preview plays the MP4 as recorded. **Remove background noise** changes only the export.
+- A `requestAnimationFrame` loop moves the playhead. At a cut it seeks the next clip's player and carries on. Over a gap the players pause and the playhead runs on `performance.now`.
+- `pendingRef` holds a seek for a recording that has not loaded, including whether to play afterwards. Pausing must clear its `play` flag, or playback starts by itself once the file loads. `throughGapRef` and `handingOn` stop the `pause` events caused by a gap or a cut from being read as the user pausing.
+- When the sound differs from the default arrangement (`needsTracks`), the videos are muted and `TrackAudio` plays each audio clip in its own element. It nudges the playback rate for a drift under 0.15 s and seeks beyond that. On Linux clips of one recording share one blob.
+
+## Timeline zoom
+
+- The zoom is kept as pixels a second (`TimelineScale`; null fits the timeline), not as a multiple of fit. A drag that changes the timeline's length then leaves everything under the pointer in place. Only a zoom the user chooses is anchored, to the pointer or the playhead.
+- While a pointer is held, `.timeline-hold` keeps the scroller at its width from the press, and following the playhead waits. Otherwise the browser would pull the scroll offset back from under the pointer.
+- The wheel listener is not passive, because it must stop the page from zooming. It takes one step per 100 px, so a trackpad's stream of small deltas does not run to the limit.
+- Rows measure their own box to find a time, so they work at any zoom. Anything inside `.timeline-scroll` that must stay on screen needs `position: sticky; left: 12px`, the scroller's padding (`SIDE_PAD`). `var(--timeline-view)` is the visible track's width.
+- Rows that draw only what is visible use the `track` range from `onViewChange`, which allows for the side padding.
+
+## Zooms
+
+- `viewAt` in `zooms.ts` and `zoom::view_at` must give the same result, or the export stops matching the preview. That covers the 0.3 s ease (half the zoom each when it is shorter than 0.6 s), the smoothstep, growth as `scale ^ strength`, and holding the view inside the frame. Zooms on one recording never overlap.
+- **Follow cursor** needs `<name>.cursor.json`. Rust smooths the path once (`CursorPath::load`) and gives the page the same points, rounded, that the export uses. The filter runs forward and then backward with a 0.25 s time constant, so the view neither lags nor leads.
+- The export decodes frames as large as the deepest zoom needs, up to the recording's own size (`ExportClip::decode_size`). `draw_view` averages up to 4×4 samples a pixel when it shrinks a frame, so fine text does not shimmer.
+
+## Sound sources
+
+`audio_sources` lists where each source of a recording's sound can be read. Waveforms, transcription and Suggest edits build on it; the export uses `kept_sound`, which comes from the same list.
+
+| What the recording has | Sources |
+| --- | --- |
+| `audio` in `<name>.cursor.json`, and the sound sidecar `<name>.sound.m4a` | One for each entry, at the same stream number in the sidecar |
+| `audio`, but no sound sidecar | The MP4's one track: the single entry, or `mixed` when there are two |
+| No readable `audio` (an older recording) | `mixed` if ffmpeg finds a sound stream in the MP4, otherwise none. None before ffmpeg is ready |
+
+- A joined recording that cannot be probed yet, because ffmpeg is not ready, is taken to have sound (`hasAudio`), even when its list of sources is empty.
+- The microphone can be edited apart from system sound only when it is `a:0` of the sound sidecar (`kept_sound`). System sound is then `a:1`. Both are unfiltered.
+- `sound_from` picks what the export reads for each clip. It uses the MP4's track when that already matches `removeNoise`, or when there is no separate microphone, and mixes the kept sound again otherwise. Removing noise uses the bundled model and changes only the microphone. If the model is missing, the export fails before it encodes anything.
+- `push_clip_sound` builds the filter graph for both the export and the auditions, so an audition sounds as the export will. It trims before it removes noise, so only the kept stretch goes through the model.
+
+## Export
+
+The page sends an `ExportPlan` as URI-encoded JSON in the `x-recording-export` header. The body holds the backdrop PNG, the mask PNG and then the overlays' PNGs, joined together with their lengths in the plan. Both sides of this format are written by hand (`api.ts` and `recording_editor.rs`).
+
+1. The page lays the video out (`recordingLayout`: at most 1920 px on the longer side, and even both ways as H.264 needs) and paints the backdrop and the rounded-corner mask at that size. A transparent fill exports as black, because the video has no transparency.
+2. Rust resolves and probes every recording, then settles each clip's sound, before the minutes of encoding begin.
+3. ffmpeg decodes each clip in turn to raw RGBA. Each frame is cut to its zoom, placed in the video box, laid over the backdrop through the mask (`Composer`), covered by the overlays, and piped into one encoder at the quality set for recordings.
+4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. It joins the Library and shows in Quick Access.
+
+Points to preserve:
+
+- The frame rate is the pointer sidecar's, then the MP4's own as ffmpeg reports it (an earlier export has no sidecar), then 30.
+- Frames are counted by rounding the cumulative boundaries (`frames_until`), never each clip's length, so many short pieces do not push the picture out of step with the sound and captions. A piece shorter than a frame shows only if a frame time falls inside it.
+- Decoding keeps the frames before the cut (`-noaccurate_seek`), so the filter can sample the one already on screen in a slow recording. Media lengths are saved to the nearest millisecond, so a missing last frame is retried within that rounding. Any other missing frame, or a decoding error, fails the export.
+- Each clip's sound is padded and cut to exactly the clip's length, or later clips would play early. The mux does not use `-shortest`, which could drop a last frame that starts before the cut.
+- When the plan has `audio`, each audio clip is delayed to its place and mixed over silence. Without it, each clip's own sound is joined in order. Mixes are not normalised, so each sound keeps its level.
+- Overlay PNGs are checked from their headers and decoded only while they show, so a long export with many captions does not hold them all in memory. Overlays are general: anything drawn over the finished frame for a time can use them.
+- One export runs per window and per recording. Cancelling sets a flag that is checked between frames and while ffmpeg probes, finishes and muxes. Any failure removes the unfinished files.
+
+## Waveforms
+
+- `recording_waveform` returns one byte for each 10 ms from the start of the file, the loudest sample scaled to 0–255. `audio` is an index into `audio_sources`. Lanes show the sound as recorded, before noise removal.
+- Peaks are cached in `waveforms/` in the app cache folder, under a hash of the sound file's path, length, modified time and stream. The name is taken before the file is read, so a file that changes meanwhile is read again next time.
+- A request made before ffmpeg is ready fails and starts preparing it. The lanes ask again for what failed once ffmpeg reports that it is ready.
+- A lane must redraw only when its clips, peaks, view or height change. `WaveformLanes` keeps its segments' identity by comparing them as JSON, because the editor renders on every frame while playing.
+
+## Suggest edits
+
+- `recording_pauses` runs `silencedetect` on the separate microphone, or else on the MP4's track. A recording with system sound only, or none, has its cuts proposed from the pointer alone. Everything runs on the computer.
+- `MIN_PAUSE_MS` in Rust equals the lowest **Minimum cut** in `suggestions.ts`, so the page can filter without listening again. The threshold range is also in both.
+- When a recording has a pointer track, a pause counts only while the pointer is still. This uses the pointer as recorded (`CursorPath::load_recorded`). The smoothed path comes to rest well after the pointer stops and leaves before it moves, which would lose short pauses.
+- A proposal carries the id of the clip it was made on (`clipId`), so a duplicated clip is cut where it was proposed. Proposals are made only on stretches the saved sequence still plays.
+- While a preview of the cuts is on, `commitEdits` refuses every edit and Export is off, so an unapproved cut is never saved. **Apply** is one undo entry. Leave a preview through `endSuggestPreview`, which also stops playback, so the sequence without the cuts never starts playing by itself.
+- Answers can come back late. The panel numbers its listen and audition requests and drops any that the threshold or the chosen cut has moved on from.
+- Auditions are at most 30 seconds. **Cleaned** is refused when the microphone is not kept apart.
+
+## Transcription
+
+- Transcription runs on the computer with Whisper base through `rten`, following `rten-examples`' Whisper example. It hears the same sound Suggest edits does (`pause_source`). The only network request is the model download from Hugging Face, about 290 MB, at a pinned revision with a SHA-256 for each file.
+- Recordings with nothing above −50 dBFS, or with no microphone or mixed sound, get an empty transcript without the model being downloaded or run. Whisper invents text over silence ("Thank you."), so segments without sound are dropped too.
+- The model is kept in `whisper-models/` in the app data folder. A file counts as present at its pinned size. If the model fails to load because a file is damaged (`LoadFailure::damaged`), the files are deleted and the next run downloads them. Other load errors delete nothing, so a lasting bug does not download 290 MB each time.
+- Each download writes its own `.part-<pid>-<n>` file, because two windows can download at once. Cleaning up old parts holds the `ACTIVE_PARTS` lock for the whole walk, so it cannot delete one that has just started.
+- The pinned `tokenizer.json` lacks the `ignore_merges` field that `rten-text` requires. It is filled in in memory; the file on disk must keep matching its checksum.
+- Whisper's times are coarse, and its word times often collapse onto one instant. `place_words` gives every word some time inside its segment, and `fit_to_voice` then shrinks the segment to the voice in it. Voice is judged against about 30 s of the sound around it, so neither a loud knock elsewhere nor steady hiss misleads it. `timedWords` in `captions.ts` repeats the placing for transcripts saved before Rust did it.
+- The result is written to `<name>.transcript.json`, whose format is in [saved data](../standards/saved-data.md). The page reads a saved transcript, even an empty one, in preference to running Whisper again. Editing captions never changes it.
+- Cancelling sets the window's flag, which is checked between tokens, windows and download chunks. Recordings already finished keep their new cues.
+
+## Captions
+
+- `cuesFromTranscript` splits segments into cues of at most two 42-character lines and 6 s, and ends a cue at 200 ms of quiet. Transcribing again replaces the cues, after a confirmation.
+- `paintCue` draws both the preview and the PNGs the export burns in, so they match. Paint captions nowhere else. Font size follows the smaller of the height and 9/16 of the width, so narrow videos get smaller text, and `fitCueLines` steps the size down before it uses a third line.
+- Text is measured and broken by grapheme, never inside an emoji or a combining sequence. Scripts written without spaces are split by character, in both `is_unspaced` and `UNSPACED`.
+- Cues follow Video 1's picture. When sound is moved on its own track, its captions stay with the picture.
+- **Save subtitles…** writes SRT or WebVTT, chosen by the extension, in the exported sequence's time. It wraps at 42 characters rather than the measured width, because players size subtitles themselves. `-->` is shortened in SRT text, `&`, `<` and `>` are escaped in WebVTT, and blank lines are dropped, since each would break the file. It does not depend on **Burn in captions**.

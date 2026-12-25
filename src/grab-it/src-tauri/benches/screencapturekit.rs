@@ -1,12 +1,8 @@
-//! Decoding IOSurface-backed BGRA frames from ScreenCaptureKit into packed
-//! RGBA images, at 1080p recording size and 5K Retina screen-freeze size.
-
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use grab_it_lib::bench::bgra_rows_to_rgba;
 
-/// Builds a BGRA buffer with rows padded to a 64-byte IOSurface alignment.
 fn padded_bgra(width: u32, height: u32) -> (Vec<u8>, usize) {
     let row_bytes = width as usize * 4;
     let pitch = row_bytes.next_multiple_of(64);

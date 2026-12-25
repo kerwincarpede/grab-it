@@ -1,5 +1,3 @@
-# Per-phase medians from a bench log: fps, misses, and CPU of WindowServer /
-# WebKit GPU process / app during hover (2.9 s) and drag (3.0 s).
 import json, re, sys, statistics as st
 for log in sys.argv[1:]:
     runs = []; cur = None; pending = None

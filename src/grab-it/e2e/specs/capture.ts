@@ -17,22 +17,12 @@ import {
 } from "../support/app";
 import { currentSandbox } from "../support/sandbox";
 
-/** The parts of `<name>.meta.json` these specs check. Mirrors `CaptureMeta` in src-tauri/src/capture.rs. */
 interface Meta {
   mode: string;
   width: number;
   height: number;
 }
 
-/**
- * e2e/fixtures/screen.png is 960 × 540. With the e2e feature, screen.rs
- * stretches it over each monitor, so a screen of W × H physical pixels
- * shows fixture pixel (x × 960 / W, y × 540 / H) at screen pixel (x, y):
- * half of it on the suite's 1920 × 1080 Xvfb, but Windows runners and
- * local displays have other sizes, so the specs measure the screen. Each
- * point below sits at least 20 fixture pixels inside its area, clear of
- * the blending the resize does at colour edges.
- */
 const FIXTURE = { width: 960, height: 540 };
 const BACKGROUND: Rgb = [36, 41, 51];
 const TITLE_BAR: Rgb = [63, 81, 181];
@@ -42,7 +32,6 @@ const GREEN: Rgb = [67, 160, 71];
 const BLUE: Rgb = [30, 136, 229];
 const YELLOW: Rgb = [253, 216, 53];
 
-/** Fixture points and the colour each shows. */
 const SAMPLES: { at: [number, number]; colour: Rgb; name: string }[] = [
   { at: [50, 50], colour: BACKGROUND, name: "background" },
   { at: [880, 500], colour: BACKGROUND, name: "background" },
@@ -54,12 +43,6 @@ const SAMPLES: { at: [number, number]; colour: Rgb; name: string }[] = [
   { at: [750, 210], colour: YELLOW, name: "yellow swatch" },
 ];
 
-/**
- * The region the region test drags, in fixture pixels: the background,
- * the window's top-left corner and part of the red swatch. Its points sit
- * at least 20 fixture pixels inside the region and inside their area, so
- * they stay there at any screen size.
- */
 const REGION = { left: 60, top: 30, right: 300, bottom: 240 };
 const REGION_SAMPLES: { at: [number, number]; colour: Rgb; name: string }[] = [
   { at: [90, 55], colour: BACKGROUND, name: "background" },
@@ -69,7 +52,6 @@ const REGION_SAMPLES: { at: [number, number]; colour: Rgb; name: string }[] = [
   { at: [240, 215], colour: RED, name: "red swatch" },
 ];
 
-/** The screen in physical pixels and its scale, read in the current window. */
 async function measureScreen(): Promise<{ width: number; height: number; scale: number }> {
   return browser.execute(() => ({
     width: Math.round(window.screen.width * window.devicePixelRatio),
@@ -78,7 +60,6 @@ async function measureScreen(): Promise<{ width: number; height: number; scale: 
   }));
 }
 
-/** Fails with every pixel of `image` that does not show what was expected. */
 function expectPixels(image: DecodedPng, expected: { x: number; y: number; colour: Rgb; name: string }[]): void {
   const wrong = expected
     .map(({ x, y, colour, name }) => ({ x, y, name, colour, actual: image.at(x, y) }))
@@ -93,8 +74,6 @@ describe("Capture", () => {
   it("saves a dragged region as a PNG with its meta.json", async () => {
     await switchToMainWindow();
     const screen = await measureScreen();
-    // Screen pixels per fixture pixel. The overlay fills the screen, so its
-    // CSS pixels are screen pixels divided by the scale.
     const scaleX = screen.width / FIXTURE.width;
     const scaleY = screen.height / FIXTURE.height;
     const toOverlay = (fx: number, fy: number) => ({
@@ -112,13 +91,9 @@ describe("Capture", () => {
     expect(meta.mode).toBe("region");
     const size = pngSize(capture);
     expect({ width: meta.width, height: meta.height }).toEqual(size);
-    // The dragged CSS pixels at the screen's scale, give or take the
-    // snapping to whole image pixels.
     expect(Math.abs(size.width - (to.x - from.x) * screen.scale)).toBeLessThanOrEqual(2);
     expect(Math.abs(size.height - (to.y - from.y) * screen.scale)).toBeLessThanOrEqual(2);
 
-    // Capture pixel (x, y) is the screen pixel that far from where the
-    // drag started, which shows the fixture pixel scaled back from there.
     const image = readPng(capture);
     expectPixels(
       image,
@@ -150,7 +125,6 @@ describe("Capture", () => {
     expect(pngSize(capture)).toEqual(screen);
     expect({ width: meta.width, height: meta.height }).toEqual(screen);
 
-    // The fixture, resized to the screen.
     const image = readPng(capture);
     const scaleX = image.width / FIXTURE.width;
     const scaleY = image.height / FIXTURE.height;

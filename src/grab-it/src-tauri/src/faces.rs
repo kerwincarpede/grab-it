@@ -1,10 +1,3 @@
-//! Face detection in captures, for the editor's Blur private details.
-//!
-//! The [UltraFace](https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB)
-//! RFB-320 model ships with Grab-it as a Tauri resource, in `face-models/`
-//! under the resource directory (from `src-tauri/face-models/`, with its
-//! licence), and runs locally with rten: no capture leaves the computer.
-
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -19,40 +12,23 @@ use tauri::Manager;
 use crate::capture::Rect;
 use crate::rt::AppHandle;
 
-/// Where the model lives, under the resource directory.
 pub const MODELS_DIR: &str = "face-models";
-/// Overrides the models directory, for trying another copy of the model.
 pub const MODELS_DIR_ENV: &str = "GRAB_IT_FACE_MODELS";
-/// The UltraFace RFB-320 model from `models/onnx/` in the UltraFace
-/// repository, upgraded from ONNX opset 9 to 11 and simplified so rten can
-/// load it (see `face-models/LICENSE.md`). Its SHA-256 is pinned in the
-/// tests.
 pub const MODEL: &str = "version-RFB-320.onnx";
-/// The model's input.
 const INPUT_NODE: &str = "input";
-/// The model's class scores, `[1, priors, 2]`: background, then face.
 const SCORES_NODE: &str = "scores";
-/// The model's raw box offsets from its priors, `[1, priors, 4]`, before the
-/// graph decodes them. rten 0.24 panics running the model's own decoding
-/// (an in-place `Mul` on a sliced tensor), so [`decode`] does it here.
 const LOCATIONS_NODE: &str = "460";
-/// How UltraFace scales its box offsets.
 const CENTER_VARIANCE: f32 = 0.1;
 const SIZE_VARIANCE: f32 = 0.2;
 
-/// The model's input size.
 const INPUT_WIDTH: u32 = 320;
 const INPUT_HEIGHT: u32 = 240;
-/// Boxes scoring below this are not faces.
 pub const MIN_SCORE: f32 = 0.7;
-/// Of two boxes overlapping more than this, the lower-scoring one is dropped.
 pub const NMS_IOU: f32 = 0.3;
 
 #[derive(Debug)]
 pub enum FaceError {
-    /// The model could not be loaded.
     Model(String),
-    /// The model failed on the image.
     Engine(String),
 }
 
@@ -69,8 +45,6 @@ impl std::error::Error for FaceError {}
 
 pub type FaceResult<T> = std::result::Result<T, FaceError>;
 
-/// The models directory: `$GRAB_IT_FACE_MODELS` when set, else the model
-/// bundled in `face-models/` under the resource directory.
 pub fn models_dir(resources: &Path) -> PathBuf {
     match std::env::var_os(MODELS_DIR_ENV) {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
@@ -78,7 +52,6 @@ pub fn models_dir(resources: &Path) -> PathBuf {
     }
 }
 
-/// A box the model found, normalised to 0..1 of the image, with its score.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Detection {
     pub x1: f32,
@@ -93,7 +66,6 @@ impl Detection {
         (self.x2 - self.x1).max(0.) * (self.y2 - self.y1).max(0.)
     }
 
-    /// Intersection over union with `other`.
     pub fn iou(&self, other: &Detection) -> f32 {
         let width = (self.x2.min(other.x2) - self.x1.max(other.x1)).max(0.);
         let height = (self.y2.min(other.y2) - self.y1.max(other.y1)).max(0.);
@@ -102,7 +74,6 @@ impl Detection {
         if union <= 0. { 0. } else { overlap / union }
     }
 
-    /// This box in the pixels of an image of `size`, clipped to it.
     pub fn to_rect(self, (width, height): (u32, u32)) -> Rect {
         let (w, h) = (width as f32, height as f32);
         let left = (self.x1.clamp(0., 1.) * w).floor();
@@ -118,9 +89,6 @@ impl Detection {
     }
 }
 
-/// UltraFace RFB-320's prior boxes, `[centre x, centre y, width, height]`
-/// normalised to its input, in the order its outputs list them: per
-/// feature map (strides 8, 16, 32 and 64), row by row, then by size.
 pub fn priors() -> Vec<[f32; 4]> {
     const FEATURE_MAPS: [(u32, u32); 4] = [(40, 30), (20, 15), (10, 8), (5, 4)];
     const MIN_BOXES: [&[f32]; 4] = [
@@ -150,8 +118,6 @@ pub fn priors() -> Vec<[f32; 4]> {
     priors
 }
 
-/// The box the model's `offsets` from `prior` describe, as the UltraFace
-/// graph decodes it.
 pub fn decode(offsets: [f32; 4], prior: [f32; 4], score: f32) -> Detection {
     let [cx, cy, width, height] = prior;
     let centre_x = offsets[0] * CENTER_VARIANCE * width + cx;
@@ -167,8 +133,6 @@ pub fn decode(offsets: [f32; 4], prior: [f32; 4], score: f32) -> Detection {
     }
 }
 
-/// The detections scoring at least [`MIN_SCORE`], best first, without any
-/// overlapping a better one by more than [`NMS_IOU`].
 pub fn suppress(mut detections: Vec<Detection>) -> Vec<Detection> {
     detections.retain(|detection| detection.score >= MIN_SCORE && detection.area() > 0.);
     detections.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -181,20 +145,17 @@ pub fn suppress(mut detections: Vec<Detection>) -> Vec<Detection> {
     kept
 }
 
-/// A loaded face detector.
 pub struct Faces {
     model: Model,
 }
 
 impl Faces {
-    /// Loads the model from `dir`.
     pub fn load(dir: &Path) -> FaceResult<Self> {
         let model = Model::load_file(dir.join(MODEL))
             .map_err(|err| FaceError::Model(format!("{MODEL}: {err}")))?;
         Ok(Self { model })
     }
 
-    /// The faces in `image`, in its pixels, best first.
     pub fn detect(&self, image: &RgbaImage) -> FaceResult<Vec<Rect>> {
         let size = image.dimensions();
         if size.0 == 0 || size.1 == 0 {
@@ -202,7 +163,6 @@ impl Faces {
         }
         let resized =
             image::imageops::resize(image, INPUT_WIDTH, INPUT_HEIGHT, FilterType::Triangle);
-        // NCHW RGB, normalised as UltraFace was trained: (pixel - 127) / 128.
         let mut input =
             NdTensor::<f32, 4>::zeros([1, 3, INPUT_HEIGHT as usize, INPUT_WIDTH as usize]);
         for (x, y, pixel) in resized.enumerate_pixels() {
@@ -244,7 +204,6 @@ impl Faces {
             .enumerate()
             .map(|(i, prior)| {
                 let offsets = [0, 1, 2, 3].map(|k| locations[[0, i, k]]);
-                // Column 0 is the background class, 1 a face.
                 decode(offsets, *prior, scores[[0, i, 1]])
             })
             .collect();
@@ -256,8 +215,6 @@ impl Faces {
     }
 }
 
-/// The detector behind the editor's Blur private details, loaded the first
-/// time it is used and kept.
 pub struct FaceState {
     models: PathBuf,
     engine: Mutex<Option<Arc<Faces>>>,
@@ -272,8 +229,6 @@ impl FaceState {
     }
 }
 
-/// The faces in `image` right now, loading the model first when this is the
-/// first detection since Grab-it started.
 pub fn detect_now(app: &AppHandle, image: &RgbaImage) -> FaceResult<Vec<Rect>> {
     let state = app.state::<FaceState>();
     let engine = {
@@ -298,7 +253,6 @@ mod tests {
     use super::*;
     use std::{fs, sync::OnceLock};
 
-    /// The model as the app bundles it.
     fn bundled_models_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(MODELS_DIR)
     }
@@ -308,9 +262,6 @@ mod tests {
         ENGINE.get_or_init(|| Faces::load(&bundled_models_dir()).expect("load the face model"))
     }
 
-    /// Neil Armstrong's official NASA portrait (1969, public domain),
-    /// downscaled to 320×400: `convert Neil_Armstrong_pose.jpg -resize
-    /// 320x400 -strip -quality 85 face-portrait.jpg`.
     fn portrait() -> RgbaImage {
         image::open(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -322,8 +273,6 @@ mod tests {
         .into_rgba8()
     }
 
-    /// The SHA-256 of the bundled model. Also listed in
-    /// `face-models/LICENSE.md`.
     const MODEL_SHA256: &str = "dc64d1dcc24c426d15a88e27091add475fc201763f866792f3ad09ebaeb0d1dc";
 
     #[test]
@@ -424,7 +373,6 @@ mod tests {
         assert_eq!(priors.len(), 4420);
         assert_eq!(priors[0], [0.0125, 1. / 60., 10. / 320., 10. / 240.]);
         assert_eq!(priors[2][2], 24. / 320.);
-        // The largest boxes are clipped to the input.
         assert_eq!(priors[4419][3], 1.);
     }
 

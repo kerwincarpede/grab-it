@@ -32,7 +32,6 @@ describe("Library", () => {
   });
 
   it("deletes the capture with its sidecars", async () => {
-    // As the editor leaves one once a capture is annotated.
     const annotations = sidecar(capture, "annotations.json");
     fs.writeFileSync(annotations, `${JSON.stringify({ version: 1, shapes: [], crop: null })}\n`);
     const files = [capture, sidecar(capture, "meta.json"), annotations];

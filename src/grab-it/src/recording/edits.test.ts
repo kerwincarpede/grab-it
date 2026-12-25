@@ -64,7 +64,6 @@ describe("recording edits sidecar", () => {
     expect(() => parseEdits({ version: EDITS_VERSION + 1 })).toThrow(EditsError);
     expect(() => parseEdits({ version: 2.5 })).toThrow(EditsError);
     expect(() => parseEdits({ version: 0 })).toThrow(EditsError);
-    // Every version up to the newest is read, what it does not hold skipped.
     for (let version = 1; version <= EDITS_VERSION; version++) expect(parseEdits({ version }).version).toBe(1);
     expect(() => parseEdits("edits")).toThrow(EditsError);
   });
@@ -93,9 +92,7 @@ describe("trimming", () => {
 
   it("never trims shorter than the shortest clip", () => {
     expect(clampTrim({ startMs: 3000, endMs: 3100 }, 12_000)).toEqual({ startMs: 3000, endMs: 3000 + MIN_CLIP_MS });
-    // At the very end, the start gives way.
     expect(clampTrim({ startMs: 11_900, endMs: 12_000 }, 12_000)).toEqual({ startMs: 12_000 - MIN_CLIP_MS, endMs: 12_000 });
-    // A recording shorter than that is kept whole.
     expect(clampTrim({ startMs: 100, endMs: 200 }, 300)).toEqual({ startMs: 0, endMs: 300 });
   });
 

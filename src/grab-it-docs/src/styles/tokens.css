@@ -1,16 +1,3 @@
-/*
- * Grab-it site tokens, shared by the landing page and the Starlight docs.
- *
- * Accent, text, surface and border colours come from the app's light and dark
- * tokens in src/grab-it/src/App.css. The deeper background, hairlines, glows,
- * the headline gradient and the feature colours are new and only on the site.
- *
- * Dark is the main look. Both pages set data-theme on <html> before the first
- * paint (Starlight's ThemeProvider, or the same script on the landing page), so
- * Starlight's light/dark switch drives both. Without JavaScript, the system
- * setting picks the theme.
- */
-
 :root {
 	color-scheme: dark;
 
@@ -116,7 +103,6 @@
 	--gi-lib-a: rgb(13 143 132 / 8%);
 }
 
-/* No script ran: follow the system setting. Keep in step with the light block. */
 @media (prefers-color-scheme: light) {
 	:root:not([data-theme]) {
 		color-scheme: light;

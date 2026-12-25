@@ -30,7 +30,6 @@ describe("pointer rest", () => {
     let trail = movedTo(EMPTY_TRAIL, { x: 700, y: 600 }, 0);
     trail = movedTo(trail, { x: 760, y: 100 }, REST_MS + 10);
     trail = reachedToolbar(trail, REST_MS + 20);
-    // Lingering over the toolbar, then leaving and coming straight back.
     trail = reachedToolbar(trail, 5 * REST_MS);
     trail = movedTo(trail, { x: 760, y: 120 }, 6 * REST_MS);
     trail = reachedToolbar(trail, 6 * REST_MS + 10);

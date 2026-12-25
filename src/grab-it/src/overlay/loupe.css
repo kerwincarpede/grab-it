@@ -1,9 +1,3 @@
-/*
- * The loupe: the capture overlay's colour picker and the editor's eyedropper.
- * Its panel colours fall back to the overlay's, so it looks the same in a
- * window that does not load overlay.css.
- */
-/* Magnifier: sizes here must match the constants in Loupe.tsx. */
 .overlay-loupe {
   position: absolute;
   top: 0;
@@ -30,11 +24,9 @@
   display: block;
   width: 100%;
   height: 100%;
-  /* One image pixel per canvas pixel, scaled up without smoothing. */
   image-rendering: pixelated;
 }
 
-/* The centre pixel: 8px wide, the seventh of fifteen cells each way. */
 .overlay-loupe-pixel {
   position: absolute;
   top: 56px;

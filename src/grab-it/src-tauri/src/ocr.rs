@@ -1,17 +1,3 @@
-//! OCR of captures: with the system's own recognition where there is one
-//! (Vision on macOS, see [`crate::ocr_vision`], and Windows.Media.Ocr on
-//! Windows, see [`crate::ocr_windows`]), else with
-//! [ocrs](https://github.com/robertknight/ocrs), which is also the fallback
-//! when the system's engine fails.
-//!
-//! The two ocrs models ship with Grab-it as Tauri resources, in
-//! `ocr-models/` under the resource directory (from `src-tauri/ocr-models/`,
-//! with their licence). One background thread reads the text of every
-//! capture waiting for OCR, newest first and one at a time, and stores it in
-//! the library, where the full-text index picks it up. The values of any QR
-//! codes or barcodes in a capture are stored after its text (see
-//! [`with_codes`]), so search finds them too.
-
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
@@ -37,28 +23,16 @@ use crate::{
     library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState},
 };
 
-/// Where the models live, under the resource directory. Earlier versions
-/// downloaded them into a folder of the same name under the app data
-/// directory; [`remove_downloaded_models`] deletes that copy.
 pub const MODELS_DIR: &str = "ocr-models";
-/// Overrides the models directory, for trying other models.
 pub const MODELS_DIR_ENV: &str = "GRAB_IT_OCR_MODELS";
-/// Emitted with an [`OcrStatus`] whenever the OCR queue changes state.
 pub const OCR_STATUS_EVENT: &str = "ocr-status";
 
-/// The ocrs detection and recognition models, unmodified copies of the
-/// ones the ocrs project publishes at
-/// `https://ocrs-models.s3-accelerate.amazonaws.com/<file>`. Their SHA-256
-/// checksums are pinned in the tests.
 pub const MODELS: [&str; 2] = ["text-detection.onnx", "text-recognition.onnx"];
 
 #[derive(Debug)]
 pub enum OcrError {
-    /// A model file could not be loaded.
     Model(String),
-    /// The capture could not be opened.
     Image(image::ImageError),
-    /// ocrs failed on the image.
     Engine(String),
 }
 
@@ -80,15 +54,12 @@ impl From<image::ImageError> for OcrError {
     }
 }
 
-/// ocrs 0.12 reports engine failures as `anyhow::Error`.
 fn engine_error(err: impl fmt::Display) -> OcrError {
     OcrError::Engine(err.to_string())
 }
 
 pub type OcrResult<T> = std::result::Result<T, OcrError>;
 
-/// The models directory: `$GRAB_IT_OCR_MODELS` when set, else the models
-/// bundled in `ocr-models/` under the resource directory.
 pub fn models_dir(resources: &Path) -> PathBuf {
     match std::env::var_os(MODELS_DIR_ENV) {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
@@ -96,10 +67,6 @@ pub fn models_dir(resources: &Path) -> PathBuf {
     }
 }
 
-/// Deletes the models that earlier versions downloaded into `ocr-models/`
-/// under `app_data`, and their unfinished `.part-*` downloads, now that the
-/// app ships its own. The folder itself goes only once it is empty, so
-/// anything else someone put there stays.
 pub fn remove_downloaded_models(app_data: &Path) {
     let dir = app_data.join(MODELS_DIR);
     let Ok(entries) = fs::read_dir(&dir) else {
@@ -124,13 +91,11 @@ pub fn remove_downloaded_models(app_data: &Path) {
     let _ = fs::remove_dir(&dir);
 }
 
-/// A loaded ocrs engine.
 pub struct Ocr {
     engine: OcrEngine,
 }
 
 impl Ocr {
-    /// Loads the models from `dir`.
     pub fn load(dir: &Path) -> OcrResult<Self> {
         let load = |model: &str| {
             Model::load_file(dir.join(model))
@@ -145,18 +110,12 @@ impl Ocr {
         Ok(Self { engine })
     }
 
-    /// The lines of text in a capture file, and the capture itself, for
-    /// [`store_text`] to decode its codes from.
     pub fn read_capture(&self, png: &Path) -> OcrResult<(Vec<OcrLine>, RgbaImage)> {
         let image = image::open(png)?.into_rgba8();
         let lines = self.read_image(&image::DynamicImage::ImageRgba8(image.clone()).into_rgb8())?;
         Ok((lines, image))
     }
 
-    /// The lines of text in an image already in memory, top to bottom, with
-    /// their words and the boxes of both in the image's pixels. Read with
-    /// the system's engine when there is one, else, or when it fails, with
-    /// ocrs.
     pub fn read_image(&self, image: &image::RgbImage) -> OcrResult<Vec<OcrLine>> {
         let system = crate::ocr_vision::read(image)
             .map(|read| ("Vision", read))
@@ -171,7 +130,6 @@ impl Ocr {
         self.read_with_ocrs(image)
     }
 
-    /// [`Ocr::read_image`] with ocrs alone.
     fn read_with_ocrs(&self, image: &image::RgbImage) -> OcrResult<Vec<OcrLine>> {
         let size = image.dimensions();
         let source = ImageSource::from_bytes(image.as_raw(), size).map_err(engine_error)?;
@@ -186,7 +144,6 @@ impl Ocr {
             .flatten()
             .filter_map(|line| {
                 let text = line.to_string().trim().to_owned();
-                // Single characters are mostly noise (icons, borders).
                 (text.chars().count() > 1).then(|| OcrLine {
                     text,
                     rect: clamped(&line, size),
@@ -204,31 +161,23 @@ impl Ocr {
     }
 }
 
-/// A line of text OCR read, with its box and its words. Stored as JSON in
-/// the library's `ocr_words` column; mirrors `OcrLine` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrLine {
     pub text: String,
-    /// The line's axis-aligned box in the image's pixels.
     #[serde(flatten)]
     pub rect: Rect,
     pub words: Vec<OcrWord>,
 }
 
-/// A word in an [`OcrLine`]. Mirrors `OcrWord` in src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrWord {
     pub text: String,
-    /// The word's axis-aligned box in the image's pixels.
     #[serde(flatten)]
     pub rect: Rect,
 }
 
-/// The bounding box of an ocrs line or word, clipped to an image of
-/// `size`: empty, at the nearest edge, when it lies wholly outside.
 fn clamped(item: &impl TextItem, (width, height): (u32, u32)) -> Rect {
     let rect = item.bounding_rect();
     let clamp_x = |x: i32| x.clamp(0, i32::try_from(width).unwrap_or(i32::MAX));
@@ -250,12 +199,6 @@ struct MergedLine {
     on_multi_item_row: bool,
 }
 
-/// The plain text of `lines`, reconstructing layout from bounding boxes when
-/// present: horizontally split same-baseline fragments are rejoined, paragraph
-/// gaps (> 1.5x line height) and column resets emit a blank line, indentation
-/// is reconstructed from line `x` offsets, and malformed ellipses (`…..`) are
-/// normalised to `…`. Lines with `width == 0 || height == 0` are treated as
-/// unboxed and joined with plain newlines.
 pub fn lines_text(lines: &[OcrLine]) -> String {
     if lines.is_empty() {
         return String::new();
@@ -269,8 +212,6 @@ pub fn lines_text(lines: &[OcrLine]) -> String {
             .join("\n");
     }
 
-    // Pass 1: merge horizontally split same-baseline fragments while leaving
-    // spaced controls (buttons, toolbar items) and unboxed lines separate.
     let mut merged: Vec<MergedLine> = Vec::with_capacity(lines.len());
     for line in lines {
         let text = normalise_ellipses(&line.text);
@@ -299,9 +240,6 @@ pub fn lines_text(lines: &[OcrLine]) -> String {
         });
     }
 
-    // Pass 2: mark distinct lines that share a horizontal row (e.g. button
-    // bars) and segment into blocks at paragraph gaps (> 1.5x line height) or
-    // column resets (y jumping upward).
     let mut blocks: Vec<Vec<MergedLine>> = Vec::new();
     let mut current: Vec<MergedLine> = Vec::new();
     for mut line in merged {
@@ -334,7 +272,6 @@ pub fn lines_text(lines: &[OcrLine]) -> String {
         blocks.push(current);
     }
 
-    // Pass 3: reconstruct indentation from x offsets within each block.
     let mut formatted_blocks: Vec<String> = Vec::with_capacity(blocks.len());
     for block in blocks {
         let indent_candidates: Vec<&MergedLine> = block
@@ -383,8 +320,6 @@ pub fn lines_text(lines: &[OcrLine]) -> String {
     formatted_blocks.join("\n\n")
 }
 
-/// Whether `a` and `b` lie on the same visual text baseline (their vertical
-/// spans overlap by at least half the shorter line's height).
 fn same_baseline(a: &Rect, b: &Rect) -> bool {
     let a_bottom = i64::from(a.y) + i64::from(a.height);
     let b_bottom = i64::from(b.y) + i64::from(b.height);
@@ -393,8 +328,6 @@ fn same_baseline(a: &Rect, b: &Rect) -> bool {
     min_h > 0 && overlap * 2 >= min_h
 }
 
-/// Whether `next` is a horizontally split continuation of `prev` on the same
-/// baseline rather than a distinct spaced button or toolbar item.
 fn should_merge_fragments(prev: &Rect, next: &Rect) -> bool {
     if !same_baseline(prev, next) {
         return false;
@@ -409,7 +342,6 @@ fn should_merge_fragments(prev: &Rect, next: &Rect) -> bool {
     gap >= -(avg_h * 0.5) && gap <= avg_h * 1.1
 }
 
-/// Smallest box containing both `a` and `b`.
 fn union_rect(a: Rect, b: Rect) -> Rect {
     let left = a.x.min(b.x);
     let top = a.y.min(b.y);
@@ -423,8 +355,6 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
     }
 }
 
-/// Estimates one character's width in pixels for a block of boxed lines using
-/// the median per-character width of its multi-character lines.
 fn estimate_char_width(lines: &[&MergedLine]) -> Option<f32> {
     let mut widths: Vec<f32> = lines
         .iter()
@@ -450,9 +380,6 @@ fn estimate_char_width(lines: &[&MergedLine]) -> Option<f32> {
     (median.is_finite() && median > 0.0).then_some(median)
 }
 
-/// Collapses malformed ellipsis sequences that mix `…` with extra dots or
-/// ellipses (such as `…..` -> `…`) while leaving plain ASCII `...` and `..`
-/// unchanged.
 fn normalise_ellipses(text: &str) -> String {
     if !text.contains('\u{2026}') {
         return text.to_owned();
@@ -487,10 +414,6 @@ fn normalise_ellipses(text: &str) -> String {
     out
 }
 
-/// `text` with the values of `codes` after it, one per line, as the
-/// library stores a capture's text: search then finds a capture by what
-/// its codes hold, and the Library's Copy text includes them. Just the
-/// values when there is no text, and `text` alone when there are no codes.
 pub fn with_codes(text: &str, codes: &[Code]) -> String {
     let values = codes::values(codes);
     if values.is_empty() {
@@ -502,15 +425,6 @@ pub fn with_codes(text: &str, codes: &[Code]) -> String {
     }
 }
 
-/// Stores `lines`, read from `image`, as the text and word boxes of shot
-/// `id`, then decodes the codes in `image` and, when it holds any, stores
-/// the text again with their values ([`with_codes`]). Returns the text
-/// stored.
-///
-/// The plain text is stored before decoding on purpose: release builds
-/// abort on a panic, so a capture that crashes rxing is by then already
-/// read, and the OCR queue does not pick it up and crash again on every
-/// launch. That capture is only missing its codes.
 pub fn store_text(
     library: &LibraryState,
     id: i64,
@@ -528,20 +442,14 @@ pub fn store_text(
     Ok(full)
 }
 
-/// What the OCR queue is doing. Mirrors `OcrStatus` in src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum OcrStatus {
-    /// Nothing waits for OCR.
     Idle,
-    /// Captures are being read; `pending` counts the one being read too.
     Working { pending: u32 },
-    /// The models could not be loaded, so the install is damaged. The next
-    /// capture tries again.
     Failed { message: String },
 }
 
-/// The OCR queue, managed as Tauri state.
 pub struct OcrState {
     wake: Mutex<Sender<()>>,
     status: Mutex<OcrStatus>,
@@ -571,11 +479,8 @@ impl OcrState {
     }
 }
 
-/// How often a waiting OCR job checks whether the capture overlay closed.
 const OVERLAY_POLL: Duration = Duration::from_millis(100);
 
-/// Starts the OCR thread. It reads every capture waiting for OCR, then
-/// sleeps until [`wake`] is called.
 pub fn start(app: &AppHandle, models: PathBuf) {
     let (sender, receiver) = mpsc::channel();
     app.manage(OcrState::new(sender));
@@ -589,9 +494,6 @@ pub fn start(app: &AppHandle, models: PathBuf) {
     }
 }
 
-/// The engine behind "Capture text", loaded the first time it is used and
-/// kept: the library's OCR thread owns its own engine and may be busy with
-/// a long queue, and a text capture should not wait behind it.
 pub struct TextOcr {
     models: PathBuf,
     engine: Mutex<Option<Arc<Ocr>>>,
@@ -606,8 +508,6 @@ impl TextOcr {
     }
 }
 
-/// Reads the lines of text in `image` right now, loading the models first
-/// when this is the first text capture since Grab-it started.
 pub fn read_now(app: &AppHandle, image: &image::RgbaImage) -> OcrResult<Vec<OcrLine>> {
     let state = app.state::<TextOcr>();
     let engine = {
@@ -628,7 +528,6 @@ pub fn read_now(app: &AppHandle, image: &image::RgbaImage) -> OcrResult<Vec<OcrL
     engine.read_image(&rgb)
 }
 
-/// Tells the OCR thread that captures may be waiting.
 pub fn wake(app: &AppHandle) {
     if let Some(state) = app.try_state::<OcrState>() {
         state.wake();
@@ -652,12 +551,10 @@ fn set_status(app: &AppHandle, status: OcrStatus) {
     let _ = app.emit(OCR_STATUS_EVENT, status);
 }
 
-/// Blocks until woken. False once nothing can wake the thread any more.
 fn wait(receiver: &Receiver<()>) -> bool {
     if receiver.recv().is_err() {
         return false;
     }
-    // Several wakes while busy need only one more pass.
     while receiver.try_recv().is_ok() {}
     true
 }
@@ -707,16 +604,12 @@ fn run(app: &AppHandle, models: &Path, receiver: &Receiver<()>) {
         let Some(ocr) = engine.as_ref() else {
             continue;
         };
-        // A capture overlay is up: reading text would take the processor
-        // from it while the user is selecting, so wait until it closes.
         while crate::overlay::is_open(app) {
             thread::sleep(OVERLAY_POLL);
         }
 
         let pending = library.lock().pending_ocr_count().unwrap_or(1);
         set_status(app, OcrStatus::Working { pending });
-        // The library is not locked while OCR runs, so the windows stay
-        // responsive.
         let read = ocr.read_capture(&job.path);
         let saved = match read {
             Ok((lines, image)) => store_text(&library, job.id, &lines, &image).map(|_| ()),
@@ -728,13 +621,10 @@ fn run(app: &AppHandle, models: &Path, receiver: &Receiver<()>) {
         match saved {
             Ok(()) => {
                 let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
-                // The capture can now be described.
                 crate::ai::wake(app);
             }
-            // Deleted while it was being read.
             Err(crate::library::LibraryError::NotFound(_)) => {}
             Err(err) => {
-                // Do not spin on a database that refuses writes.
                 eprintln!("Grab-it: could not store OCR text: {err}");
                 set_status(app, OcrStatus::Idle);
                 if !wait(receiver) {
@@ -756,13 +646,8 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::OnceLock;
 
-    /// The fixture's only text; it appears nowhere in its metadata.
     pub const FIXTURE_WORD: &str = "pineapple";
 
-    /// A 640×160 PNG reading "Order pineapple today", made with ImageMagick:
-    /// `convert -size 640x160 xc:white -font DejaVu-Sans -pointsize 40
-    /// -fill black -gravity center -annotate +0+0 'Order pineapple today'
-    /// -strip -define png:exclude-chunks=date,time,tIME -type Grayscale`.
     pub fn fixture_png() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
@@ -770,12 +655,10 @@ pub(crate) mod tests {
             .join("ocr-pineapple.png")
     }
 
-    /// The models as the app bundles them.
     pub fn bundled_models_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(MODELS_DIR)
     }
 
-    /// One engine shared by every test, loaded from the bundled models.
     pub fn engine() -> &'static Ocr {
         static ENGINE: OnceLock<Ocr> = OnceLock::new();
         ENGINE.get_or_init(|| Ocr::load(&bundled_models_dir()).expect("load the ocrs models"))
@@ -791,8 +674,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The SHA-256 of each bundled model, as published by the ocrs project.
-    /// Also listed in `ocr-models/LICENSE.md`.
     const MODEL_SHA256: [(&str, &str); 2] = [
         (
             "text-detection.onnx",
@@ -863,7 +744,6 @@ pub(crate) mod tests {
         remove_downloaded_models(data.path());
         assert!(!dir.join("text-detection.onnx").exists());
         assert!(dir.join("notes.txt").is_file());
-        // Nothing to remove is fine too.
         remove_downloaded_models(&data.path().join("nowhere"));
     }
 
@@ -916,7 +796,6 @@ pub(crate) mod tests {
             "{before:?} {word:?}"
         );
         assert!(word.x + word.width as i32 <= after.x, "{word:?} {after:?}");
-        // The line's box holds all three.
         let line = lines
             .iter()
             .find(|line| line.words.iter().any(|w| w.rect == *word))
@@ -1007,7 +886,6 @@ pub(crate) mod tests {
             "Left Column Heading\nFirst line on the left side.\n\nRight Column Heading\nFirst line on the right side."
         );
 
-        // Two-line left column transitioning to a taller right-column heading.
         let tight_columns = vec![
             boxed_line("Left line one.", 68, 100, 260, 32),
             boxed_line("Left line two.", 68, 136, 260, 32),
@@ -1076,7 +954,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A line of `text` whose words have no boxes, for storing.
     pub fn line(text: &str) -> OcrLine {
         let rect = Rect {
             x: 0,
@@ -1130,7 +1007,6 @@ pub(crate) mod tests {
         assert_eq!(with_codes("", &[]), "");
     }
 
-    /// A library holding one capture, and its id.
     fn library_with_a_capture(dir: &Path) -> (LibraryState, i64) {
         let originals = dir.join(crate::capture::ORIGINALS_DIR);
         fs::create_dir_all(&originals).unwrap();
@@ -1164,7 +1040,6 @@ pub(crate) mod tests {
             stored(&library, id),
             crate::library::ShotText::Read { text }
         );
-        // The boxes are OCR's alone; codes have none.
         assert_eq!(
             library.lock().lines(id).unwrap(),
             Some(vec![line("Your ticket")])

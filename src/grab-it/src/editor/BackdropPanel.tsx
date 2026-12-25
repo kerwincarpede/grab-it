@@ -18,27 +18,18 @@ import {
 import type { SavedBackdrop } from "./preferences";
 
 interface BackdropPanelProps {
-  /** The backdrop on show, or null when it is off. */
   backdrop: Backdrop | null;
-  /** What picking a fill starts from while the backdrop is off: the last backdrop used. */
   start?: Backdrop | null;
-  /** Shows a value while a slider or the colour picker is still moving. */
   onPreview: (backdrop: Backdrop) => void;
-  /** Keeps a value: one undo step. */
   onCommit: (backdrop: Backdrop | null) => void;
-  /** Asks for an image file; resolves to its path, or null when cancelled. */
   onPickImage: () => Promise<string | null>;
-  /** The backdrops saved by name; null while they cannot be read, which hides them. */
   presets: SavedBackdrop[] | null;
-  /** Saves the backdrop on show as a new preset. */
   onSavePreset: () => void;
-  /** Renames or deletes presets: `update` is applied to the list as it is stored. */
   onPresetsChange: (update: (presets: SavedBackdrop[]) => SavedBackdrop[]) => void;
 }
 
 const isHex = (fill: string) => /^#[0-9a-f]{6}$/i.test(fill);
 
-/** A mesh as CSS, for its swatch: the same blobs over the same base colour. */
 function meshCss(mesh: (typeof BACKDROP_MESHES)[number]): string {
   const blobs = mesh.blobs.map(
     (blob) => `radial-gradient(circle at ${blob.x * 100}% ${blob.y * 100}%, ${blob.color}, ${blob.color}00 ${blob.radius * 100}%)`,
@@ -48,10 +39,6 @@ function meshCss(mesh: (typeof BACKDROP_MESHES)[number]): string {
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-/**
- * How a preset's swatch shows its fill: the CSS background, or the class
- * the built-in swatch for that fill uses (transparent, blurred, image).
- */
 function presetLook(backdrop: Backdrop): { background: string; className: string } {
   const gradient = BACKDROP_PRESETS.find((preset) => preset.id === backdrop.fill);
   if (gradient) return { background: `linear-gradient(135deg, ${gradient.colors.join(", ")})`, className: "" };
@@ -73,10 +60,6 @@ function presetLook(backdrop: Backdrop): { background: string; className: string
   }
 }
 
-/**
- * The name of the preset in use. Each change renames it straight away; a
- * name cleared to nothing goes back to the last one when the field is left.
- */
 function PresetName({ preset, onRename }: { preset: SavedBackdrop; onRename: (name: string) => void }) {
   const [text, setText] = useState(preset.name);
   return (
@@ -99,7 +82,6 @@ function PresetName({ preset, onRename }: { preset: SavedBackdrop; onRename: (na
   );
 }
 
-/** The backdrop with Balance on, or without the field when it is off, as older sidecars have it. */
 function withBalance(backdrop: Backdrop, balance: boolean): Backdrop {
   const next = { ...backdrop };
   if (balance) next.balance = true;
@@ -107,11 +89,6 @@ function withBalance(backdrop: Backdrop, balance: boolean): Backdrop {
   return next;
 }
 
-/**
- * The backdrop ("beautify") controls: fill (gradients, meshes, solids, the
- * blurred capture, an image), padding and Balance, aspect ratio, corner
- * radius and shadow.
- */
 export default function BackdropPanel({
   backdrop,
   start,
@@ -122,9 +99,7 @@ export default function BackdropPanel({
   onSavePreset,
   onPresetsChange,
 }: BackdropPanelProps) {
-  // Picking a fill turns the backdrop on with the sizes last used.
   const current = backdrop ?? start ?? DEFAULT_BACKDROP;
-  // A drag previews every step and commits once, when it is let go.
   const settle = () => backdrop && onCommit(backdrop);
   const gradient = current.gradient ?? DEFAULT_GRADIENT;
   const shadowSize = current.shadowSize ?? DEFAULT_SHADOW_SIZE;
@@ -172,12 +147,9 @@ export default function BackdropPanel({
     />
   );
 
-  // The preset in use, whose name and Delete show under the saved swatches;
-  // the newest one when the same backdrop was saved twice.
   const active = backdrop ? [...(presets ?? [])].reverse().find((preset) => sameBackdrop(preset.backdrop, backdrop)) : undefined;
   const rename = (id: string, name: string) =>
     onPresetsChange((list) => list.map((preset) => (preset.id === id ? { ...preset, name } : preset)));
-  // The backdrop stays as it is: only the preset goes.
   const remove = (id: string) => onPresetsChange((list) => list.filter((preset) => preset.id !== id));
 
   const pickImage = async () => {
@@ -221,7 +193,6 @@ export default function BackdropPanel({
           </div>
           {active && (
             <div className="backdrop-preset">
-              {/* Keyed by preset, so picking another one shows its own name. */}
               <PresetName key={active.id} preset={active} onRename={(name) => rename(active.id, name)} />
               <button type="button" aria-label="Delete preset" title="Delete this preset" onClick={() => remove(active.id)}>
                 Delete
@@ -325,7 +296,6 @@ export default function BackdropPanel({
           ))}
         </div>
       </div>
-      {/* Moving the radius puts it in points; an older backdrop's pixel radius shows as pixels until then. */}
       {slider("Corner radius", current.radius, BACKDROP_MAX_RADIUS, current.radiusUnit === "pt" ? "pt" : "px", (radius) => ({
         ...current,
         radius,

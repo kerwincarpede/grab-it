@@ -34,7 +34,6 @@ import {
   type PermissionStatus,
 } from "./permissions";
 
-/** The hotkeys in the order they are listed, with what each one does. */
 const SHORTCUTS: { key: keyof Hotkeys; title: string; detail: string; icon: ReactNode; start?: CaptureKind }[] = [
   { key: "allInOne", title: "Capture & record…", detail: "Press again to close the chooser or stop a recording. On Wayland, cancel in the desktop picker. Recording is unavailable there.", icon: <AllInOneIcon /> },
   { key: "region", title: "Capture a region", detail: "Drag an area, or click a window.", icon: <RegionIcon /> },
@@ -71,14 +70,12 @@ const TIPS: { title: string; detail: string }[] = [
   { title: "Library", detail: "Every capture, searchable by the text inside the image." },
 ];
 
-/** The last tip while no provider describes captures: AI integration is optional and off. */
 const AI_TIP = {
   title: "AI integration",
   detail:
     "Optional and off until you choose a provider in Settings. It describes captures so you can search for what they show, and lets AI agents take screenshots.",
 };
 
-/** The last tip while Claude Code describes captures. */
 const CLAUDE_TIP = {
   title: "AI descriptions",
   detail:
@@ -87,11 +84,6 @@ const CLAUDE_TIP = {
 
 type Step = { kind: "loading" } | { kind: "permissions"; status: PermissionStatus } | { kind: "hotkeys" };
 
-/**
- * Shown on the first launch, and from the tray afterwards: a tray app opens
- * no window of its own, so this says where it lives and how to use it. On
- * macOS, while a permission is missing, it starts on the Permissions page.
- */
 function WelcomeWindow({ onClose }: { onClose?: () => void } = {}) {
   const [step, setStep] = useState<Step>({ kind: "loading" });
   const main = useRef<HTMLDivElement>(null);
@@ -105,9 +97,6 @@ function WelcomeWindow({ onClose }: { onClose?: () => void } = {}) {
           setStep({ kind: "permissions", status });
           return;
         }
-        // Reopened after Allow all's restart with everything granted:
-        // setup is done. One throwaway capture brings up macOS's
-        // window-picker alert now, not on the first real capture.
         if (status?.resume) {
           void primeScreenCapture().catch(() => undefined);
           void finishPermissions().catch(() => undefined);
@@ -115,7 +104,6 @@ function WelcomeWindow({ onClose }: { onClose?: () => void } = {}) {
         setStep({ kind: "hotkeys" });
       })
       .catch(() => {
-        // Nothing reported is nothing missing.
         if (!cancelled) setStep({ kind: "hotkeys" });
       });
     return () => {
@@ -123,7 +111,6 @@ function WelcomeWindow({ onClose }: { onClose?: () => void } = {}) {
     };
   }, []);
 
-  // The dialog focuses its main button as it opens, before a step shows.
   useEffect(() => {
     if (onClose && step.kind !== "loading") main.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, [onClose, step.kind]);
@@ -141,11 +128,9 @@ function WelcomeWindow({ onClose }: { onClose?: () => void } = {}) {
   );
 }
 
-/** The hotkeys and tips: what Grab-it does and how to reach it. */
 function HotkeysPage({ onClose }: { onClose?: () => void }) {
   const hotkeys = useEffectiveHotkeys();
   const [claudeDescribes, setClaudeDescribes] = useState(false);
-  // Only once the settings say so: a Mac with the Dock icon turned off.
   const [noDockIcon, setNoDockIcon] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -160,18 +145,14 @@ function HotkeysPage({ onClose }: { onClose?: () => void }) {
           setNoDockIcon(hasDock() && !settings.showInDock);
         })
         .catch(() => {
-          // The tips still read well without the hotkeys.
         });
     void load();
-    // Grab-it may turn on describing with Claude Code just after this opens;
-    // the queue's first status says so.
     onAiStatus(() => void load())
       .then((stop) => {
         if (cancelled) stop?.();
         else unlisten = stop;
       })
       .catch(() => {
-        // Then the tip shows the next time this opens.
       });
     return () => {
       cancelled = true;

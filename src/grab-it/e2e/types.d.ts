@@ -1,4 +1,3 @@
-// tauri-driver's capability: the app it launches and its arguments.
 declare global {
   namespace WebdriverIO {
     interface Capabilities {

@@ -3,29 +3,19 @@ import { nearestPreset, type WidthKind } from "./model";
 import { StampPreview } from "./StampPicker";
 
 interface WidthControlProps {
-  /** What the width sets for the active tool or selected shape. */
   kind: WidthKind;
-  /** The width now, in capture pixels; need not be a preset. */
   value: number;
-  /** The drawing colour, for the preview. */
   color: string;
   onChange: (width: number) => void;
 }
 
-/** The tallest the preview draws a width, so a large one still fits the popover. */
 const PREVIEW_MAX = 48;
 
-/**
- * The width button in the top bar and its popover: a preview of the width
- * and a slider over the presets. `[` / `]` and ⌥-scroll change the same
- * width from the keyboard and canvas (see EditorWindow).
- */
 export default function WidthControl({ kind, value, color, onChange }: WidthControlProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const index = nearestPreset(kind.presets, value);
 
-  // A click outside, or Escape, closes the popover.
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -35,7 +25,6 @@ export default function WidthControl({ kind, value, color, onChange }: WidthCont
       if (event.key === "Escape") setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
-    // On the window, like the editor's other shortcuts: Escape works from the slider too.
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
@@ -44,7 +33,6 @@ export default function WidthControl({ kind, value, color, onChange }: WidthCont
   }, [open]);
 
   const shown = Math.min(value, PREVIEW_MAX);
-  // A badge's width is its radius.
   const diameter = Math.min(value * 2, PREVIEW_MAX);
   return (
     <div className="bar-group width-anchor" ref={anchor}>

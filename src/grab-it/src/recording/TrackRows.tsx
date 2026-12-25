@@ -5,35 +5,21 @@ import { END_MARGIN_MS, FIRST_AUDIO_ID, isMain, placedEnd, snapClip, snapTargets
 
 interface TrackRowsProps {
   timeline: Timeline;
-  /** The length the rows span, as the timeline above them does. */
   durationMs: number;
-  /** Where sequence time 0 sits on the rows: the trim's start for one recording. */
   offsetMs: number;
-  /**
-   * Where the output ends, in sequence time: the last picture's end, which
-   * `moveInTime` keeps clips starting before. For one trimmed recording it
-   * is short of the timeline's own end.
-   */
   endMs: number;
-  /** The playhead, in sequence time. */
   currentMs: number;
   selected: ReadonlySet<string>;
-  /** Selects clip `id`; `adding` (Shift) adds it to the selection. */
   onSelect: (id: string, adding: boolean) => void;
-  /** Moves clip `id` and its links so it starts at sequence time `atMs`, onto track `toTrack` when dropped on another row. */
   onMove: (id: string, atMs: number, toTrack?: string) => void;
   onRename: (trackId: string, name: string) => void;
   onLock: (trackId: string, locked: boolean) => void;
-  /** Removes an empty track. */
   onRemove?: (trackId: string) => void;
-  /** Which tracks to show: those above Video 1 (with Video 1's own head), or those under it. */
   placement?: "above" | "below";
-  /** The track chosen by clicking its name, which Add recording places onto. */
   selectedTrackId?: string | null;
   onSelectTrack?: (trackId: string) => void;
 }
 
-/** The track row under screen point `y`, found by the rows' `data-track-id`. */
 function rowAt(y: number): string | undefined {
   for (const row of document.querySelectorAll<HTMLElement>(".track-row[data-track-id]")) {
     const box = row.getBoundingClientRect();
@@ -44,21 +30,10 @@ function rowAt(y: number): string | undefined {
 
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 
-/** How wide a clip starting past the timeline's end is drawn. */
 const SLIVER_PX = 6;
 
 type Drag = { id: string; x: number; atMs: number; width: number; moved: boolean };
 
-/**
- * A named row for each track other than Video 1, in order: its name
- * (double-click to rename) and its clips at their places. A clip
- * linked to others is marked. Click selects a clip, Shift-click adds it to
- * the selection; dragging moves it and its links in time, snapping to the
- * playhead, clip edges and 0 unless Shift is held, and dropping it on
- * another row of its kind moves it there. A locked track's clips can't be
- * selected or dragged; an empty extra track can be removed. Placed
- * `above`, it shows the video tracks over Video 1 and Video 1's own lock.
- */
 export default function TrackRows(props: TrackRowsProps) {
   const { timeline, placement = "below" } = props;
   const mainAt = timeline.tracks.findIndex(isMain);
@@ -90,24 +65,20 @@ function LockButton({ track, onLock }: { track: Track; onLock: TrackRowsProps["o
 }
 
 function TrackRow({ track, timeline, durationMs, offsetMs, endMs, currentMs, selected, onSelect, onMove, onRename, onLock, onRemove, selectedTrackId, onSelectTrack }: TrackRowsProps & { track: Track }) {
-  /** Where the output ends on the rows; nothing is drawn past it. */
   const limit = Math.min(durationMs, offsetMs + endMs);
   const rowRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [draftAt, setDraftAt] = useState<number | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(track.name);
-  /** Set by Esc, so the blur as the field goes keeps the old name. */
   const cancelled = useRef(false);
 
   const begin = (event: PointerEvent<HTMLElement>, clip: PlacedClip) => {
     event.preventDefault();
     event.stopPropagation();
-    // A locked track's clips can't be selected or moved.
     if (track.locked) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     onSelect(clip.id, event.shiftKey);
-    // Shift at the press adds to the selection; Shift during a drag turns snapping off.
     if (event.shiftKey) return;
     setDrag({ id: clip.id, x: event.clientX, atMs: clip.atMs, width: rowRef.current?.getBoundingClientRect().width ?? 0, moved: false });
   };
@@ -120,7 +91,6 @@ function TrackRow({ track, timeline, durationMs, offsetMs, endMs, currentMs, sel
     const raw = drag.atMs + (event.clientX - drag.x) / pxPerMs;
     const at = snapClip(raw, clipLength(clip), snapTargets(timeline, currentMs, new Set([clip.id])), pxPerMs, !event.shiftKey);
     if (!drag.moved) setDrag({ ...drag, moved: true });
-    // It starts before the timeline's end, where it can still be seen.
     setDraftAt(Math.round(Math.min(at, Math.max(0, limit - offsetMs - END_MARGIN_MS))));
   };
 
@@ -153,7 +123,6 @@ function TrackRow({ track, timeline, durationMs, offsetMs, endMs, currentMs, sel
             onKeyDown={(event) => {
               if (event.key === "Enter") event.currentTarget.blur();
               if (event.key === "Escape") {
-                // Only the rename is cancelled, not the selection.
                 event.stopPropagation();
                 cancelled.current = true;
                 setName(track.name);
@@ -197,8 +166,6 @@ function TrackRow({ track, timeline, durationMs, offsetMs, endMs, currentMs, sel
               aria-label={text}
               title={track.locked ? `${text}. ${track.name} is locked` : `${text}. ${clip.link ? "Unlink to move it on its own" : "Drag to move, or onto another track of its kind; Shift turns off snapping"}; Shift-click adds to the selection`}
               data-linked={clip.link ? "true" : undefined}
-              // The output ends with the last picture: sound past the timeline's end is not drawn,
-              // and a clip starting there is a sliver at the right edge, to select and move back.
               data-past-end={offsetMs + at >= limit ? "true" : undefined}
               style={
                 offsetMs + at >= limit

@@ -1,9 +1,4 @@
 ---
-// The feature tour: one sticky stage beside four chapters. As each chapter
-// passes the middle of the screen it lights up, the stage changes to its
-// animation, and the 3D field behind takes its colour (data-hue) and dims. On narrow
-// screens each chapter shows its own animation instead. The animations are
-// made by docs/assets/tours.py.
 import TourAnimation from './TourAnimation';
 import captureSvg from './tours/capture.svg?url';
 import editorSvg from './tours/editor.svg?url';
@@ -99,7 +94,6 @@ const chapters = [
 </section>
 
 <script>
-	// The chapter crossing the middle of the screen picks the stage's animation.
 	const chapters = [...document.querySelectorAll<HTMLElement>('[data-chapter]')];
 	const items = [...document.querySelectorAll<HTMLElement>('[data-stage-item]')];
 	const dots = [...document.querySelectorAll<HTMLElement>('[data-stage-dot]')];
@@ -114,7 +108,6 @@ const chapters = [
 	);
 	chapters.forEach((c) => io.observe(c));
 
-	// While the chapters fill the screen, the field behind them dims so the text stays clear.
 	const grid = document.querySelector('[data-tour-grid]');
 	if (grid) {
 		new IntersectionObserver(([e]) => document.documentElement.classList.toggle('gi-field-dim', e.isIntersecting), {

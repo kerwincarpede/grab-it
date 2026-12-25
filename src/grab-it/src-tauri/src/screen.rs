@@ -1,12 +1,8 @@
-//! Grabbing pixels with ScreenCaptureKit (macOS 14+) and xcap on X11,
-//! Windows and older macOS.
-
 use image::RgbaImage;
 use xcap::{Monitor, Window};
 
 use crate::capture::{Foreground, Rect, Tile, stitch};
 
-/// A monitor as xcap reports it, in desktop coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorInfo {
     pub index: usize,
@@ -19,7 +15,6 @@ pub struct MonitorInfo {
     pub is_primary: bool,
 }
 
-/// A visible window, in desktop coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowInfo {
     pub id: u32,
@@ -56,7 +51,6 @@ fn all_monitors() -> Result<Vec<Monitor>, String> {
     Ok(monitors)
 }
 
-/// Lists the monitors, in xcap's order. Indexes are stable for one session.
 pub fn monitors() -> Result<Vec<MonitorInfo>, String> {
     all_monitors()?
         .iter()
@@ -65,7 +59,6 @@ pub fn monitors() -> Result<Vec<MonitorInfo>, String> {
         .collect()
 }
 
-/// A monitor's pixels, or the smoke tests' fixture in their place.
 fn monitor_image(monitor: &Monitor, context: &str) -> Result<RgbaImage, String> {
     #[cfg(feature = "e2e")]
     if let Some(image) = fixture::stand_in(|| Ok((monitor.width()?, monitor.height()?))) {
@@ -81,7 +74,6 @@ fn monitor_image(monitor: &Monitor, context: &str) -> Result<RgbaImage, String> 
     monitor.capture_image().map_err(|e| err(context, e))
 }
 
-/// A window's pixels, or the smoke tests' fixture in their place.
 fn window_image(window: &Window, context: &str) -> Result<RgbaImage, String> {
     #[cfg(feature = "e2e")]
     if let Some(image) = fixture::stand_in(|| Ok((window.width()?, window.height()?))) {
@@ -90,7 +82,6 @@ fn window_image(window: &Window, context: &str) -> Result<RgbaImage, String> {
     window.capture_image().map_err(|e| err(context, e))
 }
 
-/// Whether the e2e capture fixture should replace real screen reads.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn using_e2e_fixture() -> bool {
     #[cfg(feature = "e2e")]
@@ -103,8 +94,6 @@ fn using_e2e_fixture() -> bool {
     }
 }
 
-/// Captures every monitor directly through xcap without MIT-SHM, used by
-/// benchmarks to compare against [`capture_monitors`] on the same display.
 #[cfg(all(feature = "bench", target_os = "linux"))]
 pub fn capture_monitors_xcap() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
     all_monitors()?
@@ -119,7 +108,6 @@ pub fn capture_monitors_xcap() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> 
         .collect()
 }
 
-/// Every monitor's info and image, captured as close together as possible.
 pub fn capture_monitors() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
     let monitors = all_monitors()?;
     #[cfg(target_os = "macos")]
@@ -188,8 +176,6 @@ pub fn capture_monitors() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
         .collect()
 }
 
-/// All monitors stitched into one image, along with the monitor list read
-/// for the capture so callers do not have to enumerate monitors again.
 pub fn capture_all_with_monitors() -> Result<(RgbaImage, Vec<MonitorInfo>), String> {
     let frames = capture_monitors()?;
     let tiles: Vec<Tile<'_>> = frames
@@ -207,12 +193,10 @@ pub fn capture_all_with_monitors() -> Result<(RgbaImage, Vec<MonitorInfo>), Stri
     Ok((image, monitors))
 }
 
-/// All monitors stitched into one image.
 pub fn capture_all() -> Result<RgbaImage, String> {
     capture_all_with_monitors().map(|(image, _)| image)
 }
 
-/// One monitor, by its index in [`monitors`], along with its [`MonitorInfo`].
 pub fn capture_monitor_with_info(index: usize) -> Result<(RgbaImage, MonitorInfo), String> {
     let monitors = all_monitors()?;
     let monitor = monitors
@@ -223,12 +207,10 @@ pub fn capture_monitor_with_info(index: usize) -> Result<(RgbaImage, MonitorInfo
     Ok((image, info))
 }
 
-/// One monitor, by its index in [`monitors`].
 pub fn capture_monitor(index: usize) -> Result<RgbaImage, String> {
     capture_monitor_with_info(index).map(|(image, _)| image)
 }
 
-/// One monitor's pixels through ScreenCaptureKit on macOS 14+, or xcap.
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn one_monitor_image(monitor: &Monitor, scale_factor: f64) -> Result<RgbaImage, String> {
     #[cfg(target_os = "macos")]
@@ -246,8 +228,6 @@ fn one_monitor_image(monitor: &Monitor, scale_factor: f64) -> Result<RgbaImage, 
     monitor_image(monitor, "could not capture the monitor")
 }
 
-/// One window by id, including parts covered by other windows where the
-/// platform allows it.
 pub fn capture_window(id: u32) -> Result<RgbaImage, String> {
     #[cfg(target_os = "macos")]
     if !using_e2e_fixture() && crate::screencapturekit::screenshot_available() {
@@ -266,27 +246,19 @@ pub fn capture_window(id: u32) -> Result<RgbaImage, String> {
     window_image(&window, "could not capture the window")
 }
 
-/// Smoke-test builds (the `e2e` feature): with `GRAB_IT_E2E_CAPTURE` set to
-/// a PNG, every monitor and window capture returns that image, resized to
-/// the size xcap reports, so the tests capture a known picture on any
-/// display, Xvfb's included.
 #[cfg(feature = "e2e")]
 mod fixture {
     use std::path::Path;
 
     use image::{RgbaImage, imageops::FilterType};
 
-    /// Names the PNG that stands in for the screen.
     pub const CAPTURE_VAR: &str = "GRAB_IT_E2E_CAPTURE";
 
-    /// Whether `GRAB_IT_E2E_CAPTURE` is set to a non-empty path.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn active() -> bool {
         std::env::var_os(CAPTURE_VAR).is_some_and(|path| !path.is_empty())
     }
 
-    /// The fixture at the size `size` reports, or `None` when
-    /// `GRAB_IT_E2E_CAPTURE` is unset and the screen should be read.
     pub fn stand_in(
         size: impl FnOnce() -> xcap::XCapResult<(u32, u32)>,
     ) -> Option<Result<RgbaImage, String>> {
@@ -298,7 +270,6 @@ mod fixture {
         )
     }
 
-    /// The PNG at `path`, resized to `width` × `height` when it differs.
     pub fn load(path: &Path, width: u32, height: u32) -> Result<RgbaImage, String> {
         if width == 0 || height == 0 {
             return Err(format!(
@@ -320,7 +291,6 @@ mod fixture {
     }
 }
 
-/// The monitor of `monitors` that holds the point `x`, `y`.
 pub fn monitor_at(monitors: &[MonitorInfo], x: f64, y: f64) -> Option<&MonitorInfo> {
     monitors.iter().find(|monitor| {
         contains(
@@ -336,39 +306,26 @@ pub fn monitor_at(monitors: &[MonitorInfo], x: f64, y: f64) -> Option<&MonitorIn
     })
 }
 
-/// What a click landed on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hit {
-    /// One of Grab-it's own windows or menus.
     Own,
-    /// A menu, popover or other window above the ordinary ones, or one the
-    /// window list does not hold.
     Popup,
-    /// An ordinary app window.
     Window(WindowInfo),
-    /// Part of the system shell that a click on a tray icon goes through.
-    /// Only Windows reports it.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Shell(Shell),
-    /// No window: the desktop.
     Nothing,
 }
 
-/// The parts of the Windows shell clicked on the way to a tray icon's menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {
-    /// A taskbar, with its notification area and the overflow chevron.
     Taskbar,
-    /// The flyout of tray icons hidden behind the chevron.
     TrayOverflow,
 }
 
-/// The shell part a top-level window of class `class` is, if any.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn shell_of_class(class: &str) -> Option<Shell> {
     match class {
         "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => Some(Shell::Taskbar),
-        // Windows 10's flyout, then Windows 11's.
         "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland" => {
             Some(Shell::TrayOverflow)
         }
@@ -376,8 +333,6 @@ pub fn shell_of_class(class: &str) -> Option<Shell> {
     }
 }
 
-/// A window for hit-testing: every visible one, Grab-it's own and popups
-/// included, front to back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HitWindow {
     pub info: WindowInfo,
@@ -385,7 +340,6 @@ pub struct HitWindow {
     pub popup: bool,
 }
 
-/// What the front-most of `windows` holding `x`, `y` is.
 pub fn classify(windows: &[HitWindow], x: f64, y: f64) -> Hit {
     match windows
         .iter()
@@ -398,8 +352,6 @@ pub fn classify(windows: &[HitWindow], x: f64, y: f64) -> Hit {
     }
 }
 
-/// What the click at `x`, `y` in desktop coordinates landed on. Called as
-/// soon as the click is seen, while a menu it landed on is still open.
 pub fn hit_test(x: f64, y: f64) -> Hit {
     let own_pid = std::process::id();
     #[cfg(target_os = "macos")]
@@ -422,7 +374,6 @@ pub fn hit_test(x: f64, y: f64) -> Hit {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // Popups the window list leaves out, found at the point itself.
         if let Some(hit) = native::popup_at(x, y, own_pid) {
             return hit;
         }
@@ -462,8 +413,6 @@ pub fn hit_test(x: f64, y: f64) -> Hit {
     }
 }
 
-/// Windows: the top-level window at the point, which holds menus that
-/// xcap's list may not.
 #[cfg(target_os = "windows")]
 mod native {
     use windows::Win32::{
@@ -480,7 +429,6 @@ mod native {
             x: x.round() as i32,
             y: y.round() as i32,
         };
-        // SAFETY: these only read the window under a point and its owner.
         unsafe {
             let window = WindowFromPoint(point);
             if window.0.is_null() {
@@ -493,8 +441,6 @@ mod native {
             if pid == own_pid {
                 return Some(Hit::Own);
             }
-            // A menu's own window class, which xcap's list leaves out, or
-            // the taskbar and the tray's overflow flyout.
             let mut class = [0u16; 64];
             let len = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(root, &mut class);
             let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
@@ -506,8 +452,6 @@ mod native {
     }
 }
 
-/// X11: an override-redirect window at the pointer (a menu or popover),
-/// which xcap's list leaves out. Wayland has no step capture.
 #[cfg(target_os = "linux")]
 mod native {
     use x11rb::{
@@ -520,7 +464,6 @@ mod native {
     pub fn popup_at(_x: f64, _y: f64, own_pid: u32) -> Option<Hit> {
         let (conn, screen) = x11rb::connect(None).ok()?;
         let root = conn.setup().roots.get(screen)?.root;
-        // The pointer has barely moved since the click was seen.
         let child = conn.query_pointer(root).ok()?.reply().ok()?.child;
         if child == x11rb::NONE {
             return None;
@@ -554,27 +497,13 @@ fn contains(rect: &Rect, x: f64, y: f64) -> bool {
     x >= left && y >= top && x < left + f64::from(rect.width) && y < top + f64::from(rect.height)
 }
 
-/// The desktop as a selection finds it.
 #[derive(Debug, Default)]
 pub struct Desktop {
-    /// The app and window the user was in.
     pub foreground: Foreground,
-    /// The windows the overlay can pick, front to back, skipping Grab-it's
-    /// own.
     pub windows: Vec<WindowInfo>,
-    /// macOS: the active app's process, unless it is Grab-it, to give the
-    /// focus back to when the overlay closes. `None` elsewhere.
     pub active_app: Option<u32>,
 }
 
-/// The windows the overlay can pick, and the app and window the user was
-/// in.
-///
-/// On macOS this is one pass over the window server's list. xcap's
-/// `Window` asks the window server for the whole list again for every
-/// property it reads, so listing through it took about ten full lists per
-/// window: hundreds of round trips the overlay waited on before it could
-/// appear.
 pub fn desktop() -> Desktop {
     #[cfg(target_os = "macos")]
     {
@@ -605,7 +534,6 @@ pub fn desktop() -> Desktop {
     }
 }
 
-/// Visible, non-minimized windows from a pre-fetched `Window::all()` list.
 #[cfg(not(target_os = "macos"))]
 fn windows_from(all: &[Window], own_pid: u32) -> Vec<WindowInfo> {
     let mut windows: Vec<(i32, WindowInfo)> = all
@@ -632,12 +560,10 @@ fn windows_from(all: &[Window], own_pid: u32) -> Vec<WindowInfo> {
             Some((window.z().unwrap_or(0), info))
         })
         .collect();
-    // Higher z is closer to the front.
     windows.sort_by_key(|(z, _)| std::cmp::Reverse(*z));
     windows.into_iter().map(|(_, info)| info).collect()
 }
 
-/// The focused window's app and title from a pre-fetched `Window::all()` list.
 #[cfg(not(target_os = "macos"))]
 fn foreground_from(all: &[Window], own_pid: u32) -> Foreground {
     let focused = all
@@ -653,7 +579,6 @@ fn foreground_from(all: &[Window], own_pid: u32) -> Foreground {
     }
 }
 
-/// The focused window's app and title, if the platform reports one.
 pub fn foreground() -> Foreground {
     #[cfg(target_os = "macos")]
     {
@@ -668,31 +593,19 @@ pub fn foreground() -> Foreground {
     }
 }
 
-/// A window as the window server lists it, front to back.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct ListedWindow {
     id: u32,
     pid: u32,
-    /// The window's level: 0 for an ordinary app window; the menu bar, its
-    /// icons, the Dock, Control Center and widgets sit on higher levels.
     layer: i32,
-    /// 0 for a fully transparent window, 1 for an opaque one.
     alpha: f64,
     app_name: String,
     title: String,
     rect: Rect,
-    /// Whether the owner is a running app. Helpers such as JankyBorders draw
-    /// click-through windows from processes that are not apps.
     is_app: bool,
 }
 
-/// The windows the overlay offers from `listed`: ordinary app windows that
-/// can be seen, front to back, not Grab-it's own. Menu bar icons, the Dock,
-/// Control Center and widgets are left out, so hovering never lands on a
-/// small piece of the screen instead of the window under it. Windows whose
-/// owner is not an app, such as window border outlines, are left out too,
-/// so a capture is never filed under a helper process.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn pickable(listed: Vec<ListedWindow>, own_pid: u32) -> Vec<WindowInfo> {
     listed
@@ -714,9 +627,6 @@ fn pickable(listed: Vec<ListedWindow>, own_pid: u32) -> Vec<WindowInfo> {
         .collect()
 }
 
-/// The app and title of the active app's front window: an ordinary window
-/// if it has one, else any of its windows. Unknown without an active app,
-/// or when it shows no window (the desktop is focused).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn front_of(listed: &[ListedWindow], active_pid: Option<u32>) -> Foreground {
     let Some(pid) = active_pid else {
@@ -737,8 +647,6 @@ fn front_of(listed: &[ListedWindow], active_pid: Option<u32>) -> Foreground {
     }
 }
 
-/// The window server's list, read once. The calls are the ones xcap makes
-/// for each property, here made once per window instead.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::collections::HashMap;
@@ -754,10 +662,8 @@ mod mac {
     use super::ListedWindow;
     use crate::capture::Rect;
 
-    /// The value under `key`, or null when the window has none.
     fn value(dictionary: &CFDictionary, key: &CFString) -> *const c_void {
         let key_ref = key as *const CFString;
-        // SAFETY: `key_ref` is a live CFString, as CFDictionary keys are.
         unsafe { dictionary.value(key_ref.cast()) }
     }
 
@@ -771,8 +677,6 @@ mod mac {
             return None;
         }
         let mut out = T::default();
-        // SAFETY: the window server stores numbers under these keys, and
-        // `kind` matches `T` at every call site.
         let read = unsafe { (*number).value(kind, (&mut out as *mut T).cast()) };
         read.then_some(out)
     }
@@ -786,7 +690,6 @@ mod mac {
         if string.is_null() {
             return String::new();
         }
-        // SAFETY: the window server stores strings under these keys.
         unsafe { (*string).to_string() }
     }
 
@@ -796,14 +699,10 @@ mod mac {
             return None;
         }
         let mut rect = CGRect::default();
-        // SAFETY: `kCGWindowBounds` holds a rect's dictionary form, and
-        // `rect` is a valid place to write it.
         let read = unsafe { CGRectMakeWithDictionaryRepresentation(Some(&*bounds), &mut rect) };
         read.then_some(rect)
     }
 
-    /// Every window on screen, front to back, apart from desktop icons and
-    /// windows that cannot be captured, which xcap leaves out too.
     pub(super) fn list() -> Vec<ListedWindow> {
         let Some(windows) = CGWindowListCopyWindowInfo(
             CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
@@ -822,15 +721,12 @@ mod mac {
 
         let count = windows.count();
         let mut listed = Vec::with_capacity(count as usize);
-        // Whether each owner is an app, looked up once per process.
         let mut apps: HashMap<i32, bool> = HashMap::new();
         for i in 0..count {
-            // SAFETY: `i` is within the array, whose items are dictionaries.
             let dictionary = unsafe { windows.value_at_index(i) } as *const CFDictionary;
             if dictionary.is_null() {
                 continue;
             }
-            // SAFETY: not null, and kept alive by `windows`.
             let dictionary = unsafe { &*dictionary };
             if int(dictionary, &key_sharing) == Some(0) {
                 continue;
@@ -870,14 +766,9 @@ mod mac {
         listed
     }
 
-    /// The active app's process, as xcap's `is_focused` reads it:
-    /// `activeApplication` follows the focus as it changes, where
-    /// `frontmostApplication` may not off the main thread.
     #[allow(deprecated, unused_unsafe)]
     pub(super) fn active_pid() -> Option<u32> {
         let pid_key = NSString::from_str("NSApplicationProcessIdentifier");
-        // SAFETY: the same calls xcap makes; the dictionary's values are
-        // Foundation objects.
         unsafe {
             NSWorkspace::sharedWorkspace()
                 .activeApplication()
@@ -888,7 +779,6 @@ mod mac {
     }
 }
 
-/// The app and title for a window picked in the overlay.
 pub fn foreground_of(window: &WindowInfo) -> Foreground {
     let non_empty = |text: &str| (!text.is_empty()).then(|| text.to_owned());
     Foreground {
@@ -940,7 +830,6 @@ mod tests {
             own: false,
             popup: false,
         };
-        // Front to back: a small dialog over a large window.
         let windows = [
             ordinary(window(1, 100, 100, 200, 100)),
             ordinary(window(2, 0, 0, 800, 600)),
@@ -951,7 +840,6 @@ mod tests {
         };
         assert_eq!(id(150.0, 150.0), Some(1));
         assert_eq!(id(50.5, 20.0), Some(2));
-        // The right and bottom edges are outside.
         assert_eq!(id(800.0, 10.0), None);
         assert_eq!(id(-1.0, 10.0), None);
     }
@@ -959,7 +847,6 @@ mod tests {
     #[test]
     fn a_popup_over_a_large_window_is_told_apart() {
         let hit = |info: WindowInfo, own: bool, popup: bool| HitWindow { info, own, popup };
-        // Front to back: a menu over the app's large window, and Grab-it's hub.
         let windows = [
             hit(window(9, 900, 0, 200, 200), true, false),
             hit(window(3, 100, 100, 180, 240), false, true),
@@ -1069,7 +956,6 @@ mod tests {
                 window_title: Some("window 3".into()),
             }
         );
-        // Only a floating panel: that is the app's front window.
         assert_eq!(
             front_of(&windows[..1], Some(20)).window_title.as_deref(),
             Some("window 1")

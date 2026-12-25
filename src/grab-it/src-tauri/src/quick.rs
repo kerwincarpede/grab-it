@@ -1,11 +1,3 @@
-//! Quick Access: the small floating card that appears in the corner after a
-//! capture, a text capture or a colour pick.
-//!
-//! A capture shows its thumbnail with Copy, Annotate, Pin, Show in folder
-//! and Delete; text, codes and colours show what was copied. The card never takes
-//! the keyboard focus, so it does not interrupt what the user was doing, and
-//! it dismisses itself after a few seconds unless the pointer is over it.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -31,23 +23,15 @@ use crate::{
 };
 
 pub const LABEL: &str = "quick";
-/// Emitted to the card when it should show something else.
 pub const QUICK_CHANGED_EVENT: &str = "quick-changed";
 
-/// The card's size in logical pixels.
 const WIDTH: f64 = 336.0;
 const HEIGHT: f64 = 232.0;
-/// The gap between the card and the edges of the monitor's work area.
 const MARGIN: f64 = 20.0;
-/// The card's corner radius, in points. Matches `.quick` in
-/// src/quick/quick.css and the menu bar hub.
 #[cfg(target_os = "macos")]
 const CORNER_RADIUS: f64 = 12.0;
-/// The longest side of the thumbnail sent to the card, in pixels: twice the
-/// card's width, so it stays sharp on a 2x display.
 const THUMB_MAX: u32 = 672;
 
-/// What the card shows. Mirrors `QuickItem` in src/quick/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QuickItem {
@@ -57,33 +41,23 @@ pub enum QuickItem {
         file_name: String,
         width: u32,
         height: u32,
-        /// Whether the capture is on the clipboard already.
         copied: bool,
     },
-    /// Text read from the screen, already on the clipboard.
     Text {
         text: String,
-        /// What OCR read, when the AI's tidied text took its place.
         #[serde(skip_serializing_if = "Option::is_none")]
         original: Option<String>,
-        /// How tidying the text with AI went, when it was asked to.
         #[serde(skip_serializing_if = "Option::is_none")]
         tidy: Option<TextTidy>,
     },
-    /// QR codes or barcodes read from the screen, their values already on
-    /// the clipboard one per line. `text` is what OCR read around them,
-    /// empty when it read nothing; the card offers it to copy instead, and
-    /// offers to open the first link.
     Code {
         codes: Vec<Code>,
         text: String,
     },
-    /// A picked colour as `#RRGGBB`, already on the clipboard.
     Colour {
         hex: String,
         rgb: String,
     },
-    /// Something slow is under way, such as reading text.
     Working {
         message: String,
     },
@@ -94,36 +68,24 @@ pub enum QuickItem {
     Error {
         message: String,
     },
-    /// A finished recording.
     #[serde(rename_all = "camelCase")]
     Recorded {
         path: PathBuf,
         file_name: String,
-        /// How long the recording runs, in milliseconds.
         duration_ms: u64,
-        /// The file's size in bytes.
         bytes: u64,
-        /// What it was saved as.
         format: crate::settings::RecordingFormat,
-        /// Why an MP4 recording was saved as a GIF instead, or without
-        /// the sound it was to have.
         #[serde(skip_serializing_if = "Option::is_none")]
         fallback: Option<String>,
     },
 }
 
-/// How tidying a text capture with AI is going (see `tidy.rs`). `by` is
-/// who tidies it, as the card names them. Mirrors `TextTidy` in
-/// src/quick/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum TextTidy {
-    /// The AI is reading the text again.
-    Working { by: String },
-    /// The AI's text is on the card. `format` is one of `tidy::FORMATS`;
-    /// `changed` is false when it matched what OCR read, and `copied` says
-    /// whether it is on the clipboard: not when the user copied something
-    /// else while the AI was reading.
+    Working {
+        by: String,
+    },
     Done {
         by: String,
         format: String,
@@ -131,14 +93,14 @@ pub enum TextTidy {
         changed: bool,
         copied: bool,
     },
-    /// The AI could not tidy it; the card keeps what OCR read.
-    Failed { by: String, message: String },
+    Failed {
+        by: String,
+        message: String,
+    },
 }
 
-/// Which corner of the work area the card sits in; Settings picks it.
 pub use crate::settings::PopupCorner as Corner;
 
-/// The corner and how long the card stays, as Settings has them now.
 fn chosen(app: &AppHandle) -> (Corner, u32) {
     app.try_state::<crate::commands::SettingsState>()
         .map(|state| {
@@ -151,8 +113,6 @@ fn chosen(app: &AppHandle) -> (Corner, u32) {
         ))
 }
 
-/// The corner the user picked, for a caller that may move the card away
-/// from what it shows.
 pub fn preferred_corner(app: &AppHandle) -> Corner {
     chosen(app).0
 }
@@ -171,7 +131,6 @@ impl QuickItem {
         }
     }
 
-    /// Text that OCR read, with nothing tidied.
     pub fn text(text: String) -> Self {
         Self::Text {
             text,
@@ -188,20 +147,14 @@ impl QuickItem {
     }
 }
 
-/// `#RRGGBB`, upper case, as design tools show it.
 pub fn hex_colour(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
-/// What is on the card, numbered so that an action can say which card it
-/// was clicked on. Mirrors `QuickShown` in src/quick/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct Shown {
-    /// Different for every item the card has shown.
     pub generation: u64,
     pub item: QuickItem,
-    /// How long the card stays, in seconds, as Settings has it; 0 keeps it
-    /// until it is closed.
     pub seconds: u32,
 }
 
@@ -209,7 +162,6 @@ pub struct Shown {
 pub struct QuickState {
     current: Mutex<Option<Shown>>,
     generations: AtomicU64,
-    /// The newest capture, for the tray's "Show last capture".
     last_capture: Mutex<Option<QuickItem>>,
 }
 
@@ -219,13 +171,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Shows `item` on the card, creating the card when it is not on screen,
-/// and returns its generation. Call this off the main thread: it may create
-/// a window.
-///
-/// An existing card window is told about the item by event; a card still
-/// loading reads it with `quick_info` once it is up, and reads it again
-/// after subscribing, so an item set in between is not missed.
 pub fn show(app: &AppHandle, item: QuickItem) -> u64 {
     let corner = preferred_corner(app);
     let state = app.state::<QuickState>();
@@ -253,13 +198,8 @@ pub fn show(app: &AppHandle, item: QuickItem) -> u64 {
     shown.generation
 }
 
-/// Shows `item` in place of item `generation`, where it is: for news about
-/// what the card shows, such as tidied text. Returns the new generation, or
-/// None, changing nothing, when the card was dismissed or has moved on.
 pub fn replace(app: &AppHandle, generation: u64, item: QuickItem) -> Option<u64> {
     let state = app.state::<QuickState>();
-    // Held while the card is told, so a newer item shown meanwhile is
-    // always told after this one and stays.
     let mut current = lock(&state.current);
     if current.as_ref().map(|shown| shown.generation) != Some(generation) {
         return None;
@@ -276,14 +216,10 @@ pub fn replace(app: &AppHandle, generation: u64, item: QuickItem) -> Option<u64>
     Some(shown.generation)
 }
 
-/// Records a capture as the newest without showing the card, for when the
-/// user chose the editor or nothing after a capture.
 pub fn remember(app: &AppHandle, item: QuickItem) {
     *lock(&app.state::<QuickState>().last_capture) = Some(item);
 }
 
-/// Shows the newest capture again. False when there is none this session or
-/// its file is gone.
 pub fn show_last(app: &AppHandle) -> bool {
     let Some(item) = lock(&app.state::<QuickState>().last_capture).clone() else {
         return false;
@@ -298,16 +234,12 @@ pub fn show_last(app: &AppHandle) -> bool {
     true
 }
 
-/// Takes the card off screen, if it still shows item `generation`; a
-/// newer item stays. The window is hidden, not destroyed, and reused for
-/// the next item, so the next card appears without waiting for a webview.
 pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
     {
         let state = app.state::<QuickState>();
         let mut current = lock(&state.current);
         match current.as_ref() {
             Some(shown) if shown.generation == generation => *current = None,
-            // A newer item has taken the card over.
             _ => return,
         }
     }
@@ -326,11 +258,7 @@ fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
         .always_on_top(true)
         .skip_taskbar(true)
         .visible_on_all_workspaces(true)
-        // The card must not pull the keyboard away from the user's work.
         .focused(false)
-        // Because the card is never focused, macOS would spend the first
-        // click on activating it while another app is in front, so a button
-        // such as Done would need two clicks. Let that first click through.
         .accept_first_mouse(true)
         .shadow(true)
         .visible(false)
@@ -344,8 +272,6 @@ fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
     Ok(())
 }
 
-/// A corner of the monitor under the pointer (else the primary monitor),
-/// inside its work area so the card clears the taskbar or Dock.
 fn corner_position(app: &AppHandle, corner: Corner) -> Option<PhysicalPosition<i32>> {
     let under_pointer = app
         .cursor_position()
@@ -361,8 +287,6 @@ fn corner_position(app: &AppHandle, corner: Corner) -> Option<PhysicalPosition<i
     ))
 }
 
-/// Where the card's top-left corner goes, in physical pixels, for a work
-/// area at `origin` of `size`.
 pub fn place_in_corner(
     origin: (i32, i32),
     size: (u32, u32),
@@ -380,7 +304,6 @@ pub fn place_in_corner(
     let left = origin.0 + margin;
     let right = origin.0 + size.0 as i32 - width - margin;
     let top = origin.1 + margin;
-    // A work area smaller than the card still keeps its top-left on screen.
     let bottom = (origin.1 + size.1 as i32 - height - margin).max(origin.1);
     match corner {
         Corner::BottomLeft => PhysicalPosition::new(left, bottom),
@@ -396,8 +319,6 @@ pub fn quick_info(state: State<'_, QuickState>) -> Option<Shown> {
     lock(&state.current).clone()
 }
 
-/// The capture on the card as a small PNG, or a frame of the recording on
-/// it: a GIF's first, an MP4's from a moment in (with ffmpeg, once ready).
 #[tauri::command(async)]
 pub fn quick_thumbnail(
     app: AppHandle,
@@ -432,7 +353,6 @@ pub fn quick_thumbnail(
     thumbnail_png(image).map(tauri::ipc::Response::new)
 }
 
-/// Shared thumbnail encoding for the card and its native drag image.
 fn thumbnail_png(image: image::DynamicImage) -> Result<Vec<u8>, String> {
     let small = if image.width() > THUMB_MAX || image.height() > THUMB_MAX {
         image.resize(THUMB_MAX, THUMB_MAX, FilterType::Triangle)
@@ -452,7 +372,6 @@ enum DragImage {
     AppIcon,
 }
 
-/// Pure selection: never reads the filesystem or uses window state.
 fn drag_source(item: &QuickItem) -> Option<(PathBuf, DragImage)> {
     match item {
         QuickItem::Capture { path, .. } => Some((path.clone(), DragImage::Thumbnail)),
@@ -461,7 +380,6 @@ fn drag_source(item: &QuickItem) -> Option<(PathBuf, DragImage)> {
     }
 }
 
-/// Resolves only after native drop/cancel, not when GTK merely starts the drag.
 #[tauri::command]
 #[specta::specta]
 pub async fn quick_drag(generation: u64, app: AppHandle) -> Result<(), String> {
@@ -484,14 +402,12 @@ pub async fn quick_drag(generation: u64, app: AppHandle) -> Result<(), String> {
         DragImage::Thumbnail => drag::Image::Raw(thumbnail_png(
             image::open(&path).map_err(|err| format!("could not open the capture: {err}"))?,
         )?),
-        // Embedded so installed builds do not depend on the source tree.
         DragImage::AppIcon => drag::Image::Raw(include_bytes!("../icons/128x128.png").to_vec()),
     };
     let (send, receive) = std::sync::mpsc::channel();
     let main_app = app.clone();
     app.run_on_main_thread(move || {
         let result = (|| -> Result<(), String> {
-            // Thumbnail IO may have raced a new capture.
             let state = main_app.state::<QuickState>();
             if lock(&state.current).as_ref().map(|shown| shown.generation) != Some(generation) {
                 let _ = send.send(Ok(()));
@@ -537,9 +453,6 @@ pub async fn quick_drag(generation: u64, app: AppHandle) -> Result<(), String> {
     .map_err(|err| err.to_string())?
 }
 
-/// GTK asks for selection data asynchronously, potentially *after*
-/// drop-performed. Keep the provider installed until drag-end, which GTK
-/// emits after transfer or cancellation. Never complete on drop-performed.
 #[cfg(target_os = "linux")]
 fn start_gtk_file_drag(
     window: &gtk::ApplicationWindow,
@@ -550,7 +463,6 @@ fn start_gtk_file_drag(
     use gtk::prelude::*;
     use std::{cell::RefCell, rc::Rc};
 
-    // Validate everything fallible before installing any handlers.
     let bytes = match image {
         drag::Image::Raw(bytes) => bytes,
         drag::Image::File(path) => fs::read(path).map_err(|err| err.to_string())?,
@@ -562,15 +474,12 @@ fn start_gtk_file_drag(
     let uri = gtk::gio::File::for_path(path).uri();
     let handlers = Rc::new(RefCell::new(Vec::<gtk::glib::SignalHandlerId>::new()));
 
-    // Closures own only handler IDs, URI data and the sender, never a window
-    // or drag context. There is no GObject -> callback -> GObject cycle.
     let data_handler = window.connect_drag_data_get(move |_, _, selection, _, _| {
         selection.set_uris(&[uri.as_str()]);
     });
     handlers.borrow_mut().push(data_handler);
     let end_handlers = handlers.clone();
     let end_handler = window.connect_drag_end(move |window, _| {
-        // Disconnect even ourselves, releasing the URI and callback sender.
         let ids = std::mem::take(&mut *end_handlers.borrow_mut());
         for id in ids {
             window.disconnect(id);
@@ -579,8 +488,6 @@ fn start_gtk_file_drag(
     });
     handlers.borrow_mut().push(end_handler);
 
-    // An explicit target list avoids changing the widget's persistent drag
-    // source configuration. Button is the button number, not its GDK mask.
     let targets = gtk::TargetList::new(&[gtk::TargetEntry::new(
         "text/uri-list",
         gtk::TargetFlags::empty(),
@@ -603,7 +510,6 @@ fn start_gtk_file_drag(
     }
 }
 
-/// What a button on the card does. Mirrors `QuickAction` in src/quick/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum QuickAction {
@@ -611,26 +517,14 @@ pub enum QuickAction {
     Edit,
     Pin,
     Reveal,
-    /// Opens a recording in the app that plays it.
     Open,
     Delete,
     Close,
-    /// Copies what OCR read, in place of the tidied text.
     CopyOriginal,
-    /// Copies the text read around the codes, in place of their values.
     CopyText,
-    /// Opens the first code's link in the browser, and dismisses the card.
-    /// Only ever on a click: a decoded link is never opened by itself.
     OpenLink,
 }
 
-/// Runs a button of the card that showed item `generation`. When the card
-/// has moved on to a newer item the action is dropped: a click (or a
-/// dismiss timer) racing a new capture must never copy, delete or hide the
-/// newer one.
-///
-/// Async, so the windows some actions open are never created on the main
-/// thread inside a command, which deadlocks on Windows.
 #[tauri::command]
 #[specta::specta]
 pub async fn quick_action(
@@ -645,9 +539,6 @@ pub async fn quick_action(
     };
     match (action, &item) {
         (QuickAction::Close, _) => dismiss(&app, generation),
-        // A recording is a file but not a capture: it can be played, shown in
-        // its folder, deleted and (an MP4) edited, not annotated, pinned or
-        // copied as an image.
         (
             QuickAction::Reveal,
             QuickItem::Capture { path, .. } | QuickItem::Recorded { path, .. },
@@ -717,8 +608,6 @@ pub async fn quick_action(
     Ok(())
 }
 
-/// The value of the first code in `codes` that is an http(s) link, for
-/// Open link.
 pub fn first_link(codes: &[Code]) -> Option<&str> {
     codes
         .iter()
@@ -726,13 +615,11 @@ pub fn first_link(codes: &[Code]) -> Option<&str> {
         .map(|code| code.value.trim())
 }
 
-/// Puts `text` on the clipboard.
 fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
     crate::file_clipboard::copy_text(app, text)
         .map_err(|err| format!("could not copy the text: {err}"))
 }
 
-/// Puts the image in `path` on the clipboard.
 pub fn copy_file(app: &AppHandle, path: &Path) -> Result<(), String> {
     let image = image::open(path)
         .map_err(|err| format!("could not open {}: {err}", path.display()))?
@@ -740,7 +627,6 @@ pub fn copy_file(app: &AppHandle, path: &Path) -> Result<(), String> {
     crate::file_clipboard::copy_image(app, &image)
 }
 
-/// Deletes a recording with its sidecars, closing its editor first.
 fn delete_recording(app: &AppHandle, path: &Path) -> Result<(), String> {
     if let Some(window) = app
         .state::<crate::recording_editor::RecordingEditorState>()
@@ -749,7 +635,6 @@ fn delete_recording(app: &AppHandle, path: &Path) -> Result<(), String> {
     {
         let _ = window.destroy();
     }
-    // The library deletes its row with the files, thumbnail included.
     let library = app.state::<LibraryState>();
     let known = library
         .lock()
@@ -763,7 +648,6 @@ fn delete_recording(app: &AppHandle, path: &Path) -> Result<(), String> {
     delete_loose_recording(path)
 }
 
-/// Deletes a recording the library doesn't know, with its sidecars.
 fn delete_loose_recording(path: &Path) -> Result<(), String> {
     fs::remove_file(path).map_err(|err| format!("could not delete the recording: {err}"))?;
     let _ = fs::remove_file(crate::record::cursor_path(path));
@@ -773,8 +657,6 @@ fn delete_loose_recording(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes a capture with its sidecars, through the library when it knows
-/// the capture so the Library window updates too.
 fn delete_capture(app: &AppHandle, path: &Path) -> Result<(), String> {
     if let Some(window) = app
         .state::<crate::editor::EditorState>()
@@ -798,8 +680,6 @@ fn delete_capture(app: &AppHandle, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes a capture the library does not know, with its sidecars and the
-/// images added to it in the editor.
 fn delete_loose_capture(path: &Path) -> Result<(), String> {
     fs::remove_file(path).map_err(|err| format!("could not delete the capture: {err}"))?;
     let _ = fs::remove_file(crate::capture::meta_path(path));
@@ -855,9 +735,6 @@ mod tests {
         assert!(delete_loose_capture(&png).is_err());
     }
 
-    /// Run explicitly under Xvfb + dbus-run-session with xdotool installed:
-    /// cargo test gtk_drag_serves_a_delayed_drop -- --ignored --test-threads=1
-    /// This is a native GTK fixture, independent of the Grab-it application.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires an isolated X11 display and xdotool"]
@@ -900,8 +777,6 @@ mod tests {
             context.drag_status(gdk::DragAction::COPY, time);
             true
         });
-        // No data prefetch during motion. Request it only *after* release,
-        // delayed further so drop-performed has already been delivered.
         target.connect_drag_drop(|target, context, _, _, time| {
             let target = target.clone();
             let context = context.clone();
@@ -914,7 +789,6 @@ mod tests {
         let received_data = received.clone();
         target.connect_drag_data_received(move |_, context, _, _, data, _, time| {
             *received_data.borrow_mut() = data.uris().iter().map(ToString::to_string).collect();
-            // The copy must not delete the source file.
             context.drag_finish(!received_data.borrow().is_empty(), false, time);
         });
         let (send, receive) = std::sync::mpsc::channel();
@@ -954,7 +828,6 @@ mod tests {
         ]).spawn().expect("xdotool fixture");
         main_loop.run();
         assert!(pointer.wait().unwrap().success(), "xdotool fixture failed");
-        // Remove only sources that did not remove themselves.
         if completion.borrow().is_some() {
             deadline.remove();
         } else {
@@ -1027,19 +900,15 @@ mod tests {
     #[test]
     fn the_card_sits_in_the_bottom_left_of_the_work_area() {
         let corner = Corner::BottomLeft;
-        // A 1920x1080 monitor with a 40 px taskbar at the bottom.
         assert_eq!(
             place_in_corner((0, 0), (1920, 1040), 1.0, corner),
             PhysicalPosition::new(20, 1040 - 232 - 20)
         );
-        // A 2x monitor to the right: sizes and margins double.
         assert_eq!(
             place_in_corner((1920, 0), (3840, 2160), 2.0, corner),
             PhysicalPosition::new(1920 + 40, 2160 - 464 - 40)
         );
-        // A work area shorter than the card keeps the card's top visible.
         assert_eq!(place_in_corner((0, 100), (800, 200), 1.0, corner).y, 100);
-        // A nonsense scale factor falls back to 1.
         assert_eq!(place_in_corner((0, 0), (800, 600), 0.0, corner).x, 20);
     }
 

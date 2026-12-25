@@ -1,19 +1,12 @@
-//! Send feedback: opens a GitHub issue form in the browser, filled in with
-//! the Grab-it version and system, for the user to finish and submit.
-//! Nothing is sent until they submit the form themselves.
-
 use crate::rt::AppHandle;
 use tauri::Url;
 use tauri_plugin_opener::OpenerExt;
 
 const NEW_ISSUE_URL: &str = "https://github.com/kerwincarpede/grab-it/issues/new";
 
-/// Which issue form to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
-    /// Report a problem: `.github/ISSUE_TEMPLATE/bug_report.yml`.
     Problem,
-    /// Suggest an idea: `.github/ISSUE_TEMPLATE/feature_request.yml`.
     Idea,
 }
 
@@ -26,8 +19,6 @@ impl Form {
     }
 }
 
-/// The issue form's address with `version` and `os` filled in. The query
-/// keys are the forms' field ids, so a renamed field must change here too.
 pub fn form_url(form: Form, version: &str, os: &str) -> Url {
     Url::parse_with_params(
         NEW_ISSUE_URL,
@@ -40,7 +31,6 @@ pub fn form_url(form: Form, version: &str, os: &str) -> Url {
     .expect("the new-issue address is valid")
 }
 
-/// The system as the forms show it, such as `Linux x86_64 (Wayland)`.
 fn system() -> String {
     let os = match std::env::consts::OS {
         "linux" => "Linux",
@@ -52,8 +42,6 @@ fn system() -> String {
     format!("{os} {arch}{}", session())
 }
 
-/// On Linux, whether the session is X11 or Wayland, which changes how
-/// capture works there.
 #[cfg(target_os = "linux")]
 fn session() -> &'static str {
     if crate::portal::is_wayland() {
@@ -68,7 +56,6 @@ fn session() -> &'static str {
     ""
 }
 
-/// Opens `form` in the user's browser, filled in from the running app.
 pub fn open(app: &AppHandle, form: Form) {
     let version = app.package_info().version.to_string();
     let url = form_url(form, &version, &system());

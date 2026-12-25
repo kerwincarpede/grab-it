@@ -22,8 +22,6 @@ describe("useEffectiveHotkeys", () => {
       }),
     );
     vi.mocked(effectiveHotkeys).mockResolvedValue({});
-    // A plain function, not vi.fn: a mock watches the promise it returns, which
-    // would hide the unhandled rejection this test is about.
     let stopped = 0;
     const stop = () => {
       stopped += 1;

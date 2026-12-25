@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Write the Benchmarks job summary: each bench's base and head times.
-
-Reports two suites, each in its own table:
-
-- Rust: the results `cargo bench` leaves under target/criterion/. A
-  bench's `base/` holds the PR base's numbers (`--save-baseline base`), its
-  `new/` the head's, and its `change/` the difference criterion measured
-  (`--baseline-lenient base`).
-- Frontend: the JSON reports of `npm run bench` (vitest's `json` reporter)
-  for the head and, when it ran, the base. The change is the ratio of their
-  means.
-
-Benches more than 10% slower are flagged and raise a warning annotation.
-The report goes to stdout and to the job summary, and never fails the job.
-"""
 
 from __future__ import annotations
 
@@ -25,16 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-# A bench this much slower than the base is flagged.
 SLOWER = 0.10
 
 
 @dataclass
 class Result:
     name: str
-    base: Optional[float]  # mean nanoseconds per iteration
+    base: Optional[float]
     head: Optional[float]
-    change: Optional[float]  # head against base: 0.1 is 10% slower
+    change: Optional[float]
 
 
 def read_json(path):
@@ -61,9 +45,6 @@ def bench_name(bench_dir, root):
 
 
 def criterion_results(root, has_base=True):
-    """Every bench under `root` (target/criterion), sorted by name. Without
-    a base, any base/ and change/ folders are ignored: a plain `cargo bench`
-    saves its own numbers to base/."""
     root = Path(root)
     runs = ("new", "base") if has_base else ("new",)
     if not root.is_dir():
@@ -87,19 +68,12 @@ def criterion_results(root, has_base=True):
 
 
 def stored_criterion_results(head, baseline):
-    """Join two independent Criterion runs by full benchmark ID, not directory name."""
     heads = {r.name: r.head for r in criterion_results(head, False)}
     bases = {r.name: r.head for r in criterion_results(baseline, False) if r.head is not None}
     return compare_means(heads, bases), bool(bases)
 
 
 def vitest_means(path):
-    """Each bench's mean nanoseconds per iteration in a vitest JSON report.
-
-    A bench is named after its test and its own name, such as
-    `overlay/geometry/drag 1000 moves`. None when the report is missing or
-    cannot be read.
-    """
     report = read_json(Path(path)) if path else None
     if not isinstance(report, dict):
         return None
@@ -108,12 +82,10 @@ def vitest_means(path):
         for test in module.get("assertionResults") or []:
             for benchmark in test.get("benchmarks") or []:
                 for task in benchmark.get("tasks") or []:
-                    # A row `bench.from()` read from a file was not timed in this run.
                     if task.get("fromStore"):
                         continue
                     try:
                         name = f"{benchmark['name']}/{task['name']}"
-                        # vitest's latencies are in milliseconds.
                         means[name] = float(task["latency"]["mean"]) * 1e6
                     except (KeyError, TypeError, ValueError):
                         continue
@@ -121,7 +93,6 @@ def vitest_means(path):
 
 
 def vitest_results(head, base=None):
-    """The head's and base's frontend benches, sorted by name, and whether the base ran."""
     head_means = vitest_means(head) or {}
     base_means = vitest_means(base)
     has_base = base_means is not None
@@ -152,7 +123,6 @@ def is_slower(result):
 
 
 def section(title, results, has_base):
-    """One suite's table as Markdown lines, and a warning line for each slower bench."""
     lines = [f"### {title}", ""]
     if not results:
         return lines + ["No benchmark results were found.", ""], []
@@ -194,7 +164,6 @@ def section(title, results, has_base):
 
 
 def render(sections):
-    """The summary's Markdown for `(title, results, has_base)` sections, and their warnings."""
     lines = ["## Benchmarks", ""]
     warnings = []
     if not sections:
@@ -208,7 +177,7 @@ def render(sections):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Write the Benchmarks job summary: each bench's base and head times.")
     parser.add_argument("criterion", nargs="?", help="the target/criterion folder")
     parser.add_argument(
         "--no-base",
@@ -241,15 +210,13 @@ def main(argv=None):
         markdown, warnings = render(sections)
         if args.baseline_note:
             markdown += f"\n{args.baseline_note}\n"
-        # Also in the log: job summaries are hidden from signed-out
-        # viewers and from the API.
         sys.stdout.write(markdown)
         if args.summary:
             with open(args.summary, "a", encoding="utf-8") as summary:
                 summary.write(markdown)
         for warning in warnings:
             print(warning)
-    except Exception as err:  # A broken report must not fail the job.
+    except Exception as err:
         print(f"::warning title=Benchmark report::Could not write the report: {err}")
     return 0
 

@@ -53,11 +53,9 @@ describe("cut out", () => {
     expect(cut.cuts).toEqual([straight]);
     expect(cut.shapes.map((shape) => shape.id)).toEqual(["above", "below", "across", "ends-in"]);
     expect(cut.shapes[0]).toEqual(doc.shapes[0]);
-    // The control point lies past the strip as well, so it moves with the ends.
     expect(cut.shapes[1]).toMatchObject({ points: [10, 140, 80, 190], control: [40, 120] });
     expect(cut.shapes[2]).toMatchObject({ y: 80, height: 60 });
     expect(cut.shapes[3]).toMatchObject({ points: [5, 50, 5, 100] });
-    // The crop shrinks by its overlap with the strip.
     expect(cut.crop).toEqual({ x: 0, y: 50, width: 400, height: 140 });
   });
 
@@ -93,7 +91,6 @@ describe("cut out", () => {
       shapes: [
         { id: "past", type: "stamp", name: "check", x: 50, y: 200, size: 48, color: "#e5484d" },
         { id: "inside", type: "stamp", name: "emoji-1f44d", x: 50, y: 130, size: 24 },
-        // Turned 45°, its corners reach past the strip, so it stays.
         { id: "turned", type: "stamp", name: "check", x: 50, y: 130, size: 56, rotation: 45, color: "#e5484d" },
       ],
     };
@@ -119,7 +116,6 @@ describe("cut out", () => {
     expect(restored.shapes.find((shape) => shape.id === "below")).toEqual(doc.shapes[1]);
     expect(restored.shapes.find((shape) => shape.id === "above")).toEqual(doc.shapes[0]);
     expect(restored.shapes.find((shape) => shape.id === "inside")).toBeUndefined();
-    // Clamped to the join, it stays there.
     expect(restored.shapes.find((shape) => shape.id === "ends-in")).toMatchObject({ points: [5, 50, 5, 100] });
     expect(restored.crop).toEqual(doc.crop);
     expect(restoreValue(100, straight)).toBe(100);
@@ -151,11 +147,9 @@ describe("cut out", () => {
   it("turns a strip on show into a cut in image pixels, as the capture shows", () => {
     const size = { width: 400, height: 300 };
     expect(cutFromStrip({ x: 0, y: 100, width: 400, height: 60 }, size, IDENTITY, "straight")).toEqual(straight);
-    // Turned a quarter right, a horizontal strip on show runs down the capture: it removes columns.
     const turned = { rotation: 90 as const, flipX: false, flipY: false };
     expect(cutFromStrip({ x: 0, y: 100, width: 300, height: 60 }, size, turned, "zigzag")).toEqual({ axis: "x", start: 100, end: 160, edge: "zigzag" });
     expect(cutFromStrip({ x: 0, y: 100, width: 400, height: 60 }, size, IDENTITY, "torn", 9)).toMatchObject({ edge: "torn", seed: 9 });
-    // Too thin, or leaving nothing on one side.
     expect(cutFromStrip({ x: 0, y: 100, width: 400, height: 2 }, size, IDENTITY, "straight")).toBeNull();
     expect(cutFromStrip({ x: 0, y: 0, width: 400, height: 60 }, size, IDENTITY, "straight")).toBeNull();
     expect(cutFromStrip({ x: 0, y: 250, width: 400, height: 50 }, size, IDENTITY, "straight")).toBeNull();
@@ -193,15 +187,12 @@ describe("cut out", () => {
     const cut = cutAnnotations(pointed, straight);
     expect(cut.pointer).toEqual({ shown: true, x: 50, y: 240, scale: 1.5 });
     expect(restoreStrips(cut).pointer).toEqual(pointed.pointer);
-    // Across the strip, it is untouched; flush with a jagged strip's end, it comes back there.
     expect(cutAnnotations(pointed, { ...straight, axis: "x" }).pointer).toEqual(pointed.pointer);
     const flush = { ...pointed, pointer: { shown: true, x: 50, y: 160, scale: 1 } };
     expect(restoreStrips(cutAnnotations(flush, zigzag)).pointer).toEqual(flush.pointer);
-    // A strip that takes it hides it on the join, and Restore strips leaves it hidden, like a removed shape.
     const inside = { ...pointed, pointer: { shown: true, x: 50, y: 130, scale: 1 } };
     expect(cutAnnotations(inside, straight).pointer).toEqual({ shown: false, x: 50, y: 100, scale: 1 });
     expect(restoreStrips(cutAnnotations(inside, straight)).pointer).toEqual({ shown: false, x: 50, y: 100, scale: 1 });
-    // A pointer never edited is left for pointerState to move.
     expect(cutAnnotations(doc, straight)).not.toHaveProperty("pointer");
     expect(pointerThroughCuts({ shown: true, x: 50, y: 300, scale: 1 }, [straight, { axis: "x", start: 10, end: 30, edge: "straight" }])).toEqual({
       shown: true,
@@ -214,7 +205,6 @@ describe("cut out", () => {
   it("leaves out stored cuts that do not fit the image the earlier cuts left", () => {
     const size = { width: 400, height: 200 };
     const tooLong: Cut = { axis: "y", start: 100, end: 1000, edge: "straight" };
-    // Fits the capture, but not what the first cut leaves.
     const pastFirst: Cut = { axis: "y", start: 120, end: 160, edge: "straight" };
     const first: Cut = { axis: "y", start: 20, end: 80, edge: "straight" };
     expect(validCuts(size, [tooLong, first, pastFirst])).toEqual([first]);
@@ -246,11 +236,6 @@ describe("added images and cuts", () => {
 describe("joining the parts", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  /**
-   * Joins a capture `width` × `height` whose every pixel holds its row, and
-   * returns, per column, the source row drawn at each joined row (null for a
-   * see-through one).
-   */
   function rows(width: number, height: number, cut: Cut): (number | null)[][] {
     const out = joinedSize({ width, height }, [cut]);
     const columns: (number | null)[][] = Array.from({ length: out.width }, () => Array<number | null>(out.height).fill(null));
@@ -273,7 +258,6 @@ describe("joining the parts", () => {
       expect(empty).toHaveLength(CUT_GAP);
       const top = empty[0];
       expect(empty).toEqual(Array.from({ length: CUT_GAP }, (_, i) => top + i));
-      // The part before keeps everything up to its jagged edge, the part after starts on the same line.
       expect(top).toBeGreaterThan(cut.start - CUT_DEPTH - 1);
       expect(top).toBeLessThanOrEqual(cut.start);
       column.forEach((row, y) => {

@@ -1,8 +1,3 @@
-//! User settings, stored as `settings.json` in the app data directory.
-//!
-//! Missing keys fall back to their defaults and unknown keys are ignored, so
-//! settings files from other versions still load.
-
 use std::{
     collections::BTreeMap,
     fmt, fs, io,
@@ -19,39 +14,26 @@ use crate::{
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const DEFAULT_FOLDER_NAME: &str = "Grab-it";
 
-/// What Grab-it shows once a capture is saved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AfterCapture {
-    /// A small floating preview in the corner with Copy, Annotate, Pin…
     #[default]
     QuickAccess,
-    /// Straight into the annotation editor.
     Editor,
-    /// Nothing: the capture is saved (and copied) silently.
     Nothing,
 }
 
-/// The default OpenAI-compatible endpoint: a local Ollama.
 pub const DEFAULT_AI_ENDPOINT: &str = "http://localhost:11434/v1";
-/// The default vision model, as Ollama names it: small enough to pull and run
-/// on a laptop. A model already in settings.json is kept.
 pub const DEFAULT_AI_MODEL: &str = "qwen3-vl:4b";
 
-/// Who describes captures. Mirrors `AiProvider` in src/settings/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AiProvider {
-    /// The user's own `claude` CLI, run headlessly (see `ai_cli.rs`).
     ClaudeCode,
-    /// The user's own `codex` CLI, run headlessly (see `ai_cli.rs`).
     Codex,
-    /// An OpenAI-compatible `/chat/completions` endpoint.
     Endpoint,
 }
 
-/// Reads a stored provider leniently: one this version does not know, from
-/// a newer Grab-it, is read as none rather than costing the settings file.
 fn lenient_provider<'de, D>(deserializer: D) -> Result<Option<AiProvider>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -60,62 +42,31 @@ where
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
-/// Where the endpoint API key is kept. Mirrors `ApiKeyStorage` in
-/// src/settings/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ApiKeyStorage {
-    /// The OS credential store (see `keychain.rs`); settings.json has no key.
     Keychain,
-    /// settings.json, because this system has no credential store that works.
     #[default]
     SettingsFile,
 }
 
-/// How captures are described by a vision model (see `ai.rs`). Off by
-/// default: nothing leaves the machine until the user chooses a provider
-/// and turns it on. Mirrors `AiPreferences` in src/settings/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiSettings {
     pub enabled: bool,
-    /// Whether captures are described automatically while `enabled` is on.
-    /// None in settings from before it was its own switch, read as on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_descriptions: Option<bool>,
-    /// Who describes captures. None until a provider was picked or Grab-it
-    /// picked one; it then works as [`AiProvider::Endpoint`], which is what
-    /// settings from before providers existed used.
     #[serde(deserialize_with = "lenient_provider")]
-    // The page sends and reads the provider itself; only reading an old
-    // settings file is lenient.
     #[specta(type = Option<AiProvider>)]
     pub provider: Option<AiProvider>,
-    /// An OpenAI-compatible base URL; `/chat/completions` is appended.
     pub endpoint: String,
-    /// The endpoint's model.
     pub model: String,
-    /// The model Claude Code is asked for: an alias such as `haiku` or a
-    /// full model name. Empty means [`CLAUDE_CODE_MODEL`].
     pub claude_model: String,
-    /// The model Codex is asked for. Empty means the one configured for
-    /// Codex itself.
     pub codex_model: String,
-    /// Sent as `Authorization: Bearer <key>` when set. Kept where
-    /// `api_key_storage` says, so settings.json only has it without a
-    /// keychain.
     pub api_key: Option<String>,
-    /// Captures that existed when describing was turned on are skipped.
     pub new_captures_only: bool,
-    /// Text captures are read again by the same model, which fixes what
-    /// OCR misread and lays out JSON, code and tables (see `tidy.rs`).
-    /// Only while describing is on: that is when captures may be sent.
     pub tidy_text: bool,
-    /// Grab-it turned describing on by itself and the Library has not yet
-    /// said so. Only Grab-it sets it; dismissing the notice clears it.
     pub notice_pending: bool,
-    /// Where `api_key` is kept. Only the [`SettingsStore`] sets it: the
-    /// frontend's copy is ignored and settings.json never has it.
     #[serde(skip_deserializing)]
     pub api_key_storage: ApiKeyStorage,
 }
@@ -139,14 +90,9 @@ impl Default for AiSettings {
     }
 }
 
-/// The model Claude Code is asked for unless the user picks another, by
-/// its alias.
 pub const CLAUDE_CODE_MODEL: &str = "haiku";
-/// The longest model name kept; anything longer is cut.
 const MAX_CLI_MODEL_CHARS: usize = 100;
 
-/// A model name as typed: trimmed, without spaces or quotes, at most
-/// [`MAX_CLI_MODEL_CHARS`] long. Empty when nothing usable is left.
 fn clean_model(model: &str) -> String {
     model
         .trim()
@@ -161,17 +107,14 @@ impl AiSettings {
         self.enabled && self.automatic_descriptions.unwrap_or(true)
     }
 
-    /// Whether text captures are tidied up by the model.
     pub fn tidies_text(&self) -> bool {
         self.enabled && self.tidy_text
     }
 
-    /// The provider describing uses: an unset one is the endpoint.
     pub fn provider(&self) -> AiProvider {
         self.provider.unwrap_or(AiProvider::Endpoint)
     }
 
-    /// The model Claude Code is asked for.
     pub fn claude_model(&self) -> String {
         let model = clean_model(&self.claude_model);
         if model.is_empty() {
@@ -181,17 +124,13 @@ impl AiSettings {
         }
     }
 
-    /// The model Codex is asked for; None leaves it to Codex's own config.
     pub fn codex_model(&self) -> Option<String> {
         Some(clean_model(&self.codex_model)).filter(|model| !model.is_empty())
     }
 
-    /// The model recorded beside each description.
     pub fn model_label(&self) -> String {
         match self.provider() {
             AiProvider::ClaudeCode => format!("claude-code/{}", self.claude_model()),
-            // Without a model of its own, Codex uses whichever the user
-            // configured for it.
             AiProvider::Codex => match self.codex_model() {
                 Some(model) => format!("codex/{model}"),
                 None => "codex".into(),
@@ -200,9 +139,6 @@ impl AiSettings {
         }
     }
 
-    /// Trims the fields, drops a trailing `/` from the endpoint and an empty
-    /// key. Turned on with an endpoint, the endpoint must be an http(s) URL
-    /// and the model set; the CLI providers use neither.
     pub fn validated(&self) -> Result<Self, SettingsError> {
         let endpoint = self.endpoint.trim().trim_end_matches('/').to_owned();
         let model = self.model.trim().to_owned();
@@ -240,22 +176,15 @@ impl AiSettings {
     }
 }
 
-/// The choices on the Settings window's Capture and AI sections.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     pub after_capture: AfterCapture,
-    /// Copy every capture to the clipboard as it is saved.
     pub copy_to_clipboard: bool,
-    /// Describing captures with a vision model.
     #[serde(default)]
     pub ai: AiSettings,
-    /// The Region shortcut and the tray's Region open the toolbar on
-    /// Capture → Region instead of a bare region capture. Off for files
-    /// from before it existed; a first run turns it on.
     #[serde(default)]
     pub region_toolbar: bool,
-    /// Show a tick in the toolbar after a capture is copied and saved.
     #[serde(default)]
     pub toolbar_tick: bool,
 }
@@ -272,9 +201,6 @@ impl Default for Preferences {
     }
 }
 
-/// What `set_preferences` takes: [`Preferences`], where a missing `ai`,
-/// `regionToolbar` or `toolbarTick` keeps the current value (frontends
-/// from before it existed).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PreferencesUpdate {
@@ -312,78 +238,43 @@ impl From<Preferences> for PreferencesUpdate {
     }
 }
 
-/// The annotation editor's remembered choices, saved as they change and
-/// restored when it opens. Every key is optional: the editor uses its own
-/// default for anything missing, and checks each value it reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorPreferences {
-    /// The drawing colour, as `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    /// The highlighter's own colour, as `#rrggbb`. Absent until picked with
-    /// the highlighter, when it falls back to `color`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlighter_color: Option<String>,
-    /// The last tool picked, by its frontend name (`arrow`, `rect`…).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
-    /// Each tool's own width in pixels: the stroke width, or the font size
-    /// for text and the badge size for steps.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub widths: BTreeMap<String, u32>,
-    /// Rectangles and ellipses are filled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<bool>,
-    /// Text sits on a coloured pill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_background: Option<bool>,
-    /// How text without a pill is drawn: `outline` or `shadow`, by the
-    /// frontend's `TextStyle`; absent for plain text. Ignored while
-    /// `text_background` is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_style: Option<String>,
-    /// `pixelate` or `blur`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur_mode: Option<String>,
-    /// The stamp the Stamp tool places: a bundled stamp's name, or
-    /// `keycap:<label>` for a keycap preset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
-    /// The last backdrop picked, as the editor writes it in a sidecar. Kept
-    /// as JSON: the editor checks each field when it reads it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<serde_json::Value>,
-    /// Frame captures that have no annotations yet with `backdrop`. Set
-    /// from the Settings window; the editor's own saves keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_backdrop: Option<bool>,
-    /// New captures start with their mouse pointer shown in the editor and
-    /// drawn into the copy made at capture time. Set from the Settings
-    /// window; the editor's own saves keep it. Off when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_pointer: Option<bool>,
-    /// Backdrops saved by name in the editor's backdrop panel. Set with
-    /// [`SettingsStore::set_backdrop_presets`]; the editor's other saves
-    /// keep them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backdrop_presets: Vec<BackdropPreset>,
-    /// Colours saved beside the built-in swatches, as `#rrggbb`, oldest
-    /// first. Set with [`SettingsStore::set_favorite_colors`]; the editor's
-    /// other saves keep them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorite_colors: Vec<String>,
 }
 
-/// The most backdrop presets kept; any after these are dropped.
 pub const MAX_BACKDROP_PRESETS: usize = 24;
 
-/// The most favourite colours kept; any after these are dropped. Mirrors
-/// `MAX_FAVORITE_COLORS` in src/settings/api.ts.
 pub const MAX_FAVORITE_COLORS: usize = 8;
 
-/// Favourite colours as they are kept: only `#rrggbb` values, lower-cased,
-/// each once, and at most [`MAX_FAVORITE_COLORS`].
 fn keep_favorite_colors<'a>(colors: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
     for color in colors {
@@ -401,21 +292,15 @@ fn keep_favorite_colors<'a>(colors: impl IntoIterator<Item = &'a str>) -> Vec<St
     kept
 }
 
-/// A backdrop saved under a name. Mirrors `BackdropPreset` in
-/// src/settings/api.ts. Names need not be unique; `id` tells presets apart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BackdropPreset {
     pub id: String,
     pub name: String,
-    /// The backdrop as the editor writes it in a sidecar. Kept as JSON:
-    /// the editor checks each field when it reads it back.
     pub backdrop: serde_json::Value,
 }
 
 impl BackdropPreset {
-    /// Reads one stored preset: `None` unless it has a text `id` and
-    /// `name` and an object `backdrop`.
     fn from_stored(value: &serde_json::Value) -> Option<Self> {
         let text = |key: &str| value.get(key)?.as_str().map(str::to_owned);
         let backdrop = value
@@ -428,8 +313,6 @@ impl BackdropPreset {
         })
     }
 
-    /// Presets as they are kept: only those with an object backdrop, and
-    /// at most [`MAX_BACKDROP_PRESETS`].
     fn keep(presets: Vec<Self>) -> Vec<Self> {
         presets
             .into_iter()
@@ -440,9 +323,6 @@ impl BackdropPreset {
 }
 
 impl EditorPreferences {
-    /// Reads the stored `editor` section key by key. A key with the wrong
-    /// type is dropped on its own, so one bad value never costs the rest of
-    /// the settings file.
     fn from_stored(value: serde_json::Value) -> Self {
         let text = |key: &str| {
             value
@@ -502,33 +382,24 @@ impl EditorPreferences {
     }
 }
 
-/// The Grab-it window's text size, as a percentage: it zooms the whole
-/// window, text, buttons and thumbnails alike.
 pub const MIN_TEXT_SCALE: u32 = 85;
 pub const MAX_TEXT_SCALE: u32 = 130;
-/// Slightly larger than the page's own size, which reads small on most
-/// screens.
 pub const DEFAULT_TEXT_SCALE: u32 = 110;
 
-/// How far one ⌘+ or ⌘− moves the text size, as the slider's own step.
 pub const TEXT_SCALE_STEP: u32 = 5;
 
-/// A text size keyboard shortcut: ⌘+, ⌘− or ⌘0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum TextSizeStep {
     Bigger,
     Smaller,
-    /// Back to [`DEFAULT_TEXT_SCALE`].
     Reset,
 }
 
-/// `percent` held to what the slider offers.
 fn clamp_text_scale(percent: u32) -> u32 {
     percent.clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE)
 }
 
-/// Which corner of the screen the popup after a capture sits in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum PopupCorner {
@@ -539,19 +410,14 @@ pub enum PopupCorner {
     TopRight,
 }
 
-/// The longest the popup can be asked to stay, in seconds.
 pub const MAX_POPUP_SECONDS: u32 = 60;
 
-/// How Grab-it looks. Mirrors `Appearance` in src/settings/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Appearance {
-    /// How big the Grab-it window draws everything, in percent.
     pub text_scale: u32,
-    /// The same for the menu bar hub, whose window grows to match.
     pub hub_scale: u32,
     pub popup_corner: PopupCorner,
-    /// How long the popup stays, in seconds; 0 keeps it until it is closed.
     pub popup_seconds: u32,
 }
 
@@ -567,13 +433,10 @@ impl Default for Appearance {
 }
 
 impl Appearance {
-    /// The Grab-it window's zoom.
     pub fn zoom(&self) -> f64 {
         f64::from(clamp_text_scale(self.text_scale)) / 100.0
     }
 
-    /// The Grab-it window's text size after `step`. A size off the slider's
-    /// steps, from an edited settings file, moves to the next step along.
     pub fn stepped(self, step: TextSizeStep) -> Self {
         let scale = clamp_text_scale(self.text_scale);
         let text_scale = match step {
@@ -589,12 +452,10 @@ impl Appearance {
         }
     }
 
-    /// The menu bar hub's zoom.
     pub fn hub_zoom(&self) -> f64 {
         f64::from(clamp_text_scale(self.hub_scale)) / 100.0
     }
 
-    /// Read from the settings file: anything it cannot use keeps its default.
     fn from_stored(value: serde_json::Value) -> Self {
         let defaults = Self::default();
         let field = |key: &str| value.get(key).cloned();
@@ -618,19 +479,15 @@ impl Appearance {
     }
 }
 
-/// What recordings are saved as.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RecordingFormat {
-    /// An animated GIF, silent and at most a minute long.
     Gif,
-    /// An H.264 MP4, encoded by ffmpeg (see ffmpeg.rs).
     #[default]
     Mp4,
 }
 
 impl RecordingFormat {
-    /// The file extension, without the dot.
     pub fn extension(self) -> &'static str {
         match self {
             Self::Gif => "gif",
@@ -639,7 +496,6 @@ impl RecordingFormat {
     }
 }
 
-/// How good an MP4 looks, and so how big it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RecordingQuality {
@@ -650,7 +506,6 @@ pub enum RecordingQuality {
 }
 
 impl RecordingQuality {
-    /// The MP4 bitrate, as bits per pixel of each frame.
     pub fn bits_per_pixel(self) -> f64 {
         match self {
             Self::Low => 0.05,
@@ -660,66 +515,44 @@ impl RecordingQuality {
     }
 }
 
-/// The frame rates an MP4 can be recorded at.
 pub const RECORDING_FPS: [u32; 2] = [30, 60];
 
-/// The seconds a recording can count down before it starts; 0 starts at
-/// once. Mirrors `RECORDING_COUNTDOWNS` in src/settings/api.ts.
 pub const RECORDING_COUNTDOWNS: [u32; 4] = [0, 3, 5, 10];
 
-/// What sound an MP4 records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RecordingAudio {
-    /// Silent.
     #[default]
     None,
-    /// The chosen microphone (see audio.rs).
     Microphone,
-    /// What the computer plays (see audio.rs). Not offered on macOS
-    /// before 13.
     System,
-    /// The chosen microphone and what the computer plays, mixed into one
-    /// track.
     Both,
 }
 
 impl RecordingAudio {
-    /// Whether the microphone is recorded.
     pub fn microphone(self) -> bool {
         matches!(self, Self::Microphone | Self::Both)
     }
 
-    /// Whether what the computer plays is recorded.
     pub fn system(self) -> bool {
         matches!(self, Self::System | Self::Both)
     }
 }
 
-/// The webcam bubble's outline while recording (see webcam.rs). Mirrors
-/// `WebcamShape` in src/settings/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum WebcamShape {
-    /// A square with smooth, continuous corners. Saved as `rounded` before
-    /// it was drawn as a squircle.
     #[default]
     #[serde(alias = "rounded")]
     Squircle,
-    /// A circle.
     Round,
-    /// Portrait: a round top on a square base with soft corners.
     Arch,
-    /// A tall capsule.
     Pill,
-    /// Landscape, 16:10, with soft corners.
     Wide,
-    /// A soft outline that slowly changes.
     Blob,
 }
 
 impl WebcamShape {
-    /// The name the settings file and the bubble's page use.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Squircle => "squircle",
@@ -732,23 +565,16 @@ impl WebcamShape {
     }
 }
 
-/// What the webcam bubble shows behind the person in it (see
-/// src/webcam/WebcamBubble.tsx). Mirrors `WebcamBackground` in
-/// src/settings/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum WebcamBackground {
-    /// The camera as it is.
     #[default]
     None,
-    /// The camera's own picture, blurred by [`RecordingSettings::webcam_blur`].
     Blur,
-    /// [`RecordingSettings::webcam_background_color`].
     Color,
 }
 
 impl WebcamBackground {
-    /// The name the settings file and the bubble's page use.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -758,23 +584,14 @@ impl WebcamBackground {
     }
 }
 
-/// The webcam background's colour when none has been chosen: a dark grey.
-/// Mirrors `DEFAULT_RECORDING` in src/settings/api.ts.
 pub const DEFAULT_WEBCAM_BACKGROUND_COLOR: &str = "#202124";
-/// How much the webcam background is blurred when no amount has been
-/// chosen, in percent.
 pub const DEFAULT_WEBCAM_BLUR: u8 = 50;
-/// The most the webcam background can be blurred, in percent; the least is 1.
 pub const MAX_WEBCAM_BLUR: u8 = 100;
 
-/// Whether `color` is a `#rrggbb` colour.
 fn is_hex_color(color: &str) -> bool {
     color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// What the Record overlay's setup toolbar records: a dragged region, a
-/// picked window's area or a whole display. Mirrors `RecordingSource` in
-/// src/settings/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RecordingSource {
@@ -784,54 +601,26 @@ pub enum RecordingSource {
     Screen,
 }
 
-/// How screen recordings are made. Mirrors `RecordingSettings` in
-/// src/settings/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RecordingSettings {
     pub format: RecordingFormat,
-    /// MP4 only.
     pub quality: RecordingQuality,
-    /// An MP4's frames a second: one of [`RECORDING_FPS`]. A GIF is about
-    /// ten frames a second whatever this says.
     pub fps: u32,
-    /// Whether the pointer is drawn into the recording.
     pub show_cursor: bool,
-    /// Whether a fading ring is drawn where each click lands.
     pub show_clicks: bool,
-    /// Whether the keys pressed are drawn as a label at the bottom centre.
     pub show_keystrokes: bool,
-    /// MP4 only: a GIF is always silent.
     pub audio: RecordingAudio,
-    /// The microphone recorded, by the id `audio::microphones` lists it
-    /// with. None records the system's default microphone.
     pub microphone: Option<String>,
-    /// Whether background noise is removed from the microphone (never
-    /// from system sound) when an MP4 is saved, with the bundled RNNoise
-    /// model. The sound sidecar keeps it unfiltered.
     pub remove_noise: bool,
-    /// Whether the webcam is shown in a bubble on screen, and so recorded
-    /// with it.
     pub show_webcam: bool,
-    /// The camera in the bubble, by the `deviceId` the webview lists it
-    /// with. None shows the system's default camera.
     pub camera: Option<String>,
     pub webcam_shape: WebcamShape,
-    /// Whether the bubble shows the camera mirrored, as a mirror would, so
-    /// pointing at the screen points the right way in the recording.
     pub mirror_webcam: bool,
-    /// What the bubble shows behind the person in it.
     pub webcam_background: WebcamBackground,
-    /// The colour behind the person with [`WebcamBackground::Color`], as
-    /// `#rrggbb`.
     pub webcam_background_color: String,
-    /// How much the background is blurred with [`WebcamBackground::Blur`],
-    /// in percent: 1 to [`MAX_WEBCAM_BLUR`].
     pub webcam_blur: u8,
-    /// Seconds counted down on the recording toolbar before the first
-    /// frame: one of [`RECORDING_COUNTDOWNS`].
     pub countdown: u32,
-    /// The source the Record overlay opens on: the one used last.
     pub source: RecordingSource,
 }
 
@@ -861,7 +650,6 @@ impl Default for RecordingSettings {
 }
 
 impl RecordingSettings {
-    /// Read from the settings file: anything it cannot use keeps its default.
     fn from_stored(value: serde_json::Value) -> Self {
         let defaults = Self::default();
         let field = |key: &str| value.get(key).cloned();
@@ -928,20 +716,14 @@ impl RecordingSettings {
     }
 }
 
-/// How cleanup removes items older than their Keep setting. Mirrors
-/// `Removal` in src/settings/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Removal {
-    /// To the system Trash, where they can be restored.
     #[default]
     Trash,
-    /// Deleted for good.
     Permanent,
 }
 
-/// How long each kind of item is kept, in days; `None` keeps it forever.
-/// Mirrors `Retention` in src/settings/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Retention {
@@ -952,7 +734,6 @@ pub struct Retention {
 }
 
 impl Retention {
-    /// How many days items of `kind` are kept; `None` is forever.
     pub fn days(&self, kind: crate::library::ShotKind) -> Option<u32> {
         match kind {
             crate::library::ShotKind::Image => self.image,
@@ -961,8 +742,6 @@ impl Retention {
         }
     }
 
-    /// Read from the settings file: anything it cannot use keeps its
-    /// default, and zero days, which would remove everything, is forever.
     fn from_stored(value: serde_json::Value) -> Self {
         let defaults = Self::default();
         let days = |key: &str| {
@@ -983,22 +762,14 @@ impl Retention {
     }
 }
 
-/// Where the macOS Permissions page (the Welcome window's first step) has
-/// got to. No system API says whether Screen Recording or Input Monitoring
-/// were ever asked for, so Grab-it remembers it. Kept outside
-/// [`Preferences`], so saving any other settings carries it over.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PermissionSetup {
-    /// Allow all has asked for Screen Recording and Input Monitoring.
     pub asked: bool,
-    /// Allow all ran and setup is not finished: until Skip for now or
-    /// Continue, each launch reopens the Welcome window.
     pub resume: bool,
 }
 
 impl PermissionSetup {
-    /// Read from the settings file: anything it cannot use is false.
     fn from_stored(value: serde_json::Value) -> Self {
         let flag = |key: &str| {
             value
@@ -1013,20 +784,15 @@ impl PermissionSetup {
     }
 }
 
-/// Which releases Grab-it updates to. Mirrors `UpdateChannel` in
-/// src/settings/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateChannel {
-    /// Releases the owner has promoted. Every copy starts here.
     #[default]
     Stable,
-    /// Every merge to main, as soon as it is built.
     Edge,
 }
 
 impl UpdateChannel {
-    /// Read from the settings file: anything it does not know is Stable.
     fn from_stored(value: serde_json::Value) -> Self {
         serde_json::from_value(value).unwrap_or_default()
     }
@@ -1037,52 +803,32 @@ impl UpdateChannel {
 pub struct Settings {
     #[serde(skip)]
     pub(crate) ai_key_slot: Option<bool>,
-    /// Where new captures are saved. Holds `originals/` and `thumbs/`.
     pub save_folder: PathBuf,
-    /// How new screenshots and recordings are organised on disk.
     pub save_layout: SaveLayout,
-    /// Folder most recently chosen for an export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_export_folder: Option<PathBuf>,
-    /// Global hotkeys for region, window and screen captures.
     pub hotkeys: Hotkeys,
     #[serde(flatten)]
     pub preferences: Preferences,
-    /// Plays a sound when Grab-it copies something to the clipboard.
     pub copy_sound: bool,
-    /// How loud the copy sound plays, as a percent from 0 to 100.
     pub copy_sound_volume: u8,
-    /// The annotation editor's remembered style and tool.
     pub editor: EditorPreferences,
-    /// macOS: Grab-it has a Dock icon that opens its window. Off, it lives
-    /// in the menu bar only. Other systems ignore it.
     pub show_in_dock: bool,
-    /// Text size and the popup's place and time on screen.
     pub appearance: Appearance,
-    /// What screen recordings are saved as.
     pub recording: RecordingSettings,
-    /// How long items are kept and how cleanup removes them.
     #[serde(default)]
     pub retention: Retention,
-    /// The macOS Permissions page's progress.
     #[serde(default)]
     pub permissions: PermissionSetup,
-    /// Settings › AI agents: the grab-it command line may capture. Off, the
-    /// control connection refuses every request.
     #[serde(default)]
     pub agent_access: bool,
-    /// Settings › Updates: which releases the updater checks.
     #[serde(default)]
     pub update_channel: UpdateChannel,
-    /// Scrolling capture: the Who scrolls? card picked last was Me. Kept in
-    /// settings.json only; Settings has no control for it.
     #[serde(skip)]
     pub(crate) scroll_by_hand: bool,
 }
 
 impl Settings {
-    /// The defaults: captures go to `<pictures>/Grab-it`, with the
-    /// platform's default hotkeys.
     pub fn defaults(pictures_dir: &Path) -> Self {
         Self {
             ai_key_slot: None,
@@ -1106,35 +852,26 @@ impl Settings {
     }
 }
 
-/// Independent options for the location and name of new media files.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveLayout {
-    /// Save media in a subfolder named for the local year and month.
     #[serde(default)]
     pub by_month: bool,
-    /// Add the app name when it can be identified.
     #[serde(default)]
     pub include_app_name: bool,
 }
 
-/// The copy sound's volume for settings files that have none.
 pub const DEFAULT_COPY_SOUND_VOLUME: u8 = 50;
 
-/// Clamps a requested copy sound volume to 0–100 percent.
 pub fn clamp_copy_sound_volume(percent: u32) -> u8 {
     u8::try_from(percent.min(100)).unwrap_or(100)
 }
 
-/// A stored volume as a whole percent, clamped to 0–100; `None` when it is
-/// not a number, so the default is kept.
 fn copy_sound_volume(value: &serde_json::Value) -> Option<u8> {
     let percent = value.as_f64().filter(|percent| percent.is_finite())?;
-    // Clamped to 0–100 first, so the cast cannot truncate.
     Some(percent.round().clamp(0.0, 100.0) as u8)
 }
 
-/// The file's shape on disk, with every key optional.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredSettings {
@@ -1147,33 +884,25 @@ struct StoredSettings {
     copy_to_clipboard: Option<bool>,
     #[serde(default)]
     copy_sound: Option<bool>,
-    /// Read leniently by [`copy_sound_volume`].
     copy_sound_volume: Option<serde_json::Value>,
     ai: Option<AiSettings>,
     #[serde(default)]
     region_toolbar: Option<bool>,
     #[serde(default)]
     toolbar_tick: Option<bool>,
-    /// Read leniently by [`EditorPreferences::from_stored`].
     editor: Option<serde_json::Value>,
     show_in_dock: Option<bool>,
-    /// Read leniently by [`Appearance::from_stored`].
     appearance: Option<serde_json::Value>,
-    /// Read leniently by [`RecordingSettings::from_stored`].
     recording: Option<serde_json::Value>,
-    /// Read leniently by [`Retention::from_stored`].
     retention: Option<serde_json::Value>,
-    /// Read leniently by [`PermissionSetup::from_stored`].
     permissions: Option<serde_json::Value>,
     agent_access: Option<bool>,
     last_export_folder: Option<PathBuf>,
-    /// Read leniently by [`UpdateChannel::from_stored`].
     update_channel: Option<serde_json::Value>,
     #[serde(default)]
     scroll_by_hand: Option<bool>,
 }
 
-/// Hotkeys on disk; a missing or empty one keeps its default.
 #[derive(Debug, Default, Deserialize)]
 struct StoredHotkeys {
     #[serde(rename = "allInOne")]
@@ -1185,7 +914,6 @@ struct StoredHotkeys {
     colour: Option<String>,
     library: Option<String>,
     steps: Option<String>,
-    /// May be empty: Scrolling capture has no hotkey by default.
     scroll: Option<String>,
 }
 
@@ -1234,8 +962,6 @@ impl StoredSettings {
                     .copy_to_clipboard
                     .unwrap_or(defaults.preferences.copy_to_clipboard),
                 ai: self.ai.unwrap_or(defaults.preferences.ai),
-                // Missing means a file from before the toolbar setting:
-                // an update keeps the bare region capture.
                 region_toolbar: self
                     .region_toolbar
                     .unwrap_or(defaults.preferences.region_toolbar),
@@ -1312,7 +1038,6 @@ impl From<serde_json::Error> for SettingsError {
     }
 }
 
-/// Reads settings from `path`. A missing file gives `defaults`.
 pub fn load(path: &Path, defaults: Settings) -> Result<Settings, SettingsError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -1323,9 +1048,6 @@ pub fn load(path: &Path, defaults: Settings) -> Result<Settings, SettingsError> 
     Ok(stored.merge_onto(defaults))
 }
 
-/// The file's shape as it is written: [`Settings`] without where the API
-/// key is kept, and without the key itself when the keychain holds it.
-/// The read side is [`StoredSettings`].
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsOnDisk<'a> {
@@ -1374,7 +1096,6 @@ struct AiOnDisk<'a> {
 
 impl<'a> SettingsOnDisk<'a> {
     fn new(settings: &'a Settings) -> Self {
-        // Every field named, so a new one cannot be left out by mistake.
         let AiSettings {
             enabled,
             automatic_descriptions,
@@ -1430,9 +1151,6 @@ impl<'a> SettingsOnDisk<'a> {
     }
 }
 
-/// Writes settings to `path`, creating its directory. The file is replaced
-/// in one step, so a crash never leaves it half written. The API key is
-/// left out when `api_key_storage` says the keychain holds it.
 pub fn save(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -1445,7 +1163,6 @@ pub fn save(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
     Ok(())
 }
 
-/// Checks a save folder typed or picked by the user.
 pub fn validate_save_folder(input: &str) -> Result<PathBuf, SettingsError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -1460,21 +1177,15 @@ pub fn validate_save_folder(input: &str) -> Result<PathBuf, SettingsError> {
     Ok(folder)
 }
 
-/// The current settings, the file they live in and the keychain that
-/// holds the API key.
 #[derive(Debug)]
 pub struct SettingsStore {
     path: PathBuf,
     current: Settings,
-    /// No settings file existed when the store was opened.
     first_run: bool,
     keys: Box<dyn KeyStore>,
-    /// The keychain worked when the store was opened, so it may hold a key
-    /// that clearing the key must remove.
     keychain_worked: bool,
 }
 
-/// An older installation uses the original account until its first credential change.
 fn key_account(ai: &AiSettings, slot: Option<bool>) -> String {
     use sha2::{Digest, Sha256};
     match slot {
@@ -1488,15 +1199,10 @@ fn key_account(ai: &AiSettings, slot: Option<bool>) -> String {
 }
 
 impl SettingsStore {
-    /// Loads settings from `path`, with the API key in the OS keychain.
     pub fn open(path: PathBuf, defaults: Settings) -> Self {
         Self::open_with_keys(path, defaults, Box::new(OsKeyStore))
     }
 
-    /// Loads settings from `path`, and the API key from `keys`. An
-    /// unreadable file is reported and the defaults are used; the file is
-    /// only overwritten on the next change. A key still in settings.json is
-    /// moved into `keys`; when `keys` does not work it stays in the file.
     pub fn open_with_keys(path: PathBuf, defaults: Settings, keys: Box<dyn KeyStore>) -> Self {
         let first_run = !path.exists();
         let current = load(&path, defaults.clone()).unwrap_or_else(|err| {
@@ -1517,9 +1223,6 @@ impl SettingsStore {
         store
     }
 
-    /// Reads the API key from the keychain, or moves the one settings.json
-    /// has into it. Settings from before the keychain, or from a system
-    /// without one, have the key in the file.
     fn load_api_key(&mut self) {
         let account = key_account(&self.current.preferences.ai, self.current.ai_key_slot);
         let stored = match self.keys.get(&account) {
@@ -1545,8 +1248,6 @@ impl SettingsStore {
             self.current.preferences.ai.api_key_storage = ApiKeyStorage::Keychain;
             return;
         };
-        // The file's key is the newer one: a keychain key beside it is
-        // left from before the keychain stopped working.
         if stored.as_deref() != Some(key.as_str())
             && let Err(err) = self.keys.set(&account, &key)
         {
@@ -1555,20 +1256,15 @@ impl SettingsStore {
             return;
         }
         self.current.preferences.ai.api_key_storage = ApiKeyStorage::Keychain;
-        // Rewritten without the key. Should that fail, the key is in both
-        // places and the next start tries again.
         if let Err(err) = save(&self.path, &self.current) {
             eprintln!("Grab-it: could not remove the API key from settings.json: {err}");
         }
     }
 
-    /// True the first time Grab-it runs for this user, until
-    /// [`Self::finish_first_run`] has written the settings file.
     pub fn is_first_run(&self) -> bool {
         self.first_run
     }
 
-    /// Writes the settings file so the next launch is not a first run.
     pub fn finish_first_run(&mut self) -> Result<(), SettingsError> {
         if self.first_run {
             let mut next = self.current.clone();
@@ -1584,8 +1280,6 @@ impl SettingsStore {
         &self.current
     }
 
-    /// Changes where new captures are saved. The folder is created if needed.
-    /// Existing captures are not moved.
     pub fn set_save_folder(&mut self, input: &str) -> Result<Settings, SettingsError> {
         let folder = validate_save_folder(input)?;
         fs::create_dir_all(&folder)?;
@@ -1598,7 +1292,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Changes how new screenshots and recordings are saved.
     pub fn set_save_layout(&mut self, layout: SaveLayout) -> Result<Settings, SettingsError> {
         let next = Settings {
             save_layout: layout,
@@ -1609,7 +1302,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Saves the clipboard sound preference independently of the other settings.
     pub fn set_copy_sound(&mut self, enabled: bool) -> Result<Settings, SettingsError> {
         let next = Settings {
             copy_sound: enabled,
@@ -1620,7 +1312,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Saves the copy sound's volume, clamped to 0–100 percent.
     pub fn set_copy_sound_volume(&mut self, percent: u32) -> Result<Settings, SettingsError> {
         let next = Settings {
             copy_sound_volume: clamp_copy_sound_volume(percent),
@@ -1631,15 +1322,12 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Changes what happens after a capture and how captures are described.
     pub fn set_preferences(
         &mut self,
         update: impl Into<PreferencesUpdate>,
     ) -> Result<Settings, SettingsError> {
         let mut preferences = update.into().apply_to(&self.current.preferences);
         preferences.ai = preferences.ai.validated()?;
-        // The notice belongs to Grab-it: a Settings window opened before it
-        // was set, or dismissed, must not bring it back or clear it.
         preferences.ai.notice_pending = self.current.preferences.ai.notice_pending
             && (!preferences.ai.enabled || self.current.preferences.ai.enabled);
         let previous = &self.current.preferences.ai;
@@ -1656,25 +1344,18 @@ impl SettingsStore {
             next.ai_key_slot = Some(!self.current.ai_key_slot.unwrap_or(false));
             let ai = &mut next.preferences.ai;
             let new_account = key_account(ai, next.ai_key_slot);
-            // Stage the credential in a separate account. The atomic file rename
-            // commits its destination and slot together, even across a crash.
             match ai.api_key.as_deref() {
                 Some(key) => {
                     if self.keys.set(&new_account, key).is_ok() {
                         ai.api_key_storage = ApiKeyStorage::Keychain;
                     } else {
                         ai.api_key_storage = ApiKeyStorage::SettingsFile;
-                        // Keep the previous slot for this destination until the
-                        // plaintext fallback is migrated or cleared.
                         if !destination_changed {
                             next.ai_key_slot = self.current.ai_key_slot;
                         }
                     }
                 }
                 None => {
-                    // Removed before the file says it is gone: a key the
-                    // keychain refuses to remove fails the save, so it is
-                    // never left behind while Settings shows it cleared.
                     for account in [&old_account, &new_account] {
                         if let Err(err) = self.keys.delete(account)
                             && self.keychain_worked
@@ -1700,7 +1381,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Clears the one-time notice that describing was turned on.
     pub fn dismiss_ai_notice(&mut self) -> Result<Settings, SettingsError> {
         if self.current.preferences.ai.notice_pending {
             let mut next = self.current.clone();
@@ -1711,9 +1391,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Remembers the annotation editor's choices. Auto-apply belongs to the
-    /// Settings window, and presets and favourite colours have their own
-    /// saves, so the editor's saves never change them.
     pub fn set_editor_preferences(
         &mut self,
         editor: EditorPreferences,
@@ -1733,8 +1410,6 @@ impl SettingsStore {
         Ok(self.current.editor.clone())
     }
 
-    /// Replaces the saved backdrop presets with `presets`, keeping the rest
-    /// of the editor's choices. Returns the presets as kept.
     pub fn set_backdrop_presets(
         &mut self,
         presets: Vec<BackdropPreset>,
@@ -1751,8 +1426,6 @@ impl SettingsStore {
         Ok(self.current.editor.backdrop_presets.clone())
     }
 
-    /// Replaces the saved favourite colours with `colors`, keeping the rest
-    /// of the editor's choices. Returns the colours as kept.
     pub fn set_favorite_colors(
         &mut self,
         colors: Vec<String>,
@@ -1769,8 +1442,6 @@ impl SettingsStore {
         Ok(self.current.editor.favorite_colors.clone())
     }
 
-    /// Turns framing new captures with the last backdrop on or off,
-    /// keeping the rest of the editor's choices.
     pub fn set_auto_backdrop(&mut self, enabled: bool) -> Result<Settings, SettingsError> {
         let next = Settings {
             editor: EditorPreferences {
@@ -1784,8 +1455,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Turns showing the pointer in new captures on or off, keeping the
-    /// rest of the editor's choices.
     pub fn set_show_pointer(&mut self, enabled: bool) -> Result<Settings, SettingsError> {
         let next = Settings {
             editor: EditorPreferences {
@@ -1799,8 +1468,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Changes how Grab-it looks. Applying the text size is up to the
-    /// caller; the popup reads its corner and time when it next shows.
     pub fn set_appearance(&mut self, appearance: Appearance) -> Result<Settings, SettingsError> {
         let next = Settings {
             appearance: Appearance {
@@ -1816,8 +1483,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Changes how screen recordings are made. Getting ffmpeg ready for MP4
-    /// is up to the caller.
     pub fn set_recording(
         &mut self,
         recording: RecordingSettings,
@@ -1860,8 +1525,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Changes how long each kind of item is kept and how cleanup removes
-    /// them. Running cleanup is up to the caller.
     pub fn set_retention(&mut self, retention: Retention) -> Result<Settings, SettingsError> {
         if [retention.image, retention.gif, retention.video].contains(&Some(0)) {
             return Err(SettingsError::Invalid(
@@ -1877,7 +1540,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Shows or hides the Dock icon (macOS). Applying it is up to the caller.
     pub fn set_show_in_dock(&mut self, enabled: bool) -> Result<Settings, SettingsError> {
         let next = Settings {
             show_in_dock: enabled,
@@ -1888,8 +1550,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Remembers who scrolls in the next scrolling capture: the user (Me)
-    /// or Grab-it.
     pub fn set_scroll_by_hand(&mut self, by_hand: bool) -> Result<Settings, SettingsError> {
         let next = Settings {
             scroll_by_hand: by_hand,
@@ -1900,7 +1560,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Remembers the folder chosen in an export dialog.
     pub fn set_last_export_folder(&mut self, folder: PathBuf) -> Result<Settings, SettingsError> {
         let next = Settings {
             last_export_folder: Some(folder),
@@ -1911,7 +1570,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Lets the grab-it command line capture, or stops it.
     pub fn set_agent_access(&mut self, enabled: bool) -> Result<Settings, SettingsError> {
         let next = Settings {
             agent_access: enabled,
@@ -1922,8 +1580,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Changes which releases the updater checks. Checking the new channel
-    /// is up to the caller.
     pub fn set_update_channel(
         &mut self,
         channel: UpdateChannel,
@@ -1937,7 +1593,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Records the macOS Permissions page's progress.
     pub fn set_permission_setup(
         &mut self,
         permissions: PermissionSetup,
@@ -1954,8 +1609,6 @@ impl SettingsStore {
         Ok(self.current.clone())
     }
 
-    /// Changes the capture hotkeys after checking them. Registering them is
-    /// up to the caller.
     pub fn set_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<Settings, SettingsError> {
         let hotkeys = hotkeys.validated().map_err(SettingsError::Invalid)?;
         let next = Settings {
@@ -1974,21 +1627,16 @@ mod tests {
     use crate::keychain::MemoryKeyStore;
     use tempfile::TempDir;
 
-    /// A store on a system without a keychain, so the API key stays in
-    /// settings.json as it did before the keychain. The keychain's own
-    /// tests use [`SettingsStore::open_with_keys`].
     fn open_store(path: PathBuf, defaults: Settings) -> SettingsStore {
         SettingsStore::open_with_keys(path, defaults, Box::new(MemoryKeyStore::unavailable()))
     }
 
-    /// The `ai` section of the settings file as written.
     fn ai_on_disk(path: &Path) -> serde_json::Value {
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         json["ai"].clone()
     }
 
-    /// Endpoint settings with `api_key`.
     fn with_key(api_key: Option<&str>) -> Preferences {
         Preferences {
             ai: AiSettings {
@@ -2157,7 +1805,6 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["agentAccess"], true);
-        // A file from before the setting existed keeps it off.
         fs::write(&path, r#"{"showInDock": false}"#).unwrap();
         assert!(!load(&path, defaults(&dir)).unwrap().agent_access);
     }
@@ -2183,13 +1830,10 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["updateChannel"], "edge");
-        // A file from before the setting existed stays on Stable.
         fs::write(&path, r#"{"showInDock": true}"#).unwrap();
         let loaded = load(&path, defaults(&dir)).unwrap();
         assert_eq!(loaded.update_channel, UpdateChannel::Stable);
         assert!(loaded.show_in_dock);
-        // A channel this build does not know is read as Stable, and the
-        // rest of the file still loads.
         fs::write(&path, r#"{"showInDock": true, "updateChannel": "nightly"}"#).unwrap();
         let loaded = load(&path, defaults(&dir)).unwrap();
         assert_eq!(loaded.update_channel, UpdateChannel::Stable);
@@ -2217,10 +1861,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // Every settings file written since the switch shipped stores it.
         fs::write(&path, r#"{"showInDock": true}"#).unwrap();
         assert!(load(&path, defaults(&dir)).unwrap().show_in_dock);
-        // A file without the key gets the new default.
         fs::write(&path, r#"{"copySound": true}"#).unwrap();
         assert!(!load(&path, defaults(&dir)).unwrap().show_in_dock);
     }
@@ -2250,7 +1892,6 @@ mod tests {
             serde_json::json!({"textScale": 130, "hubScale": 85, "popupCorner": "topRight", "popupSeconds": 60})
         );
 
-        // One bad value keeps its default; the rest still load.
         fs::write(
             &path,
             r#"{"appearance": {"textScale": "huge", "popupCorner": "topLeft", "popupSeconds": -3}}"#,
@@ -2277,10 +1918,8 @@ mod tests {
             step(MIN_TEXT_SCALE, TextSizeStep::Reset),
             DEFAULT_TEXT_SCALE
         );
-        // Off the steps: on to the next one, not a full step past it.
         assert_eq!(step(112, TextSizeStep::Bigger), 115);
         assert_eq!(step(112, TextSizeStep::Smaller), 110);
-        // Only the text size changes.
         let hub = Appearance {
             hub_scale: 90,
             popup_seconds: 3,
@@ -2351,7 +1990,6 @@ mod tests {
         );
         assert_eq!(load(&path, defaults(&dir)).unwrap().recording, chosen);
 
-        // An empty name is the system's default microphone.
         let blank = RecordingSettings {
             microphone: Some(String::new()),
             ..chosen.clone()
@@ -2361,7 +1999,6 @@ mod tests {
             None
         );
 
-        // An unknown source or a wrong type keeps its default.
         fs::write(
             &path,
             r#"{"recording": {"audio": "speakers", "microphone": 7}}"#,
@@ -2408,7 +2045,6 @@ mod tests {
     fn recording_is_saved_and_read_leniently() {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
-        // A file from before recording settings existed records MP4.
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, r#"{"showInDock": true}"#).unwrap();
         assert_eq!(
@@ -2457,7 +2093,6 @@ mod tests {
         );
         assert_eq!(json["showInDock"], true);
 
-        // One bad value keeps its default; the other still loads.
         fs::write(
             &path,
             r#"{"recording": {"format": "webm", "quality": "low"}}"#,
@@ -2507,14 +2142,12 @@ mod tests {
         );
         assert_eq!(load(&path, defaults(&dir)).unwrap().recording, chosen);
 
-        // An empty id is the system's default camera.
         let blank = RecordingSettings {
             camera: Some(String::new()),
             ..chosen
         };
         assert_eq!(store.set_recording(blank).unwrap().recording.camera, None);
 
-        // An unknown shape or a wrong type keeps its default.
         fs::write(
             &path,
             r#"{"recording": {"showWebcam": "yes", "camera": 3, "webcamShape": "star", "mirrorWebcam": "no"}}"#,
@@ -2525,7 +2158,6 @@ mod tests {
         assert_eq!(loaded.camera, None);
         assert_eq!(loaded.webcam_shape, WebcamShape::Squircle);
         assert!(loaded.mirror_webcam);
-        // A shape saved as "rounded" is the squircle that replaced it.
         fs::write(
             &path,
             r#"{"recording": {"showWebcam": true, "camera": "cam", "webcamShape": "rounded", "mirrorWebcam": false}}"#,
@@ -2564,12 +2196,10 @@ mod tests {
         };
         let saved = store.set_recording(chosen.clone()).unwrap().recording;
         assert_eq!(saved.webcam_background, WebcamBackground::Blur);
-        // Colours are kept lower-cased.
         assert_eq!(saved.webcam_background_color, "#0a0b0c");
         assert_eq!(saved.webcam_blur, 100);
         assert_eq!(load(&path, defaults(&dir)).unwrap().recording, saved);
 
-        // A colour that is not #rrggbb, or a blur outside 1 to 100, is refused.
         for bad in [
             RecordingSettings {
                 webcam_background_color: "red".into(),
@@ -2592,7 +2222,6 @@ mod tests {
         }
         assert_eq!(load(&path, defaults(&dir)).unwrap().recording, saved);
 
-        // Unknown or out-of-range values keep their defaults.
         fs::write(
             &path,
             r#"{"recording": {"webcamBackground": "image", "webcamBackgroundColor": "blue", "webcamBlur": 0}}"#,
@@ -2657,7 +2286,6 @@ mod tests {
             load(&path, defaults(&dir)).unwrap().recording.source,
             RecordingSource::Screen
         );
-        // An unknown source keeps the default.
         fs::write(&path, r#"{"recording": {"source": "tab"}}"#).unwrap();
         assert_eq!(
             load(&path, defaults(&dir)).unwrap().recording.source,
@@ -2670,7 +2298,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // An unknown rate or a wrong type keeps its default.
         fs::write(&path, r#"{"recording": {"fps": 24, "showCursor": "no"}}"#).unwrap();
         let loaded = load(&path, defaults(&dir)).unwrap().recording;
         assert_eq!(loaded.fps, 30);
@@ -2896,7 +2523,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(updated.permissions, setup);
-        // A frontend that never heard of it saves without it.
         let update: PreferencesUpdate =
             serde_json::from_str(r#"{"afterCapture": "nothing", "copyToClipboard": false}"#)
                 .unwrap();
@@ -2947,7 +2573,6 @@ mod tests {
         ));
         let store = open_store(path.clone(), defaults(&dir));
         assert_eq!(store.get(), &defaults(&dir));
-        // The unreadable file is left alone until the user changes a setting.
         assert_eq!(fs::read_to_string(&path).unwrap(), "{not json");
     }
 
@@ -3005,9 +2630,7 @@ mod tests {
         assert_eq!(loaded.hotkeys.region, "Ctrl+Shift+R");
         assert_eq!(loaded.hotkeys.window, Hotkeys::default().window);
         assert_eq!(loaded.hotkeys.screen, Hotkeys::default().screen);
-        // Settings from before All-in-one get its default.
         assert_eq!(loaded.hotkeys.all_in_one, Hotkeys::default().all_in_one);
-        // ...and so do those from before step capture.
         assert_eq!(loaded.hotkeys.steps, Hotkeys::default().steps);
         assert_eq!(
             loaded.hotkeys.steps,
@@ -3057,7 +2680,6 @@ mod tests {
             AfterCapture::QuickAccess
         );
         assert!(settings.preferences.copy_to_clipboard);
-        // A settings file from before these existed keeps the defaults.
         let path = settings_path(&dir);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, r#"{"saveFolder": "/data/shots"}"#).unwrap();
@@ -3082,7 +2704,6 @@ mod tests {
             .unwrap();
         assert_eq!(updated.preferences.after_capture, AfterCapture::Editor);
         assert_eq!(load(&path, defaults(&dir)).unwrap(), updated);
-        // Flattened into the top level, in the frontend's spelling.
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(json["afterCapture"], "editor");
@@ -3101,13 +2722,11 @@ mod tests {
         assert!(store.is_first_run());
         store.finish_first_run().unwrap();
         assert!(!store.is_first_run());
-        // The defaults, with the Library's AI invitation pending.
         let mut expected = defaults(&dir);
         expected.preferences.ai.notice_pending = true;
         assert!(!store.get().preferences.region_toolbar);
         assert_eq!(load(&path, defaults(&dir)).unwrap(), expected);
 
-        // The next launch finds the file: not a first run.
         let again = open_store(path, defaults(&dir));
         assert!(!again.is_first_run());
         assert!(!again.get().preferences.region_toolbar);
@@ -3118,7 +2737,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // A settings file from before the toolbar settings existed.
         fs::write(&path, r#"{"afterCapture": "editor"}"#).unwrap();
         let mut store = open_store(path.clone(), defaults(&dir));
         assert!(!store.is_first_run());
@@ -3179,7 +2797,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let ai = defaults(&dir).preferences.ai;
         assert!(!ai.enabled);
-        // Tidying text is on, but only works once AI is.
         assert!(ai.tidy_text);
         assert!(!ai.tidies_text());
         assert!(
@@ -3198,7 +2815,6 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, r#"{"copyToClipboard": false}"#).unwrap();
         assert_eq!(load(&path, defaults(&dir)).unwrap().preferences.ai, ai);
-        // A partial `ai` keeps the defaults for the rest.
         fs::write(&path, r#"{"ai": {"enabled": true, "model": "llava"}}"#).unwrap();
         let loaded = load(&path, defaults(&dir)).unwrap().preferences.ai;
         assert!(loaded.enabled);
@@ -3291,15 +2907,12 @@ mod tests {
             }))
             .unwrap();
         let ai = &updated.preferences.ai;
-        // Model names are kept without spaces or quotes.
         assert_eq!(ai.claude_model, "claude-sonnet-4-5");
         assert_eq!(ai.codex_model, "gpt5");
         assert_eq!(ai.endpoint, "https://api.example.com/v1");
         assert_eq!(ai.model, "gpt-4o-mini");
         assert_eq!(ai.api_key, None);
-        // Where the key is kept is the store's to say, not the caller's.
         assert_eq!(ai.api_key_storage, ApiKeyStorage::SettingsFile);
-        // Turning tidying off is kept, and saved.
         assert!(!ai.tidy_text);
         assert!(!ai.tidies_text());
         assert!(
@@ -3327,7 +2940,6 @@ mod tests {
                 Err(SettingsError::Invalid(_))
             ));
         }
-        // Off, anything goes: it is not used.
         store
             .set_preferences(with(AiSettings {
                 endpoint: String::new(),
@@ -3385,7 +2997,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(codex.preferences.ai.provider(), AiProvider::Codex);
-        // The same fields are refused for an endpoint.
         assert!(matches!(
             store.set_preferences(Preferences {
                 ai: AiSettings {
@@ -3415,7 +3026,6 @@ mod tests {
         assert_eq!(old.provider, None);
         assert_eq!(old.provider(), AiProvider::Endpoint);
         assert_eq!(old.model_label(), "llava");
-        // A provider from a newer Grab-it costs neither the file nor the rest.
         let newer = read(r#"{"ai": {"enabled": true, "provider": "someday", "model": "x"}}"#);
         assert_eq!(newer.provider, None);
         assert_eq!(newer.model, "x");
@@ -3470,7 +3080,6 @@ mod tests {
         fs::write(&path, before).unwrap();
         let mut store = open_store(path.clone(), defaults(&dir));
 
-        // Not a first run, and opening it writes nothing.
         assert!(!store.is_first_run());
         store.finish_first_run().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
@@ -3483,7 +3092,6 @@ mod tests {
         assert!(ai.notice_pending);
         assert_eq!(ai.automatic_descriptions, None);
 
-        // Saving another setting keeps them, and adds no new switch.
         store
             .set_preferences(Preferences {
                 after_capture: AfterCapture::Editor,
@@ -3496,7 +3104,6 @@ mod tests {
         assert_eq!(on_disk["claudeModel"], "sonnet");
         assert_eq!(on_disk["enabled"], true);
         assert_eq!(on_disk.get("automaticDescriptions"), None, "{on_disk}");
-        // And a restart reads the same.
         assert_eq!(
             open_store(path.clone(), defaults(&dir))
                 .get()
@@ -3516,7 +3123,6 @@ mod tests {
             r#"{"ai": {"enabled": false, "endpoint": "https://api.openai.com/v1", "model": "gpt-5-mini"}}"#,
         )
         .unwrap();
-        // An earlier version kept the key under the one shared account.
         let keys = MemoryKeyStore::with_key("sk-old");
         let store = SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys));
         let ai = &store.get().preferences.ai;
@@ -3537,7 +3143,6 @@ mod tests {
         store.finish_first_run().unwrap();
         let ai = store.get().preferences.ai.clone();
         assert!(ai.notice_pending && !ai.enabled && ai.provider.is_none());
-        // A restart keeps the invitation until it is dismissed or acted on.
         assert!(
             open_store(path.clone(), defaults(&dir))
                 .get()
@@ -3568,7 +3173,6 @@ mod tests {
         let mut store =
             SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys.clone()));
         let saved = store.set_preferences(with_key(Some("sk-1"))).unwrap();
-        // The settings folder becomes a file, so writing settings.json fails.
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path.parent().unwrap(), "not a folder").unwrap();
 
@@ -3578,7 +3182,6 @@ mod tests {
         assert!(store.set_preferences(next).is_err());
 
         assert_eq!(store.get(), &saved);
-        // Only the saved destination's key is left in the keychain.
         assert_eq!(
             keys.get(&key_account(&saved.preferences.ai, saved.ai_key_slot)),
             Ok(Some("sk-1".into()))
@@ -3594,7 +3197,6 @@ mod tests {
         let mut store =
             SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys.clone()));
         let saved = store.set_preferences(with_key(Some("sk-1"))).unwrap();
-        // Only the account holding the key refuses; the rest of the keychain works.
         let holding = key_account(&saved.preferences.ai, saved.ai_key_slot);
         keys.refuse_delete(&holding);
 
@@ -3618,7 +3220,6 @@ mod tests {
             SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys.clone()));
         store.set_preferences(with_key(Some("sk-1"))).unwrap();
 
-        // A new endpoint with no key typed gets no key, and the old one goes.
         let mut moved = with_key(None);
         moved.ai.endpoint = "https://openrouter.ai/api/v1".into();
         let updated = store.set_preferences(moved).unwrap();
@@ -3651,17 +3252,14 @@ mod tests {
         assert_eq!(on_disk.get("apiKey"), None, "{on_disk}");
         assert_eq!(on_disk.get("apiKeyStorage"), None, "{on_disk}");
         assert_eq!(on_disk["model"], "gpt-5-mini");
-        // The frontend is told where the key is.
         let json = serde_json::to_value(&updated).unwrap();
         assert_eq!(json["ai"]["apiKey"], "sk-1");
         assert_eq!(json["ai"]["apiKeyStorage"], "keychain");
 
-        // The next start reads it back from the keychain.
         let again =
             SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys.clone()));
         assert_eq!(again.get(), &updated);
 
-        // Clearing the key removes it from the keychain.
         let cleared = store.set_preferences(with_key(None)).unwrap();
         assert_eq!(cleared.preferences.ai.api_key, None);
         assert_eq!(keys.stored(), None);
@@ -3676,8 +3274,6 @@ mod tests {
         let mut store =
             SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys.clone()));
         store.set_preferences(with_key(Some("sk-1"))).unwrap();
-        // Saves that keep the key never touch the keychain, so one that
-        // stopped working costs them nothing.
         keys.set_broken(true);
         let mut same = with_key(Some("sk-1"));
         same.after_capture = AfterCapture::Editor;
@@ -3702,7 +3298,6 @@ mod tests {
             r#"{"copyToClipboard": false, "ai": {"enabled": true, "model": "llava", "apiKey": "sk-old"}}"#,
         )
         .unwrap();
-        // A key left in the keychain from before is replaced by the file's.
         let keys = MemoryKeyStore::with_key("sk-stale");
 
         let store =
@@ -3714,7 +3309,6 @@ mod tests {
         assert_eq!(ai.api_key_storage, ApiKeyStorage::Keychain);
         let on_disk = ai_on_disk(&path);
         assert_eq!(on_disk.get("apiKey"), None, "{on_disk}");
-        // The rest of the file is kept.
         assert_eq!(on_disk["model"], "llava");
         assert_eq!(on_disk["enabled"], true);
         assert!(
@@ -3725,7 +3319,6 @@ mod tests {
         );
         assert!(!store.is_first_run());
 
-        // Started again, the key comes from the keychain alone.
         let again = SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys));
         assert_eq!(
             again.get().preferences.ai.api_key.as_deref(),
@@ -3774,7 +3367,6 @@ mod tests {
         let ai = &store.get().preferences.ai;
         assert_eq!(ai.api_key.as_deref(), Some("sk-old"));
         assert_eq!(ai.api_key_storage, ApiKeyStorage::SettingsFile);
-        // Nothing was moved, so nothing was rewritten.
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
 
         let updated = store.set_preferences(with_key(Some("sk-new"))).unwrap();
@@ -3809,7 +3401,6 @@ mod tests {
             ApiKeyStorage::SettingsFile
         );
         assert_eq!(ai_on_disk(&path)["apiKey"], "sk-1");
-        // Working again at the next start, the key moves into it.
         keys.set_broken(false);
         let again =
             SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys.clone()));
@@ -3833,10 +3424,8 @@ mod tests {
             Err(SettingsError::Invalid(_))
         ));
 
-        // Nothing changed, so the key the user still sees is the one used.
         assert_eq!(store.get().preferences.ai.api_key.as_deref(), Some("sk-1"));
         assert_eq!(keys.stored().as_deref(), Some("sk-1"));
-        // Working again, clearing removes it and it does not come back.
         keys.set_broken(false);
         store.set_preferences(with_key(None)).unwrap();
         assert_eq!(keys.stored(), None);
@@ -3853,7 +3442,6 @@ mod tests {
         let mut store =
             SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys.clone()));
         store.set_preferences(with_key(Some("sk-1"))).unwrap();
-        // The keychain fails once: sk-2 goes into the file, sk-1 stays behind.
         keys.set_broken(true);
         let fell_back = store.set_preferences(with_key(Some("sk-2"))).unwrap();
         assert_eq!(
@@ -3938,7 +3526,6 @@ mod tests {
         assert_eq!(saved, editor_preferences());
         let loaded = load(&path, defaults(&dir)).unwrap();
         assert_eq!(loaded.editor, editor_preferences());
-        // The other settings are kept.
         assert_eq!(loaded.preferences.after_capture, AfterCapture::Editor);
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -4004,7 +3591,6 @@ mod tests {
             EditorPreferences {
                 color: Some("#e5484d".into()),
                 widths: BTreeMap::from([("arrow".to_owned(), 6)]),
-                // The editor checks the backdrop's fields itself.
                 backdrop: Some(serde_json::json!({"fill": "ocean"})),
                 ..EditorPreferences::default()
             }
@@ -4081,10 +3667,8 @@ mod tests {
 
         let updated = store.set_auto_backdrop(true).unwrap();
         assert_eq!(updated.editor.auto_backdrop, Some(true));
-        // The editor's other choices are kept.
         assert_eq!(updated.editor.backdrop, editor_preferences().backdrop);
 
-        // The editor saves without the flag; it stays on.
         let saved = store
             .set_editor_preferences(EditorPreferences {
                 color: Some("#0090ff".into()),
@@ -4127,7 +3711,6 @@ mod tests {
         assert_eq!(loaded.editor.backdrop_presets, vec![preset("p1", "House")]);
         assert_eq!(loaded.editor.color.as_deref(), Some("#e5484d"));
 
-        // A list that is not a list costs only the presets.
         fs::write(
             &path,
             r##"{"editor": {"color": "#e5484d", "backdropPresets": {"id": "p1"}}}"##,
@@ -4162,7 +3745,6 @@ mod tests {
             .set_backdrop_presets(vec![preset("p1", "House")])
             .unwrap();
 
-        // The editor saves its choices without the presets; they stay.
         let saved = store.set_editor_preferences(editor_preferences()).unwrap();
         assert_eq!(saved.backdrop_presets, vec![preset("p1", "House")]);
         assert_eq!(saved.color, editor_preferences().color);
@@ -4199,11 +3781,9 @@ mod tests {
             loaded.editor.backdrop_presets,
             vec![preset("p2", "Renamed")]
         );
-        // The editor's other choices and auto-apply are kept.
         assert_eq!(loaded.editor.backdrop, editor_preferences().backdrop);
         assert_eq!(loaded.editor.auto_backdrop, Some(true));
 
-        // Deleting the last one leaves no key behind.
         assert!(store.set_backdrop_presets(Vec::new()).unwrap().is_empty());
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -4239,7 +3819,6 @@ mod tests {
         assert_eq!(loaded.editor.favorite_colors, vec!["#ff8800", "#123abc"]);
         assert_eq!(loaded.editor.color.as_deref(), Some("#e5484d"));
 
-        // A list of the wrong type costs only the favourites.
         fs::write(
             &path,
             r##"{"editor": {"color": "#e5484d", "favoriteColors": "#ff8800"}}"##,
@@ -4269,7 +3848,6 @@ mod tests {
         let mut store = open_store(path.clone(), defaults(&dir));
         store.set_favorite_colors(vec!["#ff8800".into()]).unwrap();
 
-        // The editor saves its choices without the favourites; they stay.
         let saved = store.set_editor_preferences(editor_preferences()).unwrap();
         assert_eq!(saved.favorite_colors, vec!["#ff8800"]);
         assert_eq!(saved.color, editor_preferences().color);
@@ -4299,11 +3877,9 @@ mod tests {
         assert_eq!(kept, vec!["#123abc"]);
         let loaded = load(&path, defaults(&dir)).unwrap();
         assert_eq!(loaded.editor.favorite_colors, vec!["#123abc"]);
-        // The editor's other choices and the presets are kept.
         assert_eq!(loaded.editor.color, editor_preferences().color);
         assert_eq!(loaded.editor.backdrop_presets, vec![preset("p1", "House")]);
 
-        // Removing the last one leaves no key behind.
         assert!(store.set_favorite_colors(Vec::new()).unwrap().is_empty());
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

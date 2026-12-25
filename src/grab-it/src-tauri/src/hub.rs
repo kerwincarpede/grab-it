@@ -1,7 +1,3 @@
-//! The menu bar hub: a small window under the tray icon with the capture
-//! buttons, the latest captures and a way into the Grab-it window. Clicking
-//! the tray icon opens it; the full menu stays on a right-click.
-
 use std::{
     collections::HashSet,
     sync::Mutex,
@@ -20,30 +16,20 @@ use crate::{
 };
 
 pub const LABEL: &str = "hub";
-/// Emitted to the hub each time it is shown, so it can refresh.
 pub const HUB_SHOWN_EVENT: &str = "hub-shown";
-/// Emitted to the hub and main window with a [`HubActivity`] when a recording or a step
-/// capture starts or stops. Mirrors `HUB_ACTIVITY_EVENT` in src/hub/api.ts.
 pub const HUB_ACTIVITY_EVENT: &str = "hub-activity";
 
-/// The hub's size in logical pixels.
 const WIDTH: f64 = 320.0;
 const HEIGHT: f64 = 540.0;
-/// The gap between the tray icon and the hub, in logical pixels.
 const GAP: f64 = 6.0;
-/// A capture waits this long after the hub hides, so it is not in the shot.
 const HIDE_SETTLE: Duration = Duration::from_millis(180);
-/// A tray click this soon after the hub hid on losing focus was the click
-/// that took the focus away: it closes the hub rather than reopening it.
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
-/// When the hub last hid because it lost focus.
 #[derive(Default)]
 pub struct HubState {
     hidden_at: Mutex<Option<Instant>>,
 }
 
-/// Opens the hub under `anchor` (the tray icon's rectangle), or closes it.
 pub fn toggle(app: &AppHandle, anchor: Option<Rect>) {
     let just_hidden = app
         .state::<HubState>()
@@ -68,15 +54,12 @@ pub fn toggle(app: &AppHandle, anchor: Option<Rect>) {
     }
 }
 
-/// The hub's zoom from Settings → Appearance.
 fn zoom(app: &AppHandle) -> f64 {
     app.try_state::<crate::commands::SettingsState>()
         .map(|state| crate::commands::lock(&state).get().appearance.hub_zoom())
         .unwrap_or_else(|| crate::settings::Appearance::default().hub_zoom())
 }
 
-/// Sizes the hub for `zoom` and draws its page at that zoom, so a larger
-/// text size gets a larger window rather than a cut-off menu.
 fn apply_zoom(window: &WebviewWindow, zoom: f64) -> tauri::Result<()> {
     window.set_size(tauri::LogicalSize::new(WIDTH * zoom, HEIGHT * zoom))?;
     window.set_zoom(zoom)?;
@@ -85,7 +68,6 @@ fn apply_zoom(window: &WebviewWindow, zoom: f64) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Applies a changed hub size to the hub, when it exists.
 pub fn resize(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL)
         && let Err(err) = apply_zoom(&window, zoom(app))
@@ -107,14 +89,9 @@ fn create(app: &AppHandle, anchor: Option<Rect>) -> tauri::Result<()> {
         .visible_on_all_workspaces(true)
         .shadow(true)
         .visible(false);
-    // Not focused: wry activates Grab-it for a focused webview as it is
-    // made. `panel::focus` gives the page the keyboard instead.
     #[cfg(target_os = "macos")]
     let builder = builder.focused(false);
     let window = builder.build()?;
-    // A panel, so opening the hub does not activate Grab-it and bring the
-    // library or Settings forward with it. It still hides when another app
-    // or window takes the focus.
     #[cfg(target_os = "macos")]
     crate::panel::make_panel(&window)?;
     let handle = app.clone();
@@ -132,8 +109,6 @@ fn create(app: &AppHandle, anchor: Option<Rect>) -> tauri::Result<()> {
     focus(&window)
 }
 
-/// Gives the shown hub the keyboard, on macOS without activating Grab-it
-/// ([`crate::panel`]).
 fn focus(window: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     return crate::panel::focus(window);
@@ -141,20 +116,15 @@ fn focus(window: &WebviewWindow) -> tauri::Result<()> {
     window.set_focus()
 }
 
-/// The hub's corner radius at actual size, in points. Matches `.hub` in
-/// src/hub/hub.css, which zooms with the page.
 #[cfg(target_os = "macos")]
 const CORNER_RADIUS: f64 = 12.0;
 
-/// Hides the hub, when it is open.
 pub fn hide(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.hide();
     }
 }
 
-/// Puts the hub under the tray icon (or above it, when the tray is at the
-/// bottom of the screen, as on Windows), inside the icon's monitor.
 fn place(app: &AppHandle, window: &WebviewWindow, anchor: Option<Rect>, zoom: f64) {
     let Some(anchor) = anchor else {
         let _ = window.center();
@@ -173,10 +143,6 @@ fn place(app: &AppHandle, window: &WebviewWindow, anchor: Option<Rect>, zoom: f6
     }
 }
 
-/// macOS: the icon's rect is in physical pixels at the icon window's scale,
-/// which Grab-it is not told, while monitors are looked up in logical points.
-/// So the display is picked per its own scale, and the hub is placed in
-/// points on it.
 #[cfg(target_os = "macos")]
 fn place_under(app: &AppHandle, window: &WebviewWindow, icon: Bounds, zoom: f64) -> bool {
     let monitors = app.available_monitors().unwrap_or_default();
@@ -214,8 +180,6 @@ fn place_under(app: &AppHandle, window: &WebviewWindow, icon: Bounds, zoom: f64)
     true
 }
 
-/// Windows and Linux: the icon's rect and the monitors are both in physical
-/// pixels, so the hub is placed in pixels.
 #[cfg(not(target_os = "macos"))]
 fn place_under(app: &AppHandle, window: &WebviewWindow, icon: Bounds, zoom: f64) -> bool {
     let Some(monitor) = app
@@ -249,7 +213,6 @@ fn place_under(app: &AppHandle, window: &WebviewWindow, icon: Bounds, zoom: f64)
     true
 }
 
-/// A display's frame in logical points, and its scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Display {
@@ -273,11 +236,6 @@ fn display_of(monitor: &tauri::Monitor) -> Display {
     }
 }
 
-/// Which of `displays` holds the menu-bar icon whose rect `icon` is in
-/// physical pixels at the scale of the display it is on. A display is a
-/// candidate when the icon's centre, in its points, lies across its width;
-/// of those, the one whose top is nearest the icon wins, since an
-/// auto-hidden menu bar puts the icon just above its display.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn icon_display(icon: Bounds, displays: &[Display]) -> Option<usize> {
     let centre = icon.x + icon.width / 2.0;
@@ -301,10 +259,6 @@ struct Bounds {
     height: f64,
 }
 
-/// Where the hub's top-left corner goes, in the units of its arguments
-/// (physical pixels, or points on macOS): centred on
-/// the icon, below it when the icon is in the top half of the screen and
-/// above it otherwise, and kept inside the work area.
 fn hub_position(
     icon: Bounds,
     (width, height): (f64, f64),
@@ -324,8 +278,6 @@ fn hub_position(
     (x, y)
 }
 
-/// Starts a capture from the hub once it has hidden. `kind` is `region`,
-/// `allInOne`, `window`, `screen`, `monitor`, `repeat`, `record`, `text`, `colour`, `steps` or `scroll`.
 #[tauri::command]
 #[specta::specta]
 pub fn hub_capture(
@@ -336,8 +288,6 @@ pub fn hub_capture(
     window: WebviewWindow,
 ) -> Result<(), String> {
     if kind == "steps" {
-        // Started or stopped once the hub is hidden; the clicks that opened
-        // it and pressed the button are not steps.
         hide(&app);
         std::thread::spawn(move || {
             std::thread::sleep(HIDE_SETTLE);
@@ -358,19 +308,11 @@ pub fn hub_capture(
         "colour" => Action::Colour,
         other => return Err(format!("unknown capture: {other}")),
     };
-    // Every capture, Capture & record included, starts once the hub has
-    // hidden and the window under it has the focus. Claiming the chooser
-    // while the hub was still hiding left it unopened on macOS when the
-    // Library was open.
     hide(&app);
-    // A capture started from the Library would have the Library in the way
-    // of what it captures, so it steps aside until the capture is over.
     let library_hidden = window.label() == windows::MAIN_LABEL
         && hides_library(action, crate::record::session(&app).is_some())
         && window.is_visible().unwrap_or(false)
         && window.hide().is_ok();
-    // A timed capture's countdown covers the hub hiding, so its pill
-    // counts the whole seconds asked for.
     let delay = match delay_seconds.unwrap_or(0).min(60) {
         0 => HIDE_SETTLE,
         seconds => Duration::from_secs(seconds),
@@ -387,28 +329,17 @@ pub fn hub_capture(
     Ok(())
 }
 
-/// How often the hidden Library checks whether the capture is over.
 const LIBRARY_POLL: Duration = Duration::from_millis(200);
-/// How long nothing may be under way before the Library comes back. Each
-/// step of a capture hands over to the next on another thread, a selection
-/// to its recording for one, so a single quiet check is not the end.
 const LIBRARY_QUIET: Duration = Duration::from_secs(1);
 
-/// Whether starting `action` from the Library hides it: every capture
-/// does, except Record or Capture & record pressed while `recording`,
-/// which stops the recording instead and has nothing to hide for.
 fn hides_library(action: Action, recording: bool) -> bool {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
-        // The desktop's own picker takes these on Wayland, and Grab-it
-        // cannot tell when it closes.
         return false;
     }
     !(recording && matches!(action, Action::Record | Action::AllInOne))
 }
 
-/// Whether a capture is still under way: a selection on screen, a timed
-/// capture counting down, or a recording or scrolling capture running.
 fn capture_under_way(app: &AppHandle) -> bool {
     crate::overlay::is_open(app)
         || crate::record::session(app).is_some()
@@ -416,13 +347,11 @@ fn capture_under_way(app: &AppHandle) -> bool {
         || app.get_webview_window(crate::timer_bar::LABEL).is_some()
 }
 
-/// Whether `label` is an image or video editor's window.
 fn is_editor(label: &str) -> bool {
     label.starts_with(windows::EDITOR_LABEL_PREFIX)
         || label.starts_with(windows::RECORDING_LABEL_PREFIX)
 }
 
-/// The editor windows open now.
 fn editor_labels(app: &AppHandle) -> HashSet<String> {
     app.webview_windows()
         .into_keys()
@@ -430,11 +359,6 @@ fn editor_labels(app: &AppHandle) -> HashSet<String> {
         .collect()
 }
 
-/// Shows the Library again once the capture it stepped aside for, and any
-/// recording that followed, has ended for [`LIBRARY_QUIET`]. An editor the
-/// capture opened, one not among `editors`, stays in front of it. Only an
-/// editor: a used overlay is hidden, not closed, and can still say it has
-/// the focus.
 fn show_library_when_done(app: &AppHandle, editors: HashSet<String>) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -464,13 +388,9 @@ fn show_library_when_done(app: &AppHandle, editors: HashSet<String>) {
     });
 }
 
-/// What is running, so the hub's Record and Step capture items can say
-/// Stop. Mirrors `HubActivity` in src/hub/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 pub struct HubActivity {
-    /// A recording is under way, counting down included.
     recording: bool,
-    /// A step capture is under way.
     steps: bool,
 }
 
@@ -481,7 +401,6 @@ fn activity(app: &AppHandle) -> HubActivity {
     }
 }
 
-/// Tells the hub and Settings that a recording or a step capture started or stopped.
 pub fn activity_changed(app: &AppHandle) {
     let activity = activity(app);
     for label in [LABEL, windows::MAIN_LABEL] {
@@ -497,7 +416,6 @@ pub fn hub_activity(app: AppHandle) -> HubActivity {
     activity(&app)
 }
 
-/// A monitor the hub offers to capture.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct HubMonitor {
     index: usize,
@@ -517,8 +435,6 @@ pub fn hub_monitors() -> Vec<HubMonitor> {
         .collect()
 }
 
-/// Opens the Grab-it window on `view`: `library`, `settings`,
-/// `ai-settings` (Settings at AI integration) or `welcome`.
 #[tauri::command]
 #[specta::specta]
 pub fn hub_open(view: String, app: AppHandle) -> Result<(), String> {
@@ -529,10 +445,6 @@ pub fn hub_open(view: String, app: AppHandle) -> Result<(), String> {
         "welcome" => MainView::Welcome,
         other => return Err(format!("unknown view: {other}")),
     };
-    // Off the main thread: a window must not be created from inside a
-    // synchronous command. The hub hides only once the window is up: hiding
-    // Grab-it's only focused window first lets macOS make another app active,
-    // and from the background Grab-it may not get to bring the window forward.
     std::thread::spawn(move || {
         if let Err(err) = windows::show_main(&app, view) {
             eprintln!("Grab-it: {err}");
@@ -602,7 +514,6 @@ mod tests {
         ] {
             assert!(hides_library(action, false), "{action:?}");
         }
-        // Started during a recording, which carries on behind them.
         assert!(hides_library(Action::Region, true));
     }
 
@@ -653,8 +564,6 @@ mod tests {
         assert_eq!(y, 1040.0 - 492.0 - 6.0);
     }
 
-    /// The displays in #206, in points: two Retina DELLs side by side with
-    /// the menu bar on the left one, and a scale-1 LG above both.
     fn displays_206() -> Vec<Display> {
         let display = |x, y, width, height, scale| Display {
             bounds: Bounds {
@@ -672,7 +581,6 @@ mod tests {
         ]
     }
 
-    /// The menu-bar icon's rect in physical pixels at scale 2, at `y`.
     fn icon_206(y: f64) -> Bounds {
         Bounds {
             x: 4080.0,

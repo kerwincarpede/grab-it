@@ -4,11 +4,8 @@ import { fixPrintScreen, openPrintScreenSettings, printScreenConflict } from "./
 import { CloseIcon } from "./icons";
 
 interface PrintScreenNoticeProps {
-  /** Checks again whenever this changes, such as after hotkeys are saved. */
   recheck?: unknown;
-  /** Shows a button that hides the notice until the page opens again. */
   dismissable?: boolean;
-  /** Where another hotkey can be chosen, ending the sentence: "in Settings", or "below" in Settings. */
   hotkeysPlace?: string;
 }
 
@@ -16,13 +13,6 @@ function message(err: unknown): string {
   return typeof err === "string" ? err : "Something went wrong.";
 }
 
-/**
- * Shown on Windows while its "Use the Print screen key to open screen
- * capture" setting is on and a Grab-it hotkey is a bare PrintScreen, so
- * PrintScreen switches between Windows' screen capture and Grab-it. One
- * button turns the setting off; the other opens Windows Settings.
- * Elsewhere the check always says no, and nothing shows.
- */
 function PrintScreenNotice({ recheck, dismissable = false, hotkeysPlace = "in Settings" }: PrintScreenNoticeProps) {
   const [conflict, setConflict] = useState(false);
   const [stillOn, setStillOn] = useState(false);
@@ -39,7 +29,6 @@ function PrintScreenNotice({ recheck, dismissable = false, hotkeysPlace = "in Se
         if (found !== true) setStillOn(false);
       })
       .catch(() => {
-        // Without an answer there is nothing to warn about.
       });
     return () => {
       cancelled = true;

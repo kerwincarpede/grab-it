@@ -198,7 +198,6 @@ describe("annotations sidecar", () => {
       expect(parsed).not.toHaveProperty(field);
       expect(serializeAnnotations(parsed)).not.toHaveProperty(field);
     }
-    // Unchanged values are not written either.
     const plain = serializeAnnotations({ ...parsed, rotation: 0, flipX: false, flipY: false, scale: 1 });
     expect(plain).toEqual({ version: 1, shapes: doc.shapes, crop: null });
   });
@@ -342,7 +341,6 @@ describe("pointer sidecars", () => {
     expect(parsePointer({ shown: true, x: 1, y: 2, scale: 0 })).toBeNull();
     expect(parsePointer({ shown: true, x: 1, y: 2 })).toBeNull();
     expect(parsePointer(null)).toBeNull();
-    // Out of range sizes are brought into range.
     expect(parsePointer({ shown: true, x: 1, y: 2, scale: 100 })?.scale).toBe(8);
     const doc = parseAnnotations({ version: 1, shapes: [], crop: null, pointer: { shown: 1 } });
     expect(doc).not.toHaveProperty("pointer");

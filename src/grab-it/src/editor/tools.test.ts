@@ -90,7 +90,6 @@ import { IDENTITY, orientRect } from "./orient";
 
 const style: Style = { color: "#e5484d", strokeWidth: 4 };
 
-/** Draws with `tool` from `from` through `path`, as the editor does. */
 function draw(tool: Parameters<typeof beginShape>[0], from: [number, number], ...path: [number, number][]) {
   let shape = beginShape(tool, { x: from[0], y: from[1] }, style, "id");
   if (!shape) return null;
@@ -98,7 +97,6 @@ function draw(tool: Parameters<typeof beginShape>[0], from: [number, number], ..
   return finishShape(shape);
 }
 
-/** Like `draw`, holding Shift for every move. */
 function drawConstrained(tool: Parameters<typeof beginShape>[0], from: [number, number], to: [number, number]) {
   const shape = beginShape(tool, { x: from[0], y: from[1] }, style, "id");
   return shape && finishShape(dragShape(shape, { x: to[0], y: to[1] }, true));
@@ -252,7 +250,6 @@ describe("drawing tools", () => {
   });
 
   it("evens out a shaky freehand stroke and drops the points it does not need", () => {
-    // A straight stroke along y = 10, wobbling a pixel either way every 2 pixels.
     const path: [number, number][] = [];
     for (let x = 2; x <= 100; x += 2) path.push([x, x % 4 === 0 ? 11 : 9]);
     path.push([102, 10]);
@@ -267,7 +264,6 @@ describe("drawing tools", () => {
     const shape = draw("freehand", [0, 0], [25, 0], [50, 0], [50, 25], [50, 50]) as { points: number[] };
     expect(shape.points.slice(0, 2)).toEqual([0, 0]);
     expect(shape.points.slice(-2)).toEqual([50, 50]);
-    // The corner is rounded a little, but still there.
     expect(shape.points.length).toBeGreaterThan(4);
   });
 
@@ -277,20 +273,15 @@ describe("drawing tools", () => {
   });
 
   it("straightens near-level highlighter drags with jitter, but keeps bumps, steep drags and short strokes", () => {
-    // 3 px vertical jitter on a near-level drag straightens to a level bar from min to max x at mean y.
     const jitter = [10, 50, 30, 53, 50, 47, 70, 53, 90, 47, 110, 50];
     expect(straightenPath(jitter, highlighterWidth(4))).toEqual([10, 50, 110, 50]);
     expect(straightenPath(jitter, highlighterWidth(1))).toEqual([10, 50, 110, 50]);
-    // Right-to-left near-level drag also straightens from min x to max x at mean y.
     expect(straightenPath([110, 52, 60, 49, 10, 49], highlighterWidth(4))).toEqual([10, 50, 110, 50]);
-    // A 20 px intentional bump keeps its curve even at the widest preset.
     const bump = tidyPath([0, 50, 25, 55, 50, 70, 75, 55, 100, 50], highlighterWidth(4));
     expect(straightenPath(bump, highlighterWidth(4))).toEqual(bump);
     expect(straightenPath([0, 50, 50, 70, 100, 50], highlighterWidth(24))).toEqual([0, 50, 50, 70, 100, 50]);
-    // A 30° drag keeps its smoothed curve.
     const steep = tidyPath([0, 50, 50, 79, 100, 108], highlighterWidth(4));
     expect(straightenPath(steep, highlighterWidth(4))).toEqual(steep);
-    // Drags shorter than 24 px or single-point paths are left alone.
     expect(straightenPath([0, 50, 20, 51], highlighterWidth(4))).toEqual([0, 50, 20, 51]);
     expect(straightenPath([10, 50], highlighterWidth(4))).toEqual([10, 50]);
   });
@@ -333,7 +324,6 @@ describe("step badges", () => {
       ["b", 2],
       ["c", 3],
     ]);
-    // Deleting a step renumbers the rest.
     expect([...stepNumbers(shapes.filter((shape) => shape.id !== "a"))]).toEqual([
       ["b", 1],
       ["c", 2],
@@ -385,7 +375,6 @@ describe("crop ratios", () => {
     expect(cropDragRatio(null, true)).toBe(1);
     expect(cropDragRatio(16 / 9, true)).toBe(16 / 9);
     expect(cropDragRatio(16 / 9, false)).toBe(16 / 9);
-    // A Shift-squared drag: the longer side wins.
     expect(cropFromDrag({ x: 10, y: 10 }, { x: 60, y: 110 }, image, cropDragRatio(null, true))).toEqual({ x: 10, y: 10, width: 100, height: 100 });
   });
 
@@ -397,13 +386,9 @@ describe("crop ratios", () => {
   });
 
   it("shrinks a ratio drag to fit inside the image", () => {
-    // Heading right: only 100px are left before the edge.
     expect(cropFromDrag({ x: 300, y: 200 }, { x: 420, y: 210 }, image, 2)).toEqual({ x: 300, y: 200, width: 100, height: 50 });
-    // Heading up and left: the top edge is nearer.
     expect(cropFromDrag({ x: 50, y: 40 }, { x: 0, y: 0 }, image, 2)).toEqual({ x: 0, y: 15, width: 50, height: 25 });
-    // A start outside the image begins at its edge.
     expect(cropFromDrag({ x: -20, y: -20 }, { x: 100, y: 50 }, image, 1)).toEqual({ x: 0, y: 0, width: 100, height: 100 });
-    // Every ratio box stays inside.
     for (const ratio of [16 / 9, 4 / 3, 1, 9 / 16]) {
       const crop = cropFromDrag({ x: 390, y: 290 }, { x: -500, y: -500 }, image, ratio);
       expect(crop).not.toBeNull();
@@ -424,7 +409,6 @@ describe("crop ratios", () => {
     expect(fitCropToRatio({ x: 0, y: 0, width: 320, height: 240 }, 16 / 9)).toEqual({ x: 0, y: 30, width: 320, height: 180 });
     expect(fitCropToRatio({ x: 10, y: 20, width: 100, height: 50 }, 1)).toEqual({ x: 35, y: 20, width: 50, height: 50 });
     expect(fitCropToRatio({ x: 0, y: 0, width: 160, height: 90 }, 9 / 16)).toEqual({ x: 55, y: 0, width: 51, height: 90 });
-    // A crop that already has the ratio stays as it is.
     expect(fitCropToRatio({ x: 5, y: 5, width: 160, height: 90 }, 16 / 9)).toEqual({ x: 5, y: 5, width: 160, height: 90 });
   });
 
@@ -436,14 +420,11 @@ describe("crop ratios", () => {
 
   it("clips a free resize to the image, holding the edges that did not move", () => {
     const from = { x: 10, y: 10, width: 100, height: 100 };
-    // The right side dragged past the image.
     expect(resizeCrop(from, { x: 10, y: 10, width: 500, height: 100 }, image)).toEqual({ x: 10, y: 10, width: 390, height: 100 });
-    // The top dragged above it.
     expect(resizeCrop(from, { x: 10, y: -40, width: 100, height: 150 }, image)).toEqual({ x: 10, y: 0, width: 100, height: 110 });
   });
 
   it("keeps the ratio while resizing from a corner, shrinking to fit", () => {
-    // Bottom right dragged out: the top left holds.
     expect(resizeCrop({ x: 0, y: 0, width: 160, height: 90 }, { x: 0, y: 0, width: 320, height: 100 }, image, 16 / 9)).toEqual({
       x: 0,
       y: 0,
@@ -456,7 +437,6 @@ describe("crop ratios", () => {
       width: 200,
       height: 100,
     });
-    // Top left dragged out: the bottom right holds.
     expect(resizeCrop({ x: 100, y: 100, width: 100, height: 50 }, { x: 50, y: 75, width: 150, height: 75 }, image, 2)).toEqual({
       x: 50,
       y: 75,
@@ -467,12 +447,9 @@ describe("crop ratios", () => {
 
   it("turns a crop drawn on show back into capture pixels", () => {
     const shown = { x: 10, y: 20, width: 160, height: 90 };
-    // Unturned, the two are the same.
     expect(cropToCapture(shown, image, IDENTITY)).toEqual(shown);
-    // A quarter turn: the 400×300 capture shows 300×400, and a 16:9 box on show is 9:16 in the capture.
     const turned = { rotation: 90 as const, flipX: false, flipY: false };
     expect(cropToCapture(shown, image, turned)).toEqual({ x: 20, y: 130, width: 90, height: 160 });
-    // Every turn and mirror round-trips through orientRect.
     for (const rotation of [0, 90, 180, 270] as const) {
       for (const flipX of [false, true]) {
         const o = { rotation, flipX, flipY: !flipX && rotation === 180 };
@@ -557,7 +534,6 @@ describe("style options", () => {
     expect(pill).toEqual({ ...text, background: true });
     expect(restyleShape(pill, textLookStyle("shadow"))).toEqual({ ...text, textStyle: "shadow" });
     expect(restyleShape(pill, textLookStyle("plain"))).toEqual(text);
-    // A look it already has changes nothing.
     expect(restyleShape(pill, textLookStyle("pill"))).toBe(pill);
     expect(restyleShape(text, textLookStyle("plain"))).toBe(text);
     expect(restyleShape(rect, textLookStyle("outline"))).toBe(rect);
@@ -588,7 +564,6 @@ describe("style options", () => {
     expect(stepStrokeWidth(1, -1)).toBe(1);
     expect(stepStrokeWidth(16, 1)).toBe(24);
     expect(stepStrokeWidth(24, 1)).toBe(24);
-    // A width between presets moves to the nearest one in that direction.
     expect(stepStrokeWidth(5, 1)).toBe(6);
     expect(stepStrokeWidth(5, -1)).toBe(4);
   });
@@ -604,11 +579,9 @@ describe("style options", () => {
     const fittedHighlight: Shape = { id: "hf", type: "highlighter", color: "red", strokeWidth: 18, points: [0, 57, 100, 57], band: 14 };
     expect(restyleShape(text, { fontSize: 48 })).toMatchObject({ fontSize: 48 });
     expect(restyleShape(step, { stepRadius: 30 })).toMatchObject({ radius: 30 });
-    // A stroke width leaves text and badge sizes alone.
     expect(restyleShape(text, { strokeWidth: 12 })).toBe(text);
     expect(restyleShape(step, { strokeWidth: 12 })).toBe(step);
     expect(restyleShape(rect, { fontSize: 48, stepRadius: 30 })).toBe(rect);
-    // Freehand highlighter: 3 * width + 6 (every preset distinct, Width 4 stays 18).
     expect(highlighterWidth(1)).toBe(9);
     expect(highlighterWidth(2)).toBe(12);
     expect(highlighterWidth(4)).toBe(HIGHLIGHTER_WIDTH);
@@ -617,11 +590,9 @@ describe("style options", () => {
     expect(restyleShape(freehandHighlight, { strokeWidth: 8 })).toMatchObject({ strokeWidth: 30 });
     expect(restyleShape(freehandHighlight, { strokeWidth: 2 })).toMatchObject({ strokeWidth: 12 });
     expect(restyleShape(freehandHighlight, { strokeWidth: 4 })).toBe(freehandHighlight);
-    // Fitted highlighter: band + width, preserving band.
     expect(restyleShape(fittedHighlight, { strokeWidth: 2 })).toEqual({ ...fittedHighlight, strokeWidth: 16 });
     expect(restyleShape(fittedHighlight, { strokeWidth: 12 })).toEqual({ ...fittedHighlight, strokeWidth: 26 });
     expect(restyleShape(fittedHighlight, { strokeWidth: 4 })).toBe(fittedHighlight);
-    // Mapping drawn thickness back to the nearest Width preset.
     expect(highlighterPreset({ strokeWidth: 9 })).toBe(1);
     expect(highlighterPreset({ strokeWidth: 12 })).toBe(2);
     expect(highlighterPreset({ strokeWidth: 18 })).toBe(4);
@@ -675,7 +646,6 @@ describe("spotlight", () => {
 
   it("dims nothing without a spotlight", () => {
     expect(spotlightDim(bounds, [])).toEqual([]);
-    // One wholly outside the capture lights nothing, so nothing is dimmed either.
     expect(spotlightDim(bounds, [{ x: 200, y: 200, width: 10, height: 10 }])).toEqual([]);
   });
 
@@ -694,7 +664,6 @@ describe("spotlight", () => {
       { x: 30, y: 30, width: 40, height: 40 },
     ];
     const dim = spotlightDim(bounds, holes);
-    // Union: 1600 + 1600 - the 20x20 overlap.
     expect(area(dim)).toBe(100 * 80 - 2800);
     const inside = (rect: (typeof dim)[number], x: number, y: number) => x > rect.x && x < rect.x + rect.width && y > rect.y && y < rect.y + rect.height;
     expect(dim.some((rect) => inside(rect, 40, 40))).toBe(false);
@@ -702,7 +671,6 @@ describe("spotlight", () => {
   });
 
   it("clips a spotlight to the capture and accepts one still being dragged", () => {
-    // Dragged up and left from 30, 20 past the corner.
     const dim = spotlightDim(bounds, [{ x: 30, y: 20, width: -50, height: -40 }]);
     expect(area(dim)).toBe(100 * 80 - 30 * 20);
   });
@@ -743,7 +711,6 @@ describe("per-tool widths", () => {
   it("finds the preset nearest a width", () => {
     expect(nearestPreset(STROKE_WIDTHS, 4)).toBe(3);
     expect(nearestPreset(STROKE_WIDTHS, 11)).toBe(6);
-    // A tie keeps the thinner preset.
     expect(nearestPreset(STROKE_WIDTHS, 10)).toBe(5);
     expect(nearestPreset(STROKE_WIDTHS, 100)).toBe(8);
     expect(nearestPreset(STROKE_WIDTHS, 0)).toBe(0);
@@ -766,7 +733,6 @@ describe("curved arrows and lines", () => {
 
   it("finds the control point that runs the curve through the handle", () => {
     expect(controlFromHandle({ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 50, y: -20 })).toEqual([50, -40]);
-    // A handle off to one side gives a lopsided curve that still passes through it.
     const control = controlFromHandle({ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 70, y: 30 });
     expect(curveMidpoint({ ...straight, control })).toEqual({ x: 70, y: 30 });
   });
@@ -777,7 +743,6 @@ describe("curved arrows and lines", () => {
     const back = bendLine(bent, { x: 52, y: 3 }, 6);
     expect(back).not.toHaveProperty("control");
     expect(back).toEqual(straight);
-    // Just past the snap it stays curved.
     expect(bendLine(bent, { x: 50, y: 7 }, 6).control).toEqual([50, 14]);
   });
 
@@ -791,7 +756,6 @@ describe("curved arrows and lines", () => {
     expect(points[3]).toBeCloseTo(-20);
     expect(points[4]).toBeCloseTo(73.333, 2);
     expect(points[5]).toBeCloseTo(-20);
-    // The last control point lies on the line from the end to the quadratic's control: the end tangent.
     const tangent = Math.atan2(0 - -30, 100 - 60);
     expect(Math.atan2(points[7] - points[5], points[6] - points[4])).toBeCloseTo(tangent);
   });
@@ -800,12 +764,10 @@ describe("curved arrows and lines", () => {
     expect(moveLineEnd(straight, 1, { x: 200, y: 0 })).toEqual({ ...straight, points: [0, 0, 200, 0] });
     const stretched = moveLineEnd(curved, 1, { x: 200, y: 0 });
     expect(stretched.points).toEqual([0, 0, 200, 0]);
-    // The bend scales with the line: twice as long, twice as deep.
     expect(curveMidpoint(stretched).x).toBeCloseTo(100);
     expect(curveMidpoint(stretched).y).toBeCloseTo(-40);
     const turned = moveLineEnd(curved, 0, { x: 100, y: 100 });
     expect(turned.points).toEqual([100, 100, 100, 0]);
-    // The bend turns with the line, staying on the same side of it.
     expect(curveMidpoint(turned).x).toBeCloseTo(80);
     expect(curveMidpoint(turned).y).toBeCloseTo(50);
   });
@@ -862,7 +824,6 @@ describe("crop snapping", () => {
   it("leaves sides past the threshold, and sides that are not moving, alone", () => {
     const crop = { x: 10, y: 10, width: 97, height: 72 };
     expect(snapCropEdges(crop, right, lines, 6, image)).toEqual(crop);
-    // The bottom (82) is near the line at 80, but only the right side moves.
     expect(snapCropEdges(crop, right, lines, 7, image)).toEqual({ ...crop, width: 90 });
   });
 
@@ -879,7 +840,6 @@ describe("crop snapping", () => {
   it("takes the nearer snap at a corner, and drops one that would leave the image", () => {
     expect(snapCropEdges({ x: 20, y: 20, width: 82, height: 57 }, bottomRight, lines, 6, image, 1)).toEqual({ x: 20, y: 20, width: 80, height: 80 });
     expect(snapCropEdges({ x: 20, y: 20, width: 84, height: 59 }, bottomRight, lines, 6, image, 1)).toEqual({ x: 20, y: 20, width: 60, height: 60 });
-    // Snapping the right side to the border would make it 50 tall, past the bottom.
     expect(snapCropEdges({ x: 300, y: 255, width: 96, height: 40 }, bottomRight, lines, 6, image, 2)).toEqual({ x: 300, y: 255, width: 90, height: 45 });
   });
 
@@ -895,13 +855,11 @@ describe("crop snapping", () => {
 });
 
 describe("crop on a grown canvas", () => {
-  // A 400×300 capture with an image to its left and one past its right, as they show.
   const canvas = { x: -100, y: 0, width: 900, height: 340 };
 
   it("lets a crop drag reach past the capture, up to the canvas", () => {
     expect(cropBox({ x: -150, y: 10 }, { x: 900, y: 400 }, canvas)).toEqual({ x: -100, y: 10, width: 900, height: 330 });
     expect(cropFromDrag({ x: 350, y: 0 }, { x: 450, y: 100 }, canvas)).toEqual({ x: 350, y: 0, width: 100, height: 100 });
-    // A ratio crop shrinks to fit the room left to the canvas edge it heads for.
     expect(cropBox({ x: -50, y: 300 }, { x: -200, y: 200 }, canvas, 1)).toEqual({ x: -100, y: 250, width: 50, height: 50 });
   });
 
@@ -916,10 +874,8 @@ describe("crop on a grown canvas", () => {
     const lines = withCaptureBorders({ x: [100], y: [] }, { width: 400, height: 300 });
     expect(lines).toEqual({ x: [0, 100, 400], y: [0, 300] });
     const right = { left: false, right: true, top: false, bottom: false };
-    // The capture's right border, then the canvas edge past it.
     expect(snapCropEdges({ x: 10, y: 10, width: 393, height: 50 }, right, lines, 6, canvas)).toEqual({ x: 10, y: 10, width: 390, height: 50 });
     expect(snapCropEdges({ x: 10, y: 10, width: 786, height: 50 }, right, lines, 6, canvas)).toEqual({ x: 10, y: 10, width: 790, height: 50 });
-    // A moved crop shifts onto the canvas's left edge, which is past the capture's.
     expect(snapCropEdges({ x: -97, y: 50, width: 50, height: 20 }, ALL_SIDES, lines, 6, canvas)).toEqual({ x: -100, y: 50, width: 50, height: 20 });
     expect(snapCropDrag({ x: -96, y: 3 }, { x: 397, y: 297 }, canvas, null, lines, 6)).toEqual({ x: -100, y: 0, width: 500, height: 300 });
   });
@@ -933,7 +889,6 @@ describe("crop on a grown canvas", () => {
   it("maps a crop past a turned capture back to capture pixels", () => {
     const capture = { width: 400, height: 300 };
     const turned = { rotation: 90 as const, flipX: false, flipY: false };
-    // An image right of the capture shows below it once turned a quarter clockwise.
     const crop = { x: 0, y: 0, width: 800, height: 300 };
     const shown = orientRect(crop, capture, turned);
     expect(shown).toEqual({ x: 0, y: 0, width: 300, height: 800 });
@@ -1018,7 +973,6 @@ describe("added images", () => {
   it("moves, resizes from the corners keeping its ratio, and duplicates", () => {
     expect(moveShape(image, 5, -5)).toMatchObject({ x: 15, y: 15, width: 200, height: 100 });
     expect(transformShape(image, { x: 0, y: 0, scaleX: 2, scaleY: 2 })).toMatchObject({ x: 0, y: 0, width: 400, height: 200 });
-    // Shift frees the ratio: the Transformer then scales the axes apart.
     expect(transformShape(image, { x: 0, y: 0, scaleX: 0.5, scaleY: 2 })).toMatchObject({ width: 100, height: 200 });
     expect(keepsRatio(image)).toBe(true);
     expect(anchorsFor(image)).toEqual(CORNER_ANCHORS);
@@ -1046,7 +1000,6 @@ describe("added images", () => {
     expect(canvasBounds(size, [])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
     expect(canvasBounds(size, [{ ...image, x: 400, y: 0, width: 400, height: 350 }])).toEqual({ x: 0, y: 0, width: 800, height: 350 });
     expect(canvasBounds(size, [{ ...image, x: -50.5, y: -10, width: 20, height: 20 }])).toEqual({ x: -51, y: -10, width: 451, height: 310 });
-    // Other shapes never grow it, and an image inside leaves it as it is.
     const rect: Shape = { id: "r", type: "rect", color: "#000000", strokeWidth: 2, x: 900, y: 900, width: 10, height: 10 };
     expect(canvasBounds(size, [rect, image])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
   });
@@ -1079,7 +1032,6 @@ describe("stamps", () => {
     expect(beginShape("stamp", { x: 10, y: 20 }, { ...style, stamp: "star", stampSize: 64 }, "s")).toEqual({
       id: "s", type: "stamp", name: "star", x: 10, y: 20, size: 64, color: "#0090ff",
     });
-    // The default stamp and size when nothing was picked.
     expect(beginShape("stamp", { x: 0, y: 0 }, style)).toMatchObject({ name: "check", size: DEFAULT_STAMP_SIZE });
   });
 

@@ -96,7 +96,6 @@ describe("RecordBar", () => {
     const resume = await screen.findByRole("button", { name: "Resume" });
     expect(resume).toHaveTextContent("Resume");
     expect(screen.queryByRole("button", { name: "Pause" })).not.toBeInTheDocument();
-    // Both words stay in place, so the button slides between them.
     expect(screen.getByText("Resume")).toHaveAttribute("data-shown", "true");
     expect(screen.getByText("Pause")).toHaveAttribute("data-shown", "false");
     expect(screen.getByText("Paused")).toHaveAttribute("data-shown", "true");
@@ -104,7 +103,6 @@ describe("RecordBar", () => {
     const bar = screen.getByTestId("recordbar");
     expect(bar.querySelector(".recordbar-dot")).toHaveAttribute("data-paused", "true");
     expect(bar.querySelector(".recordbar-pill")).toHaveAttribute("data-paused", "true");
-    // Stop still saves what was recorded before the pause.
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
 
     await userEvent.click(resume);
@@ -178,7 +176,6 @@ describe("RecordBar", () => {
 
     await userEvent.click(screen.getByRole("menuitem", { name: "Restart" }));
     await waitFor(() => expect(called(backend, "record_restart")).toHaveLength(1));
-    // Choosing an action closes the menu.
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
@@ -236,7 +233,6 @@ describe("RecordBar", () => {
   });
 
   it("pauses with Space and never stops on Esc while recording", async () => {
-    // No microphone, so no level is polled while the keys are pressed.
     const backend = mockBackend({ ...RECORDING, microphone: null });
     render(<RecordBar />);
     await screen.findByRole("button", { name: "Pause" });

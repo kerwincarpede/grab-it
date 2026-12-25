@@ -42,7 +42,6 @@ import { onLibraryChanged, sidebarSummary, type KindFilter, type SidebarSummary 
 import { tagStyle } from "../library/tagColor";
 import { useEffectiveHotkeys } from "./useEffectiveHotkeys";
 
-/** The other captures, under the New capture button. */
 const MORE_CAPTURES: { kind: CaptureKind; title: string; icon: ReactNode }[] = [
   { kind: "allInOne", title: "Capture & record…", icon: <AllInOneIcon /> },
   { kind: "window", title: "Capture window", icon: <WindowIcon /> },
@@ -53,14 +52,11 @@ const MORE_CAPTURES: { kind: CaptureKind; title: string; icon: ReactNode }[] = [
   { kind: "colour", title: "Pick a colour", icon: <ColourIcon /> },
 ];
 
-/** Which dialog is over the window, if any. */
 type Open = { kind: "settings"; section: SettingsSection } | { kind: "welcome" } | { kind: "updates" } | null;
 
-/** The library filter the sidebar sets. */
 interface Place {
   app: string;
   tag: string;
-  /** Only captures or only recordings; "" for both. */
   kind: KindFilter | "";
 }
 
@@ -113,7 +109,6 @@ function NavItem({ current = false, icon, count, hint, children, onClick }: NavI
   );
 }
 
-/** The New capture button and its menu of the other captures. */
 function CaptureButton({ onError }: { onError: (message: string) => void }) {
   const hotkeys = useEffectiveHotkeys();
   const [open, setOpen] = useState(false);
@@ -170,9 +165,6 @@ function CaptureButton({ onError }: { onError: (message: string) => void }) {
           role="menu"
           aria-label="More captures"
           onBlur={(event) => {
-            // Closes only when focus moves somewhere else. On macOS a click
-            // does not focus a button, so pressing an item blurs the focused
-            // one with nowhere to go; closing then would lose the click.
             if (event.relatedTarget instanceof Node && !box.current?.contains(event.relatedTarget)) setOpen(false);
           }}
           onKeyDown={(event) => {
@@ -205,13 +197,11 @@ function CaptureButton({ onError }: { onError: (message: string) => void }) {
 
 interface UpdateSlotProps {
   status: UpdateStatus | null;
-  /** Edge copies say so by the version. */
   channel: UpdateChannel;
   onOpen: () => void;
   onCheck: () => void;
 }
 
-/** The version, or the update waiting to be installed. */
 function UpdateSlot({ status, channel, onOpen, onCheck }: UpdateSlotProps) {
   const pending = pendingUpdate(status);
   if (pending && status?.state === "installing") {
@@ -264,10 +254,6 @@ function UpdateSlot({ status, channel, onOpen, onCheck }: UpdateSlotProps) {
   );
 }
 
-/**
- * The Grab-it window: the library, with apps and tags down the side, and
- * Settings, the welcome and updates in dialogs over it.
- */
 function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
   const [place, setPlace] = useState<Place>(EVERYTHING);
   const [open, setOpen] = useState<Open>(() => dialogFor(initialView));
@@ -276,7 +262,6 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
   const [error, setError] = useState<string | null>(null);
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>("stable");
 
-  // Read the channel again after Settings closes.
   const settingsOpen = open?.kind === "settings";
   useEffect(() => {
     if (settingsOpen) return;
@@ -287,7 +272,6 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
         setUpdateChannel(settings?.updateChannel === "edge" ? "edge" : "stable");
       })
       .catch(() => {
-        // The version still shows when the channel cannot be read.
       });
     return () => {
       cancelled = true;
@@ -300,7 +284,6 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
     onNavigate((view) => setOpen(dialogFor(view)))
       .then((stop) => (disposed ? stop() : (unlisten = stop)))
       .catch(() => {
-        // Outside Tauri (tests) there is nothing to listen to.
       });
     return () => {
       disposed = true;
@@ -317,7 +300,6 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
           if (!cancelled && Array.isArray(found?.apps)) setSummary(found);
         })
         .catch(() => {
-          // The sidebar still offers every capture.
         });
     void load();
     onLibraryChanged(() => void load())
@@ -349,8 +331,6 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
     };
   }, []);
 
-  // ⌘, opens Settings, as in every Mac app; ⌘+, ⌘− and ⌘0 change the
-  // text size as Settings → Appearance does.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "," && (event.metaKey || event.ctrlKey)) {
@@ -358,7 +338,6 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
         setOpen({ kind: "settings", section: "general" });
         return;
       }
-      // A hotkey field recording the keys has them already.
       if (event.defaultPrevented) return;
       const step = textSizeStep(event);
       if (step) {
@@ -397,8 +376,6 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
           Recordings
         </NavItem>
 
-        {/* Apps and tags grow with the library, so they scroll between the
-            fixed places above and Settings below. */}
         <div className="sidebar-scroll">
           {apps.length > 0 && <h2 className="nav-heading">Apps</h2>}
           {apps.map(({ name, count }) => (

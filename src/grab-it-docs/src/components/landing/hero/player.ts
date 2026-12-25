@@ -1,9 +1,3 @@
-// Plays the hero demo. Each frame draws the whole scene for one second of the
-// timeline, so pausing, replaying and jumping to a step are just "draw second
-// t". The loop starts when the hero scrolls into view and waits while it is
-// off screen. It plays even when motion is reduced, face-on and without the
-// camera's swings. On a narrow stage the camera follows the action so the card
-// and toolbar stay readable.
 import { arrowGeometry, BARS } from './scene';
 import {
 	ARROW_FROM,
@@ -33,17 +27,14 @@ import {
 const T: Timeline = buildTimeline();
 const KEYS = pointerKeys(T);
 const FOCUS = focusKeys(T);
-/** A still of the finished result: the marked-up image floating above the editor. */
 const POSTER = T.clickCopy + 1.6;
 const STEPS = steps(T, POSTER);
 
-// The camera at rest (a three-quarter view) and after Copy.
 const START = { rx: 16, ry: -20, tz: -460 };
 const FINISH = { rx: 13, ry: 17, tz: -400 };
 type Camera = typeof START;
 const mix = (a: Camera, b: Camera, u: number): Camera => ({ rx: lerp(a.rx, b.rx, u), ry: lerp(a.ry, b.ry, u), tz: lerp(a.tz, b.tz, u) });
 
-/** Reduce Motion: the demo still plays, face-on, without the camera's swings and leans. */
 let calm = false;
 
 const px = (v: number) => `${Math.round(v * 10) / 10}px`;
@@ -58,7 +49,6 @@ const toggle = (el: Element, name: string, on: boolean) => {
 	if (el.classList.contains(name) !== on) el.classList.toggle(name, on);
 };
 
-/** The colour under the pointer, for the magnifier's readout. */
 function colourAt(x: number, y: number) {
 	if (x < 140 || x > 1140 || y < 64 || y > 664) return '#3A3F74';
 	if (y < 98) return '#2A2D35';
@@ -125,7 +115,6 @@ function refs(stage: HTMLElement) {
 }
 type Refs = ReturnType<typeof refs>;
 
-/** Places a slab so its box covers (x, y) at scale s, raised z pixels towards the viewer. */
 function placeSlab(el: HTMLElement, shadow: HTMLElement, x: number, y: number, s: number, z: number, rx: number, ry: number, o: number) {
 	const dx = x + (960 * (s - 1)) / 2;
 	const dy = y + (324 * (s - 1)) / 2;
@@ -135,11 +124,9 @@ function placeSlab(el: HTMLElement, shadow: HTMLElement, x: number, y: number, s
 	opacity(shadow, o * clamp(z / 160) * 0.6);
 }
 
-/** Draws the whole scene at second t. */
 function draw(R: Refs, t: number) {
 	const p = pointerAt(KEYS, t);
 
-	// The pointer: a crosshair over the frozen screen and while drawing
 	toggle(R.pointer, 'cross', (t >= T.ov && t < T.release) || (t >= T.clickTool + 0.25 && t < T.up + 0.25));
 	transform(R.pointer, `translate3d(${px(p.x)},${px(p.y)},4px)`);
 	opacity(R.pointer, 1);
@@ -150,11 +137,9 @@ function draw(R: Refs, t: number) {
 	opacity(R.ripple, ring > 0 ? (1 - ring) * 0.9 : 0);
 	transform(R.ripple, `translate3d(${px(p.x)},${px(p.y)},5px) scale(${(0.3 + ring * 0.9).toFixed(3)})`);
 
-	// The key press
 	opacity(R.hud, seg(t, T.key - 0.35, T.key - 0.15) * (1 - seg(t, T.key + 0.7, T.key + 0.95)));
 	toggle(R.hud, 'down', t >= T.key && t < T.key + 0.22);
 
-	// The frozen, dimmed screen. The selection is drawn from the pointer.
 	const frozen = t >= T.ov && t < T.release;
 	opacity(R.overlay, frozen ? out(seg(t, T.ov, T.ov + 0.18)) : 0);
 	if (frozen) {
@@ -181,7 +166,6 @@ function draw(R: Refs, t: number) {
 		box(R.selection, s.x, s.y, s.w, s.h);
 		transform(R.size, `translate(${px(s.x)},${px(s.y - 28)})`);
 		R.size.textContent = `${Math.round(s.w * 2)} × ${Math.round(s.h * 2)}`;
-		// The magnifier sits below right of the pointer, or above it near the bottom
 		const mx = p.x + 26 + 132 > W ? p.x - 26 - 132 : p.x + 26;
 		const my = p.y + 26 + 160 > H - 6 ? p.y - 26 - 160 : p.y + 26;
 		transform(R.magnifier, `translate(${px(mx)},${px(my)})`);
@@ -195,7 +179,6 @@ function draw(R: Refs, t: number) {
 	}
 	opacity(R.flash, t >= T.release ? (1 - seg(t, T.release, T.release + 0.3)) * 0.45 : 0);
 
-	// The Quick Access card
 	const cardIn = out(seg(t, T.card[0], T.card[1]));
 	opacity(R.card, cardIn * (1 - seg(t, T.editor[0], T.editor[0] + 0.22)));
 	transform(R.card, `translateX(${px(lerp(40, 0, cardIn))})`);
@@ -203,8 +186,6 @@ function draw(R: Refs, t: number) {
 	toggle(R.annotate, 'hot', t >= T.toAnnotate[1] - 0.08 && t < T.editor[0] + 0.2);
 	transform(R.annotate, t >= T.clickAnnotate && t < T.clickAnnotate + 0.12 ? 'scale(.95)' : 'none');
 
-	// The camera: three-quarter view, face-on for every drag and click, a lean
-	// while the capture is in the air, and three-quarter again after Copy.
 	let cam = mix(START, { rx: 0, ry: 0, tz: 0 }, inOut(seg(t, T.key - 0.1, T.corner[1])));
 	cam.ry += Math.sin(t * 1.3) * 1.5 * (1 - seg(t, T.key - 0.1, T.corner[1]));
 	const lean1 = bump(t, T.release - 0.05, T.card[1] + 0.35);
@@ -216,7 +197,6 @@ function draw(R: Refs, t: number) {
 	if (calm) cam = { rx: 0, ry: 0, tz: 0 };
 	transform(R.rig, `translate3d(0,0,${px(cam.tz)}) rotateX(${deg(cam.rx)}) rotateY(${deg(cam.ry)})`);
 
-	// The capture lifts off the selection and lands in the card, then flies into the editor
 	if (t >= T.release && t < T.card[1] + 0.02) {
 		const lift = out(seg(t, T.release, T.release + 0.38));
 		const fly = inOut(seg(t, T.release + 0.3, T.card[1]));
@@ -232,7 +212,6 @@ function draw(R: Refs, t: number) {
 		opacity(R.capShadow, 0);
 	}
 
-	// The desktop falls back and the editor swings in like a door
 	const back = inOut(seg(t, T.editor[0], T.editor[1])) * (1 - inOut(seg(t, T.end - 1, T.end - 0.2)));
 	transform(R.desk, `translateZ(${px(-380 * back)})`);
 	opacity(R.desk, lerp(1, 0.3, back));
@@ -242,7 +221,6 @@ function draw(R: Refs, t: number) {
 	opacity(R.editorPlane, t < T.editor[0] + 0.15 ? 0 : seg(t, T.editor[0] + 0.15, T.editor[0] + 0.5) * (1 - reset));
 	opacity(R.editorImage, t >= T.editor[1] ? 1 : 0);
 
-	// The Arrow tool, and the arrow, whose head is the pointer while drawing
 	const armed = t >= T.clickTool;
 	R.tools.forEach((el, i) => {
 		toggle(el, 'on', armed ? i === 2 : i === 0);
@@ -267,7 +245,6 @@ function draw(R: Refs, t: number) {
 	}
 	opacity(R.saved, seg(t, T.up + 0.3, T.up + 0.5));
 
-	// Copy, and the finished image floats free
 	toggle(R.copy, 'hot', t >= T.toCopy[1] - 0.08);
 	toggle(R.copy, 'press', t >= T.clickCopy && t < T.clickCopy + 0.14);
 	opacity(R.toast, seg(t, T.clickCopy + 0.05, T.clickCopy + 0.25) * (1 - seg(t, T.clickCopy + 2.4, T.clickCopy + 2.7)));
@@ -316,7 +293,6 @@ class HeroDemo {
 		});
 		this.stepButtons.forEach((b, i) =>
 			b.addEventListener('click', () => {
-				// Playing, a step plays from its start; paused, it shows that step's frame.
 				if (this.playing) this.seek(STEPS[i].from + 0.001);
 				else this.seek(STEPS[i].still);
 			}),
@@ -383,7 +359,6 @@ class HeroDemo {
 	}
 }
 
-/** Starts every hero demo on the page. */
 export function startHeroDemos() {
 	const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
 	calm = motion.matches;

@@ -1,15 +1,3 @@
-//! What the library takes up on disk: each kind's count and size, from the
-//! `bytes` the library records for every item, and the free and total space
-//! on the save folder's disk. The Library's storage pill and its Storage
-//! popover show them.
-//!
-//! Cleanup removes items older than their kind's Keep setting, by when
-//! they were captured, to the Trash or for good. Protected items are never
-//! removed: starred Keep forever, tagged by the user, with notes, or with
-//! annotations or recording edits. It runs when Grab-it starts, once a
-//! day and from the Library's Clean up dialog, one cleanup at a time. Every
-//! run tells the windows how far it has got, and can be stopped.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -26,31 +14,20 @@ use crate::library::{
 use crate::rt::AppHandle;
 use crate::settings::{Removal, Retention};
 
-/// Emitted with a [`Cleaned`] when an automatic cleanup removed something.
 pub const LIBRARY_CLEANED_EVENT: &str = "library-cleaned";
-/// Emitted with a [`Progress`] after each item any cleanup looks at,
-/// automatic or from the Library.
 pub const CLEANUP_PROGRESS_EVENT: &str = "cleanup-progress";
-/// Emitted with a [`Cleaned`] when a cleanup ends: done, stopped or failed.
 pub const CLEANUP_DONE_EVENT: &str = "cleanup-done";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// How often the cleanup thread checks whether a day has passed. Short, so
-/// a computer that slept through the day still cleans up soon after.
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// How many items of one kind the library holds and their total size.
-/// Mirrors `KindUsage` in src/library/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct KindUsage {
     pub count: u32,
-    /// The sum of the items' file sizes; items whose size is not known yet
-    /// count as nothing.
     pub bytes: u64,
 }
 
-/// The library's items by kind.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
@@ -59,31 +36,23 @@ pub struct Usage {
     pub video: KindUsage,
 }
 
-/// Space on a disk, in bytes. Mirrors `DiskSpace` in src/library/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskSpace {
-    /// What Grab-it may still write.
     pub free: u64,
     pub total: u64,
 }
 
-/// What `library_storage` answers. Mirrors `LibraryStorage` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryStorage {
     pub image: KindUsage,
     pub gif: KindUsage,
     pub video: KindUsage,
-    /// The save folder's disk; `None` when it cannot be read.
     pub disk: Option<DiskSpace>,
-    /// The items of each kind older than its Keep setting and not
-    /// protected: what the next cleanup removes.
     pub due: Usage,
 }
 
-/// Counts and sizes the library's items by kind.
 pub fn usage(library: &Library) -> LibraryResult<Usage> {
     let mut stmt = library.connection().prepare(
         "SELECT kind, COUNT(*), coalesce(SUM(bytes), 0)
@@ -110,8 +79,6 @@ pub fn usage(library: &Library) -> LibraryResult<Usage> {
     Ok(usage)
 }
 
-/// The free and total space on the disk that holds `folder`. A folder not
-/// made yet is measured on its nearest existing parent's disk.
 pub fn disk_space(folder: &Path) -> Option<DiskSpace> {
     let existing = folder.ancestors().find(|path| path.is_dir())?;
     let stats = fs4::statvfs(existing).ok()?;
@@ -121,9 +88,6 @@ pub fn disk_space(folder: &Path) -> Option<DiskSpace> {
     })
 }
 
-/// Whether cleanup must leave `shot` alone: starred Keep forever, tagged by
-/// the user (AI tags do not count), with notes, or with annotations or
-/// recording edits saved beside it.
 pub fn is_protected(shot: &Shot) -> bool {
     shot.keep || !shot.tags.is_empty() || !shot.notes.trim().is_empty() || has_edits(shot)
 }
@@ -133,8 +97,6 @@ fn has_edits(shot: &Shot) -> bool {
         || (shot.kind.is_recording() && crate::recording_editor::edits_path(&shot.path).exists())
 }
 
-/// The items older than their kind's Keep setting at `now_ms` and not
-/// protected, oldest first. Zero days, as Purge now asks, is every item.
 pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Vec<Shot>> {
     let mut stmt = library.connection().prepare(&format!(
         "SELECT {SHOT_COLUMNS} FROM shots s
@@ -148,8 +110,6 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
         let Some(days) = retention.days(kind) else {
             continue;
         };
-        // Zero days keeps nothing, even an item captured this instant or
-        // stamped ahead of the clock.
         let cutoff = if days == 0 {
             i64::MAX
         } else {
@@ -163,7 +123,6 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
     Ok(due)
 }
 
-/// The count and size by kind of what [`due`] finds.
 pub fn due_usage(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Usage> {
     let mut usage = Usage::default();
     for shot in due(library, retention, now_ms)? {
@@ -178,7 +137,6 @@ pub fn due_usage(library: &Library, retention: &Retention, now_ms: i64) -> Libra
     Ok(usage)
 }
 
-/// Milliseconds since the Unix epoch, as `captured_at` counts them.
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -186,7 +144,6 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// What a cleanup removed. Mirrors `Cleaned` in src/library/api.ts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Cleaned {
@@ -194,25 +151,16 @@ pub struct Cleaned {
     pub bytes: u64,
 }
 
-/// How far a cleanup has got. Mirrors `CleanupProgress` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    /// Items looked at so far, removed or not.
     pub done: u32,
     pub total: u32,
-    /// What the items removed so far took up.
     pub bytes: u64,
 }
 
-/// Removes an item's files: its main file first, then its sidecars. Fails
-/// only when the main file could not be removed. Faked in tests.
 pub type RemoveFiles<'a> = dyn Fn(&[PathBuf], Removal) -> io::Result<()> + Sync + 'a;
 
-/// Moves `files` to the system Trash or deletes them. The first is the
-/// item's main file; the rest are its sidecars, whose failures are logged.
-/// Files already gone are skipped.
 pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     let Some((main, sidecars)) = files.split_first() else {
         return Ok(());
@@ -243,10 +191,6 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     Ok(())
 }
 
-/// Lets one cleanup run at a time, and lets Stop end the one running.
-/// Whether one runs and whether it was asked to stop change together under
-/// one lock, so a Stop that comes as a run ends cannot outlive it and cut
-/// the next one short.
 #[derive(Debug, Default)]
 pub struct CleanupLock(Mutex<RunState>);
 
@@ -261,7 +205,6 @@ impl CleanupLock {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `None` while another cleanup runs.
     fn try_begin(&self) -> Option<CleanupGuard<'_>> {
         let mut state = self.state();
         if state.running {
@@ -274,8 +217,6 @@ impl CleanupLock {
         Some(CleanupGuard(self))
     }
 
-    /// Asks the running cleanup to stop before its next item. Does nothing,
-    /// and says so, when none runs.
     pub fn request_stop(&self) -> bool {
         let mut state = self.state();
         state.stop = state.running;
@@ -302,10 +243,7 @@ impl Drop for CleanupGuard<'_> {
 
 #[derive(Debug)]
 pub enum CleanupError {
-    /// Another cleanup is running.
     Busy,
-    /// More is due than the user confirmed removing, as when a Keep setting
-    /// was shortened or items aged past it since the Clean up dialog looked.
     MoreDue(KindUsage),
     Library(LibraryError),
 }
@@ -331,13 +269,6 @@ impl From<LibraryError> for CleanupError {
     }
 }
 
-/// Removes the items [`due`] finds at `now_ms`, oldest first, with
-/// `remove`, telling `progress` after each one. Removes nothing when more
-/// is due than `confirmed`, when given: what the user agreed to remove.
-/// Stops before the next item once [`CleanupLock::request_stop`] asks. An item starred, tagged or edited since the list was
-/// made is spared, and one whose file cannot be removed stays in the
-/// library. The library is locked one item at a time, so the windows keep
-/// working while it runs.
 #[allow(clippy::too_many_arguments)]
 pub fn cleanup(
     running: &CleanupLock,
@@ -372,8 +303,6 @@ pub fn cleanup(
             Err(err) => return Err(err.into()),
         };
         if let Some(shot) = shot.filter(|shot| !is_protected(shot)) {
-            // The thumbnail is Grab-it's own, made again if the item comes
-            // back, so it is deleted rather than put in the Trash.
             match remove(&trashed_files(&shot), removal) {
                 Ok(()) => {
                     if let Err(err) = remove_if_present(&shot.thumb_path) {
@@ -401,8 +330,6 @@ pub fn cleanup(
     Ok(cleaned)
 }
 
-/// Rescans the save folder, then cleans up, and again whenever a day has
-/// passed since, on a thread of its own.
 pub fn start(app: &AppHandle, save_folder: PathBuf) {
     app.manage(CleanupLock::default());
     let app = app.clone();
@@ -425,8 +352,6 @@ pub fn start(app: &AppHandle, save_folder: PathBuf) {
     }
 }
 
-/// Removes what the Keep settings say is due, the way Settings says, and
-/// tells the windows what went.
 pub fn clean_up_automatically(app: &AppHandle) {
     let retention = lock(&app.state::<SettingsState>()).get().retention;
     if retention.image.is_none() && retention.gif.is_none() && retention.video.is_none() {
@@ -441,8 +366,6 @@ pub fn clean_up_automatically(app: &AppHandle) {
     }
 }
 
-/// Removes what `retention` says is due, by `removal`, telling the windows
-/// how far it has got, when it ends, and that the library changed.
 fn clean_up(
     app: &AppHandle,
     retention: &Retention,
@@ -456,8 +379,6 @@ fn clean_up(
         return Ok(Cleaned::default());
     };
     let remove = |files: &[PathBuf], removal: Removal| -> io::Result<()> {
-        // An item open in an editor may have unsaved changes; it waits for
-        // the next cleanup.
         if let Some(main) = files.first()
             && is_open_in_editor(app, main)
         {
@@ -479,7 +400,6 @@ fn clean_up(
     );
     match &result {
         Err(CleanupError::Busy) => {}
-        // Nothing was removed; the dialog asks again.
         Err(CleanupError::MoreDue(_)) => {
             let _ = app.emit(CLEANUP_DONE_EVENT, Cleaned::default());
         }
@@ -491,20 +411,12 @@ fn clean_up(
         }
         Err(_) => {
             let _ = app.emit(CLEANUP_DONE_EVENT, Cleaned::default());
-            // Items removed before it failed are gone from the library.
             let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
         }
     }
     result
 }
 
-/// Removes what the saved Keep settings say is due, to the Trash or for
-/// good as the Clean up dialog chose, on a worker thread. `retention`, when
-/// given, stands in for the saved Keep settings: Purge now passes zero days
-/// for the kinds it empties, whatever they are kept for. `confirmed` is
-/// what the dialog showed and the user agreed to; when more is due now it
-/// removes nothing and fails, so the dialog can ask again. Resolves to what
-/// went once it is done or stopped; fails while another cleanup runs.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_clean_up(
@@ -523,8 +435,6 @@ pub async fn library_clean_up(
     .map_err(|err| err.to_string())
 }
 
-/// Stops the running cleanup, automatic or from the Library, before its
-/// next item. Does nothing when none runs.
 #[tauri::command]
 #[specta::specta]
 pub fn library_stop_clean_up(app: AppHandle) {
@@ -541,9 +451,6 @@ fn is_open_in_editor(app: &AppHandle, path: &Path) -> bool {
             .is_some_and(|editors| editors.label_for(path).is_some())
 }
 
-/// The library's size by kind, the save folder's disk, and what cleanup
-/// would remove: under the saved Keep settings, or under `candidate` when
-/// Settings asks before saving a shorter one.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_storage(
@@ -608,7 +515,6 @@ mod tests {
         library
             .insert(&item(ShotKind::Image, "b.png", Some(2_500)))
             .unwrap();
-        // A capture whose size is not known yet counts, at no size.
         library
             .insert(&item(ShotKind::Image, "c.png", None))
             .unwrap();
@@ -680,8 +586,6 @@ mod tests {
 
     const NOW: i64 = 1_000 * DAY_MS;
 
-    /// A library item of `kind` captured `days_old` days before [`NOW`],
-    /// with its file and thumbnail on disk in `dir`.
     fn aged(library: &mut Library, dir: &Path, kind: ShotKind, name: &str, days_old: i64) -> Shot {
         let path = dir.join(name);
         std::fs::write(&path, b"item").unwrap();
@@ -725,7 +629,6 @@ mod tests {
         let _new_image = aged(&mut library, dir.path(), ShotKind::Image, "b.png", 20);
         let old_gif = aged(&mut library, dir.path(), ShotKind::Gif, "c.gif", 8);
         let _new_gif = aged(&mut library, dir.path(), ShotKind::Gif, "d.gif", 6);
-        // Videos are kept forever.
         let _old_video = aged(&mut library, dir.path(), ShotKind::Video, "e.mp4", 900);
 
         let retention = keep(Some(30), Some(7), None);
@@ -757,7 +660,6 @@ mod tests {
         let new_video = aged(&mut library, dir.path(), ShotKind::Video, "b.mp4", 0);
         let _image = aged(&mut library, dir.path(), ShotKind::Image, "c.png", 900);
 
-        // Purge now: videos at zero days, whatever they are kept for.
         let retention = keep(None, None, Some(0));
         assert_eq!(
             ids(&due(&library, &retention, NOW).unwrap()),
@@ -792,7 +694,6 @@ mod tests {
         std::fs::write(crate::capture::annotations_path(&annotated.path), "{}").unwrap();
         let edited = aged(&mut library, dir.path(), ShotKind::Video, "cut.mp4", 90);
         std::fs::write(crate::recording_editor::edits_path(&edited.path), "{}").unwrap();
-        // Blank notes and AI tags do not protect an item.
         let blank = aged(&mut library, dir.path(), ShotKind::Image, "blank.png", 90);
         library.set_notes(blank.id, "   ").unwrap();
         let described = aged(&mut library, dir.path(), ShotKind::Image, "ai.png", 90);
@@ -837,11 +738,8 @@ mod tests {
         assert_eq!(ids(&due(&library, &retention, NOW).unwrap()), vec![shot.id]);
     }
 
-    /// What a cleanup asked its remover to do.
     type RemoveCall = (Vec<PathBuf>, Removal);
 
-    /// Runs a cleanup with a remover that records what it was asked to do
-    /// and deletes the files.
     fn clean(
         library: &LibraryState,
         retention: &Retention,
@@ -942,7 +840,6 @@ mod tests {
         let missing = dir.path().join("a.meta.json");
         remove_files(&[main.clone(), missing], Removal::Permanent).unwrap();
         assert!(!main.exists());
-        // An item whose files are already gone is nothing to remove.
         remove_files(&[dir.path().join("gone.png")], Removal::Trash).unwrap();
     }
 
@@ -977,7 +874,6 @@ mod tests {
         let first = aged(&mut library, dir.path(), ShotKind::Image, "a.png", 60);
         let second = aged(&mut library, dir.path(), ShotKind::Image, "b.png", 50);
         let state = LibraryState::new(library);
-        // Starring the second while the first is removed.
         let remove = |files: &[PathBuf], removal: Removal| -> io::Result<()> {
             if files[0] == first.path {
                 state.lock().set_keep(second.id, true).unwrap();
@@ -1072,7 +968,6 @@ mod tests {
         let spared = aged(&mut library, dir.path(), ShotKind::Image, "b.png", 50);
         aged(&mut library, dir.path(), ShotKind::Gif, "c.gif", 40);
         let state = LibraryState::new(library);
-        // An item that cannot be removed still counts as looked at.
         let remove = |files: &[PathBuf], removal: Removal| -> io::Result<()> {
             if files[0] == spared.path {
                 return Err(io::Error::other("open in an editor"));
@@ -1152,8 +1047,6 @@ mod tests {
         let state = LibraryState::new(library);
         let running = CleanupLock::default();
         let mut seen = Vec::new();
-        // Stop is pressed while the second item is removed, as
-        // `library_stop_clean_up` does.
         let removed = std::sync::atomic::AtomicU32::new(0);
         let cleaned = cleanup(
             &running,
@@ -1179,7 +1072,6 @@ mod tests {
         assert_eq!(state.lock().count().unwrap(), 2);
         assert!(!running.stop_requested(), "the stop ends with its run");
 
-        // The next cleanup removes the rest.
         let rest = cleanup(
             &running,
             &state,
@@ -1204,7 +1096,6 @@ mod tests {
         }
         let state = LibraryState::new(library);
         let running = CleanupLock::default();
-        // Stop pressed just after the last run ended, or while none runs.
         assert!(!running.request_stop());
         assert!(!running.stop_requested());
 
@@ -1232,7 +1123,6 @@ mod tests {
         assert!(!running.stop_requested());
         let _second = running.try_begin().expect("the second cleanup starts");
         assert!(!running.stop_requested());
-        // A stop asked of the second run is its own.
         assert!(running.request_stop());
         assert!(running.stop_requested());
     }
@@ -1264,7 +1154,6 @@ mod tests {
         aged(&mut library, dir.path(), ShotKind::Video, "a.mp4", 40);
         aged(&mut library, dir.path(), ShotKind::Video, "b.mp4", 10);
         let state = LibraryState::new(library);
-        // The dialog showed one video due under 30 days; Keep is 7 days now.
         let shown = KindUsage {
             count: 1,
             bytes: 100,
@@ -1288,7 +1177,6 @@ mod tests {
         ));
         assert_eq!(state.lock().count().unwrap(), 2, "nothing is removed");
 
-        // What was shown, or less, goes ahead.
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,

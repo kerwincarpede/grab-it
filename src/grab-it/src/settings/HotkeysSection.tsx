@@ -21,25 +21,13 @@ interface HotkeysSectionProps {
   onSave: (hotkeys: Hotkeys) => Promise<HotkeysUpdate | null>;
 }
 
-/**
- * The capture hotkeys. Focus a field and press the new key combination;
- * Tab moves on as usual. Nothing changes until Save.
- *
- * While a field has focus the global hotkeys are paused, so pressing a
- * current hotkey records it rather than taking a capture. PrintScreen is
- * also recorded on key up, since Windows webviews send no key down for it,
- * but only when no key down was seen: elsewhere the modifier may already be
- * released by key up, which would overwrite Alt+PrintScreen with PrintScreen.
- */
 function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
   const [draft, setDraft] = useState<Hotkeys | null>(null);
   const [busy, setBusy] = useState(false);
-  // Counts saves, so the PrintScreen notice checks again after each one.
   const [saves, setSaves] = useState(0);
   const current = draft ?? saved;
   const changed = FIELDS.some(({ key }) => current[key] !== saved[key]);
   const paused = useRef(false);
-  // The field whose PrintScreen key down was seen and whose key up is pending.
   const printScreenDown = useRef<keyof Hotkeys | null>(null);
 
   useEffect(
@@ -55,12 +43,10 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
   function pause() {
     if (paused.current) return;
     paused.current = true;
-    // Best effort: if this fails the hotkey may still start a capture.
     void pauseHotkeys().catch(() => undefined);
   }
 
   function resume(event: FocusEvent<HTMLInputElement>) {
-    // Moving between hotkey fields keeps the hotkeys paused.
     const next = event.relatedTarget;
     if (next instanceof HTMLElement && next.dataset.hotkeyField !== undefined) return;
     if (!paused.current) return;
@@ -93,7 +79,6 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
       if (event.code !== "PrintScreen") return;
       const sawKeyDown = printScreenDown.current === field;
       printScreenDown.current = null;
-      // Key down already recorded it, with the modifiers held at that time.
       if (sawKeyDown) {
         event.preventDefault();
         return;

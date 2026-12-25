@@ -1,6 +1,3 @@
-/* The Quick Access card fills its small borderless window, styled like
-   the menu bar hub ("Graphite"). It is always the dark palette, like the
-   capture overlay, so it reads over any desktop. */
 .quick {
   --q-bg: #101113;
   --q-surface: #17181b;
@@ -27,7 +24,6 @@
   font-family: var(--font-sans);
   font-size: 13px;
   background: var(--q-bg);
-  /* The window itself is rounded on macOS (quick.rs); the edge follows it. */
   border-radius: 12px;
   box-shadow: inset 0 0 0 1px var(--q-border);
   user-select: none;
@@ -44,8 +40,6 @@
   border: 0;
 }
 
-/* The stage holds the capture's preview with Copy text floating over its
-   bottom-left corner. */
 .quick-stage {
   position: relative;
   display: flex;
@@ -85,7 +79,6 @@
   cursor: default;
 }
 
-/* The capture: a preview above a row of actions. */
 .quick-preview {
   position: relative;
   flex: 1;
@@ -145,7 +138,6 @@
   stroke-width: 3;
 }
 
-/* Like the hub's header buttons. */
 .quick .quick-close {
   position: absolute;
   top: 10px;
@@ -172,7 +164,6 @@
   right: 14px;
 }
 
-/* A recording: a frame of it, played with a click, like a capture's preview. */
 .quick-recorded .quick-badge {
   top: 14px;
   left: 14px;
@@ -200,7 +191,6 @@
 .quick-play svg {
   width: 18px;
   height: 18px;
-  /* The triangle's weight sits left of its box; nudge it to look centred. */
   margin-left: 2px;
   stroke-width: 1.5;
 }
@@ -232,7 +222,6 @@
   text-overflow: ellipsis;
 }
 
-/* Like the hub's menu rows. */
 .quick-actions {
   display: flex;
   gap: 2px;
@@ -288,7 +277,6 @@
   border-radius: 6px;
 }
 
-/* Text, colours and messages: a compact body. */
 .quick-colour,
 .quick-message {
   flex-direction: row;
@@ -367,7 +355,6 @@
   user-select: text;
 }
 
-/* Code, JSON and tables keep their columns. */
 .quick-text-preview.is-code {
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -375,7 +362,6 @@
   overflow-wrap: normal;
 }
 
-/* Code values are monospace, but a long link wraps rather than scrolls. */
 .quick-code .quick-text-preview.is-code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -442,7 +428,6 @@
   color: inherit;
 }
 
-/* Runs down while the card waits to dismiss itself. */
 .quick-timer {
   position: absolute;
   bottom: 0;

@@ -1,6 +1,5 @@
 import { useEffect, type RefObject } from "react";
 
-/** Closes a popover on a click outside `root` while `open`. */
 export function useOutsideClick(root: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
   useEffect(() => {
     if (!open) return;

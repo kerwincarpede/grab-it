@@ -1,8 +1,3 @@
-// The hero demo's markup: a sample dashboard on a desktop, Grab-it's capture
-// overlay with its magnifier, the Quick Access card and the image editor, all
-// drawn in a fixed 1280×720 world that player.ts scales to fit. The HTML is
-// built at build time, and it already shows the finished arrow in the editor,
-// so the hero has a poster frame before (or without) JavaScript.
 import { ARROW_FROM, ARROW_TO, ED, IMG } from './timeline';
 
 const icon = (d: string, s = 18) =>
@@ -35,7 +30,6 @@ const I = {
 	pencil: '<path d="M4 20l4-1 11-11-3-3L5 16z"/>',
 };
 
-/** Bar heights as a share of the chart's 190px, oldest first. The last is this week. */
 export const BARS = [0.4, 0.48, 0.44, 0.58, 0.62, 0.55, 0.72, 0.95];
 const WEEKS = ['Sep 29', 'Oct 6', 'Oct 13', 'Oct 20', 'Oct 27', 'Nov 3', 'Nov 10', 'This week'];
 
@@ -59,10 +53,8 @@ function dashboard() {
 }
 
 const desktop = () => `<div class="wall"></div>${dashboard()}`;
-/** The captured region: a copy of the desktop, cropped to the selection. */
 const capture = () => `<div class="cap"><div class="cap-in">${desktop()}</div></div>`;
 
-/** The editor's Classic arrow: a straight shaft and a filled head. */
 export function arrowGeometry(sx: number, sy: number, ex: number, ey: number) {
 	const dx = ex - sx;
 	const dy = ey - sy;
@@ -80,7 +72,6 @@ export function arrowGeometry(sx: number, sy: number, ex: number, ey: number) {
 	};
 }
 
-/** An arrow layer, drawn finished, with origin at (ox, oy) in the world. */
 function arrowLayer(cls: string, w: number, h: number, ox: number, oy: number) {
 	const g = arrowGeometry(ARROW_FROM[0] - ox, ARROW_FROM[1] - oy, ARROW_TO[0] - ox, ARROW_TO[1] - oy);
 	return `<svg class="${cls}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
@@ -139,11 +130,9 @@ ${arrowLayer('ed-svg', 1200, 664, ED.x, ED.y)}
 const pointer = () => `<div class="ripple"></div>
 <div class="ptr"><svg class="p-arrow" width="24" height="28" viewBox="0 0 24 28" aria-hidden="true"><path d="M3 2v19.5l5.3-4.8 3.6 8 3.4-1.5-3.5-7.8h7.2z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg><svg class="p-cross" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 1v10M14 17v10M1 14h10M17 14h10" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/><path d="M14 1.5v9.5M14 17v9.5M1.5 14H11M17 14h9.5" stroke="#111" stroke-width="1.4" stroke-linecap="round"/></svg></div>`;
 
-/** A capture as a thick slab: a face and four sides, so it has depth when it tilts. */
 const slab = (cls: string, withArrow: boolean) =>
 	`<div class="slab-shadow ${cls}-shadow"></div><div class="slab ${cls}"><div class="side s-t"></div><div class="side s-b"></div><div class="side s-l"></div><div class="side s-r"></div><div class="face">${capture()}${withArrow ? arrowLayer('slab-svg', 960, 324, IMG.x, IMG.y) : ''}</div></div>`;
 
-/** Everything inside the stage. */
 export function sceneHTML() {
 	return `<div class="void"></div><div class="scaler"><div class="cam"><div class="rig">
 <div class="plane desk">${desktop()}${overlay()}${quickAccess()}<div class="flash"></div></div>

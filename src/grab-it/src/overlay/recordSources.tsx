@@ -15,11 +15,6 @@ import {
   type RecordingSource,
 } from "../settings/api";
 
-/**
- * What a recording can record, in the order of their number keys: its
- * tooltip's line on what it does, and what Record's tooltip asks for
- * first until something is picked.
- */
 export const SOURCES: { source: RecordingSource; label: string; icon: ReactNode; use: string; first: string }[] = [
   {
     source: "region",
@@ -44,33 +39,17 @@ export const SOURCES: { source: RecordingSource; label: string; icon: ReactNode;
   },
 ];
 
-/** The recording settings, loaded once `enabled`, and how to change them. */
 export interface RecordingOptions {
   recording: RecordingSettings | null;
   microphones: Microphone[];
-  /** The cameras last listed with their names; reading them never turns a camera on. */
   cameras: Camera[];
-  /** The cameras are being listed again. */
   refreshingCameras: boolean;
-  /**
-   * Lists the cameras again, opening one for a moment to read their names,
-   * and shows and remembers them when every one was named.
-   */
   refreshCameras: () => void;
-  /** System sound can be recorded here. */
   system: boolean;
   error: string | null;
-  /** Shows `next` at once and saves it to Settings → Recording. */
   save: (next: RecordingSettings) => void;
 }
 
-/**
- * Settings → Recording for the setup toolbar, read when it is first
- * needed, or ahead of that with `preload`, so Record opens with its
- * controls in place rather than a note that they are loading. The devices
- * are listed only once it is needed. Each change is saved as it is made,
- * so Settings and the next recording follow it.
- */
 export function useRecordingOptions(enabled: boolean, preload = false): RecordingOptions {
   const [recording, setLocal] = useState<RecordingSettings | null>(null);
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
@@ -103,21 +82,18 @@ export function useRecordingOptions(enabled: boolean, preload = false): Recordin
         if (!cancelled) setMicrophones(listed);
       })
       .catch(() => {
-        // The default microphone is still offered.
       });
     knownCameras()
       .then((known) => {
         if (!cancelled) setCameras(known);
       })
       .catch(() => {
-        // The default camera is still offered.
       });
     systemSoundAvailable()
       .then((available) => {
         if (!cancelled) setSystem(available);
       })
       .catch(() => {
-        // Then system sound is not offered.
       });
     return () => {
       cancelled = true;
@@ -138,13 +114,11 @@ export function useRecordingOptions(enabled: boolean, preload = false): Recordin
     setRefreshingCameras(true);
     listCameras(true)
       .then(async (listing) => {
-        // A listing with a hidden name keeps the names known.
         if (!listing.named) return;
         setCameras(listing.cameras);
         await rememberListing(listing);
       })
       .catch(() => {
-        // The list stays as it was.
       })
       .finally(() => setRefreshingCameras(false));
   }

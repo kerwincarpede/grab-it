@@ -1,22 +1,9 @@
-/*
- * The webcam window is see-through: the page paints nothing but the bubble
- * and its shadow over the screen. The colour scheme is pinned because a
- * dark one makes the browser fill the page behind the root.
- */
 :root.webcam-clear,
 :root.webcam-clear body {
   color-scheme: light;
   background: transparent;
 }
 
-/*
- * The bubble sits 24px in from the window's edges: the room around it is
- * where its shadow falls (SHADOW_ROOM in webcam.rs), and the shadow must
- * end inside it, or the window's edge cuts it off in a straight line. A
- * drop shadow follows the bubble's outline whatever its shape, in three
- * layers: a tight one where it touches the screen, a middle one and a
- * wide, soft one.
- */
 .webcam {
   position: fixed;
   inset: 24px;
@@ -24,7 +11,6 @@
   filter: drop-shadow(0 1px 1px rgb(0 0 0 / 22%)) drop-shadow(0 4px 5px rgb(0 0 0 / 16%))
     drop-shadow(0 9px 11px rgb(0 0 0 / 24%));
   animation: webcam-appear 220ms ease-out;
-  /* WebKitGTK and Safari's WebKit only honour the prefixed one. */
   -webkit-user-select: none;
   user-select: none;
 }
@@ -46,7 +32,6 @@
   height: 0;
 }
 
-/* Everything inside the bubble is clipped to its shape. */
 .webcam-frame {
   position: absolute;
   inset: 0;
@@ -57,16 +42,6 @@
   clip-path: url(#webcam-clip);
 }
 
-/*
- * The video is clipped to the shape as well as its parent: WebView2 on
- * Windows can draw a video that fills the window in a layer of its own,
- * which the parent's clip does not reach, so the square camera showed past
- * the outline. A clip-path on the video keeps it in the page's own
- * drawing, where it is clipped.
- *
- * It fades in once its picture has settled (data-shown), over the
- * waiting pulse.
- */
 .webcam-video,
 .webcam-person {
   position: absolute;
@@ -86,12 +61,6 @@
   opacity: 1;
 }
 
-/*
- * With a Blur or Colour background, the person is drawn on a canvas at the
- * video's own size, with the video's fit, mirroring and clip, so it lands
- * on the person in the video below it. The video is blurred (its filter is
- * set on it) or hidden under the colour.
- */
 .webcam-backdrop {
   position: absolute;
   inset: 0;
@@ -105,12 +74,6 @@
   opacity: 0;
 }
 
-/*
- * Behind the blurred video: the same camera, blurred as much and scaled
- * well past the bubble, so the see-through rim the blur leaves at the
- * video's edge shows blurred room rather than the frame's dark fill. Its
- * own edge, and the rim there, fall outside the clip.
- */
 .webcam-backing {
   position: absolute;
   inset: 0;
@@ -142,18 +105,12 @@
   transform: scale(-1.5, 1.5);
 }
 
-/*
- * Mirrored as a mirror would, so pointing at the screen points the right
- * way. The clip is flipped too, so once the video is turned round it lands
- * back on the bubble's outline.
- */
 .webcam-mirrored .webcam-video,
 .webcam-mirrored .webcam-person {
   transform: scaleX(-1);
   clip-path: url(#webcam-clip-flipped);
 }
 
-/* A hint of glass along the top, so the bubble reads as an object. */
 .webcam-sheen {
   position: absolute;
   inset: 0;
@@ -161,10 +118,6 @@
   pointer-events: none;
 }
 
-/*
- * Two hairlines hold the edge on any screen: a dark one outside for light
- * pages, a light one just inside for dark pages and dark rooms.
- */
 .webcam-outline {
   position: absolute;
   inset: 0;
@@ -177,7 +130,6 @@
 .webcam-edge-inner {
   fill: none;
   stroke: rgb(255 255 255 / 18%);
-  /* Half of it is clipped away, outside the shape. */
   stroke-width: 2px;
 }
 
@@ -187,7 +139,6 @@
   stroke-width: 1px;
 }
 
-/* While the camera starts: a slow pulse around a camera. */
 .webcam-waiting {
   position: absolute;
   inset: 0;

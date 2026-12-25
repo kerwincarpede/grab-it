@@ -1,7 +1,4 @@
 ---
-// The downloads: one column per system on a hairline. The visitor's own system
-// is marked once the page has detected it. Each file line
-// matches get-started/install.mdx, and every link goes to the latest release.
 const release = 'https://github.com/kerwincarpede/grab-it/releases/latest';
 
 const systems = [
@@ -73,7 +70,6 @@ const systems = [
 		text-decoration: none;
 		transition: background 0.3s ease;
 	}
-	/* The top hairline fills in on hover, and stays filled for your system. */
 	.gi-systems a::before {
 		content: '';
 		position: absolute;

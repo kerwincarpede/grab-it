@@ -1,12 +1,3 @@
-//! Writes a step guide out as Markdown, HTML, a Word document or a
-//! PowerPoint deck, from the flattened step images the Guide window sends.
-//!
-//! Markdown is `<name>.md` with a `<name> images/` folder of `step-01.png`
-//! onwards; HTML is one file with the images inline as base64. The .docx
-//! and .pptx files are hand-written Office Open XML packed with `zip`: a
-//! numbered heading per step in Word, a slide per step in PowerPoint, each
-//! with the step's description and image.
-
 use std::{
     fs,
     io::{Cursor, Write},
@@ -16,7 +7,6 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-/// One step to export: its description and flattened PNG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub description: String,
@@ -61,7 +51,6 @@ impl Format {
     }
 }
 
-/// Writes `steps` as `format` to `path`.
 pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result<(), String> {
     let fail = |err: std::io::Error| format!("could not export the guide: {err}");
     match format {
@@ -84,12 +73,10 @@ pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result
     }
 }
 
-/// `step-01.png` for the first step.
 pub fn image_name(index: usize) -> String {
     format!("step-{:02}.png", index + 1)
 }
 
-/// The step's description, or `Step <n>` when it has none.
 fn label(index: usize, step: &Step) -> String {
     let text = step.description.trim();
     if text.is_empty() {
@@ -99,7 +86,6 @@ fn label(index: usize, step: &Step) -> String {
     }
 }
 
-/// Markdown that shows each step's image from the `images` folder beside it.
 pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
     let mut out = format!("# {title}\n");
     for (index, step) in steps.iter().enumerate() {
@@ -115,7 +101,6 @@ pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
     out
 }
 
-/// The guide as Markdown text without images, for the clipboard.
 pub fn markdown_text(title: &str, steps: &[Step]) -> String {
     let mut out = format!("# {title}\n\n");
     for (index, step) in steps.iter().enumerate() {
@@ -124,7 +109,6 @@ pub fn markdown_text(title: &str, steps: &[Step]) -> String {
     out
 }
 
-/// Escapes text for HTML and XML.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -140,7 +124,6 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-/// One HTML file with every image inline.
 pub fn html(title: &str, steps: &[Step]) -> String {
     let title = escape(title);
     let mut out = format!(
@@ -162,10 +145,8 @@ img{{max-width:100%;border:1px solid #d0d7de;border-radius:6px}}h2{{margin-top:2
     out
 }
 
-/// English Metric Units per pixel at 96 dpi.
 const EMU_PER_PIXEL: u64 = 9525;
 
-/// `width` by `height` pixels in EMU, shrunk to fit `max` keeping its shape.
 pub fn fit_emu(width: u32, height: u32, max: (u64, u64)) -> (u64, u64) {
     let w = u64::from(width.max(1)) * EMU_PER_PIXEL;
     let h = u64::from(height.max(1)) * EMU_PER_PIXEL;
@@ -216,7 +197,6 @@ fn root_rels(target: &str) -> String {
     )
 }
 
-/// A picture element for DrawingML, shared by Word and PowerPoint.
 fn pic(id: usize, name: &str, rel: &str, cx: u64, cy: u64, x: u64, y: u64) -> String {
     format!(
         "<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
@@ -227,10 +207,7 @@ fn pic(id: usize, name: &str, rel: &str, cx: u64, cy: u64, x: u64, y: u64) -> St
     )
 }
 
-/// A Word document: the title, then a numbered heading per step with its
-/// image below.
 pub fn docx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
-    // Six inches wide and eight high at most: inside the default margins.
     const MAX: (u64, u64) = (5_486_400, 7_315_200);
     let mut body = format!(
         "<w:p><w:pPr><w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
@@ -321,8 +298,6 @@ fn slide_rels(extra: &str) -> String {
     )
 }
 
-/// A PowerPoint deck: a title slide, then a slide per step with its
-/// numbered description above its image.
 pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
     let mut slides: Vec<(String, String)> = vec![(
         format!(
@@ -331,7 +306,6 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
         ),
         slide_rels(""),
     )];
-    // Below the heading, inside a half-inch margin.
     const IMAGE_TOP: u64 = 1_280_160;
     const MAX: (u64, u64) = (SLIDE_WIDTH - 914_400, SLIDE_HEIGHT - IMAGE_TOP - 457_200);
     for (index, step) in steps.iter().enumerate() {
@@ -444,7 +418,6 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
     package.finish()
 }
 
-/// The smallest complete theme PowerPoint accepts.
 const THEME: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
 <a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Grab-it\"><a:themeElements>\
 <a:clrScheme name=\"Grab-it\"><a:dk1><a:srgbClr val=\"1F2328\"/></a:dk1><a:lt1><a:srgbClr val=\"FFFFFF\"/></a:lt1>\

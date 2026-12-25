@@ -1,22 +1,3 @@
-"""Generate docs/assets/demo.svg, the animated Grab-it demo. The README shows
-docs/assets/demo.gif, which docs/assets/demo_gif.py renders from this SVG.
-
-Run from the repository root:  python3 docs/assets/demo.py docs/assets/demo.svg
-
-The screen sits in the landing page's frame: its headline, which marks itself
-up, a still field of glass captures like the page's 3D background, and the
-chapter names on a hairline track along the bottom.
-
-Everything is driven by CSS keyframes sharing one cycle of T seconds, so the SVG
-also plays inside an <img>. Times below are in seconds into that cycle.
-
-The story, one chapter per caption at the bottom:
-  1. Capture        Capture &amp; record… toolbar, drag a region, exact size, Quick Access card
-  2. Mark it up     arrow, box, steps, blur, a note and a backdrop, then copy
-  3. Copy text      read the code off a screen share, tidied up by AI
-  4. Record & edit  record the screen, trim it, zoom in on the click, export
-  5. Find it again  search the Library by the text inside a capture, AI details
-"""
 import base64
 import math
 import random
@@ -26,12 +7,12 @@ from pathlib import Path
 from animkit import (MONO, Anim, chooser_toolbar, dashboard, head, logo, qlen, th_chat, th_code, th_dash, th_error,
                      th_figma, th_receipt, th_rec, th_term, tile_bg, tool_icon, tr)
 
-T = 32.0  # seconds per loop
+T = 32.0
 A = Anim(T)
 css, body, ripples = A.css, A.body, A.ripples
 P, kf, show, click = A.P, A.kf, A.show, A.click
-W, H = 1200, 820  # the whole picture
-SX, SY = 120, 128  # where the 960x540 screen sits in it
+W, H = 1200, 820
+SX, SY = 120, 128
 
 
 
@@ -45,11 +26,6 @@ SX, SY = 120, 128  # where the 960x540 screen sits in it
 
 
 
-
-
-
-
-# ======================================================================= desktop
 
 
 
@@ -68,8 +44,6 @@ body.append(f"""
 </g>""")
 show("#trayglow", "trayglow", [(.7, 1.9)], fade=.4, on="opacity:.9")
 
-# ================================================================ 1. capture ===
-# The Capture &amp; record… shortcut.
 caps = [("Ctrl", 74), ("Alt", 62), ("PrtSc", 96)]
 gap = 30
 x = -(sum(w for _, w in caps) + gap * (len(caps) - 1)) / 2
@@ -92,11 +66,9 @@ kf("keys", [(.15, "opacity:0;transform:scale(.7)"), (.45, "opacity:1;transform:s
             (1.15, "opacity:1;transform:scale(1)"), (1.45, "opacity:0;transform:scale(1.15)")], "#keys")
 kf("press", [(.7, "transform:translateY(0)"), (.8, "transform:translateY(5px)"), (.98, "transform:translateY(0)")], "#keys .cap")
 
-# Dimmed, frozen screen (used by Capture and by Copy text).
 body.append('<rect id="dim" width="960" height="540" fill="#05070c"/>')
 show("#dim", "dim", [(1.15, 3.95), (12.95, 14.75)], fade=.15, on="opacity:.55")
 
-# Selection for the capture.
 SX, SY, SW, SH = 252, 138, 560, 254
 handles = "".join(f'<rect x="{hx - 4}" y="{hy - 4}" width="8" height="8" rx="1.5" fill="#fff" stroke="#0090ff" stroke-width="1.5"/>'
                   for hx in (SX, SX + SW / 2, SX + SW) for hy in (SY, SY + SH / 2, SY + SH)
@@ -113,7 +85,6 @@ kf("sel", [(1.8, "opacity:0;transform:scale(0)"), (1.82, "opacity:1;transform:sc
            (3.95, "opacity:0;transform:scale(1)")], "#sel", "ease-in-out")
 show("#handles", "handles", [(2.95, 3.95)], fade=.15)
 
-# Enter key press.
 body.append(f"""<g id="enter"><g transform="translate({SX + SW / 2} {SY + SH / 2})">
   <rect x="-46" y="-24" width="92" height="50" rx="11" fill="#f4f5f8"/><rect x="-46" y="-24" width="92" height="44" rx="11" fill="#fff"/>
   <text y="5" class="t b" font-size="17" fill="#1f2328" text-anchor="middle">Enter</text></g></g>""")
@@ -122,7 +93,6 @@ kf("enter", [(3.3, "opacity:0;transform:scale(.7)"), (3.48, "opacity:1;transform
              (3.6, "opacity:1;transform:scale(.94)"), (3.75, "opacity:1;transform:scale(1)"),
              (3.9, "opacity:0;transform:scale(1.2)")], "#enter")
 
-# Selection for Copy text, over the code on the screen share (drawn later, but defined here).
 TX, TY, TW, TH = 168, 112, 506, 164
 
 body.append(f"""
@@ -139,8 +109,6 @@ kf("sel2", [(13.5, "opacity:0;transform:scale(0)"), (13.52, "opacity:1;transform
             (14.75, "opacity:0;transform:scale(1)")], "#sel2", "ease-in-out")
 kf("scanbar", [(14.22, "transform:translateX(0)"), (14.7, f"transform:translateX({TW + 60}px)")], "#scanbar", "ease-in-out")
 
-# Capture &amp; record… toolbar: Region until a region is held, then its size, ratios and a lit
-# Capture button in the middle; later Text, with Copy text. No hint line: the toolbar explains itself.
 TB_Y = 12
 tb = []
 for id_, picked, main, ready, size, timer in [
@@ -159,7 +127,6 @@ show("#tbOpen", "tbOpen", [(0, 3.0)], fade=.15)
 show("#tbHeld", "tbHeld", [(3.0, 13.0)], fade=.15)
 show("#tbText", "tbText", [(13.0, T)], fade=.15)
 
-# Crosshair with magnifier (Capture) and a plain one (Copy text).
 body.append("""
 <g id="xh">
   <path d="M0 -14v10M0 4v10M-14 0h10M4 0h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
@@ -187,7 +154,6 @@ kf("xh2", [(13.2, f"opacity:0;{tr(TX - 50, TY - 40)}"), (13.3, f"opacity:1;{tr(T
 body.append('<rect id="flash" width="960" height="540" fill="#fff"/>')
 kf("flash", [(3.8, "opacity:0"), (3.85, "opacity:.9"), (4.1, "opacity:0")], "#flash")
 
-# Quick Access card.
 QX, QY = 18, 352
 qa_scale = 0.33
 body.append(f"""
@@ -208,8 +174,6 @@ kf("qa", [(4.0, "opacity:0;transform:translateX(-250px)"), (4.05, "opacity:1;tra
 QA_ANNOTATE = (QX + 115, QY + 117)
 click(*QA_ANNOTATE, 5.1)
 
-# =============================================================== 3. copy text ==
-# A screen share in a video call: the code is pixels, so it can't be selected.
 CODE = [
     [("{", "#d4d4d4")],
     [('  "release"', "#9cdcfe"), (": ", "#d4d4d4"), ('"v2.0"', "#ce9178"), (",", "#d4d4d4")],
@@ -250,7 +214,7 @@ share = f"""
   <text x="182" y="304" {MONO} font-size="13" fill="#5c6370">// ship once the freeze lifts</text>
   {''.join(people)}
 </g>"""
-body.insert(1, share)  # just above the desktop, so the dim layer covers it
+body.insert(1, share)
 show("#share", "share", [(12.1, 16.6)], fade=.25)
 
 TC_X, TC_Y = 18, 282
@@ -279,7 +243,6 @@ css.append(f"#tidy{{transform-origin:{TC_X + 231}px {TC_Y + 25}px}}")
 kf("tidy", [(15.35, "opacity:0;transform:scale(.6)"), (15.55, "opacity:1;transform:scale(1.12)"),
             (15.7, "opacity:1;transform:scale(1)")], "#tidy")
 
-# ================================================================== 4. record ==
 body.append("""
 <g id="recframe" fill="none" stroke="#e5484d">
   <rect x="134" y="52" width="696" height="416" rx="14" stroke-width="1.6" stroke-dasharray="7 5"/>
@@ -323,14 +286,11 @@ kf("recdot", [(17.0, "opacity:1"), (17.4, "opacity:.25"), (17.8, "opacity:1"), (
 click(627, 334, 18.2, "#f5a524")
 click(*STOP, 18.95)
 
-# ================================================================ 2. mark it up =
-# Annotations are in desktop coordinates; the editor shows the capture scaled.
 K = 1.3
 CX, CY = 156, 118
 
 
 def ed(x, y):
-    """Desktop coordinates -> editor coordinates."""
     return CX + (x - SX) * K, CY + (y - SY) * K
 
 
@@ -422,7 +382,6 @@ body.append(f"""
 </g>""")
 kf("ed", [(5.5, "opacity:0"), (5.7, "opacity:1"), (12.2, "opacity:1"), (12.4, "opacity:0")], "#ed")
 
-# When each tool is picked on the rail.
 PICK = {"arrow": 5.7, "rect": 6.75, "step": 7.35, "blur": 7.95, "text": 8.6, "backdrop": 9.45}
 frames, prev = [], 0
 for i, t in enumerate(TOOLS):
@@ -462,8 +421,7 @@ kf("copybtn", [(10.55, "transform:scale(1)"), (10.62, "transform:scale(.88)"), (
                (10.85, "transform:scale(1)")], "#copybtn")
 click(*COPY_BTN, 10.6)
 
-# ============================================================ 4b. video editor ==
-VX, VY, KV = 244, 104, 472 / 684  # where the recording sits in the preview, and its scale
+VX, VY, KV = 244, 104, 472 / 684
 VW, VH = 472, 404 * KV
 BX0, BY0, BX1, BY1 = VX - 30, VY - 26, VX + VW + 30, VY + VH + 26
 TL0, TL1, TL_Y = 190, 930, 446
@@ -471,7 +429,7 @@ TRIM = 248
 ZS0, ZS1 = 440, 760
 PLAY = (36, TL_Y + 12)
 EXPORT = (904, 49)
-PB0, PB1 = 20.55, 22.75  # playback: playhead from TRIM to TL1
+PB0, PB1 = 20.55, 22.75
 
 
 def at_x(x):
@@ -576,25 +534,6 @@ kf("exprog", [(23.1, "opacity:1;transform:scaleX(0)"), (23.5, "opacity:1;transfo
 show("#st0", "st0", [(0, 23.1)], fade=.02)
 show("#st1", "st1", [(23.1, 23.5)], fade=.02)
 show("#st2", "st2", [(23.5, T)], fade=.05)
-
-# ============================================================ 5. find it again ==
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 GX0, GY0, TWD, THT, GAPX, ROWH = 224, 136, 164, 104, 14, 164
 TILES = [(th_dash, "Launch dashboard", "Chrome · 9:41"), (th_code, "release.ts", "Code · 9:30"),
@@ -743,7 +682,6 @@ PANEL_IN = RESULTS + 1.55
 click(*MATCH_TILE, PANEL_IN - .1)
 kf("panel", [(PANEL_IN, "transform:translateX(360px)"), (PANEL_IN + .4, "transform:translateX(0)")], "#panel", "cubic-bezier(.2,.9,.3,1)")
 
-# ================================================================== end card ==
 body.append("""
 <g id="end">
   <rect width="960" height="540" fill="#0d1016"/>
@@ -758,7 +696,6 @@ body.append("""
 END_IN = 30.0
 kf("end", [(END_IN, "opacity:0"), (END_IN + .2, "opacity:1"), (T - .2, "opacity:1"), (T, "opacity:0")], "#end")
 
-# ================================================================== cursor ====
 body.append("".join(ripples))
 body.append("""
 <g id="cur">
@@ -787,9 +724,6 @@ cur = [
 ]
 kf("cur", [(t, f"opacity:{o};{tr(x, y)}") for t, (x, y), o in cur], "#cur", "cubic-bezier(.45,0,.3,1)")
 
-# ================================================================ captions ====
-# Chapter names on a hairline track, as under the landing page's hero demo: the
-# current one is bright and its stretch of the track fills in as it plays.
 CHAPTERS = [("Capture", 0, 5.4), ("Mark it up", 5.4, 12.3), ("Copy text", 12.3, 16.6),
             ("Record and edit", 16.6, 23.8), ("Find it again", 23.8, T)]
 caps_svg = []
@@ -806,23 +740,16 @@ for i, (label, a, b) in enumerate(CHAPTERS):
     kf(f"chb{i}", [(a, "transform:scaleX(0)"), (b, "transform:scaleX(1)")], f"#chb{i}", "linear")
 captions = f'<g id="steps">{"".join(caps_svg)}</g>'
 
-# ============================================================== headline ====
-# It marks itself up, as on the page: a box and a numbered step round "Mark it.".
-# Widths of the bold 38px Instrument Sans runs, measured in Chrome, scaled to SIZE.
 SIZE = 44
 k = SIZE / 38
 LINE_W, BEFORE_W, MARK_W = 438.25 * k, 173.73 * k, 122.83 * k
-GAP = 12  # extra room either side of the box
+GAP = 12
 mx = W / 2 - (LINE_W + 2 * GAP) / 2 + BEFORE_W + GAP
 headline = f"""<text x="{W / 2}" y="88" class="fs b" font-size="{SIZE}" fill="#ecedef" text-anchor="middle" letter-spacing="{-1.6 * k:.2f}">Capture it. <tspan dx="{GAP}">Mark it.</tspan> <tspan dx="{GAP}">Paste it.</tspan></text>
 <rect x="{mx - 4:.1f}" y="45" width="{MARK_W + 18:.1f}" height="56" rx="8" fill="none" stroke="#ff8a7a" stroke-width="2.5"/>
 <circle cx="{mx + MARK_W + 14:.1f}" cy="45" r="11" fill="#ff8a7a"/>
 <text x="{mx + MARK_W + 14:.1f}" y="49.6" class="fs b" font-size="13" fill="#16080a" text-anchor="middle">1</text>"""
 
-# ================================================================= field ====
-# A still of the landing page's 3D field: glass captures around the edges, some
-# with the logo's crop corners, some with an arrow, steps, a recording or the
-# Library's search loupe. Smaller ones are further away, so dimmer and softer.
 rnd = random.Random(7)
 FIELD_HUE = "#8297ff"
 MARKS = {"arrow": "#ff8a7a", "steps": "#ff8a7a", "rec": "#b18cff", "find": "#4fd1c5"}
@@ -838,7 +765,7 @@ def capture_frame(cx, cy, w, depth):
              f'<rect x="{x + w * .07:.1f}" y="{y + h * .14:.1f}" width="{w * .3:.1f}" height="{h * .045:.1f}" rx="1" fill="{FIELD_HUE}" opacity=".3"/>']
     for k in range(3):
         parts.append(f'<rect x="{x + w * .07:.1f}" y="{y + h * (.36 + k * .14):.1f}" width="{w * rnd.uniform(.3, .65):.1f}" height="{h * .035:.1f}" rx="1" fill="{FIELD_HUE}" opacity=".2"/>')
-    if rnd.random() < .45:  # the logo's crop corners
+    if rnd.random() < .45:
         p, arm = w * .045, min(w, h) * .2
         x0, y0, x1, y1 = x - p, y - p, -x + p, -y + p
         parts.append(f'<path d="M{x0:.1f} {y0 + arm:.1f}V{y0:.1f}H{x0 + arm:.1f}M{x1 - arm:.1f} {y0:.1f}H{x1:.1f}V{y0 + arm:.1f}'
@@ -865,7 +792,7 @@ def capture_frame(cx, cy, w, depth):
 frames = []
 ZONES = [(-60, SX + 70, -40, H + 40), (SX + 890, W + 60, -40, H + 40), (-60, W + 60, -40, SY), (-60, W + 60, SY + 600, H + 40)]
 while len(frames) < 28:
-    x0, x1, y0, y1 = ZONES[len(frames) % len(ZONES)]  # each side in turn, so the field is even
+    x0, x1, y0, y1 = ZONES[len(frames) % len(ZONES)]
     cx, cy = rnd.uniform(x0, x1), rnd.uniform(y0, y1)
     behind_screen = SX - 30 < cx < SX + 990 and SY - 20 < cy < SY + 560
     over_headline = cy < 120 and W / 2 - 420 < cx < W / 2 + 420
@@ -874,10 +801,8 @@ while len(frames) < 28:
         continue
     depth = rnd.uniform(.15, 1)
     frames.append((depth, capture_frame(cx, cy, 70 + 150 * depth, depth)))
-field = "".join(f for _, f in sorted(frames))  # far ones first
+field = "".join(f for _, f in sorted(frames))
 
-# ================================================================== fonts ====
-# The site's fonts, embedded: an SVG shown as an <img> cannot load any.
 FONTS = Path(__file__).resolve().parents[2] / "node_modules"
 
 
@@ -887,7 +812,6 @@ def font_face(family, file):
             f"src:url(data:font/woff2;base64,{data}) format('woff2')}}")
 
 
-# ================================================================== output ====
 defs = f"""
 <defs>
   <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b3a67"/><stop offset="1" stop-color="#7a4b94"/></linearGradient>

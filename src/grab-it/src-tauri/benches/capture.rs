@@ -1,6 +1,3 @@
-//! Benchmarks for screen capture, capture region overlay preparation,
-//! and video/GIF recording hot paths.
-
 use std::{
     env,
     hint::black_box,
@@ -41,7 +38,6 @@ fn find_ffmpeg() -> Option<PathBuf> {
     fallback.is_file().then_some(fallback)
 }
 
-/// A realistic desktop-like image with a subtle gradient and bands of UI text.
 fn desktop_image(width: u32, height: u32) -> RgbaImage {
     RgbaImage::from_fn(width, height, |x, y| {
         let line = (y / 24) % 3 != 2 && (x / 8 + y / 24) % 11 < 7 && y % 24 < 14;
@@ -189,7 +185,6 @@ fn bench_record_video(c: &mut Criterion) {
     let mut group = c.benchmark_group("record_video");
     group.sample_size(10);
 
-    // 1. Frame overlays (click ring + keystroke label) across 30 frames at 2x HiDPI.
     group.bench_function("frame_overlays_30frames_1080p", |b| {
         b.iter_batched(
             || {
@@ -222,7 +217,6 @@ fn bench_record_video(c: &mut Criterion) {
         )
     });
 
-    // 2. Cursor drawing across 60 frames at 1080p.
     let cursor = CursorImage {
         width: 32,
         height: 32,
@@ -242,7 +236,6 @@ fn bench_record_video(c: &mut Criterion) {
         )
     });
 
-    // 3. Real MP4 encoding with ffmpeg libx264 (30 frames @ 1080p).
     let ffmpeg_path = find_ffmpeg();
     if let Some(ffmpeg_path) = ffmpeg_path.as_deref() {
         let spec = VideoSpec {
@@ -273,7 +266,6 @@ fn bench_record_video(c: &mut Criterion) {
         );
     }
 
-    // 4. GIF recording (6 frames: 2 distinct + 4 static repeats, scaled from 1920x1080 to 1280x720).
     let gif_frames = vec![
         hd.clone(),
         hd.clone(),

@@ -1,7 +1,3 @@
-//! Saving captures: file naming, cropping, scale conversion, stitching and
-//! the `meta.json` sidecar. Everything here is platform independent; the
-//! screen grabbing itself lives in `screen.rs` and `portal.rs`.
-
 use std::{
     fs, io,
     io::Write,
@@ -19,22 +15,17 @@ pub use crate::pointer::CapturedPointer;
 pub const ORIGINALS_DIR: &str = "originals";
 pub const META_SUFFIX: &str = ".meta.json";
 pub const ANNOTATIONS_SUFFIX: &str = ".annotations.json";
-/// The folder beside a capture holding images added to it in the editor.
 pub const ASSETS_SUFFIX: &str = ".assets";
 
-/// What the user asked to capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CaptureMode {
     Region,
     Window,
-    /// Every monitor, stitched into one image.
     Screen,
-    /// A single monitor.
     Monitor,
 }
 
-/// A rectangle in some pixel space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct Rect {
     pub x: i32,
@@ -43,7 +34,6 @@ pub struct Rect {
     pub height: u32,
 }
 
-/// A rectangle in CSS pixels of an overlay window, as the frontend sends it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct CssRect {
     pub x: f64,
@@ -52,13 +42,6 @@ pub struct CssRect {
     pub height: f64,
 }
 
-/// Converts a selection in an overlay's CSS pixels into image pixels.
-///
-/// `scale` is image pixels per CSS pixel: the monitor's scale factor, or
-/// better the frozen image width over the overlay's viewport width, which
-/// stays right when monitors have different scale factors. The edges are
-/// rounded outwards and the result is clipped to the image, so it may be
-/// empty (`None`).
 pub fn css_to_image_rect(rect: CssRect, scale: f64, image_size: (u32, u32)) -> Option<Rect> {
     if !(scale.is_finite() && scale > 0.0) {
         return None;
@@ -84,7 +67,6 @@ fn ordered(a: f64, b: f64) -> (f64, f64) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-/// The scale between a frozen image and the overlay showing it.
 pub fn image_scale(image_width: u32, viewport_width: f64, fallback: f64) -> f64 {
     if viewport_width.is_finite() && viewport_width > 0.0 && image_width > 0 {
         f64::from(image_width) / viewport_width
@@ -93,7 +75,6 @@ pub fn image_scale(image_width: u32, viewport_width: f64, fallback: f64) -> f64 
     }
 }
 
-/// Intersects `rect` with an image of `size`. `None` when nothing is left.
 pub fn clip_rect(rect: Rect, size: (u32, u32)) -> Option<Rect> {
     let left = i64::from(rect.x).max(0);
     let top = i64::from(rect.y).max(0);
@@ -110,7 +91,6 @@ pub fn clip_rect(rect: Rect, size: (u32, u32)) -> Option<Rect> {
     })
 }
 
-/// Copies `rect` out of `image`, clipped to its bounds.
 pub fn crop(image: &RgbaImage, rect: Rect) -> Option<RgbaImage> {
     let rect = clip_rect(rect, image.dimensions())?;
     let src_stride = image.width() as usize * 4;
@@ -125,9 +105,6 @@ pub fn crop(image: &RgbaImage, rect: Rect) -> Option<RgbaImage> {
     RgbaImage::from_raw(rect.width, rect.height, out)
 }
 
-/// Screen pixels as Windows hands them over (blue, green, red, then a byte
-/// GDI leaves unset) in the order and with the full opacity a capture is
-/// kept in.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
     let mut rgba = bgra.to_vec();
@@ -138,21 +115,14 @@ pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
     rgba
 }
 
-/// One monitor's image and where the monitor sits on the desktop, in the
-/// coordinate space the platform reports monitor positions in.
 pub struct Tile<'a> {
     pub x: i32,
     pub y: i32,
-    /// Monitor size in desktop coordinates. On macOS these are points, so
-    /// the image can be larger than this.
     pub width: u32,
     pub height: u32,
     pub image: &'a RgbaImage,
 }
 
-/// The editor scale for a stitched capture. macOS draws every tile at
-/// the highest density. Elsewhere tiles keep their physical pixels, so a
-/// mixed-scale desktop opens at one image pixel per point.
 pub(crate) fn stitched_scale(mut scales: impl Iterator<Item = f64>) -> Option<f64> {
     let first = scales.next()?;
     if cfg!(target_os = "macos") {
@@ -164,10 +134,6 @@ pub(crate) fn stitched_scale(mut scales: impl Iterator<Item = f64>) -> Option<f6
     }
 }
 
-/// Where each tile lands in the stitched image, and the image's size.
-///
-/// The output uses the densest monitor's pixels per desktop unit, so no
-/// monitor loses detail; less dense monitors are scaled up.
 pub fn stitch_layout(tiles: &[Tile<'_>]) -> Option<((u32, u32), Vec<Rect>)> {
     let min_x = tiles.iter().map(|t| t.x).min()?;
     let min_y = tiles.iter().map(|t| t.y).min()?;
@@ -192,7 +158,6 @@ pub fn stitch_layout(tiles: &[Tile<'_>]) -> Option<((u32, u32), Vec<Rect>)> {
     Some((size, places))
 }
 
-/// Copies `src` into `dst` at `(x, y)` row by row, clipping to `dst`'s bounds.
 fn blit_rgba(dst: &mut RgbaImage, src: &RgbaImage, x: i32, y: i32) {
     let (dst_w, dst_h) = (i64::from(dst.width()), i64::from(dst.height()));
     let (src_w, src_h) = (i64::from(src.width()), i64::from(src.height()));
@@ -220,8 +185,6 @@ fn blit_rgba(dst: &mut RgbaImage, src: &RgbaImage, x: i32, y: i32) {
     }
 }
 
-/// Joins every monitor's image into one, following the desktop layout.
-/// Gaps between monitors stay transparent.
 pub fn stitch(tiles: &[Tile<'_>]) -> Option<RgbaImage> {
     let (size, places) = stitch_layout(tiles)?;
     let out_size = (size.0.max(1), size.1.max(1));
@@ -236,9 +199,6 @@ pub fn stitch(tiles: &[Tile<'_>]) -> Option<RgbaImage> {
             return Some(tile.image.clone());
         }
     }
-    // Fast path for side-by-side monitors of identical height covering the full
-    // width without gaps: stream rows directly into a fresh Vec without
-    // zero-filling the entire combined canvas first.
     if tiles.len() > 1
         && tiles.iter().zip(&places).all(|(tile, place)| {
             place.y == 0
@@ -289,24 +249,18 @@ pub fn stitch(tiles: &[Tile<'_>]) -> Option<RgbaImage> {
     Some(out)
 }
 
-/// The sidecar path for a capture: `<name>.png` gives `<name>.meta.json`.
 pub fn meta_path(png: &Path) -> PathBuf {
     sidecar_path(png, META_SUFFIX)
 }
 
-/// The annotations sidecar: `<name>.png` gives `<name>.annotations.json`.
 pub fn annotations_path(png: &Path) -> PathBuf {
     sidecar_path(png, ANNOTATIONS_SUFFIX)
 }
 
-/// The folder of images added in the editor: `<name>.png` gives
-/// `<name>.assets/`. The sidecar names them, so it stays small and an image
-/// outlives the file it came from.
 pub fn assets_dir(png: &Path) -> PathBuf {
     sidecar_path(png, ASSETS_SUFFIX)
 }
 
-/// `<name>.<ext>` gives `<name><suffix>`.
 pub(crate) fn sidecar_path(png: &Path, suffix: &str) -> PathBuf {
     let stem = png
         .file_stem()
@@ -315,51 +269,37 @@ pub(crate) fn sidecar_path(png: &Path, suffix: &str) -> PathBuf {
     png.with_file_name(format!("{stem}{suffix}"))
 }
 
-/// What is known about the capture, written beside it as `meta.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureMeta {
     pub version: u32,
-    /// RFC 3339 local time.
     pub captured_at: String,
     pub mode: CaptureMode,
-    /// The foreground application when the capture started.
     pub app: Option<String>,
-    /// The foreground window's title when the capture started.
     pub window_title: Option<String>,
     pub width: u32,
     pub height: u32,
-    /// Image pixels per point on the monitor the capture came from (2 on
-    /// a Retina display). Absent in captures saved before it was recorded,
-    /// and when the platform could not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_factor: Option<f64>,
-    /// The mouse pointer as it was, kept apart from the pixels so the
-    /// editor can show, move or hide it. Absent in captures saved before
-    /// it was recorded, on Wayland, and when the pointer was outside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<CapturedPointer>,
 }
 
-/// A usable scale factor: finite and positive, else `None`.
 pub fn valid_scale(scale: Option<f64>) -> Option<f64> {
     scale.filter(|scale| scale.is_finite() && *scale > 0.0)
 }
 
-/// Reads `<name>.meta.json`; `None` when it is missing or unreadable.
 pub fn read_meta(png: &Path) -> Option<CaptureMeta> {
     let text = fs::read_to_string(meta_path(png)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// The foreground application and window when a capture started.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Foreground {
     pub app: Option<String>,
     pub window_title: Option<String>,
 }
 
-/// The files written for one capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedCapture {
@@ -404,9 +344,6 @@ impl From<serde_json::Error> for SaveError {
     }
 }
 
-/// Saves `image` as a timestamped PNG under `originals/`, with its
-/// `meta.json` sidecar beside it. `scale_factor` is the source
-/// monitor's image pixels per point, when known.
 pub fn save_capture(
     destination: &SaveDestination,
     image: &RgbaImage,
@@ -426,10 +363,6 @@ pub fn save_capture(
     )
 }
 
-/// Encodes `image` as a PNG into memory so callers (disk save and macOS
-/// clipboard) can reuse the bytes without encoding twice. Uses `PngEncoder`'s
-/// default (`CompressionType::Fast` with `fdeflate` + `FilterType::Adaptive`),
-/// which minimizes both encode time and output size on desktop screenshots.
 pub(crate) fn encode_png_fast(image: &RgbaImage) -> Result<Vec<u8>, image::ImageError> {
     let mut bytes = Vec::with_capacity((image.as_raw().len() / 8).max(4096));
     PngEncoder::new(&mut bytes).write_image(
@@ -441,7 +374,6 @@ pub(crate) fn encode_png_fast(image: &RgbaImage) -> Result<Vec<u8>, image::Image
     Ok(bytes)
 }
 
-/// [`save_capture`], keeping the mouse `pointer` in `meta.json`.
 pub fn save_capture_with_pointer(
     destination: &SaveDestination,
     image: &RgbaImage,
@@ -463,9 +395,6 @@ pub fn save_capture_with_pointer(
     Ok(saved)
 }
 
-/// Saves `image` and its `meta.json`, also returning the metadata and encoded
-/// PNG bytes so callers (the Library and clipboard) do not have to re-read
-/// or re-encode the file.
 pub(crate) fn save_capture_encoded(
     destination: &SaveDestination,
     image: &RgbaImage,
@@ -572,7 +501,6 @@ mod tests {
             css_to_image_rect(css(10.0, 20.0, 30.0, 40.0), 2.0, (400, 400)),
             Some(rect(20, 40, 60, 80))
         );
-        // 1.5x: 3.3 * 1.5 = 4.95 floors to 4; (3.3 + 10) * 1.5 = 19.95 ceils to 20.
         assert_eq!(
             css_to_image_rect(css(3.3, 0.0, 10.0, 10.0), 1.5, (400, 400)),
             Some(rect(4, 0, 16, 15))
@@ -609,9 +537,7 @@ mod tests {
 
     #[test]
     fn image_scale_follows_the_viewport_on_mixed_monitors() {
-        // A 2x monitor: 2880 px shown in a 1440 CSS px wide overlay.
         assert_eq!(image_scale(2880, 1440.0, 1.0), 2.0);
-        // A 1.25x monitor next to it.
         assert_eq!(image_scale(1920, 1536.0, 1.0), 1.25);
         assert_eq!(image_scale(1920, 0.0, 1.5), 1.5);
     }
@@ -666,13 +592,11 @@ mod tests {
         assert_eq!(out.dimensions(), (5, 2));
         assert_eq!(out.get_pixel(0, 0), &Rgba([1, 0, 0, 255]));
         assert_eq!(out.get_pixel(4, 1), &Rgba([2, 0, 0, 255]));
-        // The gap above the right monitor stays transparent.
         assert_eq!(out.get_pixel(4, 0), &Rgba([0, 0, 0, 0]));
     }
 
     #[test]
     fn stitching_uses_the_densest_monitor() {
-        // A Retina monitor (2 px per point) beside a 1x one.
         let retina = RgbaImage::new(4, 4);
         let plain = RgbaImage::new(2, 2);
         let tiles = [
@@ -831,7 +755,6 @@ mod tests {
         let left = RgbaImage::from_fn(4, 3, |x, y| Rgba([10 + x as u8, y as u8, 1, 255]));
         let right = RgbaImage::from_fn(4, 3, |x, y| Rgba([50 + x as u8, y as u8, 2, 255]));
 
-        // Single unscaled tile fast path.
         let single = stitch(&[Tile {
             x: 0,
             y: 0,
@@ -842,7 +765,6 @@ mod tests {
         .unwrap();
         assert_eq!(single, left);
 
-        // Contiguous side-by-side monitors (passed out of order).
         let dual = stitch(&[
             Tile {
                 x: 4,
@@ -864,7 +786,6 @@ mod tests {
         assert_eq!(dual.get_pixel(1, 2), left.get_pixel(1, 2));
         assert_eq!(dual.get_pixel(5, 2), right.get_pixel(1, 2));
 
-        // Non-contiguous monitors with a gap fall back to transparent canvas.
         let gapped = stitch(&[
             Tile {
                 x: 0,
@@ -895,7 +816,6 @@ mod tests {
         assert_eq!(dst.get_pixel(0, 0), &Rgba([2, 2, 9, 255]));
         assert_eq!(dst.get_pixel(1, 1), &Rgba([3, 3, 9, 255]));
         assert_eq!(dst.get_pixel(2, 2), &Rgba([0, 0, 0, 255]));
-        // Completely off-canvas does nothing.
         let before = dst.clone();
         blit_rgba(&mut dst, &src, 10, 10);
         blit_rgba(&mut dst, &src, -10, -10);

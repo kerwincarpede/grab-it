@@ -65,11 +65,8 @@ describe("editing zooms", () => {
   it("adds a zoom at the playhead, fitting the gap", () => {
     const added = addZoom([], 1000, 12_000, undefined, "a");
     expect(added?.zoom).toEqual(area("a", 1000, 1000 + DEFAULT_ZOOM_MS));
-    // Shortened by the next zoom.
     expect(addZoom([area("b", 2000, 3000)], 1000, 12_000, undefined, "a")?.zoom).toMatchObject({ startMs: 1000, endMs: 2000 });
-    // Moved back to stay long enough before the end.
     expect(addZoom([], 11_900, 12_000, undefined, "a")?.zoom).toMatchObject({ startMs: 12_000 - MIN_ZOOM_MS, endMs: 12_000 });
-    // Kept sorted.
     expect(addZoom([area("b", 5000, 6000)], 1000, 12_000, undefined, "a")?.zooms.map((zoom) => zoom.id)).toEqual(["a", "b"]);
   });
 
@@ -116,9 +113,7 @@ describe("the zoomed view", () => {
     expect(zoomStrength(zoom, 2000)).toBe(1);
     close(zoomStrength(zoom, 2850), 0.5);
     expect(zoomStrength(zoom, 3000)).toBe(0);
-    // Smoothstep: slow at either end of the ramp. The same numbers as zoom.rs.
     close(zoomStrength(zoom, 1075), 0.15625);
-    // A zoom shorter than both ramps eases half way each.
     expect(zoomStrength({ startMs: 0, endMs: 400 }, 200)).toBe(1);
     close(zoomStrength({ startMs: 0, endMs: 400 }, 100), 0.5);
   });
@@ -163,13 +158,11 @@ describe("the zoomed view", () => {
     const zooms = [follow("a", 0, 2000)];
     expect(viewAt(zooms, 400, path)).toEqual({ scale: 2, x: 0.3, y: 0.4 });
     expect(viewAt(zooms, 1000, path)).toEqual({ scale: 2, x: 0.75, y: 0.25 });
-    // Without a pointer track, the centre of the frame.
     expect(viewAt(zooms, 1000, null)).toEqual({ scale: 2, x: 0.5, y: 0.5 });
   });
 
   it("shows the view by moving and scaling the video", () => {
     expect(viewTransform(FULL_VIEW)).toBe("none");
-    // The right half, twice as large: shifted left by the whole video.
     expect(viewTransform({ scale: 2, x: 0.75, y: 0.5 })).toBe("translate(-100%, -50%) scale(2)");
   });
 });

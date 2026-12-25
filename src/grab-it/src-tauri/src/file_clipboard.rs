@@ -1,11 +1,3 @@
-//! Copies images and files. File copies put files on the system clipboard as files, so pasting into a file
-//! manager, a chat or a mail app attaches them rather than their pixels.
-//!
-//! - macOS: file URLs written to the general pasteboard (`NSPasteboard`).
-//! - Windows: a `CF_HDROP` file list, as Explorer's Copy makes.
-//! - Linux: a GTK clipboard offering `text/uri-list` and GNOME's
-//!   `x-special/gnome-copied-files`, set on the main thread, which owns GTK.
-
 use std::path::PathBuf;
 
 use image::RgbaImage;
@@ -16,14 +8,12 @@ use crate::{
     rt::AppHandle,
 };
 
-/// Puts plain text on the clipboard with confirmation after a successful write.
 pub fn copy_text(app: &AppHandle, text: &str) -> tauri_plugin_clipboard_manager::Result<()> {
     CopySound::Confirm.written(app.clipboard().write_text(text), || {
         clipboard_sound::confirm(app)
     })
 }
 
-/// Copies the AI's answer when requested by Capture text.
 pub fn copy_tidied_text(
     app: &AppHandle,
     ocr_text: &str,
@@ -49,7 +39,6 @@ fn write_tidied_text<E>(
     Ok(())
 }
 
-/// Puts the guide's HTML and Markdown on the clipboard in a single logical copy.
 pub fn copy_guide(
     app: &AppHandle,
     html: String,
@@ -78,14 +67,10 @@ fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("could not encode the clipboard image: {err}"))
 }
 
-/// Copies pixels to the clipboard. Call from a worker thread because macOS
-/// waits for the main thread to publish the pasteboard item.
 pub fn copy_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
     copy_image_with_png(app, image, None)
 }
 
-/// Copies pixels to the clipboard, reusing already-encoded `png` bytes on
-/// macOS when available so the image is not encoded twice.
 pub(crate) fn copy_image_with_png(
     app: &AppHandle,
     image: &RgbaImage,
@@ -116,7 +101,6 @@ fn write_image(app: &AppHandle, image: &RgbaImage, png: Option<Vec<u8>>) -> Resu
     }
 }
 
-/// Puts `paths` on the clipboard as files.
 pub fn copy_files(app: &AppHandle, paths: &[PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Err("Nothing to copy.".into());
@@ -147,9 +131,6 @@ fn write_files(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
     }
 }
 
-/// Runs `job` on the main thread and waits for what it returns. Called from
-/// the command thread pool, never the main thread, so waiting cannot
-/// deadlock.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn on_main_thread(
     app: &AppHandle,
@@ -165,8 +146,6 @@ fn on_main_thread(
         .map_err(|_| "could not copy the file".to_owned())?
 }
 
-/// `path` as a `file://` URI: every byte but unreserved characters and `/`
-/// percent-encoded, as file managers expect.
 #[cfg(any(target_os = "linux", test))]
 fn file_uri(path: &std::path::Path) -> String {
     #[cfg(unix)]
@@ -190,14 +169,11 @@ fn file_uri(path: &std::path::Path) -> String {
     uri
 }
 
-/// The `text/uri-list` body for `uris` (RFC 2483): one per line, CRLF ended.
 #[cfg(any(target_os = "linux", test))]
 fn uri_list(uris: &[String]) -> String {
     uris.iter().map(|uri| format!("{uri}\r\n")).collect()
 }
 
-/// The `x-special/gnome-copied-files` body for `uris`: "copy", then one URI
-/// a line, as Nautilus and its forks read a Copy.
 #[cfg(any(target_os = "linux", test))]
 fn gnome_copied_files(uris: &[String]) -> String {
     let mut body = String::from("copy");
@@ -208,18 +184,15 @@ fn gnome_copied_files(uris: &[String]) -> String {
     body
 }
 
-/// The bytes of a `CF_HDROP` clipboard entry: a `DROPFILES` header (20
-/// bytes: the list's offset, a point and two flags, `fWide` set), then each
-/// name in UTF-16 with its own NUL, and a NUL ending the list.
 #[cfg(any(target_os = "windows", test))]
 fn drop_files(names: &[Vec<u16>]) -> Vec<u8> {
     const HEADER: u32 = 20;
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(&HEADER.to_le_bytes()); // pFiles
-    bytes.extend_from_slice(&0i32.to_le_bytes()); // pt.x
-    bytes.extend_from_slice(&0i32.to_le_bytes()); // pt.y
-    bytes.extend_from_slice(&0i32.to_le_bytes()); // fNC
-    bytes.extend_from_slice(&1i32.to_le_bytes()); // fWide
+    bytes.extend_from_slice(&HEADER.to_le_bytes());
+    bytes.extend_from_slice(&0i32.to_le_bytes());
+    bytes.extend_from_slice(&0i32.to_le_bytes());
+    bytes.extend_from_slice(&0i32.to_le_bytes());
+    bytes.extend_from_slice(&1i32.to_le_bytes());
     for name in names {
         for unit in name.iter().chain(std::iter::once(&0)) {
             bytes.extend_from_slice(&unit.to_le_bytes());
@@ -239,7 +212,6 @@ mod linux {
     const URI_LIST: u32 = 1;
     const TEXT: u32 = 2;
 
-    /// Takes the clipboard with the files' URIs. Runs on the main thread.
     pub fn write(paths: &[PathBuf]) -> Result<(), String> {
         let uris: Vec<String> = paths.iter().map(|path| super::file_uri(path)).collect();
         let gnome = super::gnome_copied_files(&uris);
@@ -283,7 +255,6 @@ mod mac {
     };
     use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
-    /// Converts on the calling worker, keeping the NSImage local to that thread.
     pub fn tiff_bytes(png: &[u8]) -> Option<Vec<u8>> {
         autoreleasepool(|_| {
             let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))?;
@@ -291,10 +262,8 @@ mod mac {
         })
     }
 
-    /// Publishes both formats as one image, in paste preference order.
     pub fn write_image(png: Vec<u8>, tiff: Option<Vec<u8>>) -> Result<(), String> {
         let item = NSPasteboardItem::new();
-        // SAFETY: AppKit provides these immutable pasteboard type constants.
         if !item.setData_forType(&NSData::from_vec(png), unsafe { NSPasteboardTypePNG }) {
             return Err("could not put the PNG on the clipboard".into());
         }
@@ -311,8 +280,6 @@ mod mac {
         }
     }
 
-    /// Writes the files' URLs to the general pasteboard. Runs on the main
-    /// thread.
     pub fn write(paths: &[PathBuf]) -> Result<(), String> {
         let urls: Vec<_> = paths
             .iter()
@@ -347,12 +314,9 @@ mod win {
         },
     };
 
-    /// How often, and how far apart, opening a clipboard another app holds
-    /// is tried.
     const OPEN_TRIES: u32 = 10;
     const OPEN_WAIT: Duration = Duration::from_millis(20);
 
-    /// Puts a `CF_HDROP` list of the files on the clipboard.
     pub fn write(paths: &[PathBuf]) -> Result<(), String> {
         let names: Vec<Vec<u16>> = paths
             .iter()
@@ -362,8 +326,6 @@ mod win {
         let fail = |err: ::windows::core::Error| {
             format!("could not copy the file to the clipboard: {err}")
         };
-        // SAFETY: the memory is sized for `bytes`, written only while
-        // locked, and handed to the clipboard (which then owns it) or freed.
         unsafe {
             let memory: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(fail)?;
             let target = GlobalLock(memory) as *mut u8;

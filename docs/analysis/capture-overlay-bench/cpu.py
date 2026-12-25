@@ -1,5 +1,3 @@
-# Cumulative CPU seconds of a Grab-it process, the WebKit helpers started
-# after it (WebContent, GPU) and WindowServer. Usage: cpu.py <pid>
 import subprocess,sys,datetime
 pid=int(sys.argv[1])
 out=subprocess.run(["ps","-axo","pid=,lstart=,time=,comm="],capture_output=True,text=True).stdout.splitlines()

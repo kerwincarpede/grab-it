@@ -1,10 +1,3 @@
-//! The annotation editor's backend: which capture each editor window shows,
-//! its annotations sidecar, and copying or exporting the flattened image.
-//!
-//! The capture PNG is never written here. Annotations live in
-//! `<capture>.annotations.json`; the frontend flattens them only for Copy
-//! and Export.
-
 use std::{
     collections::HashMap,
     fs, io,
@@ -26,12 +19,9 @@ use crate::{
     ocr::OcrLine,
 };
 
-/// The sidecar format version this build reads and writes.
 pub const ANNOTATIONS_VERSION: u64 = 1;
-/// The request header carrying the export path, URI-encoded.
 pub const EXPORT_PATH_HEADER: &str = "x-export-path";
 
-/// The capture each editor window shows, by window label.
 #[derive(Default)]
 pub struct EditorState(Mutex<HashMap<String, PathBuf>>);
 
@@ -50,10 +40,6 @@ impl EditorState {
         self.lock().remove(label);
     }
 
-    /// The label of the editor already showing `path`, if any. Paths are
-    /// compared by the file they name, so a capture registered under its
-    /// save-folder spelling matches the library's canonical path (symlinks,
-    /// `..`, the `\\?\` prefix on Windows) and vice versa.
     pub fn label_for(&self, path: &Path) -> Option<String> {
         let wanted = fs::canonicalize(path).ok();
         self.lock()
@@ -75,49 +61,32 @@ impl EditorState {
     }
 }
 
-/// Mirrors `EditorInfo` in src/editor/api.ts.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorInfo {
     pub path: PathBuf,
     pub file_name: String,
-    /// The saved sidecar, or `None` when the capture has no annotations yet.
     pub annotations: Option<Value>,
-    /// The capture's pixels per point, from its `meta.json`; `None` for
-    /// captures saved before it was recorded (the editor then uses its own
-    /// window's density).
     pub scale_factor: Option<f64>,
-    /// The mouse pointer saved with the capture, from its `meta.json`;
-    /// `None` when there was none.
     pub pointer: Option<crate::capture::CapturedPointer>,
-    /// Whether the Library has a newer image capture to step back to.
-    /// `false` for a capture the Library does not know.
     pub has_newer: bool,
-    /// Whether the Library has an older image capture to step on to.
     pub has_older: bool,
 }
 
-/// What [`editor_step`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum EditorStepped {
-    /// This editor now shows the neighbour; the page loads it afresh.
     Moved,
-    /// Another editor already showed the neighbour and came to the front.
     Focused,
-    /// There is no neighbour that way; nothing changed.
     Stayed,
 }
 
-/// The image capture beside `path` in the Library, if the Library is
-/// running and knows `path`.
 fn neighbour(app: &AppHandle, path: &Path, direction: Neighbour) -> Option<PathBuf> {
     let library = app.try_state::<LibraryState>()?;
     let library = library.lock();
     library.neighbour_image(path, direction).ok().flatten()
 }
 
-/// The title an editor window shows for `capture`.
 pub fn editor_title(capture: &Path) -> String {
     let file_name = capture
         .file_name()
@@ -126,19 +95,13 @@ pub fn editor_title(capture: &Path) -> String {
     format!("{file_name} - Grab-it Editor")
 }
 
-/// Image types a backdrop may be filled with, by extension.
 pub const BACKDROP_IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
-/// The largest backdrop image read, so a mistaken pick cannot exhaust memory.
 pub const BACKDROP_IMAGE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Reads an image picked as a backdrop fill. Only image files are read,
-/// and only up to [`BACKDROP_IMAGE_MAX_BYTES`].
 pub fn read_backdrop_image(path: &Path) -> Result<Vec<u8>, String> {
     read_checked_image(path, "backdrop image")
 }
 
-/// Reads `path` when it is a PNG, JPEG, WebP or GIF of at most
-/// [`BACKDROP_IMAGE_MAX_BYTES`]. `what` names it in the errors.
 fn read_checked_image(path: &Path, what: &str) -> Result<Vec<u8>, String> {
     let extension = image_extension(path);
     if !BACKDROP_IMAGE_EXTENSIONS.contains(&extension.as_str()) {
@@ -159,15 +122,8 @@ fn image_extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The folder under the app data dir holding backdrop presets' own copies
-/// of their images. Copies are never deleted, so captures framed with a
-/// preset that was since deleted keep their image.
 pub const BACKDROP_PRESETS_DIR: &str = "backdrop-presets";
 
-/// Copies a backdrop image into `dir` under a fresh name, so a preset keeps
-/// working when the original is moved, and returns the copy's path. The
-/// image is checked as [`read_backdrop_image`] checks it. An image already
-/// in `dir` is returned as it is.
 pub fn save_preset_image(dir: &Path, source: &Path) -> Result<PathBuf, String> {
     let bytes = read_backdrop_image(source)?;
     let canonical_dir = fs::canonicalize(dir).ok();
@@ -189,8 +145,6 @@ fn file_stem_or(path: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
-/// Writes `bytes` into `dir` as `<stem>-<millis>.<extension>`, adding
-/// `-<n>` when that name is taken, and returns the new file's path.
 fn save_fresh(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|err| format!("could not create {}: {err}", dir.display()))?;
     let stamp = std::time::SystemTime::now()
@@ -203,7 +157,6 @@ fn save_fresh(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<P
             n => format!("{stem}-{stamp}-{n}.{extension}"),
         };
         let target = dir.join(name);
-        // `create_new` so two saves at once never share a file.
         let file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -223,17 +176,12 @@ fn save_fresh(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<P
     Err("no free file name".to_owned())
 }
 
-/// Copies an image dropped on the editor into the capture's assets folder
-/// (see [`crate::capture::assets_dir`]), so it outlives the original, and
-/// returns the copy's file name. The image is checked as a backdrop image is.
 pub fn add_image_file(capture: &Path, source: &Path) -> Result<String, String> {
     let bytes = read_checked_image(source, "image")?;
     let stem = file_stem_or(source, "image");
     save_asset(capture, &stem, &image_extension(source), &bytes)
 }
 
-/// Saves an RGBA image pasted into the editor as a PNG in the capture's
-/// assets folder and returns its file name.
 pub fn add_rgba_image(
     capture: &Path,
     rgba: &[u8],
@@ -260,9 +208,6 @@ fn save_asset(capture: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Resu
         .unwrap_or_default())
 }
 
-/// Reads `name` from the capture's assets folder. Only a plain file name
-/// is accepted, and the file it names must still sit in that folder once
-/// links are followed, so the page cannot read anything else.
 pub fn read_asset(capture: &Path, name: &str) -> Result<Vec<u8>, String> {
     let mut components = Path::new(name).components();
     let plain = matches!(
@@ -284,9 +229,6 @@ pub fn read_asset(capture: &Path, name: &str) -> Result<Vec<u8>, String> {
     read_checked_image(&path, "image")
 }
 
-/// Reads `<capture>.annotations.json`. A missing file is `Ok(None)`; an
-/// unreadable or unknown sidecar is an error so it is never overwritten
-/// by mistake.
 pub fn read_annotations(png: &Path) -> Result<Option<Value>, String> {
     let path = annotations_path(png);
     let text = match fs::read_to_string(&path) {
@@ -300,8 +242,6 @@ pub fn read_annotations(png: &Path) -> Result<Option<Value>, String> {
     Ok(Some(value))
 }
 
-/// Writes the sidecar through a temporary file so a crash never leaves a
-/// half-written one.
 pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> {
     validate_annotations(annotations)?;
     let path = annotations_path(png);
@@ -313,7 +253,6 @@ pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> 
         .map_err(|err| format!("could not save annotations: {err}"))
 }
 
-/// Accepts `{version: 1, shapes: [...]}`, with any other fields.
 pub fn validate_annotations(value: &Value) -> Result<(), String> {
     let version = value.get("version").and_then(Value::as_u64);
     if version != Some(ANNOTATIONS_VERSION) {
@@ -328,8 +267,6 @@ pub fn validate_annotations(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses an export that would overwrite the original capture, one of
-/// its sidecars, or land in its assets folder.
 pub fn check_export_target(capture: &Path, target: &Path) -> Result<(), String> {
     let same = |a: &Path, b: &Path| {
         a == b
@@ -355,7 +292,6 @@ pub fn check_export_target(capture: &Path, target: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Decodes `%XX` escapes from `encodeURIComponent`.
 pub fn percent_decode(text: &str) -> Result<String, String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -413,10 +349,6 @@ pub fn editor_info(
     })
 }
 
-/// Steps this editor to the newer or older image capture in the Library.
-/// The page writes its pending annotations first. When another editor
-/// already shows that capture, it comes to the front instead and this one
-/// is left as it is.
 #[tauri::command]
 #[specta::specta]
 pub fn editor_step(
@@ -444,14 +376,11 @@ pub fn editor_step(
     Ok(EditorStepped::Moved)
 }
 
-/// The bytes of an image picked as the backdrop fill.
 #[tauri::command]
 pub fn editor_backdrop_image(path: PathBuf) -> Result<tauri::ipc::Response, String> {
     read_backdrop_image(&path).map(tauri::ipc::Response::new)
 }
 
-/// Keeps a preset's own copy of its backdrop image in
-/// `<app data dir>/backdrop-presets/`; returns the path to save in the preset.
 #[tauri::command]
 #[specta::specta]
 pub fn save_backdrop_preset_image(path: PathBuf, app: AppHandle) -> Result<PathBuf, String> {
@@ -463,8 +392,6 @@ pub fn save_backdrop_preset_image(path: PathBuf, app: AppHandle) -> Result<PathB
     save_preset_image(&dir, &path)
 }
 
-/// Copies an image file dropped on the editor into its capture's assets
-/// folder; returns the copy's file name for the new image shape.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn editor_add_image_file(
@@ -476,8 +403,6 @@ pub fn editor_add_image_file(
     add_image_file(&capture, &path)
 }
 
-/// Saves the image on the clipboard into the editor's capture's assets
-/// folder as a PNG; returns its file name for the new image shape.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn editor_add_clipboard_image(
@@ -493,8 +418,6 @@ pub fn editor_add_clipboard_image(
     add_rgba_image(&capture, image.rgba(), image.width(), image.height())
 }
 
-/// The bytes of an image added to the editor's capture, by its file name
-/// in the capture's assets folder.
 #[tauri::command(async)]
 pub fn editor_asset_image(
     name: String,
@@ -505,7 +428,6 @@ pub fn editor_asset_image(
     read_asset(&capture, &name).map(tauri::ipc::Response::new)
 }
 
-/// The original capture's PNG bytes.
 #[tauri::command]
 pub fn editor_image(
     window: WebviewWindow,
@@ -526,12 +448,10 @@ pub fn editor_save_annotations(
 ) -> Result<(), String> {
     let path = state.path_for(window.label())?;
     write_annotations(&path, &annotations)?;
-    // The Library and hub redraw the capture's thumbnail with its edits.
     let _ = window.emit(crate::library::LIBRARY_CHANGED_EVENT, ());
     Ok(())
 }
 
-/// Copies the flattened PNG in the request body to the clipboard.
 #[tauri::command(async)]
 pub fn editor_copy(request: tauri::ipc::Request<'_>, app: AppHandle) -> Result<(), String> {
     let png = raw_body(&request)?;
@@ -541,8 +461,6 @@ pub fn editor_copy(request: tauri::ipc::Request<'_>, app: AppHandle) -> Result<(
     crate::file_clipboard::copy_image(&app, &image)
 }
 
-/// Writes the flattened image in the request body to the path in the
-/// [`EXPORT_PATH_HEADER`] header.
 #[tauri::command]
 pub fn editor_export(
     request: tauri::ipc::Request<'_>,
@@ -562,21 +480,13 @@ pub fn editor_export(
     fs::write(&target, bytes).map_err(|err| format!("could not export: {err}"))
 }
 
-/// What an editor export to a file with a given ending is written as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportEncoding {
-    /// The bytes the page sent: its own PNG or JPEG.
     AsSent,
-    /// The page's PNG re-encoded in this format.
     Image(image::ImageFormat),
-    /// The page's PNG as the one image of a one-page PDF.
     Pdf,
 }
 
-/// The encoding for an export to `target`, by how its file name ends,
-/// whatever its case. Like the page's `exportTarget`, this reads the ending
-/// of the whole name, so a name that is only an ending, such as `.pdf`, is
-/// a PDF (`Path::extension` would see a dotfile with none).
 fn export_encoding(target: &Path) -> ExportEncoding {
     let name = target
         .file_name()
@@ -598,12 +508,6 @@ fn export_encoding(target: &Path) -> ExportEncoding {
     }
 }
 
-/// The bytes an editor export to `target` writes. For `.png`, `.jpg`,
-/// `.jpeg` and any other ending they are `bytes` as the page sent them.
-/// For WebP, GIF, TIFF, BMP and PDF the page sends a PNG (already on white
-/// for GIF, BMP and PDF, which have no transparency), re-encoded here: WebP
-/// losslessly and TIFF with their alpha (tagged as such, see
-/// [`tiff_with_alpha`]), GIF with at most 256 colours.
 pub fn encode_export(bytes: Vec<u8>, target: &Path) -> Result<Vec<u8>, String> {
     let encoding = export_encoding(target);
     if encoding == ExportEncoding::AsSent {
@@ -629,10 +533,6 @@ pub fn encode_export(bytes: Vec<u8>, target: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
-/// An uncompressed RGBA TIFF of `image` whose fourth sample is tagged as
-/// unassociated alpha (ExtraSamples = 2). The image crate's TIFF encoder
-/// leaves that tag out, so libtiff-based readers such as ImageMagick see
-/// four samples with no alpha and show see-through parts black.
 fn tiff_with_alpha(image: &RgbaImage) -> Result<Vec<u8>, String> {
     let failed = |err: tiff::TiffError| format!("could not encode the image: {err}");
     let mut out = io::Cursor::new(Vec::new());
@@ -652,16 +552,12 @@ fn tiff_with_alpha(image: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
-/// `px` pixels at 96 per inch, in PDF points (72 per inch), exactly.
 fn pdf_points(px: u32) -> String {
     let quarters = u64::from(px) * 3;
     let fraction = ["", ".25", ".5", ".75"][(quarters % 4) as usize];
     format!("{}{fraction}", quarters / 4)
 }
 
-/// A one-page PDF showing `image` at its own size (96 pixels per inch): an
-/// RGB image XObject, Flate-compressed so no pixel changes, filling a page
-/// whose MediaBox is the image's size in points.
 fn pdf_with_image(image: &image::RgbImage) -> Result<Vec<u8>, String> {
     use std::io::Write as _;
 
@@ -729,18 +625,12 @@ fn pdf_with_image(image: &image::RgbImage) -> Result<Vec<u8>, String> {
     Ok(pdf)
 }
 
-/// The lines of text the library stored for the capture at `png`, with
-/// their word boxes; `None` when the library does not know the capture or
-/// has no boxes for it (not read yet, or read before boxes were stored).
 pub fn stored_lines(library: &LibraryState, png: &Path) -> Option<Vec<OcrLine>> {
     let library = library.lock();
     let id = library.id_for_path(png).ok().flatten()?;
     library.lines(id).ok().flatten()
 }
 
-/// The lines of text in the capture at `png`, with their word boxes in its
-/// pixels: the library's stored ones when it has them, else what `read`
-/// finds in the capture now.
 pub fn capture_lines(
     library: Option<&LibraryState>,
     png: &Path,
@@ -758,9 +648,6 @@ fn open_capture(png: &Path) -> Result<RgbaImage, String> {
         .into_rgba8())
 }
 
-/// The editor's capture's lines of text and their word boxes, for Blur
-/// private details and the Blur tool's word click. Read now when the
-/// library has none stored; nothing leaves the computer.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn editor_words(
@@ -775,8 +662,6 @@ pub fn editor_words(
     })
 }
 
-/// The faces in the editor's capture, in its pixels, for Blur private
-/// details.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn editor_faces(
@@ -811,7 +696,6 @@ mod tests {
         }
     }
 
-    /// A library holding a capture at `<dir>/originals/shot.png`.
     fn library_with_capture(dir: &Path) -> (LibraryState, PathBuf, i64) {
         let originals = dir.join(crate::capture::ORIGINALS_DIR);
         fs::create_dir_all(&originals).unwrap();
@@ -883,7 +767,6 @@ mod tests {
         fs::write(&png, b"png").unwrap();
         let other = originals.join("other.png");
         fs::write(&other, b"png").unwrap();
-        // How the capture path is spelled from the save folder setting.
         let spelled = originals.join("..").join("originals").join("shot.png");
         let canonical = fs::canonicalize(&png).unwrap();
 
@@ -916,8 +799,6 @@ mod tests {
         assert_eq!(state.label_for(&canonical).as_deref(), Some("editor-1"));
     }
 
-    /// A 3×2 PNG whose top-left pixel is clear and the one beside it half
-    /// see-through, as the page sends it for WebP and TIFF.
     fn export_png() -> Vec<u8> {
         let mut image = RgbaImage::from_pixel(3, 2, image::Rgba([200, 40, 10, 255]));
         image.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
@@ -946,7 +827,6 @@ mod tests {
             ("a.tif", image::ImageFormat::Tiff, true),
             ("a.gif", image::ImageFormat::Gif, false),
             ("a.Bmp", image::ImageFormat::Bmp, false),
-            // A name that is only the ending, as the page reads it too.
             ("dir/.webp", image::ImageFormat::WebP, true),
             (".gif", image::ImageFormat::Gif, false),
         ] {
@@ -985,7 +865,6 @@ mod tests {
                 .unwrap(),
             [4]
         );
-        // 2: unassociated alpha, which libtiff readers need to see the alpha.
         assert_eq!(
             decoder
                 .get_tag_u16_vec(tiff::tags::Tag::ExtraSamples)
@@ -1003,7 +882,6 @@ mod tests {
         let mut png = io::Cursor::new(Vec::new());
         image.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let png = png.into_inner();
-        // A name that is only the ending is a PDF too, as the page reads it.
         assert!(
             encode_export(png.clone(), Path::new("dir/.pdf"))
                 .unwrap()
@@ -1014,11 +892,9 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-1.4\n"));
         assert!(pdf.ends_with(b"%%EOF\n"));
         let text = String::from_utf8_lossy(&pdf);
-        // 5 × 2 px at 96 per inch is 3.75 × 1.5 pt.
         assert!(text.contains("/MediaBox [0 0 3.75 1.5]"), "{text}");
         assert!(text.contains("/Width 5 /Height 2"), "{text}");
 
-        // Byte offsets: the binary header and stream are not text.
         let find = |needle: &[u8], within: &[u8]| {
             within
                 .windows(needle.len())
@@ -1040,7 +916,6 @@ mod tests {
             .unwrap();
         assert_eq!(pixels, image.into_raw());
 
-        // Each xref entry points at its object.
         let table = number(&pdf[find(b"startxref\n", &pdf) + 10..]);
         let entries = std::str::from_utf8(&pdf[table..]).unwrap();
         for (n, entry) in entries.lines().skip(3).take(5).enumerate() {
@@ -1081,7 +956,6 @@ mod tests {
         assert!(dir.path().join("shot.annotations.json").is_file());
         assert!(!dir.path().join("shot.annotations.json.tmp").exists());
         assert_eq!(read_annotations(&png), Ok(Some(doc)));
-        // The original is untouched.
         assert_eq!(fs::read(&png).unwrap(), b"png");
     }
 
@@ -1135,7 +1009,6 @@ mod tests {
             first.starts_with("Before-") && first.ends_with(".png"),
             "{first}"
         );
-        // The copy outlives the original.
         fs::remove_file(&photo).unwrap();
         assert_eq!(read_asset(&capture, &first), Ok(b"png".to_vec()));
         assert_eq!(
@@ -1256,7 +1129,6 @@ mod tests {
                 "{name}"
             );
         }
-        // The copy outlives the original.
         fs::remove_file(&photo).unwrap();
         assert_eq!(fs::read(&first).unwrap(), b"jpeg");
     }
@@ -1270,7 +1142,6 @@ mod tests {
         let copy = save_preset_image(&presets, &photo).unwrap();
 
         assert_eq!(save_preset_image(&presets, &copy), Ok(copy.clone()));
-        // Spelled another way, it is still the same folder.
         let spelled = presets
             .join("..")
             .join(BACKDROP_PRESETS_DIR)

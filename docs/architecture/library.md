@@ -1,0 +1,153 @@
+# Library
+
+This covers the capture database and its window, thumbnails, search, cleanup, text recognition (OCR) and codes. Descriptions made by a vision model are in [ai.md](ai.md), face detection is in [image-editor.md](image-editor.md#blur-private-details), how recordings join the Library is in [recording.md](recording.md), and the files beside each capture are in [capture.md](capture.md).
+
+## Files
+
+Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it/src/`.
+
+| Path | What it owns |
+| --- | --- |
+| `src/library.rs` | `library.db`: migrations, rows, rescans, thumbnails, rename, duplicate, delete, export and the `library_*` commands |
+| `src/search.rs` | Full-text search, filters, snippets and the sidebar's counts |
+| `src/storage.rs` | Sizes by kind, disk space and cleanup |
+| `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
+| `src/ocr_vision.rs`, `src/ocr_windows.rs` | The system engines on macOS and Windows |
+| `src/codes.rs` | QR codes and barcodes |
+| `ocr-models/` | The bundled ocrs models with their licence and checksums |
+| `library/LibraryWindow.tsx` | The window: grid, filters, details, selection and bulk actions |
+| `library/api.ts` | Command wrappers, events, dates and labels |
+| `library/thumbnails.ts`, `library/finished.ts` | Loading and drawing thumbnails; copying and pinning with edits |
+| `library/ShotMenu.tsx`, `library/storage.tsx` | The right-click menu; the Storage popover and Clean up dialog |
+
+## Database
+
+- `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
+- The files are the source of truth for what exists. A rescan adds rows for new files, and a row goes only when its file is gone. Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
+- Changing the save folder leaves older captures and their rows where they are.
+- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`.
+- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost.
+- `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
+- A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
+- Adding a known path again (`insert_prepared`) refreshes its metadata and keeps its tags, notes, text and description. An unknown width, duration or size never overwrites a known one.
+- `SHOT_COLUMNS`, `SHOT_COLUMN_COUNT` and the indexes in `shot_from_row` change together, because search appends its snippet columns after them.
+
+### Locking and threads
+
+- `LibraryState` is one mutex around the database. Decoding, file copies, thumbnails, OCR and AI requests run without it, so that the windows and new captures do not wait. Keep new file work outside the lock.
+- A rescan therefore reads the rows (`known`), scans the files unlocked (`scan_files`), then writes (`apply`). `apply` checks every file and row again, so a capture saved or restored during the scan is neither added twice nor dropped.
+- Commands that take the lock or touch files are `#[tauri::command(async)]`, which runs them off the main thread. The three commands in `search.rs` are the exception and run on the main thread.
+- Commands that create a window (`library_open`, `library_pin`) are `async fn`, because creating one on the main thread inside a command deadlocks on Windows.
+- `library_thumbnail`, `library_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
+
+### Rescans
+
+- A rescan runs at startup (on the cleanup thread, before the first cleanup), when the save folder changes and when ffmpeg becomes ready. The last one fills in the lengths of recordings found while ffmpeg was missing.
+- It looks for PNGs in `originals/` and for non-empty MP4s and GIFs in `recordings/`, in each folder and its direct `YYYY-MM` children, whatever the save layout settings say. A symlink named like a month is not followed.
+- It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
+- A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
+
+### Changing files
+
+- Every path that belongs to an item is listed in `extra_files`. Delete, Trash, cleanup, rename and duplicate all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`), because it is a folder.
+- Delete, Trash and rename close the item's editor first, since an open editor would save to the old path. Rename validates the name before closing it, so that a refused name does not cost the user their open editor.
+- The main file goes first. If it cannot be removed or renamed, nothing else changes; a sidecar that fails is only logged. When the row cannot be updated after a rename, the files are moved back.
+- Names are refused if any supported system would refuse them (reserved characters, Windows device names, a leading or trailing dot), so that a save folder can move between systems. The 255-byte limit is checked against the longest sidecar name as well as the file's own.
+- A name counts as taken when any sidecar or assets folder with that name exists, even without its media file. Otherwise the renamed item would take over someone else's edits. `same_file` still allows a change of case on a disk that ignores case.
+- A duplicate keeps the original's time, tags and notes, but not its star, text or description.
+- `export_shot` exports the original without its edits, writes beside the target and then renames, and refuses to write over the capture or its sidecars.
+- **Open with…** uses the OpenURI portal on Linux and `SHOpenWithDialog` on Windows. macOS has no system chooser an app can show, so the entry is hidden there.
+
+## Thumbnails
+
+- Thumbnails are PNGs that fit in 400 px. Captures use `<save folder>/thumbs/` and recordings use `recordings/thumbs/`. Each has a matching `YYYY-MM` child for monthly files, so that files with the same name in different months do not share one.
+- They are written to a uniquely named temporary file and renamed, because a rescan and the window can make the same one at once.
+- **An edited capture's thumbnail is never made from the original**, which would show what the user blurred. `is_edited` means that an annotations sidecar exists. With no thumbnail yet, the backend answers `NoThumbnail`.
+- The window draws edited thumbnails itself (`loadThumbnail`, `renderCapture`) when `thumbStale` is set, then saves them with `library_save_thumbnail`. The saved file's modified time is set to when those edits were saved, not to the current time. Edits saved while it was being drawn therefore still leave it stale, and a drawing older than the sidecar is refused (`OutOfDate`). `shot_annotations` reads the sidecar's time before its contents for the same reason.
+- When drawing fails, the saved thumbnail is used if there is one.
+- An MP4's thumbnail needs ffmpeg. It is made when first shown, and the command waits up to 30 seconds while ffmpeg is being checked or downloaded. A GIF's is its first frame.
+- The frontend fetches a thumbnail as its tile nears the viewport, at most six at a time and newest request first, and caches blob URLs by id, path and `editedAt`. A failed fetch is not tried again until that key changes.
+
+## The window
+
+- Every change emits `library-changed`, and each window reloads what it shows. A reload asks for as many rows as are loaded, though the backend caps one page at `MAX_PAGE` (500).
+- Copy and Pin go through `finished.ts`, which renders saved edits, so that a blurred detail never leaks from the Library. Only actions that name the original or the file hand out the unedited image. An unreadable sidecar is an error, never a reason to use the original.
+- Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
+- A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
+- A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer.
+- Tag saves are queued one at a time and build on the latest saved tags, so that quick edits do not overwrite each other. Bulk actions run item by item, carry on past failures and report them as one error.
+- The window works without any of its events or status commands: a failed listener leaves that part out.
+
+## Search
+
+- `shots_fts` is an FTS5 table over OCR text, tags, notes, app, window title, AI description and AI tags. Its `rowid` is the shot's id. Triggers on `shots`, `shot_tags` and `shot_ai_tags` rewrite a shot's row whenever an indexed column changes, so a new searchable column needs the table and all the triggers rebuilt in a migration, as migration 3 does.
+- `fts_query` quotes each word and matches it as a prefix. Every word must match, and FTS5 syntax typed by the user is searched for as text.
+- Results with words are ordered by rank, others newest first. A result reports the first field that matched, in `FIELDS` order, which must stay the order of the index columns.
+- Snippets mark matches with private-use characters (`HIT_START`, `HIT_END`), which cannot clash with real text.
+- User tags and AI tags are in separate tables. Search, the tag filter and the sidebar treat them alike; cleanup does not.
+- Tags are trimmed, cut to 64 characters and compared without case.
+
+## Cleanup
+
+- Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
+- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. An item open in an editor is left for the next run.
+- Each item is read and checked again just before removal, so starring or editing it during a run spares it.
+- The Clean up dialog sends the count and size it showed as `confirmed`. When more is due by then, nothing is removed and the user is asked again.
+- **Purge now** is the same command with zero days for the chosen kinds. Protected items stay.
+- One cleanup runs at a time. `CleanupLock` keeps `running` and `stop` under one lock, so that a Stop that arrives as a run ends cannot cut the next one short.
+
+## Text recognition
+
+Everything that reads text (the Library queue, Capture text, **Copy text**, Annotate with AI and Blur private details) goes through `Ocr::read_image`. It uses Vision on macOS and Windows.Media.Ocr on Windows, and falls back to [ocrs](https://github.com/robertknight/ocrs) when the system engine is unavailable or fails. Linux always uses ocrs. Nothing leaves the computer.
+
+### The queue
+
+- One thread (`grab-it-ocr`) reads waiting captures, newest first and one at a time. It waits while a capture overlay is open, so that it does not take the processor from the selection. After each capture it wakes the AI queue.
+- `TextOcr` holds a second engine for immediate reads (`read_now`), so that Capture text never waits behind a long queue.
+- The ocrs models are loaded before either path reads anything, even where a system engine will do the work. If they cannot be loaded, OCR fails on every platform: the Library says so, and the next capture tries again.
+- `store_text` stores the plain text before it decodes codes. Release builds abort on a panic, so a capture that crashes the decoder is by then marked as read and does not crash Grab-it again on every launch.
+- Code values are then appended to the text, one per line, so that search and **Copy text** include them.
+- **Copy text** on a capture that is waiting or failed reads it at once and stores the result.
+
+### Stored word boxes
+
+`ocr_words` holds the lines as JSON (`ocr::OcrLine`): `[{text, x, y, width, height, words: [{text, x, y, width, height}]}]`. Boxes are axis-aligned, in the pixels of the original PNG and clipped to it. It is `NULL` for recordings, for captures not read and for captures read before migration 6, which are not read again. Codes have no boxes. Search uses `ocr_text` only.
+
+`lines_text` builds the plain text from the boxes: it rejoins split fragments of one baseline, keeps spaced toolbar labels apart, adds a blank line at paragraph gaps and column changes, and restores indentation. Lines without a box are joined with newlines.
+
+### Vision (macOS)
+
+- Grab-it sets no macOS minimum version. `read` looks `VNRecognizeTextRequest` up at runtime and gives `None` before macOS 10.15. The list of supported languages is available from macOS 12; earlier versions use Vision's default.
+- Vision's boxes are normalised with the origin at the bottom left. `pixel_rect` converts them, and word ranges are counted in UTF-16 units (`word_ranges`).
+- Images of at most 2048 × 2048 px are upscaled 2× first, because Vision drops or mangles 11–13 px UI text and dark monospace lines. The filter is bilinear, as bicubic leaves halos on thin light-on-dark strokes.
+- Text that looks like code (`is_code_like`) is read again without language correction, so that operators and identifiers keep their spelling. That read is kept only when it has at least as many lines. Without correction Vision can put Cyrillic lookalikes inside Latin words, which `normalise_mixed_script_homoglyphs` fixes while leaving wholly Cyrillic words alone.
+- Icons are often read as letters. Single characters are dropped, two-character lines need a confidence of 0.5, and `strip_leading_icons` removes an icon from the front of a short label. Lone `}`, `{`, `)`, `]` and `;` are kept when they line up with nearby text (`filter_structural_lines`), because code needs them.
+
+### Windows
+
+- `TryCreateFromUserProfileLanguages` gives no engine when none of the user's languages has OCR installed; ocrs reads the image then.
+- The engine reports no confidence, so only single-character lines are dropped, as with ocrs.
+
+### Large images
+
+- Vision shrinks a very large image until ordinary text is unreadable, and Windows refuses a side over `OcrEngine::MaxImageDimension`. Images over 4096 px a side (Vision) or that limit (Windows) are read in tiles that overlap by at least 128 px.
+- Each tile owns a core that ends halfway through the overlap, and offers lines centred in its core or up to 32 px past it. Tiles measure the same line a pixel or two apart, so without that slack a line on a seam could fall outside both cores.
+- `merge_tiles` drops a line when another tile's line covers at least half of the smaller box. It prefers the one centred in its core, then the larger.
+- `reading_order` then sorts the merged lines. Vision's version reads side-by-side columns one after the other; the Windows version sorts by rows only.
+- The tile and filter logic is also compiled for tests on every platform, so it can be changed and tested on Linux. Only the engine calls need the real system.
+
+### Models
+
+- The ocrs models (about 12 MB, CC BY-SA 4.0) are listed under `bundle.resources` in `tauri.conf.json`, so packages, `tauri dev` and tests all find them without a network.
+- To update them, replace both files and change the checksums in `ocr::tests::MODEL_SHA256` and `ocr-models/LICENSE.md`.
+- `GRAB_IT_OCR_MODELS` loads them from another directory.
+- `remove_downloaded_models` deletes the copy that earlier versions downloaded into the app data directory. It removes only its own files, and the folder only when it is empty.
+
+## Codes
+
+- `codes::decode` tries `VNDetectBarcodesRequest` first on macOS and uses [rxing](https://github.com/rxing-core/rxing) when Vision is missing, fails or finds nothing. The fallback is what keeps MaxiCode and light-on-dark codes working there. Windows and Linux use rxing directly.
+- Vision's symbologies are matched by name, because linking the constants would fail on macOS versions that lack the newer ones.
+- rxing finds 1D barcodes in ordinary prose. `validate_1d_result` therefore decodes 3 px bands beside each 1D hit and requires three neighbouring bands to agree on format and value. 2D codes have error correction and skip this.
+- rxing is built without its default features to keep its `image` dependency, SVG reading and result parsers out of the binary. `encoders` is a dev-dependency feature, used to draw codes in tests.
+- **Capture text** decodes codes before it reads text. When it finds any, it copies their values, one per line, and the card offers the surrounding text separately. That text is not tidied by AI, and an OCR failure only leaves it out.
+- **A decoded link is never opened by itself.** Only `http://` and `https://` values count as links, since a code can hold any scheme, and only the card's **Open link** opens one.

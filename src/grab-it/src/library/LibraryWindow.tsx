@@ -121,7 +121,6 @@ function errorMessage(err: unknown): string {
   return "Something went wrong.";
 }
 
-/** Runs `run` on each of `items` in turn, carrying on past failures; says which worked and why the rest did not. */
 async function eachShot(items: Shot[], run: (item: Shot) => Promise<unknown>): Promise<{ done: Shot[]; errors: string[] }> {
   const done: Shot[] = [];
   const errors: string[] = [];
@@ -136,15 +135,10 @@ async function eachShot(items: Shot[], run: (item: Shot) => Promise<unknown>): P
   return { done, errors };
 }
 
-/**
- * One error for a bulk action some items failed: `what` says what could not
- * be done to "2 of 5 items", and the first reason follows.
- */
 function bulkFailure(errors: string[], total: number, what: (items: string) => string): string {
   return `Could not ${what(`${errors.length} of ${itemCount(total)}`)}: ${errors[0]}`;
 }
 
-/** How a click on a tile selects: Ctrl/Cmd toggles it, Shift selects the range from the last one clicked. */
 interface SelectHow {
   toggle: boolean;
   range: boolean;
@@ -162,7 +156,6 @@ function readRowHeight(): number {
     const saved = Number(localStorage.getItem(ROW_HEIGHT_KEY));
     if (saved >= ROW_HEIGHT.min && saved <= ROW_HEIGHT.max) return saved;
   } catch {
-    // Storage may be unavailable; use the default.
   }
   return ROW_HEIGHT.initial;
 }
@@ -173,17 +166,14 @@ function readDetailsWidth(): number {
     const saved = Number(localStorage.getItem(DETAILS_WIDTH_KEY));
     if (saved >= DETAILS_WIDTH.min && saved <= DETAILS_WIDTH.max) return saved;
   } catch {
-    // Storage may be unavailable; use the default.
   }
   return DETAILS_WIDTH.initial;
 }
 
-/** The grab line on the details' left edge: drag, arrow keys, or double-click to reset. */
 function DetailsResizer({ width, onWidth }: { width: number; onWidth: (width: number) => void }) {
   const drag = useRef<{ x: number; width: number; room: number } | null>(null);
   const [dragging, setDragging] = useState(false);
 
-  /** The width the details and grid share: the details' parent. */
   const roomOf = (element: Element) => element.closest(".library-body")?.clientWidth || Infinity;
 
   return (
@@ -207,7 +197,6 @@ function DetailsResizer({ width, onWidth }: { width: number; onWidth: (width: nu
       onPointerMove={(event) => {
         const start = drag.current;
         if (!start) return;
-        // The handle sits on the left edge, so dragging left widens.
         onWidth(clampDetailsWidth(start.width + start.x - event.clientX, start.room));
       }}
       onPointerUp={() => {
@@ -238,7 +227,6 @@ function DetailsResizer({ width, onWidth }: { width: number; onWidth: (width: nu
   );
 }
 
-/** A shot's thumbnail, fetched only once it nears the viewport. */
 function Thumbnail({ shot, className = "" }: { shot: Shot; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const near = useInView(ref);
@@ -249,7 +237,6 @@ function Thumbnail({ shot, className = "" }: { shot: Shot; className?: string })
       {url ? (
         <img src={url} alt="" draggable={false} decoding="async" onLoad={() => setShown(true)} />
       ) : failed && isRecording(shot) ? (
-        // An MP4's preview waits for ffmpeg; the play badge says what it is.
         <span className="thumb-failed">
           <FilmIcon size={28} />
         </span>
@@ -263,12 +250,10 @@ function Thumbnail({ shot, className = "" }: { shot: Shot; className?: string })
   );
 }
 
-/** "Video" or "GIF", for a recording. */
 function recordingLabel(shot: Shot): string {
   return shot.kind === "gif" ? "GIF" : "Video";
 }
 
-/** The play badge and length over a recording's preview. */
 function RecordingBadges({ shot }: { shot: Shot }) {
   if (!isRecording(shot)) return null;
   return (
@@ -281,10 +266,8 @@ function RecordingBadges({ shot }: { shot: Shot }) {
   );
 }
 
-/** Where a shot is in the AI queue: being analysed now, or waiting its turn. */
 type AiMark = "working" | "waiting";
 
-/** Marks a tile the AI is analysing, with a sweep over it, or that waits its turn. */
 function AiBadge({ mark }: { mark: AiMark | undefined }) {
   if (!mark) return null;
   return (
@@ -298,7 +281,6 @@ function AiBadge({ mark }: { mark: AiMark | undefined }) {
   );
 }
 
-/** Where the search words were found in a result, matches highlighted. */
 function Snippet({ hit }: { hit: SearchHit }) {
   if (!hit.field || hit.snippet.length === 0) return null;
   return (
@@ -311,7 +293,6 @@ function Snippet({ hit }: { hit: SearchHit }) {
   );
 }
 
-/** The OCR queue, or why it cannot read text, while there is something to say. */
 function OcrBanner({ status }: { status: OcrStatus }) {
   switch (status.state) {
     case "working":
@@ -333,10 +314,8 @@ function OcrBanner({ status }: { status: OcrStatus }) {
   }
 }
 
-/** The command each CLI provider runs, for the user to try in a terminal. */
 const CLI_COMMANDS: Record<CliProvider, string> = { claudeCode: "claude", codex: "codex" };
 
-/** The AI describer's progress, or why it stopped, while there is something to say. */
 function AiBanner({ status, onSettings, onCancel }: { status: AiStatus; onSettings: () => void; onCancel: () => void }) {
   if (status.state === "working") {
     const current = Math.min(status.done + 1, status.total);
@@ -369,17 +348,11 @@ function AiBanner({ status, onSettings, onCancel }: { status: AiStatus; onSettin
   return null;
 }
 
-/** Where each CLI provider sends screenshots, for the notice. */
 const CLI_DESTINATIONS: Record<CliProvider, string> = {
   claudeCode: "Anthropic under your Claude account",
   codex: "OpenAI under your ChatGPT or OpenAI account",
 };
 
-/**
- * The one-time AI notice, until dismissed: an invitation to set up AI
- * integration for a new user, or, for an upgraded user, that an earlier
- * version turned on describing with a CLI provider.
- */
 function AiNoticeBanner({
   notice,
   onSettings,
@@ -413,7 +386,6 @@ function AiNoticeBanner({
   );
 }
 
-/** The capture's AI category as a small chip. */
 function CategoryChip({ category }: { category: string }) {
   return <span className="category-chip">{categoryLabel(category)}</span>;
 }
@@ -427,11 +399,8 @@ interface ToolbarProps {
   onFilters: (filters: Filters) => void;
   onClear: () => void;
   onRowHeight: (height: number) => void;
-  /** The app filter lives elsewhere (the Grab-it window's sidebar). */
   hideAppFilter?: boolean;
-  /** As `hideAppFilter`, for captures or recordings. */
   hideKindFilter?: boolean;
-  /** What "today" is for the time switch. */
   now: number;
 }
 
@@ -441,7 +410,6 @@ function kindLabel(kind: string): string {
   return kind === "recording" ? "Recordings" : "Screenshots";
 }
 
-/** The date presets on the time switch, with their short names; the Filter menu has the rest. */
 const QUICK_DATES: { id: string; label: string }[] = [
   { id: "today", label: "Today" },
   { id: "week", label: "7 days" },
@@ -485,7 +453,6 @@ function SearchField({ text, searchRef, onText, onSubmit }: SearchFieldProps) {
   );
 }
 
-/** The time switch, one Filter menu for the rest, and the thumbnail size. */
 function Toolbar(props: ToolbarProps) {
   const { filters, options, active, rowHeight, now } = props;
   const set = (change: Partial<Filters>) => props.onFilters({ ...filters, ...change });
@@ -603,7 +570,6 @@ function Toolbar(props: ToolbarProps) {
   );
 }
 
-/** What double-clicking a tile does, by kind. */
 const OPEN_HINTS = {
   image: "Double-click to open in the editor",
   video: "Double-click to open in the recording editor",
@@ -617,23 +583,16 @@ interface TileProps {
   index: number;
   onSelect: (id: number, how: SelectHow) => void;
   onOpen: (id: number) => void;
-  /** A double-click on the tile: opens the tile its first click landed on. */
   onDoubleOpen: (id: number) => void;
   onAction: (shot: Shot, action: TileAction) => void;
-  /** Stars or unstars the shot Keep forever. */
   onKeep: (shot: Shot) => void;
-  /** Its right-click menu is open. */
   menuOpen: boolean;
-  /** Opens its right-click menu at a point in the window. */
   onMenu: (shot: Shot, x: number, y: number, from: HTMLElement) => void;
-  /** Where it is in the AI queue, if it is in it. */
   aiMark?: AiMark;
 }
 
-/** "Keep forever" or "Starred: kept forever", for the star's tooltip. */
 const keepTitle = (shot: Shot) => (shot.keep ? "Kept forever: cleanup never removes it" : "Keep forever");
 
-/** One capture in the grid; actions appear on hover, the star too until it is on. */
 const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, onDoubleOpen, onAction, onKeep, menuOpen, onMenu, aiMark }: TileProps) {
   const style = { "--i": Math.min(index, 18) } as CSSProperties;
   const tags = allTags(shot);
@@ -646,7 +605,6 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       onContextMenu={(event) => {
         event.preventDefault();
         const main = event.currentTarget.querySelector<HTMLElement>(".tile-main") ?? event.currentTarget;
-        // The menu key and Shift+F10 give no pointer position: open by the tile.
         if (event.clientX === 0 && event.clientY === 0) {
           const box = main.getBoundingClientRect();
           onMenu(shot, box.left + 12, box.top + 12, main);
@@ -662,16 +620,12 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
         aria-pressed={selected}
         aria-haspopup="menu"
         aria-label={shot.fileName}
-        // No tooltip over its own menu.
         title={menuOpen ? undefined : OPEN_HINTS[shot.kind ?? "image"]}
         onClick={(event) => {
-          // A double-click's second click: its first click already selected, and may have moved the grid.
           if (event.detail > 1) return;
-          // On macOS WebKit does not focus buttons on click. The grid's arrow keys need focus on a tile.
           event.currentTarget.focus({ preventScroll: true });
           onSelect(shot.id, { toggle: event.metaKey || event.ctrlKey, range: event.shiftKey });
         }}
-        // Shift-click selects tiles, not the text in them.
         onMouseDown={(event) => {
           if (event.shiftKey) event.preventDefault();
         }}
@@ -749,17 +703,9 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
 
 type TileAction = "copy" | "text" | "pin" | "play" | "reveal";
 
-/**
- * Controls inside the details that use the arrow keys themselves: fields, the resizer, and
- * anything with a role that moves within it.
- */
 const ARROW_CONTROLS =
   "input, textarea, select, video, audio, [contenteditable], [role='separator'], [role='slider'], [role='listbox'], [role='combobox'], [role='menu'], [role='menubar'], [role='radiogroup'], [role='tablist'], [role='option'], [role='menuitem']";
 
-/**
- * Which way an arrow key steps the details: -1 for Left/Up (the previous capture), 1 for
- * Right/Down (the next), or null when the key is not a plain arrow or its target handles arrows.
- */
 function stepKeyDelta(event: KeyboardEvent<HTMLElement>): -1 | 1 | null {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
   const delta = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : null;
@@ -771,27 +717,19 @@ function stepKeyDelta(event: KeyboardEvent<HTMLElement>): -1 | 1 | null {
 
 interface DetailsProps {
   shot: Shot;
-  /** AI descriptions are turned off in Settings. */
   aiOff: boolean;
   onUpdated: (shot: Shot) => void;
   onDeleted: (id: number) => void;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
   onClose: () => void;
-  /** Moves to the capture before (-1) or after (1), when there is one. */
   onStep: (delta: -1 | 1) => void;
   canStep: { back: boolean; forward: boolean };
-  /** Set when the details step here, so the new details can take focus. */
   focusOnOpenRef: RefObject<boolean>;
-  /** The pane's width in pixels, set by dragging its left edge. */
   width: number;
   onWidth: (width: number) => void;
 }
 
-/**
- * The text OCR found in `shot`; null while it loads. Asked again whenever
- * the shot is refreshed, which happens when OCR reads it.
- */
 function useShotText(shot: Shot): ShotText | null {
   const [loaded, setLoaded] = useState<{ shot: Shot; text: ShotText } | null>(null);
   useEffect(() => {
@@ -801,17 +739,14 @@ function useShotText(shot: Shot): ShotText | null {
         if (!cancelled) setLoaded({ shot, text });
       })
       .catch(() => {
-        // Without it the section only offers Copy, which still works.
       });
     return () => {
       cancelled = true;
     };
   }, [shot]);
-  // Text still loading for the previous shot is not this one's.
   return loaded && loaded.shot.id === shot.id ? loaded.text : null;
 }
 
-/** The selected shot: open, tag, annotate with notes or delete it. */
 function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onClose, onStep, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
   const pane = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -819,13 +754,9 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
     focusOnOpenRef.current = false;
     pane.current?.focus({ preventScroll: true });
   }, [focusOnOpenRef]);
-  // Local so quick successive edits build on each other before the saves land.
   const [tags, setTags] = useState(shot.tags);
   const [notes, setNotes] = useState(shot.notes);
-  /** Tag saves still landing. */
   const [tagSaves, setTagSaves] = useState(0);
-  // Tags changed elsewhere, as from the right-click menu, show here too,
-  // once this pane's own saves have landed.
   const [shownTags, setShownTags] = useState(shot.tags);
   if (shownTags !== shot.tags) {
     setShownTags(shot.tags);
@@ -852,7 +783,6 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
     if (sameTags(next, tags)) return;
     setTags(next);
     setTagSaves((count) => count + 1);
-    // One save at a time, in order.
     saving.current = saving.current.then(() =>
       setShotTags(shot.id, next)
         .then(onUpdated)
@@ -870,7 +800,6 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
     }
   }
 
-  /** Runs a one-click action, saying so briefly when it leaves nothing to see. */
   async function act(action: (id: number) => Promise<void>, done?: string) {
     try {
       await action(shot.id);
@@ -1092,7 +1021,6 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
                 </span>
               </h3>
               {text?.state === "read" && text.text.trim() !== "" && (
-                // Selectable, to copy just part of it.
                 <pre className="details-text" tabIndex={0} aria-label="Text found in the image">
                   {text.text}
                 </pre>
@@ -1186,7 +1114,6 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
   );
 }
 
-/** Shimmering placeholders while the first page loads. */
 function Skeleton() {
   const aspects = [1.6, 1.2, 1.9, 0.9, 1.4, 1.7, 1.1, 2.1, 1.3, 1.5];
   return (
@@ -1229,7 +1156,6 @@ function byShot(hits: SearchHit[]): Record<number, SearchHit> {
   return found;
 }
 
-/** The tile to move to from `from` with an arrow key, by on-screen position. */
 function neighbour(tiles: HTMLElement[], from: HTMLElement, key: string): HTMLElement | null {
   const index = tiles.indexOf(from);
   if (key === "ArrowLeft") return tiles[index - 1] ?? null;
@@ -1255,26 +1181,14 @@ function neighbour(tiles: HTMLElement[], from: HTMLElement, key: string): HTMLEl
 }
 
 interface LibraryWindowProps {
-  /** The heading; "Library" by default. */
   title?: string;
-  /**
-   * Set when the Grab-it window's sidebar picks the app: the filter bar
-   * then leaves it out, and changes to it (Clear) are passed up.
-   */
   appFilter?: string;
   onAppFilter?: (app: string) => void;
-  /** As `appFilter`, for the tag the sidebar picks. */
   tagFilter?: string;
   onTagFilter?: (tag: string) => void;
-  /** As `appFilter`, for captures or recordings only. */
   kindFilter?: KindFilter | "";
   onKindFilter?: (kind: KindFilter | "") => void;
-  /** Shown at the end of the title bar (the Grab-it window's New capture button). */
   toolbarEnd?: ReactNode;
-  /**
-   * Opens Settings on a page, as the Grab-it window does in its own dialog;
-   * without it the Settings window opens.
-   */
   onOpenSettings?: (section: SettingsSection) => void;
 }
 
@@ -1290,33 +1204,24 @@ function LibraryWindow({
   onOpenSettings,
 }: LibraryWindowProps = {}) {
   const [shots, setShots] = useState<Shot[]>([]);
-  /** Whether the Clean up dialog is open. */
   const [cleaning, setCleaning] = useState(false);
   const [total, setTotal] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; key: number } | null>(null);
-  /** The selected shots' ids, in the order they were selected; the details show while there is one. */
   const [selection, setSelection] = useState<number[]>([]);
-  /** The tile a Shift-click selects the range from: the last one clicked without Shift. */
   const anchor = useRef<number | null>(null);
-  /** The shot whose right-click menu is open, and where. */
   const [menu, setMenu] = useState<{ id: number; x: number; y: number } | null>(null);
-  /** The tile the menu opened from, to give focus back to. */
   const menuFrom = useRef<HTMLElement | null>(null);
-  /** Whether the system can ask which app to open a file with; Open with… is hidden until it says. */
   const [canOpenWith, setCanOpenWith] = useState(false);
   const [reloads, setReloads] = useState(0);
   const [rowHeight, setRowHeight] = useState(readRowHeight);
   const [detailsWidth, setDetailsWidth] = useState(readDetailsWidth);
   const [scrolled, setScrolled] = useState(false);
-  // "Today" and "Yesterday" are relative to when the list last loaded.
   const [now, setNow] = useState(Date.now);
-  // How many shots are shown, so a reload keeps every loaded page.
   const shownCount = useRef(PAGE_SIZE);
   const loadingMoreRef = useRef(false);
-  // The search box as typed, and as searched once typing pauses.
   const [text, setText] = useState("");
   const [searchedText, setSearchedText] = useState("");
   const [ownFilters, setOwnFilters] = useState<Filters>(NO_FILTERS);
@@ -1337,12 +1242,9 @@ function LibraryWindow({
     [appFilter, onAppFilter, tagFilter, onTagFilter, kindFilter, onKindFilter],
   );
   const [options, setOptions] = useState<FilterOptions>({ apps: [], tags: [], categories: [] });
-  // Null until the backend says; the AI actions then stay available.
   const [ai, setAi] = useState<AiStatus | null>(null);
-  // The one-time AI invitation or notice, until dismissed.
   const [aiNotice, setAiNotice] = useState<AiNotice | null>(null);
   const [optionReloads, setOptionReloads] = useState(0);
-  // Where each result matched, by shot id; empty when not searching.
   const [hits, setHits] = useState<Record<number, SearchHit>>({});
   const [ocr, setOcr] = useState<OcrStatus>({ state: "idle" });
   const query = useMemo(() => buildQuery(searchedText, filters), [searchedText, filters]);
@@ -1361,7 +1263,6 @@ function LibraryWindow({
     try {
       localStorage.setItem(ROW_HEIGHT_KEY, String(rowHeight));
     } catch {
-      // Not remembered; fine.
     }
   }, [rowHeight]);
 
@@ -1369,7 +1270,6 @@ function LibraryWindow({
     try {
       localStorage.setItem(DETAILS_WIDTH_KEY, String(detailsWidth));
     } catch {
-      // Not remembered; fine.
     }
   }, [detailsWidth]);
 
@@ -1381,7 +1281,6 @@ function LibraryWindow({
 
   useEffect(() => {
     let cancelled = false;
-    // A new search starts again from one page; a reload keeps what is shown.
     const key = JSON.stringify(query);
     const isNew = lastQuery.current !== key;
     if (isNew) {
@@ -1422,7 +1321,6 @@ function LibraryWindow({
         if (!cancelled) setOptions(found);
       })
       .catch(() => {
-        // The filters still offer what is selected.
       });
     return () => {
       cancelled = true;
@@ -1437,7 +1335,6 @@ function LibraryWindow({
         if (!cancelled) setOcr(status);
       })
       .catch(() => {
-        // Without a status the Library just shows no OCR progress.
       });
     onOcrStatus(setOcr)
       .then((stop) => {
@@ -1445,7 +1342,6 @@ function LibraryWindow({
         else unlisten = stop;
       })
       .catch(() => {
-        // As above: no live OCR progress.
       });
     return () => {
       cancelled = true;
@@ -1464,10 +1360,8 @@ function LibraryWindow({
         setAi(status);
       })
       .catch(() => {
-        // Without a status the Library just shows no AI progress.
       });
     onAiStatus((status) => {
-      // A finished run may have described shots on screen; show the new descriptions.
       if (previous === "working" && status.state !== "working") setReloads((count) => count + 1);
       previous = status.state;
       setAi(status);
@@ -1477,7 +1371,6 @@ function LibraryWindow({
         else unlisten = stop;
       })
       .catch(() => {
-        // As above: no live AI progress.
       });
     return () => {
       cancelled = true;
@@ -1485,8 +1378,6 @@ function LibraryWindow({
     };
   }, []);
 
-  // Asked again whenever the AI status changes: Grab-it may turn describing
-  // on just after the Library opens, and Settings may turn it off.
   const aiState = ai?.state;
   const aiProvider = ai?.provider;
   useEffect(() => {
@@ -1496,15 +1387,12 @@ function LibraryWindow({
         if (!cancelled) setAiNotice(pending);
       })
       .catch(() => {
-        // Without the settings there is just no notice.
       });
     return () => {
       cancelled = true;
     };
   }, [aiState, aiProvider]);
 
-  // An automatic cleanup says what it removed; the list reloads on the
-  // library change that follows.
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
@@ -1514,7 +1402,6 @@ function LibraryWindow({
         else unlisten = stop;
       })
       .catch(() => {
-        // Without events the Library just does not say what cleanup removed.
       });
     return () => {
       cancelled = true;
@@ -1531,7 +1418,6 @@ function LibraryWindow({
         else unlisten = stop;
       })
       .catch(() => {
-        // Without events the Library still works; it just does not refresh itself.
       });
     return () => {
       cancelled = true;
@@ -1575,8 +1461,6 @@ function LibraryWindow({
     canLoadMore.current = hasMore && !error;
   });
 
-  // Infinite scroll: fetch the next page well before the end comes into view.
-  // Re-observing after each page re-checks, so a tall window keeps filling.
   useEffect(() => {
     const element = sentinel.current;
     if (!element || typeof IntersectionObserver !== "function") return;
@@ -1600,7 +1484,6 @@ function LibraryWindow({
     };
   }, []);
 
-  // "/" jumps to search; Escape closes the details.
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -1619,7 +1502,6 @@ function LibraryWindow({
   function updated(shot: Shot) {
     setError(null);
     setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
-    // Its tags may be new to the tag filter.
     setOptionReloads((count) => count + 1);
   }
 
@@ -1632,7 +1514,6 @@ function LibraryWindow({
     cancelAiDescribing().catch((err: unknown) => setError(errorMessage(err)));
   }
 
-  /** Marks only while the queue runs: off, or failed, nothing is on its way. */
   const aiWorking = ai?.state === "working";
   const aiCurrent = aiWorking ? ai.current : null;
   function aiMarkOf(shot: Shot): AiMark | undefined {
@@ -1671,7 +1552,6 @@ function LibraryWindow({
     setNotice({ text: trashed ? `${what} moved to the Trash` : `${what} deleted`, key: Date.now() });
   }
 
-  /** Renames a shot's file from its menu; rejects with the backend's reason, which the menu shows. */
   const rename = useCallback(async (shot: Shot, name: string) => {
     const renamed = await renameShot(shot.id, name);
     setError(null);
@@ -1679,13 +1559,11 @@ function LibraryWindow({
     setNotice({ text: `Renamed to ${renamed.fileName}`, key: Date.now() });
   }, []);
 
-  /** The shots as shown, for selecting a range and for bulk tag saves that build on each other. */
   const shownShots = useRef(shots);
   useEffect(() => {
     shownShots.current = shots;
   });
 
-  /** Selects `id` alone, or nothing. */
   const selectOnly = useCallback((id: number | null) => {
     anchor.current = id;
     setSelection(id === null ? [] : [id]);
@@ -1699,7 +1577,6 @@ function LibraryWindow({
       const end = order.indexOf(id);
       if (start >= 0 && end >= 0) {
         const range = order.slice(Math.min(start, end), Math.max(start, end) + 1);
-        // Ctrl/Cmd+Shift adds the range to what is selected; Shift alone selects just it.
         setSelection((current) => (how.toggle ? [...current, ...range.filter((item) => !current.includes(item))] : range));
         return;
       }
@@ -1716,10 +1593,6 @@ function LibraryWindow({
     openShot(id).catch((err: unknown) => setError(errorMessage(err)));
   }, []);
 
-  /**
-   * The tile a double-click's first click landed on. That click opens the details, which can
-   * narrow the grid and move another tile under the pointer before the second click.
-   */
   const pressed = useRef<number | null>(null);
   const pressTile = useCallback(
     (id: number, how: SelectHow) => {
@@ -1756,13 +1629,11 @@ function LibraryWindow({
     setMenu(null);
     const from = menuFrom.current;
     menuFrom.current = null;
-    // Back to the tile, unless a click outside already moved focus on.
     if (from?.isConnected && (document.activeElement === document.body || document.activeElement?.closest(".shot-menu"))) {
       from.focus({ preventScroll: true });
     }
   }, []);
 
-  /** Asks where to export a shot and exports it there; resolves to the path written, or null when cancelled. */
   async function exportAs(shot: Shot): Promise<string | null> {
     const filters = exportFilters(shot);
     const { stem } = splitFileName(shot.fileName);
@@ -1773,12 +1644,10 @@ function LibraryWindow({
     return written;
   }
 
-  /** Saves tags set from the menu's Add tag submenu; rejects with the backend's reason so the menu can show it. */
   async function saveMenuTags(shot: Shot, tags: string[]) {
     updated(await setShotTags(shot.id, tags));
   }
 
-  /** Takes shots that are gone from the list and the selection, saying how many went. */
   function removedMany(gone: Shot[], trashed: boolean) {
     if (gone.length === 0) return;
     const ids = new Set(gone.map((item) => item.id));
@@ -1789,11 +1658,9 @@ function LibraryWindow({
     setNotice({ text: trashed ? `${what} moved to the Trash` : `${what} deleted`, key: Date.now() });
   }
 
-  /** Adds and removes tags on each of `items`, from the bulk menu's Add tag submenu; rejects saying how many failed. */
   async function saveBulkTags(items: Shot[], change: { add: string[]; remove: string[] }) {
     const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
     const { errors } = await eachShot(items, async (item) => {
-      // The latest tags, as an earlier save may have changed them.
       const current = shownShots.current.find((found) => found.id === item.id) ?? item;
       const kept = current.tags.filter((tag) => !change.remove.some((removed) => same(removed, tag)));
       const next = [...kept, ...change.add.filter((tag) => !kept.some((had) => same(had, tag)))];
@@ -1805,7 +1672,6 @@ function LibraryWindow({
     if (errors.length > 0) throw new Error(bulkFailure(errors, items.length, (what) => `tag ${what}`));
   }
 
-  /** Runs a bulk menu action on every selected shot, one at a time; partial failures become one error. */
   async function bulkAction(items: Shot[], action: ShotMenuAction) {
     const say = (text: string) => setNotice({ text, key: Date.now() });
     const report = (errors: string[], what: (items: string) => string) => {
@@ -1826,7 +1692,6 @@ function LibraryWindow({
         break;
       }
       case "keep": {
-        // All kept already: stop keeping them all; otherwise keep them all.
         const keep = !items.every((item) => item.keep === true);
         const { errors } = await eachShot(
           items.filter((item) => (item.keep === true) !== keep),
@@ -1848,14 +1713,12 @@ function LibraryWindow({
         }
         if (typeof folder !== "string") return;
         const target = folder;
-        // Each goes in the folder under its own name, numbered when the name is taken.
         const { done, errors } = await eachShot(items, (item) => exportShot(item.id, target));
         if (done.length > 0) say(`Exported ${itemCount(done.length)} to ${baseName(target)}`);
         report(errors, (what) => `export ${what}`);
         break;
       }
       default:
-        // Add tag is a submenu; see `saveBulkTags`. The bulk menu offers nothing else.
         break;
     }
   }
@@ -1877,7 +1740,6 @@ function LibraryWindow({
         openShotWith(shot.id).catch(failed);
         break;
       case "rename":
-        // Edited in the menu itself; see `rename`.
         break;
       case "duplicate":
         duplicateShot(shot.id).then((copy) => {
@@ -1910,7 +1772,6 @@ function LibraryWindow({
         }, failed);
         break;
       case "tags":
-        // A submenu in the menu itself; see `saveMenuTags`.
         break;
       case "pin":
         tileAction(shot, "pin");
@@ -1953,25 +1814,18 @@ function LibraryWindow({
     selectOnly(Number(next.dataset.shotId));
   }
 
-  // Text searches are ranked by relevance, so they stay in one run; otherwise by day.
   const groups = useMemo(
     () => (query.text ? [{ day: -1, items: shots }] : groupByDay(shots)),
     [shots, query.text],
   );
   const selectedIds = useMemo(() => new Set(selection), [selection]);
-  // In the order shown, as the bulk actions run.
   const selectedShots = useMemo(() => shots.filter((shot) => selectedIds.has(shot.id)), [shots, selectedIds]);
-  // The details are for one shot: they hide while several are selected.
   const selected = selectedShots.length === 1 ? selectedShots[0] : null;
   const selectedIndex = selected ? shots.indexOf(selected) : -1;
-  // Looked up afresh so the menu follows changes (Keep forever) and goes with a deleted shot.
   const menuShot = menu ? shots.find((shot) => shot.id === menu.id) ?? null : null;
-  // Right-clicking inside a multi-selection acts on all of it; anywhere else, on the one shot.
   const menuSelection = menu && selectedIds.has(menu.id) && selectedShots.length > 1 ? selectedShots : undefined;
-  // Every tag in the library, those on the most loaded shots first.
   const menuTags = useMemo(() => suggestedTags(options.tags, shots, [], options.tags.length), [options.tags, shots]);
 
-  /** Set when a details button or arrow key steps, so the next capture's details take focus. */
   const focusDetails = useRef(false);
   function step(delta: -1 | 1) {
     const next = shots[selectedIndex + delta];
@@ -2047,7 +1901,6 @@ function LibraryWindow({
           aria-label="Captures"
           ref={scroller}
           onKeyDown={onGridKeyDown}
-          // The webview's own menu (Reload, Inspect Element) has nothing for the Library.
           onContextMenu={(event) => event.preventDefault()}
           onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}
         >

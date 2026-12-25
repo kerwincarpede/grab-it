@@ -13,7 +13,6 @@ import type { RecordingPauses } from "./api";
 import type { Transcript } from "./captions";
 import { CAPTIONS_VERSION } from "./edits";
 
-/** The clips of the main sequence, leaving out those on the audio tracks. */
 const clipOptions = () => {
   const row = screen.queryByRole("listbox", { name: "Clips" });
   return row ? within(row).queryAllByRole("option") : [];
@@ -21,13 +20,10 @@ const clipOptions = () => {
 
 vi.mock("./sources", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./sources")>();
-  // jsdom loads no video, so each recording's metadata is made up here.
   return { ...actual, probeVideo: vi.fn((path: string) => Promise.resolve(path.includes("Other") ? { durationMs: 6000, width: 720, height: 720 } : { durationMs: 12_000, width: 1920, height: 1080 })) };
 });
 
-/** Where Save subtitles… is told to save next; null cancels. */
 let subtitlesAt: string | null = null;
-/** What `recording_save_subtitles` rejects with; null saves. */
 let subtitlesRefused: string | null = null;
 const chooseExportFile = vi.fn<(name: string) => Promise<string | null>>(() => Promise.resolve(subtitlesAt));
 vi.mock("../app/exportDialog", () => ({ chooseExportFile: (name: string) => chooseExportFile(name) }));
@@ -37,33 +33,20 @@ const RECORDINGS = "/shots/recordings";
 const OWN = "Grab-it 2026-03-07 09-05-01.mp4";
 const OTHER = "Other take.mp4";
 const OTHER_PATH = "/shots/recordings/Other take.mp4";
-/** What the file picker gives next. */
 let picked: string | null = null;
-/** Recordings `recording_source` refuses, as if gone. */
 let gone: string[] = [];
-/** Recordings `recording_source` says keep their microphone apart. */
 let separate: string[] = [];
-/** Recordings `recording_source` says have no sound. */
 let silent: string[] = [];
-/** What `recording_pauses` gives, or the error it rejects with; a function hears each threshold apart. */
 let heard: RecordingPauses | string | ((noiseDb: number) => RecordingPauses | Promise<RecordingPauses>) = { sound: "microphone", pauses: [], canClean: true, pointer: null };
-/** What `recording_transcribe` hears in each recording; absent hears nothing. */
 let spoken: Record<string, Transcript> = {};
-/** Transcripts already saved beside their recordings, as `recording_transcript` reads them. */
 let transcripts: Record<string, Transcript> = {};
-/** Holds `recording_transcribe` back for these recordings until the test settles it. */
 let heldTranscribe: Record<string, { resolve: (transcript: Transcript) => void; reject: (err: string) => void }> = {};
 let holdTranscribe: string[] = [];
-/** What `recording_audition` resolves with, when a test holds it back. */
 let auditioned: (() => Promise<ArrayBuffer>) | null = null;
-/** The sound sources `recording_source` says each other recording has. */
 let sourceAudio: Record<string, AudioKind[]> = {};
-/** 12 seconds of half-loud peaks, 100 a second. */
 const PEAKS = () => new Uint8Array(1200).fill(128).buffer;
-/** What `recording_waveform` gives for each recording and sound source. */
 let waveform: (fileName: string, audio: number) => ArrayBuffer | Promise<ArrayBuffer> = PEAKS;
 
-/** How the opened recording's sound was kept and whether noise was removed from it. */
 interface Noise {
   removeNoise?: boolean;
   separateMicrophone?: boolean;
@@ -71,7 +54,6 @@ interface Noise {
 
 interface Backend {
   calls: (CommandCall & { headers?: Record<string, string> })[];
-  /** What `recording_export` resolves or rejects with, once the test says. */
   exported?: { resolve: (path: string) => void; reject: (err: string) => void };
 }
 
@@ -137,7 +119,6 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
       otherwise: (cmd) => (cmd === "plugin:dialog|open" ? picked : null),
     },
   );
-  // The mock leaves out the request headers; keep them with the call they came with.
   const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown, options?: { headers?: Record<string, string> }) => Promise<unknown> } })
     .__TAURI_INTERNALS__;
   const invoke = internals.invoke;
@@ -150,7 +131,6 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
   return backend;
 }
 
-/** The plan and body the page sent with Export. */
 async function exportCall(backend: Backend) {
   const call = await waitFor(() => {
     const found = backend.calls.find((entry) => entry.cmd === "recording_export");
@@ -161,7 +141,6 @@ async function exportCall(backend: Backend) {
   return { plan: JSON.parse(decodeURIComponent(header)), body: Array.from(call.payload as unknown as Uint8Array) };
 }
 
-/** A canvas that records nothing and encodes each picture as the next of `pngs`. */
 function stubCanvas(pngs: number[][]) {
   const ctx = new Proxy({} as Record<string | symbol, unknown>, {
     get: (target, key) => (key in target ? target[key] : () => ({ addColorStop: () => undefined })),
@@ -198,10 +177,8 @@ afterEach(() => {
 
 const saved = (backend: Backend) => backend.calls.filter((call) => call.cmd === "recording_save_edits").map((call) => (call.payload as { edits: unknown }).edits);
 const lastSaved = (backend: Backend) => saved(backend)[saved(backend).length - 1];
-/** The captions the last save held. */
 const savedCaptions = (backend: Backend) => (lastSaved(backend) as { captions?: { burnIn: boolean; cues: { startMs: number; endMs: number }[] } } | undefined)?.captions;
 
-/** jsdom has no media decoder. Supply the metadata a loaded element would expose. */
 function setVideoMetadata(video: HTMLVideoElement, duration: number, width: number, height: number) {
   Object.defineProperties(video, {
     readyState: { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA },
@@ -219,7 +196,6 @@ async function previewVideo(source: string): Promise<HTMLVideoElement> {
   });
 }
 
-/** Loads a 12-second 1920×1080 recording into the page's video. */
 async function loadVideo(source = OWN): Promise<HTMLVideoElement> {
   const video = await previewVideo(source);
   setVideoMetadata(video, 12, 1920, 1080);
@@ -228,7 +204,6 @@ async function loadVideo(source = OWN): Promise<HTMLVideoElement> {
   return video;
 }
 
-/** Gives `element` a box on screen, as jsdom lays nothing out. */
 function placeAt(element: Element, width: number, height: number) {
   vi.spyOn(element, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, x: 0, y: 0, width, height, right: width, bottom: height, toJSON: () => ({}) } as DOMRect);
 }
@@ -420,12 +395,10 @@ describe("RecordingEditor", () => {
     const added = { id: expect.any(String), startMs: 0, endMs: 2000, scale: 2, focus: { kind: "area", x: 0.5, y: 0.5 } };
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, zooms: [added] }));
     expect(screen.getByRole("button", { name: /^Area zoom 2×, 0:00.0 to 0:02.0/ })).toBeInTheDocument();
-    // Paused with an area zoom chosen: the whole frame shows, with the area on it.
     const picker = screen.getByTestId("zoom-picker");
     placeAt(picker, 400, 200);
     fireEvent.pointerDown(picker, { clientX: 390, clientY: 20 });
     fireEvent.pointerUp(picker, { clientX: 390, clientY: 20 });
-    // Kept inside the frame: the top-right quarter.
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, zooms: [{ ...added, focus: { kind: "area", x: 0.75, y: 0.25 } }] }));
     expect(screen.getByTestId("zoom-area")).toHaveStyle({ left: "50%", top: "0%", width: "50%", height: "50%" });
   });
@@ -434,7 +407,6 @@ describe("RecordingEditor", () => {
     const backend = mockBackend({ version: 1, zooms: [AREA_ZOOM] });
     render(<RecordingEditor />);
     await loadVideo();
-    // 100 ms a pixel.
     placeAt(screen.getByTestId("zoom-track"), 120, 26);
     const segment = screen.getByTestId("zoom-segment");
     fireEvent.pointerDown(segment, { clientX: 25 });
@@ -461,7 +433,6 @@ describe("RecordingEditor", () => {
     await userEvent.click(screen.getByRole("button", { name: "Follow cursor" }));
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, zooms: [{ ...AREA_ZOOM, focus: { kind: "cursor" } }] }));
     expect(screen.queryByTestId("zoom-picker")).not.toBeInTheDocument();
-    // Back to an area: it starts where the pointer was.
     await userEvent.click(screen.getByRole("button", { name: "Area" }));
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, zooms: [{ ...AREA_ZOOM, focus: { kind: "area", x: 0.25, y: 0.3 } }] }));
   });
@@ -547,7 +518,6 @@ describe("RecordingEditor", () => {
     fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, zooms: [AREA_ZOOM] }));
     expect(screen.getAllByTestId("zoom-segment")).toHaveLength(1);
-    // Nothing earlier to undo: the sidecar as it opened is the oldest step.
     expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
 
     fireEvent.keyDown(screen.getByTestId("zoom-segment"), { key: "Delete" });
@@ -561,10 +531,8 @@ describe("RecordingEditor", () => {
     const backend = mockBackend();
     render(<RecordingEditor />);
     await loadVideo();
-    // 12 s over 120 px: 100 ms a pixel.
     const track = screen.getByTestId("timeline-track");
     placeAt(track, 120, 26);
-    // Within half a second of an edge, Split is off.
     fireEvent.pointerDown(track, { clientX: 3 });
     fireEvent.pointerUp(track, { clientX: 3 });
     expect(screen.getByRole("button", { name: "Split" })).toBeDisabled();
@@ -585,10 +553,8 @@ describe("RecordingEditor", () => {
       }),
     );
     expect(clipOptions()).toHaveLength(2);
-    // The playhead stays on the line between the two parts.
     expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.0 / 0:12.0");
 
-    // 12 s over 120 px still: split the second part at 9 s.
     const joinedTrack = screen.getByTestId("timeline-track");
     placeAt(joinedTrack, 120, 26);
     fireEvent.pointerDown(joinedTrack, { clientX: 90 });
@@ -621,7 +587,6 @@ describe("RecordingEditor", () => {
     fireEvent.pointerUp(joinedTrack, { clientX: 40 });
     fireEvent.keyDown(document.body, { key: "s" });
     await waitFor(() => expect(clipOptions()).toHaveLength(3));
-    // Ripple delete the middle part, 2 s to 4 s.
     fireEvent.focus(clipOptions()[1]);
     fireEvent.keyDown(document.body, { key: "Delete" });
     await waitFor(() =>
@@ -735,7 +700,6 @@ describe("RecordingEditor", () => {
     it("says why mixed sound can only be edited together", async () => {
       mockBackend(null, null, ["mixed"]);
       render(<RecordingEditor />);
-      // The file name also names its sound clip on Audio 1; the status bar's is the one wanted.
       const status = await waitFor(() => {
         const bar = document.querySelector<HTMLElement>(".editor-status");
         expect(bar).toHaveTextContent("Grab-it 2026-03-07 09-05-01.mp4");
@@ -764,7 +728,6 @@ describe("RecordingEditor", () => {
       ],
     };
 
-    /** Loads the opened recording at the start of the 10 s JOINED_ZOOM sequence. */
     async function loadJoinedZoom() {
       const video = await previewVideo(OWN);
       setVideoMetadata(video, 12, 1920, 1080);
@@ -772,10 +735,8 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(clipOptions()).toHaveLength(2));
     }
 
-    /** Gives the timeline's scroller a 100 px track in view, with a scroll offset jsdom keeps. */
     function layOutTimeline(): HTMLElement {
       const scroller = screen.getByTestId("timeline-scroll");
-      // 12 px of padding each side around a 100 px track.
       Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 124 });
       Object.defineProperty(scroller, "scrollLeft", { configurable: true, writable: true, value: 0 });
       placeAt(scroller, 124, 80);
@@ -783,7 +744,6 @@ describe("RecordingEditor", () => {
       return scroller;
     }
 
-    /** Gives `element` a box starting at `left`, as a zoomed and scrolled row has. */
     function spanAt(element: Element, left: number, width: number) {
       vi.spyOn(element, "getBoundingClientRect").mockReturnValue({ left, top: 0, x: left, y: 0, width, height: 26, right: left + width, bottom: 26, toJSON: () => ({}) } as DOMRect);
     }
@@ -797,7 +757,6 @@ describe("RecordingEditor", () => {
       expect(screen.getByRole("button", { name: "Zoom out" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Fit" })).toBeDisabled();
       const scroller = layOutTimeline();
-      // Seek to 6 s, half way along the fitted track.
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 100, 40);
       fireEvent.pointerDown(track, { clientX: 50 });
@@ -805,7 +764,6 @@ describe("RecordingEditor", () => {
 
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       expect(zoomOf()).toBe("2");
-      // The playhead stays 50 px into the view: 6 s is now 100 px along.
       expect(scroller.scrollLeft).toBe(50);
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       expect(zoomOf()).toBe("4");
@@ -833,7 +791,6 @@ describe("RecordingEditor", () => {
       layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       expect(zoomOf()).toBe("2");
-      // Both rows are in the zoomed, scrolled content, so the percentages line up with the track.
       const content = screen.getByTestId("timeline-content");
       const lane = screen.getByRole("listbox", { name: "Audio track Audio 1" });
       expect(content).toContainElement(lane);
@@ -841,7 +798,6 @@ describe("RecordingEditor", () => {
       const sound = screen.getByRole("option", { name: `${OWN}, 0:06.0 at 0:03.0` });
       expect(sound.style.left).toBe("25%");
       expect(sound.style.width).toBe("50%");
-      // At 2x the 12 s lane is 200 px wide, scrolled 30 px: 10 px is 0.6 s.
       spanAt(lane, -30, 200);
       fireEvent.pointerDown(sound, { clientX: 20 });
       fireEvent.pointerMove(sound, { clientX: 30 });
@@ -854,7 +810,6 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadVideo();
       layOutTimeline();
-      // 12 s over 100 px: 48x is 400 px a second.
       const zoomIn = screen.getByRole("button", { name: "Zoom in" });
       for (let i = 0; i < 6; i++) await userEvent.click(zoomIn);
       expect(zoomOf()).toBe("48");
@@ -868,7 +823,6 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       fireEvent.wheel(scroller, { deltaY: -100, clientX: 37 });
       expect(zoomOf()).toBe("1");
-      // 25 px into the track is 3 s; at 2x it is 50 px along, still under the pointer.
       fireEvent.wheel(scroller, { deltaY: -100, clientX: 37, ctrlKey: true });
       expect(zoomOf()).toBe("2");
       expect(scroller.scrollLeft).toBe(25);
@@ -889,12 +843,10 @@ describe("RecordingEditor", () => {
       expect(zoomOf()).toBe("1");
       for (let i = 0; i < 9; i++) fireEvent.wheel(scroller, { deltaY: -10, clientX: 37, ctrlKey: true });
       expect(zoomOf()).toBe("2");
-      // Three lines are about half a notch; seven make the next step.
       fireEvent.wheel(scroller, { deltaY: -3, deltaMode: 1, clientX: 37, metaKey: true });
       expect(zoomOf()).toBe("2");
       fireEvent.wheel(scroller, { deltaY: -4, deltaMode: 1, clientX: 37, metaKey: true });
       expect(zoomOf()).toBe("4");
-      // Turning back drops what was left over the other way.
       fireEvent.wheel(scroller, { deltaY: 90, clientX: 37, ctrlKey: true });
       expect(zoomOf()).toBe("4");
       fireEvent.wheel(scroller, { deltaY: 10, clientX: 37, ctrlKey: true });
@@ -907,7 +859,6 @@ describe("RecordingEditor", () => {
       await loadVideo();
       layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // At 2x the 12 s track is 200 px; scrolled 50 px, it starts off screen: 60 ms a pixel.
       const track = screen.getByTestId("timeline-track");
       spanAt(track, -50, 200);
       fireEvent.pointerDown(track, { clientX: 100 });
@@ -920,7 +871,6 @@ describe("RecordingEditor", () => {
       fireEvent.pointerUp(end, { clientX: 125 });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, trim: { startMs: 0, endMs: 10_500 }, zooms: [AREA_ZOOM] }));
 
-      // The zoom row is as wide as the track: 40 px is 2.4 s.
       spanAt(screen.getByTestId("zoom-track"), -50, 200);
       const segment = screen.getByTestId("zoom-segment");
       fireEvent.pointerDown(segment, { clientX: 0 });
@@ -928,7 +878,6 @@ describe("RecordingEditor", () => {
       fireEvent.pointerUp(segment, { clientX: 40 });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, trim: { startMs: 0, endMs: 10_500 }, zooms: [{ ...AREA_ZOOM, startMs: 4400, endMs: 6400 }] }));
 
-      // Its end edge goes to the pointer too: 150 px along is 9 s.
       const edge = screen.getByTestId("zoom-edge-end");
       fireEvent.pointerDown(edge, { clientX: 70 });
       fireEvent.pointerMove(edge, { clientX: 100 });
@@ -942,10 +891,8 @@ describe("RecordingEditor", () => {
       await loadVideo();
       const scroller = layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // At 2x, scrolled to show 6 s to 12 s: the playhead at 0 is off to the left.
       scroller.scrollLeft = 100;
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // 9 s stays in the middle: 300 px along the 400 px track, 50 px into the view.
       expect(scroller.scrollLeft).toBe(250);
     });
 
@@ -964,7 +911,6 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // 4x: the 400 px track starts 12 px into the scroller, less its scroll.
       const track = screen.getByTestId("timeline-track");
       vi.spyOn(track, "getBoundingClientRect").mockImplementation(() => {
         const left = 12 - scroller.scrollLeft;
@@ -974,7 +920,6 @@ describe("RecordingEditor", () => {
       fireEvent.play(video);
       expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
 
-      // 95 px into the view is past where following would page on.
       fireEvent.pointerDown(track, { clientX: 107 });
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.8 / 0:12.0");
       fireEvent.pointerMove(track, { clientX: 111 });
@@ -991,20 +936,17 @@ describe("RecordingEditor", () => {
       fireEvent.pointerUp(start, { clientX: 109 });
       expect(scroller.scrollLeft).toBe(0);
 
-      // Let go, the view follows again: 3.5 s is 117 px along, so it pages on to 10 px in.
       const runFrames = () => act(() => frames.splice(0).forEach((frame) => frame(0)));
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 3.5 });
       runFrames();
       expect(scroller.scrollLeft).toBe(107);
 
-      // A press on an empty stretch of the zoom row let go outside the timeline doesn't stop it either.
       fireEvent.pointerDown(screen.getByTestId("zoom-track"), { clientX: 50 });
       fireEvent.pointerUp(document.body, { clientX: 50 });
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 6 });
       runFrames();
       expect(scroller.scrollLeft).toBe(190);
 
-      // Nor does one whose release the window never sees, as it lost focus.
       fireEvent.pointerDown(track, { clientX: 150 });
       fireEvent.blur(window);
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 8.5 });
@@ -1019,16 +961,13 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       const zoomIn = screen.getByRole("button", { name: "Zoom in" });
       for (let i = 0; i < 6; i++) await userEvent.click(zoomIn);
-      // 10 s over 100 px: 40x is 400 px a second, the most.
       expect(zoomIn).toBeDisabled();
       expect(Number(zoomOf())).toBeCloseTo(40);
       scroller.scrollLeft = 1550;
-      // Clip a ends at 4 s, 1600 px along: 50 px into the view.
       spanAt(screen.getByRole("listbox", { name: "Clips" }), -1550, 4000);
       const edge = screen.getByRole("option", { name: `${OWN}, 0:04.0` }).querySelector(".clip-edge.end") as HTMLElement;
       fireEvent.pointerDown(edge, { clientX: 50 });
       fireEvent.pointerMove(edge, { clientX: 10 });
-      // 40 px is 0.1 s: the 9.9 s sequence shows at 39.6x, still 400 px a second and scrolled as it was.
       expect(Number(zoomOf())).toBeCloseTo(39.6);
       expect(scroller.scrollLeft).toBe(1550);
       const first = screen.getByRole("option", { name: `${OWN}, 0:03.9` });
@@ -1039,19 +978,16 @@ describe("RecordingEditor", () => {
     });
 
     it("comes back to the chosen zoom after a drag shortens the sequence past fitting", async () => {
-      // Clip a's recording is the opened one, so its length is known and it can grow back.
       mockBackend({ version: 2, clips: [{ id: "a", source: OWN, startMs: 0, endMs: 8000 }, JOINED_ZOOM.clips[1]] });
       render(<RecordingEditor />);
       await loadJoinedZoom();
       layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // 2x of the 14 s sequence: the clip row 200 px wide, 70 ms a pixel.
       expect(zoomOf()).toBe("2");
       spanAt(screen.getByRole("listbox", { name: "Clips" }), 0, 200);
       const edge = screen.getByRole("option", { name: `${OWN}, 0:08.0` }).querySelector(".clip-edge.end") as HTMLElement;
       const at = (8000 / 14_000) * 200;
       fireEvent.pointerDown(edge, { clientX: at });
-      // Down to half a second, the 6.5 s sequence is narrower than the view at that scale, so it fits.
       fireEvent.pointerMove(edge, { clientX: at - 110 });
       expect(screen.getByRole("option", { name: `${OWN}, 0:00.5` })).toBeInTheDocument();
       expect(zoomOf()).toBe("1");
@@ -1080,7 +1016,6 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       expect(zoomOf()).toBe("4");
       scroller.scrollLeft = 100;
-      // The 10 s clip row is 400 px at 4x, scrolled 100 px: 25 ms a pixel.
       const row = screen.getByRole("listbox", { name: "Clips" });
       spanAt(row, -100, 400);
       const edge = screen.getByRole("option", { name: `${OTHER}, 0:06.0` }).querySelector(".clip-edge.end") as HTMLElement;
@@ -1088,14 +1023,11 @@ describe("RecordingEditor", () => {
       fireEvent.pointerMove(edge, { clientX: 260 });
       fireEvent.pointerUp(edge, { clientX: 260 });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [joined.clips[0], { ...joined.clips[1], endMs: 5000 }] }));
-      // The sequence is 9 s now, at the same 40 px a second: 3.6x, still scrolled 100 px,
-      // so the clip's end stays under the pointer, 360 px along.
       expect(Number(zoomOf())).toBeCloseTo(3.6);
       expect(scroller.scrollLeft).toBe(100);
       const second = screen.getByRole("option", { name: `${OTHER}, 0:05.0` });
       expect(parseFloat(second.style.left) + parseFloat(second.style.width)).toBeCloseTo(100);
 
-      // 350 px along the 9 s sequence's 360 px is 8.75 s, in the second clip.
       spanAt(screen.getByRole("listbox", { name: "Clips" }), -100, 360);
       const first = screen.getByRole("option", { name: `${OWN}, 0:04.0` });
       fireEvent.pointerDown(first, { clientX: 10 });
@@ -1119,17 +1051,14 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // 4x: 400 px for 12 s, with 3 s in view.
       expect(scroller.scrollLeft).toBe(0);
       await userEvent.click(screen.getByRole("button", { name: "Play" }));
       fireEvent.play(video);
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 1.5 });
       act(() => frames.splice(0).forEach((frame) => frame(0)));
-      // Well inside the view, it stays put.
       expect(scroller.scrollLeft).toBe(0);
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 3 });
       act(() => frames.splice(0).forEach((frame) => frame(0)));
-      // Past the edge, the view pages on to put it 10 px in.
       expect(scroller.scrollLeft).toBe(90);
     });
 
@@ -1158,7 +1087,6 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // 4x: 400 px for the 10 s sequence, 40 px a second, with 2.5 s in view.
       expect(scroller.scrollLeft).toBe(0);
       const runFrames = () => act(() => frames.splice(0).forEach((frame) => frame(now)));
       await userEvent.click(screen.getByRole("button", { name: "Play" }));
@@ -1166,13 +1094,11 @@ describe("RecordingEditor", () => {
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 12 });
       Object.defineProperty(video, "paused", { configurable: true, value: true });
       runFrames();
-      // Into the gap at 4 s, 160 px along: paged on to 10 px in.
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:10.0");
       expect(scroller.scrollLeft).toBe(150);
       now = 1000;
       runFrames();
       expect(scroller.scrollLeft).toBe(150);
-      // 6.5 s in the gap is 260 px along, past the view's edge at 240.
       now = 2500;
       runFrames();
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.5 / 0:10.0");
@@ -1184,7 +1110,6 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadJoinedZoom();
       const scroller = layOutTimeline();
-      // A browser keeps the scroll offset within the content less the view; jsdom doesn't.
       let offset = 0;
       const contentWidth = () => {
         const hold = screen.queryByTestId("timeline-hold");
@@ -1199,7 +1124,6 @@ describe("RecordingEditor", () => {
       });
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // 4x: the 10 s clip row is 400 px, 40 px a second, scrolled to its end.
       expect(zoomOf()).toBe("4");
       scroller.scrollLeft = 1000;
       expect(scroller.scrollLeft).toBe(300);
@@ -1207,15 +1131,12 @@ describe("RecordingEditor", () => {
       const edge = screen.getByRole("option", { name: `${OTHER}, 0:06.0` }).querySelector(".clip-edge.end") as HTMLElement;
       fireEvent.pointerDown(edge, { clientX: 100 });
       fireEvent.pointerMove(edge, { clientX: 50 });
-      // 50 px is 1.25 s: the 8.75 s sequence shows at 3.5x, 350 px, but the scroller keeps its width,
-      // so the offset holds and the clip's end is at the pointer, 50 px into the view.
       expect(Number(zoomOf())).toBeCloseTo(3.5);
       expect(scroller.scrollLeft).toBe(300);
       const second = screen.getByRole("option", { name: new RegExp(`^${OTHER}, 0:04`) });
       expect(((parseFloat(second.style.left) + parseFloat(second.style.width)) / 100) * 350 - scroller.scrollLeft).toBeCloseTo(50);
       fireEvent.pointerUp(edge, { clientX: 50 });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [JOINED_ZOOM.clips[0], { ...JOINED_ZOOM.clips[1], endMs: 4750 }] }));
-      // Let go, the scroller is as wide as the sequence again.
       expect(screen.queryByTestId("timeline-hold")).not.toBeInTheDocument();
       expect(scroller.scrollLeft).toBe(250);
     });
@@ -1245,21 +1166,16 @@ describe("RecordingEditor", () => {
       scroller.scrollLeft = 1000;
       fireEvent.scroll(scroller);
       const canvas = () => lane().querySelector("canvas") as HTMLCanvasElement;
-      // 4x, scrolled to the end: the 100 px view and the 12 px of left padding are track.
       expect(canvas().style.width).toBe("112px");
       spanAt(screen.getByRole("listbox", { name: "Clips" }), -300, 400);
       const edge = screen.getByRole("option", { name: `${OTHER}, 0:06.0` }).querySelector(".clip-edge.end") as HTMLElement;
       fireEvent.pointerDown(edge, { clientX: 100 });
       fireEvent.pointerMove(edge, { clientX: 50 });
-      // The 8.75 s sequence is 350 px with the offset held at 300: only 62 px of
-      // the scroller is track, from 288 px, and the lane's bars end there, with the clip.
       expect(scroller.scrollLeft).toBe(300);
       await waitFor(() => expect(canvas().style.width).toBe("62px"));
       expect(canvas()).toHaveAttribute("data-bars", "31");
       fireEvent.pointerUp(edge, { clientX: 50 });
       await waitFor(() => expect(screen.queryByTestId("timeline-hold")).not.toBeInTheDocument());
-      // Let go, the offset clamps to 250 and the view and its left padding are
-      // track again, 5.95 s to 8.75 s, the second clip across all of it.
       expect(scroller.scrollLeft).toBe(250);
       await waitFor(() => expect(canvas().style.width).toBe("112px"));
       expect(canvas()).toHaveAttribute("data-bars", "56");
@@ -1272,10 +1188,8 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-      // 4x: 400 px for 12 s.
       expect(zoomOf()).toBe("4");
       scroller.scrollLeft = 100;
-      // Twice as wide a view shows the same pixels a second at half the multiple of fit.
       Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 224 });
       fireEvent.scroll(scroller);
       expect(zoomOf()).toBe("2");
@@ -1299,7 +1213,6 @@ describe("RecordingEditor", () => {
       expect(zoomOf()).toBe("4");
       scroller.scrollLeft = 100;
       await userEvent.click(preview);
-      // The 9.5 s preview at the same 33.3 px a second is 9.5 / 12 of 4x.
       expect(screen.getByText("2 clips, 0:09.5")).toBeInTheDocument();
       expect(Number(zoomOf())).toBeCloseTo((4 * 9.5) / 12);
       expect(scroller.scrollLeft).toBe(100);
@@ -1318,7 +1231,6 @@ describe("RecordingEditor", () => {
       ],
     };
 
-    /** Loads the opened recording into the video when the sequence starts with it. */
     async function loadJoined(clips = 2): Promise<HTMLVideoElement> {
       const video = await previewVideo(OWN);
       setVideoMetadata(video, 12, 1920, 1080);
@@ -1344,7 +1256,6 @@ describe("RecordingEditor", () => {
       );
       expect(clipOptions()).toHaveLength(2);
       expect(screen.getByText("2 clips, 0:18.0")).toBeInTheDocument();
-      // The trim handles give way to each clip's edges.
       expect(screen.queryByRole("slider", { name: "Trim start" })).not.toBeInTheDocument();
 
       fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
@@ -1419,7 +1330,6 @@ describe("RecordingEditor", () => {
       await loadJoined();
       fireEvent.focus(screen.getByRole("option", { name: `${OWN}, 0:04.0` }));
       fireEvent.keyDown(document.body, { key: "Delete" });
-      // Another recording alone is still a sequence.
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [JOINED.clips[1]] }));
       fireEvent.focus(clipOptions()[0]);
       fireEvent.keyDown(document.body, { key: "Delete" });
@@ -1458,7 +1368,6 @@ describe("RecordingEditor", () => {
       const backend = mockBackend(JOINED);
       render(<RecordingEditor />);
       await loadJoined();
-      // 10 s over 100 px: 100 ms a pixel, kept from when the drag began.
       placeAt(screen.getByRole("listbox", { name: "Clips" }), 100, 26);
       const edge = screen.getByRole("option", { name: `${OTHER}, 0:06.0` }).querySelector(".clip-edge.end") as HTMLElement;
       fireEvent.pointerDown(edge, { clientX: 100 });
@@ -1505,7 +1414,6 @@ describe("RecordingEditor", () => {
       const video = await loadJoined();
       await userEvent.click(screen.getByRole("button", { name: "Play" }));
       fireEvent.play(video);
-      // The video stops on its last frame, short of the clip's 12 s end.
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 11.98 });
       Object.defineProperty(video, "ended", { configurable: true, value: true });
       Object.defineProperty(video, "paused", { configurable: true, value: true });
@@ -1513,7 +1421,6 @@ describe("RecordingEditor", () => {
       fireEvent.ended(video);
       expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
       act(() => frames.splice(0).forEach((frame) => frame(0)));
-      // On to the second clip's start, playing again.
       expect(video.currentTime).toBe(0);
       expect(play).toHaveBeenCalledTimes(2);
       expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
@@ -1558,7 +1465,6 @@ describe("RecordingEditor", () => {
       expect(second).not.toBeVisible();
       expect(second.hasAttribute("crossorigin")).toBe(false);
 
-      // 10 s over 100 px. The first clip keeps source seconds 1–5.
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 100, 26);
       const seekTo = (clientX: number) => {
@@ -1566,7 +1472,6 @@ describe("RecordingEditor", () => {
         fireEvent.pointerUp(track, { clientX });
       };
       seekTo(60);
-      // The first frame still applies the seek if its loadedmetadata was missed.
       setVideoMetadata(second, 6, 720, 720);
       fireEvent.canPlay(second);
       expect(second.currentTime).toBe(2);
@@ -1580,7 +1485,6 @@ describe("RecordingEditor", () => {
         expect(second).not.toBeVisible();
         expect(first.currentTime).toBeCloseTo(2 + offset / 10);
         expect(play.mock.instances[play.mock.instances.length - 1]).toBe(first);
-        // The hidden player is paused and silent.
         expect(pause.mock.instances[pause.mock.instances.length - 1]).toBe(second);
         expect(second.muted).toBe(true);
         expect(first.muted).toBe(false);
@@ -1596,7 +1500,6 @@ describe("RecordingEditor", () => {
         expect(first.muted).toBe(true);
         expect(second.muted).toBe(false);
       }
-      // Each recording kept its one player throughout.
       expect(screen.getByTestId("recording-stage").querySelectorAll("video")).toHaveLength(2);
       expect(fetcher).toHaveBeenCalledTimes(2);
       expect(createObjectURL).toHaveBeenCalledTimes(2);
@@ -1620,7 +1523,6 @@ describe("RecordingEditor", () => {
       const copy = { ...JOINED.clips[1], id: expect.any(String) };
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [...JOINED.clips, copy] }));
       expect(clipOptions()).toHaveLength(3);
-      // The copy is selected, so Ctrl+D copies it again.
       fireEvent.keyDown(document.body, { key: "d", ctrlKey: true });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [...JOINED.clips, copy, copy] }));
       expect(saved(backend)).toHaveLength(2);
@@ -1638,12 +1540,10 @@ describe("RecordingEditor", () => {
       await loadJoined();
       fireEvent.focus(screen.getByRole("option", { name: `${OWN}, 0:04.0` }));
       fireEvent.keyDown(document.body, { key: "Delete", shiftKey: true });
-      // Later clips stay where they were, and zooms keep their recording's time.
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 3, clips: [{ id: expect.any(String), gapMs: 4000 }, JOINED.clips[1]], zooms: [zoom] }));
       const gap = screen.getByRole("option", { name: "Gap, 0:04.0" });
       expect(gap).toHaveAttribute("aria-selected", "true");
       expect(screen.getByText("2 clips, 0:10.0")).toBeInTheDocument();
-      // The last clip that plays a recording cannot be deleted either way.
       fireEvent.focus(screen.getByRole("option", { name: `${OTHER}, 0:06.0` }));
       expect(screen.getByRole("button", { name: "Leave gap" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
@@ -1680,7 +1580,6 @@ describe("RecordingEditor", () => {
       fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 3, clips: [JOINED.clips[0], { id: "g1", gapMs: 1500 }, JOINED.clips[1], third] }));
       expect(screen.getByRole("option", { name: "Gap, 0:01.5" })).toHaveAttribute("aria-selected", "true");
-      // The playhead is at the merged gap's start, after the first clip.
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:13.5");
     });
 
@@ -1716,7 +1615,6 @@ describe("RecordingEditor", () => {
       const first = await loadJoined();
       const second = await previewVideo(OTHER);
       expect(screen.getByRole("listbox", { name: "Video track Video 2" })).toBeInTheDocument();
-      // 10 s over 100 px; Video 2 covers 1 s to 3 s.
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 100, 26);
       const seekTo = (clientX: number) => {
@@ -1747,7 +1645,6 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(lastSaved(backend)).toEqual(JOINED));
       await userEvent.click(screen.getByRole("button", { name: "Undo" }));
       await waitFor(() => expect(screen.getByRole("listbox", { name: "Video track Video 2" })).toBeInTheDocument());
-      // Audio 1 always stays, so it has no Remove.
       expect(screen.queryByRole("button", { name: "Remove Audio 1" })).not.toBeInTheDocument();
     });
 
@@ -1763,7 +1660,6 @@ describe("RecordingEditor", () => {
       expect(sound).toHaveAttribute("aria-selected", "false");
       expect(sound).toHaveAttribute("aria-disabled", "true");
 
-      // A Video 1 clip selected before the lock can't be moved once it is on.
       const picture = screen.getByRole("option", { name: `${OTHER}, 0:06.0` });
       fireEvent.focus(picture);
       expect(picture).toHaveAttribute("aria-selected", "true");
@@ -1773,7 +1669,6 @@ describe("RecordingEditor", () => {
       fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
       expect(picture).toHaveAttribute("aria-selected", "false");
       expect(saved(backend)).toHaveLength(count);
-      // Nor can a Video 1 clip be selected while it is locked.
       const first = screen.getByRole("option", { name: `${OWN}, 0:04.0` });
       fireEvent.pointerDown(first, { clientX: 0 });
       fireEvent.pointerUp(first, { clientX: 0 });
@@ -1802,12 +1697,10 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("menuitem", { name: "Add video track" }));
       const add = screen.getByRole("button", { name: "Recording" });
       await waitFor(() => expect(add).toHaveAttribute("title", expect.stringContaining("on Video 2")));
-      // Clicking the track's name lets it go, and clicking again chooses it.
       await userEvent.click(screen.getByText("Video 2"));
       expect(add).toHaveAttribute("title", expect.stringContaining("after the clip under the playhead"));
       await userEvent.click(screen.getByText("Video 2"));
       expect(add).toHaveAttribute("title", expect.stringContaining("on Video 2"));
-      // 10 s over 100 px: the playhead goes to 2 s.
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 100, 26);
       fireEvent.pointerDown(track, { clientX: 20 });
@@ -1820,7 +1713,6 @@ describe("RecordingEditor", () => {
       const [placed] = saved.tracks[0].clips;
       expect(placed).toMatchObject({ source: OTHER, startMs: 0, endMs: 6000, atMs: 2000 });
       expect(saved.tracks[3].clips).toEqual([expect.objectContaining({ source: OTHER, atMs: 2000, link: placed.link })]);
-      // Video 1 is untouched.
       expect(clipOptions()).toHaveLength(2);
     });
 
@@ -1836,14 +1728,12 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const first = await loadJoined(1);
       const second = await previewVideo(OTHER);
-      // The timeline runs to the end of the overlay, 6 s.
       await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("/ 0:06.0"));
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 60, 26);
       fireEvent.pointerDown(track, { clientX: 10 });
       fireEvent.pointerUp(track, { clientX: 10 });
       expect(first).toBeVisible();
-      // A paused media time update reports the overlay's source time, not timeline time.
       fireEvent.pointerDown(track, { clientX: 35 });
       fireEvent.pointerUp(track, { clientX: 35 });
       await waitFor(() => expect(second).toBeVisible());
@@ -1851,7 +1741,6 @@ describe("RecordingEditor", () => {
       fireEvent.timeUpdate(second);
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.5 / 0:06.0");
       expect(second).toBeVisible();
-      // At 5 s only Video 2 has a clip: it shows, and Split cuts it.
       fireEvent.pointerDown(track, { clientX: 50 });
       fireEvent.pointerUp(track, { clientX: 50 });
       await waitFor(() => expect(second).toBeVisible());
@@ -1877,7 +1766,6 @@ describe("RecordingEditor", () => {
       });
       render(<RecordingEditor />);
       const video = await loadVideo();
-      // 12 s over 120 px: the playhead goes to 5 s of the recording, 3 s into its trim.
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 120, 26);
       fireEvent.pointerDown(track, { clientX: 50 });
@@ -1887,7 +1775,6 @@ describe("RecordingEditor", () => {
       picked = OTHER_PATH;
       await userEvent.click(screen.getByRole("button", { name: "Recording" }));
       await waitFor(() => expect((lastSaved(backend) as { tracks: { clips: { atMs: number }[] }[] }).tracks[0].clips).toEqual([expect.objectContaining({ source: OTHER, atMs: 3000 })]));
-      // Now on the sequence's time: the playhead is where the new clip starts.
       await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.0 /"));
 
       await userEvent.click(screen.getByRole("button", { name: "Undo" }));
@@ -2140,12 +2027,10 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const first = await loadJoined();
       const second = await previewVideo(OTHER);
-      // 10 s over 100 px. The zoom is on the opened recording's 2 s to 4.5 s, 1 s to 3.5 s on the timeline.
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 100, 26);
       fireEvent.pointerDown(track, { clientX: 15 });
       fireEvent.pointerUp(track, { clientX: 15 });
-      // Video 2's recording shows, unzoomed, as the export gives it.
       await waitFor(() => expect(second).toBeVisible());
       expect(second.style.transform).toBe("none");
       fireEvent.pointerDown(track, { clientX: 32 });
@@ -2165,7 +2050,6 @@ describe("RecordingEditor", () => {
       });
       render(<RecordingEditor />);
       const first = await loadJoined();
-      // Deleting the 4 s first clip shifts Video 2 back to 0, where the playhead goes.
       fireEvent.focus(screen.getByRole("option", { name: `${OWN}, 0:04.0` }));
       fireEvent.keyDown(document.body, { key: "Delete" });
       await waitFor(() => expect(clipOptions()).toHaveLength(1));
@@ -2183,7 +2067,6 @@ describe("RecordingEditor", () => {
       });
       render(<RecordingEditor />);
       await loadJoined();
-      // The timeline runs 12 s, to the end of Video 2; 120 px.
       await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("/ 0:12.0"));
       placeAt(screen.getByRole("listbox", { name: "Audio track Audio 1" }), 120, 20);
       const sound = screen.getByRole("option", { name: `${OTHER}, 0:01.0 at 0:00.0` });
@@ -2208,7 +2091,6 @@ describe("RecordingEditor", () => {
       const rowOf = (name: string) => screen.getByRole("listbox", { name: `Video track ${name}` }).closest(".track-row") as HTMLElement;
       vi.spyOn(rowOf("Video 3"), "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, x: 0, y: 0, width: 100, height: 20, right: 100, bottom: 20, toJSON: () => ({}) } as DOMRect);
       vi.spyOn(rowOf("Video 2"), "getBoundingClientRect").mockReturnValue({ left: 0, top: 20, x: 0, y: 20, width: 100, height: 20, right: 100, bottom: 40, toJSON: () => ({}) } as DOMRect);
-      // 10 s over 100 px.
       placeAt(screen.getByRole("listbox", { name: "Video track Video 2" }), 100, 20);
       const clip = screen.getByRole("option", { name: `${OTHER}, 0:02.0 at 0:01.0` });
       fireEvent.pointerDown(clip, { clientX: 10, clientY: 30 });
@@ -2259,7 +2141,6 @@ describe("RecordingEditor", () => {
       placeAt(screen.getByTestId("timeline-track"), 1200, 20);
       fireEvent.pointerDown(screen.getByTestId("timeline-track"), { clientX: 300 });
       fireEvent.pointerUp(screen.getByTestId("timeline-track"), { clientX: 300 });
-      // At 3 s of the recording, 2 s past the trim's start, its sound plays from its own 3 s.
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
       });
@@ -2306,7 +2187,6 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(screen.getByRole("slider", { name: "Trim start" })).toHaveAttribute("aria-valuenow", "1000"));
       const after = lastSaved(backend) as { tracks: { clips: Record<string, unknown>[] }[] };
       expect(after.tracks[0].clips[0]).toMatchObject({ startMs: 1000, endMs: 12_000 });
-      // The sound still plays its first moment 0.5 s after the picture's, now cut where the trim is.
       expect(after.tracks[1].clips[0]).toMatchObject({ startMs: 500, endMs: 12_000, atMs: 0 });
     });
 
@@ -2314,7 +2194,6 @@ describe("RecordingEditor", () => {
       mockBackend(withTracks(JOINED.clips, [{ id: "s", source: OTHER, startMs: 0, endMs: 6000, atMs: 6000 }]));
       render(<RecordingEditor />);
       await loadJoined();
-      // The timeline is 10 s; the sound runs from 6 s to 12 s.
       const sound = screen.getByRole("option", { name: `${OTHER}, 0:06.0 at 0:06.0` });
       expect(sound.style.left).toBe("60%");
       expect(sound.style.width).toBe("40%");
@@ -2330,7 +2209,6 @@ describe("RecordingEditor", () => {
       placeAt(screen.getByRole("listbox", { name: "Audio track Audio 1" }), 1000, 22);
       fireEvent.pointerDown(sound, { clientX: 1000 });
       expect(sound).toHaveAttribute("aria-selected", "true");
-      // Dragged further right, it stays just inside the 10 s timeline.
       fireEvent.pointerMove(sound, { clientX: 1100 });
       fireEvent.pointerUp(sound, { clientX: 1100 });
       await waitFor(() => expect((lastSaved(backend) as { tracks: { clips: { atMs: number }[] }[] }).tracks[1].clips[0].atMs).toBe(9900));
@@ -2345,7 +2223,6 @@ describe("RecordingEditor", () => {
       );
       render(<RecordingEditor />);
       await loadVideo();
-      // The timeline shows all 12 s; the output ends at the 8 s trim.
       placeAt(screen.getByRole("listbox", { name: "Audio track Audio 1" }), 1200, 22);
       const sound = screen.getByRole("option", { name: `${OWN}, 0:08.0 at 0:00.0` });
       fireEvent.pointerDown(sound, { clientX: 0 });
@@ -2383,7 +2260,6 @@ describe("RecordingEditor", () => {
       expect((plan as { audio: unknown }).audio).toEqual([{ source: OTHER, startMs: 0, endMs: 6000, atMs: 4500 }]);
     });
 
-    /** A `TRACKS_VERSION` sidecar: Video 1 holding `main`, and Audio 1 named `name` holding `sound`. */
     const withTracks = (main: unknown[], sound: unknown[], name = "Audio 1") =>
       ({
         version: TRACKS_VERSION,
@@ -2488,7 +2364,6 @@ describe("RecordingEditor", () => {
       expect(screen.getByRole("button", { name: "Unlock Voice" })).toHaveAttribute("aria-pressed", "true");
     });
 
-    /** Reopened after the second recording's picture was replaced by a gap. */
     const SOUND_OVER_GAP = {
       version: TRACKS_VERSION,
       tracks: [
@@ -2558,7 +2433,6 @@ describe("RecordingEditor", () => {
         [OTHER, 0, 3000],
         [OTHER, 3000, 6000],
       ]);
-      // Its sound split with it.
       expect(within(screen.getByRole("listbox", { name: "Audio track Audio 1" })).getAllByRole("option")).toHaveLength(2);
     });
 
@@ -2575,7 +2449,6 @@ describe("RecordingEditor", () => {
       const { plan } = await exportCall(backend);
       const entries = (plan as { clips: Record<string, unknown>[] }).clips;
       expect(entries).toHaveLength(3);
-      // The sound is still each clip's own, so it is joined as before tracks.
       expect(plan).not.toHaveProperty("audio");
       expect(entries[0]).toMatchObject({ source: OWN, startMs: 1000, endMs: 5000 });
       expect(entries[1]).toEqual({ gapMs: 1500 });
@@ -2607,7 +2480,6 @@ describe("RecordingEditor", () => {
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 12 });
       Object.defineProperty(video, "paused", { configurable: true, value: true });
       runFrames();
-      // Into the gap: the video waits, hidden and paused, and the playhead runs on.
       expect(screen.getByTestId("recording-fit")).toHaveAttribute("data-gap", "true");
       expect(pause).toHaveBeenCalled();
       fireEvent.pause(video);
@@ -2619,7 +2491,6 @@ describe("RecordingEditor", () => {
       expect(play).toHaveBeenCalledTimes(1);
       now = 1100;
       runFrames();
-      // On to the next clip, playing its recording from its start.
       expect(screen.getByTestId("recording-fit")).not.toHaveAttribute("data-gap");
       expect(video.currentTime).toBe(0);
       expect(play).toHaveBeenCalledTimes(2);
@@ -2637,7 +2508,6 @@ describe("RecordingEditor", () => {
 
   describe("Suggest edits", () => {
     const PAUSE = { startMs: 3000, endMs: 6000 };
-    /** The opened recording's 1–5 s, then the other recording's 0–6 s. */
     const JOINED_TWO = {
       version: 2,
       clips: [
@@ -2726,7 +2596,6 @@ describe("RecordingEditor", () => {
       expect(screen.queryByLabelText("Original audio")).not.toBeInTheDocument();
     });
 
-    /** One recording, 0 to 12 s, its sound on Audio 1 named `name`, `linked` to it or not. */
     const ownTracks = (linked: boolean, name = "Audio 1", locked = false): Value => ({
       version: TRACKS_VERSION,
       tracks: [
@@ -2780,13 +2649,11 @@ describe("RecordingEditor", () => {
       expect(await screen.findByText(skipped)).toBeInTheDocument();
       expect(within(screen.getByRole("listbox", { name: "Audio track Audio 1" })).getAllByRole("option")).toHaveLength(1);
       fireEvent.play(video);
-      // Uncut, it plays on through the pause, past where a cut's preview would stop.
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 5.5 });
       runFrames();
       runFrames();
       expect(screen.getByText(skipped)).toBeInTheDocument();
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.5 / 0:12.0");
-      // 2 s after the pause it stops, where the playhead stays.
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 7.8 });
       runFrames();
       runFrames();
@@ -2824,7 +2691,6 @@ describe("RecordingEditor", () => {
     });
 
     it("follows the pointer in a silent demonstration", async () => {
-      // The pointer as recorded comes with the pauses, not the smoothed path the zooms follow.
       const points: [number, number][] = Array.from({ length: 720 }, (_, index) => (index >= 120 && index < 420 ? [0.5, 0.5] : [(index % 2) * 0.5, 0.2]));
       heard = { sound: "silent", pauses: [], canClean: false, pointer: { fps: 60, points } };
       mockBackend();
@@ -2835,7 +2701,6 @@ describe("RecordingEditor", () => {
       expect(list).toHaveTextContent("Pointer idle");
       expect(screen.getByText("This recording has no sound.")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Original" })).not.toBeInTheDocument();
-      // Its cuts come from the pointer, which no threshold changes.
       expect(screen.getByRole("slider", { name: "Threshold" })).toBeDisabled();
       expect(screen.getByRole("slider", { name: "Minimum cut" })).toBeEnabled();
     });
@@ -2862,7 +2727,6 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Suggest edits" }));
       await userEvent.click(await screen.findByRole("button", { name: "Preview" }));
       expect(screen.getByText("2 clips, 0:09.5")).toBeInTheDocument();
-      // The playhead is inside the first previewed clip, where S would split it.
       fireEvent.keyDown(document.body, { key: "s" });
       expect(saved(backend)).toEqual([]);
       expect(screen.getByText("Stop the preview or apply the suggested cuts before editing.")).toBeInTheDocument();
@@ -2930,12 +2794,10 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Suggest edits" }));
       await userEvent.click(await screen.findByRole("button", { name: "Original" }));
       expect(await screen.findByLabelText("Original audio")).toBeInTheDocument();
-      // Choosing the second cut stops the first one's sound.
       await userEvent.click(screen.getByRole("button", { name: "Listen around 0:08.2–0:09.7" }));
       expect(screen.queryByLabelText("Original audio")).not.toBeInTheDocument();
       expect(backend.calls.filter((call) => call.cmd === "recording_audition")).toHaveLength(1);
 
-      // A sound still being prepared for the first cut never plays for the second.
       let release: (bytes: ArrayBuffer) => void = () => undefined;
       auditioned = () => new Promise<ArrayBuffer>((resolve) => (release = resolve));
       await userEvent.click(screen.getByRole("button", { name: "Listen around 0:03.2–0:05.7" }));
@@ -2957,7 +2819,6 @@ describe("RecordingEditor", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("ffmpeg is not ready yet");
     });
 
-    /** The thresholds `recording_pauses` was asked to listen at, in order. */
     const thresholds = (backend: Backend) => backend.calls.filter((call) => call.cmd === "recording_pauses").map((call) => (call.payload as { noiseDb: number }).noiseDb);
 
     it("starts the tuning from the usual values and recomputes the cuts at once, without listening again", async () => {
@@ -2975,7 +2836,6 @@ describe("RecordingEditor", () => {
       fireEvent.change(screen.getByRole("slider", { name: "Keep padding" }), { target: { value: "500" } });
       expect(screen.getByRole("button", { name: "Listen around 0:03.5–0:05.5" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Apply 1 cut (0:02.0)" })).toBeInTheDocument();
-      // The cut is now 2 s long, shorter than the Minimum cut.
       fireEvent.change(screen.getByRole("slider", { name: "Minimum cut" }), { target: { value: "2500" } });
       expect(screen.getByText("No pauses long enough to cut were found.")).toBeInTheDocument();
       expect(screen.getByText("2.5 s")).toBeInTheDocument();
@@ -3006,7 +2866,6 @@ describe("RecordingEditor", () => {
       await screen.findByRole("button", { name: "Listen around 0:03.2–0:05.7" });
       const threshold = screen.getByRole("slider", { name: "Threshold" });
 
-      // Not on every step while it moves: only once it is let go.
       fireEvent.change(threshold, { target: { value: "-50" } });
       expect(screen.getByText("-50 dB")).toBeInTheDocument();
       expect(thresholds(backend)).toEqual([-40]);
@@ -3015,7 +2874,6 @@ describe("RecordingEditor", () => {
       expect(screen.getByText("Listening for pauses…")).toBeInTheDocument();
       expect(screen.queryByRole("list", { name: "Proposed cuts" })).not.toBeInTheDocument();
 
-      // Moved on before -50 dB was heard: its answer comes back too late to count.
       fireEvent.change(threshold, { target: { value: "-30" } });
       fireEvent.keyUp(threshold, { key: "ArrowRight" });
       await waitFor(() => expect(thresholds(backend)).toEqual([-40, -50, -30]));
@@ -3026,7 +2884,6 @@ describe("RecordingEditor", () => {
       expect(screen.queryByRole("button", { name: "Listen around 0:03.2–0:05.7" })).not.toBeInTheDocument();
       expect(screen.queryByText("Listening for pauses…")).not.toBeInTheDocument();
 
-      // Back to a threshold already heard: no need to listen again. The dropped one is listened to afresh.
       fireEvent.change(threshold, { target: { value: "-40" } });
       fireEvent.pointerUp(threshold);
       expect(await screen.findByRole("button", { name: "Listen around 0:03.2–0:05.7" })).toBeInTheDocument();
@@ -3052,7 +2909,6 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Suggest edits" }));
       await userEvent.click(await screen.findByRole("button", { name: "Preview 0:03.2–0:05.7" }));
 
-      // Only this cut, not the other ticked one: 12 s less its 2.5 s, from 2 s before it.
       expect(screen.getByText("2 clips, 0:09.5")).toBeInTheDocument();
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.2 / 0:09.5");
       expect(video.currentTime).toBe(1.25);
@@ -3061,18 +2917,15 @@ describe("RecordingEditor", () => {
       expect(screen.getByText("Previewing one cut.")).toBeInTheDocument();
 
       fireEvent.play(video);
-      // Through the cut: the pause is skipped.
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 3.25 });
       runFrames();
       expect(video.currentTime).toBe(5.75);
-      // 2 s after the cut, the preview ends on its own.
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 7.8 });
       runFrames();
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.3 / 0:09.5");
       runFrames();
       expect(pause).toHaveBeenCalled();
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
-      // Where it stopped, 2 s after the cut, in the recording as saved.
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.7 / 0:12.0");
       expect(screen.getByRole("button", { name: "Preview 0:03.2–0:05.7" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
@@ -3095,7 +2948,6 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Stop preview of 0:03.2–0:05.7" }));
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Preview 0:03.2–0:05.7" })).toBeInTheDocument();
-      // The sequence as saved does not play on.
       expect(pause).toHaveBeenCalled();
       expect(screen.getByRole("button", { name: "Play" })).toBeInTheDocument();
     });
@@ -3128,7 +2980,6 @@ describe("RecordingEditor", () => {
       const first = await screen.findByRole("button", { name: "Proposed cut 0:03.2–0:05.7" });
       expect(first).toHaveAttribute("data-chosen", "true");
       expect(first).toHaveAttribute("data-focus", "true");
-      // Lined up with the recording's own timeline.
       expect(first.style.left).toBe(`${(3250 / 12_000) * 100}%`);
       expect(first.style.width).toBe(`${(2500 / 12_000) * 100}%`);
       expect(screen.getByRole("listbox", { name: "Clips" })).toBeInTheDocument();
@@ -3143,7 +2994,6 @@ describe("RecordingEditor", () => {
       expect(second).toHaveAttribute("data-focus", "true");
       expect(first).not.toHaveAttribute("data-focus");
 
-      // Not over a preview, which already leaves the cuts out, nor once the panel closes.
       await userEvent.click(screen.getByRole("button", { name: "Preview" }));
       expect(screen.queryByRole("button", { name: /^Proposed cut/ })).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Stop preview" }));
@@ -3154,7 +3004,6 @@ describe("RecordingEditor", () => {
     });
 
     it("ends a cut's own preview when the sequence runs out before 2 s after the cut", async () => {
-      // 950 ms of the recording are left after this cut.
       heard = { sound: "microphone", pauses: [{ startMs: 8000, endMs: 11_300 }], canClean: true, pointer: null };
       const frames: FrameRequestCallback[] = [];
       vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -3198,7 +3047,6 @@ describe("RecordingEditor", () => {
       expect(screen.getByRole("button", { name: "Proposed cut 0:03.2–0:05.7" })).toBeInTheDocument();
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
       expect(saved(backend)).toEqual([]);
-      // Trimming stays on the timeline's handles.
       expect(screen.getByRole("slider", { name: "Trim end" })).toBeVisible();
     });
 
@@ -3219,7 +3067,6 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Suggest edits" }));
       fireEvent.change(await screen.findByRole("slider", { name: "Keep padding" }), { target: { value: "0" } });
       await userEvent.click(screen.getByRole("button", { name: "Preview 0:00.0–0:02.0" }));
-      // One clip is left, which plays in the recording's own time.
       expect(screen.getByText("Clip 0:10.0")).toBeInTheDocument();
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:12.0");
       expect(video.currentTime).toBe(2);
@@ -3266,7 +3113,6 @@ describe("RecordingEditor", () => {
       Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 5.8 });
       runFrames();
       runFrames();
-      // 2 s after the cut on the second copy, not the first.
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:11.7 / 0:12.0");
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
     });
@@ -3284,7 +3130,6 @@ describe("RecordingEditor", () => {
       const second = await previewVideo(OTHER);
       await userEvent.click(screen.getByRole("button", { name: "Suggest edits" }));
       await userEvent.click(await screen.findByRole("button", { name: "Preview" }));
-      // The preview is 2.25 s of the first recording, then 6 s of the second, over 100 px.
       expect(screen.getByLabelText("Time")).toHaveTextContent("/ 0:08.2");
       const track = screen.getByTestId("timeline-track");
       placeAt(track, 100, 26);
@@ -3295,7 +3140,6 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Play" }));
       fireEvent.play(second);
       const played = play.mock.calls.length;
-      // Stopping puts the playhead back in the first recording, which then loads.
       await userEvent.click(screen.getByRole("button", { name: "Stop preview" }));
       fireEvent.canPlay(first);
       expect(play.mock.calls.length).toBe(played);
@@ -3307,7 +3151,6 @@ describe("RecordingEditor", () => {
     const lanes = () => screen.queryAllByRole("group", { name: / waveform$/ }).map((lane) => lane.getAttribute("aria-label"));
     const lane = (name: string) => screen.getByRole("group", { name: `${name} waveform` });
     const waveformCalls = (backend: Backend) => backend.calls.filter((call) => call.cmd === "recording_waveform").map((call) => call.payload);
-    /** Gives the timeline a 100 px track in view and reports it to the lanes. */
     function layOutTimeline() {
       const scroller = screen.getByTestId("timeline-scroll");
       Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 124 });
@@ -3332,7 +3175,6 @@ describe("RecordingEditor", () => {
         ]),
       );
       expect(waveformCalls(backend)).toHaveLength(2);
-      // 12 s across 100 px: a bar every 2 px.
       expect(lane("Microphone").querySelector("canvas")).toHaveAttribute("data-bars", "50");
     });
 
@@ -3353,7 +3195,6 @@ describe("RecordingEditor", () => {
       await loadVideo();
       layOutTimeline();
       await waitFor(() => expect(lane("Microphone")).toHaveAttribute("data-state", "ready"));
-      // 12 s across 100 px, the sound only over its second half: 25 bars, not 50.
       expect(lane("Microphone").querySelector("canvas")).toHaveAttribute("data-bars", "25");
     });
 
@@ -3390,7 +3231,6 @@ describe("RecordingEditor", () => {
       fireEvent.pointerUp(track, { clientX: 50 });
       await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent(/^0:06/));
       expect(draws()).toBe(before);
-      // Taller lanes are drawn again.
       fireEvent.keyDown(screen.getByRole("separator", { name: "Waveform height" }), { key: "ArrowDown" });
       expect(draws()).toBe(before + 1);
     });
@@ -3402,19 +3242,15 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       const canvas = () => lane("Microphone").querySelector("canvas") as HTMLCanvasElement;
       await waitFor(() => expect(lane("Microphone")).toHaveAttribute("data-state", "ready"));
-      // Fitted, the 100 px track is all there is.
       expect(canvas().style.width).toBe("100px");
       await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
       expect(screen.getByTestId("timeline-content").dataset.zoom).toBe("2");
-      // 2x, unscrolled: the track runs on under the right padding, to 112 px.
       await waitFor(() => expect(canvas().style.width).toBe("112px"));
       expect(canvas()).toHaveAttribute("data-bars", "56");
-      // Scrolled mid-way, under both paddings: all 124 px of the scroller.
       scroller.scrollLeft = 50;
       fireEvent.scroll(scroller);
       await waitFor(() => expect(canvas().style.width).toBe("124px"));
       expect(canvas()).toHaveAttribute("data-bars", "62");
-      // At the end, under the left padding only.
       scroller.scrollLeft = 100;
       fireEvent.scroll(scroller);
       await waitFor(() => expect(canvas().style.width).toBe("112px"));
@@ -3468,8 +3304,6 @@ describe("RecordingEditor", () => {
           { fileName: OTHER, audio: 0 },
         ]),
       );
-      // 11.5 s across 100 px. The microphone is the first 4 s only (to
-      // 34.8 px); the mixed sound starts after the 1.5 s gap, at 47.8 px.
       expect(lane("Microphone").querySelector("canvas")).toHaveAttribute("data-bars", "18");
       expect(lane("Mixed sound").querySelector("canvas")).toHaveAttribute("data-bars", "27");
     });
@@ -3495,7 +3329,6 @@ describe("RecordingEditor", () => {
       const status = await within(lane("Microphone")).findByText("Waveform unavailable");
       expect(status).toHaveAttribute("title", "ffmpeg could not read the sound");
       expect(lane("Microphone")).toHaveAttribute("data-state", "failed");
-      // Beside the lane's name, in the part of the lane kept in view, not at its far end.
       expect(status.parentElement).toBe(within(lane("Microphone")).getByText("Microphone").parentElement);
       expect(status.closest(".waveform-view")).not.toBeNull();
     });
@@ -3532,7 +3365,6 @@ describe("RecordingEditor", () => {
       fireEvent.pointerMove(separator, { clientY: 170, pointerId: 1 });
       fireEvent.pointerUp(separator, { clientY: 170, pointerId: 1 });
       expect(heights()).toEqual(["90px", "90px"]);
-      // Moving after letting go changes nothing.
       fireEvent.pointerMove(separator, { clientY: 100, pointerId: 1 });
       expect(separator).toHaveAttribute("aria-valuenow", "90");
     });
@@ -3553,7 +3385,6 @@ describe("RecordingEditor", () => {
       { id: "a", source: OWN, startMs: 1000, endMs: 5000 },
       { id: "b", source: OTHER, startMs: 0, endMs: 6000 },
     ];
-    /** One recording in two clips: source seconds 1–5, then 2–6. */
     const TWICE = [
       { id: "a", source: OWN, startMs: 1000, endMs: 5000 },
       { id: "c", source: OWN, startMs: 2000, endMs: 6000 },
@@ -3591,7 +3422,6 @@ describe("RecordingEditor", () => {
         }),
       );
       expect(backend.calls.filter(({ cmd }) => cmd === "recording_transcribe").map(({ payload }) => payload)).toEqual([{ source: OWN }, { source: OTHER }]);
-      // Each shows on its clip: the opened recording's from 0.5 s, the other's from 4.5 s.
       expect(screen.getAllByTestId("caption-cue").map((cue) => cue.getAttribute("aria-label"))).toEqual([
         "Caption “Hello there”, 0:00.5 to 0:02.0",
         "Caption “Second take”, 0:04.5 to 0:06.0",
@@ -3643,7 +3473,6 @@ describe("RecordingEditor", () => {
       await userEvent.click(screen.getByRole("button", { name: "Transcribe" }));
       await waitFor(() => expect(heldTranscribe[OWN]).toBeDefined());
       await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      // The backend had already finished this recording, so the cancel missed it.
       await act(async () => heldTranscribe[OWN].resolve(said("Hello there", 1500, 3000)));
       await waitFor(() => expect(screen.getByRole("dialog", { name: "Captions" })).toHaveTextContent("Transcribing cancelled"));
       expect(backend.calls.filter(({ cmd }) => cmd === "recording_transcribe").map(({ payload }) => payload)).toEqual([{ source: OWN }]);
@@ -3671,12 +3500,10 @@ describe("RecordingEditor", () => {
     });
 
     it("moves and resizes a clipped showing without losing its hidden part", async () => {
-      // In the second copy (source 2–6 s at 4–8 s) the cue at source 1.5–3 s shows clipped, at 4–5 s.
       const cue = { id: "q", startMs: 1500, endMs: 3000, text: "Hello" };
       const backend = mockBackend({ version: CAPTIONS_VERSION, clips: TWICE, captions: { burnIn: true, cues: [cue] } });
       render(<RecordingEditor />);
       await loadSequence();
-      // 8 s over 80 px: 100 ms a pixel.
       const track = screen.getByTestId("caption-track");
       placeAt(track, 80, 26);
       const second = () => screen.getAllByTestId("caption-cue")[1];
@@ -3710,7 +3537,6 @@ describe("RecordingEditor", () => {
       const backend = mockBackend({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [a, b] } });
       render(<RecordingEditor />);
       await loadVideo();
-      // 100 ms a pixel.
       placeAt(screen.getByTestId("caption-track"), 120, 26);
       const startOfB = screen.getAllByTestId("caption-edge-start")[1];
       fireEvent.pointerDown(startOfB, { clientX: 30 });
@@ -3736,7 +3562,6 @@ describe("RecordingEditor", () => {
       const backend = mockBackend({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [cue] } });
       render(<RecordingEditor />);
       await loadVideo();
-      // 100 ms a pixel.
       const track = screen.getByTestId("caption-track");
       placeAt(track, 120, 26);
       const segment = screen.getByTestId("caption-cue");
@@ -3769,7 +3594,6 @@ describe("RecordingEditor", () => {
         "Caption “Hello”, 0:04.5 to 0:05.5",
       ]);
       expect(screen.queryByTestId("caption-preview")).not.toBeInTheDocument();
-      // 8 s over 80 px.
       const timeline = screen.getByTestId("timeline-track");
       placeAt(timeline, 80, 26);
       fireEvent.pointerDown(timeline, { clientX: 50 });

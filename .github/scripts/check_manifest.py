@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Check that an immutable release can update every supported platform."""
 
 import json
 import sys

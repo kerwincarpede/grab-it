@@ -1,9 +1,3 @@
-//! X11 MIT-SHM capture benchmarks:
-//! - Headless BGRX-to-RGBA ZPixmap decode at 1920×1080 (runs everywhere on Linux).
-//! - Live X11 monitor freeze (MIT-SHM against xcap) and 1080p recording grab
-//!   (MIT-SHM against the plain `GetImage` reader) when `DISPLAY` is available
-//!   (for example under `xvfb-run -a -s "-screen 0 1920x1080x24"`).
-
 use criterion::{Criterion, criterion_group, criterion_main};
 
 #[cfg(target_os = "linux")]
@@ -15,8 +9,6 @@ fn x11_shm(c: &mut Criterion) {
         monitors, open_frames, open_without_shm,
     };
 
-    // Synthetic 1920×1080 BGRX buffer: benchmarks the pixel decode path even
-    // without an X11 display (e.g. headless CI runners).
     let bgrx = vec![0x7fu8; 1920 * 1080 * 4];
     let layout = PixelLayout {
         bits_per_pixel: 32,
@@ -33,7 +25,6 @@ fn x11_shm(c: &mut Criterion) {
     });
     decode_group.finish();
 
-    // Live X11 comparison when running against an X server (e.g. Xvfb).
     let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
         && !std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
     if !has_x11 {
@@ -65,7 +56,6 @@ fn x11_shm(c: &mut Criterion) {
     let mut get_image_source =
         open_without_shm(primary, region, false).expect("open GetImage source");
 
-    // Recording grabs frames in their native pixel order (`grab_native`).
     let mut grab_group = c.benchmark_group("x11_region_grab_1080p");
     grab_group.bench_function("mit_shm", |b| {
         b.iter(|| shm_source.grab_native(None).expect("MIT-SHM region grab"))

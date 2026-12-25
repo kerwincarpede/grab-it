@@ -1,19 +1,3 @@
-//! Step capture: every click while it runs saves the window under the
-//! pointer as a normal capture, with a numbered step badge where the click
-//! landed, and adds it to a guide. Stopping opens the Guide window.
-//!
-//! The guide is `<save folder>/guides/Grab-it Guide <time>.guide.json`:
-//! `{version: 1, steps: [{capture, description}]}` in step order, where
-//! `capture` is the PNG's path from the save folder. Each capture's
-//! annotations sidecar holds one `step` shape whose `number` is the step's
-//! place in the guide; reordering or deleting steps rewrites those numbers.
-//!
-//! The frame is taken when the button goes down, so it shows the screen
-//! before the click. A click within [`REPEAT_DISTANCE`] of the last step in
-//! the same window, on a frame that barely changed, adds nothing; nor does
-//! the second click of a double click. Clicks come from rdev's listener
-//! (input.rs), which Wayland does not allow.
-
 use std::{
     collections::VecDeque,
     fs,
@@ -47,61 +31,29 @@ use crate::{
     screen, tray, windows,
 };
 
-/// The folder in the save folder that holds the guides.
 pub const GUIDES_DIR: &str = "guides";
-/// A guide file's name ends in this.
 pub const GUIDE_SUFFIX: &str = ".guide.json";
-/// Emitted to the Guide window when a step's description arrives from the
-/// AI, with the guide's path.
 pub const GUIDE_CHANGED_EVENT: &str = "guide-changed";
 
-/// How often the session looks for new clicks.
 const POLL: Duration = Duration::from_millis(10);
-/// A window smaller than this, in points, is captured with its monitor so
-/// the step has some context.
 const SMALL_WINDOW: (f64, f64) = (400.0, 300.0);
-/// A click this close to the last step's marker, in image pixels, may be a
-/// repeat of it.
 const REPEAT_DISTANCE: f64 = 24.0;
-/// ...and is one when the 64x64 grey frames differ by less than this share.
 const REPEAT_DIFFERENCE: f64 = 0.01;
-/// The side of the grey frames compared.
 const THUMB_SIDE: u32 = 64;
-/// A second click this soon and this close is a double click: one step.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_DISTANCE: f64 = 4.0;
-/// The badge's colour and radius in points: the editor's first colour and
-/// default step size.
 const STEP_COLOR: &str = "#e5484d";
 const STEP_RADIUS: f64 = 20.0;
-/// How many of the clicks that stop a step capture from the tray or the
-/// hub land outside Grab-it, so are taken as steps before the stop is
-/// seen, when they cannot be told apart by what they hit. Windows: none
-/// by count; its stopping clicks are the ones on the taskbar or the tray's
-/// overflow flyout (see [`kept_at_stop`]), and the menu and the hub are
-/// Grab-it's own. macOS: none, since the status item, its menu and the hub
-/// are all Grab-it's, and a click on the status item that the window list
-/// misses is skipped by the icon's hover (see [`tray::pointer_over_icon`]),
-/// as is any click on the tray icon where it reports hover. Linux: the
-/// click on the icon and the one on the menu item, both shown by the
-/// panel's tray host, which reports no hover.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const STOP_CLICKS_OUTSIDE: usize = 2;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const STOP_CLICKS_OUTSIDE: usize = 0;
-/// How many of the latest steps wait for a later click, or the stop, to
-/// say whether they were stopping clicks. Windows: the chevron on the
-/// taskbar and the icon in the overflow flyout.
 #[cfg(target_os = "windows")]
 const HELD_STEPS: usize = 2;
 #[cfg(not(target_os = "windows"))]
 const HELD_STEPS: usize = STOP_CLICKS_OUTSIDE;
-/// A step is taken for one of those clicks only when it was clicked this
-/// soon before the stop: an older one is the user's.
 const STOP_GESTURE: Duration = Duration::from_secs(15);
-/// How long the AI may take over one step's description.
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
-/// The longest description kept from the AI.
 const MAX_DESCRIPTION_CHARS: usize = 200;
 
 const STEP_SYSTEM_PROMPT: &str = "You write short, clear how-to guides from screenshots.";
@@ -110,14 +62,12 @@ red numbered marker is. Write one short imperative sentence, under 15 words, say
 does in this step, for example \"Click Save in the toolbar.\" Name the button, link or field \
 clicked when it can be read. Reply with JSON only: {\"description\": \"...\"}.";
 
-/// A guide file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Guide {
     pub version: u32,
     pub steps: Vec<GuideStep>,
 }
 
-/// One step: its capture, as a path from the save folder, and what it says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct GuideStep {
     pub capture: String,
@@ -139,7 +89,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Where a guide started at `time` is written, not overwriting another.
 pub fn guide_path(save_folder: &Path, time: &DateTime<Local>) -> PathBuf {
     let dir = save_folder.join(GUIDES_DIR);
     let base = format!("Grab-it Guide {}", time.format("%Y-%m-%d %H-%M-%S"));
@@ -152,7 +101,6 @@ pub fn guide_path(save_folder: &Path, time: &DateTime<Local>) -> PathBuf {
     path
 }
 
-/// The guide's name: its file name without `.guide.json`.
 pub fn guide_title(path: &Path) -> String {
     let name = path
         .file_name()
@@ -172,7 +120,6 @@ pub fn read_guide(path: &Path) -> Result<Guide, String> {
     Ok(guide)
 }
 
-/// Writes the guide in one step, through a temporary file.
 pub fn write_guide(path: &Path, guide: &Guide) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|err| format!("could not save the guide: {err}"))?;
@@ -185,7 +132,6 @@ pub fn write_guide(path: &Path, guide: &Guide) -> Result<(), String> {
         .map_err(|err| format!("could not save the guide: {err}"))
 }
 
-/// `capture` as a path from the save folder, with `/` between parts.
 pub fn relative_capture(save_folder: &Path, capture: &Path) -> String {
     let relative = capture.strip_prefix(save_folder).unwrap_or(capture);
     relative
@@ -195,7 +141,6 @@ pub fn relative_capture(save_folder: &Path, capture: &Path) -> String {
         .join("/")
 }
 
-/// The capture a step names, refusing paths that leave the save folder.
 pub fn resolve_capture(save_folder: &Path, capture: &str) -> Result<PathBuf, String> {
     let relative = Path::new(capture);
     let inside = relative
@@ -207,8 +152,6 @@ pub fn resolve_capture(save_folder: &Path, capture: &str) -> Result<PathBuf, Str
     Ok(save_folder.join(relative))
 }
 
-/// The annotations of a step capture: one badge at `x`, `y` in image
-/// pixels, numbered `number`.
 pub fn step_annotations(x: f64, y: f64, radius: f64, number: usize) -> Value {
     json!({
         "version": 1,
@@ -229,9 +172,6 @@ fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
-/// Sets every numbered step badge in `annotations` to `number`. Badges the
-/// user added in the editor, which have no number, are left alone. True
-/// when anything changed.
 pub fn renumber_annotations(annotations: &mut Value, number: usize) -> bool {
     let Some(shapes) = annotations.get_mut("shapes").and_then(Value::as_array_mut) else {
         return false;
@@ -250,8 +190,6 @@ pub fn renumber_annotations(annotations: &mut Value, number: usize) -> bool {
     changed
 }
 
-/// Gives each step's badge its place in `guide`, rewriting the sidecars
-/// that changed. A missing capture or sidecar is skipped.
 pub fn renumber(save_folder: &Path, guide: &Guide) -> Result<(), String> {
     for (index, step) in guide.steps.iter().enumerate() {
         let Ok(png) = resolve_capture(save_folder, &step.capture) else {
@@ -270,7 +208,6 @@ pub fn renumber(save_folder: &Path, guide: &Guide) -> Result<(), String> {
     Ok(())
 }
 
-/// The default description: `Click in <app>`.
 pub fn fallback_description(app_name: &str) -> String {
     let app_name = app_name.trim();
     if app_name.is_empty() {
@@ -280,8 +217,6 @@ pub fn fallback_description(app_name: &str) -> String {
     }
 }
 
-/// The sentence in the AI's reply: the `description` of its JSON, or the
-/// reply itself when it sent plain text. None when it is empty.
 pub fn parse_step_description(reply: &str) -> Option<String> {
     let from_json = reply
         .find('{')
@@ -314,8 +249,6 @@ pub fn parse_step_description(reply: &str) -> Option<String> {
     Some(text.chars().take(MAX_DESCRIPTION_CHARS).collect())
 }
 
-/// Whether a window of `width` by `height` pixels at `pixels_per_point` is
-/// too small to show a step on its own.
 pub fn is_small(width: u32, height: u32, pixels_per_point: f64) -> bool {
     let per_point = if pixels_per_point > 0.0 {
         pixels_per_point
@@ -325,8 +258,6 @@ pub fn is_small(width: u32, height: u32, pixels_per_point: f64) -> bool {
     f64::from(width) / per_point < SMALL_WINDOW.0 || f64::from(height) / per_point < SMALL_WINDOW.1
 }
 
-/// Where the click at `x`, `y` in desktop coordinates lands in an image of
-/// `area` (in desktop coordinates) that is `image_size` pixels.
 pub fn marker_at(x: f64, y: f64, area: &Rect, image_size: (u32, u32)) -> (f64, f64) {
     let scale_x = f64::from(image_size.0) / f64::from(area.width.max(1));
     let scale_y = f64::from(image_size.1) / f64::from(area.height.max(1));
@@ -336,7 +267,6 @@ pub fn marker_at(x: f64, y: f64, area: &Rect, image_size: (u32, u32)) -> (f64, f
     )
 }
 
-/// A 64x64 grey copy of `image`, for telling repeated frames apart.
 pub fn thumbnail(image: &RgbaImage) -> GrayImage {
     let grey = DynamicImage::ImageRgba8(image.clone()).into_luma8();
     imageops::resize(
@@ -347,7 +277,6 @@ pub fn thumbnail(image: &RgbaImage) -> GrayImage {
     )
 }
 
-/// The share, 0 to 1, by which two grey frames differ.
 pub fn difference(a: &GrayImage, b: &GrayImage) -> f64 {
     if a.dimensions() != b.dimensions() {
         return 1.0;
@@ -361,18 +290,13 @@ pub fn difference(a: &GrayImage, b: &GrayImage) -> f64 {
     total as f64 / (a.as_raw().len().max(1) as f64 * 255.0)
 }
 
-/// The last step taken, to tell a repeated click.
 #[derive(Debug, Clone)]
 pub struct LastStep {
-    /// The window's id, or None for a monitor capture.
     pub window: Option<u32>,
     pub marker: (f64, f64),
     pub thumb: GrayImage,
 }
 
-/// Whether a click at `marker` in `window`, on a frame whose grey copy is
-/// `thumb`, repeats `last`: same window, near its marker, and a frame that
-/// barely changed.
 pub fn is_repeat(
     last: Option<&LastStep>,
     window: Option<u32>,
@@ -388,8 +312,6 @@ pub fn is_repeat(
         && difference(&last.thumb, thumb) < REPEAT_DIFFERENCE
 }
 
-/// Whether a click at `at`, `position` is the second of a double click
-/// whose first was `previous`.
 pub fn is_double_click(
     previous: Option<(Instant, (f64, f64))>,
     at: Instant,
@@ -401,8 +323,6 @@ pub fn is_double_click(
     })
 }
 
-/// Draws a filled badge at `marker` on a copy of `image`, so the AI sees
-/// where the click was.
 fn with_marker(image: &RgbaImage, marker: (f64, f64), radius: f64) -> RgbaImage {
     let mut marked = image.clone();
     let (cx, cy) = marker;
@@ -423,36 +343,27 @@ fn with_marker(image: &RgbaImage, marker: (f64, f64), radius: f64) -> RgbaImage 
     marked
 }
 
-/// The step capture under way.
 struct Session {
     stop: Arc<AtomicBool>,
-    /// Set when it was stopped by a click on the tray or the hub.
     stopped_by_click: Arc<AtomicBool>,
     guide: PathBuf,
     thread: Option<JoinHandle<()>>,
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
-/// Serialises writes to a guide between the session and its describer.
 static GUIDE_WRITE: Mutex<()> = Mutex::new(());
-/// The guide the Guide window shows.
 static OPEN_GUIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Whether a step capture is under way.
 pub fn is_running() -> bool {
     lock(&SESSION).is_some()
 }
 
-/// How a step capture was started or stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
-    /// The hotkey or the command line.
     Keys,
-    /// The tray menu or the hub, whose clicks the session also sees.
     Click,
 }
 
-/// Starts a step capture, or stops the one under way and opens its guide.
 pub fn toggle(app: &AppHandle, trigger: Trigger) {
     if stop(app, trigger) {
         return;
@@ -476,8 +387,6 @@ fn start(app: &AppHandle) {
     if !permissions::ensure_screen_capture(app) || !permissions::ensure_input_monitoring(app) {
         return;
     }
-    // Starting the listener waits to see whether it fails: off the caller,
-    // which is often the main thread.
     let app = app.clone();
     std::thread::spawn(move || begin(&app));
 }
@@ -496,7 +405,6 @@ fn begin(app: &AppHandle) {
     if let Err(err) = write_guide(&guide, &Guide::default()) {
         return actions::report_failure(app, &err);
     }
-    // Hover on the icon from before the session says nothing about its clicks.
     tray::reset_hover();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped_by_click = Arc::new(AtomicBool::new(false));
@@ -523,18 +431,13 @@ fn begin(app: &AppHandle) {
         thread: Some(thread),
     });
     drop(session);
-    // No card is shown: it would be in the first step's frame. The pill
-    // is left out of captures where the system allows.
     tray::set_steps(app, true);
     crate::steps_bar::show(app);
-    // Stopped while the pill was opening: its close may have run first.
     if !is_running() {
         crate::steps_bar::close(app);
     }
 }
 
-/// Stops the step capture under way and opens its guide. False when none
-/// runs. A guide with no steps is removed.
 fn stop(app: &AppHandle, trigger: Trigger) -> bool {
     let Some(mut session) = lock(&SESSION).take() else {
         return false;
@@ -545,8 +448,6 @@ fn stop(app: &AppHandle, trigger: Trigger) -> bool {
     session.stop.store(true, Ordering::SeqCst);
     tray::set_steps(app, false);
     let app = app.clone();
-    // Off the caller's thread: waiting for the last step, and making the
-    // window, must not happen inside a menu or hotkey handler.
     std::thread::spawn(move || {
         crate::steps_bar::close(&app);
         if let Some(thread) = session.thread.take() {
@@ -579,7 +480,6 @@ fn save_folder(app: &AppHandle) -> PathBuf {
         .clone()
 }
 
-/// A frame grabbed for a click, to be saved by the saver.
 pub struct Grabbed {
     image: RgbaImage,
     marker: (f64, f64),
@@ -587,38 +487,22 @@ pub struct Grabbed {
     image_per_point: f64,
     mode: CaptureMode,
     foreground: Foreground,
-    /// The shell part its click hit, for telling stopping clicks apart.
     shell: Option<screen::Shell>,
-    /// Its click hit a popup or nothing, so it may have been on the tray
-    /// icon (see [`Waiting`]).
     maybe_icon: bool,
 }
 
-/// A step to describe once it is saved, found again by its capture so a
-/// reordered guide still gets the right text.
 struct DescribeJob {
     capture: String,
     fallback: String,
     png: Vec<u8>,
 }
 
-/// A step held back until the next click, or the stop, shows it was not
-/// one of the clicks that stopped the capture.
 pub struct Held<T> {
-    /// When its click was seen.
     pub at: Instant,
-    /// The shell part its click hit.
     pub shell: Option<screen::Shell>,
     pub step: T,
 }
 
-/// The held steps kept when the session stops at `stopped_at`, oldest
-/// first. Stopped from the keyboard, all of them. Stopped by clicking, the
-/// stopping clicks that landed outside Grab-it are dropped (those on
-/// Grab-it were never taken): a click on the taskbar's tray icon, or on the
-/// overflow flyout's icon with the taskbar chevron click that opened it,
-/// then the last `outside` of the rest. A step clicked longer than
-/// [`STOP_GESTURE`] before the stop is the user's and is kept.
 pub fn kept_at_stop<T>(
     mut held: Vec<Held<T>>,
     trigger: Trigger,
@@ -649,21 +533,12 @@ pub fn kept_at_stop<T>(
     held.into_iter().map(|held| held.step).collect()
 }
 
-/// A step about to be saved, waiting until [`tray::HOVER_LEAD`] has passed
-/// since its click: the icon's hover event can arrive after a click on it,
-/// as when an auto-hidden macOS menu bar slides in under a still pointer
-/// and the icon's first event is its click.
 pub struct Waiting<T> {
-    /// When its click was seen.
     pub at: Instant,
-    /// Whether a click on the icon would have hit what this one did.
     pub maybe_icon: bool,
     pub step: T,
 }
 
-/// Takes from the front of `waiting` the steps whose click is at least
-/// [`tray::HOVER_LEAD`] old at `now`, oldest first, dropping those that
-/// `over_icon` says were on the tray icon.
 pub fn ripe<T>(
     waiting: &mut VecDeque<Waiting<T>>,
     now: Instant,
@@ -683,20 +558,10 @@ pub fn ripe<T>(
     ripe
 }
 
-/// Whether the click that stops a session by clicking is always on
-/// Grab-it's own hub or menu. On Linux it is on the panel's menu, one of
-/// [`STOP_CLICKS_OUTSIDE`].
 const STOP_CLICK_IS_OWN: bool = cfg!(any(target_os = "windows", target_os = "macos"));
 
-/// How long before the stop the click that stopped it can have been seen:
-/// the hub takes `HIDE_SETTLE` to hide, and the click is looked at only
-/// once the grab before it is done. An older last click is the user's, as
-/// when the tray menu was driven from the keyboard.
 const STOP_CLICK_LAG: Duration = Duration::from_secs(2);
 
-/// The click to drop as the one that stopped the session: the last click
-/// seen, `last_click`, when the session was stopped by a click on Grab-it's
-/// own hub or menu (`own`) and that click is recent enough to be it.
 pub fn stopping_click(
     last_click: Option<Instant>,
     trigger: Trigger,
@@ -708,7 +573,6 @@ pub fn stopping_click(
         .then_some(at)
 }
 
-/// Drops the steps for the click seen at `at` from `held` and `waiting`.
 pub fn drop_click<T>(
     held: &mut VecDeque<Held<T>>,
     waiting: &mut VecDeque<Waiting<T>>,
@@ -718,11 +582,6 @@ pub fn drop_click<T>(
     waiting.retain(|waiting| waiting.at != at);
 }
 
-/// The session's loop. Each click's frame is grabbed as soon as the click
-/// is seen; a saver thread writes it, so slow saves never delay the next
-/// grab. The latest [`HELD_STEPS`] steps wait until later clicks,
-/// or the stop, say whether they are kept; then each [`Waiting`] step
-/// waits for any late hover on the tray icon.
 fn run(
     app: &AppHandle,
     capture: &input::Capture,
@@ -806,22 +665,12 @@ fn run(
         std::thread::sleep(POLL);
     }
     let stopped_at = Instant::now();
-    // Clicks seen just before the stop, such as the one on the menu item
-    // that stopped it, are still looked at: Grab-it's own, and those on
-    // its tray icon, are skipped.
     handle(capture.take(), &mut held, &mut waiting);
     let trigger = if stopped_by_click.load(Ordering::SeqCst) {
         Trigger::Click
     } else {
         Trigger::Keys
     };
-    // The click that stopped it was on Grab-it's hub or menu, but it is
-    // only looked at once the grab before it is done. After a full-monitor
-    // grab, such as one for a click on the tray icon, that can be a second
-    // later, when the hub has closed and the click seems to land on the
-    // window behind it. So a recent last click is dropped whatever it hit;
-    // an older one is the user's, since the menu can be used from the
-    // keyboard with no click at all.
     if let Some(at) = stopping_click(
         last_click.map(|(at, _)| at),
         trigger,
@@ -849,14 +698,9 @@ fn run(
         let _ = frames.send(step);
     }
     drop(frames);
-    // The guide is complete before the Guide window opens; the describer
-    // finishes the steps it was sent, then ends.
     let _ = saver.join();
 }
 
-/// Grabs the frame for a click at `position`: the window under it, or its
-/// monitor for a small window, a menu or popover, or the desktop. None for
-/// a click on Grab-it itself, on its tray icon, or one that repeats `last`.
 fn grab(
     position: (f64, f64),
     at: Instant,
@@ -867,11 +711,6 @@ fn grab(
     if hit == screen::Hit::Own {
         return Ok(None);
     }
-    // The window list may not report the icon as Grab-it's, as with an
-    // auto-hidden macOS menu bar, so its hover events decide: now, and
-    // again once a late hover event would have arrived (see [`Waiting`]).
-    // A click that hit an ordinary window or the Windows shell is judged
-    // as before.
     let maybe_icon = matches!(hit, screen::Hit::Popup | screen::Hit::Nothing);
     if maybe_icon && tray::pointer_over_icon(at) {
         return Ok(None);
@@ -885,7 +724,6 @@ fn grab(
         .or_else(|| monitors.first())
         .cloned()
         .ok_or("no monitors found")?;
-    // macOS lists windows in points; elsewhere they are pixels.
     let pixels_per_point = if cfg!(target_os = "macos") {
         1.0
     } else {
@@ -940,7 +778,6 @@ fn grab(
     )))
 }
 
-/// Saves a grabbed step as capture `number` of the guide.
 fn save_step(
     app: &AppHandle,
     folder: &Path,
@@ -948,7 +785,6 @@ fn save_step(
     grabbed: &Grabbed,
     number: usize,
 ) -> Result<DescribeJob, String> {
-    // A guide and its captures share the save folder it started with.
     let destination = SaveDestination {
         folder: folder.to_owned(),
         layout: lock_settings(&app.state::<SettingsState>())
@@ -1008,9 +844,6 @@ fn monitor_step(monitor: &screen::MonitorInfo, foreground: &Foreground) -> Resul
     Ok((image, area, None, foreground.clone(), CaptureMode::Monitor))
 }
 
-/// Puts the AI's `description` on the step showing `capture`, wherever it
-/// has moved, unless the user changed its text from `fallback`. True when
-/// it was applied.
 pub fn apply_description(
     guide: &mut Guide,
     capture: &str,
@@ -1026,9 +859,6 @@ pub fn apply_description(
     }
 }
 
-/// Describes each step it is sent with the AI, on the step capture's own
-/// thread rather than the Library's queue, replacing the fallback text
-/// unless the user changed it meanwhile.
 fn describe_steps(
     app: &AppHandle,
     ai: &crate::settings::AiSettings,
@@ -1079,7 +909,6 @@ fn describe_steps(
     }
 }
 
-/// Opens the Guide window on `guide`, or points the open one at it.
 pub fn show_guide(app: &AppHandle, guide: &Path) -> tauri::Result<()> {
     *lock(&OPEN_GUIDE) = Some(guide.to_path_buf());
     windows::show_guide(app, &guide_title(guide))
@@ -1091,7 +920,6 @@ fn open_guide() -> Result<PathBuf, String> {
         .ok_or_else(|| "no guide is open".to_owned())
 }
 
-/// What the Guide window shows.
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GuideInfo {
@@ -1105,9 +933,7 @@ pub struct GuideInfo {
 pub struct GuideStepInfo {
     pub capture: String,
     pub description: String,
-    /// The capture's annotations sidecar, or null without one.
     pub annotations: Value,
-    /// False when the capture's file is gone.
     pub exists: bool,
 }
 
@@ -1142,7 +968,6 @@ pub fn guide_info(app: AppHandle) -> Result<GuideInfo, String> {
     })
 }
 
-/// A step capture's PNG.
 #[tauri::command]
 pub fn guide_image(capture: String, app: AppHandle) -> Result<tauri::ipc::Response, String> {
     let png = resolve_capture(&save_folder(&app), &capture)?;
@@ -1150,7 +975,6 @@ pub fn guide_image(capture: String, app: AppHandle) -> Result<tauri::ipc::Respon
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// Writes the guide's steps in their new order and renumbers their badges.
 #[tauri::command]
 #[specta::specta]
 pub fn guide_save(steps: Vec<GuideStep>, app: AppHandle) -> Result<(), String> {
@@ -1162,12 +986,10 @@ pub fn guide_save(steps: Vec<GuideStep>, app: AppHandle) -> Result<(), String> {
         write_guide(&path, &guide)?;
     }
     renumber(&folder, &guide)?;
-    // Renumbered badges change the steps' drawn thumbnails.
     let _ = app.emit(crate::library::LIBRARY_CHANGED_EVENT, ());
     Ok(())
 }
 
-/// Opens a step's capture in the editor.
 #[tauri::command]
 #[specta::specta]
 pub fn guide_open_editor(capture: String, app: AppHandle) -> Result<(), String> {
@@ -1180,12 +1002,10 @@ pub fn guide_open_editor(capture: String, app: AppHandle) -> Result<(), String> 
     Ok(())
 }
 
-/// One flattened step, as the Guide window sends it for export.
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportStep {
     pub description: String,
-    /// The flattened image as base64 PNG.
     pub png: String,
 }
 
@@ -1201,7 +1021,6 @@ fn decode_steps(steps: Vec<ExportStep>) -> Result<Vec<guide_export::Step>, Strin
         .collect()
 }
 
-/// Exports the guide as `format` (markdown, html, docx or pptx) to `path`.
 #[tauri::command]
 #[specta::specta]
 pub fn guide_export(format: String, path: PathBuf, steps: Vec<ExportStep>) -> Result<(), String> {
@@ -1212,7 +1031,6 @@ pub fn guide_export(format: String, path: PathBuf, steps: Vec<ExportStep>) -> Re
     guide_export::write(format, &path, &title, &decode_steps(steps)?)
 }
 
-/// Copies the guide as HTML with its images, and as Markdown text.
 #[tauri::command]
 #[specta::specta]
 pub fn guide_copy(steps: Vec<ExportStep>, app: AppHandle) -> Result<(), String> {
@@ -1306,7 +1124,6 @@ mod tests {
             fs::write(&png, b"").unwrap();
             editor::write_annotations(&png, &step_annotations(5.0, 5.0, 20.0, number)).unwrap();
         }
-        // b moved first; a missing capture is skipped.
         let guide = Guide {
             version: 1,
             steps: ["originals/b.png", "originals/gone.png", "originals/a.png"]
@@ -1332,7 +1149,6 @@ mod tests {
         assert!(is_small(399, 800, 1.0));
         assert!(is_small(800, 299, 1.0));
         assert!(!is_small(400, 300, 1.0));
-        // 700x500 pixels at 2x is 350x250 points.
         assert!(is_small(700, 500, 2.0));
         assert!(!is_small(800, 600, 2.0));
     }
@@ -1346,7 +1162,6 @@ mod tests {
             height: 300,
         };
         assert_eq!(marker_at(150.0, 80.0, &area, (400, 300)), (50.0, 30.0));
-        // A 2x window: twice the pixels.
         assert_eq!(marker_at(150.0, 80.0, &area, (800, 600)), (100.0, 60.0));
     }
 
@@ -1363,7 +1178,6 @@ mod tests {
         };
         assert!(!is_repeat(None, Some(7), (100.0, 100.0), &flat(100)));
         assert!(is_repeat(Some(&last), Some(7), (110.0, 110.0), &flat(101)));
-        // Too far, another window, or a frame that changed.
         assert!(!is_repeat(Some(&last), Some(7), (130.0, 100.0), &flat(100)));
         assert!(!is_repeat(Some(&last), Some(8), (100.0, 100.0), &flat(100)));
         assert!(!is_repeat(Some(&last), Some(7), (100.0, 100.0), &flat(110)));
@@ -1421,7 +1235,6 @@ mod tests {
                 step("originals/c.png"),
             ],
         };
-        // The user moved c up and deleted a before b's description arrived.
         guide.steps = vec![step("originals/c.png"), step("originals/b.png")];
         assert!(apply_description(
             &mut guide,
@@ -1431,7 +1244,6 @@ mod tests {
         ));
         assert_eq!(guide.steps[0].description, "Click in Firefox");
         assert_eq!(guide.steps[1].description, "Click Save.");
-        // A step the user edited, or one deleted, keeps what it has.
         guide.steps[0].description = "Open the menu".into();
         assert!(!apply_description(
             &mut guide,
@@ -1467,17 +1279,12 @@ mod tests {
             step(click, false, 2),
             step(click + lead, true, 3),
         ]);
-        // Nothing is judged before the hover could have arrived.
         assert!(ripe(&mut waiting, click + lead / 2, |_| true).is_empty());
         assert_eq!(waiting.len(), 3);
-        // The hover stretch began after the click, within the lead: the
-        // click was on the icon, so its step is dropped. One that hit a
-        // window is kept, and a later click still waits.
         let hover_from = click + lead / 2;
         let over = |at: Instant| hover_from.saturating_duration_since(at) <= lead;
         assert_eq!(ripe(&mut waiting, click + lead, over), vec![2]);
         assert_eq!(waiting.len(), 1);
-        // With no hover, it is kept.
         assert_eq!(ripe(&mut waiting, click + lead * 2, |_| false), vec![3]);
         assert!(waiting.is_empty());
     }
@@ -1508,7 +1315,6 @@ mod tests {
         assert_eq!(waiting.iter().map(|w| w.step).collect::<Vec<_>>(), [1]);
         drop_click(&mut held, &mut waiting, at(2000));
         assert!(held.is_empty());
-        // A click that took no step drops nothing.
         drop_click(&mut held, &mut waiting, at(4000));
         assert_eq!(waiting.len(), 1);
     }
@@ -1518,7 +1324,6 @@ mod tests {
         let start = Instant::now();
         let at = |millis: u64| start + Duration::from_millis(millis);
         let stopped_at = at(10_000);
-        // The click on the hub or menu, seen just before the stop.
         assert_eq!(
             stopping_click(Some(at(9_000)), Trigger::Click, stopped_at, true),
             Some(at(9_000))
@@ -1527,12 +1332,10 @@ mod tests {
             stopping_click(Some(at(8_000)), Trigger::Click, stopped_at, true),
             Some(at(8_000))
         );
-        // A menu chosen from the keyboard: the last click is the user's.
         assert_eq!(
             stopping_click(Some(at(7_999)), Trigger::Click, stopped_at, true),
             None
         );
-        // Stopped by keys, on a panel's menu, or with no click at all.
         assert_eq!(
             stopping_click(Some(at(9_000)), Trigger::Keys, stopped_at, true),
             None
@@ -1568,8 +1371,6 @@ mod tests {
 
     #[test]
     fn stopping_clicks_on_grab_it_drop_no_step() {
-        // macOS: the status item, its menu and the hub are Grab-it's, so
-        // none of the stopping clicks was taken and the last step is real.
         let now = Instant::now();
         assert_eq!(
             kept_at_stop(held(now, &[1]), Trigger::Click, now, 0),
@@ -1580,13 +1381,10 @@ mod tests {
     #[test]
     fn stopping_clicks_outside_grab_it_are_dropped() {
         let now = Instant::now();
-        // Linux: the tray icon and the menu item, both the tray host's.
         assert_eq!(
             kept_at_stop(held(now, &[8, 3, 1]), Trigger::Click, now, 2),
             vec![1]
         );
-        // A step clicked well before the stop is the user's, kept even
-        // when fewer stopping clicks were taken than expected.
         assert_eq!(
             kept_at_stop(held(now, &[60, 1]), Trigger::Click, now, 2),
             vec![1]
@@ -1600,10 +1398,7 @@ mod tests {
         let stop = |clicks: &[(u64, Option<Shell>)]| {
             kept_at_stop(held_on(now, clicks), Trigger::Click, now, 0)
         };
-        // A pinned tray icon: one click on the taskbar.
         assert_eq!(stop(&[(8, None), (1, Some(Shell::Taskbar))]), vec![1]);
-        // An icon in the overflow flyout: the chevron on the taskbar, then
-        // the icon in the flyout.
         assert_eq!(
             stop(&[
                 (8, None),
@@ -1612,16 +1407,12 @@ mod tests {
             ]),
             vec![1]
         );
-        // A taskbar click of the user's just before a pinned icon's is kept.
         assert_eq!(
             stop(&[(4, Some(Shell::Taskbar)), (1, Some(Shell::Taskbar))]),
             vec![1]
         );
-        // The last step was in an app window: the stop came from the hub.
         assert_eq!(stop(&[(3, None), (1, None)]), vec![1, 2]);
-        // A taskbar click long before the stop is the user's.
         assert_eq!(stop(&[(60, Some(Shell::Taskbar))]), vec![1]);
-        // Stopped from the keyboard, a taskbar step is kept.
         assert_eq!(
             kept_at_stop(
                 held_on(now, &[(1, Some(Shell::Taskbar))]),
@@ -1655,7 +1446,6 @@ mod tests {
         let marked = with_marker(&image, (20.0, 20.0), 5.0);
         assert_eq!(marked.get_pixel(20, 20), &Rgba([229, 72, 77, 255]));
         assert_eq!(marked.get_pixel(2, 2), &Rgba([0, 0, 0, 255]));
-        // A marker over the edge is clipped.
         let _ = with_marker(&image, (-3.0, 39.0), 5.0);
     }
 }

@@ -10,7 +10,6 @@ export class SidecarError extends Error {}
 const isNum = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isStr = (value: unknown): value is string => typeof value === "string";
 const isBool = (value: unknown): value is boolean => typeof value === "boolean";
-/** Fields added after the first release are optional, so old sidecars still load. */
 const isOptional = (value: unknown, check: (value: unknown) => boolean) => value === undefined || check(value);
 const isPoints = (value: unknown, min: number): value is number[] =>
   Array.isArray(value) && value.length >= min && value.length % 2 === 0 && value.every(isNum);
@@ -22,7 +21,6 @@ function isRect(value: Record<string, unknown>): boolean {
 const isPoint = (value: unknown): boolean =>
   typeof value === "object" && value !== null && isNum((value as Record<string, unknown>).x) && isNum((value as Record<string, unknown>).y);
 
-/** The fields text and callouts share. */
 function isTextFields(shape: Record<string, unknown>): boolean {
   return (
     isStr(shape.color) &&
@@ -34,7 +32,6 @@ function isTextFields(shape: Record<string, unknown>): boolean {
   );
 }
 
-/** True when `value` is a shape this version can draw. */
 export function isShape(value: unknown): value is Shape {
   if (typeof value !== "object" || value === null) return false;
   const shape = value as Record<string, unknown>;
@@ -85,7 +82,6 @@ export function isShape(value: unknown): value is Shape {
     case "image":
       return isRect(shape) && (shape.width as number) > 0 && (shape.height as number) > 0 && isAssetName(shape.src);
     case "stamp":
-      // A stamp this version does not bundle (from a newer one) is skipped, like an unknown shape.
       return (
         isStampName(shape.name) &&
         isNum(shape.x) &&
@@ -101,7 +97,6 @@ export function isShape(value: unknown): value is Shape {
   }
 }
 
-/** A plain file name inside the capture's assets folder: no folders, no `..`. */
 function isAssetName(value: unknown): value is string {
   return isStr(value) && value !== "" && value !== "." && value !== ".." && !/[/\\]/.test(value);
 }
@@ -109,11 +104,6 @@ function isAssetName(value: unknown): value is string {
 const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
 const isHex = (value: unknown): value is string => isStr(value) && /^#[0-9a-f]{6}$/i.test(value);
 
-/**
- * A well-formed backdrop with its sizes in range, or null (no backdrop).
- * The fields added after the first backdrops are each kept only when they
- * make sense; one that does not is dropped on its own, keeping its default.
- */
 export function parseBackdrop(value: unknown): Backdrop | null {
   if (typeof value !== "object" || value === null) return null;
   const backdrop = value as Record<string, unknown>;
@@ -138,7 +128,6 @@ export function parseBackdrop(value: unknown): Backdrop | null {
   return parsed;
 }
 
-/** True when `value` is a cut this version can make: a strip of at least one pixel, with an edge it knows. */
 export function isCut(value: unknown): value is Cut {
   if (typeof value !== "object" || value === null) return false;
   const cut = value as Record<string, unknown>;
@@ -155,7 +144,6 @@ export function isCut(value: unknown): value is Cut {
   );
 }
 
-/** The well-formed cuts, in order; a malformed one is dropped on its own. Written only when there are some. */
 function cutsField(value: unknown): Pick<Annotations, "cuts"> {
   if (!Array.isArray(value)) return {};
   const cuts = value.filter(isCut).map((cut): Cut => ({
@@ -168,7 +156,6 @@ function cutsField(value: unknown): Pick<Annotations, "cuts"> {
   return cuts.length > 0 ? { cuts } : {};
 }
 
-/** Optional style fields from newer builds must never cost the user the arrow. */
 function parseArrowFields(shape: Shape): Shape {
   if (shape.type !== "arrow") return shape;
   const { arrowStyle: savedStyle, elbow, ...base } = shape;
@@ -182,11 +169,6 @@ function parseArrowFields(shape: Shape): Shape {
   };
 }
 
-/**
- * Reads a sidecar. `null` or `undefined` (no sidecar yet) gives an empty
- * document. An unknown version throws, so it is never overwritten; unknown
- * shapes inside a v1 sidecar are skipped.
- */
 export function parseAnnotations(value: unknown): Annotations {
   if (value === null || value === undefined) return emptyAnnotations();
   if (typeof value !== "object") throw new SidecarError("annotations are not an object");
@@ -206,11 +188,6 @@ export function parseAnnotations(value: unknown): Annotations {
   };
 }
 
-/**
- * The user's pointer edits, kept only when every field makes sense. A
- * `look` that is not a built-in one is dropped on its own, so the pointer
- * shows as captured.
- */
 export function parsePointer(value: unknown): PointerEdit | null {
   if (typeof value !== "object" || value === null) return null;
   const pointer = value as Record<string, unknown>;
@@ -225,11 +202,6 @@ function pointerField(value: unknown): Pick<Annotations, "pointer"> {
   return pointer ? { pointer } : {};
 }
 
-/**
- * The rotation, flips and scale, each kept only when it is set and makes
- * sense: a rotation that is not a quarter turn, or a scale that is not a
- * number, is dropped on its own. The scale is clamped to what Resize offers.
- */
 function orientationFields(doc: Partial<Record<keyof Annotations, unknown>>): Pick<Annotations, "rotation" | "flipX" | "flipY" | "scale"> {
   const fields: Pick<Annotations, "rotation" | "flipX" | "flipY" | "scale"> = {};
   const rotation = isNum(doc.rotation) ? normalizeRotation(doc.rotation) : null;
@@ -243,11 +215,6 @@ function orientationFields(doc: Partial<Record<keyof Annotations, unknown>>): Pi
   return fields;
 }
 
-/**
- * The JSON written to `<capture>.annotations.json`. `cuts`, `backdrop`,
- * the rotation, flips, scale and pointer are written only when set, so a capture without
- * them keeps the original layout.
- */
 export function serializeAnnotations(doc: Annotations): Annotations {
   return {
     version: 1,

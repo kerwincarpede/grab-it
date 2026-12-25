@@ -1,13 +1,3 @@
-//! The control connection: how the `grab-it` command line (see `cli.rs`)
-//! talks to the running app.
-//!
-//! The running app listens on a local socket: a Unix socket in its data
-//! folder on Linux and macOS, readable and writable by the user alone, and
-//! a named pipe on Windows that admits only the user who started Grab-it.
-//! Each connection carries one request, a line of JSON, and gets one reply,
-//! another line of JSON, back. Requests are refused while agent access is
-//! off in Settings.
-
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -24,109 +14,77 @@ use crate::{
     settings::RecordingFormat,
 };
 
-/// The app's identifier in tauri.conf.json, which names its data folder.
 pub const IDENTIFIER: &str = "com.kerwincarpede.grabit";
-/// The socket's file name in the data folder (Linux and macOS).
 #[cfg(unix)]
 const SOCKET_FILE: &str = "control.sock";
-/// The longest request line read; real ones are a few hundred bytes.
 const MAX_REQUEST: u64 = 64 * 1024;
 
-/// What agent access being off answers every request with.
 pub const ACCESS_OFF: &str = "Agent access is off. Turn on \"Let AI agents use Grab-it\" in Grab-it's Settings › AI integration, then try again.";
 
-/// One request from the command line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "camelCase")]
 pub enum Request {
-    /// The monitors, with their ids and places.
     Displays,
-    /// The windows a shot can capture, front to back.
     Windows,
-    /// Takes a screenshot and adds it to the Library.
     Shot(ShotRequest),
-    /// Starts recording, and with `forMs` waits for it to be saved.
     Record(RecordRequest),
-    /// Ends the recording under way and waits for it to be saved.
     Stop,
-    /// Makes an animated GIF of a video.
     Gif(GifRequest),
-    /// Makes a contact sheet of a video's frames.
     Frames(FramesRequest),
 }
 
-/// What `grab-it record` records, and how.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordRequest {
-    /// As for a shot; the screen is the main display, since a recording is
-    /// of one display.
     pub target: ShotTarget,
     pub format: RecordingFormat,
-    /// An MP4's frames a second, 30 or 60.
     pub fps: u32,
-    /// Whether the pointer is drawn in.
     #[serde(default)]
     pub cursor: bool,
-    /// Stops after this many milliseconds and replies once it is saved;
-    /// without it the reply comes as soon as recording starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_ms: Option<u64>,
 }
 
-/// What `grab-it gif` turns into a GIF.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GifRequest {
-    /// The video, as an absolute path.
     pub video: PathBuf,
-    /// Where the GIF starts in the video, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_ms: Option<u64>,
-    /// Where it ends, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_ms: Option<u64>,
     pub fps: u32,
-    /// Its width in pixels, keeping the video's shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
 }
 
-/// What `grab-it frames` makes a contact sheet of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FramesRequest {
-    /// The video, as an absolute path.
     pub video: PathBuf,
-    /// How many evenly spaced frames the sheet shows.
     pub count: u32,
 }
 
-/// What `grab-it shot` captures, and how.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShotRequest {
     pub target: ShotTarget,
-    /// How long to wait before capturing, in milliseconds.
     #[serde(default)]
     pub delay_ms: u64,
-    /// Scales the shot down to this width, keeping its shape, when wider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_width: Option<u32>,
 }
 
-/// The part of the screen a shot captures.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ShotTarget {
-    /// Every monitor, stitched into one image.
     Screen,
-    /// One monitor: an id from `grab-it displays`, or text in its name.
-    Display { display: String },
-    /// One window: an id from `grab-it windows`, or text in its app's name
-    /// or its title.
-    Window { window: String },
-    /// A rectangle in desktop coordinates, as `grab-it displays` gives them.
+    Display {
+        display: String,
+    },
+    Window {
+        window: String,
+    },
     Region {
         x: i32,
         y: i32,
@@ -135,7 +93,6 @@ pub enum ShotTarget {
     },
 }
 
-/// The answer to one request: its result, or why it failed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub ok: bool,
@@ -162,7 +119,6 @@ impl Reply {
         }
     }
 
-    /// The result, or the error as an `Err`.
     pub fn into_result(self) -> Result<Value, String> {
         if self.ok {
             Ok(self.result.unwrap_or(Value::Null))
@@ -174,8 +130,6 @@ impl Reply {
     }
 }
 
-/// Answers one request line: refused while agent access is off, else
-/// what `run` makes of it.
 pub fn respond(
     line: &str,
     access: bool,
@@ -198,15 +152,11 @@ pub fn respond(
     }
 }
 
-/// The folder Tauri gives the app's data, worked out without Tauri, so the
-/// command line finds the socket the app made: the platform's data folder
-/// with the identifier in it.
 #[cfg_attr(windows, allow(dead_code))]
 pub fn data_dir() -> Option<PathBuf> {
     data_dir_from(|name| std::env::var_os(name).map(PathBuf::from))
 }
 
-/// [`data_dir`], reading the environment through `env`.
 pub fn data_dir_from(env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     let base = if cfg!(target_os = "windows") {
         env("APPDATA")?
@@ -224,11 +174,6 @@ pub fn data_dir_from(env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     Some(base.join(IDENTIFIER))
 }
 
-/// Grab-it's own program, as agents and a fresh launch should run it. In
-/// an AppImage that is the AppImage itself (`$APPIMAGE`): the running
-/// program sits in a temporary mount that changes on every launch and goes
-/// away with the process that made it. AppImages exist only on Linux, so
-/// elsewhere it is always the running program.
 pub fn executable() -> io::Result<PathBuf> {
     let current = std::env::current_exe()?;
     #[cfg(target_os = "linux")]
@@ -236,7 +181,6 @@ pub fn executable() -> io::Result<PathBuf> {
     Ok(current)
 }
 
-/// [`executable`], given `$APPIMAGE` and the running program.
 #[cfg(target_os = "linux")]
 pub fn executable_from(appimage: Option<PathBuf>, current: PathBuf) -> PathBuf {
     match appimage {
@@ -245,22 +189,17 @@ pub fn executable_from(appimage: Option<PathBuf>, current: PathBuf) -> PathBuf {
     }
 }
 
-/// Where the socket is: a file in the data folder on Linux and macOS.
 #[cfg(unix)]
 pub fn socket_path() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join(SOCKET_FILE))
 }
 
-/// Where the socket is: a named pipe with the user's name in it on Windows,
-/// so two people signed in at once each reach their own Grab-it.
 #[cfg(windows)]
 pub fn socket_path() -> Option<PathBuf> {
     let user = std::env::var("USERNAME").unwrap_or_default();
     Some(PathBuf::from(pipe_name(&user)))
 }
 
-/// The named pipe for `user`, with anything but letters, digits, dots and
-/// dashes left out.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn pipe_name(user: &str) -> String {
     let user: String = user
@@ -274,14 +213,12 @@ fn name(path: &Path) -> io::Result<Name<'_>> {
     path.to_fs_name::<GenericFilePath>()
 }
 
-/// Connects to the running app; fails when it is not running.
 pub fn connect() -> io::Result<Stream> {
     let path =
         socket_path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no data folder"))?;
     Stream::connect(name(&path)?)
 }
 
-/// Sends `request` over a fresh connection and waits for the reply.
 pub fn send(stream: Stream, request: &Request) -> io::Result<Reply> {
     let mut line = serde_json::to_string(request).map_err(io::Error::other)?;
     line.push('\n');
@@ -299,9 +236,6 @@ pub fn send(stream: Stream, request: &Request) -> io::Result<Reply> {
     serde_json::from_str(answer.trim()).map_err(io::Error::other)
 }
 
-/// Starts listening for the command line, on a thread of its own. A
-/// listener that cannot start is reported and left out: the rest of
-/// Grab-it works without it.
 pub fn start(app: &AppHandle) {
     let listener = match listen() {
         Ok(listener) => listener,
@@ -316,7 +250,6 @@ pub fn start(app: &AppHandle) {
             match connection {
                 Ok(stream) => {
                     let app = app.clone();
-                    // A delayed shot waits; the next request need not.
                     std::thread::spawn(move || serve(&app, stream));
                 }
                 Err(err) => eprintln!("Grab-it: a command-line connection failed: {err}"),
@@ -335,17 +268,12 @@ fn listen() -> io::Result<interprocess::local_socket::Listener> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Only one Grab-it gets this far (the single-instance plugin sends a
-    // second launch's arguments to the first), so a socket file already
-    // there is left by one that quit without removing it.
     let options = || {
         ListenerOptions::new()
             .name(name(&path).expect("a file path is a valid socket name"))
             .try_overwrite(true)
     };
     let listener = match options().mode(0o600).create_sync() {
-        // macOS cannot set the mode as the socket is made: it is set
-        // straight after instead.
         Err(err) if err.kind() == io::ErrorKind::Unsupported => options().create_sync()?,
         other => other?,
     };
@@ -361,8 +289,6 @@ fn listen() -> io::Result<interprocess::local_socket::Listener> {
 
     let path =
         socket_path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no user name"))?;
-    // Protected, so nothing is inherited: full access for the pipe's owner,
-    // the user who started Grab-it, and no one else.
     let sddl = widestring::U16CString::from_str("D:P(A;;GA;;;OW)").map_err(io::Error::other)?;
     let security = SecurityDescriptor::deserialize(&sddl)?;
     ListenerOptions::new()
@@ -371,7 +297,6 @@ fn listen() -> io::Result<interprocess::local_socket::Listener> {
         .create_sync()
 }
 
-/// Reads the one request on `stream`, answers it and closes it.
 fn serve(app: &AppHandle, stream: Stream) {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -565,7 +490,6 @@ mod tests {
                 data_dir_from(env(&[("HOME", "/home/me"), ("XDG_DATA_HOME", "/data")])),
                 Some(PathBuf::from("/data/com.kerwincarpede.grabit"))
             );
-            // A relative XDG_DATA_HOME is ignored, as the spec says.
             assert_eq!(
                 data_dir_from(env(&[("HOME", "/home/me"), ("XDG_DATA_HOME", "data")])),
                 Some(PathBuf::from(
@@ -588,7 +512,6 @@ mod tests {
             PathBuf::from("/home/me/Apps/Grab-it.AppImage")
         );
         assert_eq!(executable_from(None, mounted.clone()), mounted);
-        // Only an absolute $APPIMAGE is trusted.
         assert_eq!(
             executable_from(Some(PathBuf::from("Grab-it.AppImage")), mounted.clone()),
             mounted

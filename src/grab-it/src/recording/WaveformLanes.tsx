@@ -7,67 +7,37 @@ import type { Trim } from "./edits";
 import WaveformLane from "./WaveformLane";
 import { laneKinds, laneSegments, peaksKey, soundSegments, type LaneSegment, type LaneView, type PeaksState } from "./waveform";
 
-/** The lanes' height in px: the least, the most, and at first. */
 export const MIN_LANE_HEIGHT = 24;
 export const MAX_LANE_HEIGHT = 120;
 export const DEFAULT_LANE_HEIGHT = 40;
-/** How far the arrow keys resize the lanes. */
 const LANE_KEY_STEP = 8;
 
 const clampHeight = (height: number) => Math.round(Math.min(MAX_LANE_HEIGHT, Math.max(MIN_LANE_HEIGHT, height)));
 
 interface WaveformLanesProps {
-  /** The sequence on screen, drafts and previews included. */
   clips: Clip[];
-  /** Whether the timeline is the joined sequence's, else the opened recording's own time. */
   joined: boolean;
-  /** The timeline's length in ms. */
   durationMs: number;
-  /** The trim on screen; unjoined, the ends outside it are dimmed. */
   trim: Trim;
-  /** Each recording's sound sources by kind, or null until known. */
   audioOf: (source: string) => readonly AudioKind[] | null;
-  /** What each kind's lane is called, and its tooltip. */
   nameOf: (kind: AudioKind) => string;
   hintOf?: (kind: AudioKind) => string | undefined;
-  /**
-   * The stretch of track the timeline shows and its width, at the rows'
-   * scale (the timeline view's `track`); nothing is drawn before it is known.
-   */
   view: LaneView | null;
-  /**
-   * The audio-track clips, when the sound is arranged apart from the
-   * pictures (see tracks.ts): the lanes then draw them at their own
-   * places, `soundOffsetMs` being where sequence time 0 sits.
-   */
   sound?: readonly PlacedClip[] | null;
   soundOffsetMs?: number;
-  /** Where the output ends, in sequence time; sound past it is dimmed. */
   soundEndMs?: number;
 }
 
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err);
 
-/**
- * A waveform lane for each kind of sound any clip has, under the zoom row,
- * and a separator under them that drags, or takes the arrow keys, to
- * change their height. Each recording source's peaks are asked for once
- * while the editor is open; those that failed are asked for again when
- * ffmpeg becomes ready, as before then every request fails.
- */
 export default function WaveformLanes({ clips, joined, durationMs, trim, audioOf, nameOf, hintOf, view, sound = null, soundOffsetMs = 0, soundEndMs = Infinity }: WaveformLanesProps) {
   const [peaks, setPeaks] = useState<Record<string, PeaksState>>({});
   const requested = useRef(new Set<string>());
-  /** Requests that failed, dropped from `requested` to ask again once ffmpeg is ready. */
   const failed = useRef(new Set<string>());
-  /** Bumped to ask again for the peaks that failed. */
   const [attempt, setAttempt] = useState(0);
   const [height, setHeight] = useState(DEFAULT_LANE_HEIGHT);
   const drag = useRef<{ y: number; height: number } | null>(null);
 
-  // Kept the same from render to render until a lane's clips change, so
-  // the lanes redraw only when what they show does, not on every frame
-  // the editor plays.
   const lanesKey = JSON.stringify(
     laneKinds(sound ? sound.map((clip) => ({ id: clip.id, source: clip.source, startMs: clip.startMs, endMs: clip.endMs })) : clips, audioOf).map((kind) => ({
       kind,

@@ -1,8 +1,6 @@
-//! Automatic and manual scrolling capture. Unmatched frames never alter the accepted reference.
 use crate::stitch::{Axis, Push, Stitcher};
 use image::RgbaImage;
 use std::sync::{Mutex, OnceLock};
-/// Serializes recording/scroll startup, including their state reservations.
 pub fn start_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(Mutex::default)
@@ -10,7 +8,6 @@ pub fn start_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|p| p.into_inner())
 }
 
-/// A busy rejection must not replace the bar controlling an existing session.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
     Busy,
@@ -37,15 +34,10 @@ pub fn report_start_failure(error: StartError, report: impl FnOnce(&str)) {
     }
 }
 
-/// How long the loop waits between frames: by hand, frames are read faster
-/// so a quick scroll still leaves an overlap to match.
 fn read_interval(by_hand: bool) -> Duration {
     Duration::from_millis(if by_hand { 100 } else { 250 })
 }
 
-/// Whether the bar warns that the user scrolled too fast after a frame with
-/// `outcome`: only by hand, from a frame that could not be placed until one
-/// that could.
 fn too_fast_after(outcome: Push, by_hand: bool, was: bool) -> bool {
     match outcome {
         Push::Grew | Push::Placed => false,
@@ -54,8 +46,6 @@ fn too_fast_after(outcome: Push, by_hand: bool, was: bool) -> bool {
     }
 }
 
-/// What the bar shows for the image so far, without its preview. The limit
-/// comes first, then scrolling too fast, then why automatic scrolling stopped.
 fn bar_state(
     session_id: u64,
     stitch: &Stitcher,
@@ -65,7 +55,6 @@ fn bar_state(
 ) -> ScrollBarState {
     let mut state = ScrollBarState::new(session_id, stitch.image.dimensions(), stitch.axis);
     state.capped = stitch.capped;
-    // Who was scrolling, even once the limit stops the image growing.
     state.auto_scrolling = reason.is_none();
     state.message = if stitch.capped {
         Some(CAPPED.to_owned())
@@ -78,35 +67,24 @@ fn bar_state(
     state
 }
 
-/// Shown when the user chose to scroll by hand.
 const BY_HAND: &str = "Scroll at a steady pace. Choose Finish at the end.";
-/// Shown once the image has reached its length limit, [`crate::stitch::MAX_LENGTH`].
 const CAPPED: &str = "Reached the 30,000 px limit. Choose Finish to save it.";
-/// Shown by hand while frames cannot be placed.
 const TOO_FAST: &str = "Too fast to join. Scroll back a little.";
-/// Shown when Grab-it may not post scroll events.
 const NO_ACCESSIBILITY: &str =
     "Grab-it can't scroll without Accessibility permission. Scroll yourself, then choose Finish.";
-/// Shown once the pointer moved while Grab-it was scrolling.
 const MOUSE_MOVED: &str =
     "You moved the mouse, so you're scrolling now. Keep going, then choose Finish.";
-/// Shown when Grab-it's scrolling never moved the page.
 const DID_NOT_SCROLL: &str =
     "This page didn't scroll for Grab-it. Scroll it yourself, then choose Finish.";
-/// Shown when the page moved under Grab-it's scrolling but no frame lined up.
 const NOT_JOINED: &str =
     "The page moved, but the views didn't line up. Scroll it yourself, slowly, then choose Finish.";
-/// Shown when the pointer could not be placed or a scroll event not posted.
 const CANNOT_SCROLL: &str = "Grab-it can't scroll here. Scroll it yourself, then choose Finish.";
 
-/// A session never resumes synthetic input after yielding to the user.
 struct AutoScroll {
     center: (i32, i32),
-    /// Image pixels per point, so the Mouse moved rule is 8 points everywhere.
     scale: f64,
     reason: Option<&'static str>,
     still_steps: u8,
-    /// Whether a frame after a wheel step ever differed from the one before.
     moved: bool,
 }
 impl AutoScroll {
@@ -131,8 +109,6 @@ impl AutoScroll {
             self.reason = Some(MOUSE_MOVED);
         }
     }
-    /// Count only unchanged frames after successful wheel events. Rejected
-    /// overlaps can be moving content and must not be mistaken for the end.
     fn at_end(&mut self, unchanged: bool, has_scrolled: bool) -> bool {
         if self.reason.is_some() {
             return false;
@@ -143,8 +119,6 @@ impl AutoScroll {
             return false;
         }
         if !has_scrolled {
-            // Content that moved but never lined up did scroll; saying
-            // nothing scrolled would send the user looking for the wrong fault.
             self.reason = Some(if self.moved {
                 NOT_JOINED
             } else {
@@ -154,8 +128,6 @@ impl AutoScroll {
         }
         true
     }
-    /// The wheel event for one step of `amount` in the platform's unit
-    /// (points on macOS, notches elsewhere), toward content not yet seen.
     fn wheel(&self, axis: Option<Axis>, reverse: Option<bool>, amount: i32) -> rdev::EventType {
         let amount = i64::from(amount.max(1));
         let delta = if reverse == Some(true) {
@@ -165,8 +137,6 @@ impl AutoScroll {
         };
         if axis == Some(Axis::Horizontal) {
             rdev::EventType::Wheel {
-                // X11 button 7 and Windows HWHEEL use positive for right;
-                // macOS uses negative for right, as it does for down.
                 delta_x: if cfg!(target_os = "macos") {
                     delta
                 } else {
@@ -183,9 +153,6 @@ impl AutoScroll {
     }
 }
 
-/// One automatic step moves a third of the area along the scroll axis, in
-/// the area's image pixels. The axis counts as vertical until one is accepted.
-/// A third leaves the Stitcher a wide overlap to match.
 fn step_pixels(width: u32, height: u32, axis: Option<Axis>) -> u32 {
     let along = if axis == Some(Axis::Horizontal) {
         width
@@ -194,7 +161,6 @@ fn step_pixels(width: u32, height: u32, axis: Option<Axis>) -> u32 {
     };
     (along / 3).max(1)
 }
-/// The scale factor, or 1 when a monitor reports none that can divide.
 fn usable_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
         scale
@@ -202,15 +168,12 @@ fn usable_scale(scale: f64) -> f64 {
         1.0
     }
 }
-/// macOS scrolls in points, which are image pixels over the scale factor.
 fn step_points(pixels: u32, scale: f64) -> i32 {
     ((f64::from(pixels) / usable_scale(scale)).round() as i32).max(1)
 }
-/// Windows and X11 scroll in wheel notches of about 100 logical pixels.
 fn step_notches(pixels: u32, scale: f64) -> i32 {
     ((f64::from(pixels) / usable_scale(scale) / 100.0).round() as i32).max(1)
 }
-/// The step in this platform's own scroll unit.
 fn step_amount(pixels: u32, scale: f64) -> i32 {
     if cfg!(target_os = "macos") {
         step_points(pixels, scale)
@@ -257,15 +220,12 @@ pub fn scroll_done(app: AppHandle, session_id: u64) {
 pub fn scroll_cancel(app: AppHandle, session_id: u64) {
     end(&app, session_id, 2);
 }
-/// Esc while a scrolling capture runs: cancels it, as the bar's Cancel does.
 pub fn cancel_running(app: &AppHandle) {
     let Some(state) = app.try_state::<ScrollState>() else {
         return;
     };
     cancel(state_lock(&state).as_deref());
 }
-/// Cancels `control`'s session unless it is already ending, with Done or
-/// Cancel.
 fn cancel(control: Option<&Control>) {
     if let Some(c) = control {
         let _ = c
@@ -283,8 +243,6 @@ fn end(app: &AppHandle, id: u64, action: u8) {
             .compare_exchange(0, action, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
-// SetCursorPos accepts signed virtual-desktop coordinates directly, avoiding
-// rdev's absolute-input normalization that loses a negative desktop origin.
 #[cfg(any(target_os = "windows", test))]
 fn desktop_pointer_target(monitor: (i32, i32), offset: (i32, i32)) -> (i32, i32) {
     (monitor.0 + offset.0, monitor.1 + offset.1)
@@ -294,13 +252,11 @@ fn place_pointer(monitor: &MonitorInfo, offset: (i32, i32)) -> Result<(), String
     #[cfg(target_os = "windows")]
     {
         let (x, y) = desktop_pointer_target((monitor.x, monitor.y), offset);
-        // SAFETY: SetCursorPos takes coordinates by value and no pointers.
         unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y) }
             .map_err(|error| error.to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // rdev uses desktop points on macOS and pixels on X11.
         let scale = if cfg!(target_os = "macos") {
             monitor.scale_factor
         } else {
@@ -314,9 +270,6 @@ fn place_pointer(monitor: &MonitorInfo, offset: (i32, i32)) -> Result<(), String
     }
 }
 
-/// Posts one automatic step. rdev's macOS wheel scrolls a single point per
-/// unit, so macOS posts a pixel-unit scroll of the whole step itself; rdev
-/// sends Windows and X11 one wheel notch per unit.
 fn post_wheel(event: &rdev::EventType) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -331,7 +284,6 @@ fn post_wheel(event: &rdev::EventType) -> Result<(), String> {
         };
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .ok_or("could not create an event source")?;
-        // As rdev does: wheel 1 is vertical, wheel 2 horizontal.
         let scroll = CGEvent::new_scroll_wheel_event2(
             Some(&source),
             CGScrollEventUnit::Pixel,
@@ -372,8 +324,6 @@ pub fn start(
         end: AtomicU8::new(0),
     });
     *state_lock(&app.state::<ScrollState>()) = Some(control.clone());
-    // The bar never takes the focus, so Esc is held globally until the
-    // session ends.
     crate::hotkeys::hold_escape(app);
     let handle = app.clone();
     let monitor = monitor.clone();
@@ -382,8 +332,6 @@ pub fn start(
         .spawn(move || {
             let result = (|| -> Result<(), String> {
                 std::thread::sleep(Duration::from_millis(250));
-                // Checked without a prompt: the guide offered Open Settings
-                // before the capture started.
                 let allowed = automatic && crate::permissions::accessibility_trusted();
                 let center = ((rect.width / 2) as i32, (rect.height / 2) as i32);
                 let mut auto = AutoScroll::new(center, allowed, monitor.scale_factor);
@@ -396,8 +344,6 @@ pub fn start(
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                // Open after placing the pointer, so buffered video frames cannot
-                // report its pre-placement position and falsely pause the session.
                 let mut source = frames::open(&monitor, rect, 10, false)?;
                 let mut synchronous = frames::open_synchronous(&monitor, rect)?;
                 let first = grab_clean(
@@ -416,8 +362,6 @@ pub fn start(
                         scroll_bar::preview_url(&s.image, s.axis, s.reverse == Some(true));
                     state
                 };
-                // Kept out of the frames where the system allows; on X11 it
-                // moves outside the area, or with no room hides for each grab.
                 let overlaps = scroll_bar::show(
                     &handle,
                     &monitor,
@@ -425,12 +369,8 @@ pub fn start(
                     image_size,
                     state(&stitch, &auto, too_fast, false),
                 )?;
-                // The bar may have opened over the area before it was placed:
-                // start the video cache only once it is in its place.
                 drop(source);
                 source = frames::open(&monitor, rect, 10, false)?;
-                // The Stitcher starts again from the reader every later frame
-                // comes from.
                 let use_buffered;
                 (stitch, use_buffered) = if overlaps {
                     (stitch, false)
@@ -441,8 +381,6 @@ pub fn start(
                 };
                 let mut wheel_pending = false;
                 while control.end.load(Ordering::SeqCst) == 0 {
-                    // By hand, frames are read faster so a quick scroll still
-                    // leaves an overlap to match.
                     std::thread::sleep(read_interval(auto.reason.is_some()));
                     if !scroll_bar::is_open(&handle) {
                         control.end.store(2, Ordering::SeqCst);
@@ -470,7 +408,6 @@ pub fn start(
                     let old_reason = auto.reason;
                     let old_too_fast = too_fast;
                     auto.observe_pointer(frame.pointer);
-                    // The automatic step breaks ties between offsets.
                     let hint = wheel_pending.then(|| {
                         let step = i64::from(step_pixels(rect.width, rect.height, stitch.axis));
                         if stitch.reverse == Some(true) {
@@ -480,8 +417,6 @@ pub fn start(
                         }
                     });
                     let outcome = stitch.push_with_hint(frame.image, hint);
-                    // Only content that stayed put counts toward the end, so
-                    // a blinking caret or an animation cannot keep it going.
                     let unchanged = outcome == Push::Still;
                     let changed = outcome == Push::Grew;
                     too_fast = too_fast_after(outcome, auto.reason.is_some(), too_fast);
@@ -512,7 +447,6 @@ pub fn start(
                         }
                     }
                 }
-                // Drop the frame source before saving or allowing a new session.
                 drop(source);
                 if control.end.load(Ordering::SeqCst) == 1 {
                     scroll_bar::update(&handle, state(&stitch, &auto, too_fast, true));
@@ -529,8 +463,6 @@ pub fn start(
             })();
             scroll_bar::close(&handle);
             scroll_bar::clear(&handle);
-            // Queued on the main thread before the state is cleared, so it
-            // runs ahead of the next session's hold and cannot undo it.
             crate::hotkeys::release_escape(&handle);
             *state_lock(&handle.state::<ScrollState>()) = None;
             if let Err(e) = result {
@@ -545,17 +477,8 @@ pub fn start(
     Ok(())
 }
 
-/// How long the buffered reader may take to send its own first frame.
 const SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Starts the Stitcher from the reader every later frame will come from, and
-/// says whether that is the buffered one. The buffered reader (AVCapture,
-/// DXGI) and the synchronous one (xcap) do not give identical pixels for the
-/// same screen, and the Stitcher never replaces a reference it cannot match,
-/// so mixing them would turn away every frame of the session. When the
-/// buffered reader has no frame of its own yet (Windows duplication on a
-/// still screen), or draws the parked pointer into its frames (macOS
-/// AVCapture), the whole session reads synchronously instead.
 fn restart_stitch(
     buffered: &mut dyn frames::FrameSource,
     synchronous: &mut dyn frames::FrameSource,
@@ -573,9 +496,6 @@ fn restart_stitch(
     ))
 }
 
-/// Hiding a window does not invalidate AVCapture/DXGI's latest-frame cache.
-/// Bypass that cache entirely for the initial image and all obscured grabs.
-/// Restore the controls on capture failure as well as success.
 fn grab_clean(
     buffered: &mut dyn frames::FrameSource,
     synchronous: &mut dyn frames::FrameSource,
@@ -587,7 +507,6 @@ fn grab_clean(
         return buffered.grab();
     }
     if let Err(error) = hide() {
-        // The request may have executed even if visibility confirmation failed.
         let _ = restore();
         return Err(error);
     }
@@ -610,10 +529,6 @@ fn hide_bar(app: &AppHandle) -> Result<(), String> {
     }
     Ok(())
 }
-/// Off-main-thread Tauri hide() only enqueues WindowMessage::Hide. The
-/// visibility getter round-trips through the UI event loop, so an invisible
-/// reply acknowledges that the queued hide has actually executed. Do not grab
-/// on an error or while the native window still reports itself visible.
 fn hide_and_wait(
     hide: impl FnOnce() -> Result<(), String>,
     mut is_visible: impl FnMut() -> Result<bool, String>,
@@ -626,8 +541,6 @@ fn hide_and_wait(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Let the compositor repaint the uncovered area after native visibility
-    // changes. This delay follows acknowledgement; it does not replace it.
     std::thread::sleep(Duration::from_millis(50));
     Ok(())
 }
@@ -649,8 +562,6 @@ mod tests {
         };
         let mut bar = Some(ScrollBarState::new(17, (800, 1200), None));
         let before = bar.clone();
-        // Both start paths use this guard before changing state, and the
-        // overlay/restart handler must not report Busy over the running bar.
         let error = ensure_idle(false, true).unwrap_err();
         report_start_failure(error, |_| bar = None);
         assert_eq!(bar, before);
@@ -658,10 +569,8 @@ mod tests {
     }
     #[test]
     fn windows_pointer_target_preserves_negative_monitor_origins() {
-        // A monitor left of and above the primary, with a region on it.
         let target = desktop_pointer_target((-1920, -1080), (300 + 400, 100 + 300));
         assert_eq!(target, (-1220, -680));
-        // The frame reports coordinates relative to the captured region.
         let mut auto = AutoScroll::new((400, 300), true, 1.0);
         auto.observe_pointer(Some((target.0 - (-1920 + 300), target.1 - (-1080 + 100))));
         assert!(auto.reason.is_none());
@@ -698,7 +607,6 @@ mod tests {
             if self.fail {
                 return Err("grab failed".into());
             }
-            // A buffered source can retain a bar-visible image indefinitely.
             let includes_bar = if self.cached {
                 true
             } else {
@@ -757,8 +665,6 @@ mod tests {
 
         for fail in [false, true] {
             let visible = Cell::new(true);
-            // Model Tauri's UI queue: hide returns with the window still
-            // visible. A visibility query drives/acknowledges queued work.
             let queue = RefCell::new(VecDeque::new());
             let queries = Cell::new(0);
             let mut buffered = TestSource {
@@ -912,8 +818,6 @@ mod tests {
             settled: true,
             draws_pointer: false,
         };
-        // The first frame comes from the synchronous reader, later frames
-        // from the buffered one: none of them line up with it.
         let mut stitch = Stitcher::new(synchronous.grab().unwrap().image);
         for offset in [10, 20, 30] {
             buffered.offset = offset;
@@ -949,8 +853,6 @@ mod tests {
     #[test]
     fn an_unsettled_buffered_reader_leaves_the_session_synchronous() {
         use frames::FrameSource;
-        // Windows duplication with no frame yet would hand back its GDI
-        // fallback now and DXGI frames later: never mix the two.
         let mut buffered = PageSource {
             offset: 0,
             tint: 0,
@@ -975,8 +877,6 @@ mod tests {
     #[test]
     fn a_reader_that_draws_the_pointer_leaves_the_session_synchronous() {
         use frames::FrameSource;
-        // macOS AVCapture draws the parked pointer despite capturesCursor
-        // off; joining its frames would bake the pointer into the capture.
         let mut buffered = PageSource {
             offset: 0,
             tint: 0,
@@ -996,7 +896,6 @@ mod tests {
     #[test]
     fn content_that_moved_but_never_lined_up_is_not_called_unscrolled() {
         let mut auto = AutoScroll::new((0, 0), true, 1.0);
-        // The page moves for a while, then stops at its end.
         for _ in 0..3 {
             assert!(!auto.at_end(false, false));
         }
@@ -1024,11 +923,9 @@ mod tests {
     #[test]
     fn too_fast_shows_only_by_hand_until_a_frame_is_placed() {
         assert!(too_fast_after(Push::Lost, true, false));
-        // Automatic scrolling never warns: it paces itself.
         assert!(!too_fast_after(Push::Lost, false, false));
         assert!(!too_fast_after(Push::Grew, true, true));
         assert!(!too_fast_after(Push::Placed, true, true));
-        // A still page or the limit leave the warning as it was.
         assert!(too_fast_after(Push::Still, true, true));
         assert!(!too_fast_after(Push::Still, true, false));
         assert!(too_fast_after(Push::Capped, true, true));
@@ -1047,7 +944,6 @@ mod tests {
         };
         cancel(Some(&saving));
         assert_eq!(saving.end.load(Ordering::SeqCst), 1);
-        // With no session, nothing happens.
         cancel(None);
     }
     #[test]
@@ -1081,7 +977,6 @@ mod tests {
         stitch.capped = true;
         let capped = bar_state(1, &stitch, None, true, true);
         assert!(capped.capped && capped.saving);
-        // The chip still says Grab-it was the one scrolling.
         assert!(capped.auto_scrolling);
         assert_eq!(capped.message.as_deref(), Some(CAPPED));
         let capped_by_hand = bar_state(1, &stitch, reason, false, false);
@@ -1090,7 +985,6 @@ mod tests {
     }
     #[test]
     fn mouse_moved_is_measured_in_points() {
-        // At 2x, 8 points are 16 image pixels.
         let mut auto = AutoScroll::new((100, 100), true, 2.0);
         auto.observe_pointer(Some((116, 100)));
         assert!(auto.reason.is_none());
@@ -1126,8 +1020,6 @@ mod tests {
         assert!(!auto.at_end(true, stitch.axis.is_some()));
         assert_eq!(auto.reason, Some(DID_NOT_SCROLL));
         assert_eq!(stitch.image, first);
-        // A horizontal gesture can still grow the image, but yielding to the
-        // user is permanent: a later stall must wait for Done or Cancel.
         assert!(stitch.push(frame(Axis::Horizontal, 20, false)));
         for _ in 0..10 {
             assert!(!auto.at_end(true, stitch.axis.is_some()));
@@ -1143,7 +1035,6 @@ mod tests {
                 delta_y: -7
             }
         ));
-        // A step is never smaller than one unit.
         assert!(matches!(
             auto.wheel(None, None, 0),
             rdev::EventType::Wheel {
@@ -1191,8 +1082,6 @@ mod tests {
             else {
                 panic!("expected horizontal wheel event");
             };
-            // Interpret the native event: X11 button 7 / Windows positive
-            // HWHEEL moves right; CGEvent's negative horizontal delta does so.
             let moves_right = if cfg!(target_os = "macos") {
                 delta_x < 0
             } else {
@@ -1205,11 +1094,9 @@ mod tests {
     }
     #[test]
     fn step_is_a_third_of_the_area_along_the_axis() {
-        // Vertical until an axis is accepted.
         assert_eq!(step_pixels(1200, 900, None), 300);
         assert_eq!(step_pixels(1200, 900, Some(Axis::Vertical)), 300);
         assert_eq!(step_pixels(1200, 900, Some(Axis::Horizontal)), 400);
-        // Small areas still move.
         assert_eq!(step_pixels(2, 2, None), 1);
         assert_eq!(step_pixels(0, 0, Some(Axis::Horizontal)), 1);
     }
@@ -1219,19 +1106,15 @@ mod tests {
         assert_eq!(step_points(300, 1.0), 300);
         assert_eq!(step_points(400, 1.5), 267);
         assert_eq!(step_points(1, 2.0), 1);
-        // A scale that cannot divide counts as 1.
         assert_eq!(step_points(300, 0.0), 300);
         assert_eq!(step_points(300, f64::NAN), 300);
     }
     #[test]
     fn windows_and_x11_step_is_in_whole_notches() {
-        // 900 image px at 1x is 900 logical px: nine notches.
         assert_eq!(step_notches(900, 1.0), 9);
-        // At 2x the same area is 450 logical px.
         assert_eq!(step_notches(900, 2.0), 5);
         assert_eq!(step_notches(600, 1.5), 4);
         assert_eq!(step_notches(340, 1.0), 3);
-        // Never fewer than one notch, however small the area.
         assert_eq!(step_notches(40, 1.0), 1);
         assert_eq!(step_notches(1, 2.0), 1);
         assert_eq!(step_notches(300, 0.0), 3);

@@ -2,57 +2,36 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { clampTrim, formatTime, type Trim } from "./edits";
 import { followScroll, msAtOffset, scrollToKeep, stepScale, trackInView, visibleRange, zoomFor, type TimelineScale } from "./timelineZoom";
 
-/** The stretch of the timeline in view, and how wide the visible track is in px. */
 export interface TimelineView {
   startMs: number;
   endMs: number;
   width: number;
-  /**
-   * The stretch of track the scroller shows and its width in px, at the
-   * rows' scale: once scrolled, the side padding's share of the track too,
-   * and narrower than the view when a held drag's spacer takes its end.
-   */
   track: { startMs: number; endMs: number; width: number };
 }
 
 interface TimelineProps {
   durationMs: number;
   trim: Trim;
-  /** Where playback is, in ms. */
   currentMs: number;
-  /** Moves the playhead. */
   onSeek: (ms: number) => void;
-  /** Shows a trim while a handle is still moving. */
   onTrimPreview: (trim: Trim) => void;
-  /** Keeps a trim: saved to the sidecar. */
   onTrimCommit: (trim: Trim) => void;
-  /** Rows under the track, lined up with it, such as the zooms. */
   children?: ReactNode;
-  /** False hides the trim handles: joined clips are trimmed on their own row. */
   trimmable?: boolean;
-  /** The zoom chosen, in pixels a second; null fits the track and its rows in view. */
   scale?: TimelineScale;
-  /** Asks for a new zoom, from Ctrl/Cmd + wheel. */
   onScaleChange?: (scale: TimelineScale) => void;
-  /** True scrolls the view on to keep the playhead in it, as while playing. */
   follow?: boolean;
-  /** Tells which stretch is in view whenever it scrolls, zooms or resizes. */
   onViewChange?: (view: TimelineView) => void;
 }
 
-/** The scroller's side padding, room for the start handle and the playhead's ends. */
 const SIDE_PAD = 12;
 
-/** How much wheel movement makes one zoom step: about one notch of a mouse wheel. */
 const WHEEL_STEP_PX = 100;
-/** Pixels for a wheel delta given in lines or pages. */
 const WHEEL_LINE_PX = 16;
 const WHEEL_PAGE_PX = 800;
 
-/** The visible track's width: the scroller's, less its padding. At 1x it is the whole track's. */
 const viewWidth = (scroller: HTMLElement) => Math.max(0, scroller.clientWidth - SIDE_PAD * 2);
 
-/** A time to hold in place through a zoom, `offset` px into the visible track. */
 interface Anchor {
   ms: number;
   offset: number;
@@ -60,17 +39,10 @@ interface Anchor {
 
 type Edge = "start" | "end";
 
-/** How far the arrow keys move a handle; with Shift, ten times as far. */
 const KEY_STEP_MS = 100;
 
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 
-/**
- * The recording's timeline: a track to click or drag to seek, the
- * playhead, and start and end trim handles. The trimmed-away ends are
- * dimmed. Handles move with the pointer or the arrow keys, and keep their
- * trim when let go.
- */
 export default function Timeline({
   durationMs,
   trim,
@@ -87,28 +59,17 @@ export default function Timeline({
 }: TimelineProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  /** The visible track's width as last measured, which bounds the zoom. */
   const [measured, setMeasured] = useState(0);
-  /** The multiple of fit the chosen scale shows at, clamped to 1x and 400 px a second. */
   const zoom = zoomFor(scale, durationMs, measured);
-  /** What the scroll offset was last set for, and the time to hold through the next zoom change. */
   const shown = useRef({ scale, zoom, durationMs, width: 0, anchor: null as Anchor | null });
-  /** The view last told to the parent, so an unchanged one isn't told again. */
   const told = useRef<TimelineView | null>(null);
-  /** The pointer held down on the track or a row, so following the playhead can't move the view under it. */
   const pressed = useRef<{ id: number; release: () => void } | null>(null);
-  /**
-   * The zoom shown when a pointer was pressed. Until it is let go the
-   * scroller stays at least that wide, so a drag that shortens the timeline
-   * can't make the browser pull the scroll offset back from under the pointer.
-   */
   const [held, setHeld] = useState<{ scale: TimelineScale; zoom: number } | null>(null);
   const latest = useRef({ scale, zoom, durationMs, onScaleChange, onViewChange });
   useLayoutEffect(() => {
     latest.current = { scale, zoom, durationMs, onScaleChange, onViewChange };
   });
 
-  /** Holds following off until the pointer is let go anywhere, its capture is lost, or the window loses focus. */
   const press = (event: PointerEvent<HTMLElement>) => {
     pressed.current?.release();
     const id = event.nativeEvent.pointerId;
@@ -129,7 +90,6 @@ export default function Timeline({
   };
   useEffect(() => () => pressed.current?.release(), []);
 
-  /** Tells the parent what is in view. */
   const report = useCallback(() => {
     const scroller = scrollRef.current;
     const { onViewChange: tell, zoom: now, durationMs: length } = latest.current;
@@ -144,7 +104,6 @@ export default function Timeline({
     tell(view);
   }, []);
 
-  /** Measures the view again, after a scroll or a resize, and reports it. */
   const measure = useCallback(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -152,11 +111,6 @@ export default function Timeline({
     report();
   }, [report]);
 
-  // A zoom the user chose keeps the anchored time in place: the pointer's for
-  // the wheel, otherwise the playhead when it is in view, or the middle of the
-  // view, all measured as it was laid out before. A new length or width keeps
-  // the scale and the scroll offset, so what is under the pointer stays there,
-  // as while a clip edge is dragged.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
@@ -179,7 +133,6 @@ export default function Timeline({
     report();
   });
 
-  // While playing, the view moves on with the playhead, over clips and gaps alike.
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!follow || !scroller || zoom <= 1 || pressed.current) return;
@@ -187,20 +140,16 @@ export default function Timeline({
     if (next !== scroller.scrollLeft) scroller.scrollLeft = next;
   }, [follow, currentMs, zoom, durationMs]);
 
-  // Letting go of a held drag drops its spacer, which can clamp the scroll offset without a scroll event.
   useEffect(() => report(), [report, zoom, durationMs, held]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
-    // Ctrl/Cmd + wheel zooms at the pointer; it must be able to stop the page zooming.
-    // A trackpad sends many small deltas per gesture: they add up to one step per notch's worth.
     let pending = 0;
     const wheel = (event: WheelEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.deltaY === 0) return;
       event.preventDefault();
       const delta = event.deltaY * (event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? scroller.clientWidth || WHEEL_PAGE_PX : 1);
-      // Turning back starts afresh.
       pending = Math.sign(pending) === -Math.sign(delta) ? delta : pending + delta;
       if (Math.abs(pending) < WHEEL_STEP_PX) return;
       const direction = pending < 0 ? 1 : -1;
@@ -214,7 +163,6 @@ export default function Timeline({
       ask(next);
     };
     scroller.addEventListener("wheel", wheel, { passive: false });
-    // Observing reports the first size too.
     const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     resized?.observe(scroller);
     return () => {
@@ -224,7 +172,6 @@ export default function Timeline({
   }, [measure]);
 
   const [dragging, setDragging] = useState<Edge | "seek" | null>(null);
-  /** The trim as last previewed, committed when the handle is let go. */
   const moved = useRef<Trim | null>(null);
 
   const msAt = (clientX: number) => {
@@ -323,10 +270,8 @@ export default function Timeline({
 
   const contentStyle = {
     width: `calc(${zoom} * (100% - ${SIDE_PAD * 2}px) + ${SIDE_PAD * 2}px)`,
-    // How wide the visible track is, for what must stay in view as it scrolls.
     "--timeline-view": measured > 0 ? `${measured}px` : undefined,
   } as CSSProperties;
-  // The rows keep the live length's scale; only the scrolled width is held. A zoom chosen during the press drops it.
   const holdWidth = held && held.scale === scale && held.zoom > zoom && measured > 0 ? held.zoom * measured + SIDE_PAD * 2 : 0;
 
   return (

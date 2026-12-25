@@ -1,13 +1,3 @@
-//! The step capture pill: a small window at the top centre of the display
-//! under the pointer while a step capture runs, saying so, with a Stop
-//! button (see src/stepsbar/). It opens when a step capture starts and
-//! closes when it stops.
-//!
-//! Like the recording toolbar it is kept out of screen captures where the
-//! system allows (`content_protected`), so it is not in the steps' frames.
-//! X11 has no such thing. Clicks on it are Grab-it's own, which step
-//! capture never takes as steps.
-
 use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 use crate::record_bar::{self, Display};
@@ -15,8 +5,6 @@ use crate::rt::AppHandle;
 use crate::windows::E2eBrowserArgs;
 
 pub const LABEL: &str = "steps-bar";
-/// The window's size in points: the pill and the room for its shadow
-/// around it (`.stepsbar` padding in src/stepsbar/stepsbar.css).
 const SIZE: (f64, f64) = (236.0, 56.0);
 
 fn valid_scale(scale: f64) -> f64 {
@@ -27,15 +15,10 @@ fn valid_scale(scale: f64) -> f64 {
     }
 }
 
-/// The pill's top-left corner and size in physical pixels on `display`:
-/// at the top centre of its work area, the spot the recording toolbar
-/// opens at when it has none saved.
 pub fn placement(display: &Display) -> ((i32, i32), (u32, u32)) {
     placement_of(SIZE, display)
 }
 
-/// Where a pill window of `size` points opens on `display`, in physical
-/// pixels: the top centre of its work area. The timer pill shares it.
 pub(crate) fn placement_of(size: (f64, f64), display: &Display) -> ((i32, i32), (u32, u32)) {
     let scale = valid_scale(display.scale);
     let size = (
@@ -45,7 +28,6 @@ pub(crate) fn placement_of(size: (f64, f64), display: &Display) -> ((i32, i32), 
     (record_bar::position_at(None, size, display), size)
 }
 
-/// The display the pointer is on, else the primary one, else the first.
 pub(crate) fn pointer_display(app: &AppHandle) -> Option<Display> {
     let monitors = app.available_monitors().unwrap_or_default();
     let listed = crate::screen::monitors().unwrap_or_default();
@@ -59,8 +41,6 @@ pub(crate) fn pointer_display(app: &AppHandle) -> Option<Display> {
         .map(|monitor| record_bar::display_of(&monitor))
 }
 
-/// Opens the pill, unless it is open already. Call this off the main
-/// thread.
 pub fn show(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_some() {
         return;
@@ -88,8 +68,6 @@ fn create(app: &AppHandle, display: &Display) -> tauri::Result<()> {
     )
 }
 
-/// A pill window to open: its label, the page route after `#/`, its title
-/// and its size in points.
 pub(crate) struct Pill {
     pub label: &'static str,
     pub route: String,
@@ -97,10 +75,6 @@ pub(crate) struct Pill {
     pub size: (f64, f64),
 }
 
-/// Opens `pill` on `display` at `placement` (its top-left corner and size
-/// in physical pixels): see-through, on top, unfocused and kept out of
-/// screen captures where the system allows. The timer pill opens the same
-/// way.
 pub(crate) fn open_pill(
     app: &AppHandle,
     pill: Pill,
@@ -115,32 +89,20 @@ pub(crate) fn open_pill(
         .title(pill.title)
         .inner_size(pill.size.0, pill.size.1)
         .decorations(false)
-        // See-through, so only the rounded pill shows.
         .transparent(true)
-        // As the recording toolbar: GTK keeps a window that may not be
-        // resized no smaller than the webview's minimum.
         .resizable(cfg!(target_os = "linux"))
         .min_inner_size(1.0, 1.0)
         .always_on_top(true)
         .skip_taskbar(true)
         .visible_on_all_workspaces(true)
-        // Left out of screen captures where the system allows, so it is
-        // not in the shot.
         .content_protected(true)
-        // It must not pull the keyboard away from the task being shown,
-        // or close a menu that is about to be captured.
         .focused(false)
-        // As the recording toolbar: never focused, so macOS would otherwise
-        // spend the first click on a button such as Start now or Finish on
-        // activating the pill.
         .accept_first_mouse(true)
         .shadow(false)
         .visible(false)
         .build()?;
     let position = PhysicalPosition::new(position.0, position.1);
     let size = PhysicalSize::new(size.0, size.1);
-    // Sized before it is placed, and on macOS in the display's points, as
-    // the recording toolbar is (see `record_bar::place`).
     #[cfg(target_os = "macos")]
     {
         let (position, size) = crate::overlay::logical_frame(position, size, scale);
@@ -157,7 +119,6 @@ pub(crate) fn open_pill(
     Ok(())
 }
 
-/// Closes the pill, if it is open.
 pub fn close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL)
         && let Err(err) = window.destroy()
@@ -166,9 +127,6 @@ pub fn close(app: &AppHandle) {
     }
 }
 
-/// Stops the step capture under way from the pill's Stop. As from the
-/// keyboard: the click landed on Grab-it, which step capture never takes,
-/// so no step before it is dropped as a stopping click.
 #[tauri::command]
 #[specta::specta]
 pub fn steps_bar_stop(app: AppHandle) {

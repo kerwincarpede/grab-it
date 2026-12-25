@@ -6,7 +6,6 @@ import { BLUR_PADDING, bareWord, blursFor, findDetails, findWord, luhn, padded, 
 const WORD_HEIGHT = 10;
 const LINE_GAP = 20;
 
-/** Lines of text laid out left to right, each word 10px per character, 5px apart. */
 function lines(...texts: string[]): OcrLine[] {
   return texts.map((text, row) => {
     const y = row * LINE_GAP;
@@ -45,7 +44,6 @@ describe("findDetails", () => {
       ["phone", "(555) 123-4567"],
       ["phone", "555.0100"],
     ]);
-    // A number of several words is one rect: the union of its words.
     expect(found[0].rects).toEqual([{ x: 45, y: 0, width: 145, height: WORD_HEIGHT }]);
   });
 

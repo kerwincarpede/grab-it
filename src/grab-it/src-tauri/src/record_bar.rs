@@ -1,20 +1,3 @@
-//! The recording toolbar: a small pill that floats over the screen while a
-//! recording runs, with the elapsed time, the microphone, Pause, Stop and
-//! a menu of the rest (see src/recordbar/).
-//!
-//! It can be dragged anywhere, and remembers where it was left on each
-//! display, in `record-bar.json` beside the settings: as the corner of the
-//! display's work area it is nearest and its distance from that corner, in
-//! points, so it stays put when the resolution changes. The next recording
-//! opens it on the display it was last left on when that is still
-//! connected, else on the display being recorded, at the spot saved for
-//! it, or at the top centre when there is none.
-//!
-//! It is kept out of the recording where the system allows: Windows and
-//! macOS leave a window that asks for it out of screen captures
-//! (`content_protected`). X11 has no such thing, so there a toolbar that
-//! would sit on the recorded area is moved just outside it when it opens.
-
 use std::{
     collections::BTreeMap,
     fs,
@@ -37,23 +20,13 @@ use crate::windows::E2eBrowserArgs;
 use crate::{capture::Rect, record::BarStatus, screen::MonitorInfo};
 
 pub const LABEL: &str = "record-bar";
-/// Emitted to the toolbar with a [`BarStatus`] whenever it changes.
-/// Mirrors `RECORD_BAR_EVENT` in src/recordbar/api.ts.
 pub const RECORD_BAR_EVENT: &str = "record-bar-status";
-/// Where the toolbar's spots are kept, in the app data directory.
 const MEMORY_FILE: &str = "record-bar.json";
-/// The window's size before the page has measured itself, in points.
-/// The 50 pt pill and the 10 pt room for its shadow (`.recordbar` padding).
 const INITIAL_SIZE: (f64, f64) = (300.0, 70.0);
-/// The gap between the toolbar and the work area's edge at its default
-/// spot, and between it and the recorded area when it is moved clear.
 const GAP: f64 = 12.0;
-/// A move this soon after Grab-it placed the window is its own, not a drag.
 const OWN_MOVE: Duration = Duration::from_millis(300);
-/// A dragged toolbar's spot is saved once it has stayed put this long.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 
-/// A rectangle in physical pixels on the desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Area {
     pub x: i32,
@@ -90,17 +63,13 @@ impl Area {
     }
 }
 
-/// A display the toolbar can sit on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Display {
-    /// What its spot is saved under.
     pub key: String,
-    /// Its work area, clear of the taskbar, Dock or menu bar.
     pub work: Area,
     pub scale: f64,
 }
 
-/// A corner of a display's work area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Corner {
@@ -110,9 +79,6 @@ pub enum Corner {
     BottomRight,
 }
 
-/// Where the toolbar was left on a display: the corner of the work area
-/// it was nearest, and how far its own nearest edges were from it, in
-/// points.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
     pub corner: Corner,
@@ -120,7 +86,6 @@ pub struct Spot {
     pub dy: f64,
 }
 
-/// The spots saved, by display, and the display it was last left on.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Memory {
@@ -128,7 +93,6 @@ pub struct Memory {
     pub spots: BTreeMap<String, Spot>,
 }
 
-/// The display `key` names, or the one `recorded` names, or the first.
 pub fn display_for<'a>(
     memory: &Memory,
     displays: &'a [Display],
@@ -151,7 +115,6 @@ fn valid_scale(scale: f64) -> f64 {
     }
 }
 
-/// The spot of a toolbar covering `bar` on `display`.
 pub fn spot_of(bar: Area, display: &Display) -> Spot {
     let scale = valid_scale(display.scale);
     let work = display.work;
@@ -182,7 +145,6 @@ pub fn spot_of(bar: Area, display: &Display) -> Spot {
     }
 }
 
-/// Keeps a toolbar of `size` at `position` inside `work`.
 fn clamp_into(position: (i32, i32), size: (u32, u32), work: Area) -> (i32, i32) {
     let max_x = (work.right() - size.0 as i32).max(work.x);
     let max_y = (work.bottom() - size.1 as i32).max(work.y);
@@ -192,9 +154,6 @@ fn clamp_into(position: (i32, i32), size: (u32, u32), work: Area) -> (i32, i32) 
     )
 }
 
-/// The top-left corner of a toolbar of `size` (physical pixels) at
-/// `spot` on `display`, or at the top centre of its work area without
-/// one, always inside the work area.
 pub fn position_at(spot: Option<Spot>, size: (u32, u32), display: &Display) -> (i32, i32) {
     let scale = valid_scale(display.scale);
     let work = display.work;
@@ -221,7 +180,6 @@ pub fn position_at(spot: Option<Spot>, size: (u32, u32), display: &Display) -> (
     clamp_into(position, size, work)
 }
 
-/// The pill of `size` centred on `centre`, all in physical pixels.
 pub fn pill_around(centre: (i32, i32), size: (u32, u32)) -> Area {
     Area {
         x: centre.0 - (size.0 / 2) as i32,
@@ -231,9 +189,6 @@ pub fn pill_around(centre: (i32, i32), size: (u32, u32)) -> Area {
     }
 }
 
-/// The centre of a pill of `size` at `position`, in the CSS pixels of a
-/// page covering the display whose top-left corner is `origin`, drawn at
-/// `scale`. All but the result are physical pixels.
 pub fn centre_in_css(
     position: (i32, i32),
     size: (u32, u32),
@@ -254,16 +209,12 @@ pub fn centre_in_css(
     )
 }
 
-/// A point in a page's CSS pixels. Mirrors `Point` in src/overlay/geometry.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct CssPoint {
     pub x: f64,
     pub y: f64,
 }
 
-/// Where the recording toolbar would open on `monitor`, as the centre of
-/// its pill in the CSS pixels of an overlay covering that monitor: the
-/// Record overlay's setup toolbar opens centred on the same point.
 fn bar_centre_in(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -279,8 +230,6 @@ fn bar_centre_in(
     Some(CssPoint { x, y })
 }
 
-/// Whether the pointer is on `monitor`, using pre-fetched `cursor` and
-/// `monitors` so multi-monitor lookups do not re-query the OS per display.
 pub(crate) fn pointer_on_with(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -302,8 +251,6 @@ pub(crate) fn pointer_on_with(
     holds_pointer(app, pointer, area, found.scale_factor())
 }
 
-/// Both `pointer_here` and `bar_centre` for an overlay on `monitor`, reading
-/// the monitor list once instead of twice.
 pub(crate) fn overlay_placement(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -315,16 +262,12 @@ pub(crate) fn overlay_placement(
     (pointer_here, bar_centre)
 }
 
-/// Whether the pointer is on `monitor`. Where the pointer cannot be read,
-/// the primary monitor counts as the one it is on.
 pub fn pointer_on(app: &AppHandle, monitor: &MonitorInfo) -> bool {
     let cursor = app.cursor_position().ok().map(|p| (p.x, p.y));
     let monitors = app.available_monitors().unwrap_or_default();
     pointer_on_with(app, monitor, cursor, &monitors)
 }
 
-/// macOS gives the pointer in pixels at the main display's scale, and each
-/// monitor in pixels at its own, so the two are compared in points.
 #[cfg(target_os = "macos")]
 fn holds_pointer(app: &AppHandle, pointer: (f64, f64), area: Area, scale: f64) -> bool {
     let main_scale = app
@@ -335,16 +278,11 @@ fn holds_pointer(app: &AppHandle, pointer: (f64, f64), area: Area, scale: f64) -
     pointer_in_points(pointer, main_scale, area, scale)
 }
 
-/// Windows and Linux give the pointer and the monitors in the same pixels.
 #[cfg(not(target_os = "macos"))]
 fn holds_pointer(_app: &AppHandle, pointer: (f64, f64), area: Area, _scale: f64) -> bool {
     area.contains((pointer.0.floor() as i32, pointer.1.floor() as i32))
 }
 
-/// Whether a pointer at `pointer`, in pixels at the main display's
-/// `main_scale`, is on a display whose frame `area` is in pixels at its own
-/// `scale`. Both are turned into points first, which is how macOS lays out
-/// displays of different scales.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn pointer_in_points(pointer: (f64, f64), main_scale: f64, area: Area, scale: f64) -> bool {
     let main_scale = valid_scale(main_scale);
@@ -357,11 +295,6 @@ fn pointer_in_points(pointer: (f64, f64), main_scale: f64, area: Area, scale: f6
     x >= left && x < right && y >= top && y < bottom
 }
 
-/// A toolbar of `size` at `position` moved just outside `recorded` when
-/// it would cover it, for a system that cannot leave it out of the
-/// recording: below, above, to the right or to the left of it, whichever
-/// is nearest and still inside `work`. Where it is when it is clear
-/// already, or when there is no room around the area.
 pub fn clear_of(
     position: (i32, i32),
     size: (u32, u32),
@@ -389,7 +322,6 @@ pub fn clear_of(
     candidates
         .into_iter()
         .map(|(x, y)| {
-            // Slid along the side it moved to, to stay on screen.
             let along = clamp_into((x, y), size, work);
             if y == position.1 {
                 (x, along.1)
@@ -414,20 +346,14 @@ pub fn clear_of(
         .unwrap_or(position)
 }
 
-/// What the page has said about its size, and what Grab-it did last.
 #[derive(Debug, Default)]
 struct Layout {
-    /// The pill's size, in physical pixels, without the menu.
     pill: Option<(u32, u32)>,
-    /// The menu's height in physical pixels while it is open.
     menu: Option<u32>,
-    /// Whether the open menu sits above the pill.
     up: bool,
-    /// When Grab-it last moved or resized the window itself.
     placed_at: Option<Instant>,
 }
 
-/// The toolbar's spots and layout.
 #[derive(Default)]
 pub struct RecordBarState {
     memory: Mutex<Option<Memory>>,
@@ -448,7 +374,6 @@ fn memory_path(app: &AppHandle) -> Option<PathBuf> {
         .map(|dir| dir.join(MEMORY_FILE))
 }
 
-/// The spots saved, read from disk the first time.
 fn memory(app: &AppHandle) -> Memory {
     let state = app.state::<RecordBarState>();
     let mut memory = lock(&state.memory);
@@ -462,7 +387,6 @@ fn memory(app: &AppHandle) -> Memory {
         .clone()
 }
 
-/// Changes the spots saved and writes them to disk.
 fn remember(app: &AppHandle, change: impl FnOnce(&mut Memory)) {
     let mut current = memory(app);
     change(&mut current);
@@ -483,8 +407,6 @@ fn remember(app: &AppHandle, change: impl FnOnce(&mut Memory)) {
     }
 }
 
-/// What a monitor's spot is saved under: its name, which stays the same
-/// when displays are plugged in in another order, else its size.
 fn key_of(monitor: &Monitor) -> String {
     monitor.name().cloned().unwrap_or_else(|| {
         let size = monitor.size();
@@ -506,7 +428,6 @@ pub(crate) fn display_of(monitor: &Monitor) -> Display {
     }
 }
 
-/// The connected displays.
 fn displays(app: &AppHandle) -> Vec<Display> {
     app.available_monitors()
         .unwrap_or_default()
@@ -515,7 +436,6 @@ fn displays(app: &AppHandle) -> Vec<Display> {
         .collect()
 }
 
-/// The Tauri monitor that `monitor` is, by name, else by position.
 pub(crate) fn monitor_for<'a>(
     monitor: &MonitorInfo,
     monitors: &'a [Monitor],
@@ -534,7 +454,6 @@ pub(crate) fn monitor_for<'a>(
         })
 }
 
-/// The pill's size in physical pixels on `display`.
 fn pill_size(app: &AppHandle, display: &Display) -> (u32, u32) {
     lock(&app.state::<RecordBarState>().layout)
         .pill
@@ -547,9 +466,6 @@ fn pill_size(app: &AppHandle, display: &Display) -> (u32, u32) {
         })
 }
 
-/// Moves and sizes the window, noting that the move is Grab-it's own.
-/// `position` and `size` are in physical pixels at the `scale` of the
-/// display it is placed on.
 fn place(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -563,10 +479,6 @@ fn place(
     let _ = crate::overlay::place_window(window, position, size, scale);
 }
 
-/// Opens the toolbar for a recording of `rect`, an area of `monitor`'s
-/// image of `image_size` pixels, showing `status`. A toolbar already open
-/// (a recording started again) stays where it is. Call this off the main
-/// thread.
 pub fn show(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -632,26 +544,14 @@ fn create(
             .title("Grab-it recording")
             .inner_size(f64::from(size.0) / scale, f64::from(size.1) / scale)
             .decorations(false)
-            // See-through, so only the rounded pill shows.
             .transparent(true)
-            // GTK keeps a window that may not be resized at the size it
-            // was built with, and no smaller than the webview's minimum,
-            // which would leave a see-through area that still takes
-            // clicks. With no title bar or frame there is nothing to
-            // resize it by, so there it can be resizable.
             .resizable(cfg!(target_os = "linux"))
             .min_inner_size(1.0, 1.0)
             .always_on_top(true)
             .skip_taskbar(true)
             .visible_on_all_workspaces(true)
-            // Left out of screen captures where the system allows, so it is
-            // not recorded wherever it is dragged.
             .content_protected(true)
-            // The toolbar must not pull the keyboard away from what is recorded.
             .focused(false)
-            // Because it is never focused, macOS would spend the first click
-            // on activating it while another app is in front, so Stop or
-            // Start now would need two clicks. Let that first click through.
             .accept_first_mouse(true)
             .shadow(false)
             .visible(false)
@@ -667,14 +567,11 @@ fn create(
     Ok(())
 }
 
-/// The window moved: when the user dragged it, saves its spot once it has
-/// settled.
 fn moved(app: &AppHandle, position: PhysicalPosition<i32>) {
     let state = app.state::<RecordBarState>();
     let size = {
         let layout = lock(&state.layout);
         let own = layout.placed_at.is_some_and(|at| at.elapsed() < OWN_MOVE);
-        // A drag closes the menu first, so an open one moved with Grab-it.
         if own || layout.menu.is_some() {
             return;
         }
@@ -717,8 +614,6 @@ fn moved(app: &AppHandle, position: PhysicalPosition<i32>) {
     });
 }
 
-/// Tells the toolbar what it shows now, and the recorded area's outline,
-/// which shows the countdown too (see record_frame.rs).
 pub fn changed(app: &AppHandle, status: &BarStatus) {
     let listening = [LABEL, crate::record_frame::LABEL]
         .into_iter()
@@ -728,7 +623,6 @@ pub fn changed(app: &AppHandle, status: &BarStatus) {
     }
 }
 
-/// Closes the toolbar, if it is open.
 pub fn close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL)
         && let Err(err) = window.destroy()
@@ -741,7 +635,6 @@ pub fn close(app: &AppHandle) {
     layout.up = false;
 }
 
-/// The display the window's pill is on, and the pill's rectangle.
 fn pill_area(app: &AppHandle, window: &WebviewWindow) -> Option<(Area, Display)> {
     let position = window.outer_position().ok()?;
     let (pill, menu, up) = {
@@ -767,15 +660,6 @@ fn pill_area(app: &AppHandle, window: &WebviewWindow) -> Option<(Area, Display)>
     Some((bar, display.clone()))
 }
 
-/// The display a toolbar covering `bar` is on, and `bar` in that
-/// display's pixels: the display holding its centre, else one it
-/// overlaps. `bar` was read from the window, in pixels at `scale`, the
-/// scale of the screen the window is on.
-///
-/// macOS gives each display's frame in pixels at its own scale, so frames
-/// of displays with different scales overlap in pixels, and the toolbar is
-/// found in points instead. Windows and Linux lay displays out in one
-/// space of pixels.
 fn display_under(bar: Area, scale: f64, displays: &[Display]) -> Option<(Area, &Display)> {
     #[cfg(target_os = "macos")]
     {
@@ -792,12 +676,9 @@ fn display_under(bar: Area, scale: f64, displays: &[Display]) -> Option<(Area, &
     }
 }
 
-/// [`display_under`] with every frame in points, as macOS lays out
-/// displays of different scales.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn display_in_points(bar: Area, scale: f64, displays: &[Display]) -> Option<(Area, &Display)> {
     let scale = valid_scale(scale);
-    // A rectangle in points: left, top, right, bottom.
     let points = |area: Area, scale: f64| {
         (
             f64::from(area.x) / scale,
@@ -821,7 +702,6 @@ fn display_in_points(bar: Area, scale: f64, displays: &[Display]) -> Option<(Are
                 left < r && l < right && top < b && t < bottom
             })
         })?;
-    // The window's pixels, read at its screen's scale, in the display's.
     let ratio = valid_scale(found.scale) / scale;
     let px = |value: i32| (f64::from(value) * ratio).round() as i32;
     let len = |value: u32| (f64::from(value) * ratio).round() as u32;
@@ -836,18 +716,12 @@ fn display_in_points(bar: Area, scale: f64, displays: &[Display]) -> Option<(Are
     ))
 }
 
-/// Where the menu opens. Mirrors `BarLayout` in src/recordbar/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BarLayout {
-    /// Whether the menu sits above the pill.
     pub up: bool,
 }
 
-/// Fits the window to the page: a pill `width` by `height` points, with a
-/// menu `menu` points tall open below or above it. The pill keeps the
-/// corner it is anchored by when it changes size, and the menu opens
-/// above it in the lower half of the display.
 #[tauri::command]
 #[specta::specta]
 pub fn record_bar_fit(
@@ -863,7 +737,6 @@ pub fn record_bar_fit(
     let scale = valid_scale(display.scale);
     let physical = |points: f64| (points.max(1.0) * scale).round() as u32;
     let pill = (physical(width), physical(height));
-    // The corner it is anchored by stays put.
     let anchored = if pill == (bar.width, bar.height) {
         (bar.x, bar.y)
     } else {
@@ -890,12 +763,6 @@ pub fn record_bar_fit(
     Ok(BarLayout { up })
 }
 
-/// Remembers where the Record overlay's setup toolbar was dragged to, as
-/// the spot of the recording toolbar's pill centred on the same point:
-/// `centre` is in the CSS pixels of the overlay `window` it was dragged
-/// on. The two toolbars share one spot per display, so the recording
-/// toolbar opens where the setup toolbar was left, and the next setup
-/// toolbar too.
 #[tauri::command]
 #[specta::specta]
 pub fn record_bar_remember(
@@ -934,8 +801,6 @@ pub fn record_bar_remember(
     Ok(())
 }
 
-/// Forgets where the toolbar was left and moves it back to the top
-/// centre of the display it is on.
 #[tauri::command]
 #[specta::specta]
 pub fn record_bar_reset(app: AppHandle) {
@@ -991,7 +856,6 @@ mod tests {
     #[test]
     fn a_spot_is_measured_from_the_nearest_corner_in_points() {
         let retina = display("Built-in", WORK, 2.0);
-        // Near the bottom right, 40 by 30 pixels in from it.
         let bar = Area {
             x: 1920 - 300 - 40,
             y: 25 + 1055 - 60 - 30,
@@ -1073,7 +937,6 @@ mod tests {
             display_for(&memory, &displays, "DELL").unwrap().key,
             "eDP-1"
         );
-        // Unplugged: the display being recorded instead.
         memory.last_display = Some("LG".into());
         assert_eq!(display_for(&memory, &displays, "DELL").unwrap().key, "DELL");
         assert_eq!(
@@ -1091,12 +954,10 @@ mod tests {
             width: 800,
             height: 500,
         };
-        // Nearer the top: just above it.
         assert_eq!(
             clear_of((810, 300), (300, 60), recorded, WORK, 1.0),
             (810, 128)
         );
-        // Nearer the bottom: just below it.
         assert_eq!(
             clear_of((810, 600), (300, 60), recorded, WORK, 1.0),
             (810, 712)
@@ -1146,13 +1007,11 @@ mod tests {
     #[test]
     fn the_setup_toolbar_opens_centred_where_the_recording_toolbar_would() {
         let retina = display("Built-in", WORK, 2.0);
-        // No spot: top centre, 12 points down, on a display at the desktop's origin.
         let position = position_at(None, (600, 120), &retina);
         assert_eq!(
             centre_in_css(position, (600, 120), (0, 0), 2.0),
             (480.0, 54.5)
         );
-        // A second display to the right: measured from its own corner.
         assert_eq!(
             centre_in_css((2000, 100), (300, 60), (1920, 0), 1.0),
             (230.0, 130.0)
@@ -1163,7 +1022,6 @@ mod tests {
     fn a_dragged_setup_toolbar_leaves_the_spot_the_recording_toolbar_opens_at() {
         let built_in = display("eDP-1", WORK, 1.0);
         let size = (300, 60);
-        // Dropped with its centre near the bottom left.
         let bar = pill_around((400, 900), size);
         assert_eq!(
             bar,
@@ -1217,9 +1075,6 @@ mod tests {
 
     #[test]
     fn the_toolbar_is_found_on_a_display_of_another_scale_in_points() {
-        // A 2x main display at 0,0 3200x1800 points and a 1x display to its
-        // right at 3200,0 1920x1080 points: in pixels the 1x display's frame
-        // lies inside the main display's.
         let main = display(
             "main",
             Area {
@@ -1241,7 +1096,6 @@ mod tests {
             1.0,
         );
         let all = [main.clone(), side.clone()];
-        // Dragged to 4000,500 points on the 1x display, read at its 1x.
         let on_side = Area {
             x: 4000,
             y: 500,
@@ -1251,7 +1105,6 @@ mod tests {
         let (bar, found) = display_in_points(on_side, 1.0, &all).unwrap();
         assert_eq!(found.key, "side");
         assert_eq!(bar, on_side);
-        // At 1000,500 points on the main display, read at its 2x.
         let on_main = Area {
             x: 2000,
             y: 1000,
@@ -1261,8 +1114,6 @@ mod tests {
         let (bar, found) = display_in_points(on_main, 2.0, &all).unwrap();
         assert_eq!(found.key, "main");
         assert_eq!(bar, on_main);
-        // Read at the main display's 2x but sitting on the 1x display, as
-        // while it is dragged across: given in the 1x display's pixels.
         let crossing = Area {
             x: 8000,
             y: 1000,
@@ -1280,7 +1131,6 @@ mod tests {
                 height: 60,
             }
         );
-        // Off every display.
         let off = Area {
             x: -5000,
             y: -5000,
@@ -1292,9 +1142,6 @@ mod tests {
 
     #[test]
     fn the_pointer_is_found_on_a_display_of_another_scale_in_points() {
-        // The #207 layout: the main display at 2x (0,0 3200x1800 points), a
-        // 1x display above it and a 2x display to its right, each frame in
-        // pixels at its own scale.
         let main = Area {
             x: 0,
             y: 0,
@@ -1313,16 +1160,13 @@ mod tests {
             width: 3840,
             height: 2160,
         };
-        // At 1000,-500 points, read as pixels at the main display's 2x.
         let on_above = (2000.0, -1000.0);
         assert!(pointer_in_points(on_above, 2.0, above, 1.0));
         assert!(!pointer_in_points(on_above, 2.0, main, 2.0));
         assert!(!pointer_in_points(on_above, 2.0, right, 2.0));
-        // At 4000,500 points.
         let on_right = (8000.0, 1000.0);
         assert!(pointer_in_points(on_right, 2.0, right, 2.0));
         assert!(!pointer_in_points(on_right, 2.0, main, 2.0));
-        // At 3199,10 points, just inside the main display's right edge.
         let on_main = (6398.0, 20.0);
         assert!(pointer_in_points(on_main, 2.0, main, 2.0));
         assert!(!pointer_in_points(on_main, 2.0, above, 1.0));

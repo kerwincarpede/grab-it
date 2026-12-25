@@ -6,18 +6,12 @@ interface ZoomTrackProps {
   durationMs: number;
   zooms: Zoom[];
   selectedId: string | null;
-  /** Limits an edit to the piece of picture the zoom belongs to. */
   room?: (id: string) => { low: number; high: number };
-  /** Whether a proposed span still belongs to its original piece. */
   canPlace?: (zoom: Zoom) => boolean;
   onSelect: (id: string | null) => void;
-  /** Shows zooms while a segment is still moving. */
   onPreview: (zooms: Zoom[]) => void;
-  /** Keeps zooms: saved to the sidecar. */
   onCommit: (zooms: Zoom[]) => void;
-  /** Adds a zoom at `ms`, for a double-click on an empty stretch. */
   onAdd: (ms: number) => void;
-  /** Shows the frame at `ms` while an edge moves. */
   onSeek: (ms: number) => void;
 }
 
@@ -26,24 +20,15 @@ type DragKind = "move" | "start" | "end";
 interface Drag {
   id: string;
   kind: DragKind;
-  /** Where the pointer went down, in ms. */
   fromMs: number;
-  /** The zooms when it went down, which each move starts from. */
   base: Zoom[];
   moved: Zoom[] | null;
 }
 
-/** How far the arrow keys move a segment; with Shift, ten times as far. */
 const KEY_STEP_MS = 100;
 
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 
-/**
- * The zoom row under the timeline: a segment for each zoom, which a drag
- * moves and a drag on either edge resizes, clear of its neighbours. A
- * click selects one, Delete removes it, the arrow keys move it, and a
- * double-click on an empty stretch adds one.
- */
 export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlace, onSelect, onPreview, onCommit, onAdd, onSeek }: ZoomTrackProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -61,7 +46,6 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    // Focused, so Delete and the arrow keys reach it.
     event.currentTarget.closest<HTMLElement>(".zoom-segment")?.focus();
     onSelect(zoom.id);
     drag.current = { id: zoom.id, kind, fromMs: msAt(event.clientX), base: zooms, moved: null };

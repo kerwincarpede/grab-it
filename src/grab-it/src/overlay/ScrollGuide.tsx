@@ -1,28 +1,20 @@
 import { commands } from "../app/bindings";
 import { CheckIcon } from "../app/icons";
 
-/** Where the setup is: nothing held yet, or an area held to adjust and start. */
 export type ScrollStage = "choose" | "adjust";
 
 interface ScrollGuideProps {
   stage: ScrollStage;
-  /** The user scrolls instead of Grab-it. */
   byHand: boolean;
   onByHand: (byHand: boolean) => void;
-  /** Whether Grab-it may scroll for the user; null until known. */
   accessibility: boolean | null;
-  /** Under the toolbar, or above the bottom edge (the default). */
   edge: "top" | "bottom";
-  /** How far down it sits against the top edge, and up against the bottom one, in CSS px. */
   top: number;
   bottom?: number;
-  /** Starts the capture of the held area: Start scrolling or Enter. */
   onStart: () => void;
-  /** Closes Capture & record and opens the Scrolling capture docs page. */
   onDocs: () => void;
 }
 
-/** The Scrolling capture page on the docs site. */
 export const SCROLL_DOCS_URL = "https://kerwincarpede.github.io/grab-it/capture/scrolling/";
 
 const STEPS: { title: string; sub: string; optional?: true }[] = [
@@ -35,7 +27,6 @@ const STEPS: { title: string; sub: string; optional?: true }[] = [
   { title: "Start", sub: "Choose Start scrolling or press Enter." },
 ];
 
-/** What happens once the capture starts, for each choice of who scrolls. */
 const WHAT_HAPPENS: Record<"auto" | "byHand", readonly string[]> = {
   auto: [
     "Starts from what's on screen now and scrolls down. Not at the top? Press Esc, scroll up, and start again.",
@@ -59,10 +50,6 @@ function Points({ points }: { points: readonly string[] }) {
   );
 }
 
-/**
- * Scroll mode's guide: the step the setup is on, who scrolls, what will
- * happen once it starts, and Start scrolling.
- */
 export default function ScrollGuide({
   stage,
   byHand,
@@ -74,8 +61,6 @@ export default function ScrollGuide({
   onStart,
   onDocs,
 }: ScrollGuideProps) {
-  // Holding an area finishes the first step; trimming it is the current
-  // one until the capture starts, and Start follows it.
   const current = stage === "choose" ? 0 : 1;
   const blocked = accessibility === false;
   const manual = byHand || blocked;
@@ -160,8 +145,6 @@ export default function ScrollGuide({
         <h3 id="scroll-guide-what" className="scroll-guide-label">
           What happens
         </h3>
-        {/* Both lists share one cell, so the panel keeps its height and the
-            cards above stay under the pointer when the choice changes. */}
         <div className="scroll-guide-text">
           <div role="status">
             <Points points={manual ? WHAT_HAPPENS.byHand : WHAT_HAPPENS.auto} />

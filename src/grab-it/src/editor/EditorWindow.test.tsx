@@ -21,17 +21,11 @@ vi.mock("@tauri-apps/api/path", async () => {
   return { join: posix.join, dirname: posix.dirname };
 });
 
-/** Where the mocked stage reports the pointer, in capture pixels. */
 const pointerAt = vi.hoisted(() => ({ x: 0, y: 0 }));
-/** Where the editor last put a dragged node itself (a line handle snapping into place). */
-/** What the content layer was rendered over, outside flatten (which is mocked): the preview's shadow silhouette. */
 const layerRenders = vi.hoisted(() => ({ areas: [] as { x: number; y: number; width: number; height: number; pixelRatio: number }[] }));
 const placed = vi.hoisted(() => ({ at: null as { x: number; y: number } | null }));
-/** What a node reports when a Transformer resize or turn ends on it. */
 const transformTo = vi.hoisted(() => ({ x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 }));
 
-// jsdom has no canvas, so Konva nodes render as plain elements that keep
-// the props the tests look at.
 vi.mock("react-konva", async () => {
   const { createElement, useImperativeHandle, useMemo } = await import("react");
   const node =
@@ -89,8 +83,6 @@ vi.mock("react-konva", async () => {
       shadowColor?: string;
       fill?: string;
     }) =>
-      // Only annotations (which have ids) take clicks; the Stage's handler
-      // needs real Konva events.
       createElement(
         "div",
         {
@@ -116,15 +108,12 @@ vi.mock("react-konva", async () => {
           "data-fill": fill,
           onMouseDown: id ? () => onMouseDown?.() : undefined,
           onDoubleClick: onDblClick ? () => onDblClick() : undefined,
-          // A DOM transitionend stands in for the end of a Konva transform: the node reports `transformTo`.
           onTransitionEnd: onTransformEnd ? () => onTransformEnd(transformEvent()) : undefined,
-          // A DOM drag stands in for a Konva drag: the node lands where `pointerAt` says.
           onDrag: onDragMove ? (event: { nativeEvent: MouseEvent }) => onDragMove(dragEvent(event.nativeEvent)) : undefined,
           onDragEnd: onDragEnd ? (event: { nativeEvent: MouseEvent }) => onDragEnd(dragEvent(event.nativeEvent)) : undefined,
         },
         children,
       );
-  // The dragged node is at `pointerAt` (for an annotation, its offset from where it was drawn).
   const dragEvent = (evt: MouseEvent) => ({
     evt,
     cancelBubble: false,
@@ -153,7 +142,6 @@ vi.mock("react-konva", async () => {
     },
   });
   const LayerNode = node("Layer");
-  // The editor needs a layer to flatten (flatten itself is mocked below).
   const Layer = ({ ref, ...props }: { ref?: Ref<unknown>; children?: ReactNode; name?: string }) => {
     useImperativeHandle(
       ref,
@@ -169,9 +157,6 @@ vi.mock("react-konva", async () => {
     return createElement(LayerNode, props);
   };
   type Handler = ((event: unknown) => void) | undefined;
-  // The stage hands its mouse handlers a Konva-like event: the pointer
-  // comes from `pointerAt`, and the target is the annotation under the
-  // DOM event (its node reports the "annotation" name) or the stage.
   const Stage = ({
     ref,
     children,
@@ -214,7 +199,6 @@ vi.mock("react-konva", async () => {
           draggable: () => true,
         };
       }
-      // The crop rect reports its name, and its drag can be turned off and back on.
       if (element instanceof Element && element.closest('[data-name="crop-box"]')) {
         let draggable = true;
         return {
@@ -242,7 +226,6 @@ vi.mock("react-konva", async () => {
       "div",
       {
         "data-konva": "Stage",
-        // CSS pixels per image pixel, so tests can tell the zoom apart from its label.
         "data-scale-x": scaleX,
         onMouseDown: forward(onMouseDown),
         onMouseMove: forward(onMouseMove),
@@ -271,7 +254,6 @@ vi.mock("react-konva", async () => {
   };
 });
 
-/** The editor's file-drop listener, so a test can drop files on it. */
 const dropListener = vi.hoisted(() => ({
   handler: null as ((event: { payload: { type: string; paths?: string[]; position?: { x: number; y: number } } }) => void) | null,
 }));
@@ -288,7 +270,6 @@ vi.mock("@tauri-apps/api/webview", () => ({
 
 const FLATTENED = new Uint8Array([1, 2, 3]);
 const flattened = vi.hoisted(() => ({ calls: [] as unknown[], options: [] as unknown[], measured: [] as unknown[][] }));
-/** The capture's plain border as measured: an empty 80px margin on the right (jsdom cannot read pixels). */
 const MEASURED_BORDERS = vi.hoisted(() => ({ top: 0, right: 80, bottom: 0, left: 0 }));
 vi.mock("./flatten", async (original) => ({
   ...(await original<typeof import("./flatten")>()),
@@ -303,7 +284,6 @@ vi.mock("./flatten", async (original) => ({
   },
 }));
 
-/** The line of text the highlighter finds under a drag (jsdom cannot read pixels), and what it was asked. */
 const textBands = vi.hoisted(() => ({ band: null as { top: number; bottom: number } | null, asked: [] as unknown[][] }));
 vi.mock("./textBand", async (original) => ({
   ...(await original<typeof import("./textBand")>()),
@@ -334,70 +314,42 @@ const sidecar: Annotations = {
   crop: null,
 };
 
-/**
- * The editor preferences in settings.json: `stored` is what loading gives
- * (an Error makes it fail), and `saved` collects every write.
- */
 interface PreferencesMock {
   stored?: EditorPreferences | Error;
   saved?: EditorPreferences[];
-  /** What the backdrop image picker returns. */
   picked?: string | null;
-  /** The capture's recorded scale factor. */
   scaleFactor?: number;
-  /** What `library_text` answers for the capture; it is not in the library when unset. */
   shotText?: ShotText;
-  /** Collects every list of backdrop presets written. */
   presets?: BackdropPreset[][];
-  /** Collects every list of favourite colours written. */
   favorites?: string[][];
-  /** What `editor_words` answers (an Error makes it fail); no words when unset. */
   words?: OcrLine[] | Error | Promise<OcrLine[]>;
-  /** What `editor_asset_image` answers; four bytes at once when unset. */
   asset?: Promise<ArrayBuffer>;
-  /** What `editor_faces` answers; no faces when unset. */
   faces?: { x: number; y: number; width: number; height: number }[];
-  /** The mouse pointer saved with the capture; none when unset. */
   pointer?: CapturedPointer;
-  /** What `editor_annotate` answers, in turn (an Error makes it fail); no provider when unset. */
   annotate?: (AnnotateOutcome | Error | Promise<AnnotateOutcome>)[];
-  /** The Library neighbours and what stepping does; no neighbours when unset. */
   steps?: StepsMock;
 }
 
-/** What `editor_info` says about neighbours, and every `editor_step` call. */
 interface StepsMock {
   hasNewer: boolean;
   hasOlder: boolean;
-  /** What `editor_step` answers; "moved" when unset. */
   answer?: EditorStepped | Promise<EditorStepped>;
-  /** Makes every sidecar write fail, as a read-only sidecar or a full disk would. */
   saveFails?: boolean;
-  /** Each step asked for, with how many sidecar writes had been made by then. */
   stepped: { direction: Neighbour; saved: number }[];
-  /** How many times the editor loaded its capture. */
   loads: number;
 }
 
 const steps = (overrides: Partial<StepsMock> = {}): StepsMock => ({ hasNewer: true, hasOlder: true, stepped: [], loads: 0, ...overrides });
 
-/** A sidecar as Rust sends it: plain JSON, which `Annotations` types. */
 const sidecarValue = (annotations: Annotations | null) => annotations as unknown as Value | null;
 
-/**
- * Preferences as Rust sends and receives them. The backdrops in them are the
- * editor's own JSON, which `EditorPreferences` types, as in settings/api.ts.
- */
 const toWire = (preferences: EditorPreferences) => preferences as unknown as EditorPreferences_Serialize;
 const fromWire = (preferences: EditorPreferences_Deserialize) => preferences as unknown as EditorPreferences;
 
-/** The capture's id in the mocked library. */
 const SHOT_ID = 7;
 
-/** Where the mocked backend keeps a preset's copy of its image. */
 const PRESET_COPY = "/data/grab-it/backdrop-presets/beach-1700000000000.jpg";
 
-/** Mocks the editor commands; returns every sidecar written. `calls` records output commands in order. */
 function mockEditor(
   annotations: Annotations | null = sidecar,
   calls: { cmd: string; payload: unknown }[] = [],
@@ -417,13 +369,11 @@ function mockEditor(
         return toWire(sent);
       },
       set_backdrop_presets: ({ presets }) => {
-        // Stored, so the next read sees them, as settings.json would.
         preferences.presets?.push(presets);
         if (!(preferences.stored instanceof Error)) preferences.stored = { ...preferences.stored, backdropPresets: presets };
         return presets;
       },
       set_favorite_colors: ({ colors }) => {
-        // Stored, so the next read sees them, as settings.json would.
         preferences.favorites?.push(colors);
         if (!(preferences.stored instanceof Error)) preferences.stored = { ...preferences.stored, favoriteColors: colors };
         return colors;
@@ -471,7 +421,6 @@ function mockEditor(
         return null;
       },
       library_shot_id: () => (preferences.shotText ? SHOT_ID : null),
-      // Only asked for once `library_shot_id` finds the capture, so `shotText` is set.
       library_text: () => preferences.shotText ?? { state: "waiting" },
       library_copy_text: (payload) => {
         record("library_copy_text", payload);
@@ -534,7 +483,6 @@ function mockEditor(
   return saved;
 }
 
-/** Time for the file's first test, which also pays for the editor's first render. */
 const COLD_START_TIMEOUT_MS = 20_000;
 
 const bytes = (payload: unknown) => Array.from(new Uint8Array(payload as ArrayBuffer));
@@ -542,9 +490,6 @@ const bytes = (payload: unknown) => Array.from(new Uint8Array(payload as ArrayBu
 async function ready() {
   render(<EditorWindow />);
   await waitFor(() => expect(screen.getByTestId("editor")).toHaveAttribute("data-ready", "true"));
-  // data-ready shows once the capture has rendered, but the window key
-  // handler that sees it is re-registered in an effect that can still be
-  // pending on a busy runner. Flush it so the first shortcut is not dropped.
   await act(async () => {});
 }
 
@@ -552,13 +497,10 @@ const last = <T,>(items: T[]): T | undefined => items[items.length - 1];
 
 const anchors = () => document.querySelector('[data-konva="Transformer"]')?.getAttribute("data-anchors")?.split(" ");
 
-/** A selected arrow or line's handle: "start", "end" or "bend". */
 const lineHandle = (which: string) => document.querySelector(`[data-name~="line-handle-${which}"]`) as Element;
 const handleAt = (which: string) => [Number(lineHandle(which).getAttribute("data-x")), Number(lineHandle(which).getAttribute("data-y"))];
-/** Drags a line handle to `to` (capture pixels): live moves, then one drag end. */
 function dragHandle(which: string, to: [number, number], keys: { shiftKey?: boolean } = {}) {
   Object.assign(pointerAt, { x: to[0], y: to[1] });
-  // jsdom has no DragEvent, so the drag is sent as a MouseEvent, which carries the modifier keys.
   for (const type of ["drag", "dragend"]) fireEvent(lineHandle(which), new MouseEvent(type, { bubbles: true, ...keys }));
 }
 
@@ -566,13 +508,11 @@ const shapeIds = () =>
   Array.from(document.querySelectorAll("[data-konva] [data-id]")).map((element) => element.getAttribute("data-id"));
 
 const stage = () => document.querySelector('[data-konva="Stage"]') as Element;
-/** The width button in the top bar, by what it sets ("Width", "Text size" or "Badge size"). */
 const widthButton = (name: string) =>
   within(screen.getByRole("toolbar", { name: "Style and actions" })).getByRole("button", { name });
 const pressed = (name: string) =>
   within(screen.getByRole("toolbar", { name: "Annotation tools" })).getByRole("button", { name });
 
-/** Drags across the stage from `from` to `to` (capture pixels) with the given modifier keys. */
 function drag(
   from: [number, number],
   to: [number, number],
@@ -585,7 +525,6 @@ function drag(
   fireEvent.mouseUp(stage(), keys);
 }
 
-/** Presses and lets go of `key`, holding it for `ms` (Date.now is stubbed). */
 function holdKey(key: string, ms: number, during?: () => void) {
   const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
   fireEvent.keyDown(window, { key });
@@ -595,9 +534,6 @@ function holdKey(key: string, ms: number, during?: () => void) {
   now.mockRestore();
 }
 
-// Each test mounts the whole editor and takes about a second alone; in a
-// full run beside the other files a slow one can pass the default 5s, and
-// its own waits (asyncUtilTimeout in src/test/setup.ts) need room inside it.
 describe("EditorWindow", { timeout: 20_000 }, () => {
   beforeEach(() => {
     flattened.calls = [];
@@ -611,7 +547,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     URL.revokeObjectURL = vi.fn();
   });
 
-  // The first test in the file also renders the editor for the first time, which is slow on a busy machine.
   it("fits a highlighter drag over a line of text with width, straightens near-level freehand drags and keeps steep ones", async () => {
     const saved = mockEditor({ version: 1, shapes: [], crop: null });
     await ready();
@@ -619,17 +554,13 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     textBands.band = { top: 50, bottom: 64 };
     drag([20, 58], [120, 60]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(1));
-    // Band height 14 + default Width 4 = 18 px, with band stored for restyling.
     expect(last(saved)!.shapes[0]).toMatchObject({ type: "highlighter", points: [20, 57, 120, 57], strokeWidth: 18, band: 14 });
-    // It looked at the capture under the drag.
     expect(last(textBands.asked)?.[1]).toEqual([20, 58, 120, 60]);
-    // No text band: a near-level drag straightens to a level bar at the mean y.
     textBands.band = null;
     drag([20, 100], [120, 102]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(2));
     expect(last(saved)!.shapes[1]).toMatchObject({ type: "highlighter", points: [20, 101, 120, 101], strokeWidth: 18 });
     expect(last(saved)!.shapes[1]).not.toHaveProperty("band");
-    // A steeper drag (45°) keeps its stroke unstraightened.
     drag([20, 120], [80, 180]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(3));
     expect(last(saved)!.shapes[2]).toMatchObject({ type: "highlighter", points: [20, 120, 80, 180], strokeWidth: 18 });
@@ -643,18 +574,15 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       { stored: { color: "#0090ff" }, saved: savedPrefs },
     );
     await ready();
-    // Wait for stored preferences to restore before picking Highlighter.
     await waitFor(() => expect(screen.getByRole("button", { name: "Colour #0090ff" })).toHaveAttribute("aria-pressed", "true"));
 
-    // Until a highlighter colour is picked, Highlighter falls back to the shared drawing colour.
     fireEvent.click(pressed("Highlighter"));
     expect(screen.getByRole("button", { name: "Colour #0090ff" })).toHaveAttribute("aria-pressed", "true");
     expect(widthButton("Width")).toHaveTextContent("4px");
 
-    // Pick orange and Width 2 for the highlighter, then draw a fitted stroke.
     fireEvent.click(screen.getByRole("button", { name: "Colour #f5a524" }));
-    fireEvent.keyDown(window, { key: "[" }); // 4 -> 3
-    fireEvent.keyDown(window, { key: "[" }); // 3 -> 2
+    fireEvent.keyDown(window, { key: "[" });
+    fireEvent.keyDown(window, { key: "[" });
     expect(widthButton("Width")).toHaveTextContent("2px");
     textBands.band = { top: 50, bottom: 64 };
     drag([10, 57], [110, 57]);
@@ -662,57 +590,50 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(last(saved)!.shapes[0]).toMatchObject({ type: "highlighter", color: "#f5a524", strokeWidth: 16, band: 14 });
     const firstId = last(saved)!.shapes[0].id;
 
-    // Restyling the just-drawn stroke while Highlighter is active updates both the stroke and defaults.
     fireEvent.click(screen.getByRole("button", { name: "Colour #30a46c" }));
-    fireEvent.keyDown(window, { key: "]" }); // 2 -> 3
-    fireEvent.keyDown(window, { key: "]" }); // 3 -> 4
-    fireEvent.keyDown(window, { key: "]" }); // 4 -> 6
+    fireEvent.keyDown(window, { key: "]" });
+    fireEvent.keyDown(window, { key: "]" });
+    fireEvent.keyDown(window, { key: "]" });
     await waitFor(() =>
       expect(last(saved)!.shapes[0]).toMatchObject({ type: "highlighter", color: "#30a46c", strokeWidth: 20, band: 14 }),
     );
 
-    // Switching to Arrow keeps the shared drawing colour (#0090ff) and Arrow's own width (4px).
     fireEvent.click(pressed("Arrow"));
     expect(screen.getByRole("button", { name: "Colour #0090ff" })).toHaveAttribute("aria-pressed", "true");
     expect(widthButton("Width")).toHaveTextContent("4px");
 
-    // Switching back to Highlighter restores its colour (#30a46c) and width (6px), and draws with them.
     fireEvent.click(pressed("Highlighter"));
     expect(screen.getByRole("button", { name: "Colour #30a46c" })).toHaveAttribute("aria-pressed", "true");
     expect(widthButton("Width")).toHaveTextContent("6px");
     textBands.band = null;
     drag([10, 120], [110, 120]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(2));
-    // Freehand at Width 6: 3 * 6 + 6 = 24 px.
     expect(last(saved)!.shapes[1]).toMatchObject({ type: "highlighter", color: "#30a46c", strokeWidth: 24 });
     const secondId = last(saved)!.shapes[1].id;
 
-    // Selecting the first highlight with Select shows its own colour and width; editing it preserves defaults.
     fireEvent.click(pressed("Select"));
     fireEvent.mouseDown(document.querySelector(`[data-id="${firstId}"]`) as Element);
     expect(screen.getByRole("button", { name: "Colour #30a46c" })).toHaveAttribute("aria-pressed", "true");
     expect(widthButton("Width")).toHaveTextContent("6px");
     fireEvent.click(screen.getByRole("button", { name: "Colour #e5484d" }));
-    fireEvent.keyDown(window, { key: "]" }); // 6 -> 8
-    fireEvent.keyDown(window, { key: "]" }); // 8 -> 12
+    fireEvent.keyDown(window, { key: "]" });
+    fireEvent.keyDown(window, { key: "]" });
     await waitFor(() =>
       expect(last(saved)!.shapes.find((s) => s.id === firstId)).toMatchObject({ color: "#e5484d", strokeWidth: 26, band: 14 }),
     );
     expect(screen.getByRole("button", { name: "Colour #e5484d" })).toHaveAttribute("aria-pressed", "true");
     expect(widthButton("Width")).toHaveTextContent("12px");
 
-    // Selecting the second (freehand) highlight shows its own colour (#30a46c) and width (6px); editing it preserves defaults too.
     fireEvent.mouseDown(document.querySelector(`[data-id="${secondId}"]`) as Element);
     expect(screen.getByRole("button", { name: "Colour #30a46c" })).toHaveAttribute("aria-pressed", "true");
     expect(widthButton("Width")).toHaveTextContent("6px");
-    fireEvent.keyDown(window, { key: "[" }); // 6 -> 4
-    fireEvent.keyDown(window, { key: "[" }); // 4 -> 3
-    fireEvent.keyDown(window, { key: "[" }); // 3 -> 2
+    fireEvent.keyDown(window, { key: "[" });
+    fireEvent.keyDown(window, { key: "[" });
+    fireEvent.keyDown(window, { key: "[" });
     await waitFor(() =>
       expect(last(saved)!.shapes.find((s) => s.id === secondId)).toMatchObject({ color: "#30a46c", strokeWidth: 12 }),
     );
 
-    // Switching back to Highlighter keeps the defaults (#30a46c, Width 6), not the Select-edited highlight's style.
     fireEvent.click(pressed("Highlighter"));
     expect(screen.getByRole("button", { name: "Colour #30a46c" })).toHaveAttribute("aria-pressed", "true");
     expect(widthButton("Width")).toHaveTextContent("6px");
@@ -720,7 +641,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(3));
     expect(last(saved)!.shapes[2]).toMatchObject({ type: "highlighter", color: "#30a46c", strokeWidth: 24 });
 
-    // Wait for debounced preference save, then reopen the editor with those saved preferences.
     await waitFor(
       () =>
         expect(last(savedPrefs)).toMatchObject({
@@ -771,7 +691,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.mouseDown(stage());
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
-    // The lens's custom hit surface is one annotation, including its interior.
     fireEvent.mouseDown(document.querySelector(`[data-id="${id}"]`) as Element);
     expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
     expect(anchors()).toEqual(["top-left", "top-right", "bottom-left", "bottom-right"]);
@@ -821,7 +740,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     for (const name of ["Arrow", "Rectangle", "Ellipse", "Line", "Freehand", "Text", "Callout", "Highlighter", "Blur", "Magnify", "Spotlight", "Step", "Stamp", "Crop", "Cut out", "Select", "Pan"]) {
       expect(rail.getByRole("button", { name })).toBeInTheDocument();
     }
-    // Icon buttons: the name is the label, the tooltip adds the key.
     expect(rail.getByRole("button", { name: "Spotlight" })).toHaveAttribute("title", "Spotlight (S)");
     expect(rail.getByRole("button", { name: "Spotlight" }).querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByRole("button", { name: "Arrow" })).toHaveAttribute("aria-pressed", "true");
@@ -877,7 +795,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       const saved = mockEditor(null, [], { pointer, stored: { showPointer: true } });
       await ready();
       await waitFor(() => expect(node()).not.toBeNull());
-      // Drawn with its hot spot on the captured position.
       expect(node()).toHaveAttribute("data-x", "118");
       expect(node()).toHaveAttribute("data-y", "77");
 
@@ -908,7 +825,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       const picker = within(screen.getByRole("dialog", { name: "Pointer look" }));
       expect(picker.getByRole("button", { name: "Captured" })).toHaveAttribute("aria-pressed", "true");
 
-      // Picking a look shows the pointer, its fingertip on the captured hot spot (16, 3 at twice the density).
       fireEvent.click(picker.getByRole("button", { name: "Hand" }));
       await waitFor(() => expect(node()).not.toBeNull());
       expect(node()).toHaveAttribute("data-x", "104");
@@ -925,7 +841,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       await waitFor(() => expect(node()).toHaveAttribute("data-x", "118"));
       await waitFor(() => expect(last(saved)?.pointer).toEqual({ shown: true, x: 120, y: 80, scale: 1 }));
 
-      // Each pick is one undo step.
       fireEvent.keyDown(window, { key: "z", ctrlKey: true });
       await waitFor(() => expect(node()).toHaveAttribute("data-x", "110"));
 
@@ -945,13 +860,11 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       await waitFor(() => expect(node()).toHaveAttribute("data-y", "77"));
       fireEvent.keyDown(window, { key: "x" });
       fireEvent.keyUp(window, { key: "x" });
-      // Rows 30 to 70 go: the hot spot at y 80 moves up to 40.
       drag([50, 30], [300, 70]);
       await waitFor(() => expect(node()).toHaveAttribute("data-y", "37"));
       fireEvent.click(screen.getByRole("button", { name: "Restore strips" }));
       await waitFor(() => expect(node()).toHaveAttribute("data-y", "77"));
 
-      // A strip over the hot spot takes the pointer with it.
       drag([50, 60], [300, 100]);
       await waitFor(() => expect(node()).toBeNull());
       expect(pointerButton()).toHaveAttribute("aria-pressed", "false");
@@ -978,7 +891,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(screen.getByRole("button", { name: "Rectangle" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
 
-    // The new colour is for the next shape, not the arrow selected before.
     fireEvent.click(screen.getByRole("button", { name: "Colour #0090ff" }));
     expect(screen.getByRole("button", { name: "Colour #0090ff" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.keyDown(window, { key: "Delete" });
@@ -1000,12 +912,10 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       fireEvent.keyDown(window, { key: "Delete" });
       expect(shapeIds()).not.toContain("a1");
 
-      // Long before the autosave, the edit is written as the step starts.
       fireEvent.click(topbar().getByRole("button", { name: "Next capture" }));
       await waitFor(() => expect(mock.stepped).toEqual([{ direction: "older", saved: 1 }]));
       expect(saved[0].shapes.map((shape) => shape.id)).not.toContain("a1");
 
-      // The editor loads the capture it now shows, with no undo history from the last one.
       await waitFor(() => expect(mock.loads).toBe(2));
       await waitFor(() => expect(screen.getByTestId("editor")).toHaveAttribute("data-ready", "true"));
       expect(shapeIds()).toContain("a1");
@@ -1023,7 +933,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       expect(topbar().getByRole("button", { name: "Previous capture" })).toBeDisabled();
       expect(topbar().getByRole("button", { name: "Next capture" })).toBeEnabled();
 
-      // Alt+Left is still kept from the webview, but there is nothing to step to.
       expect(fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true })).toBe(false);
       await act(async () => {});
       expect(mock.stepped).toEqual([]);
@@ -1075,7 +984,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       fireEvent.click(topbar().getByRole("button", { name: "Next capture" }));
       await waitFor(() => expect(mock.stepped).toEqual([{ direction: "older", saved: 0 }]));
 
-      // An edit lands after the old sidecar was written but before editor_step answers.
       fireEvent.click(screen.getByRole("button", { name: "Select" }));
       fireEvent.mouseDown(document.querySelector('[data-id="a1"]') as Element);
       fireEvent.keyDown(window, { key: "Delete" });
@@ -1101,7 +1009,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       expect(saved).toEqual([]);
       expect(shapeIds()).not.toContain("a1");
 
-      // The editor still takes edits, and the step goes ahead once the write works.
       expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
       mock.saveFails = false;
       fireEvent.click(topbar().getByRole("button", { name: "Next capture" }));
@@ -1141,12 +1048,9 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.mouseDown(document.querySelector('[data-id="a1"]') as Element);
     expect(handleAt("start")).toEqual([10, 10]);
     expect(handleAt("end")).toEqual([100, 80]);
-    // The bend handle sits halfway along the (still straight) arrow.
     expect(handleAt("bend")).toEqual([55, 45]);
-    // Pressing a handle keeps the arrow selected.
     fireEvent.mouseDown(lineHandle("bend"));
     expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
-    // Other shapes keep the box.
     fireEvent.mouseDown(document.querySelector('[data-id="t1"]') as Element);
     expect(lineHandle("bend")).toBeNull();
   });
@@ -1162,10 +1066,8 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Rotate right" }));
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.mouseDown(document.querySelector('[data-id="a1"]') as Element);
-    // The 400×300 capture turned right: shifted 300 across, a quarter turn.
     expect(transform("oriented")).toEqual(["300", "0", "90", "1", "1"]);
     expect(transform("oriented-handles")).toEqual(transform("oriented"));
-    // The handles stay in capture pixels; the group turns them onto the line.
     expect(handleAt("bend")).toEqual([55, 45]);
 
     fireEvent.click(screen.getByRole("button", { name: "Flip horizontal" }));
@@ -1173,7 +1075,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(transform("oriented-handles")).toEqual(transform("oriented"));
     expect(transform("oriented")).toEqual(["0", "0", "270", "-1", "1"]);
 
-    // A dragged handle reports where it is in its group: capture pixels.
     const writes = saved.length;
     dragHandle("bend", [55, 15]);
     await waitFor(() => expect(savedArrow()).toMatchObject({ points: [10, 10, 100, 80], control: [55, -15] }));
@@ -1191,19 +1092,15 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const shaft = () => document.querySelector('[data-id="a1"] [data-path]')?.getAttribute("data-path");
     const savedArrow = () => last(saved)?.shapes.find((shape) => shape.id === "a1");
 
-    // A live drag previews the curve without saving it.
     Object.assign(pointerAt, { x: 55, y: 15 });
     fireEvent.drag(lineHandle("bend"));
     expect(shaft()).toBe("M 10 10 Q 55 -15 100 80");
     expect(handleAt("bend")).toEqual([55, 15]);
     fireEvent.dragEnd(lineHandle("bend"));
-    // The curve runs through the handle: control = 2H − (P0 + P2) / 2.
     await waitFor(() => expect(savedArrow()).toMatchObject({ points: [10, 10, 100, 80], control: [55, -15] }));
 
-    // Back within a few pixels of the straight line's middle, it goes straight.
     dragHandle("bend", [57, 47]);
     await waitFor(() => expect(savedArrow()).not.toHaveProperty("control"));
-    // The handle is put back on the line, not left under the pointer.
     expect(placed.at).toEqual({ x: 55, y: 45 });
     expect(shaft()).toBe("M 10 10 L 100 80");
     expect(handleAt("bend")).toEqual([55, 45]);
@@ -1330,7 +1227,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await ready();
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.mouseDown(document.querySelector('[data-id="a1"]') as Element);
-    // From (10, 10), (200, 40) is nearest the horizontal: the end lands at (200, 10).
     dragHandle("end", [200, 40], { shiftKey: true });
     await waitFor(() => expect(last(saved)?.shapes.find((shape) => shape.id === "a1")).toMatchObject({ points: [10, 10, 200, 10] }));
     expect(placed.at).toEqual({ x: 200, y: 10 });
@@ -1343,7 +1239,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     const arrow = () => document.querySelector('[data-id="a1"]') as Element;
     fireEvent.mouseDown(arrow());
-    // Dragged 5px right and 20px down, not yet dropped.
     Object.assign(pointerAt, { x: 5, y: 20 });
     fireEvent.drag(arrow());
     expect(handleAt("start")).toEqual([15, 30]);
@@ -1389,7 +1284,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(document.querySelector('[data-konva="Label"][data-id="t1"] [data-text="Click here"]')).toBeInTheDocument();
     await waitFor(() => expect(savedText()).toMatchObject({ background: true }));
 
-    // Outline clears the pill, and draws the text with a contrasting stroke.
     fireEvent.click(styles.getByRole("button", { name: "Outline" }));
     expect(styles.getByRole("button", { name: "Outline" })).toHaveAttribute("aria-pressed", "true");
     expect(document.querySelector('[data-konva="Label"][data-id="t1"]')).not.toBeInTheDocument();
@@ -1402,7 +1296,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(document.querySelector('[data-konva="Text"][data-id="t1"]')).not.toHaveAttribute("data-stroke");
     await waitFor(() => expect(savedText()).toMatchObject({ textStyle: "shadow" }));
 
-    // Plain stores neither, so the text matches one saved before text styles.
     fireEvent.click(styles.getByRole("button", { name: "Plain" }));
     await waitFor(() => expect(savedText()).not.toHaveProperty("textStyle"));
     expect(savedText()).not.toHaveProperty("background");
@@ -1446,7 +1339,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.keyDown(window, { key: "d", ctrlKey: true });
     expect(shapeIds()).toHaveLength(5);
     await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "step", x: 63, y: 52 }));
-    // The copy is selected, so the next key moves it, not the original.
     fireEvent.keyDown(window, { key: "ArrowDown" });
     await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ y: 53 }));
     expect(last(saved)?.shapes.find((shape) => shape.id === "s1")).toMatchObject({ x: 51, y: 40 });
@@ -1462,11 +1354,9 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
 
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(5));
     expect(calls.filter((call) => call.cmd === "editor_add_image_file").map((call) => call.payload)).toEqual([{ path: "/home/me/before.png" }]);
-    // The mocked image element is 400×300; the shape sits in front of the others.
     expect(last(saved)?.shapes[4]).toMatchObject({ type: "image", src: "before-1700000000000.png", width: 400, height: 300 });
     const id = last(saved)?.shapes[4].id as string;
     expect(document.querySelector(`[data-konva="Image"][data-id="${id}"]`)).not.toBeNull();
-    // Selected: it keeps its ratio from the corners, and Delete removes it.
     expect(anchors()).toEqual(["top-left", "top-right", "bottom-left", "bottom-right"]);
     fireEvent.keyDown(window, { key: "Delete" });
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(4));
@@ -1503,13 +1393,11 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     );
     expect(calls.map((call) => call.cmd)).toContain("editor_add_clipboard_image");
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-    // The 400×300 capture and the 400×300 image beside it.
     await waitFor(() => expect(last(flattened.calls)).toMatchObject({ crop: null }));
     expect(last(flattened.options)).toMatchObject({ canvas: { x: 0, y: 0, width: 800, height: 300 } });
   });
 
   describe("side by side", () => {
-    /** A second 400×300 screenshot just right of the capture. */
     const beside: Annotations = {
       version: 1,
       shapes: [{ id: "i1", type: "image", x: 400, y: 0, width: 400, height: 300, src: "after.png" }],
@@ -1518,7 +1406,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     it("exports both screenshots on the grown canvas", async () => {
       mockEditor(beside);
       await ready();
-      // The size label is the canvas, not the capture alone.
       expect(screen.getByText("800×300")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       await waitFor(() => expect(flattened.calls).toHaveLength(1));
@@ -1534,17 +1421,14 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       await waitFor(() => expect(flattened.calls).toHaveLength(1));
       expect(last(flattened.calls)).toMatchObject({ crop: null, backdrop });
-      // The whole canvas goes out, framed whole.
       expect(last(flattened.options)).toMatchObject({ canvas: { x: 0, y: 0, width: 800, height: 300 }, borders: null });
     });
 
     it("casts the preview's shadow from the whole content layer, annotations included, as the export does", async () => {
       const backdrop = { fill: "ocean", padding: 40, radius: 8, shadow: true };
-      // A shorter image beside the capture leaves a clear corner, with an arrow drawn into it.
       const arrow: Shape = { id: "a9", type: "arrow", points: [450, 250, 700, 280], color: "#e5484d", strokeWidth: 4 };
       mockEditor({ ...beside, shapes: [{ id: "i1", type: "image", x: 400, y: 0, width: 400, height: 200, src: "after.png" }, arrow], backdrop });
       await ready();
-      // The silhouette comes from the content layer (where the arrow is drawn), over the exported 800×300 area at screen resolution.
       await waitFor(() => expect(layerRenders.areas.length).toBeGreaterThan(0));
       const area = layerRenders.areas[layerRenders.areas.length - 1];
       expect(area.pixelRatio).toBe(1);
@@ -1556,14 +1440,12 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       mockEditor({ version: 1, shapes: [arrow], crop: null, backdrop: { fill: "ocean", padding: 40, radius: 8, shadow: true } });
       await ready();
       await new Promise((resolve) => setTimeout(resolve, 50));
-      // The capture is opaque all over: no silhouette is rendered from the content layer.
       expect(layerRenders.areas).toEqual([]);
     });
 
     it("turns the whole canvas", async () => {
       mockEditor({ ...beside, rotation: 90 });
       await ready();
-      // Turned a quarter, the pair shows one above the other.
       expect(screen.getByText("Output 300×800")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       await waitFor(() => expect(flattened.calls).toHaveLength(1));
@@ -1575,7 +1457,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       const saved = mockEditor(beside);
       await ready();
       fireEvent.click(pressed("Crop"));
-      // From inside the capture to well inside the image beside it.
       drag([350, 0], [700, 300]);
       await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 350, y: 0, width: 350, height: 300 }));
       expect(screen.getByText("Crop 350×300")).toBeInTheDocument();
@@ -1588,9 +1469,7 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       const saved = mockEditor({ ...beside, rotation: 90 });
       await ready();
       fireEvent.click(pressed("Crop"));
-      // On show the canvas is 300×800; the drag runs past its bottom and is held to it.
       drag([0, 200], [300, 900]);
-      // The bottom 600 on show is the capture's right 200 and the image beside it.
       await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 200, y: 0, width: 600, height: 300 }));
     });
   });
@@ -1647,7 +1526,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
 
     finishRead(new ArrayBuffer(4));
     await waitFor(() => expect(calls.map((call) => call.cmd)).toEqual(["editor_asset_image", "editor_copy", "plugin:window|close"]));
-    // By then the image is drawn, and the output takes it in.
     expect(document.querySelector('[data-konva="Image"][data-id="i1"]')).not.toBeNull();
     expect(last(flattened.calls)).toMatchObject({ crop: null });
     expect(last(flattened.options)).toMatchObject({ canvas: { x: 0, y: 0, width: 440, height: 300 } });
@@ -1656,7 +1534,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
   it("copies without an added image whose file is gone", async () => {
     const calls: { cmd: string; payload: unknown }[] = [];
     const gone = Promise.reject(new Error("the added image is missing"));
-    // Handled here so the test runner does not flag it before the editor reads it.
     gone.catch(() => undefined);
     mockEditor({ version: 1, shapes: [{ id: "i1", type: "image", x: 0, y: 0, width: 40, height: 30, src: "gone.png" }], crop: null }, calls, {
       asset: gone,
@@ -1678,12 +1555,10 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(last(saved)?.shapes.map((shape) => shape.id)).toEqual(["a1", "s1", "t1", "s2"]));
     fireEvent.keyDown(window, { key: "]", code: "BracketRight", ctrlKey: true, altKey: true });
     await waitFor(() => expect(last(saved)?.shapes.map((shape) => shape.id)).toEqual(["a1", "s1", "s2", "t1"]));
-    // In front of everything: only Send backward is left.
     expect(bar.getByRole("button", { name: "Bring forward" })).toBeDisabled();
     fireEvent.keyDown(window, { key: "[", code: "BracketLeft", ctrlKey: true, altKey: true });
     fireEvent.click(bar.getByRole("button", { name: "Send backward" }));
     await waitFor(() => expect(last(saved)?.shapes.map((shape) => shape.id)).toEqual(["a1", "t1", "s1", "s2"]));
-    // Ordering does not turn the capture.
     expect(last(saved)?.rotation).toBeUndefined();
   });
 
@@ -1702,7 +1577,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const bar = within(screen.getByRole("toolbar", { name: "Style and actions" }));
     fireEvent.click(bar.getByRole("button", { name: "Rotate right" }));
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 90 }));
-    // The 400×300 capture now shows 300×400; the shapes stay in capture pixels.
     expect(screen.getByText("Output 300×400")).toBeInTheDocument();
     expect(last(saved)?.shapes).toEqual(sidecar.shapes);
 
@@ -1740,7 +1614,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(last(saved)).toMatchObject({ flipX: true, flipY: true }));
     fireEvent.click(bar.getByRole("button", { name: "Flip horizontal" }));
     await waitFor(() => expect(last(saved)).not.toHaveProperty("flipX"));
-    // A turn of an image mirrored top to bottom mirrors it left to right instead.
     fireEvent.click(bar.getByRole("button", { name: "Rotate right" }));
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 90, flipX: true }));
     expect(last(saved)).not.toHaveProperty("flipY");
@@ -1751,7 +1624,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await ready();
     fireEvent.click(screen.getByRole("button", { name: "Rotate right" }));
     fireEvent.click(screen.getByRole("button", { name: "Rectangle" }));
-    // On show at 10,20 → 110,70; on the capture that is 20,290 → 70,190.
     drag([10, 20], [110, 70]);
     await waitFor(() =>
       expect(last(last(saved)?.shapes ?? [])).toMatchObject({ type: "rect", x: 20, y: 190, width: 50, height: 100 }),
@@ -1765,12 +1637,10 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Rotate right" }));
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.mouseDown(document.querySelector('[data-id="s1"]') as Element);
-    // Turned right, right on show is up the capture.
     fireEvent.keyDown(window, { key: "ArrowRight" });
     await waitFor(() => expect(last(saved)?.shapes.find((shape) => shape.id === "s1")).toMatchObject({ x: 50, y: 49 }));
     fireEvent.click(screen.getByRole("button", { name: "Rotate left" }));
     fireEvent.click(screen.getByRole("button", { name: "Flip horizontal" }));
-    // Mirrored, left on show is right on the capture.
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     await waitFor(() => expect(last(saved)?.shapes.find((shape) => shape.id === "s1")).toMatchObject({ x: 51, y: 49 }));
     expect(mock.stepped).toEqual([]);
@@ -1787,7 +1657,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
 
     const width = panel.getByRole("spinbutton", { name: "Width" });
     fireEvent.change(width, { target: { value: "200" } });
-    // The height follows as it is typed; nothing is kept yet.
     expect(panel.getByRole("spinbutton", { name: "Height" })).toHaveValue(150);
     fireEvent.keyDown(width, { key: "Enter" });
     await waitFor(() => expect(last(saved)).toMatchObject({ scale: 0.5 }));
@@ -1796,7 +1665,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const percent = panel.getByRole("spinbutton", { name: "Percent" });
     fireEvent.change(percent, { target: { value: "1000" } });
     fireEvent.blur(percent);
-    // Clamped to 400%.
     await waitFor(() => expect(last(saved)).toMatchObject({ scale: 4 }));
     expect(screen.getByText("Output 1600×1200")).toBeInTheDocument();
 
@@ -1842,7 +1710,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(toggle);
     const panel = within(screen.getByRole("dialog", { name: "Width" }));
     const slider = panel.getByRole("slider", { name: "Width" });
-    // Nine presets, 1px to 24px; 4px is the fourth.
     expect(slider).toHaveAttribute("max", "8");
     expect(slider).toHaveValue("3");
     expect(panel.getByTestId("width-preview")).toHaveAttribute("data-width", "4");
@@ -1878,14 +1745,11 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(widthButton("Width")).toHaveTextContent("3px");
     fireEvent.keyDown(window, { key: "a" });
     expect(widthButton("Width")).toHaveTextContent("6px");
-    // Tools without a width hide the control.
     fireEvent.keyDown(window, { key: "b" });
     expect(screen.queryByRole("button", { name: "Width" })).not.toBeInTheDocument();
   });
 
-  // Ninety clicks, each re-rendering the whole editor, outlast the default timeout under jsdom on a busy machine.
   it("opens a 2x capture at its on-screen size, calls it 100%, and zooms from 5% to 1600% of it", async () => {
-    // 400 × 300 image pixels at 2x were 200 × 150 points on screen, which fit the 800 × 600 canvas.
     mockEditor(sidecar, [], { scaleFactor: 2 });
     await ready();
     const zoom = () => screen.getByLabelText("Zoom").textContent;
@@ -1941,7 +1805,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.keyDown(window, { key: "t" });
     expect(widthButton("Text size")).toHaveTextContent("30px");
 
-    // A selected text shows and changes its own size.
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     fireEvent.mouseDown(document.querySelector('[data-id="t1"]') as Element);
     expect(widthButton("Text size")).toHaveTextContent("24px");
@@ -1969,7 +1832,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const saved: EditorPreferences[] = [];
     mockEditor(sidecar, [], { stored: {}, saved });
     await ready();
-    // Loading alone writes nothing.
     await new Promise((resolve) => setTimeout(resolve, PREFERENCES_DELAY_MS + 100));
     expect(saved).toEqual([]);
 
@@ -2030,7 +1892,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(last(saved)?.backdrop).toMatchObject({ fill: "sunset", shadow: true }));
     expect(screen.getByText(/^Output /)).toBeInTheDocument();
 
-    // A drag previews each step and saves once, when the slider is let go.
     const writes = saved.length;
     const padding = panel.getByRole("slider", { name: "Padding" });
     fireEvent.change(padding, { target: { value: "100" } });
@@ -2132,12 +1993,10 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const colours = () => within(screen.getByRole("group", { name: "Colour" }));
     const favourite = await waitFor(() => colours().getByRole("button", { name: "Favourite colour #ff8800" }));
     const save = colours().getByRole("button", { name: "Save colour as favourite" });
-    // A built-in colour is not saved again.
     expect(save).toBeDisabled();
 
     fireEvent.click(favourite);
     expect(favourite).toHaveAttribute("aria-pressed", "true");
-    // Saved already.
     expect(save).toBeDisabled();
 
     fireEvent.change(colours().getByLabelText("Custom colour"), { target: { value: "#123abc" } });
@@ -2150,10 +2009,8 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.contextMenu(colours().getByRole("button", { name: "Favourite colour #ff8800" }));
     expect(colours().queryByRole("button", { name: "Favourite colour #ff8800" })).not.toBeInTheDocument();
     await waitFor(() => expect(last(favorites)).toEqual(["#123abc"]));
-    // The editor's own saves leave the favourites to their command.
     await waitFor(() => expect(last(saved)).toMatchObject({ color: "#123abc" }));
     for (const preferences of saved) expect(preferences).not.toHaveProperty("favoriteColors");
-    // The keys still pick the built-in swatches.
     fireEvent.keyDown(window, { key: "1" });
     expect(colours().getByRole("button", { name: "Colour #e5484d" })).toHaveAttribute("aria-pressed", "true");
   });
@@ -2167,7 +2024,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
   });
 
   describe("eyedropper", () => {
-    /** The canvas reads every pixel as #1a2b3c (jsdom has no canvas). */
     function mockCanvas() {
       const context = {
         imageSmoothingEnabled: true,
@@ -2208,7 +2064,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       moveTo([120.4, 80.6]);
       expect(screen.getByTestId("overlay-loupe")).toBeInTheDocument();
       expect(screen.getByTestId("overlay-position")).toHaveTextContent("120, 80");
-      // Off the capture the loupe goes, and a click there takes nothing.
       moveTo([500, 80]);
       expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
       clickAt([500, 80]);
@@ -2219,10 +2074,8 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
       expect(pressed("Rectangle")).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByLabelText("Custom colour")).toHaveValue("#1a2b3c");
-      // The click picked; it drew nothing.
       expect(shapeIds()).toEqual(["a1", "t1", "s1", "s2"]);
 
-      // The next shape is drawn in the picked colour.
       drag([20, 20], [80, 60]);
       await waitFor(() => expect(last(last(saved)?.shapes ?? [])).toMatchObject({ type: "rect", color: "#1a2b3c" }));
     });
@@ -2257,7 +2110,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "Colour #e5484d" })).toHaveAttribute("aria-pressed", "true");
-      // With the eyedropper away, a click no longer picks.
       clickAt([120, 80]);
       expect(screen.getByLabelText("Custom colour")).toHaveValue("#e5484d");
     });
@@ -2309,7 +2161,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     mockEditor();
     await ready();
     const canvas = document.querySelector(".editor-canvas") as Element;
-    // The webview's own menu is suppressed.
     expect(fireEvent.contextMenu(canvas, { clientX: 300, clientY: 200 })).toBe(false);
     const wheel = within(screen.getByRole("menu", { name: "Tools" }));
     expect(wheel.getAllByRole("menuitemradio")).toHaveLength(17);
@@ -2346,7 +2197,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(screen.queryByRole("menu", { name: "Tools" })).not.toBeInTheDocument();
     expect(shapeIds()).toEqual(["a1", "t1", "s1", "s2"]);
 
-    // The next click draws as usual.
     fireEvent.mouseDown(stage());
     fireEvent.mouseUp(stage());
     expect(shapeIds()).toHaveLength(5);
@@ -2387,12 +2237,10 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     mockEditor(sidecar, [], { shotText });
     await ready();
     await waitFor(() => expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument());
-    // Give the text lookup time to answer.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByRole("button", { name: "Copy text" })).not.toBeInTheDocument();
   });
 
-  /** A line of words 10px per character and 5px apart, at `y`. */
   const wordLine = (text: string, y: number): OcrLine => {
     let x = 10;
     const words = text.split(" ").map((word) => {
@@ -2420,20 +2268,17 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(3));
     expect(toggle).toHaveAttribute("aria-pressed", "true");
     expect(blurs(last(saved))).toEqual([
-      // The email, the phone number's four words as one rect, then the face, each padded by 2px.
       expect.objectContaining({ x: 53, y: 18, width: 164, height: 16 }),
       expect.objectContaining({ x: 53, y: 48, width: 139, height: 16 }),
       expect.objectContaining({ x: 298, y: 98, width: 64, height: 74 }),
     ]);
     expect(calls.map((call) => call.cmd).sort()).toEqual(["editor_faces", "editor_words"]);
 
-    // One undo removes them all.
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(0));
     fireEvent.keyDown(window, { key: "z", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(3));
 
-    // Off removes the blurs it added, keeping a blur drawn by hand.
     fireEvent.click(pressed("Blur"));
     drag([10, 200], [60, 240]);
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(4));
@@ -2441,7 +2286,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(blurs(last(saved))).toEqual([expect.objectContaining({ x: 10, y: 200, width: 50, height: 40 })]));
     expect(toggle).toHaveAttribute("aria-pressed", "false");
 
-    // On again adds them once more, never twice, and reads the words only once.
     fireEvent.click(toggle);
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(4));
     expect(calls.filter((call) => call.cmd === "editor_words")).toHaveLength(1);
@@ -2452,7 +2296,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const words = new Promise<OcrLine[]>((resolve) => (answer = resolve));
     const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { words });
     await ready();
-    // Shown whatever the tool.
     fireEvent.click(pressed("Arrow"));
     fireEvent.click(privateToggle());
 
@@ -2490,15 +2333,12 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Open AI integration" }));
-    // Settings opens at AI integration.
     await waitFor(() => expect(calls).toContainEqual({ cmd: "hub_open", payload: { view: "ai-settings" } }));
-    // The request is still there when the user comes back.
     expect(requestBox()).toHaveValue("Box the provider and point at Test connection");
 
     fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     expect(await screen.findByText("Claude Code suggested 3 shapes. 1 more could not be placed, so it was left out.")).toBeInTheDocument();
     expect(last(calls.filter((call) => call.cmd === "editor_annotate"))?.payload).toEqual({ instruction: "Box the provider and point at Test connection" });
-    // On preview only: nothing is saved yet.
     await new Promise((resolve) => setTimeout(resolve, AUTOSAVE_DELAY_MS + 50));
     expect(saved).toHaveLength(0);
     expect(document.querySelector('[data-name~="ai-preview"]')).not.toBeNull();
@@ -2508,7 +2348,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(last(saved)?.shapes[0]).toEqual(expect.objectContaining({ x: 20, y: 20, width: 100, height: 40 }));
     expect(last(saved)?.shapes[2]).toEqual(expect.objectContaining({ text: "Test it" }));
 
-    // One undo takes them all away.
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(0));
   });
@@ -2533,7 +2372,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     expect(await screen.findByRole("button", { name: "Apply 2 suggestions" })).toBeInTheDocument();
 
-    // Rows 30 to 70 go while the suggestions are on preview.
     fireEvent.keyDown(window, { key: "x" });
     fireEvent.keyUp(window, { key: "x" });
     drag([50, 30], [300, 70]);
@@ -2541,7 +2379,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
 
     if (!screen.queryByRole("button", { name: "Apply 2 suggestions" })) fireEvent.click(annotateButton());
     fireEvent.click(screen.getByRole("button", { name: "Apply 2 suggestions" }));
-    // Moved up with the image past the strip, as the shapes already there are.
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(2));
     expect(last(saved)?.shapes[0]).toMatchObject({ type: "rect", x: 20, y: 60, width: 100, height: 40 });
     expect(last(saved)?.shapes[1]).toMatchObject({ type: "arrow", points: [10, 160, 60, 50] });
@@ -2600,7 +2437,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { words: lines });
     await ready();
     fireEvent.click(pressed("Blur"));
-    // A click, not a drag, on "pineapple".
     drag([100, 25], [100, 25]);
 
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(2));
@@ -2611,7 +2447,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(0));
 
-    // A click on no word adds nothing; a drag still draws a blur.
     drag([390, 290], [390, 290]);
     drag([200, 150], [260, 190]);
     await waitFor(() => expect(blurs(last(saved))).toEqual([expect.objectContaining({ x: 200, y: 150, width: 60, height: 40 })]));
@@ -2636,7 +2471,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(last(saved)?.backdrop).toEqual({ fill: "mesh-bloom", padding: 64, radius: 36, radiusUnit: "pt", shadow: true }));
     expect(panel.getByRole("slider", { name: "Corner radius" })).toHaveValue("36");
     expect(panel.getByText("36pt")).toBeInTheDocument();
-    // A base colour and three blobs, as the export paints them.
     expect(fills()).toBe(4);
 
     fireEvent.click(panel.getByRole("button", { name: "Flamingo gradient" }));
@@ -2650,7 +2484,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const panel = backdropPanel();
     const size = panel.getByRole("slider", { name: "Shadow size" });
     const strength = panel.getByRole("slider", { name: "Shadow strength" });
-    // An old sidecar shows the shadow it always had.
     expect(size).toHaveValue("50");
     expect(strength).toHaveValue("35");
 
@@ -2679,7 +2512,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(balance);
     await waitFor(() => expect(last(saved)?.backdrop).toEqual({ ...backdrop, balance: true }));
     expect(balance).toBeChecked();
-    // 20px of padding a side cannot absorb an 80px margin, so the output grows to 80px on the left and none on the right.
     expect(screen.getByText("Output 480×340")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Pin" }));
@@ -2687,7 +2519,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(flattened.calls).toEqual([{ crop: null, backdrop: { ...backdrop, balance: true }, rotation: 0, flipX: false, flipY: false, scale: 1 }]);
     expect(flattened.options).toEqual([expect.objectContaining({ borders: MEASURED_BORDERS })]);
 
-    // Off again drops the field, as older sidecars have it.
     fireEvent.click(balance);
     await waitFor(() => expect(last(saved)?.backdrop).toEqual(backdrop));
     expect(screen.getByText("Output 440×340")).toBeInTheDocument();
@@ -2702,7 +2533,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const measuredWith = () => last(flattened.measured)?.slice(1);
     await waitFor(() => expect(measuredWith()).toEqual([crop, size, { rotation: 0, flipX: false, flipY: false }]));
     expect(last(flattened.measured)?.[0]).toBeInstanceOf(LoadedImage);
-    // The 80px margin cannot fit in 20px a side: 200 + 80 by 100 + 40.
     expect(screen.getByText("Output 280×140")).toBeInTheDocument();
 
     const bar = within(screen.getByRole("toolbar", { name: "Style and actions" }));
@@ -2710,7 +2540,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(bar.getByRole("button", { name: "Rotate right" }));
     await waitFor(() => expect(measuredWith()).toEqual([crop, size, { rotation: 90, flipX: false, flipY: false }]));
     expect(flattened.measured.length).toBeGreaterThan(count);
-    // Turned, the crop shows 100 by 200, and the margin is measured on its new right side.
     expect(screen.getByText("Output 180×240")).toBeInTheDocument();
 
     count = flattened.measured.length;
@@ -2768,7 +2597,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await waitFor(() => expect(last(saved)?.backdrop?.fill).toBe("blur"));
     fireEvent.click(panel.getByRole("button", { name: "Transparent" }));
     await waitFor(() => expect(last(saved)?.backdrop?.fill).toBe("transparent"));
-    // Nothing is painted behind the capture.
     expect(fills()).toBe(0);
   });
 
@@ -2798,7 +2626,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     mockEditor(sidecar, [], { stored: { backdrop: remembered }, saved: prefs });
     await ready();
     const panel = backdropPanel();
-    // Off, but its sliders show the last backdrop's sizes.
     expect(panel.getByRole("slider", { name: "Padding" })).toHaveValue("32");
 
     fireEvent.click(panel.getByRole("button", { name: "Sunset gradient" }));
@@ -2811,7 +2638,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     await ready();
     await waitFor(() => expect(last(saved)?.backdrop).toEqual(backdrop));
     expect(screen.getByText("Output 496×396")).toBeInTheDocument();
-    // It came with the capture, so there is nothing to undo.
     expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
   });
 
@@ -2840,25 +2666,20 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     const ratios = within(screen.getByRole("group", { name: "Crop ratio" }));
     expect(ratios.getAllByRole("button").map((button) => button.textContent)).toEqual(["Free", "Original", "16:9", "4:3", "1:1", "9:16"]);
     expect(ratios.getByRole("button", { name: "Free" })).toHaveAttribute("aria-pressed", "true");
-    // Crop has no colour: the picker takes the swatches' place.
     expect(screen.queryByRole("group", { name: "Colour" })).not.toBeInTheDocument();
 
-    // The largest 16:9 box inside the crop, centred.
     fireEvent.click(ratios.getByRole("button", { name: "16:9" }));
     expect(ratios.getByRole("button", { name: "16:9" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Crop 320×180")).toBeInTheDocument();
     await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 0, y: 30, width: 320, height: 180 }));
 
-    // One change: a single undo brings the old crop back.
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     expect(screen.getByText("Crop 320×240")).toBeInTheDocument();
 
-    // Original is the capture's own 4:3, which this crop already has.
     fireEvent.click(ratios.getByRole("button", { name: "Original" }));
     expect(screen.getByText("Crop 320×240")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Redo" })).toBeEnabled();
 
-    // Free leaves the crop alone.
     fireEvent.click(ratios.getByRole("button", { name: "Free" }));
     expect(screen.getByText("Crop 320×240")).toBeInTheDocument();
     fireEvent.click(pressed("Arrow"));
@@ -2874,7 +2695,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     drag([10, 10], [110, 60]);
     await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 10, y: 10, width: 100, height: 100 }));
 
-    // 16:9 shrinks to fit: only 100px are left below the start.
     fireEvent.click(screen.getByRole("button", { name: "16:9" }));
     drag([0, 200], [400, 300]);
     await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 0, y: 200, width: 178, height: 100 }));
@@ -2887,18 +2707,15 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
   });
 
   it("crops a turned capture as it shows", async () => {
-    // The 400×300 capture, turned a quarter, shows 300×400; the stage reports the pointer on show.
     const saved = mockEditor({ ...sidecar, rotation: 90 });
     await ready();
     fireEvent.click(pressed("Crop"));
     fireEvent.click(screen.getByRole("button", { name: "16:9" }));
     drag([0, 0], [160, 10]);
-    // 16:9 on show is 9:16 in capture pixels.
     await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 0, y: 140, width: 90, height: 160 }));
     expect(screen.getByText("Crop 160×90")).toBeInTheDocument();
     expect(document.querySelector('[data-name="crop-box"]')).toHaveAttribute("data-draggable", "true");
 
-    // Reshaping fits the crop as it shows, too.
     fireEvent.click(screen.getByRole("button", { name: "1:1" }));
     await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 0, y: 175, width: 90, height: 90 }));
     expect(screen.getByText("Crop 90×90")).toBeInTheDocument();
@@ -2910,7 +2727,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.click(pressed("Crop"));
     const cropBox = document.querySelector('[data-name="crop-box"]') as Element;
 
-    // A plain press is the crop's own drag: no new crop is started.
     Object.assign(pointerAt, { x: 10, y: 10 });
     fireEvent.mouseDown(cropBox);
     Object.assign(pointerAt, { x: 110, y: 60 });
@@ -2919,7 +2735,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(screen.getByText("Crop 320×240")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
 
-    // Ctrl still draws a rectangle, and the crop stays where it was.
     Object.assign(pointerAt, { x: 10, y: 10 });
     fireEvent.mouseDown(cropBox, { ctrlKey: true });
     Object.assign(pointerAt, { x: 110, y: 60 });
@@ -2929,7 +2744,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(last(saved)?.shapes[4]).toMatchObject({ type: "rect", x: 10, y: 10, width: 100, height: 50 });
     expect(last(saved)?.crop).toEqual({ x: 0, y: 0, width: 320, height: 240 });
 
-    // ⌥ over the crop is still the crop's own (unsnapped) drag: no arrow, no new crop.
     Object.assign(pointerAt, { x: 10, y: 10 });
     fireEvent.mouseDown(cropBox, { altKey: true });
     Object.assign(pointerAt, { x: 110, y: 60 });
@@ -2947,7 +2761,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     drag([3, 3], [397, 150]);
     await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 0, y: 0, width: 400, height: 150 }));
 
-    // ⌥ no longer draws an arrow with the Crop tool.
     drag([3, 3], [397, 150], { altKey: true });
     await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 3, y: 3, width: 394, height: 147 }));
     expect(last(saved)?.shapes).toHaveLength(4);
@@ -2955,7 +2768,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
   });
 
   it("snaps a crop to the borders as the capture shows when it is turned 90°", async () => {
-    // 400×300 turned right shows 300 wide and 400 tall.
     const saved = mockEditor({ ...sidecar, rotation: 90 });
     await ready();
     fireEvent.click(pressed("Crop"));
@@ -3000,7 +2812,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       shapes: [...sidecar.shapes, { id: "c1", type: "callout", color: "#e5484d", x: 100, y: 50, text: "Look", fontSize: 24, tail: { x: 40, y: 120 } }],
     };
     const callout = (saved: Annotations[]) => last(saved)?.shapes.find((shape) => shape.id === "c1");
-    /** Types into the open text box and presses Enter. */
     const type = (value: string) => {
       const input = screen.getByRole("textbox", { name: "Text" });
       fireEvent.change(input, { target: { value } });
@@ -3025,7 +2836,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       await ready();
       fireEvent.keyDown(window, { key: "k" });
       drag([60, 200], [150, 80]);
-      // While typing, a line shows where the tail will go.
       expect(document.querySelector('[data-name="callout-preview"]')).toBeInTheDocument();
       type("Save here");
       await waitFor(() =>
@@ -3035,7 +2845,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       expect(document.querySelector('[data-name="callout-preview"]')).not.toBeInTheDocument();
       expect(document.querySelector('[data-name="callout-bubble"]')).toBeInTheDocument();
       expect(document.querySelector('[data-text="Save here"]')).toBeInTheDocument();
-      // The new callout is selected, its tip ready to drag.
       expect(handleAt("tail")).toEqual([60, 200]);
     });
 
@@ -3132,7 +2941,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     fireEvent.keyUp(window, { key: "x" });
     expect(pressed("Cut out")).toHaveAttribute("aria-pressed", "true");
     expect(pressed("Cut out")).toHaveAttribute("title", "Cut out (X)");
-    // Cut out has no colour: its pickers take the swatches' place.
     expect(screen.queryByRole("group", { name: "Colour" })).not.toBeInTheDocument();
     const directions = within(screen.getByRole("group", { name: "Strip direction" }));
     expect(directions.getAllByRole("button").map((button) => button.textContent)).toEqual(["Horizontal", "Vertical"]);
@@ -3141,7 +2949,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(edges.getAllByRole("button").map((button) => button.textContent)).toEqual(["Straight", "Zigzag", "Torn"]);
     expect(screen.getByRole("button", { name: "Restore strips" })).toBeDisabled();
 
-    // Rows 30 to 70 go: the steps inside go with them, the arrow crossing them shortens, and the text moves up.
     drag([50, 30], [300, 70]);
     expect(document.querySelector('[data-name="cut-strip"]')).not.toBeInTheDocument();
     await waitFor(() => expect(last(saved)?.cuts).toEqual([{ axis: "y", start: 30, end: 70, edge: "straight" }]));
@@ -3150,14 +2957,12 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     expect(last(saved)?.shapes[1]).toMatchObject({ x: 20, y: 160 });
     expect(screen.getByText("400×260")).toBeInTheDocument();
 
-    // One undo step brings the strip, the steps and the text back.
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     expect(screen.getByText("400×300")).toBeInTheDocument();
     expect(shapeIds()).toEqual(["a1", "t1", "s1", "s2"]);
     fireEvent.keyDown(window, { key: "z", ctrlKey: true, shiftKey: true });
     expect(screen.getByText("400×260")).toBeInTheDocument();
 
-    // Restore strips puts the strip back and the text with it; the removed steps stay removed.
     fireEvent.click(screen.getByRole("button", { name: "Restore strips" }));
     await waitFor(() => expect(last(saved)).not.toHaveProperty("cuts"));
     expect(last(saved)?.shapes.map((shape) => shape.id)).toEqual(["a1", "t1"]);
@@ -3190,13 +2995,11 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
     drag([100, 20], [200, 250]);
     await waitFor(() => expect(last(saved)?.cuts?.[0]).toMatchObject({ axis: "x", start: 100, end: 200, edge: "torn" }));
     expect(Number.isInteger(last(saved)?.cuts?.[0].seed)).toBe(true);
-    // A torn join leaves an 8px gap: the rectangle moves back by the strip less the gap.
     expect(last(saved)?.shapes[0]).toMatchObject({ x: 208, width: 50 });
     expect(screen.getByText("308×300")).toBeInTheDocument();
   });
 
   it("cuts a turned capture as it shows", async () => {
-    // 400×300 turned right shows 300 wide and 400 tall: a horizontal strip on show removes columns of the capture.
     const saved = mockEditor({
       version: 1,
       shapes: [{ id: "r", type: "rect", color: "#e5484d", strokeWidth: 4, x: 200, y: 10, width: 50, height: 50 }],
@@ -3250,7 +3053,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
 
       fireEvent.click(row.getByRole("button", { name: "Save as preset" }));
       await waitFor(() => expect(last(lists)).toEqual([{ id: expect.any(String), name: "Preset 1", backdrop: ocean }]));
-      // The new preset is the one in use: its name and Delete show.
       expect(row.getByRole("button", { name: "Preset 1" })).toHaveAttribute("aria-pressed", "true");
       expect(panel.getByRole("textbox", { name: "Preset name" })).toHaveValue("Preset 1");
       expect(panel.getByRole("button", { name: "Delete preset" })).toBeInTheDocument();
@@ -3272,11 +3074,9 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       const prefs: PreferencesMock = { presets: lists };
       mockEditor({ ...sidecar, backdrop: ocean }, [], prefs);
       await ready();
-      // Another editor window saves a preset after this one loaded.
       prefs.stored = { backdropPresets: [saved("other", "House", sunset)] };
 
       const panel = backdropPanel();
-      // Opening the panel shows it.
       await waitFor(() => expect(panel.getByRole("button", { name: "House" })).toBeInTheDocument());
       prefs.stored = { backdropPresets: [saved("other", "House", sunset), saved("late", "Docs", sunset)] };
 
@@ -3290,7 +3090,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       );
       await waitFor(() => expect(panel.getByRole("button", { name: "Docs" })).toBeInTheDocument());
 
-      // A rename and a delete keep them too.
       const name = panel.getByRole("textbox", { name: "Preset name" });
       fireEvent.change(name, { target: { value: "Ocean" } });
       await waitFor(() => expect(last(lists)?.map((preset) => preset.name)).toEqual(["House", "Docs", "Ocean"]));
@@ -3317,7 +3116,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       fireEvent.click(panel.getByRole("button", { name: "Save as preset" }));
       await waitFor(() => expect(last(lists)?.[0]?.backdrop).toEqual({ ...image, image: PRESET_COPY }));
       expect(calls).toContainEqual({ cmd: "save_backdrop_preset_image", payload: { path: "/home/me/Pictures/beach.jpg" } });
-      // The capture moves to the copy too, so the preset shows as in use.
       await waitFor(() => expect(last(sidecars)?.backdrop).toEqual({ ...image, image: PRESET_COPY }));
       expect(panel.getByRole("textbox", { name: "Preset name" })).toHaveValue("Preset 1");
     });
@@ -3355,7 +3153,6 @@ describe("EditorWindow", { timeout: 20_000 }, () => {
       await waitFor(() => expect(last(lists)).toEqual([saved("p1", "Sunset", sunset)]));
       expect(panel.queryByRole("button", { name: "Ocean" })).not.toBeInTheDocument();
       expect(panel.queryByRole("textbox", { name: "Preset name" })).not.toBeInTheDocument();
-      // The capture keeps its backdrop.
       await new Promise((resolve) => setTimeout(resolve, AUTOSAVE_DELAY_MS + 100));
       expect(sidecars).toEqual([]);
     });
@@ -3393,7 +3190,6 @@ describe("stamps", () => {
   });
 
   const topBar = () => within(screen.getByRole("toolbar", { name: "Style and actions" }));
-  /** Opens the stamp picker and picks `name`. */
   const pickStamp = (name: string) => {
     fireEvent.click(topBar().getByRole("button", { name: "Choose stamp" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Stamps" })).getByRole("button", { name }));
@@ -3419,12 +3215,10 @@ describe("stamps", () => {
     expect(topBar().getByRole("button", { name: "Choose stamp" })).toHaveAttribute("title", "Stamp: Star");
     click(200, 150);
     await waitFor(() => expect(stampOf(saved)).toMatchObject({ type: "stamp", name: "star", x: 200, y: 150, size: 48, color: "#e5484d" }));
-    // Selected straight away, with corner handles that keep its ratio and a rotate handle.
     expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
     expect(anchors()).toEqual(["top-left", "top-right", "bottom-left", "bottom-right"]);
     expect(transformer()).toHaveAttribute("data-rotate-enabled", "true");
     expect(transformer()).toHaveAttribute("data-keep-ratio", "true");
-    // The size steps with ] like any width, and resizes the selected stamp.
     fireEvent.keyDown(window, { key: "]" });
     await waitFor(() => expect(stampOf(saved)).toMatchObject({ size: 64 }));
   });
@@ -3443,7 +3237,6 @@ describe("stamps", () => {
     await waitFor(() => expect(stampOf(saved, "c1")).toMatchObject({ name: "emoji-1f44d", size: 48 }));
     expect(stampOf(saved, "c1")).not.toHaveProperty("color");
     expect(screen.queryByRole("button", { name: "Colour #0090ff" })).not.toBeInTheDocument();
-    // Drawn as its image once loaded.
     await waitFor(() => expect(document.querySelector('[data-id="c1"] [data-konva="Image"]')).toBeInTheDocument());
 
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
@@ -3466,7 +3259,6 @@ describe("stamps", () => {
     await waitFor(() => expect(stampOf(saved, "c1")).toMatchObject({ rotation: 30, size: 48 }));
     expect(document.querySelector('[data-id="c1"]')).toHaveAttribute("data-rotation", "30");
 
-    // Other shapes still never turn.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(transformer()).toHaveAttribute("data-rotate-enabled", "false");
   });

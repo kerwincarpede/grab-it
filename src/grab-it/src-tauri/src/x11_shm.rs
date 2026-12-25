@@ -1,14 +1,3 @@
-//! Fast X11 screen and region capture through the MIT-SHM extension.
-//!
-//! Instead of copying full uncompressed frames over the X11 Unix socket on
-//! every grab (`xcb_get_image` in xcap), this keeps an X11 connection and a
-//! reusable shared-memory segment that Xorg writes pixels into directly.
-//!
-//! Callers fall back to xcap whenever running on Wayland, when MIT-SHM is
-//! unavailable, when the display is not a local Unix socket (such as over
-//! `ssh -X` forwarding), when allocation fails, or when
-//! `GRAB_IT_DISABLE_X11_SHM` is set.
-
 use std::{
     ffi::{OsStr, OsString},
     os::fd::AsRawFd,
@@ -33,18 +22,14 @@ use crate::{
     pixel_format::{ColorOrder, NativeFrame},
 };
 
-/// Setting this environment variable (to anything other than empty, `0`, or
-/// `false`) skips MIT-SHM so Linux X11 captures fall back to xcap.
 pub const DISABLE_SHM_ENV: &str = "GRAB_IT_DISABLE_X11_SHM";
 
-/// Byte order of pixels returned by `ShmGetImage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {
     LsbFirst,
     MsbFirst,
 }
 
-/// Pixel format description for an X11 `ZPixmap` buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelLayout {
     pub bits_per_pixel: u8,
@@ -55,17 +40,12 @@ pub struct PixelLayout {
     pub blue_mask: u32,
 }
 
-/// One active RandR monitor and the X11 output ids attached to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RandrMonitor {
     pub rect: Rect,
     pub outputs: Vec<u32>,
 }
 
-/// Whether MIT-SHM should be attempted in this session.
-///
-/// Returns `false` on Wayland (even when XWayland exposes `DISPLAY`) or when
-/// disabled via [`DISABLE_SHM_ENV`].
 pub fn should_use() -> bool {
     !is_wayland_env(
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
@@ -73,10 +53,6 @@ pub fn should_use() -> bool {
     ) && !is_disabled_value(std::env::var_os(DISABLE_SHM_ENV).as_deref())
 }
 
-/// True when `display` (a `DISPLAY` value) reaches the X server over a local
-/// Unix socket that `socket_exists` finds, the only transport that can share
-/// memory. `ssh -X` sets `localhost:10.0`, a TCP relay that drops the file
-/// descriptors MIT-SHM 1.2 sends, which x11rb treats as a fatal assert.
 fn is_local_display(display: Option<&str>, socket_exists: impl Fn(&str) -> bool) -> bool {
     let Some(parsed) = display.and_then(|name| {
         x11rb::reexports::x11rb_protocol::parse_display::parse_display_with_file_exists_callback(
@@ -119,8 +95,6 @@ fn is_disabled_value(value: Option<&OsStr>) -> bool {
     }
 }
 
-/// Computes the byte stride of one `ZPixmap` scanline, padded to `scanline_pad`
-/// bits as specified by the X11 core protocol.
 pub fn row_stride(width: u32, bits_per_pixel: u8, scanline_pad: u8) -> Option<usize> {
     if width == 0 || !matches!(bits_per_pixel, 8 | 16 | 24 | 32) {
         return None;
@@ -134,10 +108,6 @@ pub fn row_stride(width: u32, bits_per_pixel: u8, scanline_pad: u8) -> Option<us
     Some(padded_bits / 8)
 }
 
-/// Total shared-memory bytes needed to receive a `width` × `height` `ZPixmap`.
-///
-/// Rejects sizes that overflow `u32`, since MIT-SHM `CreateSegment` takes a
-/// 32-bit byte count.
 pub fn required_shm_bytes(
     width: u32,
     height: u32,
@@ -155,8 +125,6 @@ pub fn required_shm_bytes(
     Some(total)
 }
 
-/// Finds the physical X11 root-window rectangle of the RandR monitor owning
-/// `output_id`.
 pub fn resolve_monitor_rect(monitors: &[RandrMonitor], output_id: u32) -> Option<Rect> {
     monitors
         .iter()
@@ -164,9 +132,6 @@ pub fn resolve_monitor_rect(monitors: &[RandrMonitor], output_id: u32) -> Option
         .map(|monitor| monitor.rect)
 }
 
-/// Translates a monitor-relative `region` into root-window coordinates and
-/// validates that it fits inside both `monitor` and `root_size` as well as X11
-/// `i16`/`u16` protocol limits.
 pub fn capture_rect_in_root(
     monitor: Rect,
     region: Rect,
@@ -212,7 +177,6 @@ pub fn capture_rect_in_root(
     })
 }
 
-/// Validates a full-monitor rectangle against the live X11 root window size.
 pub fn monitor_rect_in_root(monitor: Rect, root_size: (u32, u32)) -> Result<Rect, String> {
     capture_rect_in_root(
         monitor,
@@ -226,10 +190,6 @@ pub fn monitor_rect_in_root(monitor: Rect, root_size: (u32, u32)) -> Result<Rect
     )
 }
 
-/// Converts raw X11 `ZPixmap` bytes into an opaque [`RgbaImage`].
-///
-/// The common 32-bit little-endian BGRX desktop format uses a single-pass
-/// direct write into the output buffer without zero-initialising it first.
 pub fn decode_zpixmap(
     src: &[u8],
     width: u32,
@@ -269,17 +229,12 @@ pub fn decode_zpixmap(
         layout.green_mask,
         layout.blue_mask,
     ) {
-        // Standard 24/32-bit little-endian X11 desktop (BGRX / BGRA).
-        // 32 bpp rows are always 32-bit aligned, so stride == width * 4.
         (32, ByteOrder::LsbFirst, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff) => {
             decode_bgrx32(src, w, h)
         }
-        // 24/32-bit little-endian RGBX.
         (32, ByteOrder::LsbFirst, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000) => {
             decode_rgbx32(src, w, h)
         }
-        // Any other TrueColor/DirectColor layout (10-bit/30-bit, MSB-first,
-        // packed 24bpp, 16bpp RGB565/555, 8bpp TrueColor).
         _ => decode_masked(src, w, h, stride, layout),
     };
 
@@ -287,7 +242,6 @@ pub fn decode_zpixmap(
         .ok_or_else(|| "could not construct RGBA image from X11 SHM pixels".to_owned())
 }
 
-/// The 32-bit little-endian BGRX layout most X11 desktops use.
 fn is_bgrx32(layout: PixelLayout) -> bool {
     layout.bits_per_pixel == 32
         && layout.byte_order == ByteOrder::LsbFirst
@@ -307,7 +261,6 @@ fn decode_bgrx32(src: &[u8], width: usize, height: usize) -> Vec<u8> {
         d[2].write(s[0]);
         d[3].write(255);
     }
-    // SAFETY: every element in `0..total` was written by the loop above.
     unsafe { out.set_len(total) };
     out
 }
@@ -324,7 +277,6 @@ fn decode_rgbx32(src: &[u8], width: usize, height: usize) -> Vec<u8> {
         d[2].write(s[2]);
         d[3].write(255);
     }
-    // SAFETY: every element in `0..total` was written by the loop above.
     unsafe { out.set_len(total) };
     out
 }
@@ -404,20 +356,15 @@ fn decode_masked(
             d[3].write(255);
         }
     }
-    // SAFETY: every element in `0..total` was written by the loop above.
     unsafe { out.set_len(total) };
     out
 }
 
-/// How the mapped SHM buffer was allocated, so [`Drop`] unmaps it with the
-/// matching syscall.
 enum MappingBacking {
     Mmap,
     SysV,
 }
 
-/// A shared-memory segment attached to an X11 server and mapped into this
-/// process.
 struct ShmSegment {
     seg_id: shm::Seg,
     ptr: NonNull<u8>,
@@ -425,22 +372,16 @@ struct ShmSegment {
     backing: MappingBacking,
 }
 
-// SAFETY: the mapping is process-wide and owned exclusively by `ShmSegment`;
-// reads only happen through `&mut X11ShmCapturer`.
 unsafe impl Send for ShmSegment {}
 
 impl ShmSegment {
     fn as_slice(&self) -> &[u8] {
-        // SAFETY: `self.ptr` points to a valid read-accessible mapping of
-        // `self.len` bytes for the lifetime of `self`.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 }
 
 impl Drop for ShmSegment {
     fn drop(&mut self) {
-        // SAFETY: `self.ptr` was returned by `mmap` or `shmat` with `self.len`
-        // bytes and has not been unmapped yet.
         unsafe {
             match self.backing {
                 MappingBacking::Mmap => {
@@ -454,13 +395,9 @@ impl Drop for ShmSegment {
     }
 }
 
-/// Error category so the global monitor-capture pool can cache permanent
-/// MIT-SHM unavailability without disabling SHM on transient errors.
 #[derive(Debug)]
 enum ShmError {
-    /// MIT-SHM is absent or refused by the server (e.g. remote X11 forwarding).
     Unsupported(String),
-    /// A recoverable error (bad geometry, RandR change, dropped connection).
     Transient(String),
 }
 
@@ -472,7 +409,6 @@ impl ShmError {
     }
 }
 
-/// An X11 connection with a reusable MIT-SHM segment for fast screen reads.
 pub struct X11ShmCapturer {
     conn: RustConnection,
     screen_num: usize,
@@ -483,7 +419,6 @@ pub struct X11ShmCapturer {
 }
 
 impl X11ShmCapturer {
-    /// Connects to the default X11 display and verifies MIT-SHM support.
     pub fn connect() -> Result<Self, String> {
         Self::connect_inner().map_err(ShmError::into_message)
     }
@@ -528,9 +463,6 @@ impl X11ShmCapturer {
         })
     }
 
-    /// Subscribes to RandR screen/output/CRTC change events on the root window
-    /// so long-running recordings can detect monitor moves or resolution
-    /// changes without querying RandR on every frame.
     pub fn subscribe_randr_changes(&self) {
         let mask = randr::NotifyMask::SCREEN_CHANGE
             | randr::NotifyMask::CRTC_CHANGE
@@ -539,8 +471,6 @@ impl X11ShmCapturer {
         let _ = self.conn.flush();
     }
 
-    /// Drains any pending X11 events without blocking and reports whether a
-    /// RandR topology or resolution change arrived since the last check.
     pub fn take_randr_change(&self) -> bool {
         let mut changed = false;
         while let Ok(Some(event)) = self.conn.poll_for_event() {
@@ -554,7 +484,6 @@ impl X11ShmCapturer {
         changed
     }
 
-    /// Queries the live active RandR monitors in physical root-window pixels.
     pub fn randr_monitors(&self) -> Result<Vec<RandrMonitor>, String> {
         let reply = self
             .conn
@@ -577,8 +506,6 @@ impl X11ShmCapturer {
             .collect())
     }
 
-    /// Queries the current root window size in pixels (stays accurate after a
-    /// RandR resolution change, unlike the initial X11 `Setup` reply).
     pub fn root_size(&self) -> Result<(u32, u32), String> {
         let reply = self
             .conn
@@ -589,19 +516,12 @@ impl X11ShmCapturer {
         Ok((u32::from(reply.width), u32::from(reply.height)))
     }
 
-    /// Resolves the live physical rectangle of one RandR output.
     pub fn monitor_rect(&self, output_id: u32) -> Result<Rect, String> {
         let monitors = self.randr_monitors()?;
         resolve_monitor_rect(&monitors, output_id)
             .ok_or_else(|| format!("monitor output {output_id} is no longer connected"))
     }
 
-    /// Pre-allocates and attaches a reusable SHM segment large enough for
-    /// `width` × `height` on the root window.
-    ///
-    /// Calling this up front verifies that shared memory attachment actually
-    /// succeeds (catching remote X11 forwarding `BadAccess` before recording
-    /// starts).
     pub fn prepare_for(&mut self, width: u32, height: u32) -> Result<(), String> {
         self.prepare_for_inner(width, height)
             .map_err(ShmError::into_message)
@@ -615,17 +535,12 @@ impl X11ShmCapturer {
         self.ensure_segment(required).map(|_| ())
     }
 
-    /// Captures `rect` (in root-window physical pixels) from the root window
-    /// into an [`RgbaImage`], reusing the attached SHM segment when large
-    /// enough.
     #[cfg(test)]
     pub fn capture_root_rect(&mut self, rect: Rect) -> Result<RgbaImage, String> {
         self.capture_root_rect_inner(rect)
             .map_err(ShmError::into_message)
     }
 
-    /// Like [`Self::capture_root_rect`], but keeps the common BGRX layout in
-    /// its native BGRA order instead of swapping channels, for MP4 recording.
     pub fn capture_root_rect_native(&mut self, rect: Rect) -> Result<NativeFrame, String> {
         let (layout, written) = self.shm_get_image(rect).map_err(ShmError::into_message)?;
         let pixels = &self.segment_bytes().map_err(ShmError::into_message)?[..written];
@@ -660,8 +575,6 @@ impl X11ShmCapturer {
             .ok_or_else(|| ShmError::Transient("SHM segment missing after attach".to_owned()))
     }
 
-    /// Asks the server to write `rect` into the SHM segment, returning its
-    /// pixel layout and the number of bytes written.
     fn shm_get_image(&mut self, rect: Rect) -> Result<(PixelLayout, usize), ShmError> {
         let x = i16::try_from(rect.x)
             .map_err(|_| ShmError::Transient("capture x exceeds X11 i16 range".to_owned()))?;
@@ -777,8 +690,6 @@ impl X11ShmCapturer {
         {
             return Ok(segment.seg_id);
         }
-        // Release the smaller segment before allocating a larger one so peak
-        // shared-memory usage stays bounded to one frame.
         self.detach_current();
         let segment = self.allocate_segment(required_bytes)?;
         let seg_id = segment.seg_id;
@@ -787,8 +698,6 @@ impl X11ShmCapturer {
     }
 
     fn allocate_segment(&self, len: usize) -> Result<ShmSegment, ShmError> {
-        // Prefer MIT-SHM 1.2 fd passing (`CreateSegment`): works across
-        // sandboxes and UID boundaries with no SysV IPC keys to clean up.
         let mut fd_error = None;
         if self.shm_version >= (1, 2) {
             match self.allocate_fd_segment(len) {
@@ -796,8 +705,6 @@ impl X11ShmCapturer {
                 Err(err) => fd_error = Some(err),
             }
         }
-        // Fall back to classic SysV shared memory (`shmget` + `shm_attach`)
-        // for MIT-SHM 1.0/1.1 servers or servers without `CreateSegment`.
         self.allocate_sysv_segment(len).map_err(|sysv_err| {
             let detail = match fd_error {
                 Some(fd_err) => format!("MIT-SHM fd ({fd_err}) and SysV ({sysv_err}) both failed"),
@@ -813,15 +720,12 @@ impl X11ShmCapturer {
             .conn
             .generate_id()
             .map_err(|err| format!("generate_id failed: {err}"))?;
-        // `read_only = false`: the X server writes captured pixels into this segment.
         let reply = self
             .conn
             .shm_create_segment(seg_id, size_u32, false)
             .map_err(|err| format!("CreateSegment request failed: {err}"))?
             .reply()
             .map_err(|err| format!("CreateSegment reply failed: {err}"))?;
-        // SAFETY: `reply.shm_fd` is a valid open fd returned by the X server
-        // with at least `len` bytes.
         let mapped = unsafe {
             libc::mmap(
                 ptr::null_mut(),
@@ -839,7 +743,6 @@ impl X11ShmCapturer {
             return Err(format!("mmap failed: {err}"));
         }
         let Some(ptr) = NonNull::new(mapped.cast::<u8>()) else {
-            // SAFETY: `mapped` was returned by `mmap`.
             unsafe { libc::munmap(mapped, len) };
             let _ = self.conn.shm_detach(seg_id);
             let _ = self.conn.flush();
@@ -854,7 +757,6 @@ impl X11ShmCapturer {
     }
 
     fn allocate_sysv_segment(&self, len: usize) -> Result<ShmSegment, String> {
-        // SAFETY: allocates a private SysV shared-memory segment of `len` bytes.
         let shmid = unsafe { libc::shmget(libc::IPC_PRIVATE, len, libc::IPC_CREAT | 0o600) };
         if shmid < 0 {
             return Err(format!(
@@ -862,16 +764,13 @@ impl X11ShmCapturer {
                 std::io::Error::last_os_error()
             ));
         }
-        // SAFETY: attaches the segment we just created read-only in this process.
         let mapped = unsafe { libc::shmat(shmid, ptr::null(), libc::SHM_RDONLY) };
         if mapped == (-1isize) as *mut libc::c_void {
             let err = std::io::Error::last_os_error();
-            // SAFETY: marks the unused segment for removal immediately.
             unsafe { libc::shmctl(shmid, libc::IPC_RMID, ptr::null_mut()) };
             return Err(format!("shmat failed: {err}"));
         }
         let Some(ptr) = NonNull::new(mapped.cast::<u8>()) else {
-            // SAFETY: detaches and removes the segment we just attached.
             unsafe {
                 libc::shmdt(mapped);
                 libc::shmctl(shmid, libc::IPC_RMID, ptr::null_mut());
@@ -881,7 +780,6 @@ impl X11ShmCapturer {
         let seg_id = match self.conn.generate_id() {
             Ok(id) => id,
             Err(err) => {
-                // SAFETY: detaches and removes the segment before returning.
                 unsafe {
                     libc::shmdt(mapped);
                     libc::shmctl(shmid, libc::IPC_RMID, ptr::null_mut());
@@ -889,9 +787,6 @@ impl X11ShmCapturer {
                 return Err(format!("generate_id failed: {err}"));
             }
         };
-        // `read_only = false`: the X server writes captured pixels into this segment.
-        // `.check()` synchronises so the server attaches before `IPC_RMID`, and
-        // immediately surfaces `BadAccess` over remote X11 forwarding.
         let attach = self
             .conn
             .shm_attach(seg_id, shmid as u32, false)
@@ -901,13 +796,8 @@ impl X11ShmCapturer {
                     .check()
                     .map_err(|err| format!("shm_attach rejected by X server: {err}"))
             });
-        // Mark for automatic kernel cleanup once both client and server detach,
-        // even if the process terminates unexpectedly.
-        // SAFETY: `shmid` is valid; either the server already attached or we are
-        // about to detach and discard it.
         unsafe { libc::shmctl(shmid, libc::IPC_RMID, ptr::null_mut()) };
         if let Err(err) = attach {
-            // SAFETY: detaches our local mapping on attach failure.
             unsafe { libc::shmdt(mapped) };
             return Err(err);
         }
@@ -919,8 +809,6 @@ impl X11ShmCapturer {
         })
     }
 
-    /// Captures a batch of RandR outputs on one shared connection and SHM
-    /// segment, pre-sizing the segment to the largest monitor in the batch.
     fn capture_outputs_inner(&mut self, output_ids: &[u32]) -> Result<Vec<RgbaImage>, ShmError> {
         if output_ids.is_empty() {
             return Ok(Vec::new());
@@ -937,8 +825,6 @@ impl X11ShmCapturer {
             })
             .collect::<Result<_, _>>()?;
 
-        // Size the reusable segment once for the largest monitor so multi-monitor
-        // freezes do not reallocate midway through the batch.
         let (bpp, pad) = self.pixmap_format(self.root_depth)?;
         let max_bytes = rects
             .iter()
@@ -962,7 +848,6 @@ impl Drop for X11ShmCapturer {
     }
 }
 
-/// Global reusable capturer for one-shot monitor freezes (`screen.rs`).
 enum PoolState {
     Uninit,
     Ready {
@@ -976,8 +861,6 @@ enum PoolState {
 
 static MONITOR_POOL: Mutex<PoolState> = Mutex::new(PoolState::Uninit);
 
-/// Captures each RandR output in `output_ids` using a reusable X11 connection
-/// and MIT-SHM segment.
 pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
     if !should_use() {
         return Err("X11 MIT-SHM is disabled or running on Wayland".to_owned());
@@ -987,7 +870,6 @@ pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    // Invalidate cached state if `DISPLAY` changed (e.g. across test runs).
     let display_matches = match &*pool {
         PoolState::Ready { display, .. } | PoolState::Unavailable { display } => {
             display == &current_display
@@ -1002,8 +884,6 @@ pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
         return Err("MIT-SHM is unavailable on this X11 display".to_owned());
     }
 
-    // Attempt once with the cached capturer (if any), and retry once on a fresh
-    // connection if the cached X11 connection broke.
     for attempt in 0..2 {
         let had_cached = matches!(&*pool, PoolState::Ready { .. });
         if !had_cached {
@@ -1051,7 +931,6 @@ pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
     Err("MIT-SHM capture failed".to_owned())
 }
 
-/// Captures a single RandR output using the shared MIT-SHM monitor pool.
 pub fn capture_output(output_id: u32) -> Result<RgbaImage, String> {
     capture_outputs(&[output_id])?
         .into_iter()
@@ -1102,11 +981,9 @@ mod tests {
         assert!(is_local_display(Some(":0"), x0));
         assert!(is_local_display(Some(":0.0"), x0));
         assert!(is_local_display(Some("unix/:0"), x0));
-        // `ssh -X` forwarding and remote displays go over TCP.
         assert!(!is_local_display(Some("localhost:10.0"), |_| true));
         assert!(!is_local_display(Some("192.168.1.5:0"), |_| true));
         assert!(!is_local_display(Some("tcp/localhost:0"), |_| true));
-        // No socket: x11rb would fall back to TCP localhost.
         assert!(!is_local_display(Some(":1"), x0));
         assert!(!is_local_display(None, x0));
         assert!(!is_local_display(Some("not a display"), x0));
@@ -1114,30 +991,24 @@ mod tests {
 
     #[test]
     fn row_stride_and_required_bytes_respect_scanline_padding() {
-        // 32 bpp needs no extra padding at 32-bit scanline pad.
         assert_eq!(row_stride(1920, 32, 32), Some(1920 * 4));
         assert_eq!(
             required_shm_bytes(1920, 1080, 32, 32),
             Some(1920 * 1080 * 4)
         );
 
-        // 16 bpp with odd width pads to 4-byte boundary when scanline_pad=32.
         assert_eq!(row_stride(3, 16, 32), Some(8));
         assert_eq!(row_stride(3, 16, 16), Some(6));
 
-        // 24 bpp packed: 1 pixel = 24 bits -> padded to 32 bits (4 bytes).
         assert_eq!(row_stride(1, 24, 32), Some(4));
         assert_eq!(row_stride(3, 24, 32), Some(12));
 
-        // 8 bpp: 5 pixels -> padded to 8 bytes.
         assert_eq!(row_stride(5, 8, 32), Some(8));
 
-        // Invalid dimensions, bpp, or pad are rejected.
         assert_eq!(row_stride(0, 32, 32), None);
         assert_eq!(row_stride(10, 12, 32), None);
         assert_eq!(row_stride(10, 32, 64), None);
         assert_eq!(required_shm_bytes(10, 0, 32, 32), None);
-        // Overflowing u32::MAX is rejected.
         assert_eq!(required_shm_bytes(65_535, 65_535, 32, 32), None);
     }
 
@@ -1176,7 +1047,6 @@ mod tests {
         assert_eq!(resolve_monitor_rect(&monitors, 99), None);
 
         let root_size = (4480, 1560);
-        // Partial region on secondary monitor translates into root coordinates.
         let translated = capture_rect_in_root(
             secondary,
             Rect {
@@ -1198,13 +1068,11 @@ mod tests {
             }
         );
 
-        // Full monitor check works for both monitors.
         assert_eq!(
             monitor_rect_in_root(secondary, root_size).unwrap(),
             secondary
         );
 
-        // Region past the monitor's right edge (e.g. after resolution shrink) fails.
         assert!(
             capture_rect_in_root(
                 secondary,
@@ -1219,10 +1087,8 @@ mod tests {
             .is_err()
         );
 
-        // Region past root window bounds fails even if monitor metadata is stale.
         assert!(monitor_rect_in_root(secondary, (3000, 1560)).is_err());
 
-        // Negative or zero-sized region fails.
         assert!(
             capture_rect_in_root(
                 secondary,
@@ -1253,12 +1119,8 @@ mod tests {
 
     #[test]
     fn decode_bgrx32_swaps_channels_and_sets_opaque_alpha() {
-        // 2x2 BGRX with arbitrary padding byte (0x00 and 0x42).
         let src = [
-            // Row 0: (R=10, G=20, B=30), (R=40, G=50, B=60)
-            30, 20, 10, 0, 60, 50, 40, 0x42,
-            // Row 1: (R=70, G=80, B=90), (R=100, G=110, B=120)
-            90, 80, 70, 0, 120, 110, 100, 255,
+            30, 20, 10, 0, 60, 50, 40, 0x42, 90, 80, 70, 0, 120, 110, 100, 255,
         ];
         let image = decode_zpixmap(&src, 2, 2, bgrx_layout()).unwrap();
         assert_eq!(image.dimensions(), (2, 2));
@@ -1294,13 +1156,11 @@ mod tests {
             green_mask: 0x07e0,
             blue_mask: 0x001f,
         };
-        // 1x2 image -> 2 bytes per row padded to 4 bytes per row.
-        // Pixel (0,0): pure red (0xf800); Pixel (0,1): pure green (0x07e0).
         let mut src = Vec::new();
         src.extend_from_slice(&0xf800u16.to_le_bytes());
-        src.extend_from_slice(&[0xaa, 0xbb]); // scanline padding
+        src.extend_from_slice(&[0xaa, 0xbb]);
         src.extend_from_slice(&0x07e0u16.to_le_bytes());
-        src.extend_from_slice(&[0xcc, 0xdd]); // scanline padding
+        src.extend_from_slice(&[0xcc, 0xdd]);
 
         let image = decode_zpixmap(&src, 1, 2, layout).unwrap();
         assert_eq!(image.get_pixel(0, 0), &Rgba([255, 0, 0, 255]));
@@ -1309,7 +1169,6 @@ mod tests {
 
     #[test]
     fn decode_30bit_and_msb_first_and_24bpp_packed() {
-        // 10-bit per channel (30-bit depth in 32 bpp) little-endian.
         let layout_10bit = PixelLayout {
             bits_per_pixel: 32,
             scanline_pad: 32,
@@ -1322,7 +1181,6 @@ mod tests {
         let image = decode_zpixmap(&pixel.to_le_bytes(), 1, 1, layout_10bit).unwrap();
         assert_eq!(image.get_pixel(0, 0), &Rgba([255, 128, 0, 255]));
 
-        // MSB-first 32 bpp XRGB.
         let layout_msb = PixelLayout {
             bits_per_pixel: 32,
             scanline_pad: 32,
@@ -1335,7 +1193,6 @@ mod tests {
         let image = decode_zpixmap(&src_msb, 1, 1, layout_msb).unwrap();
         assert_eq!(image.get_pixel(0, 0), &Rgba([12, 34, 56, 255]));
 
-        // Packed 24 bpp LSB-first with 1-byte scanline padding for 1 pixel.
         let layout_24 = PixelLayout {
             bits_per_pixel: 24,
             scanline_pad: 32,
@@ -1371,9 +1228,6 @@ mod tests {
         let root_size = capturer.root_size().expect("query root size");
         assert!(root_size.0 >= 1280 && root_size.1 >= 720);
 
-        // Paint distinct solid rectangles onto the root window so we verify
-        // real non-zero R/G/B channel order and exact (x, y) offsets rather
-        // than an all-black framebuffer.
         let gc = capturer.conn.generate_id().expect("gc id");
         capturer
             .conn
@@ -1398,7 +1252,6 @@ mod tests {
                 )
                 .expect("fill rect");
             };
-        // 24-bit TrueColor pixels are 0x00RRGGBB.
         paint(&capturer.conn, capturer.root, 0x00e0_2030, 20, 30, 100, 80);
         paint(
             &capturer.conn,
@@ -1425,7 +1278,6 @@ mod tests {
             .expect("sync")
             .reply();
 
-        // Partial region with odd width/height overlapping the first painted rect.
         let small = Rect {
             x: 17,
             y: 23,
@@ -1434,18 +1286,14 @@ mod tests {
         };
         let small_img = capturer.capture_root_rect(small).expect("capture small");
         assert_eq!(small_img.dimensions(), (small.width, small.height));
-        // Inside the first rect: (20, 30) in root == (3, 7) in `small`.
         assert_eq!(small_img.get_pixel(3, 7), &Rgba([0xe0, 0x20, 0x30, 255]));
-        // Outside the first rect: (17, 23) in root == (0, 0) in `small`.
         assert_eq!(small_img.get_pixel(0, 0), &Rgba([0, 0, 0, 255]));
-        // Recording's native BGRA frames hold the same pixels.
         let native = capturer
             .capture_root_rect_native(small)
             .expect("capture native");
         assert_eq!(native.into_rgba().as_raw(), small_img.as_raw());
         let first_len = capturer.segment.as_ref().expect("segment").len;
 
-        // Multi-monitor / larger region capture grows the reusable segment.
         let second_half = Rect {
             x: 640,
             y: 0,
@@ -1466,7 +1314,6 @@ mod tests {
         let half_len = capturer.segment.as_ref().expect("segment").len;
         assert!(half_len > first_len);
 
-        // Full-screen capture grows the segment again.
         let full = Rect {
             x: 0,
             y: 0,
@@ -1478,7 +1325,6 @@ mod tests {
         let grown_len = capturer.segment.as_ref().expect("segment").len;
         assert!(grown_len > half_len);
 
-        // Smaller capture after resolution shrink reuses the segment without reallocating.
         let grown_seg_id = capturer.segment.as_ref().expect("segment").seg_id;
         let small_again = capturer
             .capture_root_rect(small)
@@ -1489,7 +1335,6 @@ mod tests {
         );
         assert_eq!(small_again.as_raw(), small_img.as_raw());
 
-        // Out-of-bounds rectangle (as after a resolution shrink) fails cleanly.
         let out_of_bounds = Rect {
             x: root_size.0 as i32 - 10,
             y: 0,
@@ -1498,7 +1343,6 @@ mod tests {
         };
         assert!(capturer.capture_root_rect(out_of_bounds).is_err());
 
-        // Compare pixel-for-pixel with xcap monitor and partial-region capture.
         let xcap_monitors = xcap::Monitor::all().expect("list xcap monitors");
         let xcap_full = xcap_monitors[0].capture_image().expect("xcap full");
         assert_eq!(full_img.dimensions(), xcap_full.dimensions());
@@ -1509,13 +1353,11 @@ mod tests {
             .expect("xcap partial region");
         assert_eq!(small_img.as_raw(), xcap_region.as_raw());
 
-        // Explicitly exercise the SysV SHM allocation path too.
         capturer.detach_current();
         capturer.shm_version = (1, 1);
         let sysv_img = capturer.capture_root_rect(small).expect("SysV SHM capture");
         assert_eq!(sysv_img.as_raw(), xcap_region.as_raw());
 
-        // End-to-end screen.rs + frames.rs APIs on X11.
         let monitors = crate::screen::monitors().expect("screen::monitors");
         let frozen = crate::screen::capture_monitors().expect("screen::capture_monitors");
         assert_eq!(frozen.len(), monitors.len());

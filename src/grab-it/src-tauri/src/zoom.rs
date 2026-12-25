@@ -1,46 +1,21 @@
-//! Zooms in recording exports: which part of each frame shows, and how a
-//! zoom eases in and out.
-//!
-//! A zoom segment (in `<recording>.edits.json` and the export plan) holds a
-//! stretch of the recording, a scale, and a focus: a chosen point of the
-//! frame, or the pointer from `<recording>.cursor.json`, smoothed. Every
-//! zoom eases in over its first [`EASE_MS`] and out over its last, and the
-//! zoomed view never leaves the frame.
-//!
-//! The page computes the same view for its preview (`viewAt` in
-//! src/recording/zooms.ts), from the smoothed pointer path this module
-//! hands it, so the preview and the export agree. Keep the two in step.
-
 use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
 use crate::record::cursor_path;
 
-/// How long a zoom takes to ease in, and again to ease out. Mirrors
-/// `ZOOM_EASE_MS` in src/recording/zooms.ts.
 pub const EASE_MS: f64 = 300.0;
-/// The time constant of the pointer smoothing, in seconds: the path is
-/// run through an exponential filter this slow forward, then backward, so
-/// it lags neither way.
 pub const FOLLOW_SMOOTHING_S: f64 = 0.25;
-/// The scales an export accepts. The page offers `MIN_ZOOM_SCALE` to
-/// `MAX_ZOOM_SCALE` (src/recording/zooms.ts), inside these.
 pub const MIN_SCALE: f64 = 1.0;
 pub const MAX_SCALE: f64 = 4.0;
 
-/// What a zoom centres on. Mirrors `ZoomFocus` in src/recording/zooms.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Focus {
-    /// A point of the frame, as fractions of its width and height.
     Area { x: f64, y: f64 },
-    /// The pointer, smoothed.
     Cursor,
 }
 
-/// One zoom. Mirrors `Zoom` in src/recording/zooms.ts; times are in the
-/// recording, not the trimmed clip.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Zoom {
@@ -51,7 +26,6 @@ pub struct Zoom {
 }
 
 impl Zoom {
-    /// Refuses a zoom that could not be drawn.
     pub fn check(&self) -> Result<(), String> {
         let finite = [self.start_ms, self.end_ms, self.scale]
             .iter()
@@ -73,9 +47,6 @@ impl Zoom {
         }
     }
 
-    /// How far the zoom is in at `ms`: 0 outside it, rising to 1 over the
-    /// first [`EASE_MS`] and falling back over the last (each half the zoom
-    /// when it is shorter), along a smoothstep.
     pub fn strength(&self, ms: f64) -> f64 {
         if ms <= self.start_ms || ms >= self.end_ms {
             return 0.0;
@@ -86,8 +57,6 @@ impl Zoom {
     }
 }
 
-/// The part of the frame showing: `scale` times as large, centred on `x`,
-/// `y` (fractions of the frame).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
     pub scale: f64,
@@ -96,32 +65,23 @@ pub struct View {
 }
 
 impl View {
-    /// The whole frame.
     pub const FULL: View = View {
         scale: 1.0,
         x: 0.5,
         y: 0.5,
     };
 
-    /// The view's rectangle in a `width` × `height` frame: left, top,
-    /// width, height.
     pub fn rect(&self, width: f64, height: f64) -> [f64; 4] {
         let (w, h) = (width / self.scale, height / self.scale);
         [self.x * width - w / 2.0, self.y * height - h / 2.0, w, h]
     }
 }
 
-/// `target` moved just far enough that a view `scale` times as large stays
-/// inside the frame.
 pub fn clamp_centre(target: [f64; 2], scale: f64) -> [f64; 2] {
     let half = 0.5 / scale.max(1.0);
     target.map(|value| value.clamp(half, 1.0 - half))
 }
 
-/// The view at `ms` of the recording: the zoom holding it, eased, centred
-/// on its focus and kept inside the frame. Zooms never overlap; if they
-/// did, the first holding `ms` wins. A pointer zoom without a path centres
-/// on the frame.
 pub fn view_at(zooms: &[Zoom], ms: f64, cursor: Option<&CursorPath>) -> View {
     let Some(zoom) = zooms
         .iter()
@@ -138,14 +98,10 @@ pub fn view_at(zooms: &[Zoom], ms: f64, cursor: Option<&CursorPath>) -> View {
     View { scale, x, y }
 }
 
-/// The largest scale any of `zooms` reaches.
 pub fn max_scale(zooms: &[Zoom]) -> f64 {
     zooms.iter().map(|zoom| zoom.scale).fold(1.0, f64::max)
 }
 
-// --- The pointer path --------------------------------------------------------
-
-/// `<recording>.cursor.json` as it is read back.
 #[derive(Deserialize)]
 struct CursorFile {
     width: u32,
@@ -154,8 +110,6 @@ struct CursorFile {
     positions: Vec<Option<[f64; 2]>>,
 }
 
-/// The pointer's smoothed path: a point a frame, as fractions of the frame,
-/// held inside it. Mirrors `CursorPath` in src/recording/zooms.ts.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 pub struct CursorPath {
     pub fps: u32,
@@ -163,16 +117,10 @@ pub struct CursorPath {
 }
 
 impl CursorPath {
-    /// Reads and smooths the pointer sidecar beside `video`. None when it is
-    /// missing, unreadable, or never saw the pointer.
     pub fn load(video: &Path) -> Option<CursorPath> {
         Self::read(video, true)
     }
 
-    /// Reads the pointer sidecar beside `video` as it was recorded, held
-    /// inside the frame with its gaps filled but not smoothed, so a rest
-    /// starts and ends where the pointer really stopped and moved. None
-    /// when it is missing, unreadable, or never saw the pointer.
     pub fn load_recorded(video: &Path) -> Option<CursorPath> {
         Self::read(video, false)
     }
@@ -198,7 +146,6 @@ impl CursorPath {
         })
     }
 
-    /// Where the pointer is at `ms`, between the frames either side.
     pub fn at(&self, ms: f64) -> Option<[f64; 2]> {
         let last = self.points.len().checked_sub(1)?;
         let frame = (ms * f64::from(self.fps) / 1000.0).clamp(0.0, last as f64);
@@ -210,12 +157,6 @@ impl CursorPath {
     }
 }
 
-/// Smooths raw pointer `positions` (pixels of a `width` × `height` frame,
-/// null where unknown) into fractions of the frame: each is held inside
-/// the frame, a gap keeps the last known point (the first known one before
-/// it), and the path is filtered forward and backward with
-/// [`FOLLOW_SMOOTHING_S`]. Rounded to 1e-5 so the page gets the very same
-/// numbers. None when no position is known.
 pub fn smooth(
     positions: &[Option<[f64; 2]>],
     width: f64,
@@ -244,10 +185,6 @@ pub fn smooth(
     )
 }
 
-/// Raw pointer `positions` (pixels of a `width` × `height` frame, null
-/// where unknown) as fractions of the frame, each held inside it, a gap
-/// keeping the last known point (the first known one before it). None
-/// when no position is known.
 fn held(positions: &[Option<[f64; 2]>], width: f64, height: f64) -> Option<Vec<[f64; 2]>> {
     let fraction = |[x, y]: [f64; 2]| [(x / width).clamp(0.0, 1.0), (y / height).clamp(0.0, 1.0)];
     let first = positions
@@ -268,17 +205,10 @@ fn held(positions: &[Option<[f64; 2]>], width: f64, height: f64) -> Option<Vec<[
     )
 }
 
-/// A path value rounded to 1e-5, so the page gets the very same numbers.
 fn round_point(value: f64) -> f64 {
     (value * 100_000.0).round() / 100_000.0
 }
 
-// --- Drawing a view ----------------------------------------------------------
-
-/// Draws `view` of the RGBA `frame` (`width` × `height`) into `out`
-/// (`out_width` × `out_height` RGBA), sampling bilinearly. When it shrinks
-/// the frame, each output pixel averages a grid of samples across the
-/// pixels it covers, so fine text does not shimmer.
 pub fn draw_view(
     frame: &[u8],
     (width, height): (u32, u32),
@@ -312,7 +242,6 @@ pub fn draw_view(
         for col in 0..out_width as usize {
             let mut sum = [0.0; 3];
             for ty in 0..taps_y {
-                // The sample's place in the frame, pixel centres at .5.
                 let y = top + (row as f64 + (ty as f64 + 0.5) / taps_y as f64) * step_y - 0.5;
                 for tx in 0..taps_x {
                     let x = left + (col as f64 + (tx as f64 + 0.5) / taps_x as f64) * step_x - 0.5;
@@ -369,9 +298,7 @@ mod tests {
         assert_eq!(zoom.strength(2000.0), 1.0);
         assert!(close(zoom.strength(2850.0), 0.5));
         assert_eq!(zoom.strength(3000.0), 0.0);
-        // Smoothstep: slow at either end of the ramp.
         assert!(close(zoom.strength(1075.0), 0.15625));
-        // A zoom shorter than both ramps eases half way each.
         let short = area(0.0, 400.0, 2.0, 0.5, 0.5);
         assert_eq!(short.strength(200.0), 1.0);
         assert!(close(short.strength(100.0), 0.5));
@@ -396,7 +323,6 @@ mod tests {
         assert_eq!((view.x, view.y), (0.75, 0.25));
         let [left, top, w, h] = view.rect(1920.0, 1080.0);
         assert_eq!([left, top, w, h], [960.0, 0.0, 960.0, 540.0]);
-        // Easing in from a corner, the view never leaves the frame either.
         for ms in (0..300).step_by(10) {
             let [left, top, w, h] = view_at(&zooms, f64::from(ms), None).rect(1920.0, 1080.0);
             assert!(left >= -1e-9 && top >= -1e-9, "{ms}");
@@ -409,9 +335,6 @@ mod tests {
 
     #[test]
     fn the_pointer_path_is_smoothed_without_lag() {
-        // Still, then a jump to the far side: the path glides there, and
-        // the forward-and-back filter starts the glide before the jump as
-        // much as it finishes it after.
         let mut positions = vec![Some([0.0, 540.0]); 300];
         positions.extend(vec![Some([1920.0, 540.0]); 300]);
         let points = smooth(&positions, 1920.0, 1080.0, 60).unwrap();
@@ -463,10 +386,8 @@ mod tests {
         }];
         let view = view_at(&zooms, 400.0, Some(&path));
         assert_eq!((view.scale, view.x, view.y), (2.0, 0.3, 0.4));
-        // At the frame's edge, the view stops at it.
         let view = view_at(&zooms, 1000.0, Some(&path));
         assert_eq!((view.scale, view.x, view.y), (2.0, 0.75, 0.25));
-        // No path: the centre of the frame.
         let view = view_at(&zooms, 1000.0, None);
         assert_eq!((view.x, view.y), (0.5, 0.5));
     }
@@ -497,8 +418,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let video = dir.path().join("clip.mp4");
         assert_eq!(CursorPath::load_recorded(&video), None);
-        // Still, then a jump: as recorded it jumps on its frame, held in
-        // the frame and across the gap.
         fs::write(
             dir.path().join("clip.cursor.json"),
             r#"{"version":1,"width":200,"height":100,"fps":30,"positions":[[50,25],null,[50,25],[300,50]]}"#,
@@ -515,18 +434,15 @@ mod tests {
 
     #[test]
     fn a_view_is_drawn_from_its_part_of_the_frame() {
-        // A 4×2 frame: left half red, right half blue.
         let red = [255, 0, 0, 255];
         let blue = [0, 0, 255, 255];
         let frame: Vec<u8> = (0..2)
             .flat_map(|_| [red, red, blue, blue].concat())
             .collect();
         let mut out = vec![0; 2 * 2 * 4];
-        // The whole frame, halved: one red and one blue column.
         draw_view(&frame, (4, 2), View::FULL, &mut out, (2, 2));
         assert_eq!(&out[0..4], &red);
         assert_eq!(&out[4..8], &blue);
-        // Twice as large on the right half: all blue.
         let view = View {
             scale: 2.0,
             x: 0.75,

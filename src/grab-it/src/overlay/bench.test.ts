@@ -13,7 +13,6 @@ import {
 } from "./bench";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
 
-/** Fakes the backend, with `config` as `GRAB_IT_OVERLAY_BENCH`; returns the commands called. */
 function mockBench(config: string | null): CommandCall[] {
   return mockCommands({ overlay_bench_config: () => config });
 }
@@ -52,7 +51,6 @@ describe("setupBench", () => {
     expect(benchSwitch("noloupe")).toBe(true);
     expect(benchSwitch("probe")).toBe(true);
     expect(benchSwitch("lazy")).toBe(false);
-    // Switches that are styles hide what they name.
     expect(benchStyle()?.textContent).toContain(".overlay-dim{display:none!important}");
   });
 
@@ -113,10 +111,8 @@ describe("phaseStats", () => {
     phase: "drag",
     elapsed: 40.4,
     moves: 4,
-    // Intervals of 8, 8, 14 and 8 ms: one frame missed, starting 16 ms in.
     frameTimes: [0, 8, 16, 30, 38],
     scripts: [1, 0, 2, 1],
-    // The first is a warm-up and left out.
     renders: [9, 1, 2, 3],
     anims: 0,
     behind: { ".overlay-guide-y": [1, 4] },
@@ -175,7 +171,6 @@ describe("runBench", () => {
 
   it("replays a hover and a drag, logs each, then presses Esc", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "requestAnimationFrame", "performance"] });
-    // jsdom has no Web Animations.
     Object.defineProperty(document, "getAnimations", { configurable: true, value: () => [] });
     const lines: string[] = [];
     mockCommands({
@@ -208,7 +203,6 @@ describe("runBench", () => {
     expect(open).toMatchObject({ open: { start: 0 }, off: [] });
     expect(hover).toMatchObject({ phase: "hover", anims: 0 });
     expect(drag).toMatchObject({ phase: "drag", anims: 0 });
-    // Moves at 120 Hz: about 300 over the hover's 2.5 s, then the drag's with the button held.
     expect(hover.moves).toBeGreaterThan(250);
     expect(moves.filter((buttons) => buttons === 0)).toHaveLength(hover.moves as number);
     expect(moves.filter((buttons) => buttons === 1)).toHaveLength(drag.moves as number);

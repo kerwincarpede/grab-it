@@ -21,11 +21,9 @@ import {
 interface Props {
   saved: Retention;
   disabled: boolean;
-  /** Saves the Keep settings and how items are removed; resolves to whether they were saved. */
   onSave: (retention: Retention) => Promise<boolean>;
 }
 
-/** A shorter Keep setting waiting for the user to confirm what it removes. */
 interface Pending {
   kind: RetentionKind;
   days: number;
@@ -37,17 +35,9 @@ function plural(count: number, one: string, many: string): string {
   return `${count.toLocaleString()} ${count === 1 ? one : many}`;
 }
 
-/** The select's value for a Keep setting: "" is forever. */
 const keepValue = (days: number | null) => (days === null ? "" : String(days));
 
-/**
- * Settings › Storage: how long each kind of item is kept, with what it holds
- * and what is due, and how cleanup removes items. A shorter Keep setting
- * that would remove items asks first. Purge now removes items at once,
- * whatever the Keep settings say.
- */
 function StorageSection({ saved, disabled, onSave }: Props) {
-  /** Null until read, or when sizes cannot be read: the rows then leave them out. */
   const [storage, setStorage] = useState<LibraryStorage | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [asking, setAsking] = useState(false);
@@ -62,7 +52,6 @@ function StorageSection({ saved, disabled, onSave }: Props) {
           if (!cancelled) setStorage(found);
         })
         .catch(() => {
-          // Without sizes the Keep settings still work.
         });
     };
     load();
@@ -70,7 +59,6 @@ function StorageSection({ saved, disabled, onSave }: Props) {
     onLibraryChanged(load)
       .then((stop) => (cancelled ? stop() : (unlisten = stop)))
       .catch(() => {
-        // Without events the sizes stay as they were read.
       });
     return () => {
       cancelled = true;
@@ -89,7 +77,6 @@ function StorageSection({ saved, disabled, onSave }: Props) {
     try {
       due = (await libraryStorage(next)).due?.[kind] ?? null;
     } catch {
-      // Cannot tell what it removes: ask without the numbers.
     } finally {
       setAsking(false);
     }

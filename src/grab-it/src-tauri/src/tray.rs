@@ -1,5 +1,3 @@
-//! The tray icon and its menu.
-
 use std::{
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -25,24 +23,14 @@ const STOP_STEPS_LABEL: &str = "Stop step capture";
 const TOOLTIP: &str = "Grab-it";
 const STEPS_TOOLTIP: &str = "Grab-it — step capture on";
 
-/// When the pointer was over the icon, as its hover events tell it. Linux
-/// trays report none, so it stays empty there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Hover {
-    /// When the latest stretch over the icon began.
     since: Option<Instant>,
-    /// The latest event that saw the pointer over the icon.
     last: Option<Instant>,
-    /// When the pointer left the icon, ending that stretch.
     left: Option<Instant>,
 }
 
-/// How long before the first hover event a click still counts as on the
-/// icon: the event can arrive after the click that caused it, so a click
-/// is only judged once this has passed.
 pub const HOVER_LEAD: Duration = Duration::from_millis(100);
-/// How long after the latest hover event the pointer is still taken to be
-/// over the icon. Leave can be missed, so hover runs out.
 const HOVER_LIMIT: Duration = Duration::from_secs(10);
 
 static HOVER: Mutex<Hover> = Mutex::new(Hover {
@@ -58,7 +46,6 @@ fn hover() -> MutexGuard<'static, Hover> {
 }
 
 impl Hover {
-    /// An event at `now` saw the pointer over the icon.
     fn over(&mut self, now: Instant) {
         if self.since.is_none() || self.left.is_some() {
             self.since = Some(now);
@@ -67,13 +54,11 @@ impl Hover {
         self.last = Some(now);
     }
 
-    /// The pointer left the icon at `now`.
     fn leave(&mut self, now: Instant) {
         self.left = Some(now);
     }
 }
 
-/// Whether a click at `at` was on the icon by `hover`'s account.
 fn over_icon(hover: &Hover, at: Instant) -> bool {
     let (Some(since), Some(last)) = (hover.since, hover.last) else {
         return false;
@@ -83,38 +68,24 @@ fn over_icon(hover: &Hover, at: Instant) -> bool {
         && at.saturating_duration_since(last) <= HOVER_LIMIT
 }
 
-/// Whether the pointer was over the tray icon at `at`, so a step capture
-/// can leave out clicks on the icon that the window list does not report
-/// as Grab-it's. Always false on Linux, whose trays report no hover.
 pub fn pointer_over_icon(at: Instant) -> bool {
     over_icon(&hover(), at)
 }
 
-/// How soon a second click on the icon must follow the first to count as
-/// a double-click. 500 ms is the default on Windows and macOS.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
-/// When the latest left click on the icon that was not the second of a
-/// double-click was let go.
 static LAST_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Whether a left click let go at `now` is the second of a double-click,
-/// given when the click before it was. Remembers this click for the next
-/// one, or forgets it once it made a double-click, so a third click starts
-/// over rather than making a second double-click.
 fn double_click(last: &mut Option<Instant>, now: Instant) -> bool {
     let double = last.is_some_and(|at| now.saturating_duration_since(at) <= DOUBLE_CLICK);
     *last = if double { None } else { Some(now) };
     double
 }
 
-/// Forgets the icon's hover, so a stretch from before a step capture
-/// cannot make it skip a click.
 pub fn reset_hover() {
     *hover() = Hover::default();
 }
 
-/// The menu items whose text or state changes while Grab-it runs.
 pub struct TrayItems {
     chooser: MenuItem,
     record: MenuItem,
@@ -122,7 +93,6 @@ pub struct TrayItems {
     unlock: MenuItem,
 }
 
-/// Shows the global shortcut without installing a competing menu accelerator.
 pub fn set_chooser_binding(app: &AppHandle, binding: Option<&str>) {
     if let Some(items) = app.try_state::<TrayItems>() {
         let mut title = String::from("Capture && record…");
@@ -134,8 +104,6 @@ pub fn set_chooser_binding(app: &AppHandle, binding: Option<&str>) {
     }
 }
 
-/// Makes the step capture item say what choosing it does now, the
-/// icon's tooltip say whether one runs, and an open hub show it.
 pub fn set_steps(app: &AppHandle, running: bool) {
     if let Some(items) = app.try_state::<TrayItems>() {
         let label = if running {
@@ -156,8 +124,6 @@ pub fn set_steps(app: &AppHandle, running: bool) {
     hub::activity_changed(app);
 }
 
-/// Makes the record item say what choosing it does now: start, or stop,
-/// and an open hub show it.
 pub fn set_recording(app: &AppHandle, recording: bool) {
     if let Some(items) = app.try_state::<TrayItems>() {
         let label = if recording { STOP_LABEL } else { RECORD_LABEL };
@@ -168,7 +134,6 @@ pub fn set_recording(app: &AppHandle, recording: bool) {
     hub::activity_changed(app);
 }
 
-/// Enables Unlock pinned captures while any pin is locked.
 pub fn set_unlock_enabled(app: &AppHandle, enabled: bool) {
     if let Some(items) = app.try_state::<TrayItems>()
         && let Err(err) = items.unlock.set_enabled(enabled)
@@ -187,7 +152,6 @@ const MENU_STEPS: &str = "step-capture";
 const MENU_SCROLL: &str = "scrolling-capture";
 const MENU_TEXT: &str = "capture-text";
 const MENU_COLOUR: &str = "pick-colour";
-/// Timed captures are `timed-<region|screen>-<seconds>`.
 const MENU_TIMED_PREFIX: &str = "timed-";
 const MENU_UNLOCK: &str = "unlock-pins";
 const MENU_LAST: &str = "last-capture";
@@ -199,7 +163,6 @@ const MENU_REPORT_PROBLEM: &str = "feedback-problem";
 const MENU_SUGGEST_IDEA: &str = "feedback-idea";
 const MENU_QUIT: &str = "quit";
 
-/// The capture a menu item starts, if any.
 fn action_for(id: &str) -> Option<Action> {
     match id {
         MENU_ALL_IN_ONE => Some(Action::AllInOne),
@@ -219,7 +182,6 @@ fn action_for(id: &str) -> Option<Action> {
     }
 }
 
-/// The capture and delay a Timed capture item starts, if `id` is one.
 fn timed_action_for(id: &str) -> Option<(Action, Duration)> {
     let (what, seconds) = id.strip_prefix(MENU_TIMED_PREFIX)?.split_once('-')?;
     let action = match what {
@@ -251,7 +213,6 @@ fn timed_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
     Ok(submenu)
 }
 
-/// Send feedback: each item opens a GitHub issue form in the browser.
 fn feedback_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
     let problem = MenuItem::with_id(
         app,
@@ -270,7 +231,6 @@ fn feedback_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
     Submenu::with_items(app, "Send feedback", true, &[&problem, &idea])
 }
 
-/// The Monitor submenu's label for one monitor.
 pub fn monitor_label(monitor: &screen::MonitorInfo) -> String {
     let primary = if monitor.is_primary { ", primary" } else { "" };
     format!(
@@ -284,8 +244,6 @@ pub fn monitor_label(monitor: &screen::MonitorInfo) -> String {
 
 fn monitor_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
     let submenu = Submenu::new(app, "Monitor", true)?;
-    // On Wayland xcap may not list monitors; the portal then lets the user
-    // pick one interactively, so a single item is offered.
     let monitors = screen::monitors().unwrap_or_default();
     if monitors.is_empty() {
         let item = MenuItem::with_id(
@@ -310,7 +268,6 @@ fn monitor_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
     Ok(submenu)
 }
 
-/// Quits Grab-it, finishing a recording first so its file is complete.
 pub fn quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -319,8 +276,6 @@ pub fn quit(app: &AppHandle) {
     });
 }
 
-/// Whether a left click on the icon opens the hub. Linux trays do not
-/// report clicks, so there the click opens the menu.
 const CLICK_OPENS_HUB: bool = cfg!(not(target_os = "linux"));
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -344,16 +299,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let repeat = MenuItem::with_id(app, MENU_REPEAT, "Repeat last region", true, None::<&str>)?;
     let timed = timed_submenu(app)?;
     let tools_separator = PredefinedMenuItem::separator(app)?;
-    // One item for both: choosing it during a recording stops the recording.
     let record = MenuItem::with_id(app, MENU_RECORD, RECORD_LABEL, true, None::<&str>)?;
-    // Choosing it during a step capture stops it and opens the guide.
     let steps = MenuItem::with_id(app, MENU_STEPS, STEPS_LABEL, true, None::<&str>)?;
-    // Capture & record… with Scroll already picked.
     let scroll = MenuItem::with_id(app, MENU_SCROLL, "Scrolling capture…", true, None::<&str>)?;
     let text = MenuItem::with_id(app, MENU_TEXT, "Capture text", true, None::<&str>)?;
     let colour = MenuItem::with_id(app, MENU_COLOUR, "Pick a colour", true, None::<&str>)?;
-    // Disabled until a pin is locked: a locked pin takes no clicks, so this
-    // is how it is unlocked.
     let unlock = MenuItem::with_id(
         app,
         MENU_UNLOCK,
@@ -410,8 +360,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
         .menu(&menu)
-        // The click opens the hub, a double-click the Library, and a
-        // right-click this menu.
         .show_menu_on_left_click(!CLICK_OPENS_HUB)
         .on_tray_icon_event(|tray, event| {
             match event {
@@ -437,7 +385,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                     Instant::now(),
                 );
                 if double {
-                    // The first click opened the hub; the Library takes its place.
                     hub::hide(app);
                     if let Err(err) = windows::show_library(app) {
                         eprintln!("Grab-it: could not open the Library: {err}");
@@ -468,7 +415,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             MENU_LAST => {
-                // Off the main thread: the card may need a new window.
                 let app = app.clone();
                 std::thread::spawn(move || {
                     if !quick::show_last(&app) {
@@ -487,7 +433,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 if let Some((action, delay)) = timed_action_for(id) {
                     actions::start_after(app, action, delay);
                 } else if id == MENU_STEPS {
-                    // The clicks on the tray are seen by the session too.
                     crate::steps::toggle(app, crate::steps::Trigger::Click);
                 } else if let Some(action) = action_for(id) {
                     actions::start(app, action);
@@ -512,9 +457,7 @@ mod tests {
         let mut last = None;
         assert!(!double_click(&mut last, at(0)));
         assert!(double_click(&mut last, at(500)));
-        // A third click starts over.
         assert!(!double_click(&mut last, at(700)));
-        // Too slow: each click is a click of its own.
         assert!(!double_click(&mut last, at(1201)));
         assert!(!double_click(&mut last, at(1702)));
         assert!(double_click(&mut last, at(1800)));
@@ -525,19 +468,15 @@ mod tests {
         let start = Instant::now();
         let at = |millis: u64| start + Duration::from_millis(millis);
         let mut hover = Hover::default();
-        // No hover yet.
         assert!(!over_icon(&hover, at(1000)));
 
         hover.over(at(1000));
         hover.over(at(1500));
         assert_eq!(hover.since, Some(at(1000)));
-        // An open stretch takes clicks in it.
         assert!(over_icon(&hover, at(1000)));
         assert!(over_icon(&hover, at(2000)));
-        // A click up to 100 ms before the first event counts, not earlier.
         assert!(over_icon(&hover, at(900)));
         assert!(!over_icon(&hover, at(899)));
-        // Hover runs out 10 s after the latest event.
         assert!(over_icon(&hover, at(11_500)));
         assert!(!over_icon(&hover, at(11_501)));
 
@@ -546,7 +485,6 @@ mod tests {
         assert!(!over_icon(&hover, at(3000)));
         assert!(!over_icon(&hover, at(4000)));
 
-        // Coming back opens a new stretch; the gap is not on the icon.
         hover.over(at(5000));
         assert_eq!(hover.since, Some(at(5000)));
         assert_eq!(hover.left, None);
@@ -593,7 +531,6 @@ mod tests {
         assert_eq!(timed_action_for("timed-window-5"), None);
         assert_eq!(timed_action_for("timed-region-soon"), None);
         assert_eq!(timed_action_for(MENU_REGION), None);
-        // A timed item is not also an immediate capture.
         assert_eq!(action_for("timed-region-3"), None);
     }
 

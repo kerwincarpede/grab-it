@@ -12,11 +12,8 @@ vi.mock("@tauri-apps/api/path", async () => {
   return { join: posix.join, dirname: posix.dirname };
 });
 
-// The window draws steps on a canvas only once their image loads, which
-// jsdom never does; the stand-ins keep Konva out of the test.
 vi.mock("react-konva", () => {
   const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
-  // The stage and the capture image show their sizes, so a test can read what a step is drawn on.
   const Stage = ({ children, width, height }: { children?: ReactNode; width: number; height: number }) => (
     <div data-testid="step-stage" data-width={width} data-height={height}>
       {children}
@@ -24,7 +21,6 @@ vi.mock("react-konva", () => {
   );
   const Image = ({ image }: { image?: { width: number; height: number } }) =>
     image ? <span data-testid="step-image" data-width={image.width} data-height={image.height} /> : null;
-  // The layer is what a step is flattened from; drawing it does nothing here.
   const Layer = forwardRef<{ draw: () => void }, { children?: ReactNode }>(({ children }, ref) => {
     useImperativeHandle(ref, () => ({ draw: () => {} }));
     return <div>{children}</div>;
@@ -42,7 +38,6 @@ const info: GuideInfo = {
   ],
 };
 
-/** What each flattened step was flattened from: the crop and the size of the image under the shapes. */
 const flattened = vi.hoisted(() => [] as { crop: unknown; size: unknown }[]);
 vi.mock("../editor/flatten", () => ({
   flatten: (_layer: unknown, doc: { crop: unknown }, size: unknown) => {
@@ -143,7 +138,6 @@ describe("GuideWindow", () => {
       { capture: "originals/c.png", description: "Click Close" },
     ]);
 
-    // Nothing left to restore.
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(saved).toHaveLength(4);
@@ -177,7 +171,6 @@ describe("GuideWindow steps with cuts", () => {
   });
 
   function loadImages() {
-    // Captures "load" at 400 × 300, as jsdom never decodes them.
     class LoadedImage {
       naturalWidth = 400;
       naturalHeight = 300;
@@ -190,7 +183,6 @@ describe("GuideWindow steps with cuts", () => {
       }
     }
     vi.stubGlobal("Image", LoadedImage);
-    // jsdom has no object URLs.
     Object.assign(URL, { createObjectURL: () => "blob:step", revokeObjectURL: () => {} });
   }
 
@@ -232,7 +224,6 @@ describe("GuideWindow steps with cuts", () => {
     );
     render(<GuideWindow />);
     const stage = await screen.findByTestId("step-stage");
-    // 60 rows went: the step is 400 × 240, and so is the image its shapes sit on.
     expect(stage).toHaveAttribute("data-width", "400");
     expect(stage).toHaveAttribute("data-height", "240");
     expect(screen.getByTestId("step-image")).toHaveAttribute("data-height", "240");

@@ -1,5 +1,3 @@
-"""Tests for homebrew_cask.py: python3 -m unittest discover .github/scripts"""
-
 import unittest
 
 import homebrew_cask as cask

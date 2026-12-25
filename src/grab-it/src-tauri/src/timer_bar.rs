@@ -1,18 +1,3 @@
-//! The timed capture pill: a small window at the top centre of the display
-//! under the pointer while a timed capture waits, counting down the
-//! seconds left, with Start now and Cancel buttons (see src/timerbar/).
-//!
-//! It closes a moment before the capture starts on every platform, so it
-//! is never in the image or the frozen overlay, even on X11 and Wayland,
-//! which cannot leave a window out of a capture. It never takes focus, so
-//! a menu opened for the capture stays open.
-//!
-//! Each countdown has a generation. Starting another one or pressing
-//! Cancel moves the generation on, and a countdown that wakes to find it
-//! is no longer current returns without touching the pill or capturing.
-//! Start now marks the current countdown as skipped, and it captures as
-//! soon as its pill has gone.
-
 use std::{
     sync::{
         Mutex,
@@ -30,55 +15,34 @@ use crate::{
 };
 
 pub const LABEL: &str = "timer-bar";
-/// The window's size in points: the pill and the room for its shadow
-/// around it (`.timerbar` padding in src/timerbar/timerbar.css).
 const SIZE: (f64, f64) = (340.0, 66.0);
-/// Delays shorter than this, such as the hub's wait for itself to hide,
-/// start without a pill.
 const SHORTEST: Duration = Duration::from_secs(1);
-/// How long before the capture the pill closes, so it has gone from the
-/// screen when the capture is taken.
 const CLOSE_AHEAD: Duration = Duration::from_millis(150);
-/// How long a replaced pill may take to go before the new one opens.
 const CLOSE_WAIT: Duration = Duration::from_millis(500);
 
-/// The current countdown. Moved on by each new countdown, by Cancel and by
-/// a countdown as it finishes.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// The countdown Start now was pressed for, so it ends early.
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
-/// How often a countdown checks whether Start now was pressed.
 const SKIP_POLL: Duration = Duration::from_millis(20);
-/// Opening and closing the pill one at a time, so two countdowns never
-/// make two windows with the same label.
 static WINDOW: Mutex<()> = Mutex::new(());
 
-/// Starts a new countdown, which becomes the current one.
 fn begin(generation: &AtomicU64) -> u64 {
     generation.fetch_add(1, Ordering::SeqCst) + 1
 }
 
-/// Ends `countdown` if it is still current, so a Cancel that comes after
-/// it no longer stops it. False when it was replaced or cancelled.
 fn finish(generation: &AtomicU64, countdown: u64) -> bool {
     generation
         .compare_exchange(countdown, countdown + 1, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
 }
 
-/// Stops whatever countdown is current, and returns the generation after
-/// it, which a countdown started since would have moved on.
 fn cancel(generation: &AtomicU64) -> u64 {
     generation.fetch_add(1, Ordering::SeqCst) + 1
 }
 
-/// Ends whatever countdown is current early, from Start now.
 fn skip(generation: &AtomicU64, skipped: &AtomicU64) {
     skipped.store(generation.load(Ordering::SeqCst), Ordering::SeqCst);
 }
 
-/// Waits until `deadline`, or until Start now is pressed for `countdown`.
-/// True when it was.
 fn wait_or_skip(skipped: &AtomicU64, countdown: u64, deadline: Instant) -> bool {
     loop {
         if skipped.load(Ordering::SeqCst) == countdown {
@@ -92,20 +56,14 @@ fn wait_or_skip(skipped: &AtomicU64, countdown: u64, deadline: Instant) -> bool 
     }
 }
 
-/// The pill's top-left corner and size in physical pixels on `display`:
-/// where the step capture pill opens.
 pub fn placement(display: &Display) -> ((i32, i32), (u32, u32)) {
     steps_bar::placement_of(SIZE, display)
 }
 
-/// The pill's page, counting down to `ends` (ms since the Unix epoch).
 fn route(ends: i64) -> String {
     format!("timerbar?ends={ends}")
 }
 
-/// Runs `run` after `delay` off the caller's thread. For a second or more
-/// the pill counts it down, replacing any pill already open, and Cancel
-/// stops `run` from being called.
 pub fn after<F>(app: &AppHandle, delay: Duration, run: F)
 where
     F: FnOnce(&AppHandle) + Send + 'static,
@@ -129,7 +87,6 @@ where
             return;
         }
         close(&app, countdown + 1);
-        // The pill needs as long to go after Start now as at the end.
         let starts = if skipped {
             Instant::now() + CLOSE_AHEAD
         } else {
@@ -140,8 +97,6 @@ where
     });
 }
 
-/// Opens the pill for `countdown` in place of any open one, unless a
-/// newer countdown or Cancel came first.
 fn show(app: &AppHandle, countdown: u64, ends: i64) {
     let _window = WINDOW
         .lock()
@@ -162,10 +117,6 @@ fn show(app: &AppHandle, countdown: u64, ends: i64) {
     );
 }
 
-/// Swaps the open pill for `countdown`'s: `destroy` closes the open one
-/// and `open` opens the new one. A countdown no longer current touches
-/// neither, so it never closes a newer countdown's pill; it is checked
-/// again after `destroy`, since it can be replaced while that waits.
 fn replace(generation: &AtomicU64, countdown: u64, destroy: impl FnOnce(), open: impl FnOnce()) {
     if generation.load(Ordering::SeqCst) != countdown {
         return;
@@ -191,8 +142,6 @@ fn create(app: &AppHandle, display: &Display, ends: i64) -> tauri::Result<()> {
     )
 }
 
-/// Closes the pill and waits for it to go, as the label is free only once
-/// it has.
 fn destroy_and_wait(app: &AppHandle) {
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
@@ -207,8 +156,6 @@ fn destroy_and_wait(app: &AppHandle) {
     }
 }
 
-/// Closes the pill, if it is open, unless a countdown started since
-/// `generation` opened it.
 fn close(app: &AppHandle, generation: u64) {
     let _window = WINDOW
         .lock()
@@ -223,19 +170,13 @@ fn close(app: &AppHandle, generation: u64) {
     }
 }
 
-/// Stops the timed capture counting down, from the pill's Cancel. Once
-/// the pill has closed the capture is under way and this does nothing.
 #[tauri::command]
 #[specta::specta]
 pub fn timer_bar_cancel(app: AppHandle) {
     let generation = cancel(&GENERATION);
-    // Off the calling thread: closing waits for the window lock.
     std::thread::spawn(move || close(&app, generation));
 }
 
-/// Ends the timed capture's countdown early, from the pill's Start now or
-/// Enter, so it captures at once. Once the pill has closed the capture is
-/// under way and this does nothing.
 #[tauri::command]
 #[specta::specta]
 pub fn timer_bar_start_now() {
@@ -259,7 +200,6 @@ mod tests {
             began + Duration::from_secs(60)
         ));
         assert!(began.elapsed() < Duration::from_secs(1));
-        // Still current, so it goes on to capture.
         assert!(finish(&generation, countdown));
     }
 
@@ -355,7 +295,6 @@ mod tests {
         let countdown = begin(&generation);
         assert!(finish(&generation, countdown));
         cancel(&generation);
-        // A countdown started afterwards is not affected by it.
         let next = begin(&generation);
         assert!(finish(&generation, next));
     }
@@ -366,7 +305,6 @@ mod tests {
         let older = begin(&generation);
         let newer = begin(&generation);
         let pills = std::cell::RefCell::new(Vec::new());
-        // The newer countdown's thread reaches the pill first.
         replace(
             &generation,
             newer,

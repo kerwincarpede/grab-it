@@ -28,7 +28,6 @@ function errorMessage(err: unknown): string {
 interface Props {
   saved: AiPreferences;
   disabled: boolean;
-  /** Saves the AI preferences; resolves to whether they were saved. */
   onSave: (ai: AiPreferences) => Promise<boolean>;
 }
 
@@ -51,11 +50,6 @@ const draftOf = (ai: AiPreferences): Draft => ({
   codexModel: ai.codexModel ?? "",
 });
 
-/**
- * What the user can change, as the backend saves it, so a draft that only
- * differs in spacing, a trailing slash or fields the backend owns (the
- * notice, where the key is kept) is not an edit.
- */
 const editable = (draft: Draft) =>
   JSON.stringify([
     draft.enabled,
@@ -70,7 +64,6 @@ const editable = (draft: Draft) =>
     draft.tidyText,
   ]);
 
-/** Where each provider sends screenshots. */
 const PRIVACY: Record<AiProvider, string> = {
   claudeCode:
     "Claude Code sends your screenshots, with their text, app and window title, to Anthropic under your Claude account.",
@@ -80,18 +73,11 @@ const PRIVACY: Record<AiProvider, string> = {
     "With a local endpoint such as LM Studio or Ollama nothing leaves this computer; a cloud endpoint receives your screenshots.",
 };
 
-/**
- * Who describes and sorts captures. Everything here is a draft until Save,
- * and Cancel puts back what is saved. Test connection tries the draft
- * without saving it. A preset only fills in the endpoint's fields.
- */
 function AiSection({ saved, disabled, onSave }: Props) {
   const [draft, updateDraft] = useState<Draft>(() => draftOf(saved));
   const [result, setResult] = useState<Result>(null);
   const [testing, setTesting] = useState(false);
-  // Null until the backend has looked, or when it cannot say.
   const [clis, setClis] = useState<AiClis | null>(null);
-  // What List models found at `endpoint`; forgotten when the endpoint changes.
   const [models, setModels] = useState<{ endpoint: string; ids: string[] } | null>(null);
   const [listing, setListing] = useState(false);
 
@@ -102,7 +88,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
         if (!cancelled) setClis(found);
       })
       .catch(() => {
-        // Without it Settings just cannot warn that a CLI is missing.
       });
     return () => {
       cancelled = true;
@@ -115,7 +100,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
   const edited = editable(draft) !== editable(draftOf(saved));
   const valid = !usesEndpoint || typedValid;
   const busy = disabled || testing || listing;
-  // The chosen CLI provider's name and command, when Grab-it looked and could not find it.
   const missing =
     clis === null
       ? null
@@ -149,7 +133,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
 
   async function confirmCount(action: "save" | "describe") {
     try {
-      // A save only sends what is still waiting; Analyse all again sends everything.
       const count = await aiCaptureCount(action === "save");
       setConfirmation({ count, action });
     } catch (err) {
@@ -193,7 +176,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
   }
 
   const local = usesEndpoint && isLocalEndpoint(draft.endpoint.trim());
-  // The menu follows the URL, so typing your own shows "Custom"; any model ID keeps the preset.
   const preset = matchingPreset(draft.endpoint);
   const endpointKey = draft.endpoint.trim().replace(/\/+$/, "");
   const listed = models?.endpoint === endpointKey ? models.ids : null;
@@ -202,7 +184,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
     const chosen = ENDPOINT_PRESETS.find((candidate) => candidate.id === id);
     if (!chosen) return;
     setResult(null);
-    // A key belongs to the server it was typed for, so another server starts without one.
     setDraft({ ...draft, apiKey: chosen.endpoint === endpointKey ? draft.apiKey : "", endpoint: chosen.endpoint, model: chosen.model });
   }
 
@@ -265,7 +246,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
             role="switch"
             className="switch"
             checked={draft.newCapturesOnly}
-            // Only matters while captures are described.
             disabled={busy || !aiDescribes(draft)}
             onChange={(event) => setDraft({ ...draft, newCapturesOnly: event.target.checked })}
           />
@@ -460,7 +440,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
                   </label>
                   <span className="row-hint">What the server offers. Choosing one fills in Model.</span>
                 </span>
-                {/* A menu, not a datalist: a datalist hides every ID that does not start with what Model holds. */}
                 <select
                   id="ai-listed-models"
                   className="row-field"
@@ -511,7 +490,6 @@ function AiSection({ saved, disabled, onSave }: Props) {
           </p>
         </div>
         <div className="row">
-          {/* Not role="status": the window's own status line is that. */}
           <p className={`ai-result ai-result-${result?.kind ?? "none"}`} aria-live="polite" data-testid="ai-result">
             {result?.message}
           </p>

@@ -3,7 +3,6 @@ import type { CaptureImage } from "./cut";
 import type { MagnifyShape } from "./model";
 import { roundedRectPath } from "./flatten";
 
-/** The lens outline, in the annotation node's local coordinates. */
 export function lensPath(ctx: Konva.Context, shape: MagnifyShape) {
   const side = Math.abs(shape.width);
   ctx.beginPath();
@@ -12,7 +11,6 @@ export function lensPath(ctx: Konva.Context, shape: MagnifyShape) {
   ctx.closePath();
 }
 
-/** Shared by the editor and the content layer's export canvas. */
 export function magnifyScene(shape: MagnifyShape, image: CaptureImage | null) {
   return (ctx: Konva.Context, node: Konva.Shape) => {
     const side = Math.abs(shape.width);
@@ -31,7 +29,6 @@ export function magnifyScene(shape: MagnifyShape, image: CaptureImage | null) {
   };
 }
 
-/** A ray from the spot to the lens's edge; nothing is drawn for a spot inside it. */
 export function magnifyLinePoints(shape: MagnifyShape): number[] {
   const side = Math.abs(shape.width);
   const half = side / 2;

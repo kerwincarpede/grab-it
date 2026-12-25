@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { calloutBubble, calloutWedge, defaultTailOffset, labelPadding } from "./callout";
 import { textSize } from "./orient";
 
-/** Twice the signed area of a polygon given as `[x1, y1, x2, y2, ...]`, y down. */
 function area(points: number[]): number {
   let sum = 0;
   for (let i = 0; i < points.length; i += 2) {
@@ -38,7 +37,6 @@ describe("callout tail", () => {
   it("runs from a base across the bubble's centre to the tip", () => {
     const wedge = calloutWedge(bubble, { x: 50, y: 120 }, 20);
     expect(wedge.slice(2, 4)).toEqual([50, 120]);
-    // Straight down: the base is level, centred on the bubble, 9px each side.
     expect(wedge[1]).toBeCloseTo(20);
     expect(wedge[5]).toBeCloseTo(20);
     expect(Math.abs(wedge[0] - wedge[4])).toBeCloseTo(18);

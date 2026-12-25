@@ -10,8 +10,6 @@ describe("icons", () => {
     expect(ICONS.map(([name]) => name)).toContain("ScrollIcon");
   });
 
-  // An unsized svg fills its container, as ScrollIcon once covered the
-  // Library's New capture menu.
   it.each(ICONS)("%s is sized and styled like the others", (_, Icon) => {
     const { container } = render(<Icon />);
     const svg = container.querySelector("svg");

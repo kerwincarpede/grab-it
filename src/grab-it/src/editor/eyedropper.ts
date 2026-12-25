@@ -1,7 +1,6 @@
 import { toHex } from "../overlay/geometry";
 import type { Point } from "./model";
 
-/** The capture pixel at `at` (capture pixels), or null when `at` is off the capture. */
 export function capturePixel(at: Point, size: { width: number; height: number }): Point | null {
   const x = Math.floor(at.x);
   const y = Math.floor(at.y);
@@ -9,10 +8,6 @@ export function capturePixel(at: Point, size: { width: number; height: number })
   return { x, y };
 }
 
-/**
- * The colour of one capture pixel as `#rrggbb`, read as the overlay's loupe
- * reads it; null where canvas cannot be read (jsdom, a tainted image).
- */
 export function pixelColor(image: CanvasImageSource, pixel: Point): string | null {
   try {
     const canvas = document.createElement("canvas");

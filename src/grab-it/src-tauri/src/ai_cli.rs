@@ -1,12 +1,3 @@
-//! Describing captures with an AI CLI the user already has, Claude Code or
-//! Codex, so describing needs no local model and no API key.
-//!
-//! The CLI is found even when Grab-it starts from Finder or a launcher and
-//! so lacks the shell's PATH, then run headlessly in an empty temporary
-//! directory with no tools, and killed if it takes too long. Signing in is
-//! the CLI's business: when it is not signed in it fails, and its message
-//! is shown.
-
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -26,45 +17,30 @@ use serde_json::{Value, json};
 
 use crate::ai::{AiError, truncate};
 
-/// Claude Code's command name.
 pub const CLAUDE: &str = "claude";
-/// What the user calls Claude Code in messages.
 pub const CLAUDE_NAME: &str = "Claude Code";
-/// Codex's command name.
 pub const CODEX: &str = "codex";
-/// What the user calls Codex in messages.
 pub const CODEX_NAME: &str = "Codex";
 
-/// How long the login shell may take to report its PATH.
 #[cfg(unix)]
 const SHELL_PATH_TIMEOUT: Duration = Duration::from_secs(3);
-/// The most of a CLI's output that is read.
 const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
-/// How often a running CLI is checked on.
 const POLL: Duration = Duration::from_millis(25);
-/// Marks the PATH in the login shell's output, around whatever its start-up
-/// files print.
 #[cfg(unix)]
 const PATH_MARK: &str = "__GRAB_IT_PATH__";
 
-/// The `claude` to run, or none when it is not installed.
 pub fn find_claude() -> Option<PathBuf> {
     find(CLAUDE)
 }
 
-/// The `codex` to run, or none when it is not installed.
 pub fn find_codex() -> Option<PathBuf> {
     find(CODEX)
 }
 
-/// Finds `name` in this process's PATH, then in the login shell's PATH,
-/// then where installers commonly put CLIs.
 pub fn find(name: &str) -> Option<PathBuf> {
     find_with(name, env::var_os("PATH"), login_shell_path, home_dir())
 }
 
-/// [`find`], given the PATH, a way to ask the login shell for its PATH
-/// (only asked when this PATH has no `name`) and the home directory.
 pub fn find_with(
     name: &str,
     path: Option<OsString>,
@@ -80,8 +56,6 @@ pub fn find_with(
     find_in(name, fallback_dirs(home.as_deref()))
 }
 
-/// Where CLIs are installed outside the usual PATH: Claude Code's own
-/// installers, then Homebrew's and the system's local prefixes.
 pub fn fallback_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = home {
@@ -93,7 +67,6 @@ pub fn fallback_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-/// The first executable `name` in `dirs`.
 fn find_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     dirs.into_iter()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -136,8 +109,6 @@ fn home_dir() -> Option<PathBuf> {
 
 static SHELL_PATH: OnceLock<Option<OsString>> = OnceLock::new();
 
-/// The PATH the user's login shell sets up, asked once and remembered.
-/// None on Windows, or when the shell does not answer in time.
 fn login_shell_path() -> Option<OsString> {
     SHELL_PATH.get_or_init(ask_login_shell).clone()
 }
@@ -148,7 +119,6 @@ fn ask_login_shell() -> Option<OsString> {
         .filter(|shell| !shell.is_empty())
         .unwrap_or_else(|| "/bin/sh".into());
     let script = format!("printf '{PATH_MARK}%s{PATH_MARK}' \"$PATH\"");
-    // Interactive too: many users set PATH up in .zshrc or .bashrc.
     let args: Vec<OsString> = ["-i", "-l", "-c", script.as_str()]
         .iter()
         .map(OsString::from)
@@ -164,9 +134,6 @@ fn ask_login_shell() -> Option<OsString> {
     None
 }
 
-/// The PATH a CLI runs with: its own directory first, so a `claude` script
-/// finds the `node` installed beside it, then this process's PATH and the
-/// login shell's, when it was already asked for.
 fn child_path(program: &Path) -> Option<OsString> {
     let mut dirs: Vec<PathBuf> = program
         .parent()
@@ -188,8 +155,6 @@ fn child_path(program: &Path) -> Option<OsString> {
     env::join_paths(unique).ok()
 }
 
-/// An empty directory of its own for one CLI run, removed afterwards, so
-/// the CLI finds no project files to read or settings to pick up.
 struct WorkDir(PathBuf);
 
 impl WorkDir {
@@ -211,7 +176,6 @@ impl Drop for WorkDir {
     }
 }
 
-/// What a CLI printed, and how it exited.
 #[derive(Debug)]
 struct Output {
     status: ExitStatus,
@@ -219,8 +183,6 @@ struct Output {
     stderr: String,
 }
 
-/// Reads up to [`MAX_OUTPUT_BYTES`] of a pipe on its own thread, so a
-/// chatty CLI never blocks on a full pipe.
 fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -231,7 +193,6 @@ fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Str
     })
 }
 
-/// The name a program is shown by in messages.
 fn display_name(program: &Path) -> String {
     match program.file_stem().and_then(OsStr::to_str) {
         Some(CLAUDE) => CLAUDE_NAME.to_owned(),
@@ -241,8 +202,6 @@ fn display_name(program: &Path) -> String {
     }
 }
 
-/// Runs `program` in `dir` with `input` on its stdin (closed without one),
-/// killing it once `timeout` has passed.
 fn run(
     program: &Path,
     args: &[OsString],
@@ -261,16 +220,10 @@ fn run(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // Claude Code run from inside a Claude Code session would think it
-        // is nested.
         .env_remove("CLAUDECODE");
     if let Some(path) = child_path(program) {
         command.env("PATH", path);
     }
-    // Grab-it has no console of its own, so on Windows a console program
-    // such as `claude.exe`, or `cmd.exe` running `claude.cmd`, would open a
-    // terminal window for every run. Anything it starts shares the hidden
-    // console.
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -282,8 +235,6 @@ fn run(
     let mut child = loop {
         match command.spawn() {
             Ok(child) => break child,
-            // A script written a moment ago can still be open for writing
-            // in a child another thread just forked.
             Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
                 attempts += 1;
                 thread::sleep(POLL);
@@ -297,8 +248,6 @@ fn run(
         }
     };
     if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
-        // On its own thread: a CLI that does not read must not block us.
-        // Dropping stdin when done closes it.
         thread::spawn(move || {
             let _ = stdin.write_all(&input);
         });
@@ -312,8 +261,6 @@ fn run(
             Ok(None) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                // The readers are left to finish on their own: something
-                // the CLI started may still hold its output open.
                 return Err(AiError::Endpoint(format!(
                     "{name} gave no answer within {} seconds",
                     timeout.as_secs_f32().ceil()
@@ -333,9 +280,6 @@ fn run(
     })
 }
 
-/// The arguments that run Claude Code headlessly with `system` as its
-/// system prompt: one turn on stdin, no tools, MCP servers, slash commands
-/// or saved session.
 pub fn claude_args(model: &str, system: &str) -> Vec<OsString> {
     [
         "-p",
@@ -359,8 +303,6 @@ pub fn claude_args(model: &str, system: &str) -> Vec<OsString> {
     .collect()
 }
 
-/// The one stream-json line sent to Claude Code: a user message holding
-/// the PNG (base64) and then `text`.
 pub fn claude_input(text: &str, png_base64: &str) -> String {
     let message = json!({
         "type": "user",
@@ -378,9 +320,6 @@ pub fn claude_input(text: &str, png_base64: &str) -> String {
     format!("{message}\n")
 }
 
-/// Claude Code's answer in its stream-json output: the `result` of the
-/// last `type: result` line. An error result or a failed exit is an
-/// [`AiError::Endpoint`], so the queue stops and shows why.
 fn claude_answer(output: &Output) -> Result<String, AiError> {
     let result = output
         .stdout
@@ -425,9 +364,6 @@ fn claude_answer(output: &Output) -> Result<String, AiError> {
     })
 }
 
-/// Asks Claude Code at `program` about one PNG, given as base64, with
-/// `system` as its system prompt, and returns its reply. It runs in an
-/// empty temporary directory and is killed once `timeout` has passed.
 pub fn claude_reply(
     program: &Path,
     model: &str,
@@ -452,12 +388,10 @@ pub fn claude_reply(
     claude_answer(&output)
 }
 
-/// Why describing with Claude Code cannot start.
 pub fn claude_missing() -> AiError {
     missing(CLAUDE_NAME, CLAUDE)
 }
 
-/// Why describing with Codex cannot start.
 pub fn codex_missing() -> AiError {
     missing(CODEX_NAME, CODEX)
 }
@@ -469,17 +403,10 @@ fn missing(name: &str, command: &str) -> AiError {
     ))
 }
 
-/// The capture Codex is given, beside it in its folder.
 const CODEX_IMAGE: &str = "capture.png";
-/// The JSON schema Codex's answer must follow, beside it in its folder.
 const CODEX_SCHEMA: &str = "schema.json";
-/// Where Codex writes its last message, beside it in its folder.
 const CODEX_REPLY: &str = "reply.txt";
 
-/// The arguments that run Codex headlessly: one read-only turn on `prompt`
-/// with the image attached, its answer held to the schema and written to
-/// the reply file, with nothing saved, at low reasoning effort. Codex uses
-/// `model`, or without one the model the user configured for it.
 pub fn codex_args(
     image: &Path,
     schema: &Path,
@@ -510,14 +437,10 @@ pub fn codex_args(
     args
 }
 
-/// What Codex is asked: it has no separate system prompt, so `system`
-/// leads.
 pub fn codex_prompt(system: &str, text: &str) -> String {
     format!("{system}\n\n{text}")
 }
 
-/// At most the last `max` characters of `text`, with `…` when cut: Codex
-/// prints its progress first and why it failed last.
 fn tail(text: &str, max: usize) -> String {
     let text = text.trim();
     let count = text.chars().count();
@@ -531,8 +454,6 @@ fn tail(text: &str, max: usize) -> String {
     format!("…{}", text[start..].trim_start())
 }
 
-/// Codex's answer: what it wrote to `reply`. A failed exit is an
-/// [`AiError::Endpoint`], so the queue stops and shows why.
 fn codex_answer(output: &Output, reply: &Path) -> Result<String, AiError> {
     if !output.status.success() {
         let stderr = output.stderr.trim();
@@ -557,10 +478,6 @@ fn codex_answer(output: &Output, reply: &Path) -> Result<String, AiError> {
     Ok(text.to_owned())
 }
 
-/// Asks Codex at `program` about one PNG, with `system` leading the
-/// prompt and its answer held to `schema`, and returns its reply. It runs in an empty temporary directory, holding
-/// only the image and the schema, with stdin closed, and is killed once
-/// `timeout` has passed.
 pub fn codex_reply(
     program: &Path,
     model: Option<&str>,
@@ -627,7 +544,6 @@ pub(crate) mod tests {
             }
         };
 
-        // Nowhere yet: not even the fallback directories under this home.
         let none = find_with(
             "grab-it-fake-cli",
             Some(on_path.clone().into()),
@@ -636,7 +552,6 @@ pub(crate) mod tests {
         );
         assert_eq!(none, None);
 
-        // In ~/.claude/local, as Claude Code's local installer puts it.
         let local = home.join(".claude").join("local").join("grab-it-fake-cli");
         executable(&local, "true");
         assert_eq!(
@@ -649,7 +564,6 @@ pub(crate) mod tests {
             Some(local.clone())
         );
 
-        // ~/.local/bin comes before it.
         let user_bin = home.join(".local").join("bin").join("grab-it-fake-cli");
         executable(&user_bin, "true");
         assert_eq!(
@@ -662,7 +576,6 @@ pub(crate) mod tests {
             Some(user_bin)
         );
 
-        // The login shell's PATH comes before the usual places.
         let shell_cli = from_shell.join("grab-it-fake-cli");
         executable(&shell_cli, "true");
         assert_eq!(
@@ -675,7 +588,6 @@ pub(crate) mod tests {
             Some(shell_cli)
         );
 
-        // And the PATH before it, without asking the shell at all.
         asked.set(0);
         let path_cli = on_path.join("grab-it-fake-cli");
         executable(&path_cli, "true");
@@ -764,9 +676,6 @@ pub(crate) mod tests {
         );
     }
 
-    // --- Against a fake `claude` ---------------------------------------
-
-    /// A stream-json result line answering `result`.
     #[cfg(unix)]
     fn result_line(result: &str, is_error: bool) -> String {
         json!({
@@ -778,7 +687,6 @@ pub(crate) mod tests {
         .to_string()
     }
 
-    /// A fake `claude` in `dir` that runs `body`.
     #[cfg(unix)]
     pub(crate) fn fake_claude(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("bin").join(CLAUDE);
@@ -786,8 +694,6 @@ pub(crate) mod tests {
         path
     }
 
-    /// A fake `claude` that records its arguments, stdin and folder beside
-    /// itself, then prints `lines` and exits with `code`.
     #[cfg(unix)]
     pub(crate) fn recording_claude(dir: &Path, lines: &[String], code: i32) -> PathBuf {
         let log = dir.join("log");
@@ -845,12 +751,10 @@ pub(crate) mod tests {
             serde_json::from_str(&fs::read_to_string(log.join("stdin")).unwrap()).unwrap();
         assert_eq!(stdin["message"]["content"][0]["source"]["data"], "iVBORw0K");
         assert_eq!(stdin["message"]["content"][1]["text"], "Describe it.");
-        // Its own empty folder, gone once it has answered.
         let cwd = PathBuf::from(fs::read_to_string(log.join("cwd")).unwrap().trim());
         assert_ne!(cwd, env::current_dir().unwrap());
         assert_eq!(fs::read_to_string(log.join("files")).unwrap(), "");
         assert!(!cwd.exists(), "{}", cwd.display());
-        // Its own folder leads the PATH, for a `node` installed beside it.
         let path = fs::read_to_string(log.join("path")).unwrap();
         assert!(
             path.starts_with(&claude.parent().unwrap().display().to_string()),
@@ -882,7 +786,6 @@ pub(crate) mod tests {
         assert!(message.contains("Please run /login"), "{message}");
         assert!(message.starts_with("Claude Code"), "{message}");
 
-        // An error result on a clean exit still stops the queue.
         let dir = TempDir::new().unwrap();
         let claude = recording_claude(dir.path(), &[result_line("Usage limit reached", true)], 0);
         assert!(matches!(
@@ -890,7 +793,6 @@ pub(crate) mod tests {
             Err(AiError::Endpoint(message)) if message.contains("Usage limit reached")
         ));
 
-        // Without a result, what it printed on stderr says why.
         let dir = TempDir::new().unwrap();
         let claude = fake_claude(
             dir.path(),
@@ -941,8 +843,6 @@ pub(crate) mod tests {
             "{err:?}"
         );
     }
-
-    // --- Codex -------------------------------------------------------------
 
     #[test]
     fn codex_is_asked_for_the_chosen_model() {
@@ -1014,9 +914,6 @@ pub(crate) mod tests {
         assert_eq!(tail("ééééé", 2), "…éé");
     }
 
-    /// A fake `codex` in `dir` that records its arguments, stdin, folder and
-    /// the files it was given beside itself, writes `answer` (when there is
-    /// one) to its `-o` file, prints `stderr` and exits with `code`.
     #[cfg(unix)]
     pub(crate) fn recording_codex(
         dir: &Path,
@@ -1085,9 +982,7 @@ pub(crate) mod tests {
         let sent: Value =
             serde_json::from_str(&fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(sent, schema);
-        // Stdin is closed, so it has nothing to read.
         assert_eq!(fs::read_to_string(log.join("stdin")).unwrap(), "");
-        // Its own folder, holding only what it was given, gone afterwards.
         let cwd = PathBuf::from(fs::read_to_string(log.join("cwd")).unwrap().trim());
         assert_ne!(cwd, env::current_dir().unwrap());
         assert_eq!(

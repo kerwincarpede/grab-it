@@ -1,15 +1,9 @@
-/*
- * The scrolling capture bar's window is see-through: the page paints only
- * the bar. The colour scheme is pinned because a dark one makes the browser
- * fill the page behind the root.
- */
 :root.scrollbar-clear,
 :root.scrollbar-clear body {
   color-scheme: light;
   background: transparent;
 }
 
-/* Always the dark palette of the recording toolbar, so it reads over any desktop. */
 .scrollbar {
   --scb-bg: #101113;
   --scb-border: #2a2c31;
@@ -23,7 +17,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  /* Room for the shadow; the window is sized to it (SIZE in scroll_bar.rs). */
   padding: 8px;
   color: var(--scb-text);
   font-family: var(--font-sans);
@@ -33,7 +26,6 @@
   cursor: default;
 }
 
-/* The dot, buttons and main button are the shared `.bar-*` pieces (src/recordbar/countdown.css). */
 .scrollbar-pill {
   display: flex;
   gap: 12px;
@@ -75,7 +67,6 @@
   padding-right: 2px;
 }
 
-/* The toolbar row: status on the left, Finish and Cancel on the right. */
 .scrollbar-head {
   display: flex;
   gap: 2px;
@@ -131,11 +122,9 @@
   font-size: 12px;
   line-height: 16px;
   -webkit-box-orient: vertical;
-  /* Three lines below the toolbar row, in a 660 pt window (SIZE in scroll_bar.rs). */
   -webkit-line-clamp: 3;
 }
 
-/* Who is scrolling: Grab-it, or the user. */
 .scrollbar-who {
   flex: none;
   margin-left: 6px;

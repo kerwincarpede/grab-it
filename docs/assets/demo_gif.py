@@ -1,12 +1,3 @@
-"""Render docs/assets/demo.svg to docs/assets/demo.gif, the looping demo in the README.
-
-Run from the repository root:  python3 docs/assets/demo_gif.py docs/assets/demo.svg docs/assets/demo.gif
-
-Needs Chrome (or Chromium or Edge) and ffmpeg. Set CHROME to the browser binary
-if it is not found. Takes a couple of minutes. Each frame is the SVG paused at one moment of its loop and
-screenshotted by headless Chrome; ffmpeg joins the frames into a GIF that
-repeats forever.
-"""
 import argparse
 import base64
 import os
@@ -19,7 +10,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CARD = "#0d1016"  # the card's own fill, painted behind its rounded corners
+CARD = "#0d1016"
 
 BROWSERS = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -37,7 +28,7 @@ def find_browser():
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description="Render docs/assets/demo.svg to docs/assets/demo.gif, the looping demo in the README.")
     ap.add_argument("svg", type=Path)
     ap.add_argument("gif", type=Path)
     ap.add_argument("--fps", type=int, default=20, choices=[10, 20, 25, 50],
@@ -60,15 +51,12 @@ def main():
         frames = args.frames or tmp
         frames.mkdir(parents=True, exist_ok=True)
         workers = min(os.cpu_count() or 4, 8)
-        profiles = queue.Queue()  # one browser profile per worker, so they can run side by side
+        profiles = queue.Queue()
         for i in range(workers):
             profiles.put(tmp / f"profile{i}")
 
         def shoot(i):
-            # A negative delay on a paused animation shows it that far into its loop.
             pause = f"<style>*{{animation-delay:-{i / args.fps:.4f}s!important;animation-play-state:paused!important}}</style>"
-            # Shown as an <img> on an opaque page, as the README shows it: every frame is then
-            # fully opaque, which the GIF encoder needs to store only what changed since the last.
             data = base64.b64encode(svg.replace("</svg>", pause + "</svg>").encode()).decode()
             frame = tmp / f"{i:04d}.html"
             frame.write_text(f'<body style="margin:0;background:{CARD}">'
@@ -77,7 +65,6 @@ def main():
             shot = frames / f"{i:04d}.png"
             profile = profiles.get()
             try:
-                # A busy machine now and then makes Chrome exit without a screenshot, so try again.
                 for _ in range(5):
                     run = subprocess.run(
                         [browser, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars",
@@ -98,14 +85,12 @@ def main():
                 print(f"\rframe {done}/{count}", end="", flush=True)
         print()
 
-        # One palette for the whole loop, and ordered dithering: pixels that do not change
-        # between frames then stay identical, so they cost almost nothing and do not shimmer.
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(args.fps), "-i", str(frames / "%04d.png"),
              "-frames:v", str(count), "-filter_complex",
              "[0:v]format=rgb24,split[a][b];[a]palettegen=stats_mode=full[p];"
              "[b][p]paletteuse=dither=bayer:bayer_scale=2:diff_mode=rectangle",
-             "-loop", "0", str(args.gif)],  # -loop 0 repeats forever
+             "-loop", "0", str(args.gif)],
             check=True)
 
     made = int(subprocess.run(

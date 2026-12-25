@@ -37,7 +37,6 @@ describe("arrow geometry", () => {
     const { parts, centreline } = arrowGeometry({
       ...arrow, arrowStyle: "double-ended", points: [0, 0, 100, 0], control: [0, 80],
     });
-    // Tail points straight up, because the path runs straight down from it.
     expect(parts[1].path).toBe("M 9 18 L 0 0 L -9 18 Z");
     expect(parts[2].path).toContain(" L 100 0 L ");
     expect(centreline).toBe("M 0 0 Q 0 80 100 0");

@@ -9,7 +9,6 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** What the bar says when the capture sends no message of its own. */
 function statusOf(state: ScrollBarState): string {
   if (state.saving) return "Saving…";
   if (state.message) return state.message;
@@ -17,26 +16,15 @@ function statusOf(state: ScrollBarState): string {
   return "Scroll at a steady pace. Choose Finish at the end.";
 }
 
-/** A click on a bar button leaves the focus where it was, as the capture toolbar's do. */
 function keepFocus(event: MouseEvent) {
   event.preventDefault();
 }
 
-/**
- * The bar shown while a scrolling capture runs (src-tauri/src/scroll_bar.rs),
- * in the capture toolbar's style: a pulsing blue dot, the stitched length,
- * who is scrolling, Finish and Cancel, over a progress stripe toward the
- * length limit, what to do and a live preview of the newest part. The bar never takes the focus, so Esc reaches Cancel through a
- * global shortcut the capture holds while it runs (src-tauri/src/scroll.rs);
- * the key is also handled here for a bar that has been clicked, as is
- * Enter for Finish.
- */
 function ScrollBar() {
   const [state, setState] = useState<ScrollBarState | null>(null);
   const [ending, setEnding] = useState<"done" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // The window is see-through: only the bar may paint.
   useLayoutEffect(() => {
     document.documentElement.classList.add("scrollbar-clear");
     return () => document.documentElement.classList.remove("scrollbar-clear");
@@ -54,7 +42,6 @@ function ScrollBar() {
           return;
         }
         unlisten = stop;
-        // Read after subscribing, so a state sent in between is not missed.
         return scrollBarState().then((first) => {
           if (!cancelled && first) setState((current) => current ?? first);
         });
@@ -76,7 +63,6 @@ function ScrollBar() {
     });
   }
 
-  // Esc and Enter on a bar that has the focus; the global Esc covers the rest.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") end("cancel");

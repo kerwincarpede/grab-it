@@ -1,17 +1,3 @@
-//! Click rings and the keystroke label, drawn into a recording's frames
-//! after the pointer and before encoding, so they need no window of their
-//! own on screen.
-//!
-//! A ring is drawn where the pointer was in the first frame grabbed after
-//! the click, which keeps it in the frame's own pixels on every platform,
-//! and grows and fades out over [`RING_FADE`]. The label of the last keys
-//! pressed (see input.rs) sits at the bottom centre, stays for
-//! [`LABEL_HOLD`] after the last key and then fades over [`LABEL_FADE`].
-//! Its text is drawn in the cut-down DejaVu Sans Bold in fonts/, which has
-//! the macOS key symbols.
-//!
-//! Sizes are in points, times the monitor's scale factor in pixels.
-
 use std::{
     sync::OnceLock,
     time::{Duration, Instant},
@@ -26,25 +12,17 @@ use crate::{
     pointer::div255,
 };
 
-/// How long a click ring takes to fade out.
 pub const RING_FADE: Duration = Duration::from_millis(500);
-/// How long the keystroke label stays after the last key.
 pub const LABEL_HOLD: Duration = Duration::from_millis(1500);
-/// How long it then takes to fade out.
 pub const LABEL_FADE: Duration = Duration::from_millis(250);
 
-/// The ring's radius, in points, as it appears and once it has faded.
 const RING_START: f32 = 14.0;
 const RING_END: f32 = 26.0;
-/// The ring's line width, in points.
 const RING_WIDTH: f32 = 3.0;
 const RING_COLOUR: [u8; 3] = [255, 184, 0];
-/// How opaque the ring's line and the disc inside it start out.
 const RING_OPACITY: f32 = 0.9;
 const DISC_OPACITY: f32 = 0.25;
 
-/// The label's text size, padding, corner radius and distance from the
-/// frame's bottom edge, in points.
 const LABEL_TEXT: f32 = 26.0;
 const LABEL_PADDING: (f32, f32) = (16.0, 9.0);
 const LABEL_RADIUS: f32 = 10.0;
@@ -55,7 +33,6 @@ const LABEL_TEXT_COLOUR: [u8; 3] = [255, 255, 255];
 
 static FONT: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold-keys.ttf");
 
-/// Parsed keystroke font, cached for the life of the process.
 fn cached_font() -> Option<&'static FontRef<'static>> {
     static PARSED: OnceLock<Option<FontRef<'static>>> = OnceLock::new();
     PARSED
@@ -63,20 +40,15 @@ fn cached_font() -> Option<&'static FontRef<'static>> {
         .as_ref()
 }
 
-/// How opaque a ring is `age` after its click: from 1 down to 0 over
-/// [`RING_FADE`], then None, when it is gone.
 pub fn ring_alpha(age: Duration) -> Option<f32> {
     (age < RING_FADE).then(|| 1.0 - age.as_secs_f32() / RING_FADE.as_secs_f32())
 }
 
-/// A ring's radius `age` after its click, in points: it grows as it fades.
 fn ring_radius(age: Duration) -> f32 {
     let progress = (age.as_secs_f32() / RING_FADE.as_secs_f32()).min(1.0);
     RING_START + (RING_END - RING_START) * progress
 }
 
-/// How opaque the label is `since` the last key: fully until
-/// [`LABEL_HOLD`], then down to 0 over [`LABEL_FADE`], then None.
 pub fn label_alpha(since: Duration) -> Option<f32> {
     if since < LABEL_HOLD {
         return Some(1.0);
@@ -97,9 +69,6 @@ struct Label {
     at: Instant,
 }
 
-/// Pre-rasterized keystroke label bitmap (premultiplied RGBA) cached across
-/// consecutive frames so text shaping, rounded-rect SDF and glyph outlining
-/// run once per keystroke change instead of 60 times a second.
 struct CachedLabel {
     text: String,
     frame_size: (u32, u32),
@@ -108,14 +77,11 @@ struct CachedLabel {
     top: i64,
     width: u32,
     height: u32,
-    /// Premultiplied `[r, g, b, a]` per pixel, row-major.
     pixels: Vec<[u8; 4]>,
 }
 
-/// What is drawn over the frames of one recording.
 pub struct Overlays {
     input: Option<input::Capture>,
-    /// Frame pixels per point.
     scale: f32,
     rings: Vec<Ring>,
     label: Option<Label>,
@@ -123,7 +89,6 @@ pub struct Overlays {
 }
 
 impl Overlays {
-    /// Draws nothing.
     pub fn none() -> Self {
         Self {
             input: None,
@@ -134,9 +99,6 @@ impl Overlays {
         }
     }
 
-    /// Watches the mouse for `clicks` and the keyboard for `keys`, for a
-    /// monitor of `scale_factor`. Draws nothing if neither is asked for, or
-    /// if input cannot be watched; the recording goes ahead either way.
     pub fn start(clicks: bool, keys: bool, scale_factor: f64) -> Self {
         let mut overlays = Self::none();
         overlays.scale = frame_scale(scale_factor);
@@ -149,8 +111,6 @@ impl Overlays {
         overlays
     }
 
-    /// Draws the rings and label into `frame`, grabbed at `now` with the
-    /// pointer at `pointer` in its pixels.
     pub fn apply(&mut self, frame: &mut RgbaImage, pointer: Option<(i32, i32)>, now: Instant) {
         if let Some(input) = &self.input {
             let events = input.take();
@@ -159,9 +119,6 @@ impl Overlays {
         self.draw(frame, now);
     }
 
-    /// Draws the rings and label into a frame in its native pixel order
-    /// (`RGBA` or `BGRA`), as [`Self::apply`] does. Says whether anything was
-    /// drawn.
     pub fn apply_native(
         &mut self,
         frame: &mut NativeFrame,
@@ -183,18 +140,12 @@ impl Overlays {
         )
     }
 
-    /// Whether a ring or the label is showing, or clicks or keys are waiting
-    /// to be taken. While it is false, an unchanged frame can be written
-    /// again as it was.
     pub fn may_draw(&self) -> bool {
         !self.rings.is_empty()
             || self.label.is_some()
             || self.input.as_ref().is_some_and(input::Capture::has_events)
     }
 
-    /// Takes in the clicks and keys since the last frame. A click is placed
-    /// where the pointer is in this frame, and left out when that is not
-    /// known.
     pub fn add(&mut self, events: Vec<InputEvent>, pointer: Option<(i32, i32)>) {
         for event in events {
             match event.kind {
@@ -213,7 +164,6 @@ impl Overlays {
         }
     }
 
-    /// Draws what is still showing at `now` and forgets what has faded.
     pub fn draw(&mut self, frame: &mut RgbaImage, now: Instant) {
         let (width, height) = frame.dimensions();
         self.draw_canvas(
@@ -227,8 +177,6 @@ impl Overlays {
         );
     }
 
-    /// Draws what is still showing at `now` and forgets what has faded. Says
-    /// whether anything was drawn.
     fn draw_canvas(&mut self, frame: &mut Canvas<'_>, now: Instant) -> bool {
         let scale = self.scale;
         let mut drew = false;
@@ -269,7 +217,6 @@ impl Overlays {
     }
 }
 
-/// A frame's packed 32-bit pixels, in either channel order.
 struct Canvas<'a> {
     pixels: &'a mut [u8],
     width: u32,
@@ -277,7 +224,6 @@ struct Canvas<'a> {
     order: ColorOrder,
 }
 
-/// Frame pixels per point for a monitor of `scale_factor`.
 fn frame_scale(scale_factor: f64) -> f32 {
     if scale_factor.is_finite() {
         scale_factor.clamp(1.0, 4.0) as f32
@@ -286,7 +232,6 @@ fn frame_scale(scale_factor: f64) -> f32 {
     }
 }
 
-/// Blends straight `colour` over one RGBA pixel at integer `alpha` (0..=255).
 #[inline]
 fn blend_pixel(dst: &mut [u8; 4], colour: [u8; 3], alpha: u32) {
     let inv = 255 - alpha;
@@ -298,9 +243,6 @@ fn blend_pixel(dst: &mut [u8; 4], colour: [u8; 3], alpha: u32) {
     ];
 }
 
-/// A ring of `radius` pixels around `centre`, with a faint disc inside.
-/// Exploits 4-way quadrant symmetry so `sqrt` runs at most once for up to
-/// four symmetric pixels, and skips `sqrt` completely inside the inner disc.
 fn draw_ring(frame: &mut Canvas<'_>, centre: (i32, i32), radius: f32, scale: f32, alpha: f32) {
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.0 {
@@ -376,7 +318,6 @@ fn draw_ring(frame: &mut Canvas<'_>, centre: (i32, i32), radius: f32, scale: f32
     }
 }
 
-/// How far a pixel centre is outside a rounded rectangle: negative inside.
 fn rounded_rect_distance(
     point: (f32, f32),
     centre: (f32, f32),
@@ -389,7 +330,6 @@ fn rounded_rect_distance(
     outside + qx.max(qy).min(0.0) - radius
 }
 
-/// `text`'s width at `size` pixels, and its ascent and descent.
 fn measure(font: &FontRef<'_>, text: &str, size: f32) -> (f32, f32, f32) {
     let scaled = font.as_scaled(PxScale::from(size));
     let width: f32 = text
@@ -399,9 +339,6 @@ fn measure(font: &FontRef<'_>, text: &str, size: f32) -> (f32, f32, f32) {
     (width, scaled.ascent(), scaled.descent())
 }
 
-/// Where the label goes in a frame of `frame` pixels: its box's top-left
-/// corner and size, and its text size, all in pixels. The text shrinks to
-/// fit a narrow frame, and the box keeps clear of the bottom edge.
 fn label_layout(
     frame: (u32, u32),
     text_width_at: impl Fn(f32) -> f32,
@@ -423,8 +360,6 @@ fn label_layout(
     ((left, top), (width, height), size)
 }
 
-/// Rasterizes the keystroke label pill and its glyphs once into a premultiplied
-/// RGBA sprite so subsequent frames only need a fast integer blit.
 fn rasterize_label(text: &str, frame_size: (u32, u32), scale: f32) -> Option<CachedLabel> {
     let font = cached_font()?;
     let ((left, top), (width, height), size) = label_layout(
@@ -536,7 +471,6 @@ fn rasterize_label(text: &str, frame_size: (u32, u32), scale: f32) -> Option<Cac
     })
 }
 
-/// Composites a cached premultiplied RGBA keystroke label onto `frame` at `alpha`.
 fn blit_cached_label(frame: &mut Canvas<'_>, label: &CachedLabel, alpha: f32) {
     let alpha_u32 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
     if alpha_u32 == 0 {
@@ -634,7 +568,6 @@ mod tests {
         assert!(ring_alpha(ms(499)).unwrap() > 0.0);
         assert_eq!(ring_alpha(ms(500)), None);
         assert_eq!(ring_alpha(Duration::from_secs(9)), None);
-        // It grows as it fades.
         assert_eq!(ring_radius(Duration::ZERO), RING_START);
         assert_eq!(ring_radius(ms(500)), RING_END);
         assert!(ring_radius(ms(250)) > RING_START);
@@ -663,22 +596,18 @@ mod tests {
         );
         let mut frame = black(80, 80);
         overlays.draw(&mut frame, start);
-        // On the ring, the line is drawn; the click itself gets the disc;
-        // well outside, nothing.
         let on_line = frame.get_pixel(40 + RING_START as u32, 40);
         assert!(on_line.0[0] > 200 && on_line.0[2] < 50, "{on_line:?}");
         let centre = frame.get_pixel(40, 40);
         assert!(centre.0[0] > 0 && centre.0[0] < on_line.0[0], "{centre:?}");
         assert_eq!(frame.get_pixel(2, 2), &BLACK);
 
-        // Halfway through, fainter and bigger.
         let mut half = black(80, 80);
         overlays.draw(&mut half, start + ms(250));
         let radius = ring_radius(ms(250)).round() as u32;
         let faded = half.get_pixel(40 + radius, 40);
         assert!(faded.0[0] < on_line.0[0] && faded.0[0] > 50, "{faded:?}");
 
-        // Gone after half a second, and not kept.
         let mut later = black(80, 80);
         overlays.draw(&mut later, start + ms(500));
         assert_eq!(changed(&later), 0);
@@ -738,7 +667,6 @@ mod tests {
         assert_eq!(overlays.label.as_ref().unwrap().text, "Ctrl Shift 4");
         let mut frame = black(400, 200);
         overlays.draw(&mut frame, start + ms(100));
-        // Drawn only in the bottom half, around the centre.
         let mut drawn = (u32::MAX, 0, u32::MAX, 0);
         for (x, y, pixel) in frame.enumerate_pixels() {
             if *pixel != BLACK {
@@ -755,14 +683,12 @@ mod tests {
         assert!(bottom < 200 - LABEL_MARGIN as u32 + 1, "bottom {bottom}");
         let middle = (left + right) / 2;
         assert!(middle.abs_diff(200) <= 2, "{left}..{right}");
-        // The text is white on the dark box.
         assert!(
             frame
                 .pixels()
                 .any(|pixel| pixel.0[0] > 240 && pixel.0[1] > 240 && pixel.0[2] > 240)
         );
 
-        // Still there 1.5 s after the last key; gone once faded.
         let mut held = black(400, 200);
         overlays.draw(&mut held, start + ms(100) + ms(1499));
         assert_eq!(changed(&held), changed(&frame));
@@ -782,7 +708,6 @@ mod tests {
 
     #[test]
     fn a_long_label_shrinks_to_fit_a_narrow_frame() {
-        // Text 10 px wide per pixel of size: 260 px at 26 px.
         let width_at = |size: f32| size * 10.0;
         let height_at = |size: f32| size * 1.2;
         let ((left, top), (width, height), size) =
@@ -796,10 +721,8 @@ mod tests {
         assert!(size < LABEL_TEXT);
         assert!(left >= 0.0 && left + width <= 200.0, "{left} + {width}");
 
-        // A frame too short for the margin keeps the label inside it.
         let ((_, top), _, _) = label_layout((1000, 40), width_at, height_at, 1.0);
         assert_eq!(top, 0.0);
-        // HiDPI: twice the pixels.
         let (_, _, size) = label_layout((4000, 2000), width_at, height_at, 2.0);
         assert_eq!(size, LABEL_TEXT * 2.0);
     }
@@ -859,7 +782,6 @@ mod tests {
                 pixel.0[3] = 255;
             }
         }
-        // Integer quantization of alpha introduces at most ±1 LSB difference.
         for (a, b) in fast.as_raw().iter().zip(reference.as_raw()) {
             assert!(a.abs_diff(*b) <= 1, "fast={a} ref={b}");
         }
@@ -883,7 +805,6 @@ mod tests {
         assert!(first_changed > 0);
         assert_eq!(overlays.cached_label.as_ref().unwrap().text, "A");
 
-        // Fading halfway should still draw the label at lower brightness.
         let mut fading = black(400, 200);
         overlays.draw(&mut fading, start + LABEL_HOLD + LABEL_FADE / 2);
         let peak_full = first.pixels().map(|p| p.0[0]).max().unwrap();
@@ -893,7 +814,6 @@ mod tests {
             "full={peak_full} fade={peak_fade}"
         );
 
-        // New text invalidates the cached sprite and widens the drawn label.
         overlays.add(
             vec![InputEvent {
                 at: start + ms(200),
@@ -937,7 +857,6 @@ mod tests {
         let bgra_data = [170, 80, 30, 255].repeat(320 * 180);
         let mut bgra = NativeFrame::from_raw(320, 180, ColorOrder::Bgra, bgra_data).unwrap();
 
-        // Mid-fade, so the label is blended at partial alpha too.
         let at = start + LABEL_HOLD + ms(100);
         rgba_overlays.apply(&mut rgba, Some((60, 50)), start + ms(100));
         assert!(bgra_overlays.apply_native(&mut bgra, Some((60, 50)), start + ms(100)));
@@ -945,8 +864,6 @@ mod tests {
         assert!(bgra_overlays.apply_native(&mut bgra, None, at));
         assert_eq!(bgra.into_rgba(), rgba);
 
-        // Once the ring and the label have faded, nothing is drawn and an
-        // unchanged frame may be reused.
         let mut faded =
             NativeFrame::from_raw(320, 180, ColorOrder::Bgra, vec![0; 320 * 180 * 4]).unwrap();
         let late = start + LABEL_HOLD + LABEL_FADE + ms(1);
