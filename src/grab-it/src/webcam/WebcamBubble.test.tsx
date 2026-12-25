@@ -7,6 +7,7 @@ import { startSegmenting } from "./background";
 import { SHAPE_OUTLINES, shapeOutline } from "./shapes";
 import { camera, fakeMedia, type FakeMedia } from "./testMedia";
 import { mockCommands } from "../test/mockCommands";
+import { pass, fakeTimersInEachTest } from "../test/fakeTimers";
 
 const SQUIRCLE: WebcamOptions = {
   shape: "squircle",
@@ -167,20 +168,23 @@ describe("WebcamBubble", () => {
     expect(calls.map((call) => call.cmd)).not.toContain("remember_cameras");
   });
 
-  it("takes the chosen shape, unmirrored when asked", () => {
+  it("takes the chosen shape, unmirrored when asked, and moves only the blob", () => {
     media = fakeMedia();
-    render(<WebcamBubble options={{ ...SQUIRCLE, shape: "pill", mirror: false }} />);
+    const { unmount } = render(<WebcamBubble options={{ ...SQUIRCLE, shape: "pill", mirror: false }} />);
     const bubble = screen.getByTestId("webcam");
     expect(bubble).toHaveClass("webcam-pill");
     expect(bubble).not.toHaveClass("webcam-mirrored");
     expect(document.getElementById("webcam-shape")).toHaveAttribute("d", SHAPE_OUTLINES.pill[0]);
     expect(document.querySelector("animate")).toBeNull();
-  });
+    unmount();
 
-  it("lets the blob drift", () => {
-    media = fakeMedia();
-    render(<WebcamBubble options={{ ...SQUIRCLE, shape: "blob" }} />);
+    const drifting = render(<WebcamBubble options={{ ...SQUIRCLE, shape: "blob" }} />);
     expect(document.querySelector("#webcam-shape animate")).toHaveAttribute("values", shapeOutline("blob").morph);
+    drifting.unmount();
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)" }));
+    render(<WebcamBubble options={{ ...SQUIRCLE, shape: "blob" }} />);
+    expect(document.querySelector("animate")).toBeNull();
+    vi.unstubAllGlobals();
   });
 
   it("waits with a pulse, and fades the video in once its picture has settled", async () => {
@@ -252,13 +256,16 @@ describe("WebcamBubble", () => {
     expect(fireEvent.mouseDown(screen.getByTestId("webcam"), { button: 0 })).toBe(false);
   });
 
-  it("stops the camera when it closes", async () => {
+  it("stops the camera when it closes, even one that opens after", async () => {
     media = fakeMedia();
     const { unmount } = render(<WebcamBubble options={SQUIRCLE} />);
     await waitFor(() => expect(screen.getByTestId("webcam")).toHaveAttribute("data-live", "true"));
     unmount();
     expect(media.stopped).toBe(1);
     expect(document.documentElement).not.toHaveClass("webcam-clear");
+
+    render(<WebcamBubble options={SQUIRCLE} />).unmount();
+    await waitFor(() => expect(media!.stopped).toBe(2));
   });
 });
 
@@ -276,6 +283,10 @@ function fakeContext(canvas?: HTMLCanvasElement) {
     createImageData: vi.fn((width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) })),
   };
   return context;
+}
+
+function fakeCanvas() {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => fakeContext() as unknown as CanvasRenderingContext2D);
 }
 
 type FrameCallbacks = {
@@ -399,9 +410,7 @@ describe("startSegmenting", () => {
 
   it("fails on a mask of the wrong size, and sends nothing more", async () => {
     frames = fakeFrames();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-      () => fakeContext() as unknown as CanvasRenderingContext2D,
-    );
+    fakeCanvas();
     const failed = vi.fn();
     const segment = vi.fn(() => Promise.resolve(new Uint8Array(4)));
     startSegmenting(document.createElement("video"), document.createElement("canvas"), {
@@ -417,12 +426,26 @@ describe("startSegmenting", () => {
     expect(frames.waiting()).toBe(0);
   });
 
+  it("fails when a frame cannot be read, and sends nothing", () => {
+    frames = fakeFrames();
+    const unreadable = fakeContext();
+    unreadable.getImageData.mockImplementation(() => {
+      throw new Error("tainted");
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(unreadable as unknown as CanvasRenderingContext2D);
+    const failed = vi.fn();
+    const segment = vi.fn();
+    startSegmenting(document.createElement("video"), document.createElement("canvas"), { onDrawn: vi.fn(), onFailed: failed, segment });
+    frames.next();
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(segment).not.toHaveBeenCalled();
+    expect(frames.waiting()).toBe(0);
+  });
+
   it("waits for the video's first frame with a picture", () => {
     frames = fakeFrames();
     Object.defineProperty(HTMLVideoElement.prototype, "videoWidth", { get: () => 0, configurable: true });
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-      () => fakeContext() as unknown as CanvasRenderingContext2D,
-    );
+    fakeCanvas();
     const segment = vi.fn(() => Promise.resolve(new Uint8Array(MASK_SIZE * MASK_SIZE)));
     startSegmenting(document.createElement("video"), document.createElement("canvas"), {
       onDrawn: vi.fn(),
@@ -435,9 +458,7 @@ describe("startSegmenting", () => {
   });
 
   it("falls back to animation frames where videos cannot call back per frame", () => {
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-      () => fakeContext() as unknown as CanvasRenderingContext2D,
-    );
+    fakeCanvas();
     const requested = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(5);
     const cancelled = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
     const stop = startSegmenting(document.createElement("video"), document.createElement("canvas"), {
@@ -452,6 +473,8 @@ describe("startSegmenting", () => {
 });
 
 describe("WebcamBubble with a background", () => {
+  fakeTimersInEachTest();
+
   let frames: ReturnType<typeof fakeFrames> | null = null;
 
   afterEach(() => {
@@ -461,9 +484,7 @@ describe("WebcamBubble with a background", () => {
 
   function segmenting(answer: () => ArrayBuffer | Promise<ArrayBuffer>) {
     frames = fakeFrames();
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-      () => fakeContext() as unknown as CanvasRenderingContext2D,
-    );
+    fakeCanvas();
     const sent: unknown[] = [];
     mockCommands(
       {
@@ -479,8 +500,6 @@ describe("WebcamBubble with a background", () => {
 
   const mask = () => new Uint8Array(MASK_SIZE * MASK_SIZE).fill(255).buffer;
 
-  const settle = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
-
   it("keeps the pulse until the first mask is drawn, then blurs the room", async () => {
     const sent = segmenting(mask);
     media = fakeMedia();
@@ -488,7 +507,7 @@ describe("WebcamBubble with a background", () => {
     const bubble = screen.getByTestId("webcam");
     await waitFor(() => expect(bubble).toHaveAttribute("data-live", "true"));
     fireEvent.playing(container.querySelector("video.webcam-video")!);
-    await act(() => settle(250));
+    await pass(250);
     expect(bubble).toHaveAttribute("data-shown", "false");
     expect(container.querySelector(".webcam-waiting")).not.toBeNull();
 
@@ -517,10 +536,8 @@ describe("WebcamBubble with a background", () => {
     act(() => frames!.next());
     act(() => frames!.next());
     expect(sent).toHaveLength(1);
-    await act(async () => {
-      reply(mask());
-      await settle(0);
-    });
+    reply(mask());
+    await pass(0);
     act(() => frames!.next());
     await waitFor(() => expect(sent).toHaveLength(2));
   });

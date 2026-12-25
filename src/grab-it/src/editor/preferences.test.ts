@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canSaveFavorite, DEFAULT_CHOICES, fromPreferences, parseBackdropPresets, parseFavoriteColors, toPreferences } from "./preferences";
+import { canSaveFavorite, DEFAULT_CHOICES, fromPreferences, parseBackdropPresets, parseFavoriteColors, presetName, toPreferences } from "./preferences";
 
 describe("editor preferences", () => {
   it("falls back to today's defaults when nothing is stored", () => {
@@ -100,6 +100,7 @@ describe("editor preferences", () => {
     const backdrop = { fill: "mesh-bloom", padding: 48, radius: 36, shadow: true, shadowSize: 70, aspect: "16:9" as const };
     const choices = { ...DEFAULT_CHOICES, backdrop };
     expect(toPreferences(choices).backdrop).toEqual(backdrop);
+    expect(toPreferences(DEFAULT_CHOICES)).not.toHaveProperty("backdrop");
     expect(fromPreferences(toPreferences(choices)).backdrop).toEqual(backdrop);
     expect(fromPreferences({ backdrop: { ...backdrop, radius: 500 } }).backdrop?.radius).toBe(80);
     expect(fromPreferences({ color: "#0090ff", backdrop: { fill: "ocean" } })).toEqual({
@@ -108,13 +109,12 @@ describe("editor preferences", () => {
     });
   });
 
-  it("reads auto-apply but never writes it", () => {
-    const backdrop = { fill: "ocean", padding: 64, radius: 36, shadow: true };
-    expect(fromPreferences({ autoBackdrop: true, backdrop }).autoBackdrop).toBe(true);
-    expect(fromPreferences({ autoBackdrop: "yes" as unknown as boolean }).autoBackdrop).toBeUndefined();
-    expect(toPreferences({ ...DEFAULT_CHOICES, backdrop, autoBackdrop: true })).not.toHaveProperty("autoBackdrop");
-    expect(toPreferences(DEFAULT_CHOICES)).not.toHaveProperty("backdrop");
+  it.each(["autoBackdrop", "showPointer"] as const)("reads %s from Settings but never writes it", (setting) => {
+    expect(fromPreferences({ [setting]: true })[setting]).toBe(true);
+    expect(fromPreferences({ [setting]: "yes" })[setting]).toBeUndefined();
+    expect(toPreferences({ ...DEFAULT_CHOICES, [setting]: true })).not.toHaveProperty(setting);
   });
+
   it("reads backdrop presets, each checked like a sidecar's backdrop, but never writes them", () => {
     const backdrop = { fill: "ocean", padding: 64, radius: 36, shadow: true };
     const stored = [
@@ -139,7 +139,14 @@ describe("editor preferences", () => {
   it("keeps at most 24 backdrop presets", () => {
     const backdrop = { fill: "ocean", padding: 64, radius: 36, shadow: true };
     const stored = Array.from({ length: 30 }, (_, i) => ({ id: `p${i}`, name: `Preset ${i}`, backdrop }));
-    expect(parseBackdropPresets(stored)).toHaveLength(24);
+    expect(parseBackdropPresets(stored)).toEqual(stored.slice(0, 24));
+  });
+
+  it("names a new preset one past those there are, skipping a name in use", () => {
+    const named = (...names: string[]) => names.map((name) => ({ id: name, name, backdrop: { fill: "ocean", padding: 64, radius: 36, shadow: true } }));
+    expect(presetName([])).toBe("Preset 1");
+    expect(presetName(named("House", "Docs"))).toBe("Preset 3");
+    expect(presetName(named("Preset 2", "Preset 3"))).toBe("Preset 4");
   });
 
   it("reads favourite colours, lower-cased and each once, but never writes them", () => {

@@ -1,35 +1,64 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import App from "./App";
 import { routeFromHash } from "./routes";
-import { mockCommands } from "./test/mockCommands";
+import { mockCommands, type CommandResult } from "./test/mockCommands";
 import { testSettings } from "./test/settingsFixture";
 
+const BAR_STATUS: CommandResult<"record_bar_status"> = {
+  phase: "recording",
+  countdownEndsAt: null,
+  startedAt: 0,
+  pausedMs: 0,
+  pausedAt: null,
+  maxSeconds: null,
+  format: "mp4",
+  microphone: null,
+  system: null,
+  webcam: false,
+};
+
 describe("App", () => {
-  it("renders the Grab-it heading", () => {
-    render(<App route="home" />);
-    expect(screen.getByRole("heading", { name: "Grab-it" })).toBeInTheDocument();
-  });
-
-  it("renders the Settings window for the settings route", async () => {
-    mockCommands({ get_settings: () => testSettings() }, { otherwise: () => testSettings() });
-    render(<App route="settings" />);
-    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(await screen.findByDisplayValue("/home/me/Pictures/Grab-it")).toBeInTheDocument();
-  });
-
-  it("renders the recorded area's outline for the recordframe route", async () => {
-    const calls = mockCommands({}, { shouldMockEvents: true, otherwise: () => null });
-    const asked = () => calls.map((call) => call.cmd);
-    render(<App route="recordframe" />);
-    expect(screen.getByTestId("recordframe")).toBeInTheDocument();
-    expect(screen.getAllByTestId("recordframe-corner")).toHaveLength(4);
-    await waitFor(() => expect(asked()).toContain("record_bar_status"));
+  it.each([
+    ["app", "nav.sidebar"],
+    ["hub", "main.hub"],
+    ["settings", "main.settings"],
+    ["overlay", "[data-testid=overlay]"],
+    ["library", "main.library"],
+    ["quick", "[data-testid=quick]"],
+    ["pin", "[data-testid=pin]"],
+    ["welcome", "main.welcome"],
+    ["webcam", "[data-testid=webcam]"],
+    ["recordbar", "[data-testid=recordbar]"],
+    ["recordframe", "[data-testid=recordframe]"],
+    ["stepsbar", "main.stepsbar"],
+    ["scrollbar", "[data-testid=scrollbar]"],
+    ["timerbar", "main.timerbar"],
+    ["home", "main.home"],
+  ] as const)("shows the %s window for its route", async (route, window) => {
+    mockCommands(
+      {
+        get_settings: () => testSettings(),
+        library_filter_options: () => ({ apps: [], tags: [], categories: [] }),
+        library_list: () => ({ shots: [], offset: 0, total: 0 }),
+        ocr_status: () => ({ state: "idle" }),
+        ai_status: () => ({ state: "idle", done: 0, total: 0, error: null, provider: "endpoint", current: null }),
+        record_bar_status: () => BAR_STATUS,
+      },
+      { shouldMockEvents: true, otherwise: () => null },
+    );
+    const { container } = render(<App route={route} />);
+    await waitFor(() => expect(container.querySelector(window)).toBeInTheDocument());
   });
 });
 
 describe("routeFromHash", () => {
   it.each([
+    ["#/app/settings", "app"],
+    ["#/hub", "hub"],
+    ["#/stepsbar", "stepsbar"],
+    ["#/scrollbar", "scrollbar"],
+    ["#/timerbar?ends=1700000010000", "timerbar"],
     ["#/settings", "settings"],
     ["#/overlay", "overlay"],
     ["#/editor", "editor"],

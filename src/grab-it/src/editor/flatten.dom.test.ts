@@ -155,20 +155,22 @@ describe("flatten", () => {
     expect(blurArea({ x: 500, y: 0, width: 100, height: 100 }, { width: 400, height: 300 })).toEqual({ x: 0, y: 0, width: 400, height: 300 });
   });
 
-  it("picks PNG or JPG from the file name", () => {
-    expect(exportTarget("/tmp/a.JPG")).toEqual({ path: "/tmp/a.JPG", format: "jpg" });
-    expect(exportTarget("/tmp/a.jpeg")).toEqual({ path: "/tmp/a.jpeg", format: "jpg" });
-    expect(exportTarget("/tmp/a.png")).toEqual({ path: "/tmp/a.png", format: "png" });
-    expect(exportTarget("/tmp/a")).toEqual({ path: "/tmp/a.png", format: "png" });
+  it.each([
+    ["a.png", "png"],
+    ["a.JPG", "jpg"],
+    ["a.jpeg", "jpg"],
+    ["a.webp", "webp"],
+    ["a.GIF", "gif"],
+    ["a.tif", "tiff"],
+    ["a.TIFF", "tiff"],
+    ["a.bmp", "bmp"],
+    ["a.Pdf", "pdf"],
+  ])("exports %s as %s, keeping the name as typed", (name, format) => {
+    expect(exportTarget(`/tmp/${name}`)).toEqual({ path: `/tmp/${name}`, format });
   });
 
-  it("picks WebP, GIF, TIFF, BMP or PDF from the file name, whatever its case", () => {
-    expect(exportTarget("/tmp/a.webp")).toEqual({ path: "/tmp/a.webp", format: "webp" });
-    expect(exportTarget("/tmp/a.GIF")).toEqual({ path: "/tmp/a.GIF", format: "gif" });
-    expect(exportTarget("/tmp/a.tif")).toEqual({ path: "/tmp/a.tif", format: "tiff" });
-    expect(exportTarget("/tmp/a.TIFF")).toEqual({ path: "/tmp/a.TIFF", format: "tiff" });
-    expect(exportTarget("/tmp/a.bmp")).toEqual({ path: "/tmp/a.bmp", format: "bmp" });
-    expect(exportTarget("/tmp/a.Pdf")).toEqual({ path: "/tmp/a.Pdf", format: "pdf" });
+  it("saves a file name without a known ending as PNG", () => {
+    expect(exportTarget("/tmp/a")).toEqual({ path: "/tmp/a.png", format: "png" });
     expect(exportTarget("/tmp/a.heic")).toEqual({ path: "/tmp/a.heic.png", format: "png" });
   });
 
@@ -190,13 +192,6 @@ describe("backdrop", () => {
   it("grows the output by the padding on every side", () => {
     expect(backdropLayout(size, backdrop)).toMatchObject({ width: 528, height: 428, x: 64, y: 64, radius: 12 });
     expect(backdropLayout(size, { ...backdrop, padding: 0 })).toMatchObject({ width: 400, height: 300, x: 0, y: 0 });
-  });
-
-  it("lays out the cropped size, not the whole capture", () => {
-    expect(backdropLayout({ width: 100, height: 50 }, { ...backdrop, padding: 20 })).toMatchObject({ width: 140, height: 90, x: 20, y: 20 });
-  });
-
-  it("keeps padding to whole pixels so the capture is not resampled", () => {
     expect(backdropLayout(size, { ...backdrop, padding: 10.6 })).toMatchObject({ width: 422, x: 11, y: 11 });
   });
 
@@ -207,6 +202,7 @@ describe("backdrop", () => {
   it("casts a shadow only when asked, scaled to the capture", () => {
     expect(backdropLayout(size, { ...backdrop, shadow: false }).shadow).toBeNull();
     expect(backdropLayout(size, backdrop).shadow).toEqual({ blur: 18, offsetY: 6, opacity: 0.35 });
+    expect(backdropLayout(size, { ...backdrop, shadowSize: 50, shadowStrength: 35 }).shadow).toEqual({ blur: 18, offsetY: 6, opacity: 0.35 });
     expect(backdropLayout({ width: 40, height: 40 }, backdrop).shadow?.blur).toBe(12);
   });
 
@@ -253,12 +249,6 @@ describe("backdrop shape", () => {
     expect(backdropLayout(size, { ...backdrop, aspect: "9:16" })).toMatchObject({ width: 528, height: 939, x: 64, y: 320 });
     expect(backdropLayout({ width: 100, height: 400 }, { ...backdrop, padding: 0, aspect: "16:9" })).toMatchObject({ width: 711, height: 400, x: 306, y: 0 });
     expect(backdropLayout({ width: 400, height: 100 }, { ...backdrop, padding: 0, aspect: "1:1" })).toMatchObject({ width: 400, height: 400, x: 0, y: 150 });
-  });
-
-  it("gives old shadow-on sidecars the shadow they always had", () => {
-    const old = { fill: "ocean", padding: 64, radius: 12, shadow: true };
-    expect(backdropLayout(size, old).shadow).toEqual({ blur: 18, offsetY: 6, opacity: 0.35 });
-    expect(backdropLayout(size, { ...old, shadowSize: 50, shadowStrength: 35 }).shadow).toEqual({ blur: 18, offsetY: 6, opacity: 0.35 });
   });
 
   it("sizes and strengthens the shadow from its sliders", () => {
@@ -563,12 +553,6 @@ describe("oriented and resized export", () => {
     expect(calls).toContainEqual(["drawImage", 0, 0, 200, 250]);
   });
 
-  it("renders the whole grown canvas, images included", async () => {
-    const grown = await run({ crop: { x: 0, y: 0, width: 800, height: 300 } });
-    expect(grown.areas).toEqual([{ x: 0, y: 0, width: 800, height: 300, pixelRatio: 1 }]);
-    expect(grown.encoded).toEqual([{ width: 800, height: 300, mime: "image/png" }]);
-  });
-
   it("renders a grown canvas without a crop, and frames it whole", async () => {
     const canvas = { x: 0, y: 0, width: 800, height: 300 };
     const plain = await run({ crop: null }, "png", { canvas });
@@ -580,11 +564,8 @@ describe("oriented and resized export", () => {
     expect(framed.calls.filter((call) => call[0] === "fill")).toEqual([]);
   });
 
-  it("enlarges by a percentage", async () => {
+  it("enlarges by a percentage, and leaves the output alone at 100%", async () => {
     expect((await run({ crop: null, scale: 1.5 })).encoded[0]).toMatchObject({ width: 600, height: 450 });
-  });
-
-  it("leaves the output alone at 100%", () => {
     const source = document.createElement("canvas");
     expect(resample(source, 1)).toBe(source);
   });
@@ -707,7 +688,6 @@ describe("balanced backdrop", () => {
     expect(backdropLayout(size, backdrop)).toMatchObject(even);
   });
 });
-
 
 describe("magnify lenses in exports", () => {
   const lens: MagnifyShape = { id: "m", type: "magnify", x: 200, y: 100, width: 120, height: 120,

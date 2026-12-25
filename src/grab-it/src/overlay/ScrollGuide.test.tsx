@@ -1,8 +1,9 @@
-import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import ScrollGuide, { SCROLL_DOCS_URL } from "./ScrollGuide";
-import { useAccessibility } from "./useAccessibility";
+import ScrollGuide from "./ScrollGuide";
+import { RECHECK_MS, useAccessibility } from "./useAccessibility";
+import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
 import { mockCommands } from "../test/mockCommands";
 
 type Props = Parameters<typeof ScrollGuide>[0];
@@ -39,15 +40,10 @@ function points() {
 }
 
 describe("ScrollGuide", () => {
-  it("has a header that says Esc cancels", () => {
+  it("shows three steps with only the first current, and that Esc cancels", () => {
     guide();
     expect(screen.getByRole("heading", { name: "Scrolling capture" })).toBeInTheDocument();
-    expect(screen.getByText("Esc")).toBeInTheDocument();
-    expect(screen.getByText(/to cancel/)).toBeInTheDocument();
-  });
-
-  it("shows only the first step as current, with what to do", () => {
-    guide();
+    expect(screen.getByText("Esc").parentElement).toHaveTextContent("Esc to cancel");
     const list = steps();
     expect(list).toHaveLength(3);
     expect(list.filter((step) => step.getAttribute("aria-current") === "step")).toEqual([list[0]]);
@@ -56,6 +52,7 @@ describe("ScrollGuide", () => {
     expect(list[1]).not.toHaveTextContent("Fixed headers and sidebars are fine.");
     expect(list[1]).toHaveAttribute("data-state", "next");
     expect(list[2]).toHaveAttribute("data-state", "next");
+    expect(list.map((step) => within(step).queryByText("optional") !== null)).toEqual([false, true, false]);
   });
 
   it("ticks the first step once an area is held, and makes trimming current", () => {
@@ -70,12 +67,6 @@ describe("ScrollGuide", () => {
     expect(list[2]).not.toHaveAttribute("aria-current");
   });
 
-  it("tags trimming as optional", () => {
-    guide();
-    expect(within(steps()[1]).getByText("optional")).toBeInTheDocument();
-    expect(within(steps()[0]).queryByText("optional")).not.toBeInTheDocument();
-  });
-
   it("offers Grab-it and Me as cards that say when to pick each", () => {
     guide();
     const group = screen.getByRole("radiogroup", { name: "Who scrolls?" });
@@ -83,6 +74,7 @@ describe("ScrollGuide", () => {
     const me = within(group).getByRole("radio", { name: "Me" });
     expect(auto).toBeChecked();
     expect(me).not.toBeChecked();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(auto).toHaveAccessibleDescription("Hands-free. Best for most pages.");
     expect(me).toHaveAccessibleDescription("For pages that load more as you scroll, or apps Grab-it can't scroll.");
   });
@@ -93,24 +85,30 @@ describe("ScrollGuide", () => {
     expect(onByHand).toHaveBeenCalledWith(true);
   });
 
-  it("lists what happens when Grab-it scrolls", () => {
-    guide();
+  it.each([
+    {
+      who: "Grab-it",
+      byHand: false,
+      what: [
+        "Starts from what's on screen now and scrolls down. Not at the top? Press Esc, scroll up, and start again.",
+        "Hands off the mouse and trackpad. Moving them hands scrolling to you.",
+        "Stops at the end and saves on its own.",
+      ],
+    },
+    {
+      who: "Me",
+      byHand: true,
+      what: [
+        "Starts from what's on screen now.",
+        "Scroll at a steady pace. If the bar says you went too fast, scroll back a little.",
+        "Choose Finish on the bar at the top of the screen when you reach the end.",
+      ],
+    },
+  ])("lists what happens with $who chosen", ({ who, byHand, what }) => {
+    guide({ byHand });
+    expect(screen.getByRole("radio", { name: who })).toBeChecked();
     expect(screen.getByRole("region", { name: "What happens" })).toBeInTheDocument();
-    expect(points()).toEqual([
-      "Starts from what's on screen now and scrolls down. Not at the top? Press Esc, scroll up, and start again.",
-      "Hands off the mouse and trackpad. Moving them hands scrolling to you.",
-      "Stops at the end and saves on its own.",
-    ]);
-  });
-
-  it("lists what happens when the user scrolls", () => {
-    guide({ byHand: true });
-    expect(screen.getByRole("radio", { name: "Me" })).toBeChecked();
-    expect(points()).toEqual([
-      "Starts from what's on screen now.",
-      "Scroll at a steady pace. If the bar says you went too fast, scroll back a little.",
-      "Choose Finish on the bar at the top of the screen when you reach the end.",
-    ]);
+    expect(points()).toEqual(what);
   });
 
   it("keeps room for either list, so the cards do not move", () => {
@@ -129,25 +127,23 @@ describe("ScrollGuide", () => {
   it("links to the docs page through the overlay, which cancels first", async () => {
     const { onDocs } = guide();
     const link = screen.getByRole("link", { name: "How scrolling capture works" });
-    expect(link).toHaveAttribute("href", SCROLL_DOCS_URL);
-    expect(SCROLL_DOCS_URL).toBe("https://kerwincarpede.github.io/grab-it/capture/scrolling/");
+    expect(link).toHaveAttribute("href", "https://kerwincarpede.github.io/grab-it/capture/scrolling/");
     await userEvent.click(link);
     expect(onDocs).toHaveBeenCalledTimes(1);
   });
 
   it("starts scrolling only once an area is held", async () => {
-    const waiting = guide();
+    const given = props();
+    const { rerender } = render(<ScrollGuide {...given} />);
     const start = screen.getByRole("button", { name: /Start scrolling/ });
     expect(start).toBeDisabled();
     expect(within(start).getByText("Enter")).toBeInTheDocument();
     await userEvent.click(start);
-    expect(waiting.onStart).not.toHaveBeenCalled();
-  });
+    expect(given.onStart).not.toHaveBeenCalled();
 
-  it("starts the held area from Start scrolling", async () => {
-    const { onStart } = guide({ stage: "adjust" });
-    await userEvent.click(screen.getByRole("button", { name: /Start scrolling/ }));
-    expect(onStart).toHaveBeenCalledTimes(1);
+    rerender(<ScrollGuide {...given} stage="adjust" />);
+    await userEvent.click(start);
+    expect(given.onStart).toHaveBeenCalledTimes(1);
   });
 
   it("shows a banner with Open Settings when Accessibility is off, and the user scrolls", async () => {
@@ -165,20 +161,49 @@ describe("ScrollGuide", () => {
     await userEvent.click(within(banner).getByRole("button", { name: "Open Settings" }));
     expect(calls.map(({ cmd }) => cmd)).toContain("accessibility_open_settings");
   });
+});
 
-  it("has no banner while Accessibility is allowed", () => {
-    guide();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Open Settings" })).not.toBeInTheDocument();
-  });
+describe("useAccessibility", () => {
+  fakeTimersInEachTest();
 
-  it("asks for Accessibility without prompting, only in Scroll", async () => {
+  it("asks without prompting, only in Scroll", async () => {
     const calls = mockCommands({ accessibility_status: () => false });
     const { result, rerender } = renderHook(({ on }) => useAccessibility(on), { initialProps: { on: false } });
+    await pass(RECHECK_MS);
     expect(result.current).toBeNull();
     expect(calls).toHaveLength(0);
     rerender({ on: true });
-    await waitFor(() => expect(result.current).toBe(false));
+    await pass(0);
+    expect(result.current).toBe(false);
     expect(calls.map(({ cmd }) => cmd)).toEqual(["accessibility_status"]);
+  });
+
+  it("asks again every second and on focus until it is allowed", async () => {
+    let allowed = false;
+    const calls = mockCommands({ accessibility_status: () => allowed });
+    const { result } = renderHook(() => useAccessibility(true));
+    await pass(0);
+    await pass(RECHECK_MS);
+    expect(calls).toHaveLength(2);
+    expect(result.current).toBe(false);
+
+    allowed = true;
+    act(() => window.dispatchEvent(new Event("focus")));
+    await pass(0);
+    expect(result.current).toBe(true);
+    expect(calls).toHaveLength(3);
+    await pass(5 * RECHECK_MS);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("scrolls for the user when the check itself fails", async () => {
+    mockCommands({
+      accessibility_status: () => {
+        throw new Error("no such command");
+      },
+    });
+    const { result } = renderHook(() => useAccessibility(true));
+    await pass(0);
+    expect(result.current).toBe(true);
   });
 });

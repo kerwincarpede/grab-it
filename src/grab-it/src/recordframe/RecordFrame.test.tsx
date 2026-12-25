@@ -1,8 +1,10 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordFrame from "./RecordFrame";
 import { frameOptions, type FrameOptions } from "./api";
-import type { BarStatus } from "../recordbar/api";
+import { RECORD_BAR_EVENT, type BarStatus } from "../recordbar/api";
+import { mockCommands } from "../test/mockCommands";
 
 const RECORDING: BarStatus = {
   phase: "recording",
@@ -30,6 +32,11 @@ const options = (shape: FrameOptions["shape"], isProtected = false): FrameOption
   protected: isProtected,
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+  window.location.hash = "";
+});
+
 describe("frameOptions", () => {
   it("reads the shape, the margin and the protection from the hash", () => {
     expect(frameOptions("#/recordframe?shape=window&margin=7.5&protected=1")).toEqual({
@@ -51,39 +58,21 @@ describe("frameOptions", () => {
 });
 
 describe("RecordFrame", () => {
-  it("draws a dashed edge and four brackets around a region", () => {
-    render(<RecordFrame options={options("region")} status={RECORDING} />);
+  it.each([
+    { what: "a region with a dashed edge", shown: options("region"), rounded: "false", bracketAt: "3px", edges: 1 },
+    { what: "a window left out of the recording with a rounded edge", shown: options("window", true), rounded: "true", bracketAt: "3px", edges: 1 },
+    { what: "a recorded window with a square edge", shown: options("window"), rounded: "false", bracketAt: "3px", edges: 1 },
+    { what: "a whole display with no edge", shown: options("screen", true), rounded: "false", bracketAt: "0px", edges: 0 },
+  ])("marks $what and four brackets", ({ shown, rounded, bracketAt, edges }) => {
+    render(<RecordFrame options={shown} status={RECORDING} />);
     const frame = screen.getByTestId("recordframe");
-    expect(frame).toHaveAttribute("data-shape", "region");
-    expect(frame.style.getPropertyValue("--rf-margin")).toBe("6px");
-    expect(frame.style.getPropertyValue("--rf-bracket-at")).toBe("3px");
-    expect(screen.getByTestId("recordframe-edge")).toBeInTheDocument();
+    expect(frame).toHaveAttribute("data-shape", shown.shape);
+    expect(frame).toHaveAttribute("data-rounded", rounded);
+    expect(frame.style.getPropertyValue("--rf-margin")).toBe(`${shown.margin}px`);
+    expect(frame.style.getPropertyValue("--rf-bracket-at")).toBe(bracketAt);
+    expect(screen.queryAllByTestId("recordframe-edge")).toHaveLength(edges);
     expect(screen.getAllByTestId("recordframe-corner")).toHaveLength(4);
     expect(screen.queryByTestId("recordframe-count")).not.toBeInTheDocument();
-  });
-
-  it("rounds a window's outline where the window is left out of the recording", () => {
-    render(<RecordFrame options={options("window", true)} status={RECORDING} />);
-    expect(screen.getByTestId("recordframe")).toHaveAttribute("data-shape", "window");
-    expect(screen.getByTestId("recordframe")).toHaveAttribute("data-rounded", "true");
-    expect(screen.getByTestId("recordframe-edge")).toBeInTheDocument();
-  });
-
-  it("keeps a window's outline square where it would be recorded, so no arc bends into the area", () => {
-    render(<RecordFrame options={options("window")} status={RECORDING} />);
-    const frame = screen.getByTestId("recordframe");
-    expect(frame).toHaveAttribute("data-shape", "window");
-    expect(frame).toHaveAttribute("data-rounded", "false");
-    expect(frame.style.getPropertyValue("--rf-bracket-at")).toBe("3px");
-    expect(screen.getByTestId("recordframe-edge")).toBeInTheDocument();
-    expect(screen.getAllByTestId("recordframe-corner")).toHaveLength(4);
-  });
-
-  it("marks a whole display with brackets in its corners only", () => {
-    render(<RecordFrame options={options("screen", true)} status={RECORDING} />);
-    expect(screen.queryByTestId("recordframe-edge")).not.toBeInTheDocument();
-    expect(screen.getAllByTestId("recordframe-corner")).toHaveLength(4);
-    expect(screen.getByTestId("recordframe").style.getPropertyValue("--rf-bracket-at")).toBe("0px");
   });
 
   it("keeps a display's brackets out of a recording that would show them", () => {
@@ -93,13 +82,27 @@ describe("RecordFrame", () => {
     expect(screen.queryByTestId("recordframe-corner")).not.toBeInTheDocument();
   });
 
-  it("shows the countdown's big number in the middle", () => {
+  it("counts down in the middle, and drops the number as the countdown runs out", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     render(<RecordFrame options={options("region")} status={countdown()} />);
-    expect(screen.getByTestId("recordframe-count")).toHaveTextContent("3");
+    const count = () => screen.queryByTestId("recordframe-count");
+    expect(count()).toHaveTextContent("3");
+    act(() => void vi.advanceTimersByTime(1_000));
+    expect(count()).toHaveTextContent("2");
+    act(() => void vi.advanceTimersByTime(1_500));
+    expect(count()).not.toBeInTheDocument();
   });
 
-  it("drops the number once the countdown has run out", () => {
-    render(<RecordFrame options={options("region")} status={countdown(-100)} />);
+  it("follows what the backend says the recording is doing, from when it opens", async () => {
+    window.location.hash = "#/recordframe?shape=screen&margin=0&protected=0";
+    mockCommands({ record_bar_status: () => countdown() }, { shouldMockEvents: true });
+    const { unmount } = render(<RecordFrame />);
+    expect(await screen.findByTestId("recordframe-count")).toHaveTextContent("3");
+    await act(() => emit(RECORD_BAR_EVENT, RECORDING));
     expect(screen.queryByTestId("recordframe-count")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("recordframe-corner")).not.toBeInTheDocument();
+    unmount();
+    expect(document.documentElement).not.toHaveClass("recordframe-clear");
   });
+
 });

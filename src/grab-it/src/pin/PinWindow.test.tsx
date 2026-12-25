@@ -1,25 +1,37 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { mockWindows } from "@tauri-apps/api/mocks";
+import { beforeEach, describe, expect, it } from "vitest";
 import PinWindow from "./PinWindow";
 import { clampOpacity, MIN_OPACITY, wheelFactor, wheelOpacity, ZOOM_STEP } from "./api";
-import { mockCommands, type CommandCall } from "../test/mockCommands";
+import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
+import { mockCommands, type CommandCall, type CommandName } from "../test/mockCommands";
+
+fakeTimersInEachTest();
+let user: UserEvent;
+beforeEach(() => {
+  user = userEvent.setup({ delay: null });
+});
 
 interface Backend {
   calls: CommandCall[];
 }
 
-function mockBackend(editable = true): Backend {
+function mockBackend({ editable = true, failing }: { editable?: boolean; failing?: CommandName } = {}): Backend {
+  const answer = <T,>(cmd: CommandName, value: T) => () => {
+    if (cmd === failing) throw `${cmd} failed`;
+    return value;
+  };
   const calls = mockCommands(
     {
-      pin_info: () => ({ width: 900, height: 520, editable }),
-      pin_image: () => new ArrayBuffer(4),
-      pin_zoom: () => null,
-      pin_lock: () => null,
-      pin_nudge: () => null,
-      pin_copy: () => null,
-      pin_edit: () => null,
-      pin_close: () => null,
+      pin_info: answer("pin_info", { width: 900, height: 520, editable }),
+      pin_image: answer("pin_image", new ArrayBuffer(4)),
+      pin_zoom: answer("pin_zoom", null),
+      pin_lock: answer("pin_lock", null),
+      pin_nudge: answer("pin_nudge", null),
+      pin_copy: answer("pin_copy", null),
+      pin_edit: answer("pin_edit", null),
+      pin_close: answer("pin_close", null),
     },
     { otherwise: () => null },
   );
@@ -30,43 +42,65 @@ const commands = (backend: Backend) =>
   backend.calls.map((call) => call.cmd).filter((cmd) => cmd !== "pin_info" && cmd !== "pin_image");
 
 describe("PinWindow", () => {
-  it("offers Copy, Annotate, resizing and Close", async () => {
-    mockBackend();
+  it("opens a capture in the editor from Annotate", async () => {
+    const backend = mockBackend();
     render(<PinWindow />);
-    expect(await screen.findByRole("button", { name: "Annotate" })).toBeInTheDocument();
-    for (const name of ["Copy", "Smaller", "Larger", "Lock", "Close"]) {
-      expect(screen.getByRole("button", { name })).toBeInTheDocument();
-    }
+    await user.click(await screen.findByRole("button", { name: "Annotate" }));
+    expect(commands(backend)).toEqual(["pin_edit"]);
   });
 
   it("hides Annotate for an image pinned from the editor", async () => {
-    const backend = mockBackend(false);
+    const backend = mockBackend({ editable: false });
     render(<PinWindow />);
     await waitFor(() => expect(backend.calls.map((call) => call.cmd)).toContain("pin_info"));
-    await screen.findByRole("button", { name: "Copy" });
+    await pass(0);
+    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Annotate" })).not.toBeInTheDocument();
   });
 
-  it("copies and says so", async () => {
+  it("copies from its button and with Ctrl+C, and says so for a moment", async () => {
     const backend = mockBackend();
     render(<PinWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Copied");
-    expect(commands(backend)).toEqual(["pin_copy"]);
+    await pass(1600);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "c", ctrlKey: true });
+    expect(await screen.findByRole("status")).toHaveTextContent("Copied");
+    expect(commands(backend)).toEqual(["pin_copy", "pin_copy"]);
+  });
+
+  it.each([
+    ["Copy", "pin_copy"],
+    ["Larger", "pin_zoom"],
+    ["Lock", "pin_lock"],
+    ["Annotate", "pin_edit"],
+  ] as const)("says why %s failed", async (name, failing) => {
+    mockBackend({ failing });
+    render(<PinWindow />);
+    await user.click(await screen.findByRole("button", { name }));
+    expect(await screen.findByRole("status")).toHaveTextContent(`${failing} failed`);
+  });
+
+  it("says why the pinned image could not be read", async () => {
+    mockBackend({ failing: "pin_image" });
+    render(<PinWindow />);
+    expect(await screen.findByRole("status")).toHaveTextContent("pin_image failed");
   });
 
   it("resizes with the buttons, the keyboard and the wheel", async () => {
     const backend = mockBackend();
     render(<PinWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Larger" }));
+    await user.click(screen.getByRole("button", { name: "Larger" }));
+    await user.click(screen.getByRole("button", { name: "Smaller" }));
+    fireEvent.keyDown(window, { key: "+" });
     fireEvent.keyDown(window, { key: "-" });
     fireEvent.wheel(window, { deltaY: -120 });
 
-    await waitFor(() => expect(commands(backend)).toHaveLength(3));
     const factors = backend.calls
       .filter((call) => call.cmd === "pin_zoom")
       .map((call) => (call.payload as { factor: number }).factor);
-    expect(factors).toEqual([ZOOM_STEP, 1 / ZOOM_STEP, ZOOM_STEP]);
+    expect(factors).toEqual([ZOOM_STEP, 1 / ZOOM_STEP, ZOOM_STEP, 1 / ZOOM_STEP, ZOOM_STEP]);
   });
 
   it("fades with the slider and Ctrl/⌘ + wheel, leaving plain wheel to resize", async () => {
@@ -99,7 +133,7 @@ describe("PinWindow", () => {
   it("locks the pin and says how to unlock it", async () => {
     const backend = mockBackend();
     render(<PinWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Lock" }));
+    await user.click(await screen.findByRole("button", { name: "Lock" }));
     expect(await screen.findByRole("status")).toHaveTextContent("tray menu");
     expect(commands(backend)).toEqual(["pin_lock"]);
   });
@@ -132,15 +166,40 @@ describe("PinWindow", () => {
     expect(commands(backend)).not.toContain("pin_nudge");
   });
 
-  it("closes on Escape and on a double-click, once", async () => {
+  it.each<[string, () => void]>([
+    ["Escape", () => fireEvent.keyDown(window, { key: "Escape" })],
+    ["a double-click", () => fireEvent.doubleClick(screen.getByTestId("pin"))],
+    ["Close", () => fireEvent.click(screen.getByRole("button", { name: "Close" }))],
+  ])("closes once with %s", async (_with, close) => {
     const backend = mockBackend();
     render(<PinWindow />);
-    await screen.findByRole("button", { name: "Close" });
+    close();
+    close();
+    await pass(0);
+    expect(commands(backend)).toEqual(["pin_close"]);
+  });
 
+  it("can be closed again when closing failed", async () => {
+    const backend = mockBackend({ failing: "pin_close" });
+    render(<PinWindow />);
     fireEvent.keyDown(window, { key: "Escape" });
-    fireEvent.doubleClick(screen.getByTestId("pin"));
+    expect(await screen.findByRole("status")).toHaveTextContent("pin_close failed");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await pass(0);
+    expect(commands(backend)).toEqual(["pin_close", "pin_close"]);
+  });
 
-    await waitFor(() => expect(commands(backend)).toEqual(["pin_close"]));
+  it("drags the window from the image, but not from the bar or on a second press", async () => {
+    const backend = mockBackend();
+    mockWindows("pin");
+    render(<PinWindow />);
+    const pin = screen.getByTestId("pin");
+    fireEvent.mouseDown(pin, { button: 0, detail: 2 });
+    fireEvent.mouseDown(pin, { button: 2, detail: 1 });
+    fireEvent.mouseDown(screen.getByRole("toolbar"), { button: 0, detail: 1 });
+    expect(commands(backend)).toEqual([]);
+    fireEvent.mouseDown(pin, { button: 0, detail: 1 });
+    expect(commands(backend)).toEqual(["plugin:window|start_dragging"]);
   });
 
   it("does not close when a toolbar button is double-clicked", async () => {

@@ -4,7 +4,8 @@ import { mockCommands } from "../test/mockCommands";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TimerBar from "./TimerBar";
 import { endsFromHash, secondsLeft } from "./api";
-import { routeFromHash } from "../routes";
+
+const user = userEvent.setup({ delay: null });
 
 function backend(fail = false) {
   return mockCommands(
@@ -75,9 +76,9 @@ describe("TimerBar", () => {
     openAt(Date.now() + 10_000);
     render(<TimerBar />);
     const cancel = screen.getByRole("button", { name: "Cancel" });
-    await userEvent.click(cancel);
+    await user.click(cancel);
     expect(cancel).toBeDisabled();
-    await userEvent.click(cancel);
+    await user.click(cancel);
     expect(calls.filter((call) => call.cmd === "timer_bar_cancel")).toHaveLength(1);
   });
 
@@ -88,59 +89,36 @@ describe("TimerBar", () => {
     const startNow = screen.getByRole("button", { name: /Start now/ });
     expect(startNow).toHaveClass("bar-main");
     expect(startNow).not.toHaveAttribute("data-tone");
-    await userEvent.click(startNow);
+    await user.click(startNow);
     expect(startNow).toBeDisabled();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
     expect(calls.filter((call) => call.cmd === "timer_bar_start_now")).toHaveLength(1);
     expect(calls.filter((call) => call.cmd === "timer_bar_cancel")).toHaveLength(0);
   });
 
-  it("starts now with Enter", async () => {
+  it.each([
+    { key: "Enter", does: "starts now", cmd: "timer_bar_start_now" },
+    { key: "Escape", does: "cancels", cmd: "timer_bar_cancel" },
+  ])("$does once with $key, unless a button has the focus", async ({ key, cmd }) => {
     const calls = backend();
     openAt(Date.now() + 10_000);
     render(<TimerBar />);
-    fireEvent.keyDown(window, { key: "Enter" });
-    fireEvent.keyDown(window, { key: "Enter" });
-    await waitFor(() => expect(calls.filter((call) => call.cmd === "timer_bar_start_now")).toHaveLength(1));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), { key });
+    fireEvent.keyDown(window, { key: "a" });
+    expect(calls).toHaveLength(0);
+    fireEvent.keyDown(window, { key });
+    fireEvent.keyDown(window, { key });
+    await waitFor(() => expect(calls.map((call) => call.cmd)).toEqual([cmd]));
   });
 
-  it("cancels with Esc", async () => {
-    const calls = backend();
+  it.each(["Start now", "Cancel"])("can press %s again when it failed", async (name) => {
+    backend(true);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     openAt(Date.now() + 10_000);
     render(<TimerBar />);
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(calls.filter((call) => call.cmd === "timer_bar_cancel")).toHaveLength(1));
-  });
-
-  it("can start now again when it failed", async () => {
-    backend(true);
-    const error = console.error;
-    console.error = () => {};
-    try {
-      openAt(Date.now() + 10_000);
-      render(<TimerBar />);
-      await userEvent.click(screen.getByRole("button", { name: /Start now/ }));
-      await waitFor(() => expect(screen.getByRole("button", { name: /Start now/ })).toBeEnabled());
-    } finally {
-      console.error = error;
-    }
-  });
-
-  it("can be pressed again when cancelling failed", async () => {
-    backend(true);
-    const error = console.error;
-    console.error = () => {};
-    try {
-      openAt(Date.now() + 10_000);
-      render(<TimerBar />);
-      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled());
-    } finally {
-      console.error = error;
-    }
-  });
-
-  it("is the timerbar route", () => {
-    expect(routeFromHash("#/timerbar?ends=1700000010000")).toBe("timerbar");
+    const pressed = screen.getByRole("button", { name: new RegExp(name) });
+    await user.click(pressed);
+    await waitFor(() => expect(pressed).toBeEnabled());
+    expect(logged).toHaveBeenCalledWith("Grab-it: no countdown");
   });
 });

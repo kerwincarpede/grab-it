@@ -5,10 +5,12 @@ const capture = { width: 400, height: 300 };
 const image = (x: number, y: number, width: number, height: number): Shape => ({ id: `${x},${y}`, type: "image", src: "a.png", x, y, width, height });
 
 describe("canvasBounds", () => {
-  it("is the capture alone without images", () => {
+  it("is the capture alone without images past its edges", () => {
     const arrow: Shape = { id: "a", type: "arrow", points: [-50, -50, 900, 900], color: "#f00", strokeWidth: 4 };
-    expect(canvasBounds(capture, [])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
-    expect(canvasBounds(capture, [arrow])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
+    const alone = { x: 0, y: 0, width: 400, height: 300 };
+    expect(canvasBounds(capture, [])).toEqual(alone);
+    expect(canvasBounds(capture, [image(10, 10, 100, 100)])).toEqual(alone);
+    expect(canvasBounds(capture, [arrow])).toEqual(alone);
   });
 
   it("grows to an image beside the capture, side by side", () => {
@@ -22,10 +24,6 @@ describe("canvasBounds", () => {
       width: 512,
       height: 341,
     });
-  });
-
-  it("stays the capture for an image inside it, and shrinks back when it moves in", () => {
-    expect(canvasBounds(capture, [image(10, 10, 100, 100)])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
   });
 });
 

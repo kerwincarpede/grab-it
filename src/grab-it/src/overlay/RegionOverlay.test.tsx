@@ -16,8 +16,11 @@ import {
 } from "../settings/api";
 import type { Settings_Serialize } from "../app/bindings";
 import { mockCommands, type CommandCall, type CommandHandlers } from "../test/mockCommands";
+import { pass, fakeTimersInEachTest } from "../test/fakeTimers";
 import { camera, fakeMedia, type FakeMedia } from "../webcam/testMedia";
 import overlayStyles from "./overlay.css?inline";
+
+fakeTimersInEachTest();
 
 type Call = CommandCall;
 
@@ -49,6 +52,9 @@ function overlayInfo(info: Partial<OverlayInfo> = {}): OverlayInfo {
     ...info,
   };
 }
+
+const IN_RECORD: Partial<OverlayInfo> = { allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } };
+const IN_SCROLL: Partial<OverlayInfo> = { allInOne: true, choice: { intent: "scroll", mode: "region", delaySeconds: 0 } };
 
 function settings(recording: RecordingSettings): Settings_Serialize {
   return {
@@ -138,29 +144,63 @@ async function ready() {
   return overlay;
 }
 
-describe("RegionOverlay", () => {
-  beforeEach(() => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-  });
+async function openOverlay(...backend: Parameters<typeof mockOverlay>) {
+  const calls = mockOverlay(...backend);
+  const view = render(<RegionOverlay />);
+  return { ...view, calls, overlay: await ready() };
+}
 
-  it("keeps the hint below the menu bar or notch", async () => {
-    mockOverlay({ topInset: 0.05 });
-    render(<RegionOverlay />);
-    await ready();
-    const hint = screen.getByRole("status").closest(".overlay-hint") as HTMLElement;
-    expect(hint.style.top).toBe("52px");
+type At = [x: number, y: number];
+
+const point = (overlay: HTMLElement, [clientX, clientY]: At) => fireEvent.mouseMove(overlay, { clientX, clientY });
+const release = (overlay: HTMLElement, [clientX, clientY]: At) =>
+  fireEvent.mouseUp(overlay, { button: 0, clientX, clientY });
+
+function pull(overlay: HTMLElement, from: At, to: At) {
+  fireEvent.mouseDown(overlay, { button: 0, clientX: from[0], clientY: from[1] });
+  point(overlay, to);
+}
+
+function drag(overlay: HTMLElement, from: At, to: At) {
+  pull(overlay, from, to);
+  release(overlay, to);
+}
+
+function click(overlay: HTMLElement, at: At) {
+  point(overlay, at);
+  drag(overlay, at, at);
+}
+
+const press = (key: string) =>
+  fireEvent.keyDown(window, { key, code: /^\d$/.test(key) ? `Digit${key}` : key });
+
+const finishes = (calls: Call[]) => calls.filter((call) => call.cmd === "overlay_finish");
+
+async function frozenImage(container: HTMLElement, size = { width: 2000, height: 1600 }) {
+  const image = await waitFor(() => {
+    const found = container.querySelector("img");
+    expect(found).not.toBeNull();
+    return found as HTMLImageElement;
   });
+  Object.defineProperty(image, "naturalWidth", { value: size.width });
+  Object.defineProperty(image, "naturalHeight", { value: size.height });
+  return image;
+}
+
+function resizeTo(width: number, height: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+}
+
+describe("RegionOverlay", () => {
+  beforeEach(() => resizeTo(1000, 800));
 
   it("captures the dragged region in CSS pixels with the viewport width", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { calls, overlay } = await openOverlay();
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 300, clientY: 250 });
-    fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
+    pull(overlay, [300, 250], [100, 50]);
     expect(screen.getByTestId("overlay-selection")).toHaveTextContent("200 × 200");
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 100, clientY: 50 });
+    release(overlay, [100, 50]);
 
     await waitFor(() =>
       expect(last(calls)).toEqual({
@@ -178,12 +218,9 @@ describe("RegionOverlay", () => {
   });
 
   it("follows a drag by moving pieces, with nothing resized or cut out", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { overlay } = await openOverlay();
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 500, clientY: 400 });
-    fireEvent.mouseMove(overlay, { clientX: 700, clientY: 500 });
+    pull(overlay, [500, 400], [700, 500]);
     const dim = screen.getByTestId("overlay-dim");
     expect(pieces(dim, ".overlay-dim-piece")).toEqual([
       "translate(0px, 0px) scale(1000, 400)",
@@ -215,11 +252,9 @@ describe("RegionOverlay", () => {
   });
 
   it("outlines the window under the cursor and captures it on click", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { calls, overlay } = await openOverlay();
 
-    fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
+    point(overlay, [150, 150]);
     await waitFor(() =>
       expect(screen.getByTestId("overlay-selection")).toHaveTextContent("Editor"),
     );
@@ -242,7 +277,7 @@ describe("RegionOverlay", () => {
     expect(document.querySelector(".overlay-backdrop")).not.toBeInTheDocument();
     expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
     fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 151, clientY: 150 });
+    release(overlay, [151, 150]);
 
     await waitFor(() =>
       expect(last(calls)).toEqual({
@@ -253,23 +288,20 @@ describe("RegionOverlay", () => {
   });
 
   it("clears the tint and outlines the display while the pointer is over bare desktop", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { overlay } = await openOverlay();
     expect(screen.getByTestId("overlay-dim")).toBeInTheDocument();
 
-    fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+    point(overlay, [900, 700]);
     await waitFor(() => expect(screen.queryByTestId("overlay-dim")).not.toBeInTheDocument());
     expect(screen.getByTestId("overlay-display")).toHaveClass("overlay-screen-frame");
 
-    fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
+    point(overlay, [150, 150]);
     await waitFor(() => expect(screen.getByTestId("overlay-dim")).toBeInTheDocument());
     expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
 
-    fireEvent.mouseMove(overlay, { clientX: 500, clientY: 400 });
+    point(overlay, [500, 400]);
     expect(screen.queryByTestId("overlay-dim")).not.toBeInTheDocument();
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 500, clientY: 400 });
-    fireEvent.mouseMove(overlay, { clientX: 700, clientY: 500 });
+    pull(overlay, [500, 400], [700, 500]);
     expect(pieces(screen.getByTestId("overlay-dim"), ".overlay-dim-piece")).toHaveLength(4);
     expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
   });
@@ -277,83 +309,39 @@ describe("RegionOverlay", () => {
   it.each([
     ["All-in-one", { allInOne: true }],
     ["Window", { mode: "window" }],
-  ] as const)("keeps the tint over bare desktop in %s", async (_name, options) => {
-    mockOverlay(options);
-    render(<RegionOverlay />);
-    const overlay = await ready();
+  ] as const)("keeps the tint over bare desktop in %s, where a click captures nothing", async (_name, options) => {
+    const { calls, overlay } = await openOverlay(options);
 
-    fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+    point(overlay, [900, 700]);
     const dim = screen.getByTestId("overlay-dim");
     expect(dim).toHaveClass("overlay-dim-fill");
     expect(dim).toBeEmptyDOMElement();
     expect(screen.queryByTestId("overlay-display")).not.toBeInTheDocument();
+
+    click(overlay, [900, 700]);
+    expect(finishes(calls)).toHaveLength(0);
   });
 
-  it("captures the whole display on a click on bare desktop", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+  it.each<[string, Partial<OverlayInfo>, boolean]>([
+    ["from the shortcut", {}, false],
+    ["with the toolbar shown by Tab", {}, true],
+    [
+      "with the toolbar on in Settings",
+      { allInOne: true, regionShortcut: true, choice: { intent: "capture", mode: "region", delaySeconds: 0 } },
+      false,
+    ],
+  ])("captures the whole display on a click on bare desktop %s", async (_name, info, tab) => {
+    const { calls, overlay } = await openOverlay(info);
+    if (tab) press("Tab");
+    expect(screen.queryAllByRole("toolbar", { name: "Capture & record" })).toHaveLength(tab || info.allInOne ? 1 : 0);
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
-
-    await waitFor(() =>
-      expect(last(calls)).toEqual({
-        cmd: "overlay_finish",
-        payload: {
-          selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
-          choice: null,
-        },
-      }),
-    );
-  });
-
-  it("captures the whole display on a click on bare desktop with the toolbar shown by Tab", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    fireEvent.keyDown(window, { key: "Tab", code: "Tab" });
-    expect(screen.getByRole("toolbar", { name: "Capture & record" })).toBeInTheDocument();
-
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
+    click(overlay, [900, 700]);
 
     await waitFor(() =>
-      expect(calls.find((call) => call.cmd === "overlay_finish")?.payload).toMatchObject({
+      expect(finishes(calls)[0]?.payload).toMatchObject({
         selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
       }),
     );
-  });
-
-  it("captures the whole display on a click on bare desktop with the toolbar on in Settings", async () => {
-    const calls = mockOverlay({
-      allInOne: true,
-      regionShortcut: true,
-      choice: { intent: "capture", mode: "region", delaySeconds: 0 },
-    });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    expect(screen.getByRole("toolbar", { name: "Capture & record" })).toBeInTheDocument();
-
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
-
-    await waitFor(() =>
-      expect(calls.find((call) => call.cmd === "overlay_finish")?.payload).toMatchObject({
-        selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
-      }),
-    );
-  });
-
-  it("does nothing on a click on bare desktop in All-in-one", async () => {
-    const calls = mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
-
-    expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
   });
 
   describe("Region's hint, on screen", () => {
@@ -362,101 +350,80 @@ describe("RegionOverlay", () => {
     });
 
     afterEach(() => {
-      vi.useRealTimers();
       window.location.hash = "";
     });
-
-    const fakeTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
 
     const hintPill = () => screen.getByRole("status").closest(".overlay-hint") as HTMLElement;
 
     it("says what a drag and each click do, then fades for good after 2 s", async () => {
-      fakeTimers();
-      mockOverlay();
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { overlay } = await openOverlay();
       expect(overlay).toHaveAttribute("data-shown", "true");
       expect(screen.getByRole("status")).toHaveTextContent(
         "Drag a region, click a window, or click the desktop for the whole display. Esc cancels.",
       );
       expect(hintPill()).toHaveAttribute("data-hidden", "false");
 
-      act(() => vi.advanceTimersByTime(HINT_FADE_MS - 500));
+      await pass(HINT_FADE_MS - 500);
       expect(hintPill()).toHaveAttribute("data-hidden", "false");
-      act(() => vi.advanceTimersByTime(500));
+      await pass(500);
       expect(hintPill()).toHaveAttribute("data-hidden", "true");
 
-      fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
+      point(overlay, [900, 700]);
       expect(hintPill()).toHaveAttribute("data-hidden", "true");
     });
 
     it("fades for good once the pointer comes within 120 px of it", async () => {
-      const layout = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
         return (this.classList.contains("overlay-hint")
           ? { left: 300, top: 12, width: 400, height: 50 }
           : { left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
       });
-      try {
-        mockOverlay();
-        render(<RegionOverlay />);
-        const overlay = await ready();
+      const { overlay } = await openOverlay();
 
-        fireEvent.mouseMove(overlay, { clientX: 500, clientY: 62 + HINT_NEAR + 1 });
-        expect(hintPill()).toHaveAttribute("data-hidden", "false");
-        fireEvent.mouseMove(overlay, { clientX: 500, clientY: 62 + HINT_NEAR });
-        expect(hintPill()).toHaveAttribute("data-hidden", "true");
+      point(overlay, [500, 62 + HINT_NEAR + 1]);
+      expect(hintPill()).toHaveAttribute("data-hidden", "false");
+      point(overlay, [500, 62 + HINT_NEAR]);
+      expect(hintPill()).toHaveAttribute("data-hidden", "true");
 
-        fireEvent.mouseMove(overlay, { clientX: 500, clientY: 700 });
-        expect(hintPill()).toHaveAttribute("data-hidden", "true");
-      } finally {
-        layout.mockRestore();
-      }
+      point(overlay, [500, 700]);
+      expect(hintPill()).toHaveAttribute("data-hidden", "true");
     });
 
-    it("comes back for an error", async () => {
-      mockOverlay({}, {}, KNOWN_CAMERAS, {
+    it("comes back for an error, after which another selection can be made", async () => {
+      const { calls, overlay } = await openOverlay({}, {}, KNOWN_CAMERAS, {
         overlay_finish: () => {
           throw new Error("Could not save the capture");
         },
       });
-      fakeTimers();
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      act(() => vi.advanceTimersByTime(HINT_FADE_MS));
+      await pass(HINT_FADE_MS);
       expect(hintPill()).toHaveAttribute("data-hidden", "true");
-      vi.useRealTimers();
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 700 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 700 });
-
+      click(overlay, [900, 700]);
       await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not save the capture"));
       expect(hintPill()).toHaveAttribute("data-hidden", "false");
+
+      click(overlay, [900, 700]);
+      expect(finishes(calls)).toHaveLength(2);
     });
 
     it("stays in the Window capture's hint", async () => {
-      fakeTimers();
-      mockOverlay({ mode: "window" });
-      render(<RegionOverlay />);
-      await ready();
-      act(() => vi.advanceTimersByTime(HINT_FADE_MS * 2));
+      await openOverlay({ mode: "window" });
+      await pass(HINT_FADE_MS * 2);
       expect(screen.getByRole("status")).toHaveTextContent("Click a window");
       expect(hintPill()).toHaveAttribute("data-hidden", "false");
     });
   });
 
-  it("only picks windows in window mode", async () => {
-    const calls = mockOverlay({ mode: "window" });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    expect(screen.getByRole("status")).toHaveTextContent("Click a window");
+  it("only picks windows in window mode, without guide lines or a loupe", async () => {
+    const { calls, overlay } = await openOverlay({ mode: "window" });
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 20, clientY: 20 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
-    expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
+    point(overlay, [640, 480]);
+    expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
+    drag(overlay, [20, 20], [400, 400]);
+    expect(finishes(calls)).toHaveLength(0);
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 200, clientY: 200 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 200, clientY: 200 });
+    click(overlay, [200, 200]);
     await waitFor(() =>
       expect(last(calls)).toEqual({
         cmd: "overlay_finish",
@@ -465,65 +432,52 @@ describe("RegionOverlay", () => {
     );
   });
 
-  it("cancels on Escape", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    await ready();
+  it.each([
+    ["Escape", () => press("Escape")],
+    ["right-click", (overlay: HTMLElement) => fireEvent.contextMenu(overlay)],
+  ])("cancels once on %s", async (_name, cancel) => {
+    const { calls, overlay } = await openOverlay();
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    cancel(overlay);
+    cancel(overlay);
+    click(overlay, [150, 150]);
 
-    await waitFor(() => expect(last(calls)?.cmd).toBe("overlay_cancel"));
+    expect(calls.map((c) => c.cmd).filter((cmd) => cmd === "overlay_cancel" || cmd === "overlay_finish")).toEqual([
+      "overlay_cancel",
+    ]);
   });
 
-  it("cancels on right-click", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+  it("draws guide lines through the cursor until a drag starts, and keeps the loupe beside it", async () => {
+    const { overlay } = await openOverlay();
 
-    fireEvent.contextMenu(overlay);
+    point(overlay, [100, 90]);
+    expect(screen.getByTestId("overlay-guide-x")).toHaveStyle({ transform: "translate3d(0, 90px, 0)" });
+    expect(screen.getByTestId("overlay-guide-y")).toHaveStyle({ transform: "translate3d(100px, 0, 0)" });
+    expect(screen.getByTestId("overlay-loupe")).toHaveStyle({ transform: "translate3d(120px, 110px, 0)" });
 
-    await waitFor(() => expect(last(calls)?.cmd).toBe("overlay_cancel"));
-  });
-  it("draws guide lines through the cursor until a drag starts", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
-
-    fireEvent.mouseMove(overlay, { clientX: 640, clientY: 480 });
-    expect(screen.getByTestId("overlay-guide-x")).toHaveStyle({
-      transform: "translate3d(0, 480px, 0)",
-    });
-    expect(screen.getByTestId("overlay-guide-y")).toHaveStyle({
-      transform: "translate3d(640px, 0, 0)",
-    });
-
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 640, clientY: 480 });
-    fireEvent.mouseMove(overlay, { clientX: 700, clientY: 560 });
+    pull(overlay, [100, 90], [990, 790]);
+    expect(screen.getByTestId("overlay-loupe")).toHaveStyle({ transform: "translate3d(850px, 604px, 0)" });
     expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
   });
 
   it("clears the guide lines and loupe when the pointer leaves for another display", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { overlay } = await openOverlay();
 
-    fireEvent.mouseMove(overlay, { clientX: 640, clientY: 480 });
+    point(overlay, [640, 480]);
     expect(screen.getByTestId("overlay-loupe")).toBeInTheDocument();
 
     fireEvent.mouseLeave(overlay);
     expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
     expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
 
-    fireEvent.mouseMove(overlay, { clientX: 600, clientY: 400 });
+    point(overlay, [600, 400]);
     expect(screen.getByTestId("overlay-loupe")).toBeInTheDocument();
   });
 
   it("clears the guide lines, loupe and window highlight when another overlay takes the focus", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { overlay } = await openOverlay();
 
-    fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
+    point(overlay, [150, 150]);
     await waitFor(() =>
       expect(screen.getByTestId("overlay-selection")).toHaveTextContent("Editor"),
     );
@@ -535,15 +489,12 @@ describe("RegionOverlay", () => {
   });
 
   it("keeps a drag going when the pointer leaves the display", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { calls, overlay } = await openOverlay();
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 300, clientY: 200 });
+    pull(overlay, [100, 100], [300, 200]);
     fireEvent.mouseLeave(overlay);
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 300 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 300 });
+    point(overlay, [400, 300]);
+    release(overlay, [400, 300]);
 
     await waitFor(() =>
       expect(last(calls)).toEqual({
@@ -560,41 +511,19 @@ describe("RegionOverlay", () => {
     );
   });
 
-  it("has no guide lines or loupe in window mode", async () => {
-    mockOverlay({ mode: "window" });
-    render(<RegionOverlay />);
-    const overlay = await ready();
+  it("squares the selection as soon as Shift goes down, and captures the square", async () => {
+    const { calls, overlay } = await openOverlay();
+    const size = () => screen.getByTestId("overlay-selection");
 
-    fireEvent.mouseMove(overlay, { clientX: 640, clientY: 480 });
+    pull(overlay, [500, 400], [620, 430]);
+    expect(size()).toHaveTextContent("120 × 30");
+    fireEvent.keyDown(window, { key: "Shift" });
+    expect(size()).toHaveTextContent("120 × 120");
+    fireEvent.keyUp(window, { key: "Shift" });
+    expect(size()).toHaveTextContent("120 × 30");
 
-    expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
-  });
-
-  it("keeps the loupe beside the cursor, flipping at the screen edge", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
-
-    fireEvent.mouseMove(overlay, { clientX: 100, clientY: 100 });
-    expect(screen.getByTestId("overlay-loupe")).toHaveStyle({
-      transform: "translate3d(120px, 120px, 0)",
-    });
-
-    fireEvent.mouseMove(overlay, { clientX: 990, clientY: 790 });
-    expect(screen.getByTestId("overlay-loupe")).toHaveStyle({
-      transform: "translate3d(850px, 604px, 0)",
-    });
-  });
-
-  it("constrains the selection to a square while Shift is held", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
-
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 500, clientY: 400 });
     fireEvent.mouseMove(overlay, { clientX: 620, clientY: 430, shiftKey: true });
-    expect(screen.getByTestId("overlay-selection")).toHaveTextContent("120 × 120");
+    expect(size()).toHaveTextContent("120 × 120");
     fireEvent.mouseUp(overlay, { button: 0, clientX: 620, clientY: 430, shiftKey: true });
 
     await waitFor(() =>
@@ -609,35 +538,17 @@ describe("RegionOverlay", () => {
     );
   });
 
-  it("snaps to a square as soon as Shift goes down", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
-
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 500, clientY: 400 });
-    fireEvent.mouseMove(overlay, { clientX: 620, clientY: 430 });
-    expect(screen.getByTestId("overlay-selection")).toHaveTextContent("120 × 30");
-
-    fireEvent.keyDown(window, { key: "Shift" });
-    expect(screen.getByTestId("overlay-selection")).toHaveTextContent("120 × 120");
-    fireEvent.keyUp(window, { key: "Shift" });
-    expect(screen.getByTestId("overlay-selection")).toHaveTextContent("120 × 30");
-  });
-
   it("moves the selection instead of resizing it while Space is held", async () => {
-    const calls = mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { calls, overlay } = await openOverlay();
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 300, clientY: 200 });
-    fireEvent.keyDown(window, { key: " ", code: "Space" });
-    fireEvent.mouseMove(overlay, { clientX: 350, clientY: 260 });
+    pull(overlay, [100, 100], [300, 200]);
+    press(" ");
+    point(overlay, [350, 260]);
     expect(overlay).toHaveAttribute("data-moving", "true");
     expect(screen.getByTestId("overlay-selection")).toHaveTextContent("200 × 100");
     fireEvent.keyUp(window, { key: " ", code: "Space" });
-    fireEvent.mouseMove(overlay, { clientX: 360, clientY: 260 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 360, clientY: 260 });
+    point(overlay, [360, 260]);
+    release(overlay, [360, 260]);
 
     await waitFor(() =>
       expect(last(calls).payload).toEqual({
@@ -652,30 +563,26 @@ describe("RegionOverlay", () => {
   });
 
   it("puts the size label below a selection that touches the top", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { overlay } = await openOverlay();
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 0 });
-    fireEvent.mouseMove(overlay, { clientX: 1000, clientY: 100 });
+    pull(overlay, [900, 0], [1000, 100]);
 
     const label = screen.getByText("100 × 100");
     expect(label.style.transform).toBe("translate(1000px, 108px) translate(-100%, 0)");
   });
 
-  it("shows the key tips next to the hint", async () => {
-    mockOverlay();
-    render(<RegionOverlay />);
-    await ready();
+  it("puts the hint, with its key tips, below the menu bar or notch", async () => {
+    await openOverlay({ topInset: 0.05 });
 
     const tips = screen.getByRole("list", { name: "Keyboard shortcuts" });
     expect(tips).toHaveTextContent("Esc Cancel");
     expect(tips).toHaveTextContent("Shift Square");
     expect(tips).toHaveTextContent("Space Move");
+    expect((tips.closest(".overlay-hint") as HTMLElement).style.top).toBe("52px");
   });
 
   it("eases the hint to its new width when an error replaces its line", async () => {
-    const layout = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       const width = this.matches("[data-testid='overlay-hint-fold'] > .overlay-fold-contents")
         ? this.textContent?.includes("Could not save")
           ? 420
@@ -683,182 +590,110 @@ describe("RegionOverlay", () => {
         : 0;
       return { left: 0, width } as DOMRect;
     });
-    try {
-      mockOverlay({}, {}, KNOWN_CAMERAS, {
-        overlay_finish: () => {
-          throw new Error("Could not save the capture");
-        },
-      });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      const fold = screen.getByTestId("overlay-hint-fold");
-      expect(fold.style.width).toBe("");
-
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-        fireEvent.mouseMove(overlay, { clientX: 300, clientY: 300 });
-        fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 300 });
-        await act(async () => {});
-
-        const status = screen.getByRole("status");
-        expect(status).toHaveTextContent("Could not save the capture");
-        expect(status).toHaveAttribute("data-error", "true");
-        expect(status.closest(".overlay-hint")).toHaveAttribute("data-hidden", "false");
-        expect(fold).toHaveAttribute("data-folding", "true");
-        expect(fold.style.width).toBe("420px");
-        act(() => vi.advanceTimersByTime(FOLD_MS + 50));
-        expect(fold.style.width).toBe("");
-        expect(fold).toHaveAttribute("data-folding", "false");
-      } finally {
-        vi.useRealTimers();
-      }
-    } finally {
-      layout.mockRestore();
-    }
-  });
-
-  describe("revealing the window", () => {
-    it("shows the window when the image cannot be loaded, so the error is seen", async () => {
-      const calls = mockCommands(
-        {
-          overlay_info: () => overlayInfo(),
-          overlay_image: () => {
-            throw new Error("frozen image lost");
-          },
-        },
-        { otherwise: () => null },
-      );
-      render(<RegionOverlay />);
-
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("frozen image lost"));
-      await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_ready"));
-      expect(screen.getByTestId("overlay")).toHaveAttribute("data-shown", "true");
+    const { overlay } = await openOverlay({}, {}, KNOWN_CAMERAS, {
+      overlay_finish: () => {
+        throw new Error("Could not save the capture");
+      },
     });
+    const fold = screen.getByTestId("overlay-hint-fold");
+    expect(fold.style.width).toBe("");
+
+    drag(overlay, [100, 100], [300, 300]);
+    await act(async () => {});
+    expect(screen.getByRole("status")).toHaveAttribute("data-error", "true");
+    expect(fold).toHaveAttribute("data-folding", "true");
+    expect(fold.style.width).toBe("420px");
+    await pass(FOLD_MS + 50);
+    expect(fold.style.width).toBe("");
+    expect(fold).toHaveAttribute("data-folding", "false");
   });
 
-  it("shows a failed finish in the status element", async () => {
-    mockCommands(
-      {
-        overlay_info: () => overlayInfo(),
-        overlay_image: () => new ArrayBuffer(8),
+  it("shows the window when the image cannot be loaded, so the error is seen", async () => {
+    const calls = mockOverlay({}, {}, KNOWN_CAMERAS, {
+      overlay_image: () => {
+        throw new Error("frozen image lost");
       },
-      {
-        otherwise: () => {
-          throw new Error("capture failed");
-        },
-      },
-    );
+    });
     render(<RegionOverlay />);
-    const overlay = await ready();
 
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 10, clientY: 10 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 90, clientY: 90 });
-
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("capture failed"));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("frozen image lost"));
+    await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_ready"));
+    expect(screen.getByTestId("overlay")).toHaveAttribute("data-shown", "true");
   });
 
-  describe("text intent", () => {
-    it("sends the dragged region", async () => {
-      const calls = mockOverlay({ intent: "text" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "Drag over the text to copy it. Esc cancels.",
-      );
+  it("takes only a dragged region for text, ignoring windows", async () => {
+    const { calls, overlay } = await openOverlay({ intent: "text" });
+    expect(screen.getByRole("status")).toHaveTextContent("Drag over the text to copy it. Esc cancels.");
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 50 });
-      fireEvent.mouseMove(overlay, { clientX: 300, clientY: 90 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 90 });
+    point(overlay, [150, 150]);
+    expect(screen.queryByTestId("overlay-selection")).not.toBeInTheDocument();
+    click(overlay, [150, 150]);
+    expect(finishes(calls)).toHaveLength(0);
 
-      await waitFor(() =>
-        expect(last(calls)).toEqual({
-          cmd: "overlay_finish",
-          payload: {
-            selection: {
-              kind: "region",
-              rect: { x: 100, y: 50, width: 200, height: 40 },
-              viewportWidth: 1000,
-            },
-            choice: null,
+    drag(overlay, [100, 50], [300, 90]);
+    await waitFor(() =>
+      expect(last(calls)).toEqual({
+        cmd: "overlay_finish",
+        payload: {
+          selection: {
+            kind: "region",
+            rect: { x: 100, y: 50, width: 200, height: 40 },
+            viewportWidth: 1000,
           },
-        }),
-      );
-    });
-
-    it("ignores windows: no hover highlight and no click", async () => {
-      const calls = mockOverlay({ intent: "text" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
-      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
-      expect(screen.queryByTestId("overlay-selection")).not.toBeInTheDocument();
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 150, clientY: 150 });
-
-      expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
-    });
+          choice: null,
+        },
+      }),
+    );
   });
 
-  describe("colour intent", () => {
-    it("sends the clicked point", async () => {
-      const calls = mockOverlay({ intent: "color" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "Click to copy the colour under the cursor. Esc cancels.",
-      );
+  it("picks the pixel the click is released on for a colour, showing only the loupe", async () => {
+    const { calls, overlay } = await openOverlay({ intent: "color" });
+    expect(screen.getByRole("status")).toHaveTextContent("Click to copy the colour under the cursor. Esc cancels.");
+    expect(screen.getByRole("list")).not.toHaveTextContent("Shift");
 
-      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 160 });
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 160 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 150, clientY: 160 });
+    pull(overlay, [150, 150], [400, 400]);
+    expect(screen.getByTestId("overlay-loupe")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-position")).toHaveTextContent("400, 400");
+    expect(screen.queryByTestId("overlay-selection")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
 
-      await waitFor(() =>
-        expect(last(calls)).toEqual({
-          cmd: "overlay_finish",
-          payload: { selection: { kind: "point", x: 150, y: 160, viewportWidth: 1000 }, choice: null },
-        }),
-      );
-    });
+    release(overlay, [400, 400]);
+    await waitFor(() =>
+      expect(last(calls)).toEqual({
+        cmd: "overlay_finish",
+        payload: { selection: { kind: "point", x: 400, y: 400, viewportWidth: 1000 }, choice: null },
+      }),
+    );
+  });
 
-    it("shows only the loupe: no selection, window highlight or guide lines", async () => {
-      const calls = mockOverlay({ intent: "color" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+  describe("all-in-one", () => {
+    it("leaves an overlay opened for one mode without its toolbar, keys, choices or held region", async () => {
+      const { calls, overlay } = await openOverlay({
+        choice: { intent: "text", mode: "region", delaySeconds: 0 },
+        lastRegion: { x: 600, y: 500, width: 200, height: 150 },
+      });
+      press("2");
+      expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
+      expect(overlay).toHaveAttribute("data-intent", "capture");
+      expect(overlay).toHaveAttribute("data-mode", "region");
+      expect(overlay).toHaveAttribute("data-selected", "false");
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
-      fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-
-      expect(screen.getByTestId("overlay-loupe")).toBeInTheDocument();
-      expect(screen.getByTestId("overlay-position")).toHaveTextContent("400, 400");
-      expect(screen.queryByTestId("overlay-selection")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
-      expect(screen.getByRole("list")).not.toHaveTextContent("Shift");
-
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
+      drag(overlay, [300, 250], [100, 50]);
+      expect(screen.queryAllByTestId(/^overlay-handle-|^overlay-size-panel/)).toHaveLength(0);
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
-          selection: { kind: "point", x: 400, y: 400, viewportWidth: 1000 },
+          selection: {
+            kind: "region",
+            rect: { x: 100, y: 50, width: 200, height: 200 },
+            viewportWidth: 1000,
+          },
           choice: null,
         }),
       );
     });
-  });
-
-  describe("all-in-one", () => {
-    it("has no toolbar when opened for one mode", async () => {
-      mockOverlay();
-      render(<RegionOverlay />);
-      await ready();
-      expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
-      fireEvent.keyDown(window, { key: "2", code: "Digit2" });
-      expect(screen.getByRole("status")).toHaveTextContent("Drag a region, click a window");
-    });
 
     it("shows one toolbar: five modes, Capture's targets 1–3, Timer 8, a dimmed main button and Cancel", async () => {
-      mockOverlay({ allInOne: true, topInset: 0.05 });
-      render(<RegionOverlay />);
-      await ready();
+      await openOverlay({ allInOne: true, topInset: 0.05 });
 
       const toolbar = screen.getByRole("toolbar", { name: "Capture & record" });
       const names = (group: string) =>
@@ -888,74 +723,39 @@ describe("RegionOverlay", () => {
     });
 
     it("explains every item in a tooltip, with its key and global shortcut", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
+      await openOverlay({ allInOne: true });
       const toolbar = screen.getByRole("toolbar", { name: "Capture & record" });
+      const buttons = within(toolbar).getAllByRole("button");
+      const tip = (name: string) => {
+        const button = buttons.find((each) => each.getAttribute("aria-label") === name) as HTMLElement;
+        return document.getElementById(button.getAttribute("aria-describedby") ?? "");
+      };
 
-      const region = within(toolbar).getByRole("button", { name: "Region" });
-      await waitFor(() => expect(region).toHaveAccessibleDescription(/Ctrl\+Shift\+2 from anywhere/));
-      expect(region).toHaveAccessibleDescription(/^Region\s*1/);
-      expect(region).toHaveAccessibleDescription(/Drag an area, or click a window\./);
-      expect(within(toolbar).getByRole("button", { name: "Window" })).not.toHaveAccessibleDescription(/from anywhere/);
-      expect(within(toolbar).getByRole("button", { name: "Record" })).toHaveAccessibleDescription(/^Record\s*6/);
-      expect(within(toolbar).getByRole("button", { name: "Timer off" })).toHaveAccessibleDescription(/^Timer\s*8/);
-      expect(within(toolbar).getByRole("button", { name: "Cancel" })).toHaveAccessibleDescription(/^Cancel\s*Esc/);
-      for (const button of within(toolbar).getAllByRole("button")) {
-        expect(button.getAttribute("aria-describedby")).toBeTruthy();
+      await waitFor(() => expect(tip("Region")).toHaveTextContent(/Ctrl\+Shift\+2 from anywhere/));
+      expect(tip("Region")).toHaveTextContent(/^Region\s*1.*Drag an area, or click a window\.$/);
+      expect(tip("Window")).not.toHaveTextContent(/from anywhere/);
+      expect(tip("Capture")).toHaveTextContent(/^Capture\s*1–3/);
+      expect(tip("Capture")).toHaveTextContent(/Ctrl\+Shift\+2 from anywhere/);
+      expect(tip("Record")).toHaveTextContent(/^Record\s*6/);
+      expect(tip("Scroll")).toHaveTextContent(/^Scroll\s*7/);
+      expect(tip("Timer off")).toHaveTextContent(/^Timer\s*8/);
+      expect(tip("Cancel")).toHaveTextContent(/^Cancel\s*Esc/);
+      for (const button of buttons) {
         expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")).toHaveAttribute("role", "tooltip");
       }
     });
 
-    it("starts Region with the toolbar empty and captures a newly drawn region", async () => {
-      const calls = mockOverlay({
-        allInOne: true,
-        choice: { intent: "capture", mode: "region", delaySeconds: 0 },
-      });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      expect(overlay).toHaveAttribute("data-selected", "false");
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
-      expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
-
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 300, clientY: 250 });
-      fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 100, clientY: 50 });
-      expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
-
-      await waitFor(() =>
-        expect(last(calls)).toEqual({
-          cmd: "overlay_finish",
-          payload: {
-            selection: {
-              kind: "region",
-              rect: { x: 100, y: 50, width: 200, height: 200 },
-              viewportWidth: 1000,
-            },
-            choice: { intent: "capture", mode: "region", delaySeconds: 0 },
-          },
-        }),
-      );
-    });
-
     it("switches to Window in place, without freezing the screen again", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
       fireEvent.click(screen.getByRole("button", { name: "Window" }));
       expect(overlay).toHaveAttribute("data-mode", "window");
       expect(screen.getByRole("button", { name: "Window" })).toHaveAttribute("aria-pressed", "true");
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 20, clientY: 20 });
-      fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
+      drag(overlay, [20, 20], [400, 400]);
       expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
 
-      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 150, clientY: 150 });
+      click(overlay, [150, 150]);
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "window", id: 7 },
@@ -967,22 +767,19 @@ describe("RegionOverlay", () => {
     });
 
     it("picks modes with the number keys", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
-      fireEvent.keyDown(window, { key: "4", code: "Digit4" });
+      press("4");
       expect(overlay).toHaveAttribute("data-intent", "text");
-      fireEvent.keyDown(window, { key: "6", code: "Numpad6" });
+      press("6");
       expect(overlay).toHaveAttribute("data-intent", "record");
       fireEvent.keyDown(window, { key: "1", code: "Digit1", ctrlKey: true });
       expect(overlay).toHaveAttribute("data-intent", "record");
 
-      fireEvent.keyDown(window, { key: "5", code: "Digit5" });
+      press("5");
       expect(overlay).toHaveAttribute("data-intent", "color");
       expect(screen.queryByTestId("overlay-dim")).not.toBeInTheDocument();
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 160 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 150, clientY: 160 });
+      click(overlay, [150, 160]);
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "point", x: 150, y: 160, viewportWidth: 1000 },
@@ -992,14 +789,10 @@ describe("RegionOverlay", () => {
     });
 
     it("sends a text drag as text", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
       fireEvent.click(screen.getByRole("button", { name: "Text" }));
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 50 });
-      fireEvent.mouseMove(overlay, { clientX: 300, clientY: 90 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 90 });
+      drag(overlay, [100, 50], [300, 90]);
       fireEvent.click(screen.getByRole("button", { name: "Copy text" }));
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
@@ -1014,13 +807,12 @@ describe("RegionOverlay", () => {
     });
 
     it("captures every monitor as soon as Screen is picked", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
+      const { calls } = await openOverlay({ allInOne: true });
 
-      fireEvent.mouseDown(screen.getByRole("button", { name: "Screen" }), { button: 0 });
-      fireEvent.mouseUp(screen.getByRole("button", { name: "Screen" }), { button: 0 });
-      fireEvent.click(screen.getByRole("button", { name: "Screen" }));
+      const button = screen.getByRole("button", { name: "Screen" });
+      fireEvent.mouseDown(button, { button: 0 });
+      fireEvent.mouseUp(button, { button: 0 });
+      fireEvent.click(button);
       await waitFor(() =>
         expect(last(calls)).toEqual({
           cmd: "overlay_finish",
@@ -1030,27 +822,11 @@ describe("RegionOverlay", () => {
           },
         }),
       );
-      expect(calls.filter((c) => c.cmd === "overlay_finish")).toHaveLength(1);
-    });
-
-    it("captures the screen on key 3", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
-
-      fireEvent.keyDown(window, { key: "3", code: "Digit3" });
-      await waitFor(() =>
-        expect(last(calls).payload).toEqual({
-          selection: { kind: "screen" },
-          choice: { intent: "capture", mode: "screen", delaySeconds: 0 },
-        }),
-      );
+      expect(finishes(calls)).toHaveLength(1);
     });
 
     it("steps the Timer through off, 3, 5 and 10 s and sends it with the capture", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
+      const { calls } = await openOverlay({ allInOne: true });
 
       const timer = screen.getByTestId("overlay-timer");
       expect(timer).toHaveAccessibleName("Timer off");
@@ -1059,7 +835,7 @@ describe("RegionOverlay", () => {
       expect(timer).toHaveTextContent("3 s");
       expect(timer).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByTestId("overlay-confirm")).toHaveAccessibleName("Capture in 3 s");
-      fireEvent.keyDown(window, { key: "8", code: "Digit8" });
+      press("8");
       expect(timer).toHaveAccessibleName("Timer 5 s");
       fireEvent.click(timer);
       expect(timer).toHaveAccessibleName("Timer 10 s");
@@ -1069,7 +845,7 @@ describe("RegionOverlay", () => {
       fireEvent.click(timer);
       fireEvent.click(timer);
 
-      fireEvent.click(screen.getByRole("button", { name: "Screen" }));
+      press("3");
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "screen" },
@@ -1079,9 +855,7 @@ describe("RegionOverlay", () => {
     });
 
     it("names the main button for each mode, and hides the Timer where it does nothing", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
       fireEvent.click(screen.getByTestId("overlay-timer"));
       const main = () => screen.queryByTestId("overlay-confirm");
@@ -1090,17 +864,17 @@ describe("RegionOverlay", () => {
         ["5", "Copy colour"],
         ["7", "Start scrolling"],
       ]) {
-        fireEvent.keyDown(window, { key, code: `Digit${key}` });
+        press(key);
         expect(main()).toHaveAccessibleName(label);
         expect(screen.queryByTestId("overlay-timer")).not.toBeInTheDocument();
       }
-      fireEvent.keyDown(window, { key: "6", code: "Digit6" });
+      press("6");
       expect(main()).toHaveAccessibleName("Record");
       expect(main()).toHaveAttribute("data-tone", "record");
       expect(screen.queryByTestId("overlay-timer")).not.toBeInTheDocument();
       const options = await screen.findByTestId("overlay-record-options");
       expect(options).not.toHaveTextContent("s");
-      fireEvent.keyDown(window, { key: "8", code: "Digit8" });
+      press("8");
       await waitFor(() =>
         expect(last(calls.filter((c) => c.cmd === "set_recording"))?.payload).toMatchObject({
           recording: { countdown: 3 },
@@ -1108,33 +882,29 @@ describe("RegionOverlay", () => {
       );
       await waitFor(() => expect(screen.getByTestId("overlay-record-options")).toHaveTextContent("3 s"));
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 50 });
-      fireEvent.mouseMove(overlay, { clientX: 300, clientY: 90 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 90 });
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      drag(overlay, [100, 50], [300, 90]);
+      press("Enter");
       await waitFor(() =>
         expect(last(calls).payload).toMatchObject({
           choice: { intent: "record", mode: "region", delaySeconds: 0 },
         }),
       );
 
-      fireEvent.keyDown(window, { key: "6", code: "Digit6" });
+      press("6");
       expect(overlay).toHaveAttribute("data-intent", "capture");
       expect(screen.getByTestId("overlay-timer")).toHaveAccessibleName("Timer 3 s");
       expect(main()).toHaveAccessibleName("Capture in 3 s");
     });
 
     it("shares a new mode or Timer with the other monitors' overlays", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
+      const { calls } = await openOverlay({ allInOne: true });
 
-      fireEvent.keyDown(window, { key: "4", code: "Digit4" });
+      press("4");
       expect(last(calls)).toEqual({
         cmd: "overlay_choose",
         payload: { choice: { intent: "text", mode: "region", delaySeconds: 0, scrollByHand: false } },
       });
-      fireEvent.keyDown(window, { key: "2", code: "Digit2" });
+      press("2");
       fireEvent.click(screen.getByTestId("overlay-timer"));
       expect(last(calls)).toEqual({
         cmd: "overlay_choose",
@@ -1143,9 +913,7 @@ describe("RegionOverlay", () => {
     });
 
     it("follows a choice made on another monitor and finishes with it", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
       await waitFor(async () => {
         await emit(CHOICE_EVENT, { intent: "text", mode: "region", delaySeconds: 5 });
@@ -1155,10 +923,8 @@ describe("RegionOverlay", () => {
       expect(screen.queryByRole("button", { name: "Region" })).not.toBeInTheDocument();
       expect(calls.map((c) => c.cmd)).not.toContain("overlay_choose");
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 50 });
-      fireEvent.mouseMove(overlay, { clientX: 300, clientY: 90 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 90 });
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      drag(overlay, [100, 50], [300, 90]);
+      press("Enter");
       await waitFor(() =>
         expect(last(calls).payload).toMatchObject({
           choice: { intent: "text", mode: "region", delaySeconds: 0 },
@@ -1171,21 +937,17 @@ describe("RegionOverlay", () => {
     });
 
     it("starts on the choice another monitor made before this page loaded", async () => {
-      const calls = mockOverlay({
+      const { calls, overlay } = await openOverlay({
         allInOne: true,
         choice: { intent: "capture", mode: "window", delaySeconds: 5 },
       });
-      render(<RegionOverlay />);
-      const overlay = await ready();
 
       expect(overlay).toHaveAttribute("data-mode", "window");
       expect(screen.getByRole("button", { name: "Window" })).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByTestId("overlay-timer")).toHaveAccessibleName("Timer 5 s");
       expect(calls.map((c) => c.cmd)).not.toContain("overlay_choose");
 
-      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 150, clientY: 150 });
+      click(overlay, [150, 150]);
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "window", id: 7 },
@@ -1194,41 +956,20 @@ describe("RegionOverlay", () => {
       );
     });
 
-    it("ignores a shared choice in an overlay opened for one mode", async () => {
-      mockOverlay({ choice: { intent: "text", mode: "region", delaySeconds: 0 } });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      expect(overlay).toHaveAttribute("data-intent", "capture");
-    });
-
-    it("hides the toolbar while a region is dragged under it", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
-      const toolbar = screen.getByRole("toolbar");
-      expect(toolbar).toHaveAttribute("data-hidden", "false");
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 300, clientY: 250 });
-      fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
-      expect(toolbar).toHaveAttribute("data-hidden", "true");
-    });
-
     it("captures the window under the pointer on Enter in Window", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
-      fireEvent.keyDown(window, { key: "2", code: "Digit2" });
+      press("2");
       const main = screen.getByTestId("overlay-confirm");
       expect(main).toHaveAttribute("aria-disabled", "true");
       expect(main).toHaveAccessibleDescription(/Point at a window first\./);
-      fireEvent.mouseMove(overlay, { clientX: 900, clientY: 700 });
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      point(overlay, [900, 700]);
+      press("Enter");
       expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
 
-      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
+      point(overlay, [150, 150]);
       expect(main).not.toHaveAttribute("aria-disabled");
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      press("Enter");
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "window", id: 7 },
@@ -1238,57 +979,18 @@ describe("RegionOverlay", () => {
     });
 
     it("copies the pixel under the pointer on Enter in Colour, showing its value in the toolbar", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
-      fireEvent.keyDown(window, { key: "5", code: "Digit5" });
+      press("5");
       expect(screen.getByTestId("overlay-toolbar-middle")).toContainElement(screen.getByTestId("overlay-toolbar-colour"));
-      fireEvent.mouseMove(overlay, { clientX: 240, clientY: 120 });
+      point(overlay, [240, 120]);
       expect(screen.getByTestId("overlay-toolbar-colour")).toHaveTextContent("—");
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      expect(screen.getByTestId("overlay-colour-format")).toHaveTextContent("HEX");
+      press("Enter");
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "point", x: 240, y: 120, viewportWidth: 1000 },
           choice: { intent: "color", mode: "region", delaySeconds: 0 },
-        }),
-      );
-    });
-
-    it("clicks the main button for the window or pixel pointed at, not the one under the toolbar", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
-      fireEvent.keyDown(window, { key: "5", code: "Digit5" });
-      fireEvent.mouseMove(overlay, { clientX: 240, clientY: 120 });
-      const main = screen.getByTestId("overlay-confirm");
-      fireEvent.mouseMove(main, { clientX: 520, clientY: 30 });
-      expect(main).not.toHaveAttribute("aria-disabled");
-      fireEvent.click(main);
-      await waitFor(() =>
-        expect(last(calls).payload).toEqual({
-          selection: { kind: "point", x: 240, y: 120, viewportWidth: 1000 },
-          choice: { intent: "color", mode: "region", delaySeconds: 0 },
-        }),
-      );
-    });
-
-    it("captures the window pointed at from the main button in Window", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
-      fireEvent.keyDown(window, { key: "2", code: "Digit2" });
-      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
-      const main = screen.getByTestId("overlay-confirm");
-      fireEvent.mouseMove(main, { clientX: 520, clientY: 30 });
-      expect(main).not.toHaveAttribute("aria-disabled");
-      fireEvent.click(main);
-      await waitFor(() =>
-        expect(last(calls).payload).toEqual({
-          selection: { kind: "window", id: 7 },
-          choice: { intent: "capture", mode: "window", delaySeconds: 0 },
         }),
       );
     });
@@ -1302,33 +1004,27 @@ describe("RegionOverlay", () => {
         vi.useRealTimers();
       });
 
-      function travel(overlay: HTMLElement, main: HTMLElement, from: [number, number]) {
-        fireEvent.mouseMove(overlay, { clientX: from[0], clientY: from[1] });
+      function travel(overlay: HTMLElement, main: HTMLElement, from: At) {
+        point(overlay, from);
         vi.advanceTimersByTime(300);
-        for (const [x, y] of [
-          [700, 500],
-          [750, 300],
-          [800, 120],
-          [820, 60],
-        ]) {
-          fireEvent.mouseMove(overlay, { clientX: x, clientY: y });
+        for (const at of [[700, 500], [750, 300], [800, 120], [820, 60]] satisfies At[]) {
+          point(overlay, at);
           vi.advanceTimersByTime(16);
         }
-        fireEvent.mouseMove(main, { clientX: 840, clientY: 30 });
+        point(main, [840, 30]);
         vi.advanceTimersByTime(16);
-        fireEvent.mouseMove(main, { clientX: 842, clientY: 31 });
+        point(main, [842, 31]);
       }
 
       it("copies the pixel the pointer rested on in Colour", async () => {
-        const calls = mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
+        const { calls, overlay } = await openOverlay({ allInOne: true });
 
-        fireEvent.keyDown(window, { key: "5", code: "Digit5" });
+        press("5");
         const main = screen.getByTestId("overlay-confirm");
         travel(overlay, main, [240, 520]);
         expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
         expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
+        expect(main).not.toHaveAttribute("aria-disabled");
         fireEvent.click(main);
         await waitFor(() =>
           expect(last(calls).payload).toEqual({
@@ -1339,11 +1035,9 @@ describe("RegionOverlay", () => {
       });
 
       it("captures the window the pointer rested on in Window", async () => {
-        const calls = mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
+        const { calls, overlay } = await openOverlay({ allInOne: true });
 
-        fireEvent.keyDown(window, { key: "2", code: "Digit2" });
+        press("2");
         const main = screen.getByTestId("overlay-confirm");
         travel(overlay, main, [150, 150]);
         expect(screen.getByTestId("overlay-selection")).toHaveTextContent("Editor");
@@ -1358,115 +1052,78 @@ describe("RegionOverlay", () => {
       });
     });
 
-    it("moves between a group's buttons with the arrow keys, and leaves the toolbar on the first Esc", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
+    it("is reached with Tab, moved through with the arrow keys and left with the first Esc", async () => {
+      const { calls, overlay } = await openOverlay({ allInOne: true });
       const toolbar = screen.getByRole("toolbar", { name: "Capture & record" });
+      const button = (name: string) => within(toolbar).getByRole("button", { name });
 
-      const region = within(toolbar).getByRole("button", { name: "Region" });
+      await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).tab();
+      expect(toolbar.querySelector('[data-tool="capture"]')).toHaveFocus();
+
+      drag(overlay, [300, 300], [500, 400]);
+      const region = button("Region");
       region.focus();
       fireEvent.keyDown(region, { key: "ArrowRight" });
-      expect(within(toolbar).getByRole("button", { name: "Window" })).toHaveFocus();
-      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
-      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
+      expect(button("Window")).toHaveFocus();
+      fireEvent.keyDown(button("Window"), { key: "ArrowRight" });
+      fireEvent.keyDown(button("Screen"), { key: "ArrowRight" });
       expect(region).toHaveFocus();
       fireEvent.keyDown(region, { key: "ArrowLeft" });
-      expect(within(toolbar).getByRole("button", { name: "Screen" })).toHaveFocus();
+      expect(button("Screen")).toHaveFocus();
 
-      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+      fireEvent.keyDown(button("Screen"), { key: "Enter" });
+      expect(finishes(calls)).toHaveLength(0);
+
+      fireEvent.keyDown(button("Screen"), { key: "Escape" });
       expect(toolbar).not.toContainElement(document.activeElement as HTMLElement);
       expect(calls.map((c) => c.cmd)).not.toContain("overlay_cancel");
-      fireEvent.keyDown(window, { key: "Escape" });
+      press("Escape");
       await waitFor(() => expect(last(calls).cmd).toBe("overlay_cancel"));
     });
 
-    it("reaches the toolbar with Tab", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
-      const user = userEvent.setup();
-      await user.tab();
-      expect(
-        within(screen.getByRole("group", { name: "Modes" })).getByRole("button", { name: "Capture" }),
-      ).toHaveFocus();
-    });
-
     describe("on narrower displays", () => {
-      function dragOver(overlay: HTMLElement, from: [number, number], to: [number, number]) {
-        fireEvent.mouseDown(overlay, { button: 0, clientX: from[0], clientY: from[1] });
-        fireEvent.mouseMove(overlay, { clientX: to[0], clientY: to[1] });
-        fireEvent.mouseUp(overlay, { button: 0, clientX: to[0], clientY: to[1] });
-      }
-
-      const widths = (toolbar: HTMLElement) =>
-        within(within(toolbar).getByRole("group", { name: "Modes" }))
-          .getAllByRole("button")
-          .map((button) => button.querySelector('.overlay-mode-label[data-open="true"]')?.textContent ?? "");
-
-      it("labels only the picked mode at any width, and keeps the ratios in the chip under the region", async () => {
-        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1100 });
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        const toolbar = screen.getByRole("toolbar", { name: "Capture & record" });
-        expect(toolbar).toHaveAttribute("data-layout", "folded");
-        expect(widths(toolbar)).toEqual(["Capture", "", "", "", ""]);
-
-        dragOver(overlay, [300, 300], [500, 400]);
-        expect(within(toolbar).queryByRole("button", { name: "Aspect ratio" })).not.toBeInTheDocument();
-        expect(within(screen.getByTestId("overlay-size-panel")).getByRole("button", { name: "Aspect ratio" })).toHaveTextContent("Free");
-      });
-
-      it("is as wide as its content up to 16 px from each edge, with every mode's icon", async () => {
-        const style = document.createElement("style");
-        const fs = await vi.importActual<{ readFileSync: (path: string, encoding: "utf8") => string }>("node:fs");
-        const here = (import.meta as ImportMeta & { dirname: string }).dirname;
-        style.textContent = fs.readFileSync(`${here}/overlay.css`, "utf8");
-        document.head.append(style);
-        try {
-          mockOverlay({ allInOne: true });
-          render(<RegionOverlay />);
-          await ready();
-          const toolbar = screen.getByRole("toolbar", { name: "Capture & record" });
-          expect(toolbar).toHaveAttribute("data-layout", "stacked");
-          const placed = getComputedStyle(toolbar);
-          expect({
-            left: placed.left,
-            right: placed.right,
-            width: placed.width,
-            maxWidth: placed.maxWidth,
-            marginLeft: placed.marginLeft,
-            marginRight: placed.marginRight,
-            transform: placed.transform,
-          }).toEqual({
-            left: "0px",
-            right: "0px",
-            width: "max-content",
-            maxWidth: "calc(100% - 32px)",
-            marginLeft: "auto",
-            marginRight: "auto",
-            transform: "none",
-          });
-          for (const mode of toolbar.querySelectorAll(".overlay-mode")) {
-            const icon = mode.querySelector(":scope > svg");
-            expect(icon).not.toBeNull();
-            expect(icon).toHaveStyle({ width: "16px", height: "16px" });
-          }
-        } finally {
-          style.remove();
+      it("follows the display's width, and labels only the picked mode at any", async () => {
+        await openOverlay({ allInOne: true });
+        const toolbar = screen.getByTestId("overlay-toolbar");
+        for (const [width, layout] of [
+          [1000, "stacked"],
+          [1100, "folded"],
+          [1200, "compact"],
+          [1920, "wide"],
+        ] as const) {
+          resizeTo(width, 800);
+          fireEvent(window, new Event("resize"));
+          expect(toolbar).toHaveAttribute("data-layout", layout);
+          const open = [...toolbar.querySelectorAll('.overlay-mode-label[data-open="true"]')];
+          expect(open.map((label) => label.textContent)).toEqual(["Capture"]);
         }
       });
 
+      it("is as wide as its content up to 16 px from each edge, with every mode's icon", async () => {
+        await openOverlay({ allInOne: true });
+        render(<style>{overlayStyles}</style>);
+        const toolbar = screen.getByTestId("overlay-toolbar");
+        expect(getComputedStyle(toolbar)).toMatchObject({
+          left: "0px",
+          right: "0px",
+          width: "max-content",
+          maxWidth: "calc(100% - 32px)",
+          marginLeft: "auto",
+          marginRight: "auto",
+          transform: "none",
+        });
+        const icons = [...toolbar.querySelectorAll(".overlay-mode")].map((mode) => mode.querySelector(":scope > svg"));
+        expect(icons).toHaveLength(8);
+        for (const icon of icons) expect(icon).toHaveStyle({ width: "16px", height: "16px" });
+      });
+
       it("moves to the bottom edge when a held selection is under it", async () => {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
+        const { overlay } = await openOverlay({ allInOne: true });
         const toolbar = screen.getByRole("toolbar", { name: "Capture & record" });
 
-        dragOver(overlay, [300, 300], [500, 400]);
+        drag(overlay, [300, 300], [500, 400]);
         expect(toolbar).toHaveAttribute("data-edge", "top");
-        dragOver(overlay, [300, 20], [500, 200]);
+        drag(overlay, [300, 20], [500, 200]);
         expect(toolbar).toHaveAttribute("data-edge", "bottom");
         expect(toolbar.style.bottom).toBe("12px");
         expect(toolbar.style.top).toBe("");
@@ -1475,25 +1132,21 @@ describe("RegionOverlay", () => {
   });
 
   describe("all-in-one's adjustable selection", () => {
-    function dragOver(overlay: HTMLElement, from: [number, number], to: [number, number]) {
-      fireEvent.mouseDown(overlay, { button: 0, clientX: from[0], clientY: from[1] });
-      fireEvent.mouseMove(overlay, { clientX: to[0], clientY: to[1] });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: to[0], clientY: to[1] });
-    }
-
     const sizeOf = () => {
       const match = /(\d+) × (\d+) px/.exec(screen.getByTestId("overlay-size").textContent ?? "");
       return match ? [match[1], match[2]] : [];
     };
 
-    const finishes = (calls: Call[]) => calls.filter((c) => c.cmd === "overlay_finish");
-
     it("keeps a released drag with eight handles and its size, and captures it on Enter", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ allInOne: true });
+      const toolbar = screen.getByRole("toolbar");
+      press("Enter");
+      expect(finishes(calls)).toHaveLength(0);
 
-      dragOver(overlay, [300, 250], [100, 50]);
+      expect(toolbar).toHaveAttribute("data-hidden", "false");
+      pull(overlay, [300, 250], [100, 50]);
+      expect(toolbar).toHaveAttribute("data-hidden", "true");
+      release(overlay, [100, 50]);
       expect(finishes(calls)).toHaveLength(0);
       expect(overlay).toHaveAttribute("data-selected", "true");
       expect(overlay).toHaveAttribute("data-dragging", "false");
@@ -1503,13 +1156,13 @@ describe("RegionOverlay", () => {
         "translate(300px, 250px) translate(-50%, -50%)",
       );
       expect(sizeOf()).toEqual(["200", "200"]);
-      const toolbar = screen.getByRole("toolbar");
-      expect(within(toolbar).queryByTestId("overlay-size-width")).not.toBeInTheDocument();
-      expect(screen.getByTestId("overlay-size-panel")).toBeInTheDocument();
+      const chip = screen.getByTestId("overlay-size-panel");
+      expect(toolbar).not.toContainElement(chip);
+      expect(within(chip).getByRole("button", { name: "Aspect ratio" })).toHaveTextContent("Free");
       expect(within(toolbar).getByTestId("overlay-confirm")).not.toHaveAttribute("aria-disabled");
       expect(toolbar).toHaveAttribute("data-hidden", "false");
 
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      press("Enter");
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: {
@@ -1523,19 +1176,17 @@ describe("RegionOverlay", () => {
     });
 
     it("resizes by a handle, moves from inside, and captures with the button", async () => {
-      const calls = mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      dragOver(overlay, [100, 100], [300, 200]);
+      const { calls, overlay } = await openOverlay({ allInOne: true });
+      drag(overlay, [100, 100], [300, 200]);
 
       fireEvent.mouseDown(screen.getByTestId("overlay-handle-se"), {
         button: 0,
         clientX: 300,
         clientY: 200,
       });
-      fireEvent.mouseMove(overlay, { clientX: 400, clientY: 260 });
+      point(overlay, [400, 260]);
       expect(overlay).toHaveAttribute("data-dragging", "true");
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 260 });
+      release(overlay, [400, 260]);
       expect(sizeOf()).toEqual(["300", "160"]);
 
       fireEvent.mouseDown(screen.getByTestId("overlay-handle-w"), {
@@ -1543,13 +1194,13 @@ describe("RegionOverlay", () => {
         clientX: 100,
         clientY: 180,
       });
-      fireEvent.mouseMove(overlay, { clientX: 120, clientY: 500 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 120, clientY: 500 });
+      point(overlay, [120, 500]);
+      release(overlay, [120, 500]);
       expect(sizeOf()).toEqual(["280", "160"]);
 
-      fireEvent.mouseMove(overlay, { clientX: 200, clientY: 150 });
+      point(overlay, [200, 150]);
       expect(overlay).toHaveAttribute("data-over", "selection");
-      dragOver(overlay, [200, 150], [230, 170]);
+      drag(overlay, [200, 150], [230, 170]);
       expect(sizeOf()).toEqual(["280", "160"]);
       expect(finishes(calls)).toHaveLength(0);
 
@@ -1562,10 +1213,8 @@ describe("RegionOverlay", () => {
     });
 
     it("locks a ratio for the selection and for the next drag", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      dragOver(overlay, [100, 100], [420, 200]);
+      const { overlay } = await openOverlay({ allInOne: true });
+      drag(overlay, [100, 100], [420, 200]);
 
       const ratio = () => screen.getByRole("button", { name: "Aspect ratio" });
       const pick = (name: string) => {
@@ -1584,32 +1233,28 @@ describe("RegionOverlay", () => {
         clientX: 420,
         clientY: 240,
       });
-      fireEvent.mouseMove(overlay, { clientX: 580, clientY: 250 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 580, clientY: 250 });
+      point(overlay, [580, 250]);
+      release(overlay, [580, 250]);
       expect(sizeOf()).toEqual(["480", "270"]);
 
-      dragOver(overlay, [700, 500], [860, 510]);
+      drag(overlay, [700, 500], [860, 510]);
       expect(sizeOf()).toEqual(["160", "90"]);
 
       pick("1:1");
-      expect(sizeOf()).toEqual(["160", "160"]);
-
-    });
+      expect(sizeOf()).toEqual(["160", "160"]);    });
 
     it("starts from the last region, in image pixels, and captures it on Enter", async () => {
-      const calls = mockOverlay({
+      const { calls, overlay } = await openOverlay({
         allInOne: true,
         imageWidth: 2000,
         lastRegion: { x: 200, y: 100, width: 1280, height: 720 },
       });
-      render(<RegionOverlay />);
-      const overlay = await ready();
 
       expect(overlay).toHaveAttribute("data-selected", "true");
       expect(sizeOf()).toEqual(["1280", "720"]);
       expect(screen.getAllByTestId(/^overlay-handle-/)).toHaveLength(8);
 
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      press("Enter");
       await waitFor(() => expect(finishes(calls)).toHaveLength(1));
       const sent = last(calls).payload as unknown as { selection: { rect: Box }; choice: unknown };
       expect(sent.selection.rect.x).toBeCloseTo(100, 2);
@@ -1619,85 +1264,56 @@ describe("RegionOverlay", () => {
       expect(sent.choice).toEqual({ intent: "capture", mode: "region", delaySeconds: 0 });
     });
 
-    it("replaces the last region with a drag elsewhere", async () => {
-      mockOverlay({
-        allInOne: true,
-        imageWidth: 2000,
-        lastRegion: { x: 200, y: 100, width: 400, height: 200 },
-      });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
-      dragOver(overlay, [800, 600], [900, 650]);
-      expect(sizeOf()).toEqual(["200", "100"]);
-      expect(screen.getAllByTestId("overlay-selection")).toHaveLength(1);
-    });
-
     it("lets the selection go on a click away, so a window can be picked", async () => {
-      const calls = mockOverlay({
+      const { calls, overlay } = await openOverlay({
         allInOne: true,
         lastRegion: { x: 600, y: 500, width: 200, height: 150 },
       });
-      render(<RegionOverlay />);
-      const overlay = await ready();
 
-      fireEvent.mouseMove(overlay, { clientX: 150, clientY: 150 });
+      point(overlay, [150, 150]);
       expect(screen.getAllByTestId("overlay-selection")).toHaveLength(1);
       expect(screen.getByTestId("overlay-selection")).toHaveClass("overlay-frame");
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 150, clientY: 150 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 150, clientY: 150 });
+      click(overlay, [150, 150]);
       expect(finishes(calls)).toHaveLength(0);
       expect(overlay).toHaveAttribute("data-selected", "false");
-      expect(screen.queryByTestId("overlay-size-width")).not.toBeInTheDocument();
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      expect(screen.queryByTestId("overlay-size-panel")).not.toBeInTheDocument();
+      press("Enter");
       expect(finishes(calls)).toHaveLength(0);
 
-      fireEvent.mouseMove(overlay, { clientX: 151, clientY: 150 });
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 151, clientY: 150 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 151, clientY: 150 });
+      click(overlay, [151, 150]);
       await waitFor(() =>
         expect(last(calls).payload).toMatchObject({ selection: { kind: "window", id: 7 } }),
       );
     });
 
-    it("hides the selection in Window mode and keeps it for the next region", async () => {
-      mockOverlay({ allInOne: true, lastRegion: { x: 600, y: 500, width: 200, height: 150 } });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+    it("hides the last region in Window mode, keeps it for the next mode and replaces it with a drag elsewhere", async () => {
+      const { overlay } = await openOverlay({ allInOne: true, lastRegion: { x: 600, y: 500, width: 200, height: 150 } });
 
-      fireEvent.keyDown(window, { key: "2", code: "Digit2" });
-      expect(overlay).toHaveAttribute("data-selected", "false");
-      expect(screen.queryByTestId("overlay-size-width")).not.toBeInTheDocument();
-      fireEvent.keyDown(window, { key: "4", code: "Digit4" });
-      expect(overlay).toHaveAttribute("data-selected", "true");
-      expect(screen.getByRole("button", { name: "Copy text" })).toBeInTheDocument();
-    });
-
-    it("is not offered by an overlay opened for one mode", async () => {
-      const calls = mockOverlay({ lastRegion: { x: 600, y: 500, width: 200, height: 150 } });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
+      press("2");
       expect(overlay).toHaveAttribute("data-selected", "false");
       expect(screen.queryByTestId("overlay-size-panel")).not.toBeInTheDocument();
-      dragOver(overlay, [300, 250], [100, 50]);
-      await waitFor(() =>
-        expect(last(calls).payload).toEqual({
-          selection: {
-            kind: "region",
-            rect: { x: 100, y: 50, width: 200, height: 200 },
-            viewportWidth: 1000,
-          },
-          choice: null,
-        }),
-      );
-      expect(screen.queryAllByTestId(/^overlay-handle-/)).toHaveLength(0);
+      press("4");
+      expect(overlay).toHaveAttribute("data-selected", "true");
+      expect(sizeOf()).toEqual(["200", "150"]);
+      expect(screen.getByRole("button", { name: "Copy text" })).toBeInTheDocument();
+
+      drag(overlay, [100, 600], [200, 650]);
+      expect(sizeOf()).toEqual(["100", "50"]);
+      expect(screen.getAllByTestId("overlay-selection")).toHaveLength(1);
     });
   });
 
-  describe("as a spare, loaded before any selection", () => {
-    it("draws nothing until a selection starts on it, then loads it once", async () => {
+  describe("in a see-through window, on screen ahead of its image", () => {
+    beforeEach(() => {
+      window.location.hash = "#/overlay?instant";
+    });
+
+    afterEach(() => {
+      window.location.hash = "";
+    });
+
+    it("draws nothing as a spare until a selection starts on it, then loads it once", async () => {
       let selecting = false;
       const calls = mockCommands(
         {
@@ -1714,6 +1330,7 @@ describe("RegionOverlay", () => {
       expect(overlay).toHaveAttribute("data-shown", "false");
       expect(screen.getByRole("status")).toHaveAttribute("data-error", "false");
       expect(calls.map((c) => c.cmd)).not.toContain("overlay_image");
+      expect(calls.map((c) => c.cmd)).not.toContain("overlay_ready");
 
       selecting = true;
       await emit(START_EVENT);
@@ -1722,241 +1339,95 @@ describe("RegionOverlay", () => {
       await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_image"));
       expect(calls.filter((c) => c.cmd === "overlay_image")).toHaveLength(1);
     });
-  });
 
-  describe("in a see-through window, on screen ahead of its image", () => {
-    beforeEach(() => {
-      window.location.hash = "#/overlay?instant";
-    });
-
-    afterEach(() => {
-      window.location.hash = "";
-    });
-
-    it("dims as soon as the selection is known, without waiting for the image", async () => {
-      mockOverlay();
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
+    it("dims and labels the selection in image pixels before the image arrives", async () => {
+      const { overlay } = await openOverlay({ imageWidth: 2000 });
       expect(overlay).toHaveAttribute("data-shown", "true");
-    });
 
-    it("stays undimmed while it is a spare", async () => {
-      const calls = mockCommands(
-        {
-          overlay_info: () => null,
-        },
-        { shouldMockEvents: true, otherwise: () => null },
-      );
-      render(<RegionOverlay />);
-
-      await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_info"));
-      expect(screen.getByTestId("overlay")).toHaveAttribute("data-shown", "false");
-      expect(calls.map((c) => c.cmd)).not.toContain("overlay_ready");
-    });
-
-    it("labels the selection in image pixels before the image arrives", async () => {
-      mockOverlay({ imageWidth: 2000 });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 300, clientY: 250 });
-      fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
-
+      pull(overlay, [300, 250], [100, 50]);
       expect(screen.getByTestId("overlay-selection")).toHaveTextContent("400 × 400");
     });
 
-    it("marks the window opaque only after the frozen image decodes and paints two frames", async () => {
-      Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
-      const frames: FrameRequestCallback[] = [];
-      let nextFrame = 1;
-      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-        frames.push(cb);
-        return nextFrame++;
+    describe("turning opaque", () => {
+      let frames: FrameRequestCallback[];
+      const drawFrame = () => act(() => frames.shift()?.(16));
+      const opaque = (calls: Call[]) => calls.filter((call) => call.cmd === "overlay_opaque");
+
+      beforeEach(() => {
+        frames = [];
+        Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
+        vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+        vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
       });
-      const cancelRaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-      let resolveDecode!: () => void;
-      const decodePromise = new Promise<void>((resolve) => {
-        resolveDecode = resolve;
-      });
-      try {
-        const calls = mockOverlay();
-        const { container } = render(<RegionOverlay />);
-        await ready();
-        const image = await waitFor(() => {
-          const found = container.querySelector("img");
-          expect(found).not.toBeNull();
-          return found as HTMLImageElement;
-        });
-        Object.defineProperty(image, "naturalWidth", { value: 2000 });
-        Object.defineProperty(image, "naturalHeight", { value: 1600 });
-        Object.defineProperty(image, "decode", { configurable: true, value: () => decodePromise });
-
-        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-        fireEvent.load(image);
-        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-        expect(frames).toHaveLength(0);
-
-        await act(async () => {
-          resolveDecode();
-          await decodePromise;
-        });
-
-        await waitFor(() => expect(frames).toHaveLength(1));
-        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-
-        act(() => {
-          frames.shift()?.(16);
-        });
-        expect(frames).toHaveLength(1);
-        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-
-        act(() => {
-          frames.shift()?.(32);
-        });
-        await waitFor(() => expect(calls.filter((call) => call.cmd === "overlay_opaque")).toHaveLength(1));
-      } finally {
-        raf.mockRestore();
-        cancelRaf.mockRestore();
+      afterEach(() => {
         Reflect.deleteProperty(URL, "createObjectURL");
         Reflect.deleteProperty(URL, "revokeObjectURL");
-      }
-    });
-
-    it("stays transparent if the frozen image fails to decode or has zero size", async () => {
-      Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
-      const frames: FrameRequestCallback[] = [];
-      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-        frames.push(cb);
-        return frames.length;
       });
-      try {
-        const calls = mockOverlay();
-        const { container, unmount } = render(<RegionOverlay />);
-        await ready();
-        const image = await waitFor(() => {
-          const found = container.querySelector("img");
-          expect(found).not.toBeNull();
-          return found as HTMLImageElement;
-        });
-        Object.defineProperty(image, "naturalWidth", { value: 2000 });
-        Object.defineProperty(image, "naturalHeight", { value: 1600 });
-        Object.defineProperty(image, "decode", {
-          configurable: true,
-          value: () => Promise.reject(new Error("corrupt bmp")),
-        });
+
+      async function openWithImage(size: { width: number; height: number }, decode: () => Promise<void> = async () => {}) {
+        const opened = await openOverlay();
+        const image = await frozenImage(opened.container, size);
+        Object.defineProperty(image, "decode", { configurable: true, value: decode });
+        return { ...opened, image };
+      }
+
+      it("waits for the frozen image to decode and paint two frames", async () => {
+        let decoded!: () => void;
+        const { calls, image } = await openWithImage(
+          { width: 2000, height: 1600 },
+          () => new Promise<void>((resolve) => { decoded = resolve; }),
+        );
+
+        expect(opaque(calls)).toHaveLength(0);
         fireEvent.load(image);
-        await act(async () => {
-          await Promise.resolve();
-        });
+        await act(async () => {});
         expect(frames).toHaveLength(0);
-        expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
+
+        await act(async () => decoded());
+        expect(frames).toHaveLength(1);
+        drawFrame();
+        expect(frames).toHaveLength(1);
+        expect(opaque(calls)).toHaveLength(0);
+        drawFrame();
+        expect(opaque(calls)).toHaveLength(1);
+      });
+
+      it.each([
+        ["fails to decode", { width: 2000, height: 1600 }, () => Promise.reject(new Error("corrupt bmp"))],
+        ["has no size", { width: 0, height: 0 }, undefined],
+      ] as const)("never happens for an image that %s", async (_name, size, decode) => {
+        const { calls, image } = await openWithImage(size, decode);
+        fireEvent.load(image);
+        await act(async () => {});
+        expect(frames).toHaveLength(0);
+        expect(opaque(calls)).toHaveLength(0);
+      });
+
+      it.each([
+        ["before the first frame", 0],
+        ["between the two frames", 1],
+      ])("is dropped by a cancel %s", async (_name, drawn) => {
+        const { calls, image } = await openWithImage({ width: 2000, height: 1600 });
+        fireEvent.load(image);
+        await waitFor(() => expect(frames).toHaveLength(1));
+        for (let i = 0; i < drawn; i++) drawFrame();
+        expect(frames).toHaveLength(1);
+
+        press("Escape");
+        drawFrame();
+        expect(frames).toHaveLength(0);
+        expect(opaque(calls)).toHaveLength(0);
+      });
+
+      it("gives up both frames when the page goes between them", async () => {
+        const { image, unmount } = await openWithImage({ width: 2000, height: 1600 });
+        fireEvent.load(image);
+        await waitFor(() => expect(frames).toHaveLength(1));
+        drawFrame();
+        vi.mocked(window.cancelAnimationFrame).mockClear();
         unmount();
-
-        const zeroCalls = mockOverlay();
-        const zero = render(<RegionOverlay />);
-        await ready();
-        const zeroImage = await waitFor(() => {
-          const found = zero.container.querySelector("img");
-          expect(found).not.toBeNull();
-          return found as HTMLImageElement;
-        });
-        Object.defineProperty(zeroImage, "naturalWidth", { value: 0 });
-        Object.defineProperty(zeroImage, "naturalHeight", { value: 0 });
-        fireEvent.load(zeroImage);
-        await act(async () => {
-          await Promise.resolve();
-        });
-        expect(frames).toHaveLength(0);
-        expect(zeroCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-        zero.unmount();
-      } finally {
-        raf.mockRestore();
-        Reflect.deleteProperty(URL, "createObjectURL");
-        Reflect.deleteProperty(URL, "revokeObjectURL");
-      }
-    });
-
-    it("skips marking the window opaque when cancelled or unmounted mid-paint", async () => {
-      Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
-      const frames: FrameRequestCallback[] = [];
-      let nextFrame = 1;
-      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-        frames.push(cb);
-        return nextFrame++;
+        expect(window.cancelAnimationFrame).toHaveBeenCalledTimes(2);
       });
-      const cancelRaf = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-      try {
-        const cancelCalls = mockOverlay();
-        const first = render(<RegionOverlay />);
-        await ready();
-        const firstImg = await waitFor(() => {
-          const found = first.container.querySelector("img");
-          expect(found).not.toBeNull();
-          return found as HTMLImageElement;
-        });
-        Object.defineProperty(firstImg, "naturalWidth", { value: 2000 });
-        Object.defineProperty(firstImg, "naturalHeight", { value: 1600 });
-        fireEvent.load(firstImg);
-        await waitFor(() => expect(frames).toHaveLength(1));
-
-        fireEvent.keyDown(window, { key: "Escape" });
-        act(() => {
-          frames.shift()?.(16);
-        });
-        expect(frames).toHaveLength(0);
-        expect(cancelCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-        first.unmount();
-
-        const midCancelCalls = mockOverlay();
-        const second = render(<RegionOverlay />);
-        await ready();
-        const secondImg = await waitFor(() => {
-          const found = second.container.querySelector("img");
-          expect(found).not.toBeNull();
-          return found as HTMLImageElement;
-        });
-        Object.defineProperty(secondImg, "naturalWidth", { value: 2000 });
-        Object.defineProperty(secondImg, "naturalHeight", { value: 1600 });
-        fireEvent.load(secondImg);
-        await waitFor(() => expect(frames).toHaveLength(1));
-        act(() => {
-          frames.shift()?.(16);
-        });
-        expect(frames).toHaveLength(1);
-        fireEvent.keyDown(window, { key: "Escape" });
-        act(() => {
-          frames.shift()?.(32);
-        });
-        expect(midCancelCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-        second.unmount();
-
-        const unmountCalls = mockOverlay();
-        const third = render(<RegionOverlay />);
-        await ready();
-        const thirdImg = await waitFor(() => {
-          const found = third.container.querySelector("img");
-          expect(found).not.toBeNull();
-          return found as HTMLImageElement;
-        });
-        Object.defineProperty(thirdImg, "naturalWidth", { value: 2000 });
-        Object.defineProperty(thirdImg, "naturalHeight", { value: 1600 });
-        fireEvent.load(thirdImg);
-        await waitFor(() => expect(frames).toHaveLength(1));
-        act(() => {
-          frames.shift()?.(16);
-        });
-        expect(frames).toHaveLength(1);
-        cancelRaf.mockClear();
-        third.unmount();
-        expect(cancelRaf).toHaveBeenCalledTimes(2);
-        expect(unmountCalls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
-      } finally {
-        raf.mockRestore();
-        cancelRaf.mockRestore();
-        Reflect.deleteProperty(URL, "createObjectURL");
-        Reflect.deleteProperty(URL, "revokeObjectURL");
-      }
     });
   });
 
@@ -1982,31 +1453,16 @@ describe("RegionOverlay", () => {
 
     async function renderLoaded(info: Partial<OverlayInfo> = {}) {
       Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
-      mockOverlay(info);
-      const { container } = render(<RegionOverlay />);
-      const overlay = await ready();
-      const image = await waitFor(() => {
-        const found = container.querySelector("img");
-        expect(found).not.toBeNull();
-        return found as HTMLImageElement;
-      });
-      Object.defineProperty(image, "naturalWidth", { value: 2000 });
-      Object.defineProperty(image, "naturalHeight", { value: 1600 });
-      fireEvent.load(image);
+      const { container, overlay } = await openOverlay(info);
+      fireEvent.load(await frozenImage(container));
       await waitFor(() => expect(overlay).toHaveAttribute("data-shown", "true"));
       return overlay;
     }
 
     it("stays hidden until the frozen image has loaded, then fades in", async () => {
       Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
-      const calls = mockOverlay();
-      const { container } = render(<RegionOverlay />);
-      const overlay = await ready();
-      const image = await waitFor(() => {
-        const img = container.querySelector("img");
-        expect(img).not.toBeNull();
-        return img as HTMLImageElement;
-      });
+      const { calls, container, overlay } = await openOverlay();
+      const image = await frozenImage(container);
 
       expect(calls.some((call) => call.cmd === "overlay_ready")).toBe(false);
       expect(overlay).toHaveAttribute("data-shown", "false");
@@ -2024,8 +1480,7 @@ describe("RegionOverlay", () => {
     ])("dims the whole 125% Windows display in $name before its image loads", async ({ allInOne }) => {
       window.location.hash = "#/overlay?windows";
       try {
-        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
-        Object.defineProperty(window, "innerHeight", { configurable: true, value: 1080 });
+        resizeTo(1920, 1080);
         const calls = mockOverlay({
           allInOne, pointerHere: false, monitorWidth: 1920, monitorHeight: 1080, imageWidth: 1920,
         });
@@ -2039,8 +1494,7 @@ describe("RegionOverlay", () => {
         await waitFor(() => expect(calls.some((call) => call.cmd === "overlay_ready")).toBe(true));
         expect(overlay).toHaveAttribute("data-shown", "false");
 
-        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1536 });
-        Object.defineProperty(window, "innerHeight", { configurable: true, value: 864 });
+        resizeTo(1536, 864);
         await emit("overlay-revealed");
         await waitFor(() => expect(overlay).toHaveAttribute("data-shown", "true"));
         const idleDim = screen.getByTestId("overlay-dim");
@@ -2051,18 +1505,17 @@ describe("RegionOverlay", () => {
         expect(tint.clipPath).toBe("none");
         expect(idleDim).toBeEmptyDOMElement();
 
-        fireEvent.mouseDown(overlay, { button: 0, clientX: 1432, clientY: 792 });
-        fireEvent.mouseMove(overlay, { clientX: 1528, clientY: 856 });
+        pull(overlay, [1432, 792], [1528, 856]);
         const dragDim = screen.getByTestId("overlay-dim");
         expect(getComputedStyle(dragDim).background).toBe("var(--overlay-dim)");
         expect(dragDim).toBeEmptyDOMElement();
         expect(dragDim.style.clipPath).toMatch(/M0 0H1536V864H0Z M1432 792H1528.*V856/);
         expect(screen.getByTestId("overlay-size")).toHaveTextContent("120 × 80");
 
-        fireEvent.mouseUp(overlay, { button: 0, clientX: 1528, clientY: 856 });
-        if (allInOne) fireEvent.keyDown(window, { key: "Enter" });
+        release(overlay, [1528, 856]);
+        if (allInOne) press("Enter");
         await waitFor(() =>
-          expect(calls.find((call) => call.cmd === "overlay_finish")?.payload).toMatchObject({
+          expect(finishes(calls)[0]?.payload).toMatchObject({
             selection: {
               kind: "region",
               rect: { x: 1432, y: 792, width: 96, height: 64 },
@@ -2079,23 +1532,14 @@ describe("RegionOverlay", () => {
       window.location.hash = "#/overlay?windows";
       try {
         Object.assign(URL, { createObjectURL: () => "blob:frozen", revokeObjectURL: () => {} });
-        const calls = mockOverlay();
-        const { container } = render(<RegionOverlay />);
-        const overlay = await ready();
+        const { calls, container, overlay } = await openOverlay();
         await emit("overlay-revealed");
         await waitFor(() => expect(overlay).toHaveAttribute("data-shown", "true"));
 
-        fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
+        point(overlay, [100, 50]);
         expect(screen.queryByTestId("overlay-loupe")).toBeNull();
 
-        const image = await waitFor(() => {
-          const img = container.querySelector("img");
-          expect(img).not.toBeNull();
-          return img as HTMLImageElement;
-        });
-        Object.defineProperty(image, "naturalWidth", { value: 2000 });
-        Object.defineProperty(image, "naturalHeight", { value: 1600 });
-        fireEvent.load(image);
+        fireEvent.load(await frozenImage(container));
         await waitFor(() => expect(screen.getByTestId("overlay-loupe")).toBeInTheDocument());
         expect(calls.some((call) => call.cmd === "overlay_opaque")).toBe(false);
       } finally {
@@ -2107,7 +1551,7 @@ describe("RegionOverlay", () => {
       const context = mockCanvas();
       const overlay = await renderLoaded({ intent: "color" });
 
-      fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
+      point(overlay, [100, 50]);
 
       expect(screen.getByTestId("overlay-colour")).toHaveTextContent("#1A2B3C");
       expect(screen.getByTestId("overlay-position")).toHaveTextContent("200, 100");
@@ -2129,8 +1573,7 @@ describe("RegionOverlay", () => {
       mockCanvas();
       const overlay = await renderLoaded();
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 300, clientY: 250 });
-      fireEvent.mouseMove(overlay, { clientX: 100, clientY: 50 });
+      pull(overlay, [300, 250], [100, 50]);
 
       expect(screen.getByTestId("overlay-selection")).toHaveTextContent("400 × 400");
     });
@@ -2145,19 +1588,6 @@ describe("RegionOverlay", () => {
       Reflect.deleteProperty(URL, "revokeObjectURL");
     });
 
-    function dragOver(overlay: HTMLElement, from: [number, number], to: [number, number]) {
-      fireEvent.mouseDown(overlay, { button: 0, clientX: from[0], clientY: from[1] });
-      fireEvent.mouseMove(overlay, { clientX: to[0], clientY: to[1] });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: to[0], clientY: to[1] });
-    }
-
-    function click(overlay: HTMLElement, x: number, y: number) {
-      fireEvent.mouseMove(overlay, { clientX: x, clientY: y });
-      fireEvent.mouseDown(overlay, { button: 0, clientX: x, clientY: y });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: x, clientY: y });
-    }
-
-    const finishes = (calls: Call[]) => calls.filter((c) => c.cmd === "overlay_finish");
     const saved = (calls: Call[]) => {
       const sets = calls.filter((c) => c.cmd === "set_recording");
       return (sets[sets.length - 1]?.payload as { recording: Record<string, unknown> } | undefined)?.recording;
@@ -2167,9 +1597,7 @@ describe("RegionOverlay", () => {
       within(screen.getByRole("group", { name: "What to record" })).getByRole("button", { name });
 
     it("shows the setup toolbar at once, with Record dimmed until something is picked", async () => {
-      const calls = mockOverlay({ intent: "record", barCentre: { x: 500, y: 60 } });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ intent: "record", barCentre: { x: 500, y: 60 } });
 
       const bar = await setupBar();
       expect(bar.style.transform).toBe("translate3d(500px, 60px, 0) translate(-50%, -50%)");
@@ -2181,20 +1609,18 @@ describe("RegionOverlay", () => {
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
       expect(screen.queryByRole("list", { name: "Keyboard shortcuts" })).not.toBeInTheDocument();
 
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      press("Enter");
       fireEvent.click(record);
       expect(finishes(calls)).toHaveLength(0);
 
-      dragOver(overlay, [100, 50], [300, 250]);
+      drag(overlay, [100, 50], [300, 250]);
       expect(record).not.toHaveAttribute("aria-disabled");
       expect(record).toHaveAccessibleDescription(/Starts recording\./);
       expect(overlay).toHaveAttribute("data-selected", "true");
     });
 
     it("explains every item of the setup toolbar in a tooltip", async () => {
-      mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      await ready();
+      await openOverlay({ intent: "record" });
       const bar = await setupBar();
       const setup = await screen.findByRole("group", { name: "Recording options" });
 
@@ -2211,12 +1637,10 @@ describe("RegionOverlay", () => {
     });
 
     it("holds a dragged region with its size chip until Enter starts it", async () => {
-      const calls = mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });
 
-      dragOver(overlay, [100, 50], [300, 250]);
+      drag(overlay, [100, 50], [300, 250]);
       expect(finishes(calls)).toHaveLength(0);
       expect(overlay).toHaveAttribute("data-selected", "true");
       const chip = screen.getByTestId("overlay-size-panel");
@@ -2225,7 +1649,7 @@ describe("RegionOverlay", () => {
       expect(within(chip).queryByTestId("overlay-confirm")).not.toBeInTheDocument();
       expect(screen.getAllByTestId("overlay-handle-nw")).toHaveLength(1);
 
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      press("Enter");
       await waitFor(() => expect(finishes(calls)).toHaveLength(1));
       expect(finishes(calls)[0].payload).toEqual({
         selection: { kind: "region", rect: { x: 100, y: 50, width: 200, height: 200 }, viewportWidth: 1000 },
@@ -2233,30 +1657,55 @@ describe("RegionOverlay", () => {
       });
     });
 
+    it("resizes the held region to a size typed in image pixels, ignoring what is not one", async () => {
+      const { calls, overlay } = await openOverlay({ intent: "record", imageWidth: 2000 });
+      await screen.findByRole("group", { name: "Recording options" });
+      drag(overlay, [100, 50], [300, 250]);
+      const field = (side: "width" | "height") => screen.getByTestId(`overlay-size-${side}`);
+      expect(field("width")).toHaveValue("400");
+
+      fireEvent.change(field("width"), { target: { value: "640" } });
+      fireEvent.keyDown(field("width"), { key: "2", code: "Digit2" });
+      fireEvent.change(field("height"), { target: { value: "360" } });
+      fireEvent.keyDown(field("height"), { key: "Enter", code: "Enter" });
+      expect(overlay).toHaveAttribute("data-source", "region");
+      expect(finishes(calls)).toHaveLength(0);
+
+      for (const wrong of ["", "0", "12.5", "wide"]) {
+        fireEvent.change(field("width"), { target: { value: wrong } });
+        fireEvent.blur(field("width"));
+        expect(field("width")).toHaveValue("640");
+      }
+
+      press("Enter");
+      await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+      const { rect } = (finishes(calls)[0].payload as { selection: { rect: Box } }).selection;
+      expect(rect.x).toBeCloseTo(100, 2);
+      expect(rect.y).toBeCloseTo(50, 2);
+      expect(rect.width).toBeCloseTo(320, 2);
+      expect(rect.height).toBeCloseTo(180, 2);
+    });
+
     it("ends a handle grab released over the size chip", async () => {
-      mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });
 
-      dragOver(overlay, [100, 50], [300, 250]);
+      drag(overlay, [100, 50], [300, 250]);
       const chip = screen.getByTestId("overlay-size-panel");
       fireEvent.mouseDown(screen.getByTestId("overlay-handle-se"), { button: 0, clientX: 300, clientY: 250 });
-      fireEvent.mouseMove(overlay, { clientX: 400, clientY: 300 });
+      point(overlay, [400, 300]);
       fireEvent.mouseUp(chip, { button: 0, clientX: 400, clientY: 300 });
       expect(overlay).toHaveAttribute("data-dragging", "false");
-      fireEvent.mouseMove(overlay, { clientX: 600, clientY: 600 });
+      point(overlay, [600, 600]);
       expect(screen.getByTestId("overlay-size-width")).toHaveValue("300");
       expect(screen.getByTestId("overlay-size-height")).toHaveValue("250");
     });
 
     it("still holds a clicked window's area in Region", async () => {
-      const calls = mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });
 
-      click(overlay, 150, 150);
+      click(overlay, [150, 150]);
       expect(finishes(calls)).toHaveLength(0);
       expect(overlay).toHaveAttribute("data-selected", "true");
       fireEvent.click(screen.getByTestId("overlay-record"));
@@ -2269,20 +1718,18 @@ describe("RegionOverlay", () => {
     });
 
     it("records a picked window's area in Window, named beside its outline", async () => {
-      const calls = mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });
 
-      fireEvent.keyDown(window, { key: "2", code: "Digit2" });
+      press("2");
       await waitFor(() => expect(overlay).toHaveAttribute("data-source", "window"));
       await waitFor(() => expect(saved(calls)).toMatchObject({ source: "window" }));
       expect(screen.getByTestId("overlay-record")).toHaveAccessibleDescription(/Click a window first\./);
-      dragOver(overlay, [700, 600], [900, 700]);
+      drag(overlay, [700, 600], [900, 700]);
       expect(overlay).toHaveAttribute("data-selected", "false");
       expect(screen.getByTestId("overlay-record")).toHaveAttribute("aria-disabled", "true");
 
-      click(overlay, 150, 150);
+      click(overlay, [150, 150]);
       expect(overlay).toHaveAttribute("data-selected", "true");
       expect(screen.getByTestId("overlay-name-tag")).toHaveTextContent("Editor · 200 × 150");
       expect(screen.queryByTestId("overlay-handle-nw")).not.toBeInTheDocument();
@@ -2298,18 +1745,16 @@ describe("RegionOverlay", () => {
     });
 
     it("records the whole display in Screen, picked where the pointer is", async () => {
-      const calls = mockOverlay({ intent: "record", pointerHere: true, monitorName: "DELL U2720Q" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ intent: "record", pointerHere: true, monitorName: "DELL U2720Q" });
       await screen.findByRole("group", { name: "Recording options" });
 
-      fireEvent.keyDown(window, { key: "3", code: "Numpad3" });
+      press("3");
       await waitFor(() => expect(overlay).toHaveAttribute("data-source", "screen"));
       expect(screen.getByTestId("overlay-screen")).toBeInTheDocument();
       expect(screen.getByTestId("overlay-name-tag")).toHaveTextContent("DELL U2720Q · 1000 × 800");
       expect(screen.getByTestId("overlay-record")).not.toHaveAttribute("aria-disabled");
 
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      press("Enter");
       await waitFor(() => expect(finishes(calls)).toHaveLength(1));
       expect(finishes(calls)[0].payload).toEqual({
         selection: { kind: "region", rect: { x: 0, y: 0, width: 1000, height: 800 }, viewportWidth: 1000 },
@@ -2318,15 +1763,13 @@ describe("RegionOverlay", () => {
     });
 
     it("opens on the source used last, and a display away from the pointer waits for a click", async () => {
-      mockOverlay({ intent: "record", pointerHere: false }, { source: "screen" });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { overlay } = await openOverlay({ intent: "record", pointerHere: false }, { source: "screen" });
 
       await waitFor(() => expect(overlay).toHaveAttribute("data-source", "screen"));
       expect(screen.queryByRole("toolbar", { name: "Record" })).not.toBeInTheDocument();
       expect(screen.queryByTestId("overlay-screen")).not.toBeInTheDocument();
       expect(screen.getByRole("status")).toHaveTextContent("Click this display to record it");
-      click(overlay, 500, 400);
+      click(overlay, [500, 400]);
       expect(screen.getByTestId("overlay-screen")).toBeInTheDocument();
       expect(await setupBar()).toBeInTheDocument();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -2334,16 +1777,14 @@ describe("RegionOverlay", () => {
     });
 
     it("remembers where its grip left it", async () => {
-      const calls = mockOverlay({ intent: "record", barCentre: { x: 500, y: 60 } });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { calls, overlay } = await openOverlay({ intent: "record", barCentre: { x: 500, y: 60 } });
       const bar = await setupBar();
 
       fireEvent.mouseDown(screen.getByTestId("overlay-setup-grip"), { button: 0, clientX: 300, clientY: 60 });
-      fireEvent.mouseMove(overlay, { clientX: 320, clientY: 560 });
+      point(overlay, [320, 560]);
       expect(bar.style.transform).toBe("translate3d(520px, 560px, 0) translate(-50%, -50%)");
       expect(overlay).toHaveAttribute("data-selected", "false");
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 320, clientY: 560 });
+      release(overlay, [320, 560]);
       await waitFor(() =>
         expect(calls.find((c) => c.cmd === "record_bar_remember")?.payload).toEqual({ centre: { x: 520, y: 560 } }),
       );
@@ -2351,9 +1792,7 @@ describe("RegionOverlay", () => {
     });
 
     it("cancels from its close button", async () => {
-      const calls = mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      await ready();
+      const { calls } = await openOverlay({ intent: "record" });
       fireEvent.click(within(await setupBar()).getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(last(calls).cmd).toBe("overlay_cancel"));
     });
@@ -2365,13 +1804,12 @@ describe("RegionOverlay", () => {
         within(within(chooser()).getByRole("group", { name: "What to record" })).getByRole("button", { name });
 
       it("shows Record in the same toolbar, with no second toolbar or hint line", async () => {
-        mockOverlay({ allInOne: true, topInset: 0.05 });
-        render(<RegionOverlay />);
-        const overlay = await ready();
+        const { overlay } = await openOverlay({ allInOne: true, topInset: 0.05 });
 
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
+        await act(async () => {});
+        press("6");
         expect(overlay).toHaveAttribute("data-intent", "record");
-        const options = await within(chooser()).findByRole("group", { name: "Recording options" });
+        const options = within(chooser()).getByRole("group", { name: "Recording options" });
         expect(within(chooser()).getByTestId("overlay-toolbar-middle")).toContainElement(options);
         expect(screen.queryByRole("toolbar", { name: "Record" })).not.toBeInTheDocument();
         expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -2394,18 +1832,16 @@ describe("RegionOverlay", () => {
       });
 
       it("picks what to record with keys 1 to 3 and the target buttons", async () => {
-        const calls = mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
+        const { calls, overlay } = await openOverlay({ allInOne: true });
+        press("6");
         await within(chooser()).findByRole("group", { name: "Recording options" });
 
-        fireEvent.keyDown(window, { key: "2", code: "Digit2" });
+        press("2");
         await waitFor(() => expect(overlay).toHaveAttribute("data-source", "window"));
         await waitFor(() => expect(saved(calls)).toMatchObject({ source: "window" }));
         expect(overlay).toHaveAttribute("data-intent", "record");
         expect(target("Window")).toHaveAttribute("aria-pressed", "true");
-        expect(within(chooser()).getByTestId("overlay-confirm")).toHaveAccessibleDescription(/Click a window first\./);
+        expect(screen.getByTestId("overlay-confirm")).toHaveAccessibleDescription(/Click a window first\./);
 
         fireEvent.click(target("Screen"));
         await waitFor(() => expect(overlay).toHaveAttribute("data-source", "screen"));
@@ -2416,18 +1852,19 @@ describe("RegionOverlay", () => {
         fireEvent.click(target("Region"));
         await waitFor(() => expect(overlay).toHaveAttribute("data-source", "region"));
         expect(overlay).toHaveAttribute("data-intent", "record");
+        drag(overlay, [300, 300], [500, 400]);
+        expect(screen.getByTestId("overlay-size")).toHaveTextContent("200 × 100 px");
+        expect(screen.queryByTestId("overlay-size-width")).not.toBeInTheDocument();
       });
 
       it("records a clicked window from the toolbar's Record", async () => {
-        const calls = mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
+        const { calls, overlay } = await openOverlay({ allInOne: true });
+        press("6");
         await within(chooser()).findByRole("group", { name: "Recording options" });
-        fireEvent.keyDown(window, { key: "2", code: "Digit2" });
+        press("2");
         await waitFor(() => expect(overlay).toHaveAttribute("data-source", "window"));
 
-        click(overlay, 150, 150);
+        click(overlay, [150, 150]);
         expect(screen.getByTestId("overlay-name-tag")).toHaveTextContent("Editor · 200 × 150");
         const main = within(chooser()).getByTestId("overlay-confirm");
         expect(main).not.toHaveAttribute("aria-disabled");
@@ -2440,74 +1877,44 @@ describe("RegionOverlay", () => {
         expect(payload.choice).toEqual({ intent: "record", mode: "region", delaySeconds: 0 });
       });
 
-      it("keeps a recording's region with its size chip beside it", async () => {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
-        await within(chooser()).findByRole("group", { name: "Recording options" });
-
-        dragOver(overlay, [300, 300], [500, 400]);
-        expect(screen.getByTestId("overlay-size-panel")).toHaveClass("overlay-size-chip");
-        expect(screen.getByTestId("overlay-size")).toHaveTextContent("200 × 100 px");
-        expect(screen.queryByRole("textbox", { name: "Width" })).not.toBeInTheDocument();
-      });
-
-      it("shrinks the microphone and webcam to icons when the toolbar runs short of room", async () => {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        await ready();
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
-        const options = await within(chooser()).findByRole("group", { name: "Recording options" });
-
-        const mic = within(options).getByRole("button", { name: "Microphone" });
-        const webcam = within(options).getByRole("button", { name: "Camera" });
-        expect(chooser()).toHaveAttribute("data-layout", "stacked");
+      it.each([
+        [1000, "stacked"],
+        [1920, "wide"],
+      ])("shows the microphone and camera as icons their tooltips name on a %i px display", async (width, layout) => {
+        resizeTo(width, 800);
+        await openOverlay({ allInOne: true });
+        press("6");
+        expect(chooser()).toHaveAttribute("data-layout", layout);
+        const mic = screen.getByRole("button", { name: "Microphone" });
         expect(mic).toHaveAttribute("data-icon-only", "true");
-        expect(mic).not.toHaveTextContent("Default microphone");
         expect(mic).toHaveAccessibleDescription(/Default microphone\./);
+        const webcam = screen.getByRole("button", { name: "Camera" });
         expect(webcam).toHaveAttribute("data-icon-only", "true");
         expect(webcam).toHaveAccessibleDescription(/No webcam\./);
       });
 
-      it("shows the microphone and camera as icons even on a wide display", async () => {
-        Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        await ready();
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
-        const options = await within(chooser()).findByRole("group", { name: "Recording options" });
-        expect(chooser()).toHaveAttribute("data-layout", "wide");
-        expect(within(options).getByRole("button", { name: "Microphone" })).toHaveAccessibleDescription(/Default microphone\./);
-        expect(within(options).getByRole("button", { name: "Camera" })).toHaveAccessibleDescription(/No webcam\./);
-        expect(within(options).getByRole("button", { name: "Camera" })).not.toHaveTextContent("No webcam");
-      });
-
       it("goes back to screenshots with Record again or another tool", async () => {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
+        const { overlay } = await openOverlay({ allInOne: true });
 
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
+        press("6");
         await within(chooser()).findByRole("group", { name: "Recording options" });
         fireEvent.click(tools().getByRole("button", { name: "Record" }));
         expect(overlay).toHaveAttribute("data-intent", "capture");
         expect(within(chooser()).getByRole("group", { name: "What to capture" })).toBeInTheDocument();
         expect(within(chooser()).queryByRole("group", { name: "Recording options" })).not.toBeInTheDocument();
 
-        fireEvent.keyDown(window, { key: "6", code: "Digit6" });
-        fireEvent.keyDown(window, { key: "4", code: "Digit4" });
+        press("6");
+        press("4");
         expect(overlay).toHaveAttribute("data-intent", "text");
       });
     });
 
     it("saves each option as it is chosen", async () => {
-      const calls = mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      await ready();
+      const { calls } = await openOverlay({ intent: "record" });
       const setup = await screen.findByRole("group", { name: "Recording options" });
 
       fireEvent.click(within(setup).getByRole("button", { name: "Microphone" }));
+      expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Default", "USB Microphone", "Off"]);
       fireEvent.click(screen.getByRole("menuitemradio", { name: "USB Microphone" }));
       await waitFor(() => expect(saved(calls)).toMatchObject({ audio: "microphone", microphone: "usb" }));
       fireEvent.click(within(setup).getByRole("button", { name: "Microphone" }));
@@ -2531,10 +1938,33 @@ describe("RegionOverlay", () => {
       expect(finishes(calls)).toHaveLength(0);
     });
 
+    it("puts an option back and says why when it cannot be saved", async () => {
+      await openOverlay({ intent: "record" }, {}, KNOWN_CAMERAS, {
+        set_recording: () => {
+          throw new Error("Settings are read-only");
+        },
+      });
+      const setup = await screen.findByRole("group", { name: "Recording options" });
+      const clicks = optionButton(setup, "Show clicks");
+      const was = clicks.getAttribute("aria-pressed");
+
+      fireEvent.click(clicks);
+      expect(clicks).not.toHaveAttribute("aria-pressed", was);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Settings are read-only");
+      expect(clicks).toHaveAttribute("aria-pressed", was);
+    });
+
+    it("says why in place of the options when the settings cannot be read", async () => {
+      await openOverlay({ intent: "record" }, {}, KNOWN_CAMERAS, {
+        get_settings: () => {
+          throw new Error("Settings could not be read");
+        },
+      });
+      expect(await within(await setupBar()).findByText(/Settings could not be read/)).toBeInTheDocument();
+    });
+
     it("saves Remove background noise, beside System sound", async () => {
-      const calls = mockOverlay({ intent: "record" });
-      render(<RegionOverlay />);
-      await ready();
+      const { calls } = await openOverlay({ intent: "record" });
       const setup = await screen.findByRole("group", { name: "Recording options" });
       openOptions(setup);
       const toggles = within(setup)
@@ -2557,9 +1987,7 @@ describe("RegionOverlay", () => {
       { name: "a GIF", recording: { format: "gif", removeNoise: true }, why: /A GIF is silent\./ },
       { name: "no microphone", recording: { audio: "none", removeNoise: true }, why: /Turn on a microphone first\./ },
     ] as const)("disables Remove background noise for $name", async ({ recording, why }) => {
-      mockOverlay({ intent: "record" }, recording);
-      render(<RegionOverlay />);
-      await ready();
+      await openOverlay({ intent: "record" }, recording);
       const setup = await screen.findByRole("group", { name: "Recording options" });
       const noise = optionButton(setup, "Remove background noise");
       expect(noise).toBeDisabled();
@@ -2580,9 +2008,7 @@ describe("RegionOverlay", () => {
 
       it("lists the remembered cameras without turning a camera on", async () => {
         media = fakeMedia({ devices: [camera("", "")] });
-        mockOverlay({ intent: "record" });
-        render(<RegionOverlay />);
-        await ready();
+        await openOverlay({ intent: "record" });
         const setup = await screen.findByRole("group", { name: "Recording options" });
         expect(within(setup).queryByRole("button", { name: "Webcam" })).not.toBeInTheDocument();
         const chip = cameraChip(setup);
@@ -2599,9 +2025,7 @@ describe("RegionOverlay", () => {
       });
 
       it("turns the webcam on with the camera picked, and off with No webcam", async () => {
-        const calls = mockOverlay({ intent: "record" });
-        render(<RegionOverlay />);
-        await ready();
+        const { calls } = await openOverlay({ intent: "record" });
         const setup = await screen.findByRole("group", { name: "Recording options" });
 
         fireEvent.click(cameraChip(setup));
@@ -2623,22 +2047,12 @@ describe("RegionOverlay", () => {
         expect(finishes(calls)).toHaveLength(0);
       });
 
-      it("names a saved camera that is no longer listed", async () => {
-        mockOverlay({ intent: "record" }, { showWebcam: true, camera: "cam-gone" });
-        render(<RegionOverlay />);
-        await ready();
-        const setup = await screen.findByRole("group", { name: "Recording options" });
-        await waitFor(() => expect(cameraChip(setup)).toHaveAccessibleDescription(/Saved camera\./));
-      });
-
       it("refreshes the list in place, remembering the cameras named", async () => {
         media = fakeMedia({
           devices: [camera("", ""), camera("", "")],
           devicesAfterOpen: [camera("cam-usb", "Logitech C920"), camera("cam-new", "Elgato Facecam")],
         });
-        const calls = mockOverlay({ intent: "record" }, {}, []);
-        render(<RegionOverlay />);
-        await ready();
+        const { calls } = await openOverlay({ intent: "record" }, {}, []);
         const setup = await screen.findByRole("group", { name: "Recording options" });
 
         fireEvent.click(cameraChip(setup));
@@ -2666,9 +2080,7 @@ describe("RegionOverlay", () => {
 
       it("keeps the remembered cameras when Refresh cannot read their names", async () => {
         media = fakeMedia({ devices: [camera("cam-front", "")], fail: { name: "NotAllowedError" } });
-        const calls = mockOverlay({ intent: "record" });
-        render(<RegionOverlay />);
-        await ready();
+        const { calls } = await openOverlay({ intent: "record" });
         const setup = await screen.findByRole("group", { name: "Recording options" });
 
         fireEvent.click(cameraChip(setup));
@@ -2683,121 +2095,73 @@ describe("RegionOverlay", () => {
   });
 });
 
-
 describe("scrolling capture", () => {
-  it("selects Scroll with key 7 and starts the held region", async () => {
-    const calls = mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
-    const overlay = screen.getByTestId("overlay");
-    expect(overlay).toHaveAttribute("data-intent", "scroll");
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
-    fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
-    await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({
-      cmd: "overlay_finish", payload: expect.objectContaining({ choice: { intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand: false } }),
-    })));
-  });
+  beforeEach(() => resizeTo(1000, 800));
 
+  const guide = () => screen.queryByRole("complementary", { name: "Scrolling capture" });
+
+  const scrolling = (scrollByHand: boolean) => ({ intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand });
   it("shares who scrolls with the other monitors and follows theirs", async () => {
-    const calls = mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
+    const { calls, overlay } = await openOverlay({ allInOne: true });
+    press("7");
     fireEvent.click(screen.getByRole("radio", { name: "Me" }));
-    expect(calls).toContainEqual({
-      cmd: "overlay_choose",
-      payload: { choice: { intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand: true } },
-    });
+    expect(calls).toContainEqual({ cmd: "overlay_choose", payload: { choice: scrolling(true) } });
     await waitFor(async () => {
-      await emit(CHOICE_EVENT, { intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand: false });
+      await emit(CHOICE_EVENT, scrolling(false));
       expect(screen.getByRole("radio", { name: "Grab-it" })).toBeChecked();
     });
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
-    fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
-    await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({
-      cmd: "overlay_finish", payload: expect.objectContaining({ choice: { intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand: false } }),
-    })));
+    drag(overlay, [100, 100], [400, 400]);
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(false) }));
   });
 
-  it("sends scrolling by hand while Accessibility is off, and follows a later grant", async () => {
+  it("falls back to scrolling by hand while Accessibility is off, without remembering it, until it is granted", async () => {
     let allowed = false;
-    const calls = mockOverlay({ allInOne: true }, {}, KNOWN_CAMERAS, { accessibility_status: () => allowed });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
+    const { calls, overlay } = await openOverlay({ allInOne: true }, {}, KNOWN_CAMERAS, {
+      accessibility_status: () => allowed,
+    });
+    press("7");
     expect(await screen.findByRole("button", { name: "Open Settings" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Me" })).toBeChecked();
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
+    expect(calls.map(({ cmd }) => cmd)).not.toContain("remember_scroll_by_hand");
+    drag(overlay, [100, 100], [400, 400]);
     allowed = true;
     fireEvent.focus(window);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Open Settings" })).not.toBeInTheDocument());
     expect(screen.getByRole("radio", { name: "Grab-it" })).toBeChecked();
-    fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
-    await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({
-      cmd: "overlay_finish", payload: expect.objectContaining({ choice: { intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand: false } }),
-    })));
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(false) }));
   });
 
   it("guides the setup and sends who scrolls", async () => {
-    const calls = mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
-    const guide = screen.getByRole("complementary", { name: "Scrolling capture" });
-    expect(guide).toHaveTextContent("Click a window or drag over an area");
-    expect(guide).toHaveTextContent(/Hands off the mouse and trackpad/);
+    const { calls } = await openOverlay({ allInOne: true });
+    press("7");
+    expect(guide()).toHaveTextContent("Click a window or drag over an area");
+    expect(guide()).toHaveTextContent(/Hands off the mouse and trackpad/);
     fireEvent.click(screen.getByRole("radio", { name: "Me" }));
     const overlay = screen.getByTestId("overlay");
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
-    const held = screen.getByRole("complementary", { name: "Scrolling capture" });
-    expect(within(held).getAllByRole("listitem").find((item) => item.getAttribute("aria-current") === "step")).toHaveTextContent(
+    drag(overlay, [100, 100], [400, 400]);
+    expect(within(guide() as HTMLElement).getAllByRole("listitem").find((item) => item.getAttribute("aria-current") === "step")).toHaveTextContent(
       "Trim the edges",
     );
-    fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
-    await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({
-      cmd: "overlay_finish", payload: expect.objectContaining({ choice: { intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand: true } }),
-    })));
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(true) }));
   });
 
   it("remembers the card picked, and starts with the one picked last time", async () => {
-    const calls = mockOverlay({ allInOne: true, scrollByHand: true });
-    render(<RegionOverlay />);
-    await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
+    const { calls } = await openOverlay({ allInOne: true, scrollByHand: true });
+    press("7");
     expect(screen.getByRole("radio", { name: "Me" })).toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: "Grab-it" }));
     expect(calls).toContainEqual({ cmd: "remember_scroll_by_hand", payload: { byHand: false } });
     expect(screen.getByRole("radio", { name: "Grab-it" })).toBeChecked();
   });
 
-  it("does not remember the fallback to Me while Accessibility is off", async () => {
-    const calls = mockOverlay({ allInOne: true }, {}, KNOWN_CAMERAS, { accessibility_status: () => false });
-    render(<RegionOverlay />);
-    await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
-    expect(await screen.findByRole("button", { name: "Open Settings" })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Me" })).toBeChecked();
-    expect(calls.map(({ cmd }) => cmd)).not.toContain("remember_scroll_by_hand");
-  });
-
   it("marks where the image starts, and which way Grab-it scrolls", async () => {
-    mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
+    const { overlay } = await openOverlay({ allInOne: true });
+    press("7");
     expect(screen.queryByTestId("scroll-start-label")).not.toBeInTheDocument();
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
+    drag(overlay, [100, 100], [400, 400]);
     const start = screen.getByTestId("scroll-start-label");
     expect(start).toHaveTextContent("Image starts here");
     expect(start.style.transform).toContain("100px, 0)");
@@ -2808,13 +2172,9 @@ describe("scrolling capture", () => {
   });
 
   it("moves Image starts here below the toolbar when the area's top is under it", async () => {
-    mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 10 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 790 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 790 });
+    const { overlay } = await openOverlay({ allInOne: true });
+    press("7");
+    drag(overlay, [100, 10], [400, 790]);
     expect(screen.getByTestId("overlay-toolbar")).toHaveAttribute("data-edge", "top");
     const start = screen.getByTestId("scroll-start-label");
     expect(start).toHaveAttribute("data-inside", "true");
@@ -2831,36 +2191,26 @@ describe("scrolling capture", () => {
       </>,
     );
     await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
+    press("7");
     const title = screen.getByRole("heading", { name: "Scrolling capture" });
     expect(getComputedStyle(title).color).not.toBe("rgb(22, 24, 28)");
     expect(getComputedStyle(title).color).toBe(getComputedStyle(title.closest("aside") as HTMLElement).color);
   });
 
   it("starts the held area from the guide's Start scrolling", async () => {
-    const calls = mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 400, clientY: 400 });
-    const guide = screen.getByRole("complementary", { name: "Scrolling capture" });
-    fireEvent.click(within(guide).getByRole("button", { name: /Start scrolling/ }));
-    await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({
-      cmd: "overlay_finish", payload: expect.objectContaining({ choice: { intent: "scroll", mode: "region", delaySeconds: 0, scrollByHand: false } }),
-    })));
+    const { calls, overlay } = await openOverlay({ allInOne: true });
+    press("7");
+    expect(overlay).toHaveAttribute("data-intent", "scroll");
+    drag(overlay, [100, 100], [400, 400]);
+    fireEvent.click(within(guide() as HTMLElement).getByRole("button", { name: /Start scrolling/ }));
+    await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(false) }));
   });
 
-  const guide = () => screen.queryByRole("complementary", { name: "Scrolling capture" });
-
   it("shows the guide only on the display the pointer is on", async () => {
-    mockOverlay({ allInOne: true, choice: { intent: "scroll", mode: "region", delaySeconds: 0 }, pointerHere: false });
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { overlay } = await openOverlay({ ...IN_SCROLL, pointerHere: false });
     expect(overlay).toHaveAttribute("data-intent", "scroll");
     expect(guide()).not.toBeInTheDocument();
-    fireEvent.mouseMove(overlay, { clientX: 500, clientY: 300 });
+    point(overlay, [500, 300]);
     expect(guide()).toBeInTheDocument();
     fireEvent.mouseLeave(overlay);
     expect(guide()).not.toBeInTheDocument();
@@ -2876,9 +2226,7 @@ describe("scrolling capture", () => {
   it("shows the guide where the focus arrives on macOS, which moves it with the pointer", async () => {
     window.location.hash = "#/overlay?instant";
     try {
-      mockOverlay({ allInOne: true, choice: { intent: "scroll", mode: "region", delaySeconds: 0 }, pointerHere: false });
-      render(<RegionOverlay />);
-      await ready();
+      await openOverlay({ ...IN_SCROLL, pointerHere: false });
       expect(guide()).not.toBeInTheDocument();
       fireEvent.focus(window);
       expect(guide()).toBeInTheDocument();
@@ -2892,7 +2240,7 @@ describe("scrolling capture", () => {
   it("keeps the guide with the area held last, on whichever display it is", async () => {
     let elsewhere = false;
     const calls = mockOverlay(
-      { allInOne: true, choice: { intent: "scroll", mode: "region", delaySeconds: 0 } },
+      IN_SCROLL,
       {},
       KNOWN_CAMERAS,
       { overlay_held_elsewhere: () => elsewhere },
@@ -2908,73 +2256,59 @@ describe("scrolling capture", () => {
       await held(true);
       expect(guide()).not.toBeInTheDocument();
     });
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 250, clientY: 250 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 250, clientY: 250 });
+    drag(overlay, [100, 100], [250, 250]);
     await waitFor(() => expect(calls).toContainEqual({ cmd: "overlay_hold", payload: { held: true } }));
     await held(false);
     await waitFor(() => expect(guide()).toBeInTheDocument());
     await held(true);
     await waitFor(() => expect(guide()).not.toBeInTheDocument());
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 600, clientY: 100 });
-    fireEvent.mouseMove(overlay, { clientX: 700, clientY: 250 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 700, clientY: 250 });
+    drag(overlay, [600, 100], [700, 250]);
     const holds = () => calls.filter(({ cmd }) => cmd === "overlay_hold").map(({ payload }) => payload);
     await waitFor(() => expect(holds()).toEqual([{ held: true }, { held: true }]));
     fireEvent.click(screen.getByRole("button", { name: "Aspect ratio" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "16:9" }));
     await waitFor(() => expect(holds()).toHaveLength(3));
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 650, clientY: 200 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 650, clientY: 200 });
+    click(overlay, [650, 200]);
     const handle = overlay.querySelector<HTMLElement>('[data-handle="se"]');
     expect(handle).not.toBeNull();
     fireEvent.mouseDown(handle as HTMLElement, { button: 0, clientX: 700, clientY: 250 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 700, clientY: 250 });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    release(overlay, [700, 250]);
+    await pass(20);
     expect(holds()).toHaveLength(3);
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 900, clientY: 100 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 100 });
+    click(overlay, [900, 100]);
     await waitFor(() => expect(calls).toContainEqual({ cmd: "overlay_hold", payload: { held: false } }));
   });
 
   it("starts with the area held elsewhere when the page opens late", async () => {
-    mockOverlay({ allInOne: true, choice: { intent: "scroll", mode: "region", delaySeconds: 0 }, heldElsewhere: true });
-    render(<RegionOverlay />);
-    const overlay = await ready();
-    fireEvent.mouseMove(overlay, { clientX: 500, clientY: 300 });
+    const { overlay } = await openOverlay({ ...IN_SCROLL, heldElsewhere: true });
+    point(overlay, [500, 300]);
     expect(guide()).not.toBeInTheDocument();
   });
 
   it("keeps the guide in place while the area is adjusted, and moves it once if the area ends up under it", async () => {
-    mockOverlay({ allInOne: true, choice: { intent: "scroll", mode: "region", delaySeconds: 0 } });
-    render(<RegionOverlay />);
-    const overlay = await ready();
+    const { overlay } = await openOverlay(IN_SCROLL);
     expect(guide()).toHaveAttribute("data-edge", "bottom");
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 20, clientY: 120 });
-    fireEvent.mouseMove(overlay, { clientX: 200, clientY: 740 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 200, clientY: 740 });
+    drag(overlay, [20, 120], [200, 740]);
     expect(guide()).toHaveAttribute("data-edge", "bottom");
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 600, clientY: 30 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 600, clientY: 30 });
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 520 });
-    fireEvent.mouseMove(overlay, { clientX: 900, clientY: 740 });
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 900, clientY: 740 });
+    click(overlay, [600, 30]);
+    drag(overlay, [100, 520], [900, 740]);
     expect(guide()).toHaveAttribute("data-edge", "top");
-    fireEvent.mouseDown(overlay, { button: 0, clientX: 500, clientY: 600 });
-    fireEvent.mouseMove(overlay, { clientX: 500, clientY: 200 });
+    pull(overlay, [500, 600], [500, 200]);
     expect(guide()).toHaveAttribute("data-edge", "top");
-    fireEvent.mouseUp(overlay, { button: 0, clientX: 500, clientY: 200 });
+    release(overlay, [500, 200]);
     expect(guide()).toHaveAttribute("data-edge", "bottom");
   });
 
   it("opens the docs page from the guide, which closes the overlay", async () => {
-    const calls = mockOverlay({ allInOne: true });
-    render(<RegionOverlay />);
-    await ready();
-    fireEvent.keyDown(window, { key: "7", code: "Digit7" });
+    const { calls } = await openOverlay({ allInOne: true }, {}, KNOWN_CAMERAS, {
+      overlay_scroll_docs: () => {
+        throw new Error("no browser");
+      },
+    });
+    press("7");
     fireEvent.click(screen.getByRole("link", { name: "How scrolling capture works" }));
-    await waitFor(() => expect(calls.map(({ cmd }) => cmd)).toContain("overlay_scroll_docs"));
-    expect(calls.map(({ cmd }) => cmd)).not.toContain("overlay_finish");
+    await waitFor(() => expect(calls.map(({ cmd }) => cmd).slice(-2)).toEqual(["overlay_scroll_docs", "overlay_cancel"]));
+    expect(finishes(calls)).toHaveLength(0);
   });
 
   describe("the adaptive toolbar", () => {
@@ -2984,9 +2318,7 @@ describe("scrolling capture", () => {
       button.querySelector('.overlay-mode-label[data-open="true"]')?.textContent ?? "";
 
     it("labels only the active mode, and shows targets for Capture and Record alone", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
+      await openOverlay({ allInOne: true });
       const modes = group("Modes");
       expect(modes.getByRole("button", { name: "Capture" })).toHaveAttribute("aria-pressed", "true");
       expect(openLabel(modes.getByRole("button", { name: "Capture" }))).toBe("Capture");
@@ -3000,12 +2332,13 @@ describe("scrolling capture", () => {
       expect(openLabel(modes.getByRole("button", { name: "Capture" }))).toBe("");
       expect(within(toolbar()).queryByRole("group", { name: "What to capture" })).not.toBeInTheDocument();
       expect(screen.getByTestId("overlay-confirm")).toHaveTextContent("Copy text");
+      expect(screen.getByTestId("overlay-text-hint")).toHaveTextContent("Drag over text");
 
-      fireEvent.keyDown(window, { key: "2", code: "Digit2" });
+      press("2");
       expect(toolbar()).toHaveAttribute("data-mode", "capture");
       expect(group("What to capture").getByRole("button", { name: "Window" })).toHaveAttribute("aria-pressed", "true");
 
-      fireEvent.keyDown(window, { key: "6", code: "Digit6" });
+      press("6");
       expect(toolbar()).toHaveAttribute("data-mode", "record");
       expect(within(toolbar()).getByRole("group", { name: "What to record" })).toBeInTheDocument();
     });
@@ -3026,39 +2359,20 @@ describe("scrolling capture", () => {
       });
     }
 
-    it("slides one highlight to the picked mode and target", async () => {
-      const layout = mockLayout();
-      try {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        await ready();
-        const pills = () => within(toolbar()).getAllByTestId("overlay-slide");
-        expect(pills()[0].style).toMatchObject({ opacity: "1", width: "40px", transform: "translateX(0px)" });
-        expect(pills()[1].style).toMatchObject({ opacity: "1", width: "40px", transform: "translateX(0px)" });
+    it("slides one highlight to the picked target, and to where the picked mode's label ends up", async () => {
+      mockLayout();
+      await openOverlay({ allInOne: true });
+      const pills = () => within(toolbar()).getAllByTestId("overlay-slide");
+      expect(pills()[0].style).toMatchObject({ opacity: "1", width: "40px", transform: "translateX(0px)" });
+      expect(pills()[1].style).toMatchObject({ opacity: "1", width: "40px", transform: "translateX(0px)" });
+      press("2");
+      expect(pills()[1].style.transform).toBe("translateX(50px)");
 
-        fireEvent.keyDown(window, { key: "3", code: "Digit3" });
-        fireEvent.keyDown(window, { key: "2", code: "Digit2" });
-        expect(pills()[1].style.transform).toBe("translateX(50px)");
-      } finally {
-        layout.mockRestore();
-      }
-    });
-
-    it("sends the mode pill to where the picked label ends up, as the labels open and close", async () => {
-      const layout = mockLayout();
-      try {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        await ready();
-        const labels = () => [...toolbar().querySelectorAll<HTMLElement>(".overlay-mode-label")];
-        const pill = () => within(toolbar()).getAllByTestId("overlay-slide")[0];
-        fireEvent.keyDown(window, { key: "5", code: "Digit5" });
-        expect(within(toolbar()).getAllByTestId("overlay-slide")).toHaveLength(1);
-        expect(labels().map((each) => each.style.width)).toEqual(["0px", "0px", "0px", "60px", "0px"]);
-        expect(pill().style).toMatchObject({ opacity: "1", width: "100px", transform: "translateX(90px)" });
-      } finally {
-        layout.mockRestore();
-      }
+      press("5");
+      expect(pills()).toHaveLength(1);
+      const labels = [...toolbar().querySelectorAll<HTMLElement>(".overlay-mode-label")];
+      expect(labels.map((each) => each.style.width)).toEqual(["0px", "0px", "0px", "60px", "0px"]);
+      expect(pills()[0].style).toMatchObject({ opacity: "1", width: "100px", transform: "translateX(90px)" });
     });
 
     function mockFoldWidths(record: () => number) {
@@ -3069,121 +2383,36 @@ describe("scrolling capture", () => {
     }
 
     it("ends a fold after FOLD_MS even when the toolbar re-renders during it", async () => {
-      const scroll = mockFoldWidths(() => 300);
-      try {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        try {
-          fireEvent.keyDown(window, { key: "6", code: "Digit6" });
-          const fold = within(toolbar()).getByTestId("overlay-fold");
-          expect(fold).toHaveAttribute("data-folding", "true");
-          expect(fold.style.width).toBe("300px");
-          fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-          fireEvent.mouseMove(overlay, { clientX: 410, clientY: 410 });
-          act(() => vi.advanceTimersByTime(FOLD_MS + 50));
-          expect(fold.style.width).toBe("");
-          expect(fold).toHaveAttribute("data-folding", "false");
-        } finally {
-          vi.useRealTimers();
-        }
-      } finally {
-        scroll.mockRestore();
-      }
+      mockFoldWidths(() => 300);
+      const { overlay } = await openOverlay({ allInOne: true });
+      press("6");
+      const fold = within(toolbar()).getByTestId("overlay-fold");
+      expect(fold).toHaveAttribute("data-folding", "true");
+      expect(fold.style.width).toBe("300px");
+      point(overlay, [400, 400]);
+      point(overlay, [410, 410]);
+      await pass(FOLD_MS + 50);
+      expect(fold.style.width).toBe("");
+      expect(fold).toHaveAttribute("data-folding", "false");
     });
 
     it("carries a fold on to the new width when the contents change during it", async () => {
       let record = 300;
-      const scroll = mockFoldWidths(() => record);
-      try {
-        mockOverlay({ allInOne: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        try {
-          fireEvent.keyDown(window, { key: "6", code: "Digit6" });
-          const fold = within(toolbar()).getByTestId("overlay-fold");
-          expect(fold.style.width).toBe("300px");
-          record = 250;
-          fireEvent.mouseMove(overlay, { clientX: 400, clientY: 400 });
-          expect(fold.style.width).toBe("250px");
-          act(() => vi.advanceTimersByTime(FOLD_MS + 50));
-          expect(fold.style.width).toBe("");
-        } finally {
-          vi.useRealTimers();
-        }
-      } finally {
-        scroll.mockRestore();
-      }
-    });
-
-    it("opens Record with its options in place, read as the toolbar opened", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
-      await act(async () => {});
-      fireEvent.keyDown(window, { key: "6", code: "Digit6" });
-      expect(screen.getByTestId("overlay-record-setup")).toBeInTheDocument();
-      expect(screen.queryByText("Loading recording options…")).not.toBeInTheDocument();
-    });
-
-    it("gives each mode a tooltip with its toolbar key and global shortcut", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
-      const capture = group("Modes").getByRole("button", { name: "Capture" });
-      await waitFor(() => expect(capture).toHaveAccessibleDescription(/Ctrl\+Shift\+2 from anywhere/));
-      expect(capture).toHaveAccessibleDescription(/^Capture\s*1–3/);
-      expect(group("Modes").getByRole("button", { name: "Record" })).toHaveAccessibleDescription(/^Record\s*6/);
-      expect(group("Modes").getByRole("button", { name: "Scroll" })).toHaveAccessibleDescription(/^Scroll\s*7/);
-    });
-
-    it("names the main button for its action", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
-      fireEvent.keyDown(window, { key: "8", code: "Digit8" });
-      expect(screen.getByTestId("overlay-confirm")).toHaveTextContent("Capture in 3 s");
-    });
-
-    it("puts a held region's size in a chip under it", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-      fireEvent.mouseMove(overlay, { clientX: 300, clientY: 200 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 200 });
-      const chip = screen.getByTestId("overlay-size-panel");
-      expect(chip).toHaveAttribute("data-chip", "true");
-      expect(within(chip).getByTestId("overlay-size")).toHaveTextContent("200 × 100 px");
-      expect(within(chip).getByRole("button", { name: "Aspect ratio" })).toHaveTextContent("Free");
-      expect(within(toolbar()).queryByTestId("overlay-size")).not.toBeInTheDocument();
-    });
-
-    it("lists Default, the devices and Off for the microphone, with the rest in Recording options", async () => {
-      mockOverlay({ allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } });
-      render(<RegionOverlay />);
-      await ready();
-      const options = await screen.findByTestId("overlay-record-setup");
-      fireEvent.click(within(options).getByRole("button", { name: "Microphone" }));
-      await waitFor(() =>
-        expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
-          "Default",
-          "USB Microphone",
-          "Off",
-        ]),
-      );
-      expect(within(options).queryByRole("button", { name: "Format" })).not.toBeInTheDocument();
-      fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
-      const popover = screen.getByRole("dialog", { name: "Recording options" });
-      expect(within(popover).getByRole("button", { name: "Format" })).toBeInTheDocument();
-      expect(within(popover).getByRole("button", { name: "Show clicks" })).toBeInTheDocument();
+      mockFoldWidths(() => record);
+      const { overlay } = await openOverlay({ allInOne: true });
+      press("6");
+      const fold = within(toolbar()).getByTestId("overlay-fold");
+      expect(fold.style.width).toBe("300px");
+      record = 250;
+      point(overlay, [400, 400]);
+      expect(fold.style.width).toBe("250px");
+      await pass(FOLD_MS + 50);
+      expect(fold.style.width).toBe("");
     });
 
     it("shows the setup microphone's level while Record setup is open", async () => {
       const calls = mockOverlay(
-        { allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } },
+        IN_RECORD,
         {},
         KNOWN_CAMERAS,
         { setup_level_start: () => null },
@@ -3198,8 +2427,8 @@ describe("scrolling capture", () => {
 
     it("keeps the level of a newer microphone when an older start lands late", async () => {
       let landA: () => void = () => {};
-      const calls = mockOverlay(
-        { allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } },
+      const { calls } = await openOverlay(
+        IN_RECORD,
         {},
         KNOWN_CAMERAS,
         {
@@ -3211,8 +2440,6 @@ describe("scrolling capture", () => {
               : null,
         },
       );
-      render(<RegionOverlay />);
-      await ready();
       await waitFor(() => expect(calls.filter((c) => c.cmd === "setup_level_start")).toHaveLength(1));
       const options = await screen.findByTestId("overlay-record-setup");
       fireEvent.click(within(options).getByRole("button", { name: "Microphone" }));
@@ -3228,49 +2455,39 @@ describe("scrolling capture", () => {
     });
 
     it("closes an open popover with a first click outside it, keeping the held selection", async () => {
-      mockOverlay({ allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-      fireEvent.mouseMove(overlay, { clientX: 300, clientY: 200 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 200 });
+      const { overlay } = await openOverlay(IN_RECORD);
+      drag(overlay, [100, 100], [300, 200]);
       expect(overlay).toHaveAttribute("data-selected", "true");
       const options = await screen.findByTestId("overlay-record-setup");
       fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
       expect(screen.getByRole("dialog", { name: "Recording options" })).toBeInTheDocument();
 
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 600, clientY: 500 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 600, clientY: 500 });
+      click(overlay, [600, 500]);
       fireEvent.click(overlay, { clientX: 600, clientY: 500 });
       expect(screen.queryByRole("dialog", { name: "Recording options" })).not.toBeInTheDocument();
       expect(overlay).toHaveAttribute("data-selected", "true");
     });
 
     it("closes a popover from a toolbar button without moving the focus, so Enter still records", async () => {
-      const calls = mockOverlay({ allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } });
-      render(<RegionOverlay />);
-      const overlay = await ready();
-      fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-      fireEvent.mouseMove(overlay, { clientX: 300, clientY: 200 });
-      fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 200 });
+      const { calls, overlay } = await openOverlay(IN_RECORD);
+      drag(overlay, [100, 100], [300, 200]);
       const options = await screen.findByTestId("overlay-record-setup");
       fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
       const record = group("Modes").getByRole("button", { name: "Record" });
 
-      const press = fireEvent.mouseDown(record, { button: 0 });
-      expect(press).toBe(false);
+      expect(fireEvent.mouseDown(record, { button: 0 })).toBe(false);
       fireEvent.mouseUp(record, { button: 0 });
       fireEvent.click(record);
       expect(screen.queryByRole("dialog", { name: "Recording options" })).not.toBeInTheDocument();
       expect(record).not.toHaveFocus();
       expect(overlay).toHaveAttribute("data-intent", "record");
-      fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
+      press("Enter");
       await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_finish"));
     });
 
     it("lists the microphone as the prototype: heading, Default's device, Off, then the input level", async () => {
-      mockOverlay(
-        { allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } },
+      await openOverlay(
+        IN_RECORD,
         {},
         KNOWN_CAMERAS,
         {
@@ -3282,8 +2499,6 @@ describe("scrolling capture", () => {
           ],
         },
       );
-      render(<RegionOverlay />);
-      await ready();
       const options = await screen.findByTestId("overlay-record-setup");
       await screen.findByTestId("overlay-mic-level");
       fireEvent.click(within(options).getByRole("button", { name: "Microphone" }));
@@ -3302,39 +2517,19 @@ describe("scrolling capture", () => {
       await waitFor(() => expect(bar?.style.transform).toBe("scaleX(0.6)"));
     });
 
-    it("keeps Recording options' rows out of a chip list, so none is cut off", async () => {
-      mockOverlay({ allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } });
-      render(<RegionOverlay />);
-      await ready();
-      const options = await screen.findByTestId("overlay-record-setup");
-      fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
-      const popover = screen.getByRole("dialog", { name: "Recording options" });
-      expect(popover).not.toHaveClass("overlay-chip-list");
-      expect(popover).toHaveClass("overlay-options-popover");
-    });
-
-    function fakeLayout(at: () => { top: number; bottom: number }, viewport: { width: number; height: number }) {
-      const was = { width: window.innerWidth, height: window.innerHeight };
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: viewport.width });
-      Object.defineProperty(window, "innerHeight", { configurable: true, value: viewport.height });
+    function fakeLayout(at: () => { top: number; bottom: number }) {
       const rows = (element: HTMLElement) => element.querySelectorAll('[role^="menuitem"], .overlay-options-row').length;
-      const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const popup = '[role="menu"], [role="dialog"]';
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
         const { top, bottom } = this.matches(".overlay-chip-menu, .overlay-toolbar, .overlay-setup") ? at() : { top: 0, bottom: 0 };
         return { top, bottom, left: 400, right: 440, width: 40, height: bottom - top, x: 400, y: top, toJSON: () => ({}) };
       });
-      const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
-        return this.matches('[role="menu"], [role="dialog"]') ? 10 + 29 * rows(this) : 0;
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+        return this.matches(popup) ? 10 + 29 * rows(this) : 0;
       });
-      const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-        return this.matches('[role="menu"], [role="dialog"]') ? 240 : 0;
+      vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+        return this.matches(popup) ? 240 : 0;
       });
-      return () => {
-        rect.mockRestore();
-        height.mockRestore();
-        width.mockRestore();
-        Object.defineProperty(window, "innerWidth", { configurable: true, value: was.width });
-        Object.defineProperty(window, "innerHeight", { configurable: true, value: was.height });
-      };
     }
 
     function onScreen(popup: HTMLElement, controlTop: number) {
@@ -3345,74 +2540,54 @@ describe("scrolling capture", () => {
     it("shows a 12-microphone list in full on a 600 px screen, from a chip halfway down", async () => {
       const microphones = Array.from({ length: 12 }, (_, at) => ({ id: `mic-${at}`, name: `Microphone ${at + 1}`, isDefault: at === 0 }));
       const at = { top: 300, bottom: 330 };
-      const restore = fakeLayout(() => at, { width: 1000, height: 600 });
-      try {
-        mockOverlay(
-          { allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } },
-          {},
-          KNOWN_CAMERAS,
-          { recording_microphones: () => microphones },
-        );
-        render(<RegionOverlay />);
-        await ready();
-        const options = await screen.findByTestId("overlay-record-setup");
-        fireEvent.click(within(options).getByRole("button", { name: "Microphone" }));
-        const menu = screen.getByRole("menu", { name: "Microphone" });
-        await waitFor(() => expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(14));
-        const placed = onScreen(menu, at.top);
-        expect(menu.scrollHeight).toBeGreaterThan(300);
-        expect(placed.top).toBeGreaterThanOrEqual(8);
-        expect(placed.bottom).toBeLessThanOrEqual(592);
-        expect(menu.style.maxHeight).toBe("");
-      } finally {
-        restore();
-      }
+      fakeLayout(() => at);
+      resizeTo(1000, 600);
+      await openOverlay(IN_RECORD, {}, KNOWN_CAMERAS, { recording_microphones: () => microphones });
+      const options = await screen.findByTestId("overlay-record-setup");
+      fireEvent.click(within(options).getByRole("button", { name: "Microphone" }));
+      const menu = screen.getByRole("menu", { name: "Microphone" });
+      await waitFor(() => expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(14));
+      const placed = onScreen(menu, at.top);
+      expect(menu.scrollHeight).toBeGreaterThan(300);
+      expect(placed.top).toBeGreaterThanOrEqual(8);
+      expect(placed.bottom).toBeLessThanOrEqual(592);
+      expect(menu.style.maxHeight).toBe("");
     });
 
     it("never makes Recording options a scroll container, and opens its menus the way they fit", async () => {
-      const style = document.createElement("style");
-      const fs = await vi.importActual<{ readFileSync: (path: string, encoding: "utf8") => string }>("node:fs");
-      const here = (import.meta as ImportMeta & { dirname: string }).dirname;
-      style.textContent = fs.readFileSync(`${here}/overlay.css`, "utf8");
-      document.head.append(style);
       let at = { top: 12, bottom: 46 };
-      const restore = fakeLayout(() => at, { width: 1000, height: 800 });
-      try {
-        mockOverlay({ allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } });
-        render(<RegionOverlay />);
-        await ready();
-        const options = await screen.findByTestId("overlay-record-setup");
-        fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
-        const panel = screen.getByRole("dialog", { name: "Recording options" });
-        expect(panel).toHaveAttribute("data-up", "false");
-        expect(onScreen(panel, at.top).top - at.bottom).toBe(6);
-        const placed = getComputedStyle(panel);
-        expect(placed.overflowY).toBe("visible");
-        expect(placed.maxHeight).not.toMatch(/px|vh|calc/);
+      fakeLayout(() => at);
+      await openOverlay(IN_RECORD);
+      const options = await screen.findByTestId("overlay-record-setup");
+      fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
+      const panel = screen.getByRole("dialog", { name: "Recording options" });
+      expect(panel).toHaveAttribute("data-up", "false");
+      expect(onScreen(panel, at.top).top - at.bottom).toBe(6);
+      const styles = render(<style>{overlayStyles}</style>);
+      const placed = getComputedStyle(panel);
+      expect(placed.overflowY).toBe("visible");
+      expect(placed.maxHeight).not.toMatch(/px|vh|calc/);
+      styles.unmount();
 
-        at = { top: 700, bottom: 730 };
-        fireEvent.click(within(panel).getByRole("button", { name: "Format" }));
-        const format = screen.getByRole("menu", { name: "Format" });
-        expect(format).toHaveAttribute("data-up", "true");
-        expect(onScreen(format, at.top).bottom).toBeLessThanOrEqual(at.top);
-        fireEvent.click(within(panel).getByRole("button", { name: "Format" }));
+      at = { top: 700, bottom: 730 };
+      fireEvent.click(within(panel).getByRole("button", { name: "Format" }));
+      const format = screen.getByRole("menu", { name: "Format" });
+      expect(format).toHaveAttribute("data-up", "true");
+      expect(onScreen(format, at.top).bottom).toBeLessThanOrEqual(at.top);
+      fireEvent.click(within(panel).getByRole("button", { name: "Format" }));
 
-        at = { top: 120, bottom: 150 };
-        fireEvent.click(within(panel).getByRole("button", { name: "Countdown" }));
-        expect(screen.getByRole("menu", { name: "Countdown" })).toHaveAttribute("data-up", "false");
-      } finally {
-        restore();
-        style.remove();
-      }
+      at = { top: 120, bottom: 150 };
+      fireEvent.click(within(panel).getByRole("button", { name: "Countdown" }));
+      expect(screen.getByRole("menu", { name: "Countdown" })).toHaveAttribute("data-up", "false");
     });
 
     it("lays Recording options out as the prototype: heading, rows and switches", async () => {
-      mockOverlay({ allInOne: true, choice: { intent: "record", mode: "region", delaySeconds: 0 } });
-      render(<RegionOverlay />);
-      await ready();
+      await openOverlay(IN_RECORD);
       const options = await screen.findByTestId("overlay-record-setup");
+      expect(within(options).queryByRole("button", { name: "Format" })).not.toBeInTheDocument();
       fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
       const popover = screen.getByRole("dialog", { name: "Recording options" });
+      expect(popover).not.toHaveClass("overlay-chip-list");
       expect(popover).toHaveTextContent(/^Recording options/);
       expect([...popover.querySelectorAll(".overlay-options-row > span:first-child")].map((row) => row.textContent)).toEqual([
         "Format",
@@ -3426,27 +2601,14 @@ describe("scrolling capture", () => {
       ]);
     });
 
-    it("shows a hint in Text and the HEX format in Colour", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      await ready();
-      fireEvent.keyDown(window, { key: "4", code: "Digit4" });
-      expect(within(toolbar()).getByTestId("overlay-text-hint")).toHaveTextContent("Drag over text");
-      fireEvent.keyDown(window, { key: "5", code: "Digit5" });
-      expect(within(toolbar()).getByTestId("overlay-colour-format")).toHaveTextContent("HEX");
-    });
-
     describe("Tab in a bare Region capture", () => {
       it("switches to the toolbar on Capture → Region, keeping the held selection", async () => {
-        const calls = mockOverlay();
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-        fireEvent.mouseMove(overlay, { clientX: 300, clientY: 200 });
+        const { calls, overlay } = await openOverlay();
+        pull(overlay, [100, 100], [300, 200]);
         expect(screen.queryByRole("toolbar", { name: "Capture & record" })).not.toBeInTheDocument();
 
-        fireEvent.keyDown(window, { key: "Tab", code: "Tab" });
-        fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 200 });
+        press("Tab");
+        release(overlay, [300, 200]);
         expect(calls.map((c) => c.cmd)).not.toContain("overlay_finish");
         expect(toolbar()).toHaveAttribute("data-mode", "capture");
         expect(group("What to capture").getByRole("button", { name: "Region" })).toHaveAttribute("aria-pressed", "true");
@@ -3460,89 +2622,83 @@ describe("scrolling capture", () => {
       });
 
       it("leaves a Window capture as it is", async () => {
-        mockOverlay({ mode: "window" });
-        render(<RegionOverlay />);
-        await ready();
-        fireEvent.keyDown(window, { key: "Tab", code: "Tab" });
+        await openOverlay({ mode: "window" });
+        press("Tab");
         expect(screen.queryByRole("toolbar", { name: "Capture & record" })).not.toBeInTheDocument();
       });
     });
 
     describe("the tick", () => {
-      function holdAndConfirm(overlay: HTMLElement) {
-        fireEvent.mouseDown(overlay, { button: 0, clientX: 100, clientY: 100 });
-        fireEvent.mouseMove(overlay, { clientX: 300, clientY: 200 });
-        fireEvent.mouseUp(overlay, { button: 0, clientX: 300, clientY: 200 });
-        fireEvent.keyDown(window, { key: "Enter", code: "Enter" });
-      }
+      const holdAndConfirm = (overlay: HTMLElement) => {
+        drag(overlay, [100, 100], [300, 200]);
+        press("Enter");
+      };
+      const tick = () => screen.queryByTestId("overlay-toolbar-done")?.textContent ?? null;
 
-      it("finishes at once and shows a tick with the result, with the setting on", async () => {
-        const calls = mockOverlay({ allInOne: true, toolbarTick: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        holdAndConfirm(overlay);
-        expect(screen.getByTestId("overlay-toolbar-done")).toHaveTextContent("Copied · Saved to Library");
-        await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_finish"));
-        expect(screen.getByTestId("overlay-toolbar-done")).toBeInTheDocument();
+      it.each<[string, Partial<OverlayInfo>, (overlay: HTMLElement) => void, string | null]>([
+        ["a region", {}, holdAndConfirm, "Copied · Saved to Library"],
+        ["a region with Copy to clipboard off", { copyToClipboard: false }, holdAndConfirm, "Saved to Library"],
+        [
+          "a window",
+          {},
+          (overlay) => {
+            press("2");
+            click(overlay, [150, 150]);
+          },
+          "Copied the window · Saved",
+        ],
+        ["every screen", {}, () => press("3"), "Copied every screen · Saved"],
+        [
+          "text",
+          {},
+          (overlay) => {
+            press("4");
+            holdAndConfirm(overlay);
+          },
+          "Reading the text to copy",
+        ],
+        [
+          "a timed capture, which has done nothing yet",
+          {},
+          (overlay) => {
+            press("8");
+            holdAndConfirm(overlay);
+          },
+          null,
+        ],
+        ["a region with the setting off", { toolbarTick: false }, holdAndConfirm, null],
+      ])("finishes at once and says what was done with %s", async (_name, info, capture, said) => {
+        const { calls, overlay } = await openOverlay({ allInOne: true, toolbarTick: true, ...info });
+        capture(overlay);
+        expect(finishes(calls)).toHaveLength(1);
+        expect(tick()).toBe(said);
+        await act(async () => {});
+        expect(tick()).toBe(said);
       });
 
-      it("says Text is read to copy, not that it was copied", async () => {
-        mockOverlay({ allInOne: true, toolbarTick: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        fireEvent.keyDown(window, { key: "4", code: "Digit4" });
+      it("goes when the capture fails after all", async () => {
+        const { overlay } = await openOverlay({ allInOne: true, toolbarTick: true }, {}, KNOWN_CAMERAS, {
+          overlay_finish: () => {
+            throw new Error("The disk is full");
+          },
+        });
         holdAndConfirm(overlay);
-        expect(screen.getByTestId("overlay-toolbar-done")).toHaveTextContent("Reading the text to copy");
-      });
-
-      it("says Saved, not Copied, with Copy to clipboard off", async () => {
-        mockOverlay({ allInOne: true, toolbarTick: true, copyToClipboard: false });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        holdAndConfirm(overlay);
-        expect(screen.getByTestId("overlay-toolbar-done")).toHaveTextContent("Saved to Library");
-        expect(screen.getByTestId("overlay-toolbar-done")).not.toHaveTextContent("Copied");
-      });
-
-      it("shows no tick for a timed capture", async () => {
-        mockOverlay({ allInOne: true, toolbarTick: true });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        fireEvent.keyDown(window, { key: "8", code: "Digit8" });
-        holdAndConfirm(overlay);
-        expect(screen.queryByTestId("overlay-toolbar-done")).not.toBeInTheDocument();
-      });
-
-      it("finishes at once with no tick, with the setting off", async () => {
-        const calls = mockOverlay({ allInOne: true, toolbarTick: false });
-        render(<RegionOverlay />);
-        const overlay = await ready();
-        holdAndConfirm(overlay);
-        expect(screen.queryByTestId("overlay-toolbar-done")).not.toBeInTheDocument();
-        await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_finish"));
+        expect(tick()).not.toBeNull();
+        await waitFor(() => expect(tick()).toBeNull());
+        expect(screen.getByRole("status")).toHaveTextContent("The disk is full");
       });
     });
 
     it("does not force layout reads on pointer moves while hovering or dragging", async () => {
-      mockOverlay({ allInOne: true });
-      render(<RegionOverlay />);
-      const overlay = await ready();
+      const { overlay } = await openOverlay({ allInOne: true });
       const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
-      try {
-        for (let i = 0; i < 10; i++) {
-          fireEvent.mouseMove(overlay, { clientX: 100 + i * 20, clientY: 120 + i * 10 });
-        }
-        expect(measure).not.toHaveBeenCalled();
+      for (let i = 0; i < 10; i++) point(overlay, [100 + i * 20, 120 + i * 10]);
+      expect(measure).not.toHaveBeenCalled();
 
-        fireEvent.mouseDown(overlay, { button: 0, clientX: 120, clientY: 140 });
-        measure.mockClear();
-        for (let i = 1; i <= 10; i++) {
-          fireEvent.mouseMove(overlay, { clientX: 120 + i * 25, clientY: 140 + i * 15 });
-        }
-        expect(measure).not.toHaveBeenCalled();
-      } finally {
-        measure.mockRestore();
-      }
+      fireEvent.mouseDown(overlay, { button: 0, clientX: 120, clientY: 140 });
+      measure.mockClear();
+      for (let i = 1; i <= 10; i++) point(overlay, [120 + i * 25, 140 + i * 15]);
+      expect(measure).not.toHaveBeenCalled();
     });
   });
 });

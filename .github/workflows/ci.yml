@@ -73,9 +73,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Linux build dependencies
+      - name: Install Linux build and test dependencies
         working-directory: .
-        run: sudo python3 .github/scripts/install_linux_deps.py $LINUX_DEPS $XCAP_DEPS
+        run: sudo python3 .github/scripts/install_linux_deps.py $LINUX_DEPS $XCAP_DEPS ffmpeg xvfb xauth xdotool
 
       - uses: actions/setup-node@v7
         with:
@@ -108,6 +108,14 @@ jobs:
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Test Rust with coverage
         run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --no-report
+      - name: Test Rust with ffmpeg and X11
+        run: |
+          ignored="cargo llvm-cov --manifest-path src-tauri/Cargo.toml --no-report --lib -- --ignored"
+          $ignored ffmpeg_boundary
+          xvfb-run -a -s "-screen 0 1280x800x24" $ignored live_x11_shm_matches
+          xvfb-run -a -s "-screen 0 800x600x16" $ignored live_x11_16bpp
+          xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM" $ignored live_x11_falls_back
+          xvfb-run -a -s "-screen 0 1280x800x24" $ignored gtk_drag
       - name: Write the Rust coverage reports
         run: |
           cargo llvm-cov report --manifest-path src-tauri/Cargo.toml --html
@@ -196,7 +204,6 @@ jobs:
         run: npm ci
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features e2e -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --features e2e -- screen::tests windows::tests
       - run: xvfb-run npm run e2e
 
       - name: Upload smoke test logs

@@ -70,9 +70,10 @@ The commands are in [AGENTS.md](../AGENTS.md#checks), and CI runs the same ones.
 
 - `npm run build` must run before the first Rust build, which embeds `dist/`.
 - The coverage floors for the frontend are in `vitest.config.ts` and the Rust one is in `ci.yml`. Rust counts lines only, because branch coverage needs nightly. For the Rust report, install [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and the `llvm-tools-preview` component, then run `cargo llvm-cov --manifest-path src-tauri/Cargo.toml --html`.
-- No test needs a network, a display or user data, except `pinned_builds_are_still_published`. The IPC tests (`src-tauri/src/ipc_tests.rs`) call the real commands on Tauri's mock runtime with temporary files.
+- No test in a plain `cargo test` needs a network, a display or user data, except `pinned_builds_are_still_published`. The tests that need ffmpeg with libx264 or an X11 display are ignored there and run in the Checks job, each X11 test on an Xvfb of its own. The IPC tests (`src-tauri/src/ipc_tests.rs`) call the real commands on Tauri's mock runtime with temporary files.
 - The OCR fixture `ocr-pineapple.png` is a 640×160 image reading "Order pineapple today", made with ImageMagick.
-- OCR and image crates are optimised in dev builds too (`Cargo.toml`), because they are unusably slow otherwise.
+- OCR, code reading and image crates are optimised in dev builds too (`Cargo.toml`), because they are unusably slow otherwise.
+- The jsdom tests turn off React's owner stacks and the canvas context (`src/test/setup.ts`). React records a stack for every element it creates in development, and jsdom only logs an error for a canvas; both slow every render.
 - `.gitattributes` keeps LF line endings in the agent skill, which is embedded byte for byte, and in the noise model, whose checksum is pinned.
 - `npm run tauri build` makes installers in `src-tauri/target/release/bundle/`.
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AudioKind } from "./api";
 import { gapOf, type Clip } from "./clips";
-import { BAR_PX, laneKinds, laneSegments, layoutLane, peaksKey, soundSegments, type LaneSegment, type PeaksState } from "./waveform";
+import { BAR_PX, laneKinds, laneSegments, layoutLane, soundSegments, type LaneSegment, type PeaksState } from "./waveform";
 
 const clip = (id: string, source: string, startMs: number, endMs: number): Clip => ({ id, source, startMs, endMs });
 const AUDIO: Record<string, AudioKind[]> = { a: ["microphone", "system"], b: ["mixed"], silent: [] };
@@ -98,9 +98,5 @@ describe("layoutLane", () => {
 
   it("draws nothing for an empty view", () => {
     expect(layoutLane([segment(0, 100)], () => ready([1]), { startMs: 0, endMs: 0, width: 100 })).toEqual({ bars: [], spans: [] });
-  });
-
-  it("keys peaks by source and index", () => {
-    expect(peaksKey("a.mp4", 1)).not.toBe(peaksKey("a.mp4", 0));
   });
 });
