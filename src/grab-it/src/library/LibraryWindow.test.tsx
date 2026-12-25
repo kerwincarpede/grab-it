@@ -1,13 +1,15 @@
 /// <reference types="node" />
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { PointerEventsCheckLevel, type UserEvent } from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
-import type { Removal } from "../settings/api";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_AI_PREFERENCES, type Removal } from "../settings/api";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import LibraryWindow from "./LibraryWindow";
 import type { SearchQuery_Deserialize, Settings_Serialize } from "../app/bindings";
+import { pass, fakeTimersInEachTest } from "../test/fakeTimers";
 import { mockCommands, type CommandCall, type CommandHandlers } from "../test/mockCommands";
+import { testSettings } from "../test/settingsFixture";
 
 vi.mock("@tauri-apps/api/path", async () => {
   const { posix } = await import("node:path");
@@ -15,7 +17,7 @@ vi.mock("@tauri-apps/api/path", async () => {
 });
 
 vi.mock("../editor/renderCapture", () => ({ renderCapture: vi.fn(async () => new Uint8Array([137, 80, 78, 71, 1])) }));
-import { DETAILS_WIDTH, clampDetailsWidth } from "./detailsWidth";
+import { DETAILS_WIDTH } from "./detailsWidth";
 import { resetThumbnails } from "./thumbnails";
 import {
   AI_STATUS_EVENT,
@@ -23,18 +25,9 @@ import {
   LIBRARY_CLEANED_EVENT,
   CLEANUP_DONE_EVENT,
   CLEANUP_PROGRESS_EVENT,
-  cleanedText,
-  NO_FILTERS,
   OCR_STATUS_EVENT,
   PAGE_SIZE,
-  buildQuery,
-  categoryLabel,
-  dateFilterLabel,
-  dayLabel,
-  dayStart,
-  groupByDay,
-  isSearching,
-  parseTags,
+  SEARCH_DEBOUNCE_MS,
   type AiStatus,
   type LibraryStorage,
   type MatchField,
@@ -72,72 +65,35 @@ function shot(id: number, overrides: Partial<Shot> = {}): Shot {
   };
 }
 
+function recording(id: number, overrides: Partial<Shot> = {}): Shot {
+  const ext = overrides.kind === "gif" ? "gif" : "mp4";
+  return shot(id, {
+    kind: "video",
+    path: `/home/me/Pictures/Grab-it/recordings/Grab-it ${id}.${ext}`,
+    fileName: `Grab-it ${id}.${ext}`,
+    thumbPath: `/home/me/Pictures/Grab-it/recordings/thumbs/Grab-it ${id}.png`,
+    mode: null,
+    app: null,
+    windowTitle: null,
+    width: 1920,
+    height: 1080,
+    durationMs: 46_000,
+    bytes: 10_800_000,
+    ...overrides,
+  });
+}
+
 function settings(backend: Backend): Settings_Serialize {
-  return {
+  return testSettings({
     lastExportFolder: backend.lastExportFolder,
-    saveFolder: "/home/me/Pictures/Grab-it",
-    saveLayout: { byMonth: false, includeAppName: false },
-    hotkeys: {
-      allInOne: "",
-      region: "",
-      window: "",
-      screen: "",
-      text: "",
-      colour: "",
-      library: "",
-      steps: "",
-      scroll: "",
-    },
-    editor: {},
-    showInDock: true,
-    appearance: { textScale: 1, hubScale: 1, popupCorner: "bottomRight", popupSeconds: 5 },
-    recording: {
-      format: "mp4",
-      quality: "medium",
-      fps: 30,
-      showCursor: true,
-      showClicks: false,
-      showKeystrokes: false,
-      audio: "none",
-      microphone: null,
-      removeNoise: false,
-      showWebcam: false,
-      camera: null,
-      webcamShape: "squircle",
-      mirrorWebcam: false,
-      webcamBackground: "none",
-      webcamBackgroundColor: "#202124",
-      webcamBlur: 50,
-      countdown: 0,
-      source: "region",
-    },
-    retention: backend.removal
-      ? { image: null, gif: 90, video: 30, removal: backend.removal }
-      : { image: null, gif: null, video: null, removal: "trash" },
-    permissions: { asked: true, resume: false },
-    agentAccess: false,
-    updateChannel: "stable",
-    afterCapture: "quickAccess",
-    copyToClipboard: true,
-    regionToolbar: false,
-    toolbarTick: false,
-    copySound: true,
-    copySoundVolume: 50,
+    retention: { image: null, gif: null, video: null, removal: backend.removal ?? "trash" },
     ai: {
+      ...DEFAULT_AI_PREFERENCES,
       enabled: backend.aiEnabled ?? backend.aiNotice,
-      ...(backend.aiAutomatic === undefined ? {} : { automaticDescriptions: backend.aiAutomatic }),
       provider: backend.aiProvider === undefined ? "claudeCode" : backend.aiProvider,
-      endpoint: "",
-      model: "",
-      claudeModel: "",
-      codexModel: "",
-      apiKey: null,
-      newCapturesOnly: false,
-      tidyText: false,
       noticePending: backend.aiNotice,
-      apiKeyStorage: "keychain",
     },
-  };
+  });
 }
 
 interface Backend {
@@ -150,18 +106,17 @@ interface Backend {
   aiStatus: AiStatus;
   aiNotice: boolean;
   aiEnabled?: boolean;
-  aiAutomatic?: boolean;
-  aiProvider?: "claudeCode" | "codex" | "endpoint" | null;
+  aiProvider?: "claudeCode" | "codex" | null;
   disk?: { free: number; total: number } | null;
   storageFails?: boolean;
   due?: Partial<Record<"image" | "gif" | "video", { count: number; bytes: number }>>;
   removal?: Removal;
+  pageSize?: number;
   openWith?: boolean;
   lastExportFolder?: string;
   saveAs?: string | null;
   openFolder?: string | null;
   failIds?: Record<string, number[]>;
-  tagsFail?: string;
   cleanUp?: (removal: Removal) => Promise<{ count: number; bytes: number }> | { count: number; bytes: number };
 }
 
@@ -227,6 +182,7 @@ function mockBackend(shots: Shot[]): Backend {
     backend.shots = backend.shots.map((item) => (item.id === updated.id ? updated : item));
     return updated;
   };
+  const pageOf = (limit: number) => Math.min(limit, backend.pageSize ?? limit);
   const opened = ({ id }: { id: number }) => {
     find(id);
     return null;
@@ -234,7 +190,7 @@ function mockBackend(shots: Shot[]): Backend {
   const handlers: CommandHandlers = {
     library_list: ({ offset, limit }) => {
       const sorted = [...backend.shots].sort((a, b) => b.capturedAt - a.capturedAt);
-      return { shots: sorted.slice(offset, offset + limit), offset, total: sorted.length };
+      return { shots: sorted.slice(offset, offset + pageOf(limit)), offset, total: sorted.length };
     },
     library_thumbnail: () => new Uint8Array([137, 80, 78, 71]).buffer,
     library_storage: () => {
@@ -267,10 +223,7 @@ function mockBackend(shots: Shot[]): Backend {
       return backend.cleanUp ? backend.cleanUp(removal) : { count: 0, bytes: 0 };
     },
     library_stop_clean_up: () => undefined,
-    library_set_tags: ({ id, tags }) => {
-      if (backend.tagsFail) throw backend.tagsFail;
-      return update({ ...find(id), tags });
-    },
+    library_set_tags: ({ id, tags }) => update({ ...find(id), tags }),
     library_set_notes: ({ id, notes }) => update({ ...find(id), notes }),
     library_set_keep: ({ id, keep }) => update({ ...find(id), keep }),
     library_delete: ({ id }) => {
@@ -351,7 +304,7 @@ function mockBackend(shots: Shot[]): Backend {
     },
     library_search: ({ query, offset, limit }) => {
       const hits = search(backend, query);
-      return { hits: hits.slice(offset, offset + limit), offset, total: hits.length };
+      return { hits: hits.slice(offset, offset + pageOf(limit)), offset, total: hits.length };
     },
     library_filter_options: () => ({
       apps: [...new Set(backend.shots.map((item) => item.app).filter((app): app is string => !!app))].sort(),
@@ -409,29 +362,86 @@ function mockBackend(shots: Shot[]): Backend {
 }
 
 const callsTo = (backend: Backend, cmd: string) => backend.calls.filter((call) => call.cmd === cmd);
+const payloadsOf = (backend: Backend, cmd: string) => callsTo(backend, cmd).map((call) => call.payload);
+const searchesOf = (backend: Backend) =>
+  callsTo(backend, "library_search").map((call) => (call.payload as { query: SearchQuery }).query);
+
+let user: UserEvent;
 
 beforeEach(() => {
+  user = userEvent.setup({ delay: null, pointerEventsCheck: PointerEventsCheckLevel.Never });
+  localStorage.clear();
   URL.createObjectURL = vi.fn(() => "blob:thumb");
   URL.revokeObjectURL = vi.fn();
   resetThumbnails();
 });
 
-describe("LibraryWindow", () => {
-  it("lists captures newest first with their tags and thumbnails", async () => {
-    mockBackend([shot(1, { tags: ["old"] }), shot(3, { tags: ["bug", "login"] }), shot(2)]);
-    render(<LibraryWindow />);
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 
-    const cards = await screen.findAllByRole("button", { name: /^Grab-it \d\.png$/ });
-    expect(cards.map((card) => card.getAttribute("aria-label"))).toEqual([
-      "Grab-it 3.png",
-      "Grab-it 2.png",
-      "Grab-it 1.png",
+const send = (event: string, payload?: unknown) =>
+  act(async () => {
+    await emit(event, payload);
+  });
+
+const tile = (name: string) => screen.getByLabelText(name);
+const findTile = (name: string) => screen.findByLabelText(name);
+
+async function openTile(name: string) {
+  await user.click(await findTile(name));
+}
+
+async function openDetails(name = "Grab-it 1.png") {
+  await openTile(name);
+  return screen.getByRole("complementary");
+}
+
+async function openMenu(name: string) {
+  fireEvent.contextMenu(await findTile(name), { clientX: 120, clientY: 80 });
+  return screen.getByRole("menu");
+}
+
+async function chooseFromMenu(name: string, action: string) {
+  await user.click(within(await openMenu(name)).getByText(action));
+}
+
+const labels = (menu: HTMLElement) => within(menu).getAllByRole("menuitem").map((item) => item.textContent);
+
+async function openTags(menu: HTMLElement) {
+  await user.click(within(menu).getByText("Add tag"));
+  return within(menu).getByRole("menu", { name: "Tags" });
+}
+
+async function optionsLoaded(backend: Backend) {
+  await waitFor(() => expect(callsTo(backend, "library_filter_options").length).toBeGreaterThan(0));
+  await settle();
+}
+
+const shownTiles = () =>
+  [...document.querySelectorAll<HTMLElement>(".tile-main")].map((item) => item.getAttribute("aria-label"));
+
+describe("LibraryWindow", () => {
+  it("lists captures newest first under the day they were taken, with their tags and thumbnails", async () => {
+    mockBackend([
+      shot(1, { capturedAt: new Date(2026, 2, 1, 9).getTime(), tags: ["old"] }),
+      shot(2, { capturedAt: new Date(2026, 2, 1, 17).getTime() }),
+      shot(3, { capturedAt: new Date(2026, 2, 4, 12).getTime(), tags: ["bug", "login"] }),
     ]);
-    expect(within(cards[0]).getByText("bug")).toBeInTheDocument();
-    expect(within(cards[0]).getByText("login")).toBeInTheDocument();
-    expect(within(cards[2]).getByText("old")).toBeInTheDocument();
+    render(<LibraryWindow />);
+    const newest = await screen.findByRole("button", { name: /^Grab-it 3/ });
+
+    const days = screen.getAllByRole("region").filter((region) => region.classList.contains("day"));
+    expect(days.map((day) => [...day.querySelectorAll(".tile-main")].map((item) => item.getAttribute("aria-label")))).toEqual([
+      ["Grab-it 3.png"],
+      ["Grab-it 2.png", "Grab-it 1.png"],
+    ]);
+    expect(within(newest).getByText("bug")).toBeInTheDocument();
+    expect(within(newest).getByText("login")).toBeInTheDocument();
+    expect(within(days[1]).getByText("old")).toBeInTheDocument();
     expect(screen.getByText("3 captures")).toBeInTheDocument();
-    await waitFor(() => expect(cards[0].querySelector("img")).toHaveAttribute("src", "blob:thumb"));
+    await waitFor(() => expect(newest.querySelector("img")).toHaveAttribute("src", "blob:thumb"));
   });
 
   it("says so when there are no captures", async () => {
@@ -441,83 +451,69 @@ describe("LibraryWindow", () => {
     expect(screen.getByText("0 captures")).toBeInTheDocument();
   });
 
+  it("says so for a capture whose thumbnail cannot be read", async () => {
+    const backend = mockBackend([shot(1), recording(2)]);
+    backend.failIds = { library_thumbnail: [1, 2] };
+    render(<LibraryWindow />);
+    const card = await findTile("Grab-it 1.png");
+    expect(await within(card).findByText("No preview")).toBeInTheDocument();
+    expect(within(tile("Grab-it 2.mp4")).queryByText("No preview")).not.toBeInTheDocument();
+  });
+
   it("edits a capture's tags as chips", async () => {
     const backend = mockBackend([shot(1, { tags: ["old"] })]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    const details = await openDetails();
 
-    await userEvent.click(screen.getByRole("button", { name: "Remove tag old" }));
-    const input = screen.getByLabelText("Tags");
-    await userEvent.type(input, " bug, , design {Enter}");
+    await user.click(within(details).getByRole("button", { name: "Remove tag old" }));
+    const input = within(details).getByLabelText("Tags");
+    await user.type(input, " bug, , design {Enter}BUG{Enter}");
+    await user.type(input, "ui");
+    fireEvent.blur(input);
+    await waitFor(() => expect(callsTo(backend, "library_set_tags")).toHaveLength(4));
+    expect(input).toHaveValue("");
+    const card = tile("Grab-it 1.png");
+    expect(await within(card).findByText("ui")).toBeInTheDocument();
+    expect(within(card).queryByText("old")).not.toBeInTheDocument();
 
-    await waitFor(() => expect(callsTo(backend, "library_set_tags")).toHaveLength(3));
-    expect(callsTo(backend, "library_set_tags").map((call) => call.payload)).toEqual([
+    await user.type(input, "{Backspace}");
+    await waitFor(() => expect(within(card).queryByText("ui")).not.toBeInTheDocument());
+    expect(within(details).getByRole("button", { name: "Remove tag design" })).toBeInTheDocument();
+    expect(payloadsOf(backend, "library_set_tags")).toEqual([
       { id: 1, tags: [] },
       { id: 1, tags: ["bug"] },
       { id: 1, tags: ["bug", "design"] },
-    ]);
-    const card = screen.getByRole("button", { name: "Grab-it 1.png" });
-    expect(await within(card).findByText("design")).toBeInTheDocument();
-    expect(within(card).queryByText("old")).not.toBeInTheDocument();
-    expect(input).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Remove tag design" })).toBeInTheDocument();
-  });
-
-  it("does not add a tag twice", async () => {
-    const backend = mockBackend([shot(1, { tags: ["bug"] })]);
-    render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-    await userEvent.type(screen.getByLabelText("Tags"), "BUG{Enter}");
-    expect(callsTo(backend, "library_set_tags")).toHaveLength(0);
-  });
-
-  it("groups captures by the day they were taken", async () => {
-    mockBackend([
-      shot(1, { capturedAt: new Date(2026, 2, 1, 9).getTime() }),
-      shot(2, { capturedAt: new Date(2026, 2, 1, 17).getTime() }),
-      shot(3, { capturedAt: new Date(2026, 2, 4, 12).getTime() }),
-    ]);
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 3.png" });
-
-    const days = screen.getAllByRole("region").filter((region) => region.classList.contains("day"));
-    expect(days).toHaveLength(2);
-    expect(within(days[0]).getAllByRole("button", { name: /^Grab-it \d\.png$/ }).map((b) => b.getAttribute("aria-label"))).toEqual([
-      "Grab-it 3.png",
-    ]);
-    expect(within(days[1]).getAllByRole("button", { name: /^Grab-it \d\.png$/ }).map((b) => b.getAttribute("aria-label"))).toEqual([
-      "Grab-it 2.png",
-      "Grab-it 1.png",
+      { id: 1, tags: ["bug", "design", "ui"] },
+      { id: 1, tags: ["bug", "design"] },
     ]);
   });
 
-  it("copies from a tile's hover actions and says so", async () => {
-    const backend = mockBackend([shot(1)]);
-    render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Copy Grab-it 1.png" }));
-    await waitFor(() => expect(callsTo(backend, "library_copy")).toHaveLength(1));
-    expect(await screen.findByText("Copied to the clipboard")).toBeInTheDocument();
-  });
-
-  it("copies the text in a capture from its tile", async () => {
+  it("copies and pins a capture, and copies its text, from its tile", async () => {
     const backend = mockBackend([shot(1)]);
     backend.ocr[1] = "Invoice 2026-03\nTotal due: $12";
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Copy the text in Grab-it 1.png" }));
-    await waitFor(() => expect(callsTo(backend, "library_copy_text")[0]?.payload).toEqual({ id: 1 }));
+    await user.click(await screen.findByRole("button", { name: "Copy Grab-it 1.png" }));
+    expect(await screen.findByText("Copied to the clipboard")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Copy the text in Grab-it 1.png" }));
     expect(await screen.findByText("Copied 2 lines of text")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Pin Grab-it 1.png" }));
+
+    await waitFor(() => expect(payloadsOf(backend, "library_pin")).toEqual([{ id: 1 }]));
+    expect(payloadsOf(backend, "library_copy")).toEqual([{ id: 1 }]);
+    expect(payloadsOf(backend, "library_copy_text")).toEqual([{ id: 1 }]);
+    expect(callsTo(backend, "library_image")).toHaveLength(0);
   });
 
   it("shows the text in a capture in its details, selectable, and copies it", async () => {
     const backend = mockBackend([shot(1)]);
     backend.ocr[1] = "Error 503: upstream timed out";
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await openTile("Grab-it 1.png");
 
     expect(await screen.findByLabelText("Text found in the image")).toHaveTextContent("Error 503: upstream timed out");
-    await userEvent.click(screen.getByRole("button", { name: "Copy text" }));
+    await user.click(screen.getByRole("button", { name: "Copy text" }));
     expect(await screen.findByText("Copied 1 line of text")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Copy the text" }));
+    await user.click(screen.getByRole("button", { name: "Copy the text" }));
     await waitFor(() => expect(callsTo(backend, "library_copy_text")).toHaveLength(2));
   });
 
@@ -525,10 +521,10 @@ describe("LibraryWindow", () => {
     const backend = mockBackend([shot(1)]);
     backend.unread = { 1: "Fresh text" };
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await openTile("Grab-it 1.png");
     expect(await screen.findByText("Not read yet. Copy reads it now.")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Copy the text" }));
+    await user.click(screen.getByRole("button", { name: "Copy the text" }));
     expect(await screen.findByText("Copied 1 line of text")).toBeInTheDocument();
     expect(backend.ocr[1]).toBe("Fresh text");
   });
@@ -536,35 +532,40 @@ describe("LibraryWindow", () => {
   it("says when a capture has no text, and copying it explains why", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await openTile("Grab-it 1.png");
     expect(await screen.findByText("No text found in this image.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy the text" })).toBeDisabled();
 
-    await userEvent.click(screen.getByRole("button", { name: "Copy the text in Grab-it 1.png" }));
+    await user.click(screen.getByRole("button", { name: "Copy the text in Grab-it 1.png" }));
     expect(await screen.findByText("No text found in this capture.")).toBeInTheDocument();
     expect(callsTo(backend, "library_copy_text")).toHaveLength(1);
   });
 
-  it("closes the details with Escape", async () => {
+  it("closes the details with Escape or their Close button", async () => {
     mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-    expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
-    await userEvent.keyboard("{Escape}");
+    await openDetails();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
+
+    fireEvent.click(tile("Grab-it 1.png"));
+    await user.click(screen.getByRole("button", { name: "Close details" }));
     expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
   });
 
   it("resizes the details from the keyboard and remembers the width", async () => {
-    localStorage.removeItem("grab-it.library.detailsWidth");
     mockBackend([shot(1)]);
     const { unmount } = render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-    const details = screen.getByLabelText("Capture details");
+    const details = await openDetails();
     expect(details).toHaveStyle({ width: `${DETAILS_WIDTH.initial}px` });
 
     const handle = screen.getByRole("separator", { name: "Resize details" });
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     expect(details).toHaveStyle({ width: `${DETAILS_WIDTH.initial + 16}px` });
+    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
+    expect(details).toHaveStyle({ width: `${DETAILS_WIDTH.initial + 80}px` });
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(details).toHaveStyle({ width: `${DETAILS_WIDTH.initial + 64}px` });
     fireEvent.keyDown(handle, { key: "End" });
     expect(handle).toHaveAttribute("aria-valuenow", String(DETAILS_WIDTH.max));
     fireEvent.keyDown(handle, { key: "Home" });
@@ -572,45 +573,104 @@ describe("LibraryWindow", () => {
 
     unmount();
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-    expect(screen.getByLabelText("Capture details")).toHaveStyle({ width: `${DETAILS_WIDTH.min}px` });
+    expect(await openDetails()).toHaveStyle({ width: `${DETAILS_WIDTH.min}px` });
+  });
+
+  it("resizes the details by dragging their edge, and resets them with a double-click", async () => {
+    HTMLElement.prototype.setPointerCapture = vi.fn();
+    onTestFinished(() => void Reflect.deleteProperty(HTMLElement.prototype, "setPointerCapture"));
+    mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    const details = await openDetails();
+    const handle = screen.getByRole("separator", { name: "Resize details" });
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 500 });
+    fireEvent.pointerMove(handle, { clientX: 460 });
+    expect(details).toHaveStyle({ width: `${DETAILS_WIDTH.initial + 40}px` });
+    fireEvent.pointerUp(handle);
+    fireEvent.pointerMove(handle, { clientX: 300 });
+    expect(details).toHaveStyle({ width: `${DETAILS_WIDTH.initial + 40}px` });
+
+    fireEvent.doubleClick(handle);
+    expect(details).toHaveStyle({ width: `${DETAILS_WIDTH.initial}px` });
+  });
+
+  it("remembers the thumbnail size", async () => {
+    mockBackend([]);
+    const { unmount } = render(<LibraryWindow />);
+    fireEvent.change(screen.getByRole("slider", { name: "Thumbnail size" }), { target: { value: "260" } });
+    expect(screen.getByRole("main")).toHaveStyle({ "--row-h": "260px" });
+
+    unmount();
+    render(<LibraryWindow />);
+    expect(screen.getByRole("slider", { name: "Thumbnail size" })).toHaveValue("260");
+    await settle();
   });
 
   it("keeps arrow navigation after clicking a tile or a details arrow", async () => {
     mockBackend([shot(1), shot(2), shot(3)]);
     render(<LibraryWindow />);
-    const middle = await screen.findByRole("button", { name: "Grab-it 2.png" });
+    const middle = await findTile("Grab-it 2.png");
     fireEvent.click(middle);
     expect(middle).toHaveFocus();
-    await userEvent.keyboard("{ArrowRight}");
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{ArrowRight}");
+    expect(tile("Grab-it 1.png")).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "Previous capture" }));
     expect(screen.getByLabelText("Capture details")).toHaveFocus();
-    await userEvent.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("button", { name: "Grab-it 3.png" })).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{ArrowLeft}");
+    expect(tile("Grab-it 3.png")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("moves between rows with the up and down arrows, to the nearest tile, and opens it with Cmd+Enter", async () => {
+    const backend = mockBackend([1, 2, 3, 4, 5].map((id) => shot(id)));
+    const boxes: Record<string, [left: number, top: number, width: number]> = {
+      5: [0, 0, 100],
+      4: [110, 0, 100],
+      3: [220, 0, 100],
+      2: [0, 110, 150],
+      1: [160, 110, 160],
+    };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const [left, top, width] = boxes[this.dataset.shotId ?? ""] ?? [0, 0, 0];
+      return new DOMRect(left, top, width, 100);
+    });
+    render(<LibraryWindow />);
+    await openTile("Grab-it 4.png");
+    const at = (id: number) => tile(`Grab-it ${id}.png`);
+
+    await user.keyboard("{ArrowDown}");
+    expect(at(1)).toHaveFocus();
+    expect(at(1)).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{ArrowDown}");
+    expect(at(1)).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(at(3)).toHaveFocus();
+
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() => expect(payloadsOf(backend, "library_open")).toEqual([{ id: 3 }]));
   });
 
   it("steps captures with the arrow keys while the details have focus", async () => {
     mockBackend([shot(1), shot(2), shot(3)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 2.png" }));
+    await openTile("Grab-it 2.png");
     const showing = (name: string) => expect(within(screen.getByLabelText("Capture details")).getAllByText(name).length).toBeGreaterThan(0);
     showing("Grab-it 2.png");
 
     screen.getByRole("button", { name: "Keep forever" }).focus();
-    await userEvent.keyboard("{ArrowRight}");
+    await user.keyboard("{ArrowRight}");
     showing("Grab-it 1.png");
     expect(screen.getByLabelText("Capture details")).toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}");
+    await user.keyboard("{ArrowDown}");
     showing("Grab-it 1.png");
-    await userEvent.keyboard("{ArrowUp}");
+    await user.keyboard("{ArrowUp}");
     showing("Grab-it 2.png");
-    await userEvent.keyboard("{ArrowLeft}");
+    await user.keyboard("{ArrowLeft}");
     showing("Grab-it 3.png");
 
-    await userEvent.click(screen.getByLabelText("Notes"));
-    await userEvent.keyboard("{ArrowDown}");
+    await user.click(screen.getByLabelText("Notes"));
+    await user.keyboard("{ArrowDown}");
     showing("Grab-it 3.png");
     fireEvent.keyDown(screen.getByLabelText("Tags"), { key: "ArrowRight" });
     showing("Grab-it 3.png");
@@ -620,44 +680,91 @@ describe("LibraryWindow", () => {
     showing("Grab-it 3.png");
   });
 
-  it("keeps the details between their minimum and maximum, leaving the grid room", () => {
-    expect(clampDetailsWidth(100)).toBe(DETAILS_WIDTH.min);
-    expect(clampDetailsWidth(5000)).toBe(DETAILS_WIDTH.max);
-    expect(clampDetailsWidth(450.4)).toBe(450);
-    expect(clampDetailsWidth(600, 900)).toBe(540);
-    expect(clampDetailsWidth(600, 500)).toBe(DETAILS_WIDTH.min);
+  it("saves notes when the field loses focus, keeping them there when that fails", async () => {
+    const backend = mockBackend([shot(1)]);
+    backend.failIds = { library_set_notes: [1] };
+    render(<LibraryWindow />);
+    const notes = within(await openDetails()).getByLabelText("Notes");
+    await user.type(notes, "Login error on staging");
+    fireEvent.blur(notes);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not reach shot 1");
+    expect(notes).toHaveValue("Login error on staging");
+
+    backend.failIds = {};
+    fireEvent.blur(notes);
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(payloadsOf(backend, "library_set_notes")[1]).toEqual({ id: 1, notes: "Login error on staging" });
+    expect(backend.shots[0].notes).toBe("Login error on staging");
+    fireEvent.blur(notes);
+    expect(callsTo(backend, "library_set_notes")).toHaveLength(2);
   });
 
-  it("saves notes when the field loses focus", async () => {
+  it("opens a capture in the editor from its details, their preview and by double-click", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await user.dblClick(await findTile("Grab-it 1.png"));
+    const details = screen.getByLabelText("Capture details");
+    await user.click(within(details).getByRole("button", { name: "Open in editor" }));
+    fireEvent.doubleClick(details.querySelector(".details-preview")!);
 
-    await userEvent.type(screen.getByLabelText("Notes"), "Login error on staging");
-    fireEvent.blur(screen.getByLabelText("Notes"));
-
-    await waitFor(() =>
-      expect(callsTo(backend, "library_set_notes")[0]?.payload).toEqual({ id: 1, notes: "Login error on staging" }),
-    );
+    await waitFor(() => expect(payloadsOf(backend, "library_open")).toEqual([{ id: 1 }, { id: 1 }, { id: 1 }]));
   });
 
-  it("opens a capture in the editor from the details and by double-click", async () => {
+  it("copies, pins and shows a capture from its details", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    const card = await screen.findByRole("button", { name: "Grab-it 1.png" });
+    const details = await openDetails();
+    await user.click(within(details).getByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Copied to the clipboard")).toBeInTheDocument();
+    await user.click(within(details).getByRole("button", { name: "Pin" }));
+    await user.click(within(details).getByRole("button", { name: "Show in folder" }));
 
-    await userEvent.dblClick(card);
-    await userEvent.click(screen.getByRole("button", { name: "Open in editor" }));
+    await waitFor(() => expect(payloadsOf(backend, "library_reveal")).toEqual([{ id: 1 }]));
+    expect(payloadsOf(backend, "library_copy")).toEqual([{ id: 1 }]);
+    expect(payloadsOf(backend, "library_pin")).toEqual([{ id: 1 }]);
+  });
 
-    await waitFor(() => expect(callsTo(backend, "library_open")).toHaveLength(2));
-    expect(callsTo(backend, "library_open")[0].payload).toEqual({ id: 1 });
+  it("says why an action on a tile or in the details failed, changing nothing", async () => {
+    const backend = mockBackend([
+      shot(1, { aiDescription: "A Rust compiler error", aiTags: ["rust"], notes: "Kept", tags: ["bug"] }),
+    ]);
+    const actions: [button: string, command: string][] = [
+      ["Copy Grab-it 1.png", "library_copy"],
+      ["Copy the text in Grab-it 1.png", "library_copy_text"],
+      ["Edit Grab-it 1.png", "library_open"],
+      ["Pin Grab-it 1.png", "library_pin"],
+      ["Keep Grab-it 1.png forever", "library_set_keep"],
+      ["Copy text", "library_copy_text"],
+      ["Open in editor", "library_open"],
+      ["Show in folder", "library_reveal"],
+      ["Keep forever", "library_set_keep"],
+      ["Remove AI tag rust", "library_remove_ai_tag"],
+      ["Analyse again", "ai_redescribe"],
+      ["Clear AI description", "ai_clear"],
+    ];
+    backend.failIds = Object.fromEntries(actions.map(([, command]) => [command, [1]]));
+    render(<LibraryWindow />);
+    const details = await openDetails();
+
+    for (const [button, command] of actions) {
+      const before = callsTo(backend, command).length;
+      await user.click(screen.getByLabelText(button));
+      expect(await screen.findByRole("alert"), button).toHaveTextContent("could not reach shot 1");
+      expect(callsTo(backend, command), button).toHaveLength(before + 1);
+      await user.click(screen.getByLabelText("Dismiss error"));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    }
+    expect(within(details).getByRole("button", { name: "Keep forever" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(details).getByText("A Rust compiler error")).toBeInTheDocument();
+    expect(within(details).getByText("rust")).toBeInTheDocument();
   });
 
   it("opens the tile a double-click started on when the grid moves under the second click", async () => {
     const backend = mockBackend([shot(1), shot(2)]);
     render(<LibraryWindow />);
-    const first = await screen.findByRole("button", { name: "Grab-it 1.png" });
-    const second = screen.getByRole("button", { name: "Grab-it 2.png" });
+    const first = await findTile("Grab-it 1.png");
+    const second = tile("Grab-it 2.png");
 
     fireEvent.click(first, { detail: 1 });
     fireEvent.click(second, { detail: 2 });
@@ -672,120 +779,138 @@ describe("LibraryWindow", () => {
   it("opens the tile whose Edit button is clicked, not the one clicked before", async () => {
     const backend = mockBackend([shot(1), shot(2)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await openTile("Grab-it 1.png");
 
-    await userEvent.click(screen.getByRole("button", { name: "Edit Grab-it 2.png" }));
+    await user.click(screen.getByRole("button", { name: "Edit Grab-it 2.png" }));
 
     await waitFor(() => expect(callsTo(backend, "library_open")).toHaveLength(1));
     expect(callsTo(backend, "library_open")[0].payload).toEqual({ id: 2 });
   });
 
-  it("deletes a capture only after confirmation", async () => {
-    const backend = mockBackend([shot(1), shot(2)]);
+  it.each([
+    ["capture", shot(2), "Delete this capture and its annotations?", "Capture deleted"],
+    ["recording", recording(2), "Delete this recording and its edits?", "Recording deleted"],
+  ])("deletes a %s only after confirmation", async (_, item, question, notice) => {
+    const backend = mockBackend([shot(1), item]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 2.png" }));
+    const details = await openDetails(item.fileName);
+    await user.click(within(details).getByRole("button", { name: "Delete…" }));
+    expect(within(details).getByText(question)).toBeInTheDocument();
+    await user.click(within(details).getByRole("button", { name: "Cancel" }));
+    expect(within(details).queryByText(question)).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Delete…" }));
+    await user.click(within(details).getByRole("button", { name: "Delete…" }));
     expect(callsTo(backend, "library_delete")).toHaveLength(0);
-    await userEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+    await user.click(within(details).getByRole("button", { name: "Delete permanently" }));
 
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 2.png" })).not.toBeInTheDocument());
-    expect(callsTo(backend, "library_delete")[0].payload).toEqual({ id: 2 });
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(payloadsOf(backend, "library_delete")).toEqual([{ id: 2 }]);
+    expect(shownTiles()).toEqual(["Grab-it 1.png"]);
     expect(screen.getByText("1 capture")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
   });
 
-  it("can cancel a delete", async () => {
+  it("keeps a capture that could not be deleted", async () => {
     const backend = mockBackend([shot(1)]);
+    backend.failIds = { library_delete: [1] };
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-    await userEvent.click(screen.getByRole("button", { name: "Delete…" }));
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("button", { name: "Delete…" })).toBeInTheDocument();
-    expect(callsTo(backend, "library_delete")).toHaveLength(0);
+    const details = await openDetails();
+    await user.click(within(details).getByRole("button", { name: "Delete…" }));
+    await user.click(within(details).getByRole("button", { name: "Delete permanently" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not reach shot 1");
+    expect(shownTiles()).toEqual(["Grab-it 1.png"]);
+    expect(within(details).getByRole("button", { name: "Delete…" })).toBeInTheDocument();
   });
 
   it("loads more captures a page at a time", async () => {
-    const many = Array.from({ length: PAGE_SIZE + 5 }, (_, index) => shot(index + 1));
-    const backend = mockBackend(many);
+    const backend = mockBackend([shot(1), shot(2), shot(3)]);
+    backend.pageSize = 2;
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: `Grab-it ${PAGE_SIZE + 5}.png` });
-    expect(screen.getAllByRole("listitem")).toHaveLength(PAGE_SIZE);
+    const more = await screen.findByRole("button", { name: "Load more" });
+    expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.png"]);
 
-    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    backend.fail = "the library is locked";
+    await user.click(more);
+    expect(await screen.findByRole("alert")).toHaveTextContent("the library is locked");
+    backend.fail = undefined;
+    await user.click(more);
 
-    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(PAGE_SIZE + 5));
-    expect(callsTo(backend, "library_list")[1].payload).toEqual({ offset: PAGE_SIZE, limit: PAGE_SIZE });
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"]));
+    expect(payloadsOf(backend, "library_list").pop()).toEqual({ offset: 2, limit: PAGE_SIZE });
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("loads thumbnails and the next page as they scroll near", async () => {
+    const watched = new Map<Element, (entries: Partial<IntersectionObserverEntry>[]) => void>();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private seen: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+        observe = (element: Element) => watched.set(element, this.seen);
+        unobserve = (element: Element) => watched.delete(element);
+        disconnect = () => {};
+      },
+    );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const scrollNear = (element: Element) =>
+      act(async () => watched.get(element)?.([{ target: element, isIntersecting: true }]));
+    const backend = mockBackend([shot(1), shot(2), shot(3)]);
+    backend.pageSize = 2;
+    render(<LibraryWindow />);
+    const more = await screen.findByRole("button", { name: "Load more" });
+    expect(callsTo(backend, "library_thumbnail")).toHaveLength(0);
+
+    await scrollNear(tile("Grab-it 2.png").querySelector(".thumb")!);
+    expect(payloadsOf(backend, "library_thumbnail")).toEqual([{ id: 2 }]);
+    await scrollNear(more.parentElement!);
+    await waitFor(() => expect(shownTiles()).toHaveLength(3));
+  });
+
+  it("offers a way back to the top once scrolled", async () => {
+    mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    const list = await screen.findByRole("region", { name: "Captures" });
+    expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+    fireEvent.scroll(list, { target: { scrollTop: 400 } });
+
+    const scrollTo = (list.scrollTo = vi.fn());
+    await user.click(screen.getByRole("button", { name: "Back to top" }));
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
   });
 
   it("refreshes when the library changes", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await findTile("Grab-it 1.png");
+    await settle();
 
     backend.shots = [...backend.shots, shot(2)];
-    await act(async () => {
-      await emit(LIBRARY_CHANGED_EVENT);
-    });
+    await send(LIBRARY_CHANGED_EVENT);
 
-    expect(await screen.findByRole("button", { name: "Grab-it 2.png" })).toBeInTheDocument();
+    expect(await findTile("Grab-it 2.png")).toBeInTheDocument();
   });
 
-  it("stars a capture Keep forever from its tile, and unstars it", async () => {
+  it("stars a capture Keep forever from its tile or its details, and unstars it", async () => {
     const backend = mockBackend([shot(1), shot(2, { keep: true })]);
     render(<LibraryWindow />);
-    const star = await screen.findByRole("button", { name: "Keep Grab-it 1.png forever" });
+    const details = await openDetails();
+    const onTile = screen.getByRole("button", { name: "Keep Grab-it 1.png forever" });
+    const star = within(details).getByRole("button", { name: "Keep forever" });
+    expect(onTile).toHaveAttribute("aria-pressed", "false");
     expect(star).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "Keep Grab-it 2.png forever" })).toHaveAttribute("aria-pressed", "true");
 
-    await userEvent.click(star);
-
-    await waitFor(() => expect(star).toHaveAttribute("aria-pressed", "true"));
-    expect(callsTo(backend, "library_set_keep")[0].payload).toEqual({ id: 1, keep: true });
-
-    await userEvent.click(star);
-
+    await user.click(onTile);
+    await waitFor(() => expect(onTile).toHaveAttribute("aria-pressed", "true"));
+    expect(star).toHaveAttribute("aria-pressed", "true");
+    await user.click(star);
     await waitFor(() => expect(star).toHaveAttribute("aria-pressed", "false"));
-    expect(callsTo(backend, "library_set_keep")[1].payload).toEqual({ id: 1, keep: false });
-  });
-
-  it("stars a capture Keep forever from its details", async () => {
-    const backend = mockBackend([shot(1)]);
-    render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-    const details = screen.getByLabelText("Capture details");
-    const star = within(details).getByRole("button", { name: "Keep forever" });
-    expect(star).toHaveAttribute("aria-pressed", "false");
-
-    await userEvent.click(star);
-
-    await waitFor(() => expect(star).toHaveAttribute("aria-pressed", "true"));
-    expect(callsTo(backend, "library_set_keep")[0].payload).toEqual({ id: 1, keep: true });
-    expect(screen.getByRole("button", { name: "Keep Grab-it 1.png forever" })).toHaveAttribute("aria-pressed", "true");
-  });
-
-  it("says what an automatic cleanup removed", async () => {
-    mockBackend([shot(1)]);
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    await act(async () => {
-      await emit(LIBRARY_CLEANED_EVENT, { count: 12, bytes: 340 * 1024 * 1024 });
-    });
-
-    expect(await screen.findByText("Cleanup removed 12 old items (340 MB)")).toBeInTheDocument();
-  });
-
-  it("words the cleanup notice for one item", () => {
-    expect(cleanedText({ count: 1, bytes: 4_404_019 })).toBe("Cleanup removed 1 old item (4.2 MB)");
+    expect(onTile).toHaveAttribute("aria-pressed", "false");
+    expect(payloadsOf(backend, "library_set_keep")).toEqual([
+      { id: 1, keep: true },
+      { id: 1, keep: false },
+    ]);
   });
 
   it("shows backend errors", async () => {
@@ -794,48 +919,68 @@ describe("LibraryWindow", () => {
     render(<LibraryWindow />);
     expect(await screen.findByRole("alert")).toHaveTextContent("disk I/O error");
   });
+
+  describe("notices", () => {
+    fakeTimersInEachTest();
+
+    it("says for a moment what an automatic cleanup removed", async () => {
+      mockBackend([shot(1)]);
+      render(<LibraryWindow />);
+      await findTile("Grab-it 1.png");
+      await pass(0);
+
+      await send(LIBRARY_CLEANED_EVENT, { count: 12, bytes: 340 * 1024 * 1024 });
+      expect(screen.getByText("Cleanup removed 12 old items (340 MB)")).toBeInTheDocument();
+      await pass(2000);
+      expect(screen.getByText(/Cleanup removed/)).toBeInTheDocument();
+      await pass(500);
+      expect(screen.queryByText(/Cleanup removed/)).not.toBeInTheDocument();
+    });
+  });
 });
 
 const GB = 1024 ** 3;
+const MB = 1024 ** 2;
+
+function storageBackend() {
+  const backend = mockBackend([
+    shot(1, { bytes: 1_000_000 }),
+    shot(2, { bytes: 500_000 }),
+    recording(3, { bytes: 10_800_000 }),
+    recording(4, { kind: "gif", bytes: 2_000_000 }),
+  ]);
+  backend.disk = { free: 48 * GB, total: 256 * GB };
+  return backend;
+}
+
+async function openStorage() {
+  await user.click(await screen.findByRole("button", { name: /4 captures/ }));
+  return screen.getByRole("dialog", { name: "Storage" });
+}
+
+const legend = (popover: HTMLElement) =>
+  within(within(popover).getByRole("list", { name: "Storage by type" }))
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
 
 describe("LibraryWindow storage", () => {
-  function storageBackend() {
-    const backend = mockBackend([
-      shot(1, { bytes: 1_000_000 }),
-      shot(2, { bytes: 500_000 }),
-      recording(3, { bytes: 10_800_000 }),
-      recording(4, { kind: "gif", bytes: 2_000_000 }),
-    ]);
-    backend.disk = { free: 48 * GB, total: 256 * GB };
-    return backend;
-  }
-
-  it("shows the count and total size in a pill with a ring by type", async () => {
+  it("shows the count and total size in a pill, opening a donut, a legend and the disk", async () => {
     storageBackend();
     render(<LibraryWindow />);
     const pill = await screen.findByRole("button", { name: /4 captures/ });
     expect(pill).toHaveTextContent("4 captures·14 MB");
     expect(pill).toHaveAttribute("aria-expanded", "false");
     expect(pill.querySelectorAll(".storage-ring-mini .storage-arc")).toHaveLength(3);
-  });
 
-  it("opens the Storage popover with a donut, a legend and the disk", async () => {
-    storageBackend();
-    render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: /4 captures/ }));
-
-    const popover = screen.getByRole("dialog", { name: "Storage" });
+    const popover = await openStorage();
     const donut = within(popover).getByRole("img", { name: /^Storage by type/ });
     expect(donut).toHaveAccessibleName("Storage by type: Screenshots 1.4 MB, GIFs 1.9 MB, Videos 10 MB");
     expect(donut).toHaveTextContent("14 MB");
-
-    const rows = within(within(popover).getByRole("list", { name: "Storage by type" })).getAllByRole("listitem");
-    expect(rows.map((row) => row.textContent)).toEqual([
+    expect(legend(popover)).toEqual([
       "Screenshots1.4 MB2 screenshots · 10%",
       "GIFs1.9 MB1 GIF · 14%",
       "Videos10 MB1 video · 76%",
     ]);
-
     expect(within(popover).getByText("This disk")).toBeInTheDocument();
     expect(within(popover).getByRole("meter", { name: "Grab-it's share of this disk" })).toHaveAttribute(
       "aria-valuetext",
@@ -843,43 +988,46 @@ describe("LibraryWindow storage", () => {
     );
   });
 
-  it("names a type, its size and its share in a tooltip over its arc", async () => {
-    storageBackend();
+  it("names a type, its size and its share in a tooltip over its arc, and what is due", async () => {
+    const backend = storageBackend();
+    backend.due = { video: { count: 1, bytes: 10 * MB } };
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: /4 captures/ }));
-    const popover = screen.getByRole("dialog", { name: "Storage" });
-    const arc = popover.querySelector<SVGElement>('.storage-donut .storage-arc[data-kind="video"]');
-    expect(arc).not.toBeNull();
+    const popover = await openStorage();
+    const arc = (kind: string) => popover.querySelector<SVGElement>(`.storage-donut .storage-arc[data-kind="${kind}"]`)!;
 
-    await userEvent.hover(arc!);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Videos · 10 MB1 video · 76% of the library");
-    await userEvent.unhover(arc!);
+    await user.hover(arc("video"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Videos · 10 MB1 video · 76% of the library10 MB due for cleanup");
+    await user.hover(arc("gif"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/GIFs · 1\.9 MB1 GIF · 14% of the library$/);
+    await user.unhover(arc("gif"));
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 
-  it("leaves the disk out when it cannot be read", async () => {
+  it("leaves out the disk and Clean up when the backend cannot say", async () => {
     const backend = storageBackend();
     backend.disk = null;
+    backend.due = undefined;
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: /4 captures/ }));
-    const popover = screen.getByRole("dialog", { name: "Storage" });
+    const popover = await openStorage();
     expect(within(popover).queryByText("This disk")).not.toBeInTheDocument();
-    expect(within(popover).getByRole("list", { name: "Storage by type" })).toBeInTheDocument();
+    expect(within(popover).queryByRole("button", { name: "Clean up" })).not.toBeInTheDocument();
+    expect(legend(popover)).toHaveLength(3);
   });
 
-  it("closes the popover with Escape, keeping the details open", async () => {
+  it("closes the popover with Escape, keeping the details open, or with a click outside it", async () => {
     storageBackend();
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 2.png" }));
-    expect(await screen.findByRole("complementary")).toBeInTheDocument();
-    const pill = screen.getByRole("button", { name: /4 captures/ });
-    await userEvent.click(pill);
-    expect(screen.getByRole("dialog", { name: "Storage" })).toBeInTheDocument();
-
-    await userEvent.keyboard("{Escape}");
+    await openTile("Grab-it 2.png");
+    await openStorage();
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Storage" })).not.toBeInTheDocument();
-    expect(pill).toHaveFocus();
+    expect(screen.getByRole("button", { name: /4 captures/ })).toHaveFocus();
     expect(screen.getByRole("complementary")).toBeInTheDocument();
+
+    fireEvent.mouseDown(await openStorage());
+    expect(screen.getByRole("dialog", { name: "Storage" })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "Storage" })).not.toBeInTheDocument();
   });
 
   it("refreshes the pill and the open popover when the library changes", async () => {
@@ -887,15 +1035,11 @@ describe("LibraryWindow storage", () => {
     render(<LibraryWindow />);
     const pill = await screen.findByRole("button", { name: /1 capture/ });
     expect(pill).toHaveTextContent("977 KB");
-    await userEvent.click(pill);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await user.click(pill);
+    await settle();
 
     backend.shots = [...backend.shots, shot(2, { bytes: 2_000_000 })];
-    await act(async () => {
-      await emit(LIBRARY_CHANGED_EVENT);
-    });
+    await send(LIBRARY_CHANGED_EVENT);
 
     await waitFor(() => expect(screen.getByRole("button", { name: /2 captures/ })).toHaveTextContent("2.9 MB"));
     const popover = screen.getByRole("dialog", { name: "Storage" });
@@ -911,63 +1055,33 @@ describe("LibraryWindow storage", () => {
     await waitFor(() => expect(callsTo(backend, "library_storage")).toHaveLength(1));
     expect(screen.queryByRole("button", { name: /4 captures/ })).not.toBeInTheDocument();
   });
-
-  it("shows the result count instead while searching", async () => {
-    storageBackend();
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: /4 captures/ });
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search captures" }), "firefox{Enter}");
-    expect(await screen.findByText("2 results")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /4 captures/ })).not.toBeInTheDocument();
-  });
 });
-
-const MB = 1024 ** 2;
 
 describe("LibraryWindow cleanup", () => {
   function dueBackend() {
-    const backend = mockBackend([
-      shot(1, { bytes: 1_000_000 }),
-      shot(2, { bytes: 500_000 }),
-      recording(3, { bytes: 10_800_000 }),
-      recording(4, { kind: "gif", bytes: 2_000_000 }),
-    ]);
-    backend.disk = { free: 48 * GB, total: 256 * GB };
+    const backend = storageBackend();
     backend.due = { gif: { count: 1, bytes: 2 * MB }, video: { count: 1, bytes: 10 * MB } };
     return backend;
   }
 
-  async function openPopover() {
-    await userEvent.click(await screen.findByRole("button", { name: /4 captures/ }));
-    return screen.getByRole("dialog", { name: "Storage" });
-  }
-
   async function openCleanUp() {
-    const popover = await openPopover();
-    await userEvent.click(within(popover).getByRole("button", { name: "Clean up" }));
+    await user.click(within(await openStorage()).getByRole("button", { name: "Clean up" }));
     const dialog = screen.getByRole("dialog", { name: "Clean up storage" });
     await within(dialog).findByText(/older than your Keep settings\.$/);
     return dialog;
   }
 
-  async function settle() {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-  }
-
   it("shows what Clean up frees in the popover's footer, and stripes what is due", async () => {
     dueBackend();
     render(<LibraryWindow />);
-    const popover = await openPopover();
+    const popover = await openStorage();
 
     expect(within(popover).getByText(/Cleanup frees/)).toHaveTextContent("Cleanup frees 12 MB · 2 items");
     expect(within(popover).getByRole("button", { name: "Clean up" })).toBeEnabled();
     const stripes = popover.querySelectorAll(".storage-donut .storage-arc-due");
     expect([...stripes].map((stripe) => stripe.getAttribute("data-kind"))).toEqual(["gif", "video"]);
     expect(stripes[0]).toHaveAttribute("pointer-events", "none");
-    const rows = within(within(popover).getByRole("list", { name: "Storage by type" })).getAllByRole("listitem");
-    expect(rows.map((row) => row.textContent)).toEqual([
+    expect(legend(popover)).toEqual([
       "Screenshots1.4 MB2 screenshots · 10%",
       "GIFs1.9 MB1 GIF · 14% · 2.0 MB due",
       "Videos10 MB1 video · 76% · 10 MB due",
@@ -978,40 +1092,28 @@ describe("LibraryWindow cleanup", () => {
     const backend = dueBackend();
     backend.due = {};
     render(<LibraryWindow />);
-    const popover = await openPopover();
+    const popover = await openStorage();
     expect(within(popover).getByText("Nothing is older than your Keep settings")).toBeInTheDocument();
     expect(within(popover).getByRole("button", { name: "Clean up" })).toBeDisabled();
     expect(popover.querySelector(".storage-arc-due")).toBeNull();
   });
 
-  it("leaves the footer out for a backend that does not say what is due", async () => {
-    const backend = dueBackend();
-    backend.due = undefined;
-    render(<LibraryWindow />);
-    const popover = await openPopover();
-    expect(within(popover).queryByRole("button", { name: "Clean up" })).not.toBeInTheDocument();
-  });
-
   it("shows an automatic cleanup's progress in the footer, with Stop", async () => {
     const backend = dueBackend();
     render(<LibraryWindow />);
-    const popover = await openPopover();
+    const popover = await openStorage();
     await settle();
 
-    await act(async () => {
-      await emit(CLEANUP_PROGRESS_EVENT, { done: 1, total: 3, bytes: 2 * MB });
-    });
+    await send(CLEANUP_PROGRESS_EVENT, { done: 1, total: 3, bytes: 2 * MB });
     expect(within(popover).getByText("Cleaning up · 1 of 3")).toBeInTheDocument();
     expect(within(popover).getByText("2.0 MB removed")).toBeInTheDocument();
     expect(within(popover).getByRole("progressbar", { name: "Cleanup progress" })).toHaveAttribute("aria-valuenow", "1");
     expect(within(popover).queryByRole("button", { name: "Clean up" })).not.toBeInTheDocument();
 
-    await userEvent.click(within(popover).getByRole("button", { name: "Stop" }));
+    await user.click(within(popover).getByRole("button", { name: "Stop" }));
     expect(callsTo(backend, "library_stop_clean_up")).toHaveLength(1);
 
-    await act(async () => {
-      await emit(CLEANUP_DONE_EVENT, { count: 1, bytes: 2 * MB });
-    });
+    await send(CLEANUP_DONE_EVENT, { count: 1, bytes: 2 * MB });
     expect(within(popover).queryByRole("progressbar")).not.toBeInTheDocument();
     expect(within(popover).getByRole("button", { name: "Clean up" })).toBeInTheDocument();
   });
@@ -1028,22 +1130,27 @@ describe("LibraryWindow cleanup", () => {
     expect(kinds.map((row) => row.textContent)).toEqual(["1 GIF2.0 MB", "1 video10 MB"]);
     expect(within(dialog).getByRole("radio", { name: /Move to Trash/ })).toBeChecked();
 
-    await userEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
 
     const done = await screen.findByRole("dialog", { name: "Cleanup done" });
     expect(callsTo(backend, "library_clean_up").map((call) => call.payload)).toEqual([
       { removal: "trash", confirmed: { count: 2, bytes: 12 * MB }, retention: null },
     ]);
     expect(within(done).getByText("2 items moved to the Trash · 12 MB")).toBeInTheDocument();
-    await userEvent.click(within(done).getByRole("button", { name: "Done" }));
+    await user.click(within(done).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("cancels without cleaning up", async () => {
+  it("can switch how to remove items, or cancel without cleaning up", async () => {
     const backend = dueBackend();
     render(<LibraryWindow />);
     const dialog = await openCleanUp();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(within(dialog).getByRole("radio", { name: /Delete permanently/ }));
+    expect(within(dialog).getByRole("button", { name: "Continue…" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("radio", { name: /Move to Trash/ }));
+    expect(within(dialog).getByRole("button", { name: "Move to Trash" })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(callsTo(backend, "library_clean_up")).toHaveLength(0);
   });
@@ -1056,18 +1163,18 @@ describe("LibraryWindow cleanup", () => {
     const dialog = await openCleanUp();
     await waitFor(() => expect(within(dialog).getByRole("radio", { name: /Delete permanently/ })).toBeChecked());
 
-    await userEvent.click(within(dialog).getByRole("button", { name: "Continue…" }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue…" }));
     const confirm = screen.getByRole("dialog", { name: "Delete 2 items permanently?" });
     expect(
       within(confirm).getByText("12 MB will be deleted from this computer. They won't go to the Trash, and this can't be undone."),
     ).toBeInTheDocument();
     expect(callsTo(backend, "library_clean_up")).toHaveLength(0);
 
-    await userEvent.click(within(confirm).getByRole("button", { name: "Back" }));
+    await user.click(within(confirm).getByRole("button", { name: "Back" }));
     const again = screen.getByRole("dialog", { name: "Clean up storage" });
     expect(within(again).getByRole("radio", { name: /Delete permanently/ })).toBeChecked();
-    await userEvent.click(within(again).getByRole("button", { name: "Continue…" }));
-    await userEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+    await user.click(within(again).getByRole("button", { name: "Continue…" }));
+    await user.click(screen.getByRole("button", { name: "Delete permanently" }));
 
     const done = await screen.findByRole("dialog", { name: "Cleanup done" });
     expect(callsTo(backend, "library_clean_up").map((call) => call.payload)).toEqual([
@@ -1076,39 +1183,25 @@ describe("LibraryWindow cleanup", () => {
     expect(within(done).getByText("2 items deleted · 12 MB freed")).toBeInTheDocument();
   });
 
-  it("can switch to deleting permanently when Settings says the Trash", async () => {
-    const backend = dueBackend();
-    backend.removal = "trash";
-    render(<LibraryWindow />);
-    const dialog = await openCleanUp();
-    await userEvent.click(within(dialog).getByRole("radio", { name: /Delete permanently/ }));
-    expect(within(dialog).getByRole("button", { name: "Continue…" })).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("radio", { name: /Move to Trash/ }));
-    expect(within(dialog).getByRole("button", { name: "Move to Trash" })).toBeInTheDocument();
-    expect(callsTo(backend, "library_clean_up")).toHaveLength(0);
-  });
-
   it("shows progress while it runs, and stops when asked", async () => {
     const backend = dueBackend();
     let finish: (cleaned: { count: number; bytes: number }) => void = () => {};
     backend.cleanUp = () => new Promise((resolve) => (finish = resolve));
     render(<LibraryWindow />);
     const dialog = await openCleanUp();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
 
     const running = screen.getByRole("dialog", { name: "Moving to the Trash…" });
     expect(within(running).getByText("0 of 2 items · 0 B of 12 MB")).toBeInTheDocument();
     await settle();
-    await act(async () => {
-      await emit(CLEANUP_PROGRESS_EVENT, { done: 1, total: 2, bytes: 2 * MB });
-    });
+    await send(CLEANUP_PROGRESS_EVENT, { done: 1, total: 2, bytes: 2 * MB });
     expect(within(running).getByText("1 of 2 items · 2.0 MB of 12 MB")).toBeInTheDocument();
     expect(within(running).getByRole("progressbar", { name: "Cleanup progress" })).toHaveAttribute("aria-valuenow", "1");
 
-    await userEvent.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog", { name: "Moving to the Trash…" })).toBeInTheDocument();
 
-    await userEvent.click(within(running).getByRole("button", { name: "Stop" }));
+    await user.click(within(running).getByRole("button", { name: "Stop" }));
     expect(callsTo(backend, "library_stop_clean_up")).toHaveLength(1);
     expect(within(running).getByRole("button", { name: "Stopping…" })).toBeDisabled();
 
@@ -1120,28 +1213,31 @@ describe("LibraryWindow cleanup", () => {
     expect(within(stopped).getByText("1 item moved to the Trash · 2.0 MB · 1 left")).toBeInTheDocument();
   });
 
-  it("says why a cleanup could not start", async () => {
+  it("offers nothing to remove when what is due cannot be read", async () => {
     const backend = dueBackend();
-    backend.cleanUp = () => Promise.reject("a cleanup is already running");
     render(<LibraryWindow />);
-    const dialog = await openCleanUp();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("a cleanup is already running");
-    expect(screen.getByRole("dialog", { name: "Clean up storage" })).toBeInTheDocument();
+    const popover = await openStorage();
+    await settle();
+    backend.fail = "the library is locked";
+    await user.click(within(popover).getByRole("button", { name: "Clean up" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Clean up storage" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("the library is locked");
+    expect(within(dialog).getByRole("button", { name: "Move to Trash" })).toBeDisabled();
   });
 
   it("shows what is due when the dialog opens, not when the popover first measured", async () => {
     const backend = dueBackend();
     render(<LibraryWindow />);
-    const popover = await openPopover();
+    const popover = await openStorage();
     expect(within(popover).getByText(/Cleanup frees/)).toHaveTextContent("Cleanup frees 12 MB · 2 items");
 
     backend.due = { gif: { count: 1, bytes: 2 * MB }, video: { count: 2, bytes: 20 * MB } };
-    await userEvent.click(within(popover).getByRole("button", { name: "Clean up" }));
+    await user.click(within(popover).getByRole("button", { name: "Clean up" }));
     const dialog = screen.getByRole("dialog", { name: "Clean up storage" });
     expect(await within(dialog).findByText("3 items (22 MB) are older than your Keep settings.")).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("radio", { name: /Delete permanently/ }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Continue…" }));
+    await user.click(within(dialog).getByRole("radio", { name: /Delete permanently/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue…" }));
     expect(screen.getByRole("dialog", { name: "Delete 3 items permanently?" })).toBeInTheDocument();
   });
 
@@ -1150,7 +1246,7 @@ describe("LibraryWindow cleanup", () => {
     render(<LibraryWindow />);
     await screen.findByRole("button", { name: /4 captures/ });
     backend.due = { video: { count: 1, bytes: 10 * MB } };
-    const popover = await openPopover();
+    const popover = await openStorage();
     await waitFor(() => expect(within(popover).getByText(/Cleanup frees/)).toHaveTextContent("Cleanup frees 10 MB · 1 item"));
   });
 
@@ -1160,19 +1256,19 @@ describe("LibraryWindow cleanup", () => {
     render(<LibraryWindow />);
     const dialog = await openCleanUp();
     await within(dialog).findByText("2 items (12 MB) are older than your Keep settings.");
-    await userEvent.click(within(dialog).getByRole("radio", { name: /Delete permanently/ }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Continue…" }));
+    await user.click(within(dialog).getByRole("radio", { name: /Delete permanently/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue…" }));
     const confirm = screen.getByRole("dialog", { name: "Delete 2 items permanently?" });
 
     backend.due = { gif: { count: 1, bytes: 2 * MB }, video: { count: 3, bytes: 30 * MB } };
-    await userEvent.click(within(confirm).getByRole("button", { name: "Delete permanently" }));
+    await user.click(within(confirm).getByRole("button", { name: "Delete permanently" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("More is due now than when you confirmed");
     expect(backend.cleanUp).not.toHaveBeenCalled();
     const again = screen.getByRole("dialog", { name: "Clean up storage" });
     expect(await within(again).findByText("4 items (32 MB) are older than your Keep settings.")).toBeInTheDocument();
-    await userEvent.click(within(again).getByRole("button", { name: "Continue…" }));
-    await userEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+    await user.click(within(again).getByRole("button", { name: "Continue…" }));
+    await user.click(screen.getByRole("button", { name: "Delete permanently" }));
     await screen.findByRole("dialog", { name: "Cleanup done" });
     expect(callsTo(backend, "library_clean_up").map((call) => call.payload)).toEqual([
       { removal: "permanent", confirmed: { count: 2, bytes: 12 * MB }, retention: null },
@@ -1184,8 +1280,8 @@ describe("LibraryWindow cleanup", () => {
     dueBackend();
     const onOpenSettings = vi.fn();
     render(<LibraryWindow onOpenSettings={onOpenSettings} />);
-    const popover = await openPopover();
-    await userEvent.click(within(popover).getByRole("button", { name: "Storage settings…" }));
+    const popover = await openStorage();
+    await user.click(within(popover).getByRole("button", { name: "Storage settings…" }));
     expect(onOpenSettings).toHaveBeenCalledWith("storage");
     expect(screen.queryByRole("dialog", { name: "Storage" })).not.toBeInTheDocument();
   });
@@ -1193,45 +1289,27 @@ describe("LibraryWindow cleanup", () => {
   it("opens the Settings window from the popover on its own", async () => {
     const backend = dueBackend();
     render(<LibraryWindow />);
-    const popover = await openPopover();
-    await userEvent.click(within(popover).getByRole("button", { name: "Storage settings…" }));
+    const popover = await openStorage();
+    await user.click(within(popover).getByRole("button", { name: "Storage settings…" }));
     expect(callsTo(backend, "open_target").map((call) => call.payload)).toEqual([{ target: "settings" }]);
   });
 });
-
-function recording(id: number, overrides: Partial<Shot> = {}): Shot {
-  const ext = overrides.kind === "gif" ? "gif" : "mp4";
-  return shot(id, {
-    kind: "video",
-    path: `/home/me/Pictures/Grab-it/recordings/Grab-it ${id}.${ext}`,
-    fileName: `Grab-it ${id}.${ext}`,
-    thumbPath: `/home/me/Pictures/Grab-it/recordings/thumbs/Grab-it ${id}.png`,
-    mode: null,
-    app: null,
-    windowTitle: null,
-    width: 1920,
-    height: 1080,
-    durationMs: 46_000,
-    bytes: 10_800_000,
-    ...overrides,
-  });
-}
 
 describe("LibraryWindow recordings", () => {
   it("shows a recording among the captures with its length, and plays or edits it", async () => {
     const backend = mockBackend([shot(1), recording(2)]);
     render(<LibraryWindow />);
-    const card = await screen.findByRole("button", { name: "Grab-it 2.mp4" });
+    const card = await findTile("Grab-it 2.mp4");
     const tile = card.closest("li")!;
     expect(within(tile).getByText("0:46")).toBeInTheDocument();
     expect(within(tile).getByText(/^Video · /)).toBeInTheDocument();
     expect(within(tile).queryByRole("button", { name: "Copy Grab-it 2.mp4" })).not.toBeInTheDocument();
     expect(within(tile).queryByRole("button", { name: "Pin Grab-it 2.mp4" })).not.toBeInTheDocument();
 
-    await userEvent.click(within(tile).getByRole("button", { name: "Play Grab-it 2.mp4" }));
-    await userEvent.click(within(tile).getByRole("button", { name: "Edit Grab-it 2.mp4" }));
-    await userEvent.click(within(tile).getByRole("button", { name: "Show Grab-it 2.mp4 in its folder" }));
-    await userEvent.dblClick(card);
+    await user.click(within(tile).getByRole("button", { name: "Play Grab-it 2.mp4" }));
+    await user.click(within(tile).getByRole("button", { name: "Edit Grab-it 2.mp4" }));
+    await user.click(within(tile).getByRole("button", { name: "Show Grab-it 2.mp4 in its folder" }));
+    await user.dblClick(card);
 
     await waitFor(() => expect(callsTo(backend, "library_open")).toHaveLength(2));
     expect(callsTo(backend, "library_play")[0].payload).toEqual({ id: 2 });
@@ -1242,7 +1320,7 @@ describe("LibraryWindow recordings", () => {
   it("shows a recording's details without the text and AI sections", async () => {
     const backend = mockBackend([recording(2, { tags: ["demo"] })]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 2.mp4" }));
+    await openTile("Grab-it 2.mp4");
 
     const details = screen.getByLabelText("Recording details");
     expect(within(details).getAllByText("0:46")).toHaveLength(2);
@@ -1252,8 +1330,8 @@ describe("LibraryWindow recordings", () => {
     expect(within(details).queryByLabelText("AI description")).not.toBeInTheDocument();
     expect(within(details).getByText("demo")).toBeInTheDocument();
 
-    await userEvent.click(within(details).getByRole("button", { name: "Open in the recording editor" }));
-    await userEvent.click(within(details).getByRole("button", { name: "Play" }));
+    await user.click(within(details).getByRole("button", { name: "Open in the recording editor" }));
+    await user.click(within(details).getByRole("button", { name: "Play" }));
     await waitFor(() => expect(callsTo(backend, "library_play")).toHaveLength(1));
     expect(callsTo(backend, "library_open")[0].payload).toEqual({ id: 2 });
   });
@@ -1261,71 +1339,72 @@ describe("LibraryWindow recordings", () => {
   it("offers no editor for a GIF, only to play it", async () => {
     mockBackend([recording(3, { kind: "gif", durationMs: null })]);
     render(<LibraryWindow />);
-    const card = await screen.findByRole("button", { name: "Grab-it 3.gif" });
+    const card = await findTile("Grab-it 3.gif");
     expect(within(card.closest("li")!).getByText(/^GIF · /)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit Grab-it 3.gif" })).not.toBeInTheDocument();
+    expect(labels(await openMenu("Grab-it 3.gif")).slice(0, 2)).toEqual(["Play", "Copy as file"]);
+    await user.keyboard("{Escape}");
 
-    await userEvent.click(card);
+    await user.click(card);
     const details = screen.getByLabelText("Recording details");
     expect(within(details).queryByRole("button", { name: "Open in the recording editor" })).not.toBeInTheDocument();
     expect(within(details).getByRole("button", { name: "Play" })).toHaveClass("btn-primary");
     expect(within(details).queryByText("Length")).not.toBeInTheDocument();
   });
 
-  it("deletes a recording after confirmation", async () => {
-    const backend = mockBackend([shot(1), recording(2)]);
-    render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 2.mp4" }));
-
-    await userEvent.click(screen.getByRole("button", { name: "Delete…" }));
-    expect(screen.getByText("Delete this recording and its edits?")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
-
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 2.mp4" })).not.toBeInTheDocument());
-    expect(callsTo(backend, "library_delete")[0].payload).toEqual({ id: 2 });
-    expect(screen.getByText("Recording deleted")).toBeInTheDocument();
-  });
-
   it("narrows to recordings or screenshots", async () => {
     const backend = mockBackend([shot(1), recording(2)]);
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 2.mp4" });
+    await findTile("Grab-it 2.mp4");
 
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
-    await userEvent.click(screen.getByRole("button", { name: "Filter by type" }));
-    await userEvent.click(within(screen.getByRole("listbox", { name: "Filter by type" })).getByRole("option", { name: "Recordings" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filter by type" }));
+    await user.click(within(screen.getByRole("listbox", { name: "Filter by type" })).getByRole("option", { name: "Recordings" }));
 
     await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 1.png" })).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Grab-it 2.mp4" })).toBeInTheDocument();
+    expect(tile("Grab-it 2.mp4")).toBeInTheDocument();
     const searches = callsTo(backend, "library_search").map((call) => (call.payload as { query: SearchQuery }).query);
     expect(searches[searches.length - 1].kind).toBe("recording");
   });
 
-  it("lets the sidebar pick recordings, leaving the type out of the filter menu", async () => {
-    const backend = mockBackend([shot(1), recording(2)]);
-    render(<LibraryWindow kindFilter="recording" onKindFilter={() => {}} />);
-    await screen.findByRole("button", { name: "Grab-it 2.mp4" });
-    expect(screen.queryByRole("button", { name: "Grab-it 1.png" })).not.toBeInTheDocument();
-    expect(callsTo(backend, "library_search")[0].payload).toMatchObject({ query: { kind: "recording" } });
+  it("leaves what the sidebar picks out of the filter menu, and passes Clear up to it", async () => {
+    const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { app: "code", tags: ["bug"] }), recording(3)]);
+    const up = { onKindFilter: vi.fn(), onAppFilter: vi.fn(), onTagFilter: vi.fn() };
+    render(<LibraryWindow kindFilter="image" appFilter="firefox" tagFilter="bug" {...up} />);
+    await findTile("Grab-it 1.png");
+    expect(shownTiles()).toEqual(["Grab-it 1.png"]);
+    expect(searchesOf(backend)[0]).toMatchObject({ kind: "image", app: "firefox", tag: "bug" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.queryByRole("button", { name: "Filter by type" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by app" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    for (const changed of Object.values(up)) expect(changed).toHaveBeenCalledWith("");
   });
 });
 
 describe("LibraryWindow right-click menu", () => {
-  async function openMenu(name: string) {
-    const card = await screen.findByRole("button", { name });
-    fireEvent.contextMenu(card, { clientX: 120, clientY: 80 });
-    return screen.getByRole("menu", { name: `Actions for ${name}` });
-  }
-
-  const labels = (menu: HTMLElement) => within(menu).getAllByRole("menuitem").map((item) => item.textContent);
+  const ENTRIES: [entry: string, command: string, notice?: string][] = [
+    ["Open in editor", "library_open"],
+    ["Open in default app", "library_open_external"],
+    ["Copy image", "library_copy", "Copied to the clipboard"],
+    ["Copy as file", "library_copy_file", "Copied as a file"],
+    ["Copy text in image", "library_copy_text", "Copied 1 line of text"],
+    ["Pin to screen", "library_pin"],
+    ["Show in file manager", "library_reveal"],
+    ["Open containing folder", "library_open_folder"],
+    ["Copy file path", "library_copy_path", "Copied the file path"],
+    ["Analyse again", "ai_redescribe", "Analysing again"],
+  ];
 
   it("offers a capture's actions and runs them from the menu", async () => {
     const backend = mockBackend([shot(1)]);
+    backend.ocr[1] = "Total due: $12";
     render(<LibraryWindow />);
+    await waitFor(() => expect(callsTo(backend, "library_open_with_supported")).toHaveLength(1));
+    await settle();
     const menu = await openMenu("Grab-it 1.png");
+    expect(menu).toHaveAccessibleName("Actions for Grab-it 1.png");
     expect(labels(menu)).toEqual([
       "Open in editor",
       "Open in default app",
@@ -1348,30 +1427,46 @@ describe("LibraryWindow right-click menu", () => {
     ]);
     expect(within(menu).getByText("Screenshot · 800 × 600 · firefox")).toBeInTheDocument();
 
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Open containing folder" }));
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Copy file path" }));
-    expect(await screen.findByText("Copied the file path")).toBeInTheDocument();
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Show in file manager" }));
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Open in default app" }));
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Open in editor" }));
+    for (const [entry, command, notice] of ENTRIES) {
+      await chooseFromMenu("Grab-it 1.png", entry);
+      expect(screen.queryByRole("menu"), entry).not.toBeInTheDocument();
+      await waitFor(() => expect(payloadsOf(backend, command), entry).toEqual([{ id: 1 }]));
+      if (notice) expect(await screen.findByText(notice)).toBeInTheDocument();
+    }
+  });
 
-    await waitFor(() => expect(callsTo(backend, "library_open")).toHaveLength(1));
-    expect(callsTo(backend, "library_open_folder")[0].payload).toEqual({ id: 1 });
-    expect(callsTo(backend, "library_copy_path")[0].payload).toEqual({ id: 1 });
-    expect(callsTo(backend, "library_reveal")[0].payload).toEqual({ id: 1 });
-    expect(callsTo(backend, "library_open_external")[0].payload).toEqual({ id: 1 });
+  it("says why an action failed", async () => {
+    const backend = mockBackend([shot(1)]);
+    const entries = [...ENTRIES, ["Duplicate", "library_duplicate"], ["Move to Trash", "library_trash"]];
+    backend.failIds = Object.fromEntries(entries.map(([, command]) => [command, [1]]));
+    render(<LibraryWindow />);
+    for (const [entry] of entries) {
+      await chooseFromMenu("Grab-it 1.png", entry!);
+      expect(await screen.findByRole("alert"), entry).toHaveTextContent("could not reach shot 1");
+      await user.click(screen.getByLabelText("Dismiss error"));
+    }
+    expect(shownTiles()).toEqual(["Grab-it 1.png"]);
+  });
+
+  it.each([
+    ["Finder", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"],
+    ["Explorer", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"],
+  ])("names %s where that is the file manager", async (name, userAgent) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    expect(labels(await openMenu("Grab-it 1.png"))).toContain(`Show in ${name}`);
   });
 
   it("stars a capture and opens its details", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Keep forever" }));
+    await chooseFromMenu("Grab-it 1.png", "Keep forever");
     await waitFor(() => expect(callsTo(backend, "library_set_keep")[0].payload).toEqual({ id: 1, keep: true }));
     const menu = await openMenu("Grab-it 1.png");
     await waitFor(() => expect(within(menu).getByRole("menuitem", { name: "Stop keeping forever" })).toBeInTheDocument());
 
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Show details" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Show details" }));
     expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
   });
 
@@ -1379,12 +1474,12 @@ describe("LibraryWindow right-click menu", () => {
     const backend = mockBackend([shot(1), shot(2)]);
     render(<LibraryWindow />);
     const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
     expect(callsTo(backend, "library_delete")).toHaveLength(0);
-    await userEvent.hover(within(menu).getByRole("menuitem", { name: "Move to Trash" }));
+    await user.hover(within(menu).getByRole("menuitem", { name: "Move to Trash" }));
     expect(within(menu).getByRole("menuitem", { name: "Delete permanently…" })).toBeInTheDocument();
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Click again to delete for good" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Click again to delete for good" }));
 
     await waitFor(() => expect(callsTo(backend, "library_delete")[0].payload).toEqual({ id: 1 }));
     expect(await screen.findByText("Capture deleted")).toBeInTheDocument();
@@ -1396,49 +1491,49 @@ describe("LibraryWindow right-click menu", () => {
     render(<LibraryWindow />);
     let menu = await openMenu("Grab-it 1.png");
     expect(labels(menu)).toContain("Copy original image");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Copy image" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Copy image" }));
     await waitFor(() => expect(callsTo(backend, "editor_copy")).toHaveLength(1));
     expect(callsTo(backend, "library_annotations")[0].payload).toEqual({ id: 1 });
     expect(callsTo(backend, "library_copy")).toHaveLength(0);
 
     menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Copy original image" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Copy original image" }));
     await waitFor(() => expect(callsTo(backend, "library_copy")[0].payload).toEqual({ id: 1 }));
     expect(await screen.findByText("Copied the original image")).toBeInTheDocument();
     expect(callsTo(backend, "editor_copy")).toHaveLength(1);
 
-    await userEvent.click(screen.getByRole("button", { name: "Pin Grab-it 1.png" }));
+    await user.click(screen.getByRole("button", { name: "Pin Grab-it 1.png" }));
     await waitFor(() => expect(callsTo(backend, "editor_pin")).toHaveLength(1));
     expect(callsTo(backend, "library_pin")).toHaveLength(0);
-  });
-
-  it("offers no Copy original image for a capture without edits and copies it directly", async () => {
-    const backend = mockBackend([shot(1, { editedAt: null })]);
-    render(<LibraryWindow />);
-    const menu = await openMenu("Grab-it 1.png");
-    expect(labels(menu)).not.toContain("Copy original image");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Copy image" }));
-    await waitFor(() => expect(callsTo(backend, "library_copy")[0].payload).toEqual({ id: 1 }));
-    expect(callsTo(backend, "editor_copy")).toHaveLength(0);
-    expect(callsTo(backend, "library_image")).toHaveLength(0);
   });
 
   it("is driven by the keyboard and closes with Escape, keeping the details open", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await openTile("Grab-it 1.png");
     const menu = await openMenu("Grab-it 1.png");
     expect(menu).toHaveFocus();
+    const activeEntry = () => document.getElementById(menu.getAttribute("aria-activedescendant")!)?.textContent;
 
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
-    await waitFor(() => expect(callsTo(backend, "library_copy")[0].payload).toEqual({ id: 1 }));
+    await user.keyboard("{End}");
+    expect(activeEntry()).toBe("Delete permanently…");
+    await user.keyboard("{ArrowDown}");
+    expect(activeEntry()).toBe("Open in editor");
+    await user.keyboard("{ArrowUp}{ArrowUp}");
+    expect(activeEntry()).toBe("Move to Trash");
+    await user.keyboard("{Home}c");
+    expect(activeEntry()).toBe("Copy image");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(payloadsOf(backend, "library_copy")).toEqual([{ id: 1 }]));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
-    await openMenu("Grab-it 1.png");
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toHaveFocus();
+    for (const key of ["{Tab}", "{Escape}"]) {
+      await openMenu("Grab-it 1.png");
+      await user.keyboard(key);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
+      expect(tile("Grab-it 1.png")).toHaveFocus();
+    }
   });
 
   it("closes on a click outside it", async () => {
@@ -1447,6 +1542,28 @@ describe("LibraryWindow right-click menu", () => {
     await openMenu("Grab-it 1.png");
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("stays inside the window, its submenu too, and opens by the tile for the menu key", async () => {
+    mockBackend([shot(1)]);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("tile-main")) return new DOMRect(300, 200, 150, 100);
+      if (this.classList.contains("shot-menu-sub")) return new DOMRect(0, 0, 210, 100);
+      if (this.classList.contains("shot-menu")) return new DOMRect(parseFloat(this.style.left), parseFloat(this.style.top), 250, 500);
+      return new DOMRect();
+    });
+    render(<LibraryWindow />);
+    const card = await findTile("Grab-it 1.png");
+
+    fireEvent.contextMenu(card, { clientX: window.innerWidth - 10, clientY: window.innerHeight - 10 });
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveStyle({ left: `${window.innerWidth - 10 - 250}px`, top: `${window.innerHeight - 8 - 500}px` });
+    expect(await openTags(menu)).toHaveClass("is-left");
+    fireEvent.mouseDown(document.body);
+
+    fireEvent.contextMenu(card);
+    expect(screen.getByRole("menu")).toHaveStyle({ left: "312px", top: "212px" });
+    expect(await openTags(screen.getByRole("menu"))).not.toHaveClass("is-left");
   });
 
   it("offers a recording's actions, and no image ones", async () => {
@@ -1470,60 +1587,49 @@ describe("LibraryWindow right-click menu", () => {
       "Delete permanently…",
     ]);
     expect(within(menu).getByText("Video · 0:46 · 10.3 MB")).toBeInTheDocument();
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Play" }));
-    await waitFor(() => expect(callsTo(backend, "library_play")[0].payload).toEqual({ id: 2 }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Play" }));
+    await chooseFromMenu("Grab-it 2.mp4", "Edit in recording editor");
+    await waitFor(() => expect(payloadsOf(backend, "library_open")).toEqual([{ id: 2 }]));
+    expect(payloadsOf(backend, "library_play")).toEqual([{ id: 2 }]);
   });
 
-  it("offers no editor for a GIF", async () => {
-    mockBackend([recording(3, { kind: "gif", durationMs: null })]);
+  it.each([
+    ["capture", shot(1), "Capture moved to the Trash"],
+    ["recording", recording(1), "Recording moved to the Trash"],
+  ])("moves a %s to the Trash without asking again", async (_, item, notice) => {
+    const backend = mockBackend([item, shot(2)]);
     render(<LibraryWindow />);
-    const menu = await openMenu("Grab-it 3.gif");
-    expect(within(menu).queryByRole("menuitem", { name: "Edit in recording editor" })).not.toBeInTheDocument();
-  });
+    await chooseFromMenu(item.fileName, "Move to Trash");
 
-  it("moves a capture to the Trash without asking again", async () => {
-    const backend = mockBackend([shot(1), shot(2)]);
-    render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Move to Trash" }));
-
-    await waitFor(() => expect(callsTo(backend, "library_trash")[0].payload).toEqual({ id: 1 }));
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(payloadsOf(backend, "library_trash")).toEqual([{ id: 1 }]);
     expect(callsTo(backend, "library_delete")).toHaveLength(0);
-    expect(await screen.findByText("Capture moved to the Trash")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Grab-it 1.png" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Grab-it 2.png" })).toBeInTheDocument();
-  });
-
-  it("moves a recording to the Trash", async () => {
-    const backend = mockBackend([recording(2)]);
-    render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 2.mp4")).getByRole("menuitem", { name: "Move to Trash" }));
-    await waitFor(() => expect(callsTo(backend, "library_trash")[0].payload).toEqual({ id: 2 }));
-    expect(await screen.findByText("Recording moved to the Trash")).toBeInTheDocument();
+    expect(shownTiles()).toEqual(["Grab-it 2.png"]);
   });
 
   it("duplicates a capture and shows the copy", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Duplicate" }));
+    await chooseFromMenu("Grab-it 1.png", "Duplicate");
 
     await waitFor(() => expect(callsTo(backend, "library_duplicate")[0].payload).toEqual({ id: 1 }));
     expect(await screen.findByText("Duplicated as Grab-it 1 copy.png")).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Grab-it 1 copy.png" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
+    expect(await findTile("Grab-it 1 copy.png")).toBeInTheDocument();
+    expect(tile("Grab-it 1.png")).toBeInTheDocument();
   });
 
   it("renames a capture in the menu, keeping its extension", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
     const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
 
     const field = within(menu).getByRole("textbox", { name: "New name" });
     expect(field).toHaveFocus();
     expect(field).toHaveValue("Grab-it 1");
     expect(within(menu).getByText(".png")).toBeInTheDocument();
-    await userEvent.clear(field);
-    await userEvent.type(field, "Login bug/x{Backspace}{Backspace}{Enter}");
+    await user.clear(field);
+    await user.type(field, "Login bug/x{Backspace}{Backspace}{Enter}");
 
     await waitFor(() =>
       expect(callsTo(backend, "library_rename")[0].payload).toEqual({ id: 1, name: "Login bug" }),
@@ -1533,19 +1639,19 @@ describe("LibraryWindow right-click menu", () => {
     expect(screen.getByRole("button", { name: "Login bug.png" })).toBeInTheDocument();
   });
 
-  it("cancels a rename with Escape, back to the menu", async () => {
+  it("renames nothing when the name is unchanged or Escape cancels it, back to the menu", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await openTile("Grab-it 1.png");
     const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
-    await userEvent.type(within(menu).getByRole("textbox", { name: "New name" }), "Other");
-    await userEvent.keyboard("{Escape}");
+    await user.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
+    await user.type(within(menu).getByRole("textbox", { name: "New name" }), "Other");
+    await user.keyboard("{Escape}");
 
     expect(within(menu).queryByRole("textbox", { name: "New name" })).not.toBeInTheDocument();
-    expect(within(menu).getByRole("menuitem", { name: "Rename…" })).toBeInTheDocument();
     expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
-    await userEvent.keyboard("{Escape}");
+    await user.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
+    await user.keyboard("{Enter}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(callsTo(backend, "library_rename")).toHaveLength(0);
   });
@@ -1554,30 +1660,20 @@ describe("LibraryWindow right-click menu", () => {
     const backend = mockBackend([shot(1), shot(2)]);
     render(<LibraryWindow />);
     const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
     const field = within(menu).getByRole("textbox", { name: "New name" });
-    await userEvent.clear(field);
-    await userEvent.type(field, "Grab-it 2{Enter}");
+    await user.clear(field);
+    await user.type(field, "Grab-it 2{Enter}");
 
     expect(await within(menu).findByRole("alert")).toHaveTextContent("There is already a file called Grab-it 2.png.");
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByRole("menu")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
+    expect(tile("Grab-it 1.png")).toBeInTheDocument();
 
-    await userEvent.clear(field);
-    await userEvent.keyboard("{Enter}");
+    await user.clear(field);
+    await user.keyboard("{Enter}");
     expect(within(menu).getByRole("alert")).toHaveTextContent("Give it a name.");
     expect(callsTo(backend, "library_rename")).toHaveLength(1);
-  });
-
-  it("closes without renaming when the name is unchanged", async () => {
-    const backend = mockBackend([shot(1)]);
-    render(<LibraryWindow />);
-    const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Rename…" }));
-    await userEvent.keyboard("{Enter}");
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(callsTo(backend, "library_rename")).toHaveLength(0);
   });
 
   it("offers Open with… only where the system has an app chooser", async () => {
@@ -1587,39 +1683,12 @@ describe("LibraryWindow right-click menu", () => {
     await waitFor(() => expect(callsTo(backend, "library_open_with_supported")).toHaveLength(1));
     const menu = await openMenu("Grab-it 1.png");
     await waitFor(() => expect(labels(menu).slice(0, 3)).toEqual(["Open in editor", "Open in default app", "Open with…"]));
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Open with…" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Open with…" }));
     await waitFor(() => expect(callsTo(backend, "library_open_with")[0].payload).toEqual({ id: 1 }));
 
     const recordingMenu = await openMenu("Grab-it 2.mp4");
     expect(labels(recordingMenu).slice(0, 3)).toEqual(["Play", "Edit in recording editor", "Open with…"]);
   });
-
-  it("hides Open with… where the system cannot ask", async () => {
-    const backend = mockBackend([shot(1)]);
-    render(<LibraryWindow />);
-    await waitFor(() => expect(callsTo(backend, "library_open_with_supported")).toHaveLength(1));
-    const menu = await openMenu("Grab-it 1.png");
-    expect(within(menu).queryByRole("menuitem", { name: "Open with…" })).not.toBeInTheDocument();
-  });
-
-  it("copies a capture or a recording as a file", async () => {
-    const backend = mockBackend([shot(1), recording(2)]);
-    render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Copy as file" }));
-    expect(await screen.findByText("Copied as a file")).toBeInTheDocument();
-    await userEvent.click(within(await openMenu("Grab-it 2.mp4")).getByRole("menuitem", { name: "Copy as file" }));
-
-    await waitFor(() => expect(callsTo(backend, "library_copy_file")).toHaveLength(2));
-    expect(callsTo(backend, "library_copy_file").map((call) => call.payload)).toEqual([{ id: 1 }, { id: 2 }]);
-    expect(callsTo(backend, "library_copy")).toHaveLength(0);
-  });
-
-  async function tagsLoaded(backend: Backend) {
-    await waitFor(() => expect(callsTo(backend, "library_filter_options").length).toBeGreaterThan(0));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-  }
 
   it("checks a capture's tags in the Add tag submenu, the most used others below", async () => {
     const backend = mockBackend([
@@ -1628,46 +1697,46 @@ describe("LibraryWindow right-click menu", () => {
       shot(3, { tags: ["login"] }),
     ]);
     render(<LibraryWindow />);
-    await tagsLoaded(backend);
+    await optionsLoaded(backend);
+    const details = await openDetails();
     const menu = await openMenu("Grab-it 1.png");
-    const item = within(menu).getByRole("menuitem", { name: "Add tag" });
-    await userEvent.click(item);
+    const submenu = await openTags(menu);
 
-    expect(item).toHaveAttribute("aria-expanded", "true");
-    const submenu = within(menu).getByRole("menu", { name: "Tags" });
+    expect(within(menu).getByRole("menuitem", { name: "Add tag" })).toHaveAttribute("aria-expanded", "true");
     const rows = within(submenu).getAllByRole("menuitemcheckbox");
     expect(rows.map((row) => row.textContent)).toEqual(["bug", "login", "ui"]);
     expect(rows.map((row) => row.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
     expect(within(submenu).getByRole("menuitem", { name: "New tag…" })).toBeInTheDocument();
 
-    await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "login" }));
-    await waitFor(() =>
-      expect(callsTo(backend, "library_set_tags")[0].payload).toEqual({ id: 1, tags: ["bug", "login"] }),
-    );
-    expect(within(submenu).getByRole("menuitemcheckbox", { name: "login" })).toHaveAttribute("aria-checked", "true");
+    const [bug, login] = rows;
+    await user.click(login);
+    await waitFor(() => expect(payloadsOf(backend, "library_set_tags")).toEqual([{ id: 1, tags: ["bug", "login"] }]));
+    expect(login).toHaveAttribute("aria-checked", "true");
 
-    await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
-    await waitFor(() => expect(callsTo(backend, "library_set_tags")[1].payload).toEqual({ id: 1, tags: ["login"] }));
-    expect(within(submenu).getByRole("menuitemcheckbox", { name: "bug" })).toHaveAttribute("aria-checked", "false");
+    await user.click(bug);
+    await waitFor(() => expect(payloadsOf(backend, "library_set_tags")[1]).toEqual({ id: 1, tags: ["login"] }));
+    expect(bug).toHaveAttribute("aria-checked", "false");
 
-    expect(screen.getByRole("menu", { name: "Actions for Grab-it 1.png" })).toBeInTheDocument();
-    const card = screen.getByRole("button", { name: "Grab-it 1.png" });
+    expect(menu).toBeInTheDocument();
+    const card = tile("Grab-it 1.png");
     await waitFor(() => expect(within(card).getByText("login")).toBeInTheDocument());
     expect(within(card).queryByText("bug")).not.toBeInTheDocument();
+    expect(within(details).getByRole("button", { name: "Remove tag login" })).toBeInTheDocument();
+    expect(within(details).queryByRole("button", { name: "Remove tag bug" })).not.toBeInTheDocument();
   });
 
   it("adds a new tag from the Add tag submenu", async () => {
     const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { tags: ["ui"] })]);
     render(<LibraryWindow />);
-    await tagsLoaded(backend);
+    await optionsLoaded(backend);
     const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
     const submenu = within(menu).getByRole("menu", { name: "Tags" });
-    await userEvent.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
+    await user.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
 
     const field = within(submenu).getByRole("textbox", { name: "New tag" });
     expect(field).toHaveFocus();
-    await userEvent.type(field, "Release, ui{Enter}");
+    await user.type(field, "Release, ui{Enter}");
 
     await waitFor(() =>
       expect(callsTo(backend, "library_set_tags")[0].payload).toEqual({ id: 1, tags: ["bug", "Release", "ui"] }),
@@ -1677,9 +1746,9 @@ describe("LibraryWindow right-click menu", () => {
     expect(rows.every((row) => row.getAttribute("aria-checked") === "true")).toBe(true);
     expect(within(submenu).queryByRole("textbox", { name: "New tag" })).not.toBeInTheDocument();
 
-    await userEvent.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
-    await userEvent.type(within(submenu).getByRole("textbox", { name: "New tag" }), "draft");
-    await userEvent.keyboard("{Escape}");
+    await user.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
+    await user.type(within(submenu).getByRole("textbox", { name: "New tag" }), "draft");
+    await user.keyboard("{Escape}");
     expect(within(submenu).queryByRole("textbox", { name: "New tag" })).not.toBeInTheDocument();
     expect(callsTo(backend, "library_set_tags")).toHaveLength(1);
   });
@@ -1687,44 +1756,51 @@ describe("LibraryWindow right-click menu", () => {
   it("drives the Add tag submenu from the keyboard, Escape going back to the menu", async () => {
     const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { tags: ["login"] })]);
     render(<LibraryWindow />);
-    await tagsLoaded(backend);
+    await optionsLoaded(backend);
     const menu = await openMenu("Grab-it 1.png");
+    const activeEntry = () => document.getElementById(menu.getAttribute("aria-activedescendant")!)?.textContent;
 
-    await userEvent.keyboard("a{ArrowRight}");
-    const submenu = within(menu).getByRole("menu", { name: "Tags" });
-    expect(menu).toHaveAttribute("aria-activedescendant", "shot-menu-tag-0");
-    await userEvent.keyboard("{ArrowDown}{Enter}");
-    await waitFor(() =>
-      expect(callsTo(backend, "library_set_tags")[0].payload).toEqual({ id: 1, tags: ["bug", "login"] }),
-    );
-    expect(within(submenu).getByRole("menuitemcheckbox", { name: "login" })).toHaveAttribute("aria-checked", "true");
+    await user.keyboard("a{ArrowRight}");
+    expect(activeEntry()).toBe("bug");
+    await user.keyboard("{ArrowUp}");
+    expect(activeEntry()).toBe("New tag…");
+    await user.keyboard("{Home}{End}");
+    expect(activeEntry()).toBe("New tag…");
+    await user.keyboard("l");
+    expect(activeEntry()).toBe("login");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(payloadsOf(backend, "library_set_tags")).toEqual([{ id: 1, tags: ["bug", "login"] }]));
+    expect(within(menu).getByRole("menuitemcheckbox", { name: "login" })).toHaveAttribute("aria-checked", "true");
 
-    await userEvent.keyboard("{Escape}");
-    expect(within(menu).queryByRole("menu", { name: "Tags" })).not.toBeInTheDocument();
-    expect(screen.getByRole("menu", { name: "Actions for Grab-it 1.png" })).toBeInTheDocument();
-    await userEvent.keyboard("{Escape}");
+    for (const key of ["{ArrowLeft}", "{Escape}"]) {
+      await user.keyboard(key);
+      expect(within(menu).queryByRole("menu", { name: "Tags" })).not.toBeInTheDocument();
+      expect(menu).toBeInTheDocument();
+      await user.keyboard("{ArrowRight}");
+      expect(within(menu).getByRole("menu", { name: "Tags" })).toBeInTheDocument();
+    }
+    await user.keyboard("{Escape}{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
   it("says why tags could not be saved and shows what was", async () => {
     const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { tags: ["login"] })]);
-    backend.tagsFail = "the library is locked";
+    backend.failIds = { library_set_tags: [1] };
     render(<LibraryWindow />);
-    await tagsLoaded(backend);
-    const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
-    const submenu = within(menu).getByRole("menu", { name: "Tags" });
-    await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "login" }));
+    await optionsLoaded(backend);
+    const submenu = await openTags(await openMenu("Grab-it 1.png"));
+    const login = within(submenu).getByRole("menuitemcheckbox", { name: "login" });
+    await user.click(login);
 
-    expect(await within(submenu).findByRole("alert")).toHaveTextContent("the library is locked");
-    expect(within(submenu).getByRole("menuitemcheckbox", { name: "login" })).toHaveAttribute("aria-checked", "false");
+    expect(await within(submenu).findByRole("alert")).toHaveTextContent("could not reach shot 1");
+    expect(login).toHaveAttribute("aria-checked", "false");
   });
 
   it("exports a capture through the save dialog, offering PNG, JPG and WebP", async () => {
     const backend = mockBackend([shot(1)]);
     backend.saveAs = "/home/me/Desktop/Login bug.webp";
     render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Export…" }));
+    await chooseFromMenu("Grab-it 1.png", "Export…");
 
     expect(await screen.findByText("Exported to Login bug.webp")).toBeInTheDocument();
     expect(callsTo(backend, "plugin:dialog|save")[0].payload).toMatchObject({
@@ -1741,22 +1817,11 @@ describe("LibraryWindow right-click menu", () => {
     expect(callsTo(backend, "library_export")[0].payload).toEqual({ id: 1, target: "/home/me/Desktop/Login bug.webp" });
   });
 
-  it("gives an export its extension when the dialog leaves it off", async () => {
-    const backend = mockBackend([shot(1)]);
-    backend.saveAs = "/home/me/Desktop/Login bug";
-    render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Export…" }));
-
-    await waitFor(() =>
-      expect(callsTo(backend, "library_export")[0].payload).toEqual({ id: 1, target: "/home/me/Desktop/Login bug.png" }),
-    );
-  });
-
   it("exports a recording as a copy of its own kind", async () => {
     const backend = mockBackend([recording(2), recording(3, { kind: "gif" })]);
     backend.saveAs = "/home/me/Desktop/Demo";
     render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 2.mp4")).getByRole("menuitem", { name: "Export…" }));
+    await chooseFromMenu("Grab-it 2.mp4", "Export…");
     await waitFor(() =>
       expect(callsTo(backend, "library_export")[0].payload).toEqual({ id: 2, target: "/home/me/Desktop/Demo.mp4" }),
     );
@@ -1764,7 +1829,7 @@ describe("LibraryWindow right-click menu", () => {
       options: { defaultPath: "/home/me/Pictures/Grab-it/Grab-it 2.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] },
     });
 
-    await userEvent.click(within(await openMenu("Grab-it 3.gif")).getByRole("menuitem", { name: "Export…" }));
+    await chooseFromMenu("Grab-it 3.gif", "Export…");
     await waitFor(() => expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(2));
     expect(callsTo(backend, "plugin:dialog|save")[1].payload).toMatchObject({
       options: { defaultPath: "/home/me/Desktop/Grab-it 3.gif", filters: [{ name: "GIF animation", extensions: ["gif"] }] },
@@ -1774,40 +1839,14 @@ describe("LibraryWindow right-click menu", () => {
   it("exports nothing when the save dialog is cancelled", async () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(within(await openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Export…" }));
+    await chooseFromMenu("Grab-it 1.png", "Export…");
     await waitFor(() => expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(1));
     expect(callsTo(backend, "library_export")).toHaveLength(0);
     expect(screen.queryByText(/Exported to/)).not.toBeInTheDocument();
   });
-
-  it("shows tags set from the menu in the open details", async () => {
-    const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { tags: ["login"] })]);
-    render(<LibraryWindow />);
-    await tagsLoaded(backend);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-    const details = screen.getByLabelText("Capture details");
-    const menu = await openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
-    const submenu = within(menu).getByRole("menu", { name: "Tags" });
-    await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "login" }));
-
-    await waitFor(() => expect(within(details).getByRole("button", { name: "Remove tag login" })).toBeInTheDocument());
-    expect(within(details).getByRole("button", { name: "Remove tag bug" })).toBeInTheDocument();
-  });
-
-  it("leaves out Analyse again while AI descriptions are off", async () => {
-    const backend = mockBackend([shot(1)]);
-    backend.aiStatus = { state: "off", done: 0, total: 0, error: null, provider: "claudeCode", current: null };
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await waitFor(() => expect(callsTo(backend, "ai_status")).toHaveLength(1));
-    const menu = await openMenu("Grab-it 1.png");
-    await waitFor(() => expect(within(menu).queryByRole("menuitem", { name: "Analyse again" })).not.toBeInTheDocument());
-  });
 });
 
 describe("LibraryWindow multi-select", () => {
-  const tile = (name: string) => screen.getByRole("button", { name });
   const selectedTiles = () =>
     [...document.querySelectorAll<HTMLElement>(".tile-main[aria-pressed='true']")].map((item) => item.getAttribute("aria-label"));
 
@@ -1816,17 +1855,10 @@ describe("LibraryWindow multi-select", () => {
     fireEvent.click(tile(last), { shiftKey: true });
   }
 
-  function openMenu(name: string) {
-    fireEvent.contextMenu(tile(name), { clientX: 120, clientY: 80 });
-    return screen.getByRole("menu");
-  }
-
-  const labels = (menu: HTMLElement) => within(menu).getAllByRole("menuitem").map((item) => item.textContent);
-
   it("toggles with Ctrl or Cmd, selects a range with Shift, and clears with Escape", async () => {
     mockBackend([shot(1), shot(2), shot(3), shot(4), shot(5)]);
     render(<LibraryWindow />);
-    fireEvent.click(await screen.findByRole("button", { name: "Grab-it 4.png" }));
+    fireEvent.click(await findTile("Grab-it 4.png"));
     expect(selectedTiles()).toEqual(["Grab-it 4.png"]);
     expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
 
@@ -1856,7 +1888,7 @@ describe("LibraryWindow multi-select", () => {
     fireEvent.click(tile("Grab-it 2.png"), { ctrlKey: true, shiftKey: true });
     expect(selectedTiles()).toEqual(["Grab-it 5.png", "Grab-it 4.png", "Grab-it 2.png", "Grab-it 1.png"]);
 
-    await userEvent.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
     expect(selectedTiles()).toEqual([]);
 
     await selectRange("Grab-it 5.png", "Grab-it 3.png");
@@ -1869,17 +1901,17 @@ describe("LibraryWindow multi-select", () => {
     mockBackend([shot(1), recording(2), shot(3), shot(4)]);
     render(<LibraryWindow />);
     await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    const menu = openMenu("Grab-it 2.mp4");
+    const menu = await openMenu("Grab-it 2.mp4");
     expect(menu).toHaveAccessibleName("Actions for 3 items");
     expect(labels(menu)).toEqual(["Add tag", "Keep forever", "Export to folder…", "Move to Trash", "Delete permanently…"]);
     expect(within(menu).getByText("3 items selected")).toBeInTheDocument();
     expect(within(menu).getByText("2 screenshots · 1 recording")).toBeInTheDocument();
 
-    await userEvent.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(selectedTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.mp4", "Grab-it 1.png"]);
 
-    const single = openMenu("Grab-it 4.png");
+    const single = await openMenu("Grab-it 4.png");
     expect(single).toHaveAccessibleName("Actions for Grab-it 4.png");
     expect(labels(single)).toContain("Rename…");
   });
@@ -1888,7 +1920,7 @@ describe("LibraryWindow multi-select", () => {
     const backend = mockBackend([shot(1), shot(2), shot(3), shot(4)]);
     render(<LibraryWindow />);
     await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    await userEvent.click(within(openMenu("Grab-it 2.png")).getByRole("menuitem", { name: "Move to Trash" }));
+    await chooseFromMenu("Grab-it 2.png", "Move to Trash");
 
     expect(await screen.findByText("3 items moved to the Trash")).toBeInTheDocument();
     expect(callsTo(backend, "library_trash").map((call) => call.payload)).toEqual([{ id: 3 }, { id: 2 }, { id: 1 }]);
@@ -1903,48 +1935,21 @@ describe("LibraryWindow multi-select", () => {
     const backend = mockBackend([shot(1), shot(2), shot(3)]);
     render(<LibraryWindow />);
     await selectRange("Grab-it 3.png", "Grab-it 2.png");
-    const menu = openMenu("Grab-it 3.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
+    const menu = await openMenu("Grab-it 3.png");
+    await user.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
     expect(callsTo(backend, "library_delete")).toHaveLength(0);
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Click again to delete 2 for good" }));
+    await user.click(within(menu).getByRole("menuitem", { name: "Click again to delete 2 for good" }));
 
     expect(await screen.findByText("2 items deleted")).toBeInTheDocument();
     expect(callsTo(backend, "library_delete").map((call) => call.payload)).toEqual([{ id: 3 }, { id: 2 }]);
     expect(tile("Grab-it 1.png")).toBeInTheDocument();
   });
 
-  it("says in one error how many items could not be moved to the Trash", async () => {
-    const backend = mockBackend([shot(1), shot(2), shot(3)]);
-    backend.failIds = { library_trash: [2] };
-    render(<LibraryWindow />);
-    await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    await userEvent.click(within(openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Move to Trash" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not move 1 of 3 items to the Trash: could not reach shot 2");
-    expect(screen.getByText("2 items moved to the Trash")).toBeInTheDocument();
-    expect(tile("Grab-it 2.png")).toBeInTheDocument();
-    expect(selectedTiles()).toEqual(["Grab-it 2.png"]);
-    expect(screen.queryByRole("button", { name: "Grab-it 1.png" })).not.toBeInTheDocument();
-  });
-
-  it("says how many items could not be deleted", async () => {
-    const backend = mockBackend([shot(1), shot(2), shot(3)]);
-    backend.failIds = { library_delete: [1, 3] };
-    render(<LibraryWindow />);
-    await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    const menu = openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Click again to delete 3 for good" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not delete 2 of 3 items: could not reach shot 3");
-    expect(screen.queryByRole("button", { name: "Grab-it 2.png" })).not.toBeInTheDocument();
-  });
-
   it("keeps every selected item forever, then stops keeping them all", async () => {
     const backend = mockBackend([shot(1, { keep: true }), shot(2), shot(3)]);
     render(<LibraryWindow />);
     await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    await userEvent.click(within(openMenu("Grab-it 2.png")).getByRole("menuitem", { name: "Keep forever" }));
+    await chooseFromMenu("Grab-it 2.png", "Keep forever");
 
     await waitFor(() =>
       expect(callsTo(backend, "library_set_keep").map((call) => call.payload)).toEqual([
@@ -1954,7 +1959,7 @@ describe("LibraryWindow multi-select", () => {
     );
     await waitFor(() => expect(screen.getByRole("button", { name: "Keep Grab-it 3.png forever" })).toHaveAttribute("aria-pressed", "true"));
 
-    await userEvent.click(within(openMenu("Grab-it 2.png")).getByRole("menuitem", { name: "Stop keeping forever" }));
+    await chooseFromMenu("Grab-it 2.png", "Stop keeping forever");
     await waitFor(() => expect(callsTo(backend, "library_set_keep")).toHaveLength(5));
     expect(callsTo(backend, "library_set_keep").slice(2).map((call) => call.payload)).toEqual([
       { id: 3, keep: false },
@@ -1963,23 +1968,12 @@ describe("LibraryWindow multi-select", () => {
     ]);
   });
 
-  it("says how many items could not be kept forever", async () => {
-    const backend = mockBackend([shot(1), shot(2), shot(3)]);
-    backend.failIds = { library_set_keep: [3] };
-    render(<LibraryWindow />);
-    await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    await userEvent.click(within(openMenu("Grab-it 2.png")).getByRole("menuitem", { name: "Keep forever" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not keep 1 of 3 items forever: could not reach shot 3");
-    expect(screen.getByRole("button", { name: "Keep Grab-it 1.png forever" })).toHaveAttribute("aria-pressed", "true");
-  });
-
   it("exports every selected item to one folder", async () => {
     const backend = mockBackend([shot(1), recording(2), shot(3)]);
     backend.openFolder = "/home/me/Desktop/Shots";
     render(<LibraryWindow />);
     await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    await userEvent.click(within(openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Export to folder…" }));
+    await chooseFromMenu("Grab-it 1.png", "Export to folder…");
 
     expect(await screen.findByText("Exported 3 items to Shots")).toBeInTheDocument();
     expect(callsTo(backend, "plugin:dialog|open")).toHaveLength(1);
@@ -1996,60 +1990,89 @@ describe("LibraryWindow multi-select", () => {
     const backend = mockBackend([shot(1), shot(2)]);
     render(<LibraryWindow />);
     await selectRange("Grab-it 2.png", "Grab-it 1.png");
-    await userEvent.click(within(openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Export to folder…" }));
+    await chooseFromMenu("Grab-it 1.png", "Export to folder…");
 
     await waitFor(() => expect(callsTo(backend, "plugin:dialog|open")).toHaveLength(1));
     expect(callsTo(backend, "library_export")).toHaveLength(0);
     expect(screen.queryByText(/Exported/)).not.toBeInTheDocument();
   });
 
-  it("says how many items could not be exported", async () => {
+  it.each([
+    {
+      entries: ["Move to Trash"],
+      command: "library_trash",
+      failing: [2],
+      error: "Could not move 1 of 3 items to the Trash: could not reach shot 2",
+      notice: "2 items moved to the Trash",
+      left: ["Grab-it 2.png"],
+    },
+    {
+      entries: ["Delete permanently…", "Click again to delete 3 for good"],
+      command: "library_delete",
+      failing: [3, 1],
+      error: "Could not delete 2 of 3 items: could not reach shot 3",
+      notice: "1 item deleted",
+      left: ["Grab-it 3.png", "Grab-it 1.png"],
+    },
+    {
+      entries: ["Keep forever"],
+      command: "library_set_keep",
+      failing: [3],
+      error: "Could not keep 1 of 3 items forever: could not reach shot 3",
+      left: ["Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"],
+    },
+    {
+      entries: ["Export to folder…"],
+      command: "library_export",
+      failing: [3],
+      error: "Could not export 1 of 3 items: could not reach shot 3",
+      notice: "Exported 2 items to Shots",
+      left: ["Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"],
+    },
+  ])("carries on past the items $command fails for, and says how many", async ({ entries, command, failing, error, notice, left }) => {
     const backend = mockBackend([shot(1), shot(2), shot(3)]);
     backend.openFolder = "/home/me/Desktop/Shots";
-    backend.failIds = { library_export: [1] };
+    backend.failIds = { [command]: failing };
     render(<LibraryWindow />);
     await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    await userEvent.click(within(openMenu("Grab-it 1.png")).getByRole("menuitem", { name: "Export to folder…" }));
+    const menu = await openMenu("Grab-it 2.png");
+    for (const entry of entries) await user.click(within(menu).getByRole("menuitem", { name: entry }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not export 1 of 3 items: could not reach shot 1");
-    expect(screen.getByText("Exported 2 items to Shots")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    expect(payloadsOf(backend, command)).toMatchObject([{ id: 3 }, { id: 2 }, { id: 1 }]);
+    if (notice) expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(shownTiles()).toEqual(left);
+    expect(selectedTiles()).toEqual(left);
   });
-
-  async function tagsLoaded(backend: Backend) {
-    await waitFor(() => expect(callsTo(backend, "library_filter_options").length).toBeGreaterThan(0));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-  }
 
   const tagsOf = (backend: Backend, id: number) => backend.shots.find((item) => item.id === id)?.tags;
 
   it("adds a tag to every selected item, and takes it off them all", async () => {
     const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { tags: ["bug", "ui"] }), shot(3), shot(4, { tags: ["docs"] })]);
     render(<LibraryWindow />);
-    await tagsLoaded(backend);
+    await optionsLoaded(backend);
     await selectRange("Grab-it 3.png", "Grab-it 1.png");
-    const menu = openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
+    const menu = await openMenu("Grab-it 1.png");
+    await user.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
     const submenu = within(menu).getByRole("menu", { name: "Tags" });
 
     const rows = within(submenu).getAllByRole("menuitemcheckbox");
     expect(rows.map((row) => row.textContent)).toEqual(["bug", "ui", "docs"]);
     expect(rows.map((row) => row.getAttribute("aria-checked"))).toEqual(["mixed", "mixed", "false"]);
 
-    await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
+    await user.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
     await waitFor(() => expect(within(submenu).getByRole("menuitemcheckbox", { name: "bug" })).toHaveAttribute("aria-checked", "true"));
     await waitFor(() => expect(callsTo(backend, "library_set_tags").map((call) => call.payload)).toEqual([{ id: 3, tags: ["bug"] }]));
 
-    await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
+    await user.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
     await waitFor(() => expect(callsTo(backend, "library_set_tags")).toHaveLength(4));
     expect(tagsOf(backend, 1)).toEqual([]);
     expect(tagsOf(backend, 2)).toEqual(["ui"]);
     expect(tagsOf(backend, 3)).toEqual([]);
     expect(within(submenu).getByRole("menuitemcheckbox", { name: "bug" })).toHaveAttribute("aria-checked", "false");
 
-    await userEvent.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
-    await userEvent.type(within(submenu).getByRole("textbox", { name: "New tag" }), "Release{Enter}");
+    await user.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
+    await user.type(within(submenu).getByRole("textbox", { name: "New tag" }), "Release{Enter}");
     await waitFor(() => expect(tagsOf(backend, 1)).toEqual(["Release"]));
     expect(tagsOf(backend, 3)).toEqual(["Release"]);
     expect(tagsOf(backend, 2)).toEqual(["ui", "Release"]);
@@ -2061,12 +2084,12 @@ describe("LibraryWindow multi-select", () => {
     const backend = mockBackend([shot(1), shot(2), shot(3, { tags: ["bug"] })]);
     backend.failIds = { library_set_tags: [2] };
     render(<LibraryWindow />);
-    await tagsLoaded(backend);
+    await optionsLoaded(backend);
     await selectRange("Grab-it 2.png", "Grab-it 1.png");
-    const menu = openMenu("Grab-it 1.png");
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
+    const menu = await openMenu("Grab-it 1.png");
+    await user.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
     const submenu = within(menu).getByRole("menu", { name: "Tags" });
-    await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
+    await user.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
 
     expect(await within(submenu).findByRole("alert")).toHaveTextContent("Could not tag 1 of 2 items: could not reach shot 2");
     expect(tagsOf(backend, 1)).toEqual(["bug"]);
@@ -2075,60 +2098,104 @@ describe("LibraryWindow multi-select", () => {
 });
 
 describe("LibraryWindow search", () => {
-  const searchesOf = (backend: Backend) =>
-    callsTo(backend, "library_search").map((call) => (call.payload as { query: SearchQuery }).query);
+  const searchBox = () => screen.getByRole("searchbox", { name: "Search captures" });
 
-  it("finds a capture by a word only OCR saw, once typing pauses, and highlights it", async () => {
-    const backend = mockBackend([shot(1), shot(2, { app: "code", windowTitle: "main.rs" })]);
-    backend.ocr[1] = "Order pineapple today";
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 2.png" });
+  describe("while typing", () => {
+    fakeTimersInEachTest();
 
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search captures" }), "pinea");
+    it("finds captures by what only OCR or the AI saw, once typing pauses, and highlights where", async () => {
+      const backend = mockBackend([
+        shot(1),
+        shot(2, { app: "code", windowTitle: "main.rs" }),
+        shot(3, { aiDescription: "A pineapple on a desk" }),
+      ]);
+      backend.ocr[1] = "Order pineapple today";
+      render(<LibraryWindow />);
+      await findTile("Grab-it 2.png");
 
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 2.png" })).not.toBeInTheDocument());
-    const card = screen.getByRole("button", { name: "Grab-it 1.png" });
-    expect(within(card).getByText("Text in image:", { exact: false })).toBeInTheDocument();
-    const mark = card.querySelector("mark");
-    expect(mark).toHaveTextContent("pineapple");
-    expect(screen.getByText("1 result")).toBeInTheDocument();
-    expect(searchesOf(backend).map((query) => query.text)).toEqual(["pinea"]);
+      await user.type(searchBox(), "pinea");
+      await pass(SEARCH_DEBOUNCE_MS - 1);
+      expect(callsTo(backend, "library_search")).toHaveLength(0);
+
+      await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 1.png"]));
+      const read = tile("Grab-it 1.png");
+      expect(within(read).getByText("Text in image:", { exact: false })).toBeInTheDocument();
+      expect(read.querySelector("mark")).toHaveTextContent("pineapple");
+      const described = tile("Grab-it 3.png");
+      expect(within(described).getByText("Description:", { exact: false })).toBeInTheDocument();
+      expect(described.querySelector("mark")).toHaveTextContent("pineapple");
+      expect(screen.getByText("2 results")).toBeInTheDocument();
+      expect(searchesOf(backend).map((query) => query.text)).toEqual(["pinea"]);
+    });
   });
 
   it("says when nothing matches and clears back to every capture", async () => {
-    const backend = mockBackend([shot(1), shot(2)]);
+    mockBackend([shot(1, { bytes: MB }), shot(2)]);
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
+    await screen.findByRole("button", { name: /^2 captures/ });
 
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search captures" }), "zebra{Enter}");
+    await user.type(searchBox(), "zebra{Enter}");
     expect(await screen.findByText(/No captures match/)).toBeInTheDocument();
     expect(screen.getByText("0 results")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /captures/ })).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(await screen.findByRole("button", { name: "Grab-it 2.png" })).toBeInTheDocument();
-    expect(screen.getByRole("searchbox", { name: "Search captures" })).toHaveValue("");
-    expect(screen.getByText("2 captures")).toBeInTheDocument();
-    expect(callsTo(backend, "library_list").length).toBeGreaterThan(1);
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    expect(await findTile("Grab-it 2.png")).toBeInTheDocument();
+    expect(searchBox()).toHaveValue("");
+    expect(await screen.findByRole("button", { name: /^2 captures/ })).toBeInTheDocument();
+  });
+
+  it("jumps to the search box with /, and Escape or its button empties it", async () => {
+    mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    const details = await openDetails();
+    await user.keyboard("/");
+    expect(searchBox()).toHaveFocus();
+    await user.keyboard("a/b");
+    expect(searchBox()).toHaveValue("a/b");
+
+    await user.keyboard("{Escape}");
+    expect(searchBox()).toHaveValue("");
+    expect(details).toBeInTheDocument();
+    await user.keyboard("c");
+    await user.click(screen.getByRole("button", { name: "Clear search text" }));
+    expect(searchBox()).toHaveValue("");
+    await user.type(searchBox(), "{Escape}");
+    expect(details).not.toBeInTheDocument();
+  });
+
+  it("loads more results a page at a time, saying where each matched", async () => {
+    const backend = mockBackend([1, 2, 3].map((id) => shot(id, { notes: "invoice" })));
+    backend.pageSize = 2;
+    render(<LibraryWindow />);
+    await screen.findByRole("button", { name: "Load more" });
+    await user.type(searchBox(), "invoice{Enter}");
+    await screen.findByText("3 results");
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    const last = await findTile("Grab-it 1.png");
+    expect(last.querySelector("mark")).toHaveTextContent("invoice");
+    expect(payloadsOf(backend, "library_search").pop()).toMatchObject({ query: { text: "invoice" }, offset: 2, limit: PAGE_SIZE });
   });
 
   it("filters by the date pills", async () => {
     const now = Date.now();
     mockBackend([shot(1, { capturedAt: now }), shot(2, { capturedAt: now - 40 * 86_400_000 })]);
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 2.png" });
+    await findTile("Grab-it 2.png");
     expect(screen.getByRole("button", { name: "Any time" })).toHaveAttribute("aria-pressed", "true");
 
-    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    await user.click(screen.getByRole("button", { name: "Today" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 2.png" })).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
+    expect(tile("Grab-it 1.png")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.getByRole("button", { name: "Filter by date" })).toHaveTextContent("Any dates");
     expect(screen.getByRole("button", { name: "Filters" })).not.toHaveTextContent("1");
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Any time" }));
-    expect(await screen.findByRole("button", { name: "Grab-it 2.png" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Any time" }));
+    expect(await findTile("Grab-it 2.png")).toBeInTheDocument();
   });
 
   it("filters by app, tag and date", async () => {
@@ -2138,41 +2205,73 @@ describe("LibraryWindow search", () => {
       shot(3, { capturedAt: new Date(2026, 2, 9, 12).getTime() }),
     ]);
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 3.png" });
-    await waitFor(() => expect(callsTo(backend, "library_filter_options").length).toBeGreaterThan(0));
+    await optionsLoaded(backend);
 
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
-    await userEvent.click(screen.getByRole("button", { name: "Filter by app" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filter by app" }));
     const apps = screen.getByRole("listbox", { name: "Filter by app" });
     expect(within(apps).getByRole("option", { name: "code" })).toBeInTheDocument();
-    await userEvent.click(within(apps).getByRole("option", { name: "firefox" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 2.png" })).not.toBeInTheDocument());
+    await user.click(within(apps).getByRole("option", { name: "firefox" }));
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 1.png"]));
     expect(screen.getByText("2 results")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Filter by app" })).toHaveTextContent("firefox");
 
-    await userEvent.click(screen.getByRole("button", { name: "Filter by tag" }));
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 3.png" })).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Filter by tag" }));
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}{ArrowDown}{Enter}");
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 1.png"]));
     expect(screen.getByRole("button", { name: "Filter by tag" })).toHaveTextContent("receipts");
     expect(screen.getByRole("button", { name: "Filters" })).toHaveTextContent("2");
 
-    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
-    await userEvent.click(screen.getByRole("button", { name: "Filter by date" }));
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filter by date" }));
     fireEvent.change(screen.getByLabelText("Captured from"), { target: { value: "2026-03-05" } });
     fireEvent.change(screen.getByLabelText("Captured to"), { target: { value: "2026-03-05" } });
-    await waitFor(() => expect(screen.getByText("1 result")).toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Grab-it 2.png" })).toBeInTheDocument();
-
-    const last = searchesOf(backend)[searchesOf(backend).length - 1];
-    expect(last).toEqual({
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 2.png"]));
+    expect(searchesOf(backend).pop()).toEqual({
       text: "",
       app: null,
       tag: null,
       from: new Date(2026, 2, 5).getTime(),
       to: new Date(2026, 2, 6).getTime(),
     });
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Captured from")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Filter by date" }));
+    await user.click(screen.getByRole("button", { name: "This year" }));
+    expect(screen.queryByLabelText("Captured from")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filter by date" })).toHaveTextContent("This year");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filters" })).not.toBeInTheDocument();
+  });
+
+  it("narrows a long list of apps by typing", async () => {
+    const apps = ["calc", "code", "figma", "firefox", "gimp", "slack", "steam", "vlc"];
+    const backend = mockBackend(apps.map((app, index) => shot(index + 1, { app })));
+    render(<LibraryWindow />);
+    await optionsLoaded(backend);
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    const chip = screen.getByRole("button", { name: "Filter by app" });
+    chip.focus();
+    await user.keyboard("{ArrowDown}");
+    const find = screen.getByRole("searchbox", { name: "Find in filter by app" });
+    expect(find).toHaveFocus();
+    const offered = () => screen.getAllByRole("option").map((option) => option.textContent);
+
+    await user.type(find, "xyz");
+    expect(screen.getByText("No matches")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(chip).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}fi");
+    expect(offered()).toEqual(["All apps", "figma", "firefox"]);
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 4.png"]));
+    expect(chip).toHaveTextContent("firefox");
+    expect(chip).toHaveFocus();
   });
 
   it("shows the OCR queue while it reads captures", async () => {
@@ -2181,18 +2280,12 @@ describe("LibraryWindow search", () => {
     render(<LibraryWindow />);
 
     expect(await screen.findByText("Reading text in 1 capture…")).toBeInTheDocument();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await settle();
 
-    await act(async () => {
-      await emit(OCR_STATUS_EVENT, { state: "working", pending: 3 });
-    });
+    await send(OCR_STATUS_EVENT, { state: "working", pending: 3 });
     expect(screen.getByText("Reading text in 3 captures…")).toBeInTheDocument();
 
-    await act(async () => {
-      await emit(OCR_STATUS_EVENT, { state: "idle" });
-    });
+    await send(OCR_STATUS_EVENT, { state: "idle" });
     expect(screen.queryByText(/Reading text/)).not.toBeInTheDocument();
   });
 
@@ -2211,8 +2304,6 @@ describe("LibraryWindow search", () => {
 });
 
 describe("LibraryWindow AI descriptions", () => {
-  const searchesOf = (backend: Backend) =>
-    callsTo(backend, "library_search").map((call) => (call.payload as { query: SearchQuery }).query);
   const described = (id: number, overrides: Partial<Shot> = {}) =>
     shot(id, {
       aiDescription: "A Rust compiler error about a borrowed value in main.rs, shown in VS Code",
@@ -2220,50 +2311,48 @@ describe("LibraryWindow AI descriptions", () => {
       aiTags: ["rust", "compiler"],
       ...overrides,
     });
-  const settle = () =>
-    act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+  const aiStatus = (overrides: Partial<AiStatus>): AiStatus => ({
+    state: "idle",
+    done: 0,
+    total: 0,
+    error: null,
+    provider: "claudeCode",
+    current: null,
+    ...overrides,
+  });
 
-  it("shows AI tags on cards and leaves the description to the details", async () => {
-    mockBackend([described(1), shot(2)]);
+  it("shows AI tags with the user's, each removable, and leaves the description to the details", async () => {
+    mockBackend([described(1, { tags: ["work"] })]);
     render(<LibraryWindow />);
 
-    const card = await screen.findByRole("button", { name: "Grab-it 1.png" });
+    const card = await findTile("Grab-it 1.png");
     expect(within(card).getByText("rust")).toHaveClass("tag");
     expect(within(card).queryByText(/A Rust compiler error/)).not.toBeInTheDocument();
     expect(within(card).queryByText("Error / dialog")).not.toBeInTheDocument();
 
-    await userEvent.click(card);
-    const details = screen.getByRole("complementary", { name: "Capture details" });
-    expect(within(details).getByText(/A Rust compiler error/)).toBeInTheDocument();
+    const details = await openDetails();
+    const ai = within(details).getByRole("region", { name: "AI description" });
+    expect(within(ai).getByText(/A Rust compiler error about a borrowed value/)).toBeInTheDocument();
+    expect(within(ai).queryByText("rust")).not.toBeInTheDocument();
     expect(within(details).getByText("Error / dialog")).toHaveClass("category-chip");
-  });
+    expect(within(details).getByText("rust")).toHaveClass("tag", "tag-ai");
+    expect(within(details).getByText("compiler")).toHaveAttribute("title", "Added by AI");
 
-  it("highlights a match in the description as the snippet", async () => {
-    const backend = mockBackend([described(1), shot(2)]);
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 2.png" });
-
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search captures" }), "borrow{Enter}");
-
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 2.png" })).not.toBeInTheDocument());
-    const card = screen.getByRole("button", { name: "Grab-it 1.png" });
-    expect(within(card).getByText("Description:", { exact: false })).toBeInTheDocument();
-    expect(card.querySelector("mark")).toHaveTextContent("borrowed");
-    expect(card.querySelector(".shot-description")).toBeNull();
-    expect(searchesOf(backend).pop()?.text).toBe("borrow");
+    await user.click(within(details).getByRole("button", { name: "Remove AI tag rust" }));
+    await waitFor(() => expect(within(details).queryByText("rust")).not.toBeInTheDocument());
+    expect(within(details).getByText("compiler")).toBeInTheDocument();
+    expect(within(details).getByRole("button", { name: "Remove tag work" })).toBeInTheDocument();
   });
 
   it("filters by category with friendly names", async () => {
     const backend = mockBackend([described(1), described(2, { aiCategory: "receipt" }), shot(3)]);
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 3.png" });
+    await findTile("Grab-it 3.png");
     await waitFor(() => expect(callsTo(backend, "library_filter_options").length).toBeGreaterThan(0));
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
     const chip = screen.getByRole("button", { name: "Filter by category" });
     expect(chip).toHaveTextContent("All categories");
-    await userEvent.click(chip);
+    await user.click(chip);
     const list = screen.getByRole("listbox", { name: "Filter by category" });
     expect(within(list).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "All categories",
@@ -2271,66 +2360,46 @@ describe("LibraryWindow AI descriptions", () => {
       "Receipt",
     ]);
 
-    await userEvent.click(within(list).getByRole("option", { name: "Error / dialog" }));
+    await user.click(within(list).getByRole("option", { name: "Error / dialog" }));
 
     await waitFor(() => expect(screen.getByText("1 result")).toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
+    expect(tile("Grab-it 1.png")).toBeInTheDocument();
     expect(searchesOf(backend).pop()).toEqual({ text: "", from: null, to: null, app: null, tag: null, category: "error" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await user.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(screen.getByText("3 captures")).toBeInTheDocument());
-    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.getByRole("button", { name: "Filter by category" })).toHaveTextContent("All categories");
-  });
-
-  it("shows AI tags with the user's tags, each removable", async () => {
-    mockBackend([described(1, { tags: ["work"] })]);
-    render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
-
-    const details = screen.getByRole("complementary", { name: "Capture details" });
-    const ai = within(details).getByRole("region", { name: "AI description" });
-    expect(within(ai).getByText(/A Rust compiler error about a borrowed value/)).toBeInTheDocument();
-    expect(within(details).getByText("Error / dialog")).toBeInTheDocument();
-    expect(within(ai).queryByText("rust")).not.toBeInTheDocument();
-
-    expect(within(details).getByRole("button", { name: "Remove tag work" })).toBeInTheDocument();
-    expect(within(details).getByText("rust")).toHaveClass("tag", "tag-ai");
-    expect(within(details).getByText("compiler")).toHaveAttribute("title", "Added by AI");
-
-    await userEvent.click(within(details).getByRole("button", { name: "Remove AI tag rust" }));
-    await waitFor(() => expect(within(details).queryByText("rust")).not.toBeInTheDocument());
-    expect(within(details).getByText("compiler")).toBeInTheDocument();
-    expect(within(details).getByRole("button", { name: "Remove tag work" })).toBeInTheDocument();
   });
 
   it("re-describes a capture and clears its AI description", async () => {
     const backend = mockBackend([described(1)]);
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    await openTile("Grab-it 1.png");
 
-    await userEvent.click(screen.getByRole("button", { name: "Analyse again" }));
+    await user.click(screen.getByRole("button", { name: "Analyse again" }));
     await waitFor(() => expect(callsTo(backend, "ai_redescribe")).toHaveLength(1));
     expect(callsTo(backend, "ai_redescribe")[0].payload).toEqual({ id: 1 });
     expect(await screen.findByText(/Analysing again/)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Clear AI description" }));
+    await user.click(screen.getByRole("button", { name: "Clear AI description" }));
     await waitFor(() => expect(callsTo(backend, "ai_clear")[0]?.payload).toEqual({ id: 1 }));
     expect(await screen.findByText("Not described yet.")).toBeInTheDocument();
-    const card = screen.getByRole("button", { name: "Grab-it 1.png" });
+    const card = tile("Grab-it 1.png");
     expect(within(card).queryByText(/A Rust compiler error/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear AI description" })).toBeDisabled();
   });
 
-  it("says to turn AI on when it is off", async () => {
+  it("says to turn AI on when it is off, offering no Analyse again", async () => {
     const backend = mockBackend([shot(1)]);
-    backend.aiStatus = { state: "off", done: 0, total: 0, error: null, provider: "claudeCode", current: null };
+    backend.aiStatus = aiStatus({ state: "off" });
     render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Grab-it 1.png" }));
+    const details = await openDetails();
 
-    expect(await screen.findByText(/Turn on AI descriptions in Settings/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Analyse again" })).toBeDisabled();
+    expect(await within(details).findByText(/Turn on AI descriptions in Settings/)).toBeInTheDocument();
+    expect(within(details).getByRole("button", { name: "Analyse again" })).toBeDisabled();
     expect(screen.queryByText(/Analysing/)).not.toBeInTheDocument();
+    expect(labels(await openMenu("Grab-it 1.png"))).not.toContain("Analyse again");
   });
 
   it("shows progress from the status event, then the error with a hint", async () => {
@@ -2342,9 +2411,7 @@ describe("LibraryWindow AI descriptions", () => {
     expect(screen.getByRole("progressbar", { name: "Descriptions" })).toHaveAttribute("value", "2");
     await settle();
 
-    await act(async () => {
-      await emit(AI_STATUS_EVENT, { state: "working", done: 9, total: 40, error: null });
-    });
+    await send(AI_STATUS_EVENT, { state: "working", done: 9, total: 40, error: null });
     expect(screen.getByText("Analysing 10 of 40…")).toBeInTheDocument();
 
     await act(async () => {
@@ -2359,28 +2426,24 @@ describe("LibraryWindow AI descriptions", () => {
     expect(screen.getByText(/Could not describe captures: could not reach/)).toBeInTheDocument();
     expect(screen.getByText(/Is the AI endpoint running\?/)).toBeInTheDocument();
     expect(screen.queryByText(/Ollama/)).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
     await waitFor(() => expect(callsTo(backend, "open_target")[0]?.payload).toEqual({ target: "settings" }));
 
-    await act(async () => {
-      await emit(AI_STATUS_EVENT, { state: "idle", done: 0, total: 0, error: null });
-    });
+    await send(AI_STATUS_EVENT, { state: "idle", done: 0, total: 0, error: null });
     expect(screen.queryByText(/Could not describe/)).not.toBeInTheDocument();
   });
 
-  it("names Claude Code in the error hint when it describes captures", async () => {
+  it.each([
+    ["Claude Code", "claudeCode", "Claude Code failed: Not logged in · Please run /login", "claude"],
+    ["Codex", "codex", "Codex failed: Not logged in. Run `codex login`.", "codex"],
+  ] as const)("names %s in the error hint when it describes captures", async (name, provider, error, command) => {
     const backend = mockBackend([shot(1)]);
-    backend.aiStatus = {
-      state: "error",
-      done: 0,
-      total: 1,
-      error: "Claude Code failed: Not logged in · Please run /login",
-      provider: "claudeCode",
-      current: null,
-    };
+    backend.aiStatus = aiStatus({ state: "error", total: 1, error, provider });
     render(<LibraryWindow />);
-    expect(await screen.findByText(/Could not describe captures: Claude Code failed/)).toBeInTheDocument();
-    expect(screen.getByText(/Is Claude Code installed and signed in\?/)).toBeInTheDocument();
+    expect(await screen.findByText(`Could not describe captures: ${error}`)).toBeInTheDocument();
+    expect(
+      screen.getByText(`Is ${name} installed and signed in? Run ${command} in a terminal to check, or choose another provider in Settings.`),
+    ).toBeInTheDocument();
   });
 
   it("says once that Claude Code now describes captures, until dismissed", async () => {
@@ -2389,14 +2452,14 @@ describe("LibraryWindow AI descriptions", () => {
     const { unmount } = render(<LibraryWindow />);
     expect(await screen.findByText(/Claude Code now describes your new captures/)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss AI notice" }));
+    await user.click(screen.getByRole("button", { name: "Dismiss AI notice" }));
 
     expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
     await waitFor(() => expect(callsTo(backend, "dismiss_ai_notice")).toHaveLength(1));
     unmount();
 
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
+    await findTile("Grab-it 1.png");
     await settle();
     expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
   });
@@ -2407,23 +2470,10 @@ describe("LibraryWindow AI descriptions", () => {
     render(<LibraryWindow />);
     await screen.findByText(/Claude Code now describes your new captures/);
 
-    await userEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
 
     await waitFor(() => expect(callsTo(backend, "open_target")[0]?.payload).toEqual({ target: "settings" }));
     expect(callsTo(backend, "dismiss_ai_notice")).toHaveLength(1);
-    expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
-  });
-
-  it.each([
-    ["turned off", { aiEnabled: false }],
-    ["switched to an endpoint", { aiEnabled: true, aiProvider: "endpoint" as const }],
-  ])("shows no notice once describing was %s in Settings", async (_, change) => {
-    const backend = mockBackend([shot(1)]);
-    backend.aiNotice = true;
-    Object.assign(backend, change);
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await settle();
     expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
   });
 
@@ -2431,31 +2481,13 @@ describe("LibraryWindow AI descriptions", () => {
     const backend = mockBackend([shot(1)]);
     backend.aiStatus = { state: "off", done: 0, total: 0, error: null, provider: "claudeCode", current: null };
     render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
+    await findTile("Grab-it 1.png");
     await settle();
     expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
 
     backend.aiNotice = true;
-    await act(async () => {
-      await emit(AI_STATUS_EVENT, { state: "idle", done: 0, total: 0, error: null, provider: "claudeCode", current: null });
-    });
+    await send(AI_STATUS_EVENT, { state: "idle", done: 0, total: 0, error: null, provider: "claudeCode", current: null });
     expect(await screen.findByText(/Claude Code now describes your new captures/)).toBeInTheDocument();
-  });
-
-  it("names Codex in the error hint when it describes captures", async () => {
-    const backend = mockBackend([shot(1)]);
-    backend.aiStatus = {
-      state: "error",
-      done: 0,
-      total: 1,
-      error: "Codex failed: Not logged in. Run `codex login`.",
-      provider: "codex",
-      current: null,
-    };
-    render(<LibraryWindow />);
-    expect(await screen.findByText(/Could not describe captures: Codex failed/)).toBeInTheDocument();
-    expect(screen.getByText(/Is Codex installed and signed in\? Run codex in a terminal/)).toBeInTheDocument();
-    expect(screen.queryByText(/Claude Code/)).not.toBeInTheDocument();
   });
 
   it("names Codex in the notice when Grab-it turned AI on with it", async () => {
@@ -2478,63 +2510,11 @@ describe("LibraryWindow AI descriptions", () => {
     expect(await screen.findByText(/Set up AI integration to search captures by what they show/)).toBeInTheDocument();
     expect(screen.getByText(/It stays off until you choose a provider/)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Choose a provider" }));
+    await user.click(screen.getByRole("button", { name: "Choose a provider" }));
 
     expect(onOpenSettings).toHaveBeenCalledWith("ai");
     await waitFor(() => expect(callsTo(backend, "dismiss_ai_notice")).toHaveLength(1));
     expect(screen.queryByText(/Set up AI integration/)).not.toBeInTheDocument();
-  });
-
-  it("remembers a dismissed invitation", async () => {
-    const backend = mockBackend([shot(1)]);
-    backend.aiNotice = true;
-    backend.aiEnabled = false;
-    backend.aiProvider = null;
-    const { unmount } = render(<LibraryWindow />);
-    await screen.findByText(/Set up AI integration/);
-
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss AI notice" }));
-
-    expect(screen.queryByText(/Set up AI integration/)).not.toBeInTheDocument();
-    await waitFor(() => expect(callsTo(backend, "dismiss_ai_notice")).toHaveLength(1));
-    unmount();
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await settle();
-    expect(screen.queryByText(/Set up AI integration/)).not.toBeInTheDocument();
-  });
-
-  it("opens Settings from the invitation in its own window", async () => {
-    const backend = mockBackend([shot(1)]);
-    backend.aiNotice = true;
-    backend.aiEnabled = false;
-    backend.aiProvider = null;
-    render(<LibraryWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: "Choose a provider" }));
-    await waitFor(() => expect(callsTo(backend, "open_target")[0]?.payload).toEqual({ target: "settings" }));
-  });
-
-  it("drops the Claude Code notice once describing is off but the provider is still on", async () => {
-    const backend = mockBackend([shot(1)]);
-    backend.aiNotice = true;
-    backend.aiEnabled = true;
-    backend.aiAutomatic = false;
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await settle();
-    expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Set up AI integration/)).not.toBeInTheDocument();
-  });
-
-  it("does not invite a user who already chose a provider and turned it off", async () => {
-    const backend = mockBackend([shot(1)]);
-    backend.aiNotice = true;
-    backend.aiEnabled = false;
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await settle();
-    expect(screen.queryByText(/Set up AI integration/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
   });
 
   it("marks the capture being analysed and those queued, and cancels the run", async () => {
@@ -2542,27 +2522,17 @@ describe("LibraryWindow AI descriptions", () => {
     backend.aiStatus = { state: "working", done: 0, total: 2, error: null, provider: "claudeCode", current: 1 };
     render(<LibraryWindow />);
 
-    const working = await screen.findByRole("button", { name: "Grab-it 1.png" });
+    const working = await findTile("Grab-it 1.png");
     expect(await within(working).findByText("Analysing…")).toBeInTheDocument();
-    expect(within(screen.getByRole("button", { name: "Grab-it 2.png" })).getByText("Queued")).toBeInTheDocument();
-    const idle = screen.getByRole("button", { name: "Grab-it 3.png" });
+    expect(within(tile("Grab-it 2.png")).getByText("Queued")).toBeInTheDocument();
+    const idle = tile("Grab-it 3.png");
     expect(within(idle).queryByText(/Queued|Analysing/)).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(callsTo(backend, "ai_cancel")).toHaveLength(1));
-    await act(async () => {
-      await emit(AI_STATUS_EVENT, { state: "idle", done: 0, total: 0, error: null, provider: "claudeCode", current: null });
-    });
+    await send(AI_STATUS_EVENT, { state: "idle", done: 0, total: 0, error: null, provider: "claudeCode", current: null });
     expect(screen.queryByText(/Analysing/)).not.toBeInTheDocument();
     expect(screen.queryByText("Queued")).not.toBeInTheDocument();
-  });
-
-  it("shows no notice when Grab-it did not turn AI on", async () => {
-    mockBackend([shot(1)]);
-    render(<LibraryWindow />);
-    await screen.findByRole("button", { name: "Grab-it 1.png" });
-    await settle();
-    expect(screen.queryByText(/Claude Code now describes/)).not.toBeInTheDocument();
   });
 
   it("reloads when a run finishes, to show the new descriptions", async () => {
@@ -2573,83 +2543,10 @@ describe("LibraryWindow AI descriptions", () => {
     await settle();
 
     backend.shots = [described(1)];
-    await act(async () => {
-      await emit(AI_STATUS_EVENT, { state: "idle", done: 1, total: 1, error: null });
-    });
+    await send(AI_STATUS_EVENT, { state: "idle", done: 1, total: 1, error: null });
 
-    const card = screen.getByRole("button", { name: "Grab-it 1.png" });
+    const card = tile("Grab-it 1.png");
     expect(await within(card).findByText("rust")).toBeInTheDocument();
     expect(screen.queryByText(/Analysing/)).not.toBeInTheDocument();
-  });
-
-  it("names categories", () => {
-    expect(categoryLabel("error")).toBe("Error / dialog");
-    expect(categoryLabel("browser")).toBe("Browser / web page");
-    expect(categoryLabel("spreadsheet")).toBe("Spreadsheet");
-  });
-});
-
-describe("search queries", () => {
-  it("turns typed words and filters into a query", () => {
-    expect(buildQuery("  invoice ", NO_FILTERS)).toEqual({ text: "invoice", from: null, to: null, app: null, tag: null });
-    expect(isSearching(buildQuery(" ", NO_FILTERS))).toBe(false);
-    const query = buildQuery("", {
-      app: "code",
-      tag: "bug",
-      category: "",
-      fromDate: "2026-03-01",
-      toDate: "2026-03-31",
-    });
-    expect(query).toEqual({
-      text: "",
-      app: "code",
-      tag: "bug",
-      from: new Date(2026, 2, 1).getTime(),
-      to: new Date(2026, 3, 1).getTime(),
-    });
-    expect(isSearching(query)).toBe(true);
-  });
-
-  it("reads date inputs as local days", () => {
-    expect(dayStart("")).toBeNull();
-    expect(dayStart("March 1")).toBeNull();
-    expect(dayStart("2026-12-31", 1)).toBe(new Date(2027, 0, 1).getTime());
-  });
-});
-
-describe("dates", () => {
-  const now = new Date(2026, 10, 14, 15).getTime();
-
-  it("names recent days relatively and older ones by date", () => {
-    expect(dayLabel(new Date(2026, 10, 14).getTime(), now).title).toBe("Today");
-    expect(dayLabel(new Date(2026, 10, 13).getTime(), now).title).toBe("Yesterday");
-    const older = dayLabel(new Date(2026, 9, 1).getTime(), now);
-    expect(older.subtitle).toBeNull();
-    expect(older.title).toContain("1");
-    expect(dayLabel(new Date(2025, 9, 1).getTime(), now).title).toContain("2025");
-  });
-
-  it("groups newest-first shots into local days", () => {
-    const groups = groupByDay([
-      { capturedAt: new Date(2026, 10, 14, 23).getTime() },
-      { capturedAt: new Date(2026, 10, 14, 0, 5).getTime() },
-      { capturedAt: new Date(2026, 10, 13, 23, 59).getTime() },
-    ]);
-    expect(groups.map((group) => group.items.length)).toEqual([2, 1]);
-    expect(groups[0].day).toBe(new Date(2026, 10, 14).getTime());
-  });
-
-  it("labels the date filter with its preset or range", () => {
-    expect(dateFilterLabel("", "", now)).toBeNull();
-    expect(dateFilterLabel("2026-11-14", "2026-11-14", now)).toBe("Today");
-    expect(dateFilterLabel("2026-11-08", "2026-11-14", now)).toBe("Past 7 days");
-    expect(dateFilterLabel("2026-03-01", "2026-03-05", now)).toMatch(/–/);
-  });
-});
-
-describe("parseTags", () => {
-  it("splits on commas and drops empty tags", () => {
-    expect(parseTags(" bug, ,design ,")).toEqual(["bug", "design"]);
-    expect(parseTags("")).toEqual([]);
   });
 });

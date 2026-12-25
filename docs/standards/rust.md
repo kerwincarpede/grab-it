@@ -25,5 +25,5 @@ These apply to `src/grab-it/src-tauri/`. Each feature has its own module in `src
 ## Style
 
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must be clean.
-- Tests go in `#[cfg(test)] mod tests` at the bottom of their module and need no network or display. The exception is `src/ipc_tests.rs`, which calls commands through Tauri's IPC.
+- Tests go in `#[cfg(test)] mod tests` at the bottom of their module and need no network or display. The exception is `src/ipc_tests.rs`, which calls commands through Tauri's IPC. Mark a test that needs a display or an ffmpeg with libx264 `#[ignore = "why"]` and add it to the "Test Rust with ffmpeg and X11" step in `ci.yml`, or nothing runs it.
 - Debug switches are `GRAB_IT_*` environment variables. Document a new one in the subsystem's page in `docs/architecture/`.

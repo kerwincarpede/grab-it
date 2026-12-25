@@ -1,10 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
+import { mockWindows } from "@tauri-apps/api/mocks";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
 import { describe, expect, it, vi } from "vitest";
 import RecordBar from "./RecordBar";
 import { RECORD_BAR_EVENT, countdownLeft, formatClock, recordedMs, type BarStatus } from "./api";
+
+const user = userEvent.setup({ delay: null });
 
 const RECORDING: BarStatus = {
   phase: "recording",
@@ -65,29 +68,22 @@ describe("the clock", () => {
 });
 
 describe("RecordBar", () => {
-  it("shows the time, the microphone, Pause and Stop while it records", async () => {
-    mockBackend(RECORDING);
+  it("shows the time, the microphone, Pause and a red Stop while it records, in a window fitted to them", async () => {
+    const backend = mockBackend(RECORDING);
     render(<RecordBar />);
     expect(await screen.findByRole("timer")).toHaveTextContent(/^01:0\d$/);
     expect(screen.getByRole("button", { name: "Mute the microphone" })).toBeInTheDocument();
     expect(screen.getByTestId("recordbar-meter")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
-  });
-
-  it("labels Pause and Stop in words, with Stop as the red pill", async () => {
-    mockBackend(RECORDING);
-    render(<RecordBar />);
-    const stop = await screen.findByRole("button", { name: "Stop" });
-    expect(stop).toHaveClass("recordbar-stop");
-    expect(stop).toHaveTextContent("Stop");
-    expect(stop).toHaveAttribute("title", "Stop and save");
     expect(screen.getByRole("button", { name: "Pause" })).toHaveTextContent("Pause");
     expect(screen.getByRole("button", { name: "More" })).toHaveAttribute("aria-expanded", "false");
+    const stop = screen.getByRole("button", { name: "Stop" });
+    expect(stop).toHaveClass("recordbar-stop", "bar-main");
+    expect(stop).toHaveTextContent("Stop");
+    expect(stop).toHaveAttribute("title", "Stop and save");
     expect(stop).toHaveAttribute("data-tone", "record");
-    expect(stop).toHaveClass("bar-main");
     expect(screen.getByText("Recording")).toHaveAttribute("data-shown", "true");
     expect(screen.getByText("Paused")).toHaveAttribute("data-shown", "false");
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: null }));
   });
 
   it("turns the dot amber while paused and slides Pause to Resume", async () => {
@@ -105,16 +101,8 @@ describe("RecordBar", () => {
     expect(bar.querySelector(".recordbar-pill")).toHaveAttribute("data-paused", "true");
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
 
-    await userEvent.click(resume);
+    await user.click(resume);
     await waitFor(() => expect(called(backend, "record_pause")[0].payload).toEqual({ paused: false }));
-  });
-
-  it("stops and saves from the Stop pill", async () => {
-    const backend = mockBackend(RECORDING);
-    render(<RecordBar />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
-    await waitFor(() => expect(called(backend, "record_stop")).toHaveLength(1));
-    expect(called(backend, "record_pause")).toHaveLength(0);
   });
 
   it("shows a GIF's limit beside its time", async () => {
@@ -124,23 +112,44 @@ describe("RecordBar", () => {
     expect(screen.queryByRole("button", { name: /microphone/ })).not.toBeInTheDocument();
   });
 
-  it("fits its window to the pill", async () => {
-    const backend = mockBackend(RECORDING);
-    render(<RecordBar />);
-    await screen.findByRole("timer");
-    await waitFor(() => expect(called(backend, "record_bar_fit").length).toBeGreaterThan(0));
-    expect(lastFit(backend)).toMatchObject({ menu: null });
-  });
-
   it("stops, pauses and mutes through the backend", async () => {
     const backend = mockBackend(RECORDING);
     render(<RecordBar />);
-    await userEvent.click(await screen.findByRole("button", { name: "Mute the microphone" }));
-    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
-    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await user.click(await screen.findByRole("button", { name: "Mute the microphone" }));
+    await user.click(screen.getByRole("button", { name: "Pause" }));
+    await user.click(screen.getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(called(backend, "record_stop")).toHaveLength(1));
     expect(called(backend, "record_mute")[0].payload).toEqual({ input: "microphone", muted: true });
     expect(called(backend, "record_pause")[0].payload).toEqual({ paused: true });
+  });
+
+  it("logs an action that failed, and stays as it was", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const calls = mockCommands({ record_bar_status: () => RECORDING, record_bar_fit: () => ({ up: false }), record_bar_level: () => 0, record_stop: () => Promise.reject("ffmpeg is gone") }, { shouldMockEvents: true, otherwise: () => null });
+    render(<RecordBar />);
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    await user.click(stop);
+    await waitFor(() => expect(logged).toHaveBeenCalledWith("Grab-it: ffmpeg is gone"));
+    await user.click(stop);
+    expect(calls.filter(({ cmd }) => cmd === "record_stop")).toHaveLength(2);
+  });
+
+  it("is dragged by its body but not its buttons, once an open menu is closed", async () => {
+    const backend = mockBackend(RECORDING);
+    mockWindows("recordbar");
+    const drags = () => called(backend, "plugin:window|start_dragging").length;
+    render(<RecordBar />);
+    const time = await screen.findByRole("timer");
+    const more = screen.getByRole("button", { name: "More" });
+    fireEvent.mouseDown(more, { button: 0 });
+    fireEvent.mouseDown(time, { button: 2 });
+    expect(drags()).toBe(0);
+    await user.click(more);
+    fireEvent.mouseDown(time, { button: 0 });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(drags()).toBe(0);
+    fireEvent.mouseDown(time, { button: 0 });
+    expect(drags()).toBe(1);
   });
 
   it("follows what the backend says, such as a pause", async () => {
@@ -157,24 +166,30 @@ describe("RecordBar", () => {
   it("offers the system sound on the pill when there is no microphone", async () => {
     const backend = mockBackend({ ...RECORDING, microphone: null, system: false });
     render(<RecordBar />);
-    await userEvent.click(await screen.findByRole("button", { name: "Mute the system sound" }));
+    await user.click(await screen.findByRole("button", { name: "Mute the system sound" }));
     await waitFor(() => expect(called(backend, "record_mute")[0].payload).toEqual({ input: "system", muted: true }));
   });
 
   it("opens a menu of the rest and fits the window to it", async () => {
     const backend = mockBackend({ ...RECORDING, system: false });
     render(<RecordBar />);
-    await userEvent.click(await screen.findByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("button", { name: "More" }));
     expect(screen.getByRole("menu", { name: "Recording options" })).toBeInTheDocument();
     expect(screen.getByRole("menuitemcheckbox", { name: "Microphone" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemcheckbox", { name: "System sound" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemcheckbox", { name: "Webcam" })).toHaveAttribute("aria-checked", "false");
     await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: expect.any(Number) }));
 
-    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Webcam" }));
+    for (const name of ["Webcam", "Microphone", "System sound"]) await user.click(screen.getByRole("menuitemcheckbox", { name }));
     await waitFor(() => expect(called(backend, "record_webcam")[0].payload).toEqual({ shown: true }));
+    expect(called(backend, "record_mute").map(({ payload }) => payload)).toEqual([
+      { input: "microphone", muted: true },
+      { input: "system", muted: true },
+    ]);
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(called(backend, "record_stop")).toHaveLength(0);
 
-    await userEvent.click(screen.getByRole("menuitem", { name: "Restart" }));
+    await user.click(screen.getByRole("menuitem", { name: "Restart" }));
     await waitFor(() => expect(called(backend, "record_restart")).toHaveLength(1));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
@@ -182,10 +197,10 @@ describe("RecordBar", () => {
   it("discards and moves itself back from the menu", async () => {
     const backend = mockBackend(RECORDING);
     render(<RecordBar />);
-    await userEvent.click(await screen.findByRole("button", { name: "More" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Discard" }));
-    await userEvent.click(screen.getByRole("button", { name: "More" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Move back to the top" }));
+    await user.click(await screen.findByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Discard" }));
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Move back to the top" }));
     await waitFor(() => expect(called(backend, "record_bar_reset")).toHaveLength(1));
     expect(called(backend, "record_discard")).toHaveLength(1);
   });
@@ -193,7 +208,7 @@ describe("RecordBar", () => {
   it("puts the menu above the pill when the backend opens it upwards", async () => {
     mockBackend(RECORDING, { up: true });
     render(<RecordBar />);
-    await userEvent.click(await screen.findByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("button", { name: "More" }));
     await waitFor(() => expect(screen.getByTestId("recordbar")).toHaveAttribute("data-up", "true"));
     const bar = screen.getByTestId("recordbar");
     expect(bar.firstElementChild).toContainElement(screen.getByRole("menu"));
@@ -209,17 +224,12 @@ describe("RecordBar", () => {
     const startNow = screen.getByRole("button", { name: /Start now/ });
     expect(startNow).toHaveAttribute("data-tone", "record");
     expect(startNow).toHaveAttribute("aria-keyshortcuts", "Enter");
-    await userEvent.click(screen.getByRole("button", { name: "Cancel recording" }));
-    await waitFor(() => expect(called(backend, "record_stop")).toHaveLength(1));
-    expect(called(backend, "record_start_now")).toHaveLength(0);
-  });
-
-  it("starts the recording now from Start now", async () => {
-    const backend = mockBackend({ ...RECORDING, phase: "countdown", startedAt: null, countdownEndsAt: Date.now() + 5_000 });
-    render(<RecordBar />);
-    await userEvent.click(await screen.findByRole("button", { name: /Start now/ }));
+    await user.click(startNow);
     await waitFor(() => expect(called(backend, "record_start_now")).toHaveLength(1));
     expect(called(backend, "record_stop")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Cancel recording" }));
+    await waitFor(() => expect(called(backend, "record_stop")).toHaveLength(1));
+    expect(called(backend, "record_start_now")).toHaveLength(1);
   });
 
   it("starts now with Enter and cancels with Esc during the countdown", async () => {
@@ -232,31 +242,23 @@ describe("RecordBar", () => {
     await waitFor(() => expect(called(backend, "record_stop")).toHaveLength(1));
   });
 
-  it("pauses with Space and never stops on Esc while recording", async () => {
-    const backend = mockBackend({ ...RECORDING, microphone: null });
-    render(<RecordBar />);
-    await screen.findByRole("button", { name: "Pause" });
-    fireEvent.keyDown(window, { key: "Escape" });
-    fireEvent.keyDown(window, { key: " " });
-    await waitFor(() => expect(called(backend, "record_pause")).toHaveLength(1));
-    expect(called(backend, "record_pause")[0].payload).toEqual({ paused: true });
-    expect(called(backend, "record_stop")).toHaveLength(0);
-  });
-
-  it("stops and saves with Enter while recording", async () => {
-    const backend = mockBackend({ ...RECORDING, microphone: null });
-    render(<RecordBar />);
-    await screen.findByRole("button", { name: "Stop" });
-    fireEvent.keyDown(window, { key: "Enter" });
-    await waitFor(() => expect(called(backend, "record_stop")).toHaveLength(1));
-  });
-
-  it("leaves Enter to a focused button", async () => {
-    const backend = mockBackend(RECORDING);
+  it("pauses and resumes with Space and stops with Enter, but never on Esc or on a focused button", async () => {
+    const recording = { ...RECORDING, microphone: null };
+    const backend = mockBackend(recording);
     render(<RecordBar />);
     const pause = await screen.findByRole("button", { name: "Pause" });
+    fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(pause, { key: "Enter" });
+    fireEvent.keyDown(pause, { key: " " });
     expect(called(backend, "record_stop")).toHaveLength(0);
+    expect(called(backend, "record_pause")).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: " " });
+    await act(() => emit(RECORD_BAR_EVENT, { ...recording, pausedAt: Date.now() }));
+    fireEvent.keyDown(window, { key: " " });
+    await waitFor(() => expect(called(backend, "record_pause").map(({ payload }) => payload)).toEqual([{ paused: true }, { paused: false }]));
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => expect(called(backend, "record_stop")).toHaveLength(1));
   });
 
   it("empties the ring as the seconds go", () => {

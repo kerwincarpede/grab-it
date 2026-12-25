@@ -195,6 +195,8 @@ describe("resizeBox", () => {
   it("keeps a ratio from an edge, centred on the other axis", () => {
     expect(resize("e", 100, 0, 2)).toEqual({ x: 100, y: 75, width: 300, height: 150 });
     expect(resize("s", 0, 50, 2)).toEqual({ x: 50, y: 100, width: 300, height: 150 });
+    expect(resize("w", -100, 0, 2)).toEqual({ x: 0, y: 75, width: 300, height: 150 });
+    expect(resize("n", 0, -50, 2)).toEqual({ x: 50, y: 50, width: 300, height: 150 });
     expect(
       resizeBox({ x: 0, y: 0, width: 100, height: 50 }, "e", { x: 900, y: 0 }, { bounds, ratio: 2 }),
     ).toEqual({ x: 0, y: 0, width: 100, height: 50 });

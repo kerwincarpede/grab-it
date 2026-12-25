@@ -98,6 +98,14 @@ describe("tracks", () => {
     expect(parseTracks([{ id: MAIN_TRACK_ID, kind: "video", clips: [a] }], (TRACKS_VERSION - 1) as RecordingEdits["version"])).toBeNull();
   });
 
+  it("puts Video 1 above the sound and Audio 1 last when saved tracks lack them", () => {
+    const video2: Track = { id: "video-2", name: "Video 2", kind: "video", clips: [] };
+    const voice: Track = { id: "audio-9", name: "Voice", kind: "audio", clips: [] };
+    const opened = (tracks: Track[]) => timelineOf({ version: TRACKS_VERSION, tracks }, [a], sound).tracks.map((track) => track.name);
+    expect(opened([video2, voice])).toEqual(["Video 2", "Video 1", "Voice"]);
+    expect(opened([video2])).toEqual(["Video 2", "Video 1", "Audio 1"]);
+  });
+
   it("does not split one half of a linked group when the other track is locked", () => {
     const timeline = lockTrack(defaultTimeline([a, b], sound), FIRST_AUDIO_ID, true);
     expect(canSplitAt(timeline, 1000, a.id)).toBe(false);
@@ -206,6 +214,17 @@ describe("tracks", () => {
     const next = expectTimeline(rippleDelete(timeline, "a"));
     expect(next.main.map((clip) => clip.id)).toEqual(["b"]);
     expect(audio(next)).toEqual([{ id: "b-sound", source: "b.mp4", startMs: 1000, endMs: 3000, atMs: 0, link: "link-b" }]);
+  });
+
+  it("closes up only its own track when it ripple-deletes a clip with no picture", () => {
+    const free = unlinkClips(defaultTimeline([a, b], sound), new Set(["a", "b"]));
+    const next = expectTimeline(rippleDelete(free, "a-sound"));
+    expect(next.main).toBe(free.main);
+    expect(audio(next).map((clip) => [clip.id, clip.atMs])).toEqual([["b-sound", 0]]);
+  });
+
+  it("refuses a cut that would leave no recording to play", () => {
+    expect(cutSpan(defaultTimeline([a], sound), 0, 4000)).toEqual({ refused: "That would remove every clip." });
   });
 
   it("refuses a ripple over an unlinked clip, saying why", () => {

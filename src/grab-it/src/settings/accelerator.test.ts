@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceleratorFromEvent, type KeyPress } from "./accelerator";
+import { acceleratorFromEvent, acceleratorKeys, type KeyPress } from "./accelerator";
 
 function press(code: string, key: string, mods: Partial<KeyPress> = {}): KeyPress {
   return { code, key, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods };
@@ -37,5 +37,20 @@ describe("acceleratorFromEvent", () => {
   it("supports function keys and arrows", () => {
     expect(acceleratorFromEvent(press("F12", "F12", { altKey: true }))).toBe("Alt+F12");
     expect(acceleratorFromEvent(press("ArrowUp", "ArrowUp", { ctrlKey: true }))).toBe("Ctrl+Up");
+    expect(acceleratorFromEvent(press("Numpad5", "5", { altKey: true }))).toBe("Alt+Numpad5");
+  });
+
+  it("names the modifiers as each platform does", () => {
+    const all = press("KeyA", "a", { ctrlKey: true, altKey: true, shiftKey: true, metaKey: true });
+    expect(acceleratorFromEvent(all)).toBe("Ctrl+Alt+Shift+Super+A");
+    expect(acceleratorFromEvent(all, true)).toBe("Ctrl+Option+Shift+Cmd+A");
+  });
+});
+
+describe("acceleratorKeys", () => {
+  it("splits an accelerator into its keys", () => {
+    expect(acceleratorKeys("Ctrl+Shift+PrintScreen")).toEqual(["Ctrl", "Shift", "PrintScreen"]);
+    expect(acceleratorKeys("PrintScreen")).toEqual(["PrintScreen"]);
+    expect(acceleratorKeys("")).toEqual([]);
   });
 });

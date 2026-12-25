@@ -1,7 +1,9 @@
 import { ARROW_STYLES, arrowGeometry } from "./arrowStyles";
 import { describe, expect, it } from "vitest";
-import type { Annotations, Cut } from "./model";
+import { BACKDROP_ASPECTS, type Annotations, type Cut } from "./model";
 import { parseAnnotations, parseBackdrop, parsePointer, serializeAnnotations, SidecarError } from "./sidecar";
+
+const reopen = (annotations: Annotations) => parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(annotations))));
 
 const doc: Annotations = {
   version: 1,
@@ -26,8 +28,7 @@ const doc: Annotations = {
 
 describe("annotations sidecar", () => {
   it("round-trips every shape and the crop through JSON", () => {
-    const json = JSON.stringify(serializeAnnotations(doc));
-    expect(parseAnnotations(JSON.parse(json))).toEqual(doc);
+    expect(reopen(doc)).toEqual(doc);
   });
 
   it("writes the documented {version: 1, shapes: [...]} shape", () => {
@@ -75,7 +76,7 @@ describe("annotations sidecar", () => {
       ],
     });
     expect(parsed.shapes).toEqual([image]);
-    expect(parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(parsed))))).toEqual(parsed);
+    expect(reopen(parsed)).toEqual(parsed);
   });
 
   it("keeps stamps by name and skips one this version does not bundle", () => {
@@ -114,7 +115,7 @@ describe("annotations sidecar", () => {
   it("skips malformed or unknown shapes", () => {
     const parsed = parseAnnotations({
       version: 1,
-      shapes: [doc.shapes[0], { id: "x", type: "sparkle" }, { id: "y", type: "rect", x: "1" }, null],
+      shapes: [doc.shapes[0], { id: "x", type: "sparkle" }, { id: "y", type: "rect", x: "1" }, { ...doc.shapes[0], id: 7 }, null],
       crop: { x: "bad" },
     });
     expect(parsed).toEqual({ version: 1, shapes: [doc.shapes[0]], crop: null });
@@ -128,7 +129,7 @@ describe("annotations sidecar", () => {
       ...(id === "elbow" ? { elbow: { axis: "x" as const, at: 37 } } : {}),
     }));
     const original: Annotations = { version: 1, shapes, crop: null };
-    expect(parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(original))))).toEqual(original);
+    expect(reopen(original)).toEqual(original);
     const reopened = parseAnnotations({
       version: 1,
       shapes: [
@@ -149,7 +150,7 @@ describe("annotations sidecar", () => {
       ],
       crop: null,
     };
-    expect(parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(curved))))).toEqual(curved);
+    expect(reopen(curved)).toEqual(curved);
     expect(parseAnnotations({ version: 1, shapes: [doc.shapes[0]] }).shapes[0]).not.toHaveProperty("control");
   });
 
@@ -183,13 +184,12 @@ describe("annotations sidecar", () => {
       crop: null,
       backdrop: { fill: "ocean", padding: 64, radius: 12, shadow: true },
     };
-    const json = JSON.stringify(serializeAnnotations(styled));
-    expect(parseAnnotations(JSON.parse(json))).toEqual(styled);
+    expect(reopen(styled)).toEqual(styled);
   });
 
   it("round-trips the rotation, flips and scale", () => {
     const turned: Annotations = { ...doc, rotation: 270, flipX: true, flipY: true, scale: 0.5 };
-    expect(parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(turned))))).toEqual(turned);
+    expect(reopen(turned)).toEqual(turned);
   });
 
   it("loads a sidecar from before rotation unchanged, and writes none of it back", () => {
@@ -267,6 +267,7 @@ describe("annotations sidecar", () => {
       image: "/home/me/beach.jpg",
     };
     expect(parseBackdrop(backdrop)).toEqual(backdrop);
+    for (const { aspect } of BACKDROP_ASPECTS) expect(parseBackdrop({ ...backdrop, aspect })).toEqual({ ...backdrop, aspect });
     expect(
       parseBackdrop({
         ...backdrop,
@@ -282,30 +283,16 @@ describe("annotations sidecar", () => {
     expect(parseBackdrop({ ...backdrop, gradient: { from: "#112233", to: "#445566", angle: -90 } })?.gradient?.angle).toBe(270);
   });
 
-  it("keeps the 9:16 shape", () => {
-    const backdrop = { fill: "ocean", padding: 64, radius: 12, shadow: true, aspect: "9:16" };
-    expect(parseBackdrop(backdrop)).toEqual(backdrop);
-  });
-
-  it("keeps balance only when it is on", () => {
+  it("keeps balance only when it is on, and loads a backdrop from before it as it was", () => {
     const backdrop = { fill: "ocean", padding: 64, radius: 12, shadow: true };
+    expect(parseBackdrop(backdrop)).toEqual(backdrop);
     expect(parseBackdrop({ ...backdrop, balance: true })).toEqual({ ...backdrop, balance: true });
     expect(parseBackdrop({ ...backdrop, balance: false })).toEqual(backdrop);
     expect(parseBackdrop({ ...backdrop, balance: "yes" })).toEqual(backdrop);
     const doc: Annotations = { version: 1, shapes: [], crop: null, backdrop: { ...backdrop, balance: true } };
-    expect(parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(doc))))).toEqual(doc);
-  });
-
-  it("loads a backdrop from before the shadow sliders as it was", () => {
-    expect(parseBackdrop({ fill: "ocean", padding: 64, radius: 12, shadow: true })).toEqual({
-      fill: "ocean",
-      padding: 64,
-      radius: 12,
-      shadow: true,
-    });
+    expect(reopen(doc)).toEqual(doc);
   });
 });
-
 
 describe("magnify sidecars", () => {
   const lens = { id: "m", type: "magnify", x: 10, y: 20, width: 100, height: 100,
@@ -384,7 +371,7 @@ describe("cut sidecars", () => {
 
   it("round-trips the cuts in order", () => {
     const value: Annotations = { version: 1, shapes: [], cuts, crop: null };
-    expect(parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(value))))).toEqual(value);
+    expect(reopen(value)).toEqual(value);
   });
 
   it("loads a sidecar from before cuts without any, and writes none back", () => {
@@ -400,7 +387,8 @@ describe("cut sidecars", () => {
     expect(parsed.cuts).toEqual([cuts[0], cuts[2]]);
   });
 
-  it("ignores cuts that are not a list", () => {
+  it("ignores cuts that are not a list, or not cuts at all", () => {
     expect(parseAnnotations({ version: 1, shapes: [], cuts: "yes" })).not.toHaveProperty("cuts");
+    expect(parseAnnotations({ version: 1, shapes: [], cuts: [null, "y", cuts[0]] }).cuts).toEqual([cuts[0]]);
   });
 });

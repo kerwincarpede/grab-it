@@ -1,10 +1,9 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { describe, expect, it, vi } from "vitest";
 import Hub from "./Hub";
 import { keyCaps, shortcutLabel } from "./keys";
-import { routeFromHash } from "../routes";
 import { HUB_ACTIVITY_EVENT, type HubActivity } from "./api";
 import type { Shot_Serialize } from "../app/bindings";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
@@ -36,7 +35,20 @@ function shot(index: number): Shot_Serialize {
   };
 }
 
-function backend({ monitors = 1, shots = 0, activity = { recording: false, steps: false } as HubActivity } = {}) {
+interface Backend {
+  monitors?: number;
+  shots?: number;
+  activity?: HubActivity;
+  failing?: string[];
+}
+
+function backend({ monitors = 1, shots = 0, activity = { recording: false, steps: false }, failing = [] }: Backend = {}) {
+  const failures = failing.map((cmd) => [
+    cmd,
+    () => {
+      throw new Error(`${cmd} failed`);
+    },
+  ]);
   return mockCommands(
     {
       effective_hotkeys: () => ({ allInOne: "Ctrl+Alt+A", region: "Ctrl+Shift+R", window: "Alt+PrintScreen", library: "Ctrl+Shift+L" }),
@@ -48,6 +60,7 @@ function backend({ monitors = 1, shots = 0, activity = { recording: false, steps
       library_thumbnail: () => new ArrayBuffer(0),
       hub_monitors: () => Array.from({ length: monitors }, (_, index) => ({ index, label: `${index + 1}. Display` })),
       hub_activity: () => activity,
+      ...Object.fromEntries(failures),
     },
     { shouldMockEvents: true, otherwise: () => null },
   );
@@ -59,29 +72,64 @@ describe("Hub", () => {
   it("starts each capture by its kind", async () => {
     const calls = backend();
     render(<Hub />);
-    for (const name of [/^Capture region/, /^Capture & record…/, /^Window/, /^Screen/, /^Record/, /^Scrolling capture/, /^Grab text/, /^Pick colour/, /^Step capture/]) {
-      await userEvent.click(screen.getByRole("button", { name }));
+    await screen.findByText("Ctrl+Shift+R");
+    const buttons = screen.getAllByRole("button");
+    const kinds = [
+      ["Capture region", "region"],
+      ["Capture & record…", "allInOne"],
+      ["Window", "window"],
+      ["Screen", "screen"],
+      ["Record", "record"],
+      ["Scrolling capture", "scroll"],
+      ["Grab text", "text"],
+      ["Pick colour", "colour"],
+      ["Step capture", "steps"],
+      ["Repeat last region", "repeat"],
+    ];
+    for (const [name] of kinds) {
+      fireEvent.click(buttons.find((button) => button.textContent?.startsWith(name)) as HTMLElement);
     }
-    await userEvent.click(screen.getByRole("button", { name: "Repeat last region" }));
-    expect(sent(calls, "hub_capture").map((payload) => (payload as { kind: string }).kind)).toEqual([
-      "region",
-      "allInOne",
-      "window",
-      "screen",
-      "record",
-      "scroll",
-      "text",
-      "colour",
-      "steps",
-      "repeat",
-    ]);
+    await waitFor(() => expect(sent(calls, "hub_capture")).toHaveLength(kinds.length));
+    expect(sent(calls, "hub_capture")).toEqual(kinds.map(([, kind]) => ({ kind, delaySeconds: null, monitor: null })));
   });
 
-  it("shows the hotkeys", async () => {
+  it("says why a capture did not start, until it is shown again", async () => {
+    backend({ failing: ["hub_capture"] });
+    render(<Hub />);
+    await screen.findByText("Ctrl+Shift+R");
+    await userEvent.click(screen.getByRole("button", { name: /^Capture region/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("hub_capture failed");
+    await act(() => emit("hub-shown"));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("still captures when nothing it shows can be read", async () => {
+    const calls = backend({ failing: ["library_list", "hub_monitors", "hub_activity", "effective_hotkeys"] });
+    render(<Hub />);
+    await waitFor(() => expect(sent(calls, "hub_activity")).toHaveLength(1));
+    expect(screen.getByText("Your captures will show up here.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Capture region" }));
+    expect(sent(calls, "hub_capture")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("hides on Escape and quits from Quit", async () => {
+    const calls = backend();
+    render(<Hub />);
+    await userEvent.keyboard("{Escape}");
+    expect(sent(calls, "hub_hide")).toHaveLength(1);
+    expect(sent(calls, "hub_quit")).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Quit" }));
+    expect(sent(calls, "hub_quit")).toHaveLength(1);
+  });
+
+  it("shows the hotkeys, no monitor list with one monitor, and where captures will show", async () => {
     backend();
     render(<Hub />);
     expect(await screen.findByText("Ctrl+Shift+R")).toBeInTheDocument();
     expect(screen.getByText("Alt+PrintScreen")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Monitor" })).not.toBeInTheDocument();
+    expect(screen.getByText("Your captures will show up here.")).toBeInTheDocument();
   });
 
   it("keeps region first and activates the chooser by keyboard with its live binding", async () => {
@@ -111,14 +159,6 @@ describe("Hub", () => {
     expect(screen.getByRole("button", { name: "Region in 3 s" })).toHaveFocus();
     await userEvent.keyboard(" ");
     expect(sent(calls, "hub_capture")).toContainEqual({ kind: "region", delaySeconds: 3, monitor: null });
-  });
-
-  it("offers timed captures", async () => {
-    const calls = backend();
-    render(<Hub />);
-    await userEvent.click(screen.getByRole("button", { name: "Timed" }));
-    await userEvent.click(screen.getByRole("button", { name: "Region in 5 s" }));
-    expect(sent(calls, "hub_capture")).toContainEqual({ kind: "region", delaySeconds: 5, monitor: null });
   });
 
   it("offers each monitor when there are several", async () => {
@@ -160,13 +200,6 @@ describe("Hub", () => {
     }
   });
 
-  it("leaves the monitor list out with one monitor", async () => {
-    backend({ monitors: 1 });
-    render(<Hub />);
-    await screen.findByText("Ctrl+Shift+R");
-    expect(screen.queryByRole("button", { name: "Monitor" })).not.toBeInTheDocument();
-  });
-
   it("opens the Grab-it window and Settings", async () => {
     const calls = backend();
     render(<Hub />);
@@ -176,7 +209,13 @@ describe("Hub", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open Grab-it" }));
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(screen.getByRole("button", { name: "Shortcuts" }));
-    expect(sent(calls, "hub_open")).toEqual([{ view: "library" }, { view: "settings" }, { view: "welcome" }]);
+    await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(sent(calls, "hub_open").map((payload) => (payload as { view: string }).view)).toEqual([
+      "library",
+      "settings",
+      "welcome",
+      "library",
+    ]);
   });
 
   it("shows the latest captures and opens one in the editor", async () => {
@@ -186,26 +225,15 @@ describe("Hub", () => {
     expect(sent(calls, "library_open")).toEqual([{ id: 2 }]);
   });
 
-  it("says where captures will show before there are any", async () => {
-    backend();
+  it.each([
+    { stop: "Stop recording", kind: "record", activity: { recording: true, steps: false }, other: /^Step capture/ },
+    { stop: "Stop step capture", kind: "steps", activity: { recording: false, steps: true }, other: /^Record/ },
+  ])("says $stop while it runs, and stops it", async ({ stop, kind, activity, other }) => {
+    const calls = backend({ activity });
     render(<Hub />);
-    expect(await screen.findByText("Your captures will show up here.")).toBeInTheDocument();
-  });
-
-  it("says Stop recording while a recording runs, and stops it", async () => {
-    const calls = backend({ activity: { recording: true, steps: false } });
-    render(<Hub />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop recording" }));
-    expect(screen.getByRole("button", { name: /^Step capture/ })).toBeInTheDocument();
-    expect(sent(calls, "hub_capture")).toContainEqual({ kind: "record", delaySeconds: null, monitor: null });
-  });
-
-  it("says Stop step capture while a step capture runs, and stops it", async () => {
-    const calls = backend({ activity: { recording: false, steps: true } });
-    render(<Hub />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop step capture" }));
-    expect(screen.getByRole("button", { name: /^Record/ })).toBeInTheDocument();
-    expect(sent(calls, "hub_capture")).toContainEqual({ kind: "steps", delaySeconds: null, monitor: null });
+    await userEvent.click(await screen.findByRole("button", { name: stop }));
+    expect(screen.getByRole("button", { name: other })).toBeInTheDocument();
+    expect(sent(calls, "hub_capture")).toEqual([{ kind, delaySeconds: null, monitor: null }]);
   });
 
   it("updates as a recording starts and stops while it is open", async () => {
@@ -228,10 +256,6 @@ describe("Hub", () => {
     expect(sent(calls, "hub_activity")).toHaveLength(1);
     await act(() => emit("hub-shown"));
     await waitFor(() => expect(sent(calls, "hub_activity")).toHaveLength(2));
-  });
-
-  it("is the hub route", () => {
-    expect(routeFromHash("#/hub")).toBe("hub");
   });
 });
 

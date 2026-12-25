@@ -32,10 +32,10 @@ impl<R: Runtime, M: Manager<R>> E2eBrowserArgs for WebviewWindowBuilder<'_, R, M
     }
 }
 
-#[cfg(all(feature = "e2e", any(target_os = "windows", test)))]
+#[cfg(any(all(feature = "e2e", target_os = "windows"), test))]
 const WRY_DISABLED_FEATURES: &str = "msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
-#[cfg(all(feature = "e2e", any(target_os = "windows", test)))]
+#[cfg(any(all(feature = "e2e", target_os = "windows"), test))]
 fn with_wry_browser_args(args: &str) -> String {
     const SWITCH: &str = "--disable-features=";
     let mut features: Vec<&str> = Vec::new();
@@ -543,7 +543,6 @@ mod tests {
         assert!(eased_zoom(1.2, 1.1, 0.5) < 1.2 && eased_zoom(1.2, 1.1, 0.5) > 1.1);
     }
 
-    #[cfg(feature = "e2e")]
     #[test]
     fn msedgedriver_browser_args_keep_the_features_wry_turns_off() {
         use super::with_wry_browser_args;

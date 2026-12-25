@@ -2144,7 +2144,10 @@ At least one output file must be specified";
             let _ = stream.read(&mut request);
             let _ = stream.write_all(reply);
             let _ = stream.flush();
-            thread::sleep(Duration::from_secs(5));
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let _ = stream.read(&mut request);
         });
         (url, server)
     }

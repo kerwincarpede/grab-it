@@ -163,6 +163,18 @@ impl Harness {
         self.ok("get_settings", json!({}))
     }
 
+    fn open_recording(&self, source: &str) -> PathBuf {
+        let recordings = self.default_save_folder().join(RECORDINGS_DIR);
+        let video = recordings.join(source);
+        fs::create_dir_all(video.parent().unwrap()).unwrap();
+        fs::write(&video, b"video bytes").unwrap();
+        self.app
+            .state::<crate::recording_editor::RecordingEditorState>()
+            .register(LABEL, &video, &recordings)
+            .unwrap();
+        video
+    }
+
     fn library_total(&self) -> u32 {
         self.app
             .state::<LibraryState>()
@@ -371,16 +383,8 @@ fn recording_editor_uses_the_opened_recordings_root_for_streams_and_sources() {
 
 #[test]
 fn recording_pauses_takes_a_threshold_within_its_range() {
-    use crate::recording_editor::RecordingEditorState;
     let h = Harness::new();
-    let recordings = h.default_save_folder().join(RECORDINGS_DIR);
-    let own = recordings.join("2026-03").join("talk.mp4");
-    fs::create_dir_all(own.parent().unwrap()).unwrap();
-    fs::write(&own, b"video bytes").unwrap();
-    h.app
-        .state::<RecordingEditorState>()
-        .register(LABEL, &own, &recordings)
-        .unwrap();
+    h.open_recording("2026-03/talk.mp4");
 
     assert_invalid_arg(
         &h.err(
@@ -477,20 +481,12 @@ fn recording_transcript_reads_the_sidecar_of_a_source_in_the_recordings_folder()
 
 #[test]
 fn recording_transcribe_refuses_sources_it_cannot_resolve() {
-    use crate::recording_editor::RecordingEditorState;
     let h = Harness::new();
     assert_eq!(
         h.err("recording_transcribe", json!({ "source": "talk.mp4" })),
         "this window is not an editor"
     );
-    let recordings = h.default_save_folder().join(RECORDINGS_DIR);
-    let own = recordings.join("2026-03").join("talk.mp4");
-    fs::create_dir_all(own.parent().unwrap()).unwrap();
-    fs::write(&own, b"video bytes").unwrap();
-    h.app
-        .state::<RecordingEditorState>()
-        .register(LABEL, &own, &recordings)
-        .unwrap();
+    h.open_recording("2026-03/talk.mp4");
     let outside = h.default_save_folder().join("outside.mp4");
     fs::write(&outside, b"video bytes").unwrap();
     assert_eq!(
@@ -523,12 +519,7 @@ fn recording_transcribe_refuses_sources_it_cannot_resolve() {
 
 #[test]
 fn recording_save_subtitles_writes_srt_or_webvtt_by_extension_from_an_editor() {
-    use crate::recording_editor::RecordingEditorState;
     let h = Harness::new();
-    let recordings = h.default_save_folder().join(RECORDINGS_DIR);
-    let own = recordings.join("2026-03").join("talk.mp4");
-    fs::create_dir_all(own.parent().unwrap()).unwrap();
-    fs::write(&own, b"video bytes").unwrap();
     let out = h.default_save_folder();
     let cues = json!([{ "startMs": 1500, "endMs": 2500, "text": "Hello" }]);
 
@@ -539,10 +530,7 @@ fn recording_save_subtitles_writes_srt_or_webvtt_by_extension_from_an_editor() {
         )
         .is_empty()
     );
-    h.app
-        .state::<RecordingEditorState>()
-        .register(LABEL, &own, &recordings)
-        .unwrap();
+    h.open_recording("2026-03/talk.mp4");
 
     assert_eq!(
         h.ok(
@@ -586,6 +574,100 @@ fn recording_save_subtitles_writes_srt_or_webvtt_by_extension_from_an_editor() {
         "recording_save_subtitles",
         "cues",
     );
+}
+
+#[test]
+fn recording_save_edits_keeps_the_edits_beside_the_video() {
+    let h = Harness::new();
+    let edits = json!({ "version": 1, "trim": { "startMs": 1000, "endMs": 4000 } });
+    assert_eq!(
+        h.err("recording_save_edits", json!({ "edits": edits })),
+        "this window is not an editor"
+    );
+
+    let video = h.open_recording("2026-03/talk.mp4");
+    assert_eq!(h.ok("recording_info", json!({}))["edits"], Value::Null);
+    h.ok("recording_save_edits", json!({ "edits": edits }));
+    assert_eq!(h.ok("recording_info", json!({}))["edits"], edits);
+
+    assert_eq!(
+        h.err(
+            "recording_save_edits",
+            json!({ "edits": { "version": 99 } })
+        ),
+        "unsupported edits version 99"
+    );
+    assert_eq!(h.ok("recording_info", json!({}))["edits"], edits);
+    assert_eq!(fs::read(&video).unwrap(), b"video bytes");
+}
+
+#[test]
+fn a_guide_is_read_reordered_and_exported() {
+    use base64::prelude::{BASE64_STANDARD, Engine};
+    let h = Harness::new();
+    assert_eq!(h.err("guide_info", json!({})), "no guide is open");
+
+    let folder = h.default_save_folder();
+    let captures = ["a.png", "b.png"].map(|name| {
+        seed_capture(&folder, name);
+        format!("{ORIGINALS_DIR}/{name}")
+    });
+    for (index, capture) in captures.iter().enumerate() {
+        let badge = crate::steps::step_annotations(4.0, 3.0, 2.0, index + 1);
+        crate::editor::write_annotations(&folder.join(capture), &badge).unwrap();
+    }
+    let step = |capture: &str, description: &str| json!({ "capture": capture, "description": description });
+    let guide = folder.join("guides").join("Setup.guide.json");
+    fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let steps = json!([
+        step(&captures[0], "Open the menu"),
+        step(&captures[1], "Click Save"),
+        step("originals/gone.png", "Close"),
+    ]);
+    fs::write(&guide, json!({ "version": 1, "steps": steps }).to_string()).unwrap();
+    crate::steps::show_guide(h.app.handle(), &guide).unwrap();
+
+    let info = h.ok("guide_info", json!({}));
+    assert_eq!(info["title"], "Setup");
+    assert_eq!(info["steps"][1]["description"], "Click Save");
+    assert_eq!(info["steps"][1]["annotations"]["shapes"][0]["number"], 2);
+    assert_eq!(info["steps"][1]["exists"], true);
+    assert_eq!(info["steps"][2]["exists"], false);
+    assert_eq!(info["steps"][2]["annotations"], Value::Null);
+
+    let png = h.bytes("guide_image", json!({ "capture": captures[0] }));
+    assert_eq!(png, fs::read(folder.join(&captures[0])).unwrap());
+    assert_eq!(
+        h.err("guide_image", json!({ "capture": "../secret.png" })),
+        "`../secret.png` is not a capture in the save folder"
+    );
+
+    h.ok(
+        "guide_save",
+        json!({ "steps": [step(&captures[1], "Click Save"), step(&captures[0], "Open the menu")] }),
+    );
+    let info = h.ok("guide_info", json!({}));
+    assert_eq!(info["steps"].as_array().unwrap().len(), 2);
+    for (index, capture) in [&captures[1], &captures[0]].into_iter().enumerate() {
+        assert_eq!(info["steps"][index]["capture"], json!(capture));
+        assert_eq!(
+            info["steps"][index]["annotations"]["shapes"][0]["number"],
+            index + 1
+        );
+    }
+
+    let export = |format: &str, png: &str, to: &Path| json!({ "format": format, "path": to, "steps": [{ "description": "Click Save", "png": png }] });
+    let html = h.dir.path().join("setup.html");
+    let image = BASE64_STANDARD.encode(&png);
+    h.ok("guide_export", export("html", &image, &html));
+    let written = fs::read_to_string(&html).unwrap();
+    assert!(written.contains("Setup") && written.contains("Click Save"));
+    let bad = h.dir.path().join("bad.html");
+    assert!(
+        h.err("guide_export", export("html", "not base64!", &bad))
+            .contains("a step's image is not valid")
+    );
+    assert!(!bad.exists());
 }
 
 #[test]

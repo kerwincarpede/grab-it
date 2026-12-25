@@ -23,7 +23,10 @@ These apply to `src/grab-it/src/`: React, strict TypeScript and Vite.
 
 ## Tests
 
-- Vitest with Testing Library, in `*.test.ts(x)` files beside the code.
+- Vitest with Testing Library, in files beside the code. `*.test.ts` runs in Node, which starts far faster, so pure logic goes there. `*.test.tsx` and `*.dom.test.ts` run in jsdom, for tests that need `window` or `document` (`mockCommands` does).
+- The Node files share one module registry (`isolate: false`), so a test puts back any module state it changes.
+- Never wait in real time. Where the page debounces, polls or fades, call `fakeTimersInEachTest()` (`src/test/fakeTimers.ts`): `waitFor` and `findBy` then move the clock, and `pass(ms)` lets time go by to check that something does not happen. With `userEvent`, use `userEvent.setup({ advanceTimers: vi.advanceTimersByTime })`.
+- Rendering a window costs more than checking it. Check the facts that share a setup in one test, and put near-identical cases in an `it.each` table.
 - Fake the backend with `mockCommands` (`src/test/mockCommands.ts`), which types each handler by its Rust command. Assert on the commands and payloads the page sends.
 - Test what a user does and sees (role, label, text), not component internals.
 - `npm run lint` must pass with no `any` and no disabled rules.

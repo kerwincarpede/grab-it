@@ -32,4 +32,17 @@ describe("chooseExportFile", () => {
     expect(await chooseExportFile("result.png", {})).toBeNull();
     expect(calls.some(({ cmd }) => cmd === "set_last_export_folder")).toBe(false);
   });
+
+  it("still exports when the folder cannot be remembered", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mockCommands({}, {
+      otherwise: (cmd) => {
+        if (cmd === "get_settings") return { saveFolder: "/captures" };
+        if (cmd === "plugin:dialog|save") return "/new/result.png";
+        throw new Error("disk full");
+      },
+    });
+    expect(await chooseExportFile("result.png", {})).toBe("/new/result.png");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
 });

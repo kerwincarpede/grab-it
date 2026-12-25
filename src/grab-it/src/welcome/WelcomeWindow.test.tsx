@@ -1,11 +1,12 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { acceleratorKeys } from "../settings/accelerator";
 import type { PermissionStatus } from "../app/bindings";
 import { DEFAULT_AI_PREFERENCES, type AiPreferences } from "../settings/api";
-import { mockCommands } from "../test/mockCommands";
+import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
+import { mockCommands, type CommandCall } from "../test/mockCommands";
 import { testSettings } from "../test/settingsFixture";
+import { POLL_MS } from "./PermissionsPage";
 import WelcomeWindow from "./WelcomeWindow";
 
 const aiEvents = vi.hoisted(() => ({ listeners: new Set<() => void>() }));
@@ -16,17 +17,7 @@ vi.mock("../library/api", () => ({
   },
 }));
 
-const HOTKEYS = {
-  allInOne: "Ctrl+Alt+PrintScreen",
-  region: "PrintScreen",
-  window: "Alt+PrintScreen",
-  screen: "Ctrl+PrintScreen",
-  text: "Shift+PrintScreen",
-  colour: "Ctrl+Shift+PrintScreen",
-  library: "Alt+Shift+PrintScreen",
-  steps: "Ctrl+Alt+Shift+PrintScreen",
-  scroll: "",
-};
+const HOTKEYS = testSettings().hotkeys;
 
 const NOTHING_ASKED: PermissionStatus = {
   screenRecording: "notAsked",
@@ -64,6 +55,7 @@ function mockBackend(
     permissions?: PermissionStatus;
     failPermissions?: boolean;
     afterAllowAll?: PermissionStatus;
+    fail?: Record<string, string>;
     printScreen?: { on: boolean; staysOn?: boolean; failFix?: string };
   } = {},
 ) {
@@ -74,6 +66,8 @@ function mockBackend(
         return options.permissions ?? ALL_ALLOWED;
       },
       permission_request_all: () => {
+        const why = options.fail?.permission_request_all;
+        if (why) throw why;
         if (options.afterAllowAll) options.permissions = options.afterAllowAll;
         return options.permissions ?? ALL_ALLOWED;
       },
@@ -101,9 +95,18 @@ function mockBackend(
       },
       printscreen_open_settings: () => null,
     },
-    { shouldMockEvents: true, otherwise: () => null },
+    {
+      shouldMockEvents: true,
+      otherwise: (cmd) => {
+        const why = options.fail?.[cmd];
+        if (why) throw why;
+        return null;
+      },
+    },
   );
 }
+
+const commands = (calls: CommandCall[]) => calls.map((call) => call.cmd);
 
 describe("WelcomeWindow", () => {
   it("lists what each hotkey does with the user's own keys", async () => {
@@ -132,39 +135,24 @@ describe("WelcomeWindow", () => {
     expect(calls.filter((call) => call.cmd === "hub_capture").map((call) => (call.payload as { kind: string }).kind)).toEqual(["scroll"]);
   });
 
-  it("mentions AI descriptions only while Claude Code describes captures", async () => {
-    mockBackend({ ai: { enabled: true, provider: "claudeCode" } });
-    const { unmount } = render(<WelcomeWindow />);
-    expect(await screen.findByText(/Claude Code describes each new capture/)).toBeInTheDocument();
-    unmount();
-
-    for (const ai of [
-      { enabled: false, provider: "claudeCode" },
-      { enabled: true, provider: "claudeCode", automaticDescriptions: false },
-      { enabled: true, provider: null },
-      undefined,
-    ] as (Partial<AiPreferences> | undefined)[]) {
-      mockBackend({ ai });
-      const view = render(<WelcomeWindow />);
-      await screen.findByLabelText("Shift+PrintScreen");
-      expect(screen.queryByText(/Claude Code describes/)).not.toBeInTheDocument();
-      expect(screen.getByText(/Optional and off until you choose a provider in Settings/)).toBeInTheDocument();
-      view.unmount();
-    }
-  });
-
-  it("swaps in the Claude Code tip when describing turns on after it opened", async () => {
-    const options: { ai?: object } = {};
+  it.each<[string, Partial<AiPreferences>]>([
+    ["AI is off", { enabled: false, provider: "claudeCode" }],
+    ["the provider describes nothing", { enabled: true, provider: "claudeCode", automaticDescriptions: false }],
+    ["an endpoint describes captures", { enabled: true, provider: null }],
+  ])("says AI is optional while %s, until Claude Code describes captures", async (_, ai) => {
+    const options = { ai };
     mockBackend(options);
     render(<WelcomeWindow />);
     await screen.findByLabelText("Shift+PrintScreen");
     expect(screen.queryByText(/Claude Code describes/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Optional and off until you choose a provider in Settings/)).toBeInTheDocument();
 
     options.ai = { enabled: true, provider: "claudeCode" };
     await act(async () => {
       for (const listener of aiEvents.listeners) listener();
     });
     expect(await screen.findByText(/Claude Code describes each new capture/)).toBeInTheDocument();
+    expect(screen.queryByText(/Optional and off/)).not.toBeInTheDocument();
   });
 
   describe("the Dock line", () => {
@@ -187,7 +175,7 @@ describe("WelcomeWindow", () => {
       const calls = mockBackend({ showInDock });
       render(<WelcomeWindow />);
       await screen.findByLabelText("Shift+PrintScreen");
-      await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("get_settings"));
+      await waitFor(() => expect(commands(calls)).toContain("get_settings"));
       expect(screen.queryByText(DOCK_LINE)).not.toBeInTheDocument();
     });
   });
@@ -195,7 +183,7 @@ describe("WelcomeWindow", () => {
   it("still explains itself when the hotkeys cannot be read", async () => {
     const calls = mockBackend({ failSettings: true });
     render(<WelcomeWindow />);
-    await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("get_settings"));
+    await waitFor(() => expect(commands(calls)).toContain("get_settings"));
     expect(await screen.findByText("Capture a region")).toBeInTheDocument();
     expect(screen.getByText("Quick Access")).toBeInTheDocument();
   });
@@ -226,7 +214,7 @@ describe("WelcomeWindow's PrintScreen notice", () => {
     const calls = mockBackend();
     render(<WelcomeWindow />);
     await screen.findByRole("heading", { name: "Welcome to Grab-it" });
-    await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("printscreen_conflict"));
+    await waitFor(() => expect(commands(calls)).toContain("printscreen_conflict"));
     expect(screen.queryByRole("heading", { name: NOTICE })).not.toBeInTheDocument();
   });
 
@@ -237,7 +225,7 @@ describe("WelcomeWindow's PrintScreen notice", () => {
     expect(screen.getByText(/choose another hotkey instead of PrintScreen in Settings\./)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Use PrintScreen for Grab-it" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: NOTICE })).not.toBeInTheDocument());
-    expect(calls.map((call) => call.cmd)).toContain("printscreen_fix");
+    expect(commands(calls)).toContain("printscreen_fix");
   });
 
   it("says so when Windows still has the setting on", async () => {
@@ -259,7 +247,7 @@ describe("WelcomeWindow's PrintScreen notice", () => {
     const calls = mockBackend({ printScreen: { on: true } });
     render(<WelcomeWindow />);
     await userEvent.click(await screen.findByRole("button", { name: "Open Windows settings" }));
-    await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("printscreen_open_settings"));
+    await waitFor(() => expect(commands(calls)).toContain("printscreen_open_settings"));
     await waitFor(() => expect(calls.filter((call) => call.cmd === "printscreen_conflict")).toHaveLength(2));
     expect(screen.getByRole("heading", { name: NOTICE })).toBeInTheDocument();
   });
@@ -283,7 +271,7 @@ describe("WelcomeWindow's Permissions page", () => {
     render(<WelcomeWindow />);
     expect(await screen.findByRole("heading", { name: "Welcome to Grab-it" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Set up Grab-it" })).not.toBeInTheDocument();
-    expect(calls.map((call) => call.cmd)).not.toContain("permission_finish");
+    expect(commands(calls)).not.toContain("permission_finish");
   });
 
   it("opens on the hotkeys when the status cannot be read", async () => {
@@ -296,8 +284,8 @@ describe("WelcomeWindow's Permissions page", () => {
     const calls = mockBackend({ permissions: { ...ALL_ALLOWED, inputMonitoring: "off", camera: "off", resume: true } });
     render(<WelcomeWindow />);
     expect(await screen.findByRole("heading", { name: "Welcome to Grab-it" })).toBeInTheDocument();
-    await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("permission_finish"));
-    expect(calls.map((call) => call.cmd)).toContain("permission_prime_capture");
+    await waitFor(() => expect(commands(calls)).toContain("permission_finish"));
+    expect(commands(calls)).toContain("permission_prime_capture");
   });
 
   it("makes no throwaway capture unless setup resumes with nothing missing", async () => {
@@ -305,7 +293,7 @@ describe("WelcomeWindow's Permissions page", () => {
       const calls = mockBackend({ permissions });
       const view = render(<WelcomeWindow />);
       await screen.findByRole("heading", { name: /Welcome to Grab-it|Set up Grab-it/ });
-      expect(calls.map((call) => call.cmd)).not.toContain("permission_prime_capture");
+      expect(commands(calls)).not.toContain("permission_prime_capture");
       view.unmount();
     }
   });
@@ -338,7 +326,7 @@ describe("WelcomeWindow's Permissions page", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Allow all" }));
 
     const restart = await screen.findByRole("button", { name: "Restart Grab-it" });
-    expect(calls.map((call) => call.cmd)).toContain("permission_request_all");
+    expect(commands(calls)).toContain("permission_request_all");
     for (const title of ["Screen Recording", "Input Monitoring"]) {
       expect(within(row(title)).getByText("Turn on in System Settings")).toBeInTheDocument();
     }
@@ -356,8 +344,8 @@ describe("WelcomeWindow's Permissions page", () => {
     );
 
     await userEvent.click(restart);
-    await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("permission_restart"));
-    expect(calls.map((call) => call.cmd)).not.toContain("permission_finish");
+    await waitFor(() => expect(commands(calls)).toContain("permission_restart"));
+    expect(commands(calls)).not.toContain("permission_finish");
   });
 
   it("still offers Restart Grab-it when reopened after Allow all", async () => {
@@ -375,8 +363,8 @@ describe("WelcomeWindow's Permissions page", () => {
     expect(within(row("Screen Recording")).getByText("Turn on in System Settings")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
     await userEvent.click(restart);
-    await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("permission_restart"));
-    expect(calls.map((call) => call.cmd)).not.toContain("permission_finish");
+    await waitFor(() => expect(commands(calls)).toContain("permission_restart"));
+    expect(commands(calls)).not.toContain("permission_finish");
   });
 
   it("offers Continue once Allow all leaves nothing waiting for a restart", async () => {
@@ -389,7 +377,7 @@ describe("WelcomeWindow's Permissions page", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("heading", { name: "Welcome to Grab-it" })).toBeInTheDocument();
-    expect(calls.map((call) => call.cmd)).toContain("permission_finish");
+    expect(commands(calls)).toContain("permission_finish");
   });
 
   it("shows a declined permission as off with a way to System Settings", async () => {
@@ -412,51 +400,48 @@ describe("WelcomeWindow's Permissions page", () => {
     expect(await screen.findByRole("button", { name: "Restart Grab-it" })).toBeInTheDocument();
   });
 
-  it("Skip for now finishes setup and goes to the hotkeys", async () => {
-    const calls = mockBackend({ permissions: NOTHING_ASKED });
+  it.each([
+    ["finishes setup", {}],
+    ["still goes on when that cannot be saved", { permission_finish: "disk full" }],
+  ])("Skip for now goes to the hotkeys and %s", async (_, fail) => {
+    const calls = mockBackend({ permissions: NOTHING_ASKED, fail });
     render(<WelcomeWindow />);
     await userEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
     expect(await screen.findByRole("heading", { name: "Welcome to Grab-it" })).toBeInTheDocument();
-    expect(calls.map((call) => call.cmd)).toContain("permission_finish");
-    expect(calls.map((call) => call.cmd)).not.toContain("permission_request_all");
+    expect(commands(calls)).toContain("permission_finish");
+    expect(commands(calls)).not.toContain("permission_request_all");
   });
 
-  it("follows answers as they arrive by polling the status", async () => {
-    const options = { permissions: { ...NOTHING_ASKED } as PermissionStatus };
-    const calls = mockBackend(options);
-    render(<WelcomeWindow />);
-    await screen.findByRole("heading", { name: "Set up Grab-it" });
+  describe("while it is open", () => {
+    fakeTimersInEachTest();
 
-    options.permissions = { ...NOTHING_ASKED, microphone: "allowed" };
-    await waitFor(() => expect(within(row("Microphone")).getByText("Allowed")).toBeInTheDocument(), {
-      timeout: 3000,
+    it("follows answers as they arrive by polling the status", async () => {
+      const options = { permissions: { ...NOTHING_ASKED } as PermissionStatus };
+      mockBackend(options);
+      render(<WelcomeWindow />);
+      await screen.findByRole("heading", { name: "Set up Grab-it" });
+
+      options.permissions = { ...NOTHING_ASKED, microphone: "allowed" };
+      expect(within(row("Microphone")).queryByText("Allowed")).not.toBeInTheDocument();
+      await pass(POLL_MS);
+      expect(within(row("Microphone")).getByText("Allowed")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Allow all" })).toBeInTheDocument();
+
+      options.permissions = { ...WAITING_FOR_RESTART, askedThisLaunch: true };
+      await pass(POLL_MS);
+      expect(screen.getByRole("button", { name: "Restart Grab-it" })).toBeInTheDocument();
     });
-    expect(calls.filter((call) => call.cmd === "permission_status").length).toBeGreaterThan(1);
   });
 
-  it("says so when Grab-it cannot restart", async () => {
-    mockCommands(
-      {
-        permission_status: () => WAITING_FOR_RESTART,
-        permission_request_all: () => WAITING_FOR_RESTART,
-        permission_restart: () => {
-          throw "could not restart";
-        },
-      },
-      { shouldMockEvents: true, otherwise: () => null },
-    );
+  it.each([
+    ["ask macOS for them", "permission_request_all", NOTHING_ASKED, ["Allow all"]],
+    ["open System Settings", "permission_open_settings", WAITING_FOR_RESTART, ["Open System Settings for Camera"]],
+    ["restart", "permission_restart", WAITING_FOR_RESTART, ["Open System Settings for Screen Recording", "Restart Grab-it"]],
+  ])("says why Grab-it cannot %s", async (_, command, permissions, buttons) => {
+    mockBackend({ permissions: { ...permissions, camera: "off" }, fail: { [command]: "macOS said no" } });
     render(<WelcomeWindow />);
-    await screen.findByRole("heading", { name: "Set up Grab-it" });
-    await userEvent.click(within(row("Screen Recording")).getByRole("button", { name: /Open System Settings for/ }));
-    await userEvent.click(await screen.findByRole("button", { name: "Restart Grab-it" }));
-    expect(await screen.findByText("could not restart")).toBeInTheDocument();
-  });
-});
-
-describe("acceleratorKeys", () => {
-  it("splits an accelerator into its keys", () => {
-    expect(acceleratorKeys("Ctrl+Shift+PrintScreen")).toEqual(["Ctrl", "Shift", "PrintScreen"]);
-    expect(acceleratorKeys("PrintScreen")).toEqual(["PrintScreen"]);
-    expect(acceleratorKeys("")).toEqual([]);
+    for (const name of buttons) await userEvent.click(await screen.findByRole("button", { name }));
+    expect(await screen.findByText("macOS said no")).toHaveAttribute("role", "status");
+    expect(screen.getByRole("heading", { name: "Set up Grab-it" })).toBeInTheDocument();
   });
 });

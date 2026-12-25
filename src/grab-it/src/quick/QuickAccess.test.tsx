@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import QuickAccess from "./QuickAccess";
 import {
   codeFormats,
@@ -16,7 +16,14 @@ import {
   type QuickItem,
 } from "./api";
 import { LIBRARY_CHANGED_EVENT, type ShotText } from "../library/api";
+import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
+
+fakeTimersInEachTest();
+let user: UserEvent;
+beforeEach(() => {
+  user = userEvent.setup({ delay: null });
+});
 
 const CAPTURE: QuickItem = {
   kind: "capture",
@@ -27,9 +34,28 @@ const CAPTURE: QuickItem = {
   copied: true,
 };
 
+const COLOUR: QuickItem = { kind: "colour", hex: "#EF4444", rgb: "rgb(239, 68, 68)" };
+const MP4 = {
+  kind: "recorded",
+  path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.mp4",
+  fileName: "Grab-it 2026-03-07 09-05-01.mp4",
+  durationMs: 70_000,
+  bytes: 5_242_880,
+  format: "mp4",
+} satisfies QuickItem;
+const GIF = {
+  kind: "recorded",
+  path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.gif",
+  fileName: "Grab-it 2026-03-07 09-05-01.gif",
+  durationMs: 6100,
+  bytes: 720_815,
+  format: "gif",
+} satisfies QuickItem;
+
 interface Backend {
   calls: CommandCall[];
   failAction?: string;
+  failCopyText?: string;
   drag?: Promise<void>;
   failDrag?: string;
   text?: ShotText;
@@ -58,6 +84,7 @@ function mockBackend(item: QuickItem | null, options: Partial<Backend> = {}): Ba
         return backend.text;
       },
       library_copy_text: () => {
+        if (backend.failCopyText) throw backend.failCopyText;
         if (backend.text?.state !== "read") throw new Error("no text read");
         return backend.text.text;
       },
@@ -76,10 +103,6 @@ const actionCalls = (backend: Backend) =>
     .map((call) => call.payload as { action: string; generation: number });
 const actions = (backend: Backend) => actionCalls(backend).map((call) => call.action);
 
-afterEach(() => {
-  vi.useRealTimers();
-});
-
 describe("QuickAccess", () => {
   it("shows a capture with its size, that it was copied, and its actions", async () => {
     mockBackend(CAPTURE);
@@ -96,77 +119,51 @@ describe("QuickAccess", () => {
     expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
   });
 
-  it("does not claim a copy that did not happen", async () => {
-    mockBackend({ ...CAPTURE, copied: false });
-    render(<QuickAccess />);
-    await screen.findByRole("toolbar", { name: "Capture actions" });
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  });
-
   it.each([
-    ["Copy", "copy"],
     ["Annotate", "edit"],
     ["Pin", "pin"],
     ["Show in folder", "reveal"],
     ["Delete", "delete"],
-    ["Dismiss", "close"],
-  ])("%s runs the %s action", async (name, action) => {
-    const backend = mockBackend({ ...CAPTURE, copied: false });
-    render(<QuickAccess />);
-    const toolbar = await screen.findByRole("toolbar", { name: "Capture actions" });
-    const button =
-      name === "Dismiss"
-        ? screen.getByRole("button", { name })
-        : Array.from(toolbar.querySelectorAll("button")).find(
-            (candidate) => candidate.textContent === name || candidate.getAttribute("aria-label") === name,
-          );
-    expect(button).toBeDefined();
-
-    await userEvent.click(button as HTMLElement);
-
-    await waitFor(() => expect(actions(backend)).toEqual([action]));
-  });
-
-  it("says which card an action was clicked on", async () => {
+  ])("%s runs the %s action on the card it was clicked on", async (name, action) => {
     const backend = mockBackend(CAPTURE);
     render(<QuickAccess />);
-    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(actionCalls(backend)).toEqual([{ action: "delete", generation: 7 }]));
+    await user.click(await screen.findByRole("button", { name }));
+    await waitFor(() => expect(actionCalls(backend)).toEqual([{ action, generation: 7 }]));
   });
 
   it("runs Pin once however fast it is clicked", async () => {
     const backend = mockBackend(CAPTURE);
     render(<QuickAccess />);
-    const toolbar = await screen.findByRole("toolbar", { name: "Capture actions" });
-    const pin = Array.from(toolbar.querySelectorAll("button")).find((button) => button.textContent === "Pin");
-    await userEvent.dblClick(pin as HTMLElement);
-    await waitFor(() => expect(actions(backend)).toEqual(["pin"]));
+    await user.dblClick(await screen.findByRole("button", { name: "Pin" }));
+    await pass(0);
+    expect(actions(backend)).toEqual(["pin"]);
   });
 
-  it("lets Copy be repeated", async () => {
+  it("says Copied only once Copy is clicked when nothing was copied, and copies again", async () => {
     const backend = mockBackend({ ...CAPTURE, copied: false });
     render(<QuickAccess />);
-    const toolbar = await screen.findByRole("toolbar", { name: "Capture actions" });
-    const copy = toolbar.querySelector("button") as HTMLElement;
-    await userEvent.click(copy);
-    await userEvent.click(copy);
+    const copy = await screen.findByRole("button", { name: "Copy" });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await user.click(copy);
+    expect(await screen.findByRole("status")).toHaveTextContent("Copied");
+    await user.click(copy);
     await waitFor(() => expect(actions(backend)).toEqual(["copy", "copy"]));
   });
 
-  it("confirms a copy made from the card", async () => {
-    mockBackend({ ...CAPTURE, copied: false });
+  it("shows why an action failed, and keeps the card for another try", async () => {
+    const backend = mockBackend(CAPTURE, { failAction: "could not open the editor: busy" });
     render(<QuickAccess />);
-    const toolbar = await screen.findByRole("toolbar", { name: "Capture actions" });
-    await userEvent.click(toolbar.querySelector("button") as HTMLElement);
-    expect(await screen.findByRole("status")).toHaveTextContent("Copied");
-  });
+    const preview = await screen.findByRole("button", { name: `Annotate ${CAPTURE.fileName}` });
+    await user.click(preview);
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not open the editor: busy");
+    await user.unhover(screen.getByTestId("quick"));
+    await pass(60_000);
+    expect(actions(backend)).toEqual(["edit"]);
 
-  it("shows why an action failed and keeps the card", async () => {
-    mockBackend(CAPTURE, { failAction: "could not copy to the clipboard: busy" });
-    render(<QuickAccess />);
-    const toolbar = await screen.findByRole("toolbar", { name: "Capture actions" });
-    await userEvent.click(toolbar.querySelector("button") as HTMLElement);
-    expect(await screen.findByRole("alert")).toHaveTextContent("could not copy to the clipboard: busy");
+    backend.failAction = undefined;
+    await user.click(preview);
+    await waitFor(() => expect(preview).not.toBeInTheDocument());
+    expect(actions(backend)).toEqual(["edit", "edit"]);
   });
 
   it("offers Copy text once the capture's text has been read, and copies it", async () => {
@@ -176,7 +173,7 @@ describe("QuickAccess", () => {
     );
     render(<QuickAccess />);
 
-    await userEvent.click(await screen.findByRole("button", { name: "Copy text" }));
+    await user.click(await screen.findByRole("button", { name: "Copy text" }));
 
     await waitFor(() => expect(backend.calls.filter((call) => call.cmd === "library_copy_text")).toHaveLength(1));
     expect(backend.calls.find((call) => call.cmd === "library_shot_id")?.payload).toEqual({ path: CAPTURE.path });
@@ -185,14 +182,19 @@ describe("QuickAccess", () => {
     expect(actions(backend)).toEqual([]);
   });
 
+  it("says why the capture's text could not be copied", async () => {
+    mockBackend(CAPTURE, { text: { state: "read", text: "Hello" }, failCopyText: "the clipboard is busy" });
+    render(<QuickAccess />);
+    await user.click(await screen.findByRole("button", { name: "Copy text" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the clipboard is busy");
+  });
+
   it("says it is reading the text until OCR finishes", async () => {
     const backend = mockBackend(CAPTURE, { text: { state: "waiting" }, events: true });
     render(<QuickAccess />);
 
     expect(await screen.findByRole("button", { name: "Reading text…" })).toBeDisabled();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await pass(0);
 
     backend.text = { state: "read", text: "Hello" };
     await act(async () => {
@@ -212,9 +214,7 @@ describe("QuickAccess", () => {
     render(<QuickAccess />);
     await screen.findByRole("toolbar", { name: "Capture actions" });
     await waitFor(() => expect(backend.calls.some((call) => call.cmd === "library_shot_id")).toBe(true));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await pass(0);
     expect(screen.queryByRole("button", { name: "Copy text" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reading text…" })).not.toBeInTheDocument();
   });
@@ -247,10 +247,10 @@ describe("QuickAccess", () => {
     expect(screen.getByText("Text copied")).toBeInTheDocument();
     expect(screen.getByText(/"a": 1/)).toHaveClass("is-code");
 
-    await userEvent.click(screen.getByRole("button", { name: "Copy as read" }));
+    await user.click(screen.getByRole("button", { name: "Copy as read" }));
     await waitFor(() => expect(actions(backend)).toEqual(["copyOriginal"]));
     expect(await screen.findByText("Copied as read")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(actions(backend)).toEqual(["copyOriginal", "copy"]));
   });
 
@@ -287,165 +287,89 @@ describe("QuickAccess", () => {
     expect(screen.getByText("Text copied")).toBeInTheDocument();
   });
 
-  it("shows a picked colour", async () => {
-    mockBackend({ kind: "colour", hex: "#EF4444", rgb: "rgb(239, 68, 68)" });
-    render(<QuickAccess />);
-    expect(await screen.findByText("#EF4444")).toBeInTheDocument();
-    expect(screen.getByText("rgb(239, 68, 68)")).toBeInTheDocument();
-  });
-
   it("shows a failure as an alert", async () => {
     mockBackend({ kind: "error", message: "could not capture the screen" });
     render(<QuickAccess />);
     expect(await screen.findByRole("alert")).toHaveTextContent("could not capture the screen");
   });
 
-  it("dismisses itself after its time is up", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const backend = mockBackend({ kind: "colour", hex: "#EF4444", rgb: "rgb(239, 68, 68)" });
+  it("shows a notice with its title and message", async () => {
+    mockBackend({ kind: "notice", title: "Nothing found", message: "There is no text in that area." });
     render(<QuickAccess />);
-    await screen.findByText("#EF4444");
+    expect(await screen.findByRole("status")).toHaveTextContent("Nothing foundThere is no text in that area.");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows a picked colour, and dismisses itself after its time is up", async () => {
+    const backend = mockBackend(COLOUR);
+    render(<QuickAccess />);
+    expect(await screen.findByText("#EF4444")).toBeInTheDocument();
+    expect(screen.getByText("rgb(239, 68, 68)")).toBeInTheDocument();
+    await pass(7900);
     expect(actions(backend)).toEqual([]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(8100);
-    });
-
+    await pass(100);
     expect(actions(backend)).toEqual(["close"]);
   });
 
   it("stays while the pointer rests on it", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const backend = mockBackend({ kind: "colour", hex: "#EF4444", rgb: "rgb(239, 68, 68)" });
+    const backend = mockBackend(COLOUR);
     render(<QuickAccess />);
     await screen.findByText("#EF4444");
-
-    await userEvent.hover(screen.getByTestId("quick"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(20000);
-    });
+    await user.hover(screen.getByTestId("quick"));
+    await pass(20_000);
     expect(actions(backend)).toEqual([]);
-
-    await userEvent.unhover(screen.getByTestId("quick"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(8100);
-    });
+    await user.unhover(screen.getByTestId("quick"));
+    await pass(8000);
     expect(actions(backend)).toEqual(["close"]);
   });
 
   it("clears itself once dismissed, ready to be reused", async () => {
-    const backend = mockBackend({ kind: "colour", hex: "#EF4444", rgb: "rgb(239, 68, 68)" });
+    const backend = mockBackend(COLOUR);
     render(<QuickAccess />);
     await screen.findByText("#EF4444");
 
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
 
     await waitFor(() => expect(screen.queryByText("#EF4444")).not.toBeInTheDocument());
     expect(actions(backend)).toEqual(["close"]);
   });
 
-  it("shows a saved recording with its length and size", async () => {
-    const backend = mockBackend({
-      kind: "recorded",
-      path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.gif",
-      fileName: "Grab-it 2026-03-07 09-05-01.gif",
-      durationMs: 6100,
-      bytes: 720_815,
-      format: "gif",
-    });
-    render(<QuickAccess />);
-    expect(await screen.findByText("GIF saved")).toBeInTheDocument();
-    expect(screen.getByText("0:06 · 704 KB")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Show in folder" }));
-    await waitFor(() => expect(actions(backend)).toEqual(["reveal"]));
-  });
-
-  it("says a video was saved, and offers its folder", async () => {
-    const backend = mockBackend({
-      kind: "recorded",
-      path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.mp4",
-      fileName: "Grab-it 2026-03-07 09-05-01.mp4",
-      durationMs: 70_000,
-      bytes: 5_242_880,
-      format: "mp4",
-    });
+  it("shows a saved video with its length, size and a frame, and offers to edit it", async () => {
+    const backend = mockBackend(MP4);
     render(<QuickAccess />);
     expect(await screen.findByText("Video saved")).toBeInTheDocument();
-    expect(screen.queryByText("GIF saved")).not.toBeInTheDocument();
     expect(screen.getByText("1:10 · 5.0 MB")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Show in folder" }));
-    await waitFor(() => expect(actions(backend)).toEqual(["reveal"]));
-  });
-
-  it("plays a recording when its preview is clicked", async () => {
-    const backend = mockBackend({
-      kind: "recorded",
-      path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.mp4",
-      fileName: "Grab-it 2026-03-07 09-05-01.mp4",
-      durationMs: 12_000,
-      bytes: 2_000_000,
-      format: "mp4",
-    });
-    render(<QuickAccess />);
-    await userEvent.click(await screen.findByRole("button", { name: "Play Grab-it 2026-03-07 09-05-01.mp4" }));
-    await waitFor(() => expect(actions(backend)).toEqual(["open"]));
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
     expect(backend.calls.some((call) => call.cmd === "quick_thumbnail")).toBe(true);
   });
 
-  it("deletes a recording", async () => {
-    const backend = mockBackend({
-      kind: "recorded",
-      path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.gif",
-      fileName: "Grab-it 2026-03-07 09-05-01.gif",
-      durationMs: 3000,
-      bytes: 200_000,
-      format: "gif",
-    });
-    render(<QuickAccess />);
-    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(actions(backend)).toEqual(["delete"]));
-  });
-
-  it("offers to edit an MP4 recording, not a GIF", async () => {
-    const backend = mockBackend({
-      kind: "recorded",
-      path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.mp4",
-      fileName: "Grab-it 2026-03-07 09-05-01.mp4",
-      durationMs: 12_000,
-      bytes: 2_000_000,
-      format: "mp4",
-    });
-    render(<QuickAccess />);
-    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    await waitFor(() => expect(actions(backend)).toEqual(["edit"]));
-  });
-
-  it("says why an MP4 recording was saved as a GIF", async () => {
-    mockBackend({
-      kind: "recorded",
-      path: "/shots/recordings/Grab-it 2026-03-07 09-05-01.gif",
-      fileName: "Grab-it 2026-03-07 09-05-01.gif",
-      durationMs: 4000,
-      bytes: 300_000,
-      format: "gif",
-      fallback: "Saved as a GIF: ffmpeg, which MP4 needs, is still downloading.",
-    });
+  it("shows a saved GIF, without Edit, and says why an MP4 recording became one", async () => {
+    const fallback = "Saved as a GIF: ffmpeg, which MP4 needs, is still downloading.";
+    mockBackend({ ...GIF, fallback });
     render(<QuickAccess />);
     expect(await screen.findByText("GIF saved")).toBeInTheDocument();
-    expect(screen.getByText("Saved as a GIF: ffmpeg, which MP4 needs, is still downloading.")).toBeInTheDocument();
+    expect(screen.getByText("0:06 · 704 KB")).toBeInTheDocument();
+    expect(screen.getByText(fallback)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { name: `Play ${MP4.fileName}`, action: "open" },
+    { name: "Edit", action: "edit" },
+    { name: "Show in folder", action: "reveal" },
+    { name: "Delete", action: "delete" },
+  ])("$name runs the $action action on a recording", async ({ name, action }) => {
+    const backend = mockBackend(MP4);
+    render(<QuickAccess />);
+    await user.click(await screen.findByRole("button", { name }));
+    await waitFor(() => expect(actions(backend)).toEqual([action]));
   });
 
   it("waits for as long as work is under way", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     const backend = mockBackend({ kind: "working", message: "Reading text…" });
     render(<QuickAccess />);
     await screen.findByText("Reading text…");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60000);
-    });
+    await pass(60_000);
     expect(actions(backend)).toEqual([]);
   });
 });
@@ -473,44 +397,36 @@ describe("QuickAccess code card", () => {
     expect(screen.getByTestId("quick-codes").textContent).toBe("https://example.com/menu\nGRAB-IT 0043\nsecond QR");
   });
 
-  it("offers the text around a code, and a link to open, only when there are some", async () => {
-    mockBackend({ kind: "code", codes: [LINK], text: "Scan for the menu" });
-    render(<QuickAccess />);
-    expect(await screen.findByText("QR code copied")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy text" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Open link" })).toHaveAttribute(
-      "title",
-      "Open https://example.com/menu in your browser",
-    );
-  });
-
-  it("treats text that is only whitespace as none", async () => {
-    mockBackend({ kind: "code", codes: [LINK], text: " \n" });
-    render(<QuickAccess />);
-    await screen.findByText("QR code copied");
-    expect(screen.queryByRole("button", { name: "Copy text" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Open link" })).toBeInTheDocument();
-  });
-
   it("copies the values and the text on request, and keeps the card", async () => {
     const backend = mockBackend({ kind: "code", codes: [LINK], text: "Scan for the menu" });
     render(<QuickAccess />);
-    await userEvent.click(await screen.findByRole("button", { name: "Copy text" }));
+    await user.click(await screen.findByRole("button", { name: "Copy text" }));
     await waitFor(() => expect(actions(backend)).toEqual(["copyText"]));
     expect(await screen.findByText("Text copied")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(actions(backend)).toEqual(["copyText", "copy"]));
     expect(await screen.findByText("Copied")).toBeInTheDocument();
   });
 
   it("opens the link only when Open link is clicked, once", async () => {
-    const backend = mockBackend({ kind: "code", codes: [LINK], text: "" });
+    const backend = mockBackend({ kind: "code", codes: [LINK], text: " \n" });
     render(<QuickAccess />);
     const open = await screen.findByRole("button", { name: "Open link" });
+    expect(open).toHaveAttribute("title", "Open https://example.com/menu in your browser");
+    expect(screen.queryByRole("button", { name: "Copy text" })).not.toBeInTheDocument();
     expect(actions(backend)).toEqual([]);
-    await userEvent.dblClick(open);
+    await user.dblClick(open);
     await waitFor(() => expect(actionCalls(backend)).toEqual([{ action: "openLink", generation: 7 }]));
+  });
+
+  it.each<[string, QuickItem]>([
+    ["code", { kind: "code", codes: [BARCODE], text: "" }],
+    ["text", { kind: "text", text: "{}", original: "{l", tidy: { state: "done", by: "Codex", format: "json", language: null, changed: true, copied: true } }],
+  ])("says why the %s could not be copied", async (_, item) => {
+    mockBackend(item, { failAction: "the clipboard is busy" });
+    render(<QuickAccess />);
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the clipboard is busy");
   });
 });
 
@@ -525,6 +441,7 @@ describe("quick helpers", () => {
       dismissAfter({ kind: "text", text: "x", tidy: { state: "failed", by: "Codex", message: "x" } }, 20),
     ).toBe(20000);
     expect(dismissAfter({ kind: "error", message: "x" }, 3)).toBe(10000);
+    expect(dismissAfter(GIF, 3)).toBe(12000);
     expect(dismissAfter(CAPTURE, 0)).toBeNull();
   });
 
@@ -563,7 +480,6 @@ describe("quick helpers", () => {
   });
 });
 
-
 function pointer(target: Element | Window, type: string, x: number, y: number, button = 0) {
   const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button });
   Object.defineProperty(event, "pointerId", { value: 1 });
@@ -571,10 +487,6 @@ function pointer(target: Element | Window, type: string, x: number, y: number, b
 }
 
 const dragCalls = (backend: Backend) => backend.calls.filter((call) => call.cmd === "quick_drag");
-const RECORDING: QuickItem = {
-  kind: "recorded", path: "/shots/movie.mp4", fileName: "movie.mp4",
-  durationMs: 1000, bytes: 1024, format: "mp4",
-};
 
 describe("Quick Access native dragging", () => {
   it("keeps a short press a click that opens the editor", async () => {
@@ -598,8 +510,8 @@ describe("Quick Access native dragging", () => {
     pointer(window, "pointermove", 30, 10);
     pointer(window, "pointerup", 30, 10);
     fireEvent.click(source, { detail: 1 });
-    await waitFor(() => expect(dragCalls(backend)).toHaveLength(1));
-    expect(dragCalls(backend)[0].payload).toEqual({ generation: 7 });
+    await pass(0);
+    expect(dragCalls(backend).map((call) => call.payload)).toEqual([{ generation: 7 }]);
     expect(actions(backend)).toEqual([]);
     pointer(source, "pointerdown", 10, 10);
     pointer(window, "pointerup", 10, 10);
@@ -612,26 +524,24 @@ describe("Quick Access native dragging", () => {
     const backend = mockBackend(CAPTURE, { drag: new Promise<void>((resolve) => { complete = resolve; }) });
     render(<QuickAccess />);
     const source = await screen.findByRole("button", { name: `Annotate ${CAPTURE.fileName}` });
-    vi.useFakeTimers();
     pointer(source, "pointerdown", 0, 0);
     pointer(window, "pointermove", 20, 0);
     pointer(window, "pointerup", 20, 0);
-    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await pass(30_000);
     expect(actions(backend)).toEqual([]);
     expect(source).toBeInTheDocument();
     await act(async () => { complete(); });
     expect(source).toBeInTheDocument();
-    await act(async () => { vi.advanceTimersByTime(7999); });
+    await pass(7999);
     expect(actions(backend)).toEqual([]);
-    await act(async () => { vi.advanceTimersByTime(1); });
+    await pass(1);
     expect(actions(backend)).toEqual(["close"]);
   });
 
-  it.each(["mp4", "gif"] as const)("drags %s recordings only from the details area", async (format) => {
-    const backend = mockBackend({ ...RECORDING, format });
-    const user = userEvent.setup();
+  it("drags a recording only from the details area", async () => {
+    const backend = mockBackend(MP4);
     render(<QuickAccess />);
-    const details = (await screen.findByText("movie.mp4")).closest(".quick-body")!;
+    const details = (await screen.findByText(MP4.fileName)).closest(".quick-body")!;
     pointer(details, "pointerdown", 0, 0);
     pointer(window, "pointermove", 10, 0);
     await waitFor(() => expect(dragCalls(backend)).toHaveLength(1));

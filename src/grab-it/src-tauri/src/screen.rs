@@ -246,7 +246,7 @@ pub fn capture_window(id: u32) -> Result<RgbaImage, String> {
     window_image(&window, "could not capture the window")
 }
 
-#[cfg(feature = "e2e")]
+#[cfg(any(feature = "e2e", test))]
 mod fixture {
     use std::path::Path;
 
@@ -254,11 +254,12 @@ mod fixture {
 
     pub const CAPTURE_VAR: &str = "GRAB_IT_E2E_CAPTURE";
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(all(feature = "e2e", any(target_os = "macos", target_os = "linux")))]
     pub fn active() -> bool {
         std::env::var_os(CAPTURE_VAR).is_some_and(|path| !path.is_empty())
     }
 
+    #[cfg(feature = "e2e")]
     pub fn stand_in(
         size: impl FnOnce() -> xcap::XCapResult<(u32, u32)>,
     ) -> Option<Result<RgbaImage, String>> {
@@ -791,7 +792,6 @@ pub fn foreground_of(window: &WindowInfo) -> Foreground {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "e2e")]
     #[test]
     fn the_e2e_fixture_is_resized_to_the_reported_size() {
         let dir = tempfile::tempdir().unwrap();

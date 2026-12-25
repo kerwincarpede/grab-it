@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
@@ -7,17 +7,21 @@ import { addShape } from "./tools";
 import { AUTOSAVE_DELAY_MS, useAnnotations } from "./useAnnotations";
 import type { Value } from "../app/bindings";
 import { mockCommands } from "../test/mockCommands";
+import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
+
+fakeTimersInEachTest();
 
 const step: Shape = { id: "s1", type: "step", color: "#e5484d", x: 10, y: 10, radius: 16 };
 const rect: Shape = { id: "r1", type: "rect", color: "#0090ff", strokeWidth: 4, x: 1, y: 2, width: 30, height: 40 };
 
-function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = []): Annotations[] {
+function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = [], disk = { full: false }): Annotations[] {
   const saved: Annotations[] = [];
   mockWindows("editor-1");
   mockCommands(
     {
       editor_info: () => ({ path: "/p/originals/shot.png", fileName: "shot.png", annotations: annotations as Value, scaleFactor: null, pointer: null, hasNewer: false, hasOlder: false }),
       editor_save_annotations: (payload) => {
+        if (disk.full) throw "the disk is full";
         saved.push(JSON.parse(JSON.stringify(payload.annotations)));
         calls.push("save");
         return null;
@@ -51,7 +55,7 @@ describe("useAnnotations", () => {
     const { result } = await loaded();
     expect(result.current.doc.shapes).toEqual([step]);
     expect(result.current.canUndo).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await pass(AUTOSAVE_DELAY_MS * 2);
     expect(saved).toEqual([]);
   });
 
@@ -90,12 +94,64 @@ describe("useAnnotations", () => {
     expect(saved[0].crop).toEqual({ x: 0, y: 0, width: 20, height: 20 });
   });
 
-  it("flushes a pending edit when the editor unmounts", async () => {
+  it("writes nothing when an edit is undone before the save", async () => {
     const saved = mockEditor();
     const { result, unmount } = await loaded();
     act(() => result.current.commit(addShape(result.current.doc, rect)));
+    act(() => result.current.undo());
+    await pass(AUTOSAVE_DELAY_MS * 2);
     unmount();
-    await waitFor(() => expect(last(saved)?.shapes).toEqual([step, rect]));
+    expect(saved).toEqual([]);
+  });
+
+  it("keeps an edit that could not be written, and writes it with the next one", async () => {
+    const disk = { full: true };
+    const saved = mockEditor(undefined, [], disk);
+    const { result } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    await waitFor(() => expect(result.current.status).toBe("error"));
+    expect(result.current.doc.shapes).toEqual([step, rect]);
+
+    disk.full = false;
+    act(() => result.current.commit({ ...result.current.doc, crop: { x: 0, y: 0, width: 20, height: 20 } }));
+    await waitFor(() => expect(result.current.status).toBe("saved"));
+    expect(saved).toEqual([{ version: 1, shapes: [step, rect], crop: { x: 0, y: 0, width: 20, height: 20 } }]);
+  });
+
+  it("takes no edits while the editor steps away, and says whether the last one was written", async () => {
+    const disk = { full: true };
+    const saved = mockEditor(undefined, [], disk);
+    const { result } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    let written: boolean | undefined;
+    await act(async () => {
+      written = await result.current.freeze();
+    });
+    expect(written).toBe(false);
+    act(() => result.current.undo());
+    expect(result.current.doc.shapes).toEqual([step, rect]);
+
+    disk.full = false;
+    await act(async () => {
+      written = await result.current.freeze();
+    });
+    expect(written).toBe(true);
+    expect(last(saved)?.shapes).toEqual([step, rect]);
+    act(() => result.current.thaw());
+    act(() => result.current.undo());
+    expect(result.current.doc.shapes).toEqual([step]);
+  });
+
+  it.each([
+    ["the editor unmounts", (unmount: () => void) => unmount()],
+    ["the page is put away", () => fireEvent(window, new Event("pagehide"))],
+  ])("writes a pending edit when %s", async (_, leave) => {
+    const saved = mockEditor();
+    const { result, unmount } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    leave(unmount);
+    await act(async () => {});
+    expect(last(saved)?.shapes).toEqual([step, rect]);
   });
 
   it("writes a pending edit before the window closes", async () => {
@@ -120,17 +176,5 @@ describe("useAnnotations", () => {
     mockEditor({ version: 9, shapes: [] });
     const { result } = renderHook(() => useAnnotations());
     await waitFor(() => expect(result.current.error).toMatch(/version 9/));
-  });
-});
-
-describe("useAnnotations before a write", () => {
-  it("writes nothing when an edit is undone before the save", async () => {
-    const saved = mockEditor();
-    const { result, unmount } = await loaded();
-    act(() => result.current.commit(addShape(result.current.doc, rect)));
-    act(() => result.current.undo());
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    unmount();
-    expect(saved).toEqual([]);
   });
 });

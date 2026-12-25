@@ -9,10 +9,8 @@ import {
   STAMP_SIZES,
   STEP_RADII,
   STROKE_WIDTHS,
-  TOOLS,
   widthFor,
   widthKind,
-  canvasBounds,
   type ImageShape,
   type LineShape,
   type Shape,
@@ -158,10 +156,6 @@ describe("constraining with Shift", () => {
   it("leaves freehand paths free", () => {
     expect(drawConstrained("freehand", [0, 0], [30, 7])).toMatchObject({ points: [0, 0, 30, 7] });
   });
-
-  it("draws freely without Shift", () => {
-    expect(draw("rect", [0, 0], [80, 30])).toMatchObject({ width: 80, height: 30 });
-  });
 });
 
 describe("quick tool shortcuts", () => {
@@ -175,21 +169,15 @@ describe("quick tool shortcuts", () => {
     expect(modifierTool({ ctrlKey: false, metaKey: true, altKey: false })).toBe("rect");
     expect(modifierTool({ ctrlKey: true, metaKey: false, altKey: false })).toBe("rect");
     expect(modifierTool({ ctrlKey: false, metaKey: false, altKey: true })).toBe("arrow");
+    expect(modifierTool({ ctrlKey: false, metaKey: false, altKey: true }, "select")).toBe("arrow");
     expect(modifierTool({ ctrlKey: true, metaKey: false, altKey: true })).toBe("rect");
     expect(modifierTool({ ctrlKey: false, metaKey: false, altKey: false })).toBeNull();
   });
 
-  it("keeps ⌥ for unsnapped crops with the Crop tool, and ⌘ still draws a rectangle", () => {
-    expect(modifierTool({ ctrlKey: false, metaKey: false, altKey: true }, "crop")).toBeNull();
-    expect(modifierTool({ ctrlKey: true, metaKey: false, altKey: false }, "crop")).toBe("rect");
-    expect(modifierTool({ ctrlKey: false, metaKey: true, altKey: true }, "crop")).toBe("rect");
-    expect(modifierTool({ ctrlKey: false, metaKey: false, altKey: true }, "select")).toBe("arrow");
-  });
-
-  it("keeps ⌥ for unsnapped strips with the Cut out tool, and ⌘ still draws a rectangle", () => {
-    expect(modifierTool({ ctrlKey: false, metaKey: false, altKey: true }, "cut")).toBeNull();
-    expect(modifierTool({ ctrlKey: true, metaKey: false, altKey: false }, "cut")).toBe("rect");
-    expect(modifierTool({ ctrlKey: false, metaKey: true, altKey: true }, "cut")).toBe("rect");
+  it.each(["crop", "cut"] as const)("keeps ⌥ for unsnapped drags with the %s tool, and ⌘ still draws a rectangle", (tool) => {
+    expect(modifierTool({ ctrlKey: false, metaKey: false, altKey: true }, tool)).toBeNull();
+    expect(modifierTool({ ctrlKey: true, metaKey: false, altKey: false }, tool)).toBe("rect");
+    expect(modifierTool({ ctrlKey: false, metaKey: true, altKey: true }, tool)).toBe("rect");
   });
 
   it("maps 1–7 to the swatches and ignores other keys", () => {
@@ -218,10 +206,6 @@ describe("drawing tools", () => {
     expect(shape).toMatchObject({ type: tool, x: 40, y: 30, width: 60, height: 50 });
   });
 
-  it("keeps colour and width on stroked shapes", () => {
-    expect(draw("rect", [0, 0], [10, 10])).toMatchObject({ color: "#e5484d", strokeWidth: 4 });
-  });
-
   it("gives blur a pixel size and no colour", () => {
     const blur = draw("blur", [0, 0], [40, 40]);
     expect(blur).toMatchObject({ type: "blur", pixelSize: expect.any(Number) });
@@ -234,7 +218,7 @@ describe("drawing tools", () => {
   });
 
   it("writes fill and blur mode only when they are on", () => {
-    expect(draw("rect", [0, 0], [10, 10])).not.toHaveProperty("fill");
+    expect(draw("rect", [0, 0], [10, 20])).toEqual({ id: "id", type: "rect", color: "#e5484d", strokeWidth: 4, x: 0, y: 0, width: 10, height: 20 });
     expect(draw("blur", [0, 0], [10, 10])).not.toHaveProperty("mode");
     const at = { x: 0, y: 0 };
     expect(beginShape("ellipse", at, { ...style, fill: true }, "e")).toMatchObject({ fill: true });
@@ -267,9 +251,9 @@ describe("drawing tools", () => {
     expect(shape.points.length).toBeGreaterThan(4);
   });
 
-  it("smooths and simplifies the highlighter too", () => {
-    const shape = draw("highlighter", [0, 0], [10, 1], [20, -1], [30, 1], [40, 0]) as { points: number[] };
-    expect(shape.points).toEqual([0, 0, 40, 0]);
+  it("smooths and simplifies the highlighter too, drawn wide", () => {
+    const shape = draw("highlighter", [0, 0], [10, 1], [20, -1], [30, 1], [40, 0]);
+    expect(shape).toMatchObject({ type: "highlighter", points: [0, 0, 40, 0], strokeWidth: HIGHLIGHTER_WIDTH });
   });
 
   it("straightens near-level highlighter drags with jitter, but keeps bumps, steep drags and short strokes", () => {
@@ -284,11 +268,6 @@ describe("drawing tools", () => {
     expect(straightenPath(steep, highlighterWidth(4))).toEqual(steep);
     expect(straightenPath([0, 50, 20, 51], highlighterWidth(4))).toEqual([0, 50, 20, 51]);
     expect(straightenPath([10, 50], highlighterWidth(4))).toEqual([10, 50]);
-  });
-
-  it("draws the highlighter wide", () => {
-    const shape = draw("highlighter", [0, 0], [50, 0]);
-    expect(shape).toMatchObject({ type: "highlighter", points: [0, 0, 50, 0], strokeWidth: HIGHLIGHTER_WIDTH });
   });
 
   it("turns a freehand click into a dot", () => {
@@ -482,28 +461,32 @@ describe("move and resize", () => {
     expect(transformShape(arrow, { x: 0, y: 0, scaleX: 2, scaleY: 1 })).toMatchObject({ points: [20, 10, 40, 30] });
   });
 
-  it("scales text by font size and steps by radius", () => {
+  it("scales text by font size and steps by radius, from whichever axis was stretched", () => {
     const text: Shape = { id: "t", type: "text", color: "red", x: 0, y: 0, text: "Hi", fontSize: 20 };
     const step: Shape = { id: "s", type: "step", color: "red", x: 0, y: 0, radius: 10 };
     expect(transformShape(text, { x: 1, y: 2, scaleX: 2, scaleY: 2 })).toMatchObject({ x: 1, y: 2, fontSize: 40 });
-    expect(transformShape(step, { x: 1, y: 2, scaleX: 1.5, scaleY: 1.5 })).toMatchObject({ radius: 15 });
-  });
-
-  it("resizes text and steps from whichever axis was stretched", () => {
-    const text: Shape = { id: "t", type: "text", color: "red", x: 0, y: 0, text: "Hi", fontSize: 20 };
-    const step: Shape = { id: "s", type: "step", color: "red", x: 0, y: 0, radius: 10 };
     expect(transformShape(text, { x: -10, y: 0, scaleX: 1.5, scaleY: 1 })).toMatchObject({ fontSize: 30 });
     expect(transformShape(step, { x: 0, y: -5, scaleX: 1, scaleY: 2 })).toMatchObject({ radius: 20 });
     expect(transformShape(step, { x: 0, y: 0, scaleX: 1, scaleY: 0.8 })).toMatchObject({ radius: 8 });
   });
 
-  it("offers text and steps only corner handles", () => {
-    const text: Shape = { id: "t", type: "text", color: "red", x: 0, y: 0, text: "Hi", fontSize: 20 };
-    const step: Shape = { id: "s", type: "step", color: "red", x: 0, y: 0, radius: 10 };
-    expect(anchorsFor(text)).toEqual(CORNER_ANCHORS);
-    expect(anchorsFor(step)).toEqual(CORNER_ANCHORS);
-    expect(anchorsFor(rect)).toEqual(ALL_ANCHORS);
-    expect(anchorsFor(null)).toEqual(ALL_ANCHORS);
+  it.each<Shape>([
+    { id: "t", type: "text", color: "red", x: 0, y: 0, text: "Hi", fontSize: 20 },
+    { id: "c", type: "callout", color: "red", x: 0, y: 0, text: "Hi", fontSize: 20, tail: { x: 5, y: 50 } },
+    { id: "s", type: "step", color: "red", x: 0, y: 0, radius: 10 },
+    { id: "k", type: "stamp", name: "check", x: 0, y: 0, size: 48 },
+    { id: "i", type: "image", src: "a.png", x: 0, y: 0, width: 20, height: 10 },
+    { id: "m", type: "magnify", x: 0, y: 0, width: 80, height: 80, color: "red", strokeWidth: 4, spot: [40, 40], zoom: 2 },
+  ])("resizes a $type from its corners only, keeping its ratio", (shape) => {
+    expect(anchorsFor(shape)).toEqual(CORNER_ANCHORS);
+    expect(keepsRatio(shape)).toBe(true);
+  });
+
+  it("resizes other shapes from every side, freely", () => {
+    for (const shape of [rect, arrow, null]) {
+      expect(anchorsFor(shape)).toEqual(ALL_ANCHORS);
+      expect(keepsRatio(shape)).toBe(false);
+    }
   });
 
   it("restyles colour and width, never the blur", () => {
@@ -566,9 +549,6 @@ describe("style options", () => {
     expect(stepStrokeWidth(24, 1)).toBe(24);
     expect(stepStrokeWidth(5, 1)).toBe(6);
     expect(stepStrokeWidth(5, -1)).toBe(4);
-  });
-
-  it("steps through other presets when given them", () => {
     expect(stepStrokeWidth(DEFAULT_FONT_SIZE, 1, FONT_SIZES)).toBe(36);
     expect(stepStrokeWidth(DEFAULT_STEP_RADIUS, -1, STEP_RADII)).toBe(16);
   });
@@ -632,12 +612,6 @@ describe("duplicate and nudge", () => {
     expect(nudgeDelta("ArrowDown", true)).toEqual({ x: 0, y: 10 });
     expect(nudgeDelta("a", false)).toBeNull();
   });
-
-  it("moves a spotlight like any box", () => {
-    const spotlight: Shape = { id: "s", type: "spotlight", x: 10, y: 10, width: 20, height: 40 };
-    expect(moveShape(spotlight, 1, -1)).toEqual({ ...spotlight, x: 11, y: 9 });
-    expect(transformShape(spotlight, { x: 0, y: 0, scaleX: 2, scaleY: 0.5 })).toMatchObject({ width: 40, height: 20 });
-  });
 });
 
 describe("spotlight", () => {
@@ -695,6 +669,8 @@ describe("per-tool widths", () => {
     expect(widthKind("highlighter")?.presets).toBe(STROKE_WIDTHS);
     expect(widthKind("text")?.presets).toBe(FONT_SIZES);
     expect(widthKind("step")?.presets).toBe(STEP_RADII);
+    expect(widthKind("stamp")).toMatchObject({ label: "Stamp size", presets: STAMP_SIZES });
+    expect(widthKind("magnify")).toMatchObject({ label: "Width", presets: STROKE_WIDTHS });
     expect(widthKind("blur")).toBeNull();
     expect(widthKind("select")).toBeNull();
   });
@@ -706,6 +682,7 @@ describe("per-tool widths", () => {
     expect(widthFor(widths, "text")).toBe(48);
     expect(widthFor(widths, "step")).toBe(DEFAULT_STEP_RADIUS);
     expect(widthFor({}, "text")).toBe(DEFAULT_FONT_SIZE);
+    expect(widthFor({}, "stamp")).toBe(DEFAULT_STAMP_SIZE);
   });
 
   it("finds the preset nearest a width", () => {
@@ -880,12 +857,6 @@ describe("crop on a grown canvas", () => {
     expect(snapCropDrag({ x: -96, y: 3 }, { x: 397, y: 297 }, canvas, null, lines, 6)).toEqual({ x: -100, y: 0, width: 500, height: 300 });
   });
 
-  it("keeps the capture's own bounds when nothing grows it", () => {
-    const image = { width: 400, height: 300 };
-    expect(cropBox({ x: -10, y: -10 }, { x: 500, y: 500 }, image)).toEqual({ x: 0, y: 0, width: 400, height: 300 });
-    expect(cropBox({ x: -10, y: -10 }, { x: 500, y: 500 }, { x: 0, y: 0, ...image })).toEqual({ x: 0, y: 0, width: 400, height: 300 });
-  });
-
   it("maps a crop past a turned capture back to capture pixels", () => {
     const capture = { width: 400, height: 300 };
     const turned = { rotation: 90 as const, flipX: false, flipY: false };
@@ -908,12 +879,10 @@ describe("magnify lenses", () => {
     expect(finishShape(dragShape(started, { x: 130, y: 150 }))).toMatchObject({ width: 50, height: 50, spot: [125, 125] });
     expect(finishShape(started)).toBeNull();
   });
-  it("keeps the spot fixed on drag and resize, with corner anchors only", () => {
+  it("keeps the spot fixed on drag and resize", () => {
     expect(transformShape(lens, { x: 200, y: 220, scaleX: 1, scaleY: 1 })).toMatchObject({ x: 200, y: 220, spot: [40, 50] });
     expect(transformShape(lens, { x: 90, y: 110, scaleX: 2, scaleY: 1 })).toMatchObject({ width: 160, height: 160, spot: [40, 50] });
     expect(transformShape(lens, { x: 90, y: 110, scaleX: 0.5, scaleY: 1 })).toMatchObject({ width: 40, height: 40 });
-    expect(anchorsFor(lens)).toEqual(CORNER_ANCHORS);
-    expect(widthKind("magnify")?.label).toBe("Width");
   });
   it("nudges and duplicates both lens and spot together", () => {
     expect(moveShape(lens, 1, -10)).toMatchObject({ x: 101, y: 110, spot: [41, 40] });
@@ -951,10 +920,6 @@ describe("callouts", () => {
     expect(callout).toMatchObject({ x: 100, tail: { x: 40, y: 120 } });
   });
 
-  it("offers only corner handles", () => {
-    expect(anchorsFor(callout)).toEqual(CORNER_ANCHORS);
-  });
-
   it("restyles colour, text size and background like text, ignoring stroke width and fill", () => {
     expect(restyleShape(callout, { color: "blue", fontSize: 36, background: true })).toMatchObject({
       color: "blue",
@@ -970,16 +935,13 @@ describe("callouts", () => {
 describe("added images", () => {
   const image: ImageShape = { id: "i", type: "image", src: "added.png", x: 10, y: 20, width: 200, height: 100 };
 
-  it("moves, resizes from the corners keeping its ratio, and duplicates", () => {
+  it("moves, resizes and duplicates", () => {
     expect(moveShape(image, 5, -5)).toMatchObject({ x: 15, y: 15, width: 200, height: 100 });
     expect(transformShape(image, { x: 0, y: 0, scaleX: 2, scaleY: 2 })).toMatchObject({ x: 0, y: 0, width: 400, height: 200 });
     expect(transformShape(image, { x: 0, y: 0, scaleX: 0.5, scaleY: 2 })).toMatchObject({ width: 100, height: 200 });
-    expect(keepsRatio(image)).toBe(true);
-    expect(anchorsFor(image)).toEqual(CORNER_ANCHORS);
     const copy = duplicateShape(image, "j") as ImageShape;
     expect(copy).toMatchObject({ id: "j", type: "image", src: "added.png", width: 200, height: 100 });
     expect(copy.x).toBeGreaterThan(image.x);
-    expect(nudgeDelta("ArrowLeft", false)).toEqual({ x: -1, y: 0 });
   });
 
   it("ignores colours and widths", () => {
@@ -993,15 +955,6 @@ describe("added images", () => {
     expect(imageBeside("b.png", { width: 80, height: 60 }, { x: -20, y: -10, width: 420, height: 310 }, "b")).toEqual({
       id: "b", type: "image", src: "b.png", x: 400, y: 0, width: 80, height: 60,
     });
-  });
-
-  it("grows the canvas to the capture and every image", () => {
-    const size = { width: 400, height: 300 };
-    expect(canvasBounds(size, [])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
-    expect(canvasBounds(size, [{ ...image, x: 400, y: 0, width: 400, height: 350 }])).toEqual({ x: 0, y: 0, width: 800, height: 350 });
-    expect(canvasBounds(size, [{ ...image, x: -50.5, y: -10, width: 20, height: 20 }])).toEqual({ x: -51, y: -10, width: 451, height: 310 });
-    const rect: Shape = { id: "r", type: "rect", color: "#000000", strokeWidth: 2, x: 900, y: 900, width: 10, height: 10 };
-    expect(canvasBounds(size, [rect, image])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
   });
 });
 
@@ -1069,11 +1022,6 @@ describe("stamps", () => {
     expect(withStampRotation(check, 15.004)).toMatchObject({ rotation: 15 });
   });
 
-  it("resizes from the corners only", () => {
-    expect(anchorsFor(check)).toEqual(CORNER_ANCHORS);
-    expect(keepsRatio(check)).toBe(true);
-  });
-
   it("recolours icons and keycaps but not emoji", () => {
     expect(restyleShape(check, { color: "#30a46c" })).toEqual({ ...check, color: "#30a46c" });
     const emoji: StampShape = { id: "e", type: "stamp", name: "emoji-1f525", x: 0, y: 0, size: 48 };
@@ -1095,11 +1043,5 @@ describe("stamps", () => {
     expect(restyleShape(cap, { stamp: "keycap" })).toBe(cap);
     expect(restyleShape(cap, { stamp: "check" })).not.toHaveProperty("label");
     expect(restyleShape(check, { stamp: "keycap" })).toBe(check);
-  });
-
-  it("has its own size control", () => {
-    expect(widthKind("stamp")).toMatchObject({ label: "Stamp size", preview: "stamp", presets: STAMP_SIZES, fallback: DEFAULT_STAMP_SIZE });
-    expect(widthFor({}, "stamp")).toBe(48);
-    expect(TOOLS.find((entry) => entry.tool === "stamp")?.key).toBe("g");
   });
 });

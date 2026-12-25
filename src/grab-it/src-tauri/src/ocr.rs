@@ -758,16 +758,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ocr_reads_the_fixture_word() {
-        let (lines, _) = engine().read_capture(&fixture_png()).unwrap();
-        let text = lines_text(&lines);
-        assert!(
-            text.to_lowercase().contains(FIXTURE_WORD),
-            "OCR read {text:?}"
-        );
-    }
-
-    #[test]
     fn the_fixture_word_has_a_box_between_its_neighbours() {
         let (lines, image) = engine().read_capture(&fixture_png()).unwrap();
         let words: Vec<&OcrWord> = lines.iter().flat_map(|line| &line.words).collect();

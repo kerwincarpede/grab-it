@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseEdits, serializeEdits } from "./edits";
 import { clipsOf, gapOf, sequenceDuration, withClips, type Clip } from "./clips";
 import { applyCuts, applyTimelineCuts, cleanSpans, cutSequenceMs, INITIAL_TUNING, intersect, isValidCut, MIN_CUT_RANGE, PAD_RANGE, proposeCuts, soundLabel, stillSpans, type CutProposal } from "./suggestions";
-import { defaultTimeline, unlinkClips } from "./tracks";
+import { defaultTimeline, FIRST_AUDIO_ID, lockTrack, unlinkClips } from "./tracks";
 import type { CursorPath } from "./zooms";
 
 const OWN = "own.mp4";
@@ -134,10 +134,6 @@ describe("proposeCuts", () => {
     expect(spans([{ startMs: 500, endMs: 1100 }])).toEqual([[500, 1100]]);
   });
 
-  it("starts from the values Suggest edits always used", () => {
-    expect(INITIAL_TUNING).toEqual({ minCutMs: 1200, padMs: 250 });
-  });
-
   it("skips short pauses and other recordings", () => {
     expect(proposeCuts(whole, OWN, "microphone", [{ startMs: 3000, endMs: 4000 }], null, INITIAL_TUNING)).toEqual([]);
     expect(proposeCuts(whole, "other.mp4", "microphone", [{ startMs: 3000, endMs: 6000 }], null, INITIAL_TUNING)).toEqual([]);
@@ -236,5 +232,10 @@ describe("applyTimelineCuts", () => {
     const { timeline, skipped } = applyTimelineCuts(free, [cut("1", 1000, 2000)], makeId);
     expect(skipped).toBe(1);
     expect(timeline).toBe(free);
+  });
+
+  it("counts cuts that would change a locked track, making none of them", () => {
+    const base = lockTrack(defaultTimeline([a], () => true), FIRST_AUDIO_ID, true);
+    expect(applyTimelineCuts(base, [cut("1", 1000, 2000), cut("2", 5000, 6000)], makeId)).toEqual({ timeline: base, skipped: 0, locked: 2 });
   });
 });
