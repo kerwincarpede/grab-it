@@ -36,26 +36,20 @@ import {
   type BarStatus,
 } from "./api";
 
-/** The room around the pill for its shadow, in CSS px. Matches `.recordbar` padding. */
 const EDGE = 10;
-/** The gap between the pill and its open menu, in CSS px. */
 const MENU_GAP = 6;
-/** How often the clock ticks and the microphone's level is read, in ms. */
 const TICK_MS = 250;
 const LEVEL_MS = 100;
-/** The level each bar of the meter lights up at, quietest first. */
 const METER_STEPS = [0.02, 0.08, 0.2, 0.4];
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Runs a toolbar action, logging what went wrong rather than failing silently. */
 function run(action: () => Promise<unknown>) {
   action().catch((err: unknown) => console.error(`Grab-it: ${errorText(err)}`));
 }
 
-/** The time now, ticking every `interval` ms while `ticking`. */
 function useNow(ticking: boolean, interval: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -66,7 +60,6 @@ function useNow(ticking: boolean, interval: number): number {
   return now;
 }
 
-/** What the backend says the recording is doing, kept up to date. */
 function useBarStatus(): BarStatus | null {
   const [status, setStatus] = useState<BarStatus | null>(null);
   useEffect(() => {
@@ -81,7 +74,6 @@ function useBarStatus(): BarStatus | null {
           return;
         }
         unlisten = stop;
-        // Read after subscribing, so a change in between is not missed.
         return barStatus().then((loaded) => {
           if (!cancelled && loaded) setStatus(loaded);
         });
@@ -95,7 +87,6 @@ function useBarStatus(): BarStatus | null {
   return status;
 }
 
-/** The microphone's level, read while `listening`; 0 otherwise. */
 function useLevel(listening: boolean): number {
   const [level, setLevel] = useState(0);
   useEffect(() => {
@@ -107,7 +98,6 @@ function useLevel(listening: boolean): number {
           if (!cancelled) setLevel(next ?? 0);
         })
         .catch(() => {
-          // The meter just stays still.
         });
     }, LEVEL_MS);
     return () => {
@@ -118,7 +108,6 @@ function useLevel(listening: boolean): number {
   return listening ? level : 0;
 }
 
-/** A click on a bar button leaves the focus where it was, as the capture toolbar's do. */
 function keepFocus(event: MouseEvent) {
   event.preventDefault();
 }
@@ -129,7 +118,6 @@ function startDragging() {
       .startDragging()
       .catch(() => undefined);
   } catch {
-    // Outside a Tauri window there is nothing to drag.
   }
 }
 
@@ -143,7 +131,6 @@ interface ToolProps {
   disabled?: boolean;
 }
 
-/** Three dots, for the button that opens the menu. */
 function MoreIcon({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
@@ -177,7 +164,6 @@ interface MenuProps {
   onDone: () => void;
 }
 
-/** The rest of the toolbar: sounds and webcam on or off, Restart, Discard and where it sits. */
 function Menu({ status, onDone }: MenuProps) {
   const recording = status.phase === "recording";
   const choose = (action: () => Promise<unknown>) => () => {
@@ -222,18 +208,9 @@ function Menu({ status, onDone }: MenuProps) {
 }
 
 interface RecordBarProps {
-  /** Shown as given, for tests; otherwise read from the backend. */
   status?: BarStatus | null;
 }
 
-/**
- * The recording toolbar, in the capture toolbar's pill: a ring with rolling
- * seconds, Start now and Cancel while it counts down; then a pulsing dot,
- * the time, the microphone's level, Pause, a menu of the rest (⋯) and a red
- * Stop. Paused, the dot turns amber and still and Pause slides to Resume. Dragged
- * by its body, it remembers where it was left on each display (see
- * src-tauri/src/record_bar.rs).
- */
 function RecordBar({ status: given }: RecordBarProps) {
   const live = useBarStatus();
   const status = given === undefined ? live : given;
@@ -247,17 +224,11 @@ function RecordBar({ status: given }: RecordBarProps) {
   const paused = status?.pausedAt !== null && status?.pausedAt !== undefined;
   const now = useNow(phase === "recording" || phase === "countdown", TICK_MS);
   const micOn = status?.microphone === false;
-  // Saving has nothing left to change.
   const menuOpen = menuChosen && phase !== "saving";
   const level = useLevel(micOn && phase === "recording" && !paused);
   const left = status?.phase === "countdown" ? countdownLeft(status, now) : 0;
   const total = useCountdownTotal(status?.countdownEndsAt ?? null, left);
 
-  // Enter presses the main button and Esc cancels a countdown, when the bar
-  // has the focus. Space pauses and resumes. Esc never stops a recording.
-  // A layout effect, so the listener sees the status as soon as the bar shows
-  // it: a passive effect can run after the next key press, which the stale
-  // listener would then drop.
   useLayoutEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!status || menuOpen || !isBareKey(event)) return;
@@ -276,13 +247,11 @@ function RecordBar({ status: given }: RecordBarProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  // The window is see-through: only the pill and its menu may paint.
   useLayoutEffect(() => {
     document.documentElement.classList.add("recordbar-clear");
     return () => document.documentElement.classList.remove("recordbar-clear");
   }, []);
 
-  // The window is fitted to the pill, and to the menu while it is open.
   useLayoutEffect(() => {
     const box = pill.current;
     if (!box) return;
@@ -295,7 +264,6 @@ function RecordBar({ status: given }: RecordBarProps) {
     fitBar(width, height, menuHeight)
       .then((layout) => setUp(layout.up))
       .catch(() => {
-        // Outside Grab-it's window there is nothing to fit.
       });
   });
 
@@ -303,12 +271,9 @@ function RecordBar({ status: given }: RecordBarProps) {
 
   function onPillMouseDown(event: MouseEvent) {
     if (event.button !== 0) return;
-    // Buttons take their own clicks.
     if ((event.target as HTMLElement).closest("button")) return;
-    // A drag must not start a text selection.
     event.preventDefault();
     if (menuOpen) {
-      // The window is fitted back to the pill before it can be moved.
       setMenuOpen(false);
       return;
     }

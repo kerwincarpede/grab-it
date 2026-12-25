@@ -1,26 +1,15 @@
-// The overlay bench: with `GRAB_IT_OVERLAY_BENCH` set (even to ""), the
-// backend opens overlays at `#/overlay?bench`, and once its image is
-// painted the page replays a 120 Hz hover sweep and a drag and reports
-// frame timing through `overlay_bench_log`, then cancels. Without the flag
-// nothing here calls the backend or records anything. See
-// docs/analysis/capture-overlay-performance.md.
 import { flushSync } from "react-dom";
 import { routeHasFlag } from "../routes";
 import { overlayBenchConfig, overlayBenchLog } from "./api";
 
-/** The overlay was opened for the bench (`#/overlay?bench`). */
 export function benchEnabled(hash: string = window.location.hash): boolean {
   return routeHasFlag(hash, "bench");
 }
 
-/** The switches the bench runs with, once `setupBench` has found it on. */
 let switches: ReadonlySet<string> | null = null;
-/** Page-side timestamps of opening the overlay, in ms. */
 let marks: Record<string, number> = {};
-/** How long steps of opening the overlay took, in ms. */
 let spans: Record<string, number> = {};
 
-/** `GRAB_IT_OVERLAY_BENCH`'s comma-separated switches. */
 export function parseSwitches(config: string): Set<string> {
   return new Set(
     config
@@ -30,25 +19,18 @@ export function parseSwitches(config: string): Set<string> {
   );
 }
 
-/** The bench is running with `name` among its switches. */
 export function benchSwitch(name: string): boolean {
   return switches?.has(name) ?? false;
 }
 
-/** Notes when a step of opening the overlay happened. */
 export function benchMark(name: string) {
   if (benchEnabled()) marks[name] = performance.now();
 }
 
-/** Notes how long a step of opening the overlay took. */
 export function benchSpan(name: string, ms: number) {
   if (benchEnabled()) spans[name] = ms;
 }
 
-/**
- * What `benchMark` and `benchSpan` noted, marks in ms after `start` and
- * spans as they were, and forgets them for the next overlay.
- */
 export function takeOpenMarks(): Record<string, number> {
   const base = marks.start ?? 0;
   const open: Record<string, number> = {};
@@ -59,14 +41,11 @@ export function takeOpenMarks(): Record<string, number> {
   return open;
 }
 
-/** Styles that switch one suspect off, by switch name. */
 const CSS: Record<string, string> = {
   noblend: ".overlay-guide{mix-blend-mode:normal!important}",
   noguides: ".overlay-guide{display:none!important}",
   noselection: ".overlay-frame,.overlay-window{display:none!important}",
   nodim: ".overlay-dim{display:none!important}",
-  // Puts back the 0.01ms transition App.css used to give every element
-  // under Reduce Motion, to cost it on its own.
   leak: ".overlay,.overlay *{transition:all 0.01ms!important}",
   nowillchange:
     ".overlay-dim-piece,.overlay-frame-edge,.overlay-frame-tick,.overlay-frame .overlay-label{will-change:auto!important}",
@@ -76,11 +55,6 @@ const CSS: Record<string, string> = {
 
 const STYLE_ID = "overlay-bench-style";
 
-/**
- * Loads the bench's switches and applies those that are styles. Resolves to
- * false, having called nothing, when the overlay was not opened for the
- * bench.
- */
 export async function setupBench(hash: string = window.location.hash): Promise<boolean> {
   switches = null;
   document.getElementById(STYLE_ID)?.remove();
@@ -111,7 +85,6 @@ const r1 = (v: number) => Math.round(v * 10) / 10;
 
 const mean = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 
-/** What one phase of the bench measured, as `overlay_bench_log` prints it. */
 export interface PhaseStats {
   phase: string;
   ms: number;
@@ -121,37 +94,18 @@ export interface PhaseStats {
   frameP50: number;
   frameP95: number;
   frameMax: number;
-  /** Frames longer than 1.5 vsyncs at 120 Hz. */
   missed: number;
-  /** Mean JS per pointer move (handler + React render + commit + effects). */
   scriptPerMove: number;
   scriptP95: number;
-  /**
-   * Mean rendering work per frame: rAF callback to the next task. Style and
-   * layout; paint happens in WebKit's GPU process.
-   */
   renderPerFrame: number;
   renderP95: number;
-  /** When the longest frame started, in ms into the phase. */
   maxAt: number;
-  /** The worst single move. */
   scriptMax: number;
-  /** The worst single style pass. */
   renderMax: number;
-  /** Transitions and animations running halfway through: none should be. */
   anims: number;
-  /**
-   * With `probe`, per piece that follows the pointer: frames that painted it
-   * away from the latest pointer position, of the frames drawn.
-   */
   behind: Record<string, string>;
 }
 
-/**
- * Where each piece that follows the pointer is about to be painted, as the
- * x it should share with the pointer. Read from the computed style, so a
- * transition holding a piece back shows up.
- */
 const PROBES: Record<string, (el: HTMLElement) => number> = {
   ".overlay-guide-y": (el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).e,
   ".overlay-selection:not(.overlay-window)": (el) => {
@@ -162,7 +116,6 @@ const PROBES: Record<string, (el: HTMLElement) => number> = {
   ".overlay-dim-piece:nth-child(4)": (el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).e,
 };
 
-/** 120 Hz, as a ProMotion pointer delivers moves. */
 const SLOT_MS = 1000 / 120;
 
 async function runPhase(
@@ -172,12 +125,7 @@ async function runPhase(
   path: (t: number) => { x: number; y: number },
   buttons: number,
 ): Promise<PhaseStats> {
-  // `probe`: of the frames drawn, how many painted each piece somewhere
-  // other than at the latest pointer position. Costs a style read per frame,
-  // so not on by default.
   const probing = benchSwitch("probe");
-  // `raw`: moves are dispatched as the browser dispatches them, leaving it
-  // to the page when it renders. Otherwise each is flushed at once.
   const raw = benchSwitch("raw");
   let lastX: number | null = null;
   const behind: Record<string, [number, number]> = {};
@@ -193,7 +141,6 @@ async function runPhase(
     frameTimes.push(ts);
     if (probing && lastX !== null) {
       for (const [selector, paintedX] of Object.entries(PROBES)) {
-        // The tint only ends at the pointer while a region is dragged.
         if (buttons === 0 && selector.startsWith(".overlay-dim")) continue;
         const el = document.querySelector<HTMLElement>(selector);
         if (!el) continue;
@@ -226,7 +173,6 @@ async function runPhase(
       else flushSync(() => target.dispatchEvent(ev));
       scripts.push(performance.now() - s0);
       moves++;
-      // The next 120 Hz slot from the start, as a pointer would deliver it.
       const next = Math.ceil((performance.now() - start + 0.01) / SLOT_MS) * SLOT_MS;
       setTimeout(step, Math.max(0, start + next - performance.now()));
     };
@@ -239,24 +185,17 @@ async function runPhase(
   return phaseStats({ phase, elapsed, moves, frameTimes, scripts, renders, anims, behind });
 }
 
-/** What a phase recorded, before it is summed up. */
 export interface PhaseSamples {
   phase: string;
-  /** How long the phase ran, in ms. */
   elapsed: number;
   moves: number;
-  /** Each frame's `requestAnimationFrame` timestamp. */
   frameTimes: number[];
-  /** Each move's script time, in ms. */
   scripts: number[];
-  /** Each frame's rendering time, in ms; the first is left out as a warm-up. */
   renders: number[];
   anims: number;
-  /** Per probed piece: frames that painted it late, and frames probed. */
   behind: Record<string, [number, number]>;
 }
 
-/** Sums up what a phase recorded as the figures `overlay_bench_log` prints. */
 export function phaseStats(samples: PhaseSamples): PhaseStats {
   const { phase, elapsed, moves, frameTimes, scripts, renders, anims, behind } = samples;
   const intervals = frameTimes.slice(1).map((t, i) => t - frameTimes[i]);
@@ -292,17 +231,12 @@ export function phaseStats(samples: PhaseSamples): PhaseStats {
   };
 }
 
-/**
- * Replays the hover sweep and the drag on `target` (the `.overlay`
- * element), logs each, then presses Esc. Call once the image is painted.
- */
 export async function runBench(target: Element) {
   const w = window.innerWidth;
   const h = window.innerHeight;
   const open = takeOpenMarks();
   await benchLog({ open, viewport: [w, h, window.devicePixelRatio], off: [...(switches ?? [])] });
   await new Promise((resolve) => setTimeout(resolve, 400));
-  // Hover: a zig-zag sweep over the whole screen, crossing many windows.
   const hover = await runPhase(
     "hover",
     target,
@@ -317,7 +251,6 @@ export async function runBench(target: Element) {
     0,
   );
   void benchLog(hover);
-  // Drag: press near the top left, then sweep the corner around the screen.
   const anchor = { x: 150, y: 150 };
   target.dispatchEvent(
     new MouseEvent("mousedown", {

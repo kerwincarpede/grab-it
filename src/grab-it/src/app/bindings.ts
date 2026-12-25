@@ -9,1077 +9,374 @@ import { mockIPC as __TAURI_MOCK_IPC } from "@tauri-apps/api/mocks";
 export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	setSaveFolder: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_save_folder", { path }, options),
-	/**  Saves the folder layout and naming options for new media. */
 	setSaveLayout: (layout: SaveLayout_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_save_layout", { layout }, options),
 	setHotkeys: (hotkeys: Hotkeys_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<HotkeysUpdate_Serialize>("set_hotkeys", { hotkeys }, options),
-	/**
-	 *  Saves the capture and AI preferences. Without `ai`, the AI settings
-	 *  are kept.
-	 */
 	setPreferences: (preferences: PreferencesUpdate_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_preferences", { preferences }, options),
-	/**  Saves whether successful clipboard copies play a confirmation sound. */
 	setCopySound: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_copy_sound", { enabled }, options),
-	/**  Saves the copy sound's volume as a percent, clamped to 0–100. */
 	setCopySoundVolume: (volume: number, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_copy_sound_volume", { volume }, options),
-	/**
-	 *  Previews the sound at the saved volume, whether or not copies play it,
-	 *  whenever recording is idle.
-	 */
 	previewCopySound: (options?: InvokeOptions) => __TAURI_INVOKE<null>("preview_copy_sound", undefined, options),
-	/**  The annotation editor's remembered colour, tool, widths and options. */
 	getEditorPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<EditorPreferences_Serialize>("get_editor_preferences", undefined, options),
 	setEditorPreferences: (preferences: EditorPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<EditorPreferences_Serialize>("set_editor_preferences", { preferences }, options),
-	/**  Turns framing new captures with the last backdrop on or off. */
 	setAutoBackdrop: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_auto_backdrop", { enabled }, options),
-	/**  Turns showing the pointer in new captures on or off. */
 	setShowPointer: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_show_pointer", { enabled }, options),
-	/**  Replaces the editor's saved backdrop presets; returns them as kept. */
 	setBackdropPresets: (presets: BackdropPreset[], options?: InvokeOptions) => __TAURI_INVOKE<BackdropPreset[]>("set_backdrop_presets", { presets }, options),
-	/**  Replaces the editor's saved favourite colours; returns them as kept. */
 	setFavoriteColors: (colors: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("set_favorite_colors", { colors }, options),
-	/**  Clears the one-time notice that Grab-it turned describing on. */
 	dismissAiNotice: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("dismiss_ai_notice", undefined, options),
-	/**
-	 *  Opens a window or starts a capture by its `--open` name (`region`,
-	 *  `settings`, `library`…), for the Welcome window's buttons.
-	 */
 	openTarget: (target: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_target", { target }, options),
-	/**
-	 *  Whether Grab-it starts when the user signs in. The operating system
-	 *  holds this, not `settings.json`, so it is asked each time.
-	 */
 	getAutostart: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_autostart", undefined, options),
-	/**
-	 *  Turns starting at sign-in on or off. Returns the setting as the system
-	 *  now reports it.
-	 */
 	setAutostart: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_autostart", { enabled }, options),
-	/**  Shows or hides the Dock icon (macOS) and remembers the choice. */
 	setShowInDock: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_show_in_dock", { enabled }, options),
-	/**  Saves how Grab-it looks and applies the text size to the open window. */
 	setAppearance: (appearance: Appearance_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_appearance", { appearance }, options),
-	/**
-	 *  ⌘+, ⌘− and ⌘0 in the Grab-it window: saves the text size one step
-	 *  bigger or smaller, or back to the default, and eases the window to it.
-	 */
 	stepTextSize: (step: TextSizeStep, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("step_text_size", { step }, options),
-	/**
-	 *  Saves how screen recordings are made. Choosing MP4 gets ffmpeg ready
-	 *  in the background, downloading it the first time.
-	 */
 	setRecording: (recording: RecordingSettings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_recording", { recording }, options),
-	/**
-	 *  Saves how long each kind of item is kept and how cleanup removes them.
-	 *  The next cleanup, at startup, daily or from the Library, uses them.
-	 */
 	setRetention: (retention: Retention_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_retention", { retention }, options),
-	/**  Remembers the chosen folder for the next image, Library or guide export. */
 	setLastExportFolder: (folder: string, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_last_export_folder", { folder }, options),
-	/**
-	 *  Remembers the Who scrolls? card picked in a scrolling capture's guide,
-	 *  so the next capture starts with it.
-	 */
 	rememberScrollByHand: (byHand: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("remember_scroll_by_hand", { byHand }, options),
-	/**
-	 *  Turns Settings › AI agents' access switch on or off. The control
-	 *  connection reads it with every request, so it applies at once.
-	 */
 	setAgentAccess: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_agent_access", { enabled }, options),
-	/**
-	 *  Settings › Updates: switches between Stable and Edge, forgets the
-	 *  update the old channel offered and checks the new one. Refused while an
-	 *  update installs, so the install and the setting always agree.
-	 */
 	setUpdateChannel: (channel: UpdateChannel, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_update_channel", { channel }, options),
-	/**  Settings › AI agents: whether the skill is installed. */
 	agentSkillStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("agent_skill_status", undefined, options),
-	/**
-	 *  Settings › AI agents' Install skill: writes the skill for Claude Code,
-	 *  Codex and other agents.
-	 */
 	installAgentSkill: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("install_agent_skill", undefined, options),
-	/**
-	 *  Starts a capture from the hub once it has hidden. `kind` is `region`,
-	 *  `allInOne`, `window`, `screen`, `monitor`, `repeat`, `record`, `text`, `colour`, `steps` or `scroll`.
-	 */
 	hubCapture: (kind: string, delaySeconds: number | null, monitor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_capture", { kind, delaySeconds, monitor }, options),
 	effectiveHotkeys: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("effective_hotkeys", undefined, options),
 	hubMonitors: (options?: InvokeOptions) => __TAURI_INVOKE<HubMonitor[]>("hub_monitors", undefined, options),
-	/**
-	 *  Opens the Grab-it window on `view`: `library`, `settings`,
-	 *  `ai-settings` (Settings at AI integration) or `welcome`.
-	 */
 	hubOpen: (view: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_open", { view }, options),
 	hubCheckUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_check_updates", undefined, options),
 	hubQuit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_quit", undefined, options),
 	hubHide: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_hide", undefined, options),
 	hubActivity: (options?: InvokeOptions) => __TAURI_INVOKE<HubActivity>("hub_activity", undefined, options),
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
-	/**
-	 *  Runs a button of the card that showed item `generation`. When the card
-	 *  has moved on to a newer item the action is dropped: a click (or a
-	 *  dismiss timer) racing a new capture must never copy, delete or hide the
-	 *  newer one.
-	 *
-	 *  Async, so the windows some actions open are never created on the main
-	 *  thread inside a command, which deadlocks on Windows.
-	 */
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
-	/**  Resolves only after native drop/cancel, not when GTK merely starts the drag. */
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
 	pinInfo: (options?: InvokeOptions) => __TAURI_INVOKE<PinInfo>("pin_info", undefined, options),
-	/**  Resizes the pin by `factor` (above 1 grows it), keeping its ratio. */
 	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_zoom", { factor }, options),
-	/**
-	 *  Locks the pin: clicks pass through it to the window underneath while it
-	 *  stays on top, until Unlock pinned captures in the tray menu.
-	 */
 	pinLock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_lock", undefined, options),
-	/**  Moves the pin by `dx`, `dy` logical pixels. */
 	pinNudge: (dx: number | null, dy: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_nudge", { dx, dy }, options),
 	pinCopy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_copy", undefined, options),
-	/**
-	 *  Opens the pinned capture in the editor. Async, so the editor window is
-	 *  not created on the main thread inside a command.
-	 */
 	pinEdit: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_edit", undefined, options),
 	pinClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_close", undefined, options),
 	recordStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_stop", undefined, options),
 	scrollDone: (sessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("scroll_done", { sessionId }, options),
 	scrollCancel: (sessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("scroll_cancel", { sessionId }, options),
-	/**  The bar's latest state, for its page as it loads. */
 	scrollBarState: (options?: InvokeOptions) => __TAURI_INVOKE<ScrollBarState_Serialize | null>("scroll_bar_state", undefined, options),
-	/**  Pauses the recording under way, or carries it on. */
 	recordPause: (paused: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("record_pause", { paused }, options),
-	/**
-	 *  Mutes the microphone or the system sound of the recording under way,
-	 *  or turns it back on: silence is recorded in its place meanwhile.
-	 */
 	recordMute: (input: MutedInput, muted: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("record_mute", { input, muted }, options),
-	/**  Shows or hides the webcam bubble of the recording under way. */
 	recordWebcam: (shown: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("record_webcam", { shown }, options),
-	/**  Throws the recording under way away. */
 	recordDiscard: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_discard", undefined, options),
-	/**  Throws the recording under way away and starts again on the same area. */
 	recordRestart: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_restart", undefined, options),
-	/**
-	 *  Ends the countdown of the recording about to start, so it starts at
-	 *  once. A recording past its countdown is left alone.
-	 */
 	recordStartNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_start_now", undefined, options),
-	/**  What the recording toolbar shows, or None when nothing is recording. */
 	recordBarStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BarStatus_Serialize | null>("record_bar_status", undefined, options),
-	/**
-	 *  How loud the microphone has been since this was last asked, from 0 to
-	 *  1, or None when it is not being recorded.
-	 */
 	recordBarLevel: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("record_bar_level", undefined, options),
-	/**
-	 *  Fits the window to the page: a pill `width` by `height` points, with a
-	 *  menu `menu` points tall open below or above it. The pill keeps the
-	 *  corner it is anchored by when it changes size, and the menu opens
-	 *  above it in the lower half of the display.
-	 */
 	recordBarFit: (width: number | null, height: number | null, menu: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BarLayout>("record_bar_fit", { width, height, menu }, options),
-	/**
-	 *  Forgets where the toolbar was left and moves it back to the top
-	 *  centre of the display it is on.
-	 */
 	recordBarReset: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_bar_reset", undefined, options),
-	/**
-	 *  Remembers where the Record overlay's setup toolbar was dragged to, as
-	 *  the spot of the recording toolbar's pill centred on the same point:
-	 *  `centre` is in the CSS pixels of the overlay `window` it was dragged
-	 *  on. The two toolbars share one spot per display, so the recording
-	 *  toolbar opens where the setup toolbar was left, and the next setup
-	 *  toolbar too.
-	 */
 	recordBarRemember: (centre: CssPoint, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_bar_remember", { centre }, options),
-	/**
-	 *  Stops the step capture under way from the pill's Stop. As from the
-	 *  keyboard: the click landed on Grab-it, which step capture never takes,
-	 *  so no step before it is dropped as a stopping click.
-	 */
 	stepsBarStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("steps_bar_stop", undefined, options),
-	/**
-	 *  Stops the timed capture counting down, from the pill's Cancel. Once
-	 *  the pill has closed the capture is under way and this does nothing.
-	 */
 	timerBarCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_cancel", undefined, options),
-	/**
-	 *  Ends the timed capture's countdown early, from the pill's Start now or
-	 *  Enter, so it captures at once. Once the pill has closed the capture is
-	 *  under way and this does nothing.
-	 */
 	timerBarStartNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_start_now", undefined, options),
-	/**  The cameras last listed with their names. */
 	knownCameras: (options?: InvokeOptions) => __TAURI_INVOKE<Camera[]>("known_cameras", undefined, options),
-	/**  Remembers `cameras`, a listing in which every camera had its name. */
 	rememberCameras: (cameras: Camera[], options?: InvokeOptions) => __TAURI_INVOKE<null>("remember_cameras", { cameras }, options),
 	ffmpegStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FfmpegStatus_Serialize>("ffmpeg_status", undefined, options),
-	/**
-	 *  Looks again for ffmpeg, downloading it or finding an encoder. Returns the status
-	 *  as the new attempt starts.
-	 */
 	ffmpegRetry: (options?: InvokeOptions) => __TAURI_INVOKE<FfmpegStatus_Serialize>("ffmpeg_retry", undefined, options),
-	/**
-	 *  Lists the microphones for Settings. Async: listing asks the sound
-	 *  server, which may take a moment.
-	 */
 	recordingMicrophones: (options?: InvokeOptions) => __TAURI_INVOKE<MicrophoneInfo[]>("recording_microphones", undefined, options),
-	/**  Whether Settings offers System and Both. */
 	recordingSystemAudio: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("recording_system_audio", undefined, options),
-	/**
-	 *  Starts listening to `microphone` (the default one when None) for Record
-	 *  setup's level, in place of any microphone listened to before. `owner`
-	 *  is the page's own name for this start, which [`setup_level_stop`]
-	 *  takes. A microphone that cannot be opened shows no level.
-	 */
 	setupLevelStart: (microphone: string | null, owner: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("setup_level_start", { microphone, owner }, options),
-	/**
-	 *  Stops listening to Record setup's microphone, if `owner` started it:
-	 *  another display's page may have started one since.
-	 */
 	setupLevelStop: (owner: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("setup_level_stop", { owner }, options),
-	/**
-	 *  How loud Record setup's microphone has been since this was last asked,
-	 *  from 0 to 1, or None when it is not being listened to.
-	 */
 	setupLevel: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("setup_level", undefined, options),
 	pauseHotkeys: (options?: InvokeOptions) => __TAURI_INVOKE<void>("pause_hotkeys", undefined, options),
 	resumeHotkeys: (options?: InvokeOptions) => __TAURI_INVOKE<void>("resume_hotkeys", undefined, options),
-	/**
-	 *  What this overlay is to show, or `None` for a spare with no selection
-	 *  yet: its page then waits for [`START_EVENT`].
-	 */
 	overlayInfo: (options?: InvokeOptions) => __TAURI_INVOKE<OverlayInfo_Serialize | null>("overlay_info", undefined, options),
-	/**
-	 *  Tab in a bare Region capture: the session takes Capture & record's
-	 *  toolbar, so the choice it makes from here is honoured as All-in-one's.
-	 */
 	overlayShowToolbar: (options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_show_toolbar", undefined, options),
-	/**  The bench's switches, or nothing when `GRAB_IT_OVERLAY_BENCH` is not set. */
 	overlayBenchConfig: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("overlay_bench_config", undefined, options),
-	/**
-	 *  Prints one line of the bench's report to stderr as `BENCH <line>`. On
-	 *  macOS a `BENCHCPU` line follows with the CPU time WindowServer, WebKit's
-	 *  GPU process and the app have spent so far, so each phase can be costed
-	 *  on its own. Async: `ps` would otherwise hold up the main thread for tens
-	 *  of milliseconds, right as the next phase starts.
-	 */
 	overlayBenchLog: (line: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_bench_log", { line }, options),
-	/**
-	 *  macOS: marks this overlay's window opaque once its frozen image has been
-	 *  decoded and painted, so WindowServer stops alpha-blending it over the live
-	 *  desktop. Does nothing on other platforms, or when the bench disables it.
-	 */
 	overlayOpaque: (options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_opaque", undefined, options),
-	/**
-	 *  The page is ready to be shown: on X11 with its frozen image, on Windows
-	 *  as soon as it knows what to show, the frozen screen being on show under
-	 *  it. On Windows wait for every page before showing the overlays.
-	 */
 	overlayReady: (options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_ready", undefined, options),
-	/**
-	 *  Closes the overlays and saves the selection. An All-in-one overlay
-	 *  sends the `choice` its toolbar made with it; with a Timer, the area is
-	 *  captured live once the overlays are gone and the time is up.
-	 */
 	overlayFinish: (selection: Selection_Deserialize, choice: Choice_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_finish", { selection, choice }, options),
-	/**
-	 *  The All-in-one toolbar on one monitor changed its mode or Timer: keep
-	 *  it for the session and tell every other overlay, so each toolbar shows
-	 *  it and a selection on any monitor finishes with it.
-	 */
 	overlayChoose: (choice: Choice_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_choose", { choice }, options),
-	/**
-	 *  This overlay now holds an area, or let it go. Tells every overlay, which
-	 *  then asks [`overlay_held_elsewhere`], so only one shows Scroll's guide.
-	 */
 	overlayHold: (held: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_hold", { held }, options),
-	/**
-	 *  Whether the area held last is on another display than this overlay's,
-	 *  so its Scroll guide stays hidden.
-	 */
 	overlayHeldElsewhere: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("overlay_held_elsewhere", undefined, options),
 	overlayCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_cancel", undefined, options),
-	/**
-	 *  The scrolling capture guide's docs link: closes the overlays, as Cancel
-	 *  does, and opens the Scrolling capture page in the browser.
-	 */
 	overlayScrollDocs: (options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_scroll_docs", undefined, options),
 	editorInfo: (options?: InvokeOptions) => __TAURI_INVOKE<EditorInfo_Serialize>("editor_info", undefined, options),
-	/**
-	 *  Steps this editor to the newer or older image capture in the Library.
-	 *  The page writes its pending annotations first. When another editor
-	 *  already shows that capture, it comes to the front instead and this one
-	 *  is left as it is.
-	 */
 	editorStep: (direction: Neighbour, options?: InvokeOptions) => __TAURI_INVOKE<EditorStepped>("editor_step", { direction }, options),
-	/**
-	 *  Copies an image file dropped on the editor into its capture's assets
-	 *  folder; returns the copy's file name for the new image shape.
-	 */
 	editorAddImageFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("editor_add_image_file", { path }, options),
-	/**
-	 *  Saves the image on the clipboard into the editor's capture's assets
-	 *  folder as a PNG; returns its file name for the new image shape.
-	 */
 	editorAddClipboardImage: (options?: InvokeOptions) => __TAURI_INVOKE<string>("editor_add_clipboard_image", undefined, options),
-	/**
-	 *  Keeps a preset's own copy of its backdrop image in
-	 *  `<app data dir>/backdrop-presets/`; returns the path to save in the preset.
-	 */
 	saveBackdropPresetImage: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_backdrop_preset_image", { path }, options),
 	editorSaveAnnotations: (annotations: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("editor_save_annotations", { annotations }, options),
-	/**
-	 *  The editor's capture's lines of text and their word boxes, for Blur
-	 *  private details and the Blur tool's word click. Read now when the
-	 *  library has none stored; nothing leaves the computer.
-	 */
 	editorWords: (options?: InvokeOptions) => __TAURI_INVOKE<OcrLine[]>("editor_words", undefined, options),
-	/**
-	 *  The faces in the editor's capture, in its pixels, for Blur private
-	 *  details.
-	 */
 	editorFaces: (options?: InvokeOptions) => __TAURI_INVOKE<Rect[]>("editor_faces", undefined, options),
-	/**
-	 *  Suggests annotations for the editor's capture as `instruction` asks.
-	 *  Without a provider set up, says so, so the editor can offer Settings.
-	 *  The text regions are the library's stored ones or read now; a capture
-	 *  with none is still sent, and the model places shapes by coordinates.
-	 */
 	editorAnnotate: (instruction: string, options?: InvokeOptions) => __TAURI_INVOKE<AnnotateOutcome>("editor_annotate", { instruction }, options),
-	/**  Requests cancellation of the export running in this editor window. */
 	recordingExportCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("recording_export_cancel", undefined, options),
 	recordingInfo: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingInfo_Serialize>("recording_info", undefined, options),
 	recordingSaveEdits: (edits: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("recording_save_edits", { edits }, options),
-	/**
-	 *  What the editor needs to play and export `file_name` from the
-	 *  recordings folder as a clip. Refuses any other file, or one that is
-	 *  gone. Whether it has sound is asked of ffmpeg; before ffmpeg is ready
-	 *  it is assumed to have some.
-	 */
 	recordingSource: (fileName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingClipSource_Serialize>("recording_source", { fileName }, options),
-	/**  Resolves the file picker result to a source in the editor's recordings folder. */
 	recordingPickSource: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingClipSource_Serialize>("recording_pick_source", { path }, options),
-	/**
-	 *  Saves `cues`, in the exported sequence's time, to `path` the user
-	 *  chose: SRT, or WebVTT for a `.vtt` path. Only a recording editor saves
-	 *  subtitles.
-	 */
 	recordingSaveSubtitles: (path: string, cues: SubtitleCue[], options?: InvokeOptions) => __TAURI_INVOKE<null>("recording_save_subtitles", { path, cues }, options),
-	/**
-	 *  The pauses in recording `file_name`'s sound, for Suggest edits: the
-	 *  stretches quieter than `noise_db` dBFS, from -60 to -20.
-	 */
 	recordingPauses: (fileName: string, noiseDb: number, options?: InvokeOptions) => __TAURI_INVOKE<RecordingPauses_Serialize>("recording_pauses", { fileName, noiseDb }, options),
-	/**  Whether the speech model is downloaded, and its size. */
 	recordingTranscribeModel: (options?: InvokeOptions) => __TAURI_INVOKE<TranscribeModel>("recording_transcribe_model", undefined, options),
-	/**  The saved transcript of recording `source`, if it has one. */
 	recordingTranscript: (source: string, options?: InvokeOptions) => __TAURI_INVOKE<Transcript_Serialize | null>("recording_transcript", { source }, options),
-	/**  Requests cancellation of the transcription running in this window. */
 	recordingTranscribeCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("recording_transcribe_cancel", undefined, options),
-	/**
-	 *  Transcribes recording `source`, downloading the model first if needed,
-	 *  saves its transcript beside it and returns it. A recording with only
-	 *  system sound, or none, or whose sound never rises above
-	 *  [`VOICE_FLOOR_DB`], gets a transcript with no segments, without the
-	 *  model being downloaded or run. Progress
-	 *  goes to the window as [`TRANSCRIBE_PROGRESS_EVENT`].
-	 */
 	recordingTranscribe: (source: string, options?: InvokeOptions) => __TAURI_INVOKE<Transcript_Serialize>("recording_transcribe", { source }, options),
 	libraryList: (offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<ShotPage_Serialize>("library_list", { offset, limit }, options),
 	librarySetTags: (id: number, tags: string[], options?: InvokeOptions) => __TAURI_INVOKE<Shot_Serialize>("library_set_tags", { id, tags }, options),
 	librarySidebar: (options?: InvokeOptions) => __TAURI_INVOKE<SidebarSummary>("library_sidebar", undefined, options),
 	libraryRemoveAiTag: (id: number, tag: string, options?: InvokeOptions) => __TAURI_INVOKE<Shot_Serialize>("library_remove_ai_tag", { id, tag }, options),
 	librarySetNotes: (id: number, notes: string, options?: InvokeOptions) => __TAURI_INVOKE<Shot_Serialize>("library_set_notes", { id, notes }, options),
-	/**  Stars or unstars a shot Keep forever. */
 	librarySetKeep: (id: number, keep: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Shot_Serialize>("library_set_keep", { id, keep }, options),
-	/**  Deletes a shot from disk and the library, closing its editor first. */
 	libraryDelete: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_delete", { id }, options),
-	/**
-	 *  Moves a shot's file and sidecars to the system Trash and drops it from
-	 *  the library, closing its editor first.
-	 */
 	libraryTrash: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_trash", { id }, options),
-	/**
-	 *  Renames a shot's file, with its sidecars and thumbnail, and returns
-	 *  the shot as it now is. `name` is the new name; the file keeps its
-	 *  extension. Its editor is closed first, since it saves to the old path.
-	 */
 	libraryRename: (id: number, name: string, options?: InvokeOptions) => __TAURI_INVOKE<Shot_Serialize>("library_rename", { id, name }, options),
-	/**
-	 *  Copies a shot beside itself as "<name> copy" with its sidecars, adds
-	 *  the copy to the library and returns it.
-	 */
 	libraryDuplicate: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<Shot_Serialize>("library_duplicate", { id }, options),
-	/**
-	 *  Asks the system which app to open a shot's file with, and opens it
-	 *  there. Resolves once the choice is made; backing out is not a failure.
-	 */
 	libraryOpenWith: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_open_with", { id }, options),
-	/**
-	 *  Whether [`library_open_with`] can ask which app to use here: through
-	 *  the OpenURI portal on Linux and the Open With dialog on Windows. macOS
-	 *  has no system chooser an app can show.
-	 */
 	libraryOpenWithSupported: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("library_open_with_supported", undefined, options),
-	/**
-	 *  Opens a shot in its editor: a capture in the image editor, an MP4 in
-	 *  the recording editor. A GIF, which has no editor, plays. Async so the
-	 *  window is not created on the main thread inside a command, which
-	 *  deadlocks on Windows.
-	 */
 	libraryOpen: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_open", { id }, options),
-	/**  Copies a shot's original image to the clipboard. */
 	libraryCopy: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_copy", { id }, options),
-	/**  A capture's saved annotations and scale. See [`shot_annotations`]. */
 	libraryAnnotations: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<ShotAnnotations_Serialize>("library_annotations", { id }, options),
-	/**
-	 *  Puts a shot's file on the clipboard as a file, screenshot or
-	 *  recording, to paste into a file manager or attach in another app.
-	 */
 	libraryCopyFile: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_copy_file", { id }, options),
-	/**
-	 *  Exports a shot's original file to `target`, a file or a folder, and
-	 *  returns the path written: a screenshot as PNG, JPG or WebP by the
-	 *  target's extension, a recording as a copy. See [`export_shot`].
-	 */
 	libraryExport: (id: number, target: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("library_export", { id, target }, options),
-	/**  The text in a shot, as far as OCR has got. */
 	libraryText: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<ShotText>("library_text", { id }, options),
-	/**
-	 *  The lines of text in a shot with their word boxes, in image pixels, or
-	 *  None when OCR has not read them (see [`Library::lines`]).
-	 */
 	libraryWords: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<OcrLine[] | null>("library_words", { id }, options),
-	/**
-	 *  The library id of the capture at `path`, or None when the library does
-	 *  not know it, so windows that only have a path can use the id commands.
-	 */
 	libraryShotId: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("library_shot_id", { path }, options),
-	/**
-	 *  Copies the text in a shot and returns it. A shot OCR has not read yet,
-	 *  or could not read, is read now, with the values of any codes in it, and
-	 *  what it finds is stored, so it is searchable and can be described.
-	 */
 	libraryCopyText: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("library_copy_text", { id }, options),
-	/**
-	 *  Floats a shot above other windows. Async for the same reason as
-	 *  [`library_open`].
-	 */
 	libraryPin: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_pin", { id }, options),
-	/**  Shows a shot's file in the system file manager. */
 	libraryReveal: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_reveal", { id }, options),
-	/**
-	 *  Opens the folder a shot's file is in, without picking the file out as
-	 *  [`library_reveal`] does.
-	 */
 	libraryOpenFolder: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_open_folder", { id }, options),
-	/**  Opens a shot's file in the app the system opens its kind of file with. */
 	libraryOpenExternal: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_open_external", { id }, options),
-	/**  Puts the full path of a shot's file on the clipboard and returns it. */
 	libraryCopyPath: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("library_copy_path", { id }, options),
-	/**  Plays a recording in the app that plays its kind of file. */
 	libraryPlay: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("library_play", { id }, options),
-	/**
-	 *  The library's size by kind, the save folder's disk, and what cleanup
-	 *  would remove: under the saved Keep settings, or under `candidate` when
-	 *  Settings asks before saving a shorter one.
-	 */
 	libraryStorage: (candidate: Retention_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<LibraryStorage_Serialize>("library_storage", { candidate }, options),
-	/**
-	 *  Removes what the saved Keep settings say is due, to the Trash or for
-	 *  good as the Clean up dialog chose, on a worker thread. `retention`, when
-	 *  given, stands in for the saved Keep settings: Purge now passes zero days
-	 *  for the kinds it empties, whatever they are kept for. `confirmed` is
-	 *  what the dialog showed and the user agreed to; when more is due now it
-	 *  removes nothing and fails, so the dialog can ask again. Resolves to what
-	 *  went once it is done or stopped; fails while another cleanup runs.
-	 */
 	libraryCleanUp: (removal: Removal, confirmed: KindUsage, retention: Retention_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<Cleaned>("library_clean_up", { removal, confirmed, retention }, options),
-	/**
-	 *  Stops the running cleanup, automatic or from the Library, before its
-	 *  next item. Does nothing when none runs.
-	 */
 	libraryStopCleanUp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("library_stop_clean_up", undefined, options),
 	librarySearch: (query: SearchQuery_Deserialize, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<SearchPage_Serialize>("library_search", { query, offset, limit }, options),
 	libraryFilterOptions: (options?: InvokeOptions) => __TAURI_INVOKE<FilterOptions>("library_filter_options", undefined, options),
 	ocrStatus: (options?: InvokeOptions) => __TAURI_INVOKE<OcrStatus>("ocr_status", undefined, options),
 	aiStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AiStatus_Serialize>("ai_status", undefined, options),
-	/**  Queues one capture to be described again, with the current model. */
 	aiRedescribe: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_redescribe", { id }, options),
-	/**  Drops a capture's description, category and AI tags, and skips it. */
 	aiClear: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_clear", { id }, options),
-	/**  Queues every capture, skipped ones too, to be described again. */
 	aiRedescribeAll: (options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_redescribe_all", undefined, options),
-	/**
-	 *  Stops describing: every capture still waiting leaves the queue, and the
-	 *  answer for the one being described is dropped. Captures made later are
-	 *  described as usual.
-	 */
 	aiCancel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_cancel", undefined, options),
-	/**  Tests draft settings with a synthetic image without changing the active provider. */
 	aiTestConnection: (draft: AiSettings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("ai_test_connection", { draft }, options),
-	/**
-	 *  Lists the models an OpenAI-compatible endpoint offers, for Settings to
-	 *  suggest. Nothing is saved, and no image is sent.
-	 */
 	aiListModels: (endpoint: string, apiKey: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("ai_list_models", { endpoint, apiKey }, options),
-	/**
-	 *  Counts the screenshots a whole-library request would describe: every
-	 *  image for Re-describe all, or with `waiting` only those still waiting,
-	 *  which is what a save that describes earlier captures sends.
-	 */
 	aiCaptureCount: (waiting: boolean, options?: InvokeOptions) => __TAURI_INVOKE<number>("ai_capture_count", { waiting }, options),
-	/**
-	 *  Looks for the AI CLIs, for Settings to say when the chosen one is
-	 *  missing. Async: the lookup may ask the login shell for its PATH.
-	 */
 	aiClis: (options?: InvokeOptions) => __TAURI_INVOKE<AiClis_Serialize>("ai_clis", undefined, options),
-	/**  The current status. */
 	updateStatus: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateStatus_Serialize>("update_status", undefined, options),
-	/**  Checks for an update, showing the result in the Grab-it window. */
 	updateCheck: (options?: InvokeOptions) => __TAURI_INVOKE<void>("update_check", undefined, options),
-	/**  Installs the update the last check found and restarts Grab-it. */
 	updateInstall: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_install", undefined, options),
-	/**  "Later": automatic checks stop pointing out this update. */
 	updateLater: (options?: InvokeOptions) => __TAURI_INVOKE<void>("update_later", undefined, options),
-	/**  Where each permission stands, for the Permissions page, which polls it. */
 	permissionStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionStatus>("permission_status", undefined, options),
-	/**  Whether automatic scrolling is allowed, for the Scroll guide. Never prompts. */
 	accessibilityStatus: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("accessibility_status", undefined, options),
-	/**  Opens the Accessibility pane, for the Scroll guide's Open Settings. */
 	accessibilityOpenSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("accessibility_open_settings", undefined, options),
-	/**  Allow all: asks for each permission in turn. */
 	permissionRequestAll: (options?: InvokeOptions) => __TAURI_INVOKE<PermissionStatus>("permission_request_all", undefined, options),
-	/**
-	 *  Setup reopened after Allow all's restart with nothing missing: one
-	 *  throwaway capture, so macOS 15+ shows its window-picker alert now rather
-	 *  than on the first real capture. Does nothing without Screen Recording,
-	 *  or off macOS.
-	 */
 	permissionPrimeCapture: (options?: InvokeOptions) => __TAURI_INVOKE<null>("permission_prime_capture", undefined, options),
-	/**
-	 *  Skip for now or Continue: launches stop reopening the Welcome window for
-	 *  an unfinished setup.
-	 */
 	permissionFinish: (options?: InvokeOptions) => __TAURI_INVOKE<void>("permission_finish", undefined, options),
-	/**  Restarts Grab-it, so it sees Screen Recording and Input Monitoring. */
 	permissionRestart: (options?: InvokeOptions) => __TAURI_INVOKE<void>("permission_restart", undefined, options),
-	/**  Opens `permission`'s pane in System Settings. Only macOS has one. */
 	permissionOpenSettings: (permission: Permission, options?: InvokeOptions) => __TAURI_INVOKE<null>("permission_open_settings", { permission }, options),
-	/**
-	 *  True when Windows' Print screen setting is on and a Grab-it hotkey is a
-	 *  bare `PrintScreen`, so the two take turns. Always false off Windows.
-	 */
 	printscreenConflict: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("printscreen_conflict", undefined, options),
-	/**
-	 *  Use PrintScreen for Grab-it: turns Windows' setting off, tells running
-	 *  apps, and returns whether the conflict is still there. Does nothing off
-	 *  Windows.
-	 *  Off the main thread, since the broadcast waits on every top-level window.
-	 */
 	printscreenFix: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("printscreen_fix", undefined, options),
-	/**
-	 *  Opens Windows Settings on the page with the Print screen switch. Does
-	 *  nothing off Windows.
-	 */
 	printscreenOpenSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("printscreen_open_settings", undefined, options),
 	guideInfo: (options?: InvokeOptions) => __TAURI_INVOKE<GuideInfo>("guide_info", undefined, options),
-	/**  Writes the guide's steps in their new order and renumbers their badges. */
 	guideSave: (steps: GuideStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_save", { steps }, options),
-	/**  Opens a step's capture in the editor. */
 	guideOpenEditor: (capture: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_open_editor", { capture }, options),
-	/**  Exports the guide as `format` (markdown, html, docx or pptx) to `path`. */
 	guideExport: (format: string, path: string, steps: ExportStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_export", { format, path, steps }, options),
-	/**  Copies the guide as HTML with its images, and as Markdown text. */
 	guideCopy: (steps: ExportStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_copy", { steps }, options),
 };
 
 /* Types */
-/**  Where one permission stands. Mirrors `Access` in src/welcome/permissions.ts. */
-export type Access = "allowed" |
-/**
- *  Asked for and not granted, or (Screen Recording and Input
- *  Monitoring) granted but not seen until Grab-it restarts.
- */
-"off" | "notAsked";
+export type Access = "allowed" | "off" | "notAsked";
 
-/**  What Grab-it shows once a capture is saved. */
-export type AfterCapture =
-/**  A small floating preview in the corner with Copy, Annotate, Pin… */
-"quickAccess" |
-/**  Straight into the annotation editor. */
-"editor" |
-/**  Nothing: the capture is saved (and copied) silently. */
-"nothing";
+export type AfterCapture = "quickAccess" | "editor" | "nothing";
 
-/**
- *  Whether the skill is installed, and where. Mirrors `AgentSkill` in
- *  src/settings/api.ts.
- */
 export type AgentSkill = {
-	/**  The `SKILL.md` files written, in [`SKILL_DIRS`] order. */
 	installed: string[],
-	/**  Whether every installed copy names this Grab-it, as it is now. */
 	current: boolean,
 };
 
-/**
- *  Which AI CLIs are installed, by where they were found. Mirrors
- *  `AiClis` in src/settings/api.ts.
- */
 export type AiClis = AiClis_Serialize | AiClis_Deserialize;
 
-/**
- *  Which AI CLIs are installed, by where they were found. Mirrors
- *  `AiClis` in src/settings/api.ts.
- */
 export type AiClis_Deserialize = {
 	claudeCode?: string | null,
 	codex?: string | null,
 };
 
-/**
- *  Which AI CLIs are installed, by where they were found. Mirrors
- *  `AiClis` in src/settings/api.ts.
- */
 export type AiClis_Serialize = {
 	claudeCode: string | null,
 	codex: string | null,
 };
 
-/**  Who describes captures. Mirrors `AiProvider` in src/settings/api.ts. */
-export type AiProvider =
-/**  The user's own `claude` CLI, run headlessly (see `ai_cli.rs`). */
-"claudeCode" |
-/**  The user's own `codex` CLI, run headlessly (see `ai_cli.rs`). */
-"codex" |
-/**  An OpenAI-compatible `/chat/completions` endpoint. */
-"endpoint";
+export type AiProvider = "claudeCode" | "codex" | "endpoint";
 
-/**
- *  How captures are described by a vision model (see `ai.rs`). Off by
- *  default: nothing leaves the machine until the user chooses a provider
- *  and turns it on. Mirrors `AiPreferences` in src/settings/api.ts.
- */
 export type AiSettings = AiSettings_Serialize | AiSettings_Deserialize;
 
-/**
- *  How captures are described by a vision model (see `ai.rs`). Off by
- *  default: nothing leaves the machine until the user chooses a provider
- *  and turns it on. Mirrors `AiPreferences` in src/settings/api.ts.
- */
 export type AiSettings_Deserialize = {
 	enabled?: boolean,
-	/**
-	 *  Whether captures are described automatically while `enabled` is on.
-	 *  None in settings from before it was its own switch, read as on.
-	 */
 	automaticDescriptions?: boolean | null,
-	/**
-	 *  Who describes captures. None until a provider was picked or Grab-it
-	 *  picked one; it then works as [`AiProvider::Endpoint`], which is what
-	 *  settings from before providers existed used.
-	 */
 	provider?: AiProvider | null,
-	/**  An OpenAI-compatible base URL; `/chat/completions` is appended. */
 	endpoint?: string,
-	/**  The endpoint's model. */
 	model?: string,
-	/**
-	 *  The model Claude Code is asked for: an alias such as `haiku` or a
-	 *  full model name. Empty means [`CLAUDE_CODE_MODEL`].
-	 */
 	claudeModel?: string,
-	/**
-	 *  The model Codex is asked for. Empty means the one configured for
-	 *  Codex itself.
-	 */
 	codexModel?: string,
-	/**
-	 *  Sent as `Authorization: Bearer <key>` when set. Kept where
-	 *  `api_key_storage` says, so settings.json only has it without a
-	 *  keychain.
-	 */
 	apiKey?: string | null,
-	/**  Captures that existed when describing was turned on are skipped. */
 	newCapturesOnly?: boolean,
-	/**
-	 *  Text captures are read again by the same model, which fixes what
-	 *  OCR misread and lays out JSON, code and tables (see `tidy.rs`).
-	 *  Only while describing is on: that is when captures may be sent.
-	 */
 	tidyText?: boolean,
-	/**
-	 *  Grab-it turned describing on by itself and the Library has not yet
-	 *  said so. Only Grab-it sets it; dismissing the notice clears it.
-	 */
 	noticePending?: boolean,
 };
 
-/**
- *  How captures are described by a vision model (see `ai.rs`). Off by
- *  default: nothing leaves the machine until the user chooses a provider
- *  and turns it on. Mirrors `AiPreferences` in src/settings/api.ts.
- */
 export type AiSettings_Serialize = {
 	enabled: boolean,
-	/**
-	 *  Whether captures are described automatically while `enabled` is on.
-	 *  None in settings from before it was its own switch, read as on.
-	 */
 	automaticDescriptions?: boolean,
-	/**
-	 *  Who describes captures. None until a provider was picked or Grab-it
-	 *  picked one; it then works as [`AiProvider::Endpoint`], which is what
-	 *  settings from before providers existed used.
-	 */
 	provider: AiProvider | null,
-	/**  An OpenAI-compatible base URL; `/chat/completions` is appended. */
 	endpoint: string,
-	/**  The endpoint's model. */
 	model: string,
-	/**
-	 *  The model Claude Code is asked for: an alias such as `haiku` or a
-	 *  full model name. Empty means [`CLAUDE_CODE_MODEL`].
-	 */
 	claudeModel: string,
-	/**
-	 *  The model Codex is asked for. Empty means the one configured for
-	 *  Codex itself.
-	 */
 	codexModel: string,
-	/**
-	 *  Sent as `Authorization: Bearer <key>` when set. Kept where
-	 *  `api_key_storage` says, so settings.json only has it without a
-	 *  keychain.
-	 */
 	apiKey: string | null,
-	/**  Captures that existed when describing was turned on are skipped. */
 	newCapturesOnly: boolean,
-	/**
-	 *  Text captures are read again by the same model, which fixes what
-	 *  OCR misread and lays out JSON, code and tables (see `tidy.rs`).
-	 *  Only while describing is on: that is when captures may be sent.
-	 */
 	tidyText: boolean,
-	/**
-	 *  Grab-it turned describing on by itself and the Library has not yet
-	 *  said so. Only Grab-it sets it; dismissing the notice clears it.
-	 */
 	noticePending: boolean,
-	/**
-	 *  Where `api_key` is kept. Only the [`SettingsStore`] sets it: the
-	 *  frontend's copy is ignored and settings.json never has it.
-	 */
 	apiKeyStorage: ApiKeyStorage,
 };
 
-export type AiState =
-/**  Describing is turned off in Settings. */
-"off" |
-/**  Nothing waits to be described (or waits for OCR first). */
-"idle" |
-/**  A capture is being described. */
-"working" |
-/**
- *  The provider failed; waiting captures are described once it is
- *  retried.
- */
-"error";
+export type AiState = "off" | "idle" | "working" | "error";
 
-/**  What the queue is doing. Mirrors `AiStatus` in src/library/api.ts. */
 export type AiStatus = AiStatus_Serialize | AiStatus_Deserialize;
 
-/**  What the queue is doing. Mirrors `AiStatus` in src/library/api.ts. */
 export type AiStatus_Deserialize = {
 	state: AiState,
-	/**  Captures described, or that could not be described. */
 	done: number,
-	/**  Captures that are not skipped. */
 	total: number,
-	/**  Why the provider failed, in the `error` state. */
 	error?: string | null,
-	/**  Who describes captures, so a failure can say whom to check. */
 	provider: AiProvider,
-	/**  The capture being described, in the `working` state. */
 	current?: number | null,
 };
 
-/**  What the queue is doing. Mirrors `AiStatus` in src/library/api.ts. */
 export type AiStatus_Serialize = {
 	state: AiState,
-	/**  Captures described, or that could not be described. */
 	done: number,
-	/**  Captures that are not skipped. */
 	total: number,
-	/**  Why the provider failed, in the `error` state. */
 	error: string | null,
-	/**  Who describes captures, so a failure can say whom to check. */
 	provider: AiProvider,
-	/**  The capture being described, in the `working` state. */
 	current: number | null,
 };
 
-/**
- *  What Annotate with AI found. Mirrors `AnnotateOutcome` in
- *  src/editor/aiAnnotate.ts.
- */
-export type AnnotateOutcome =
-/**
- *  No provider is set up: the editor offers Settings, keeping the
- *  instruction.
- */
-{ state: "needsProvider" } |
-/**  The model's shapes that could be placed, and how many could not. */
-{ state: "suggested"; suggestions: Suggestion[]; skipped: number; by: string };
+export type AnnotateOutcome = { state: "needsProvider" } | { state: "suggested"; suggestions: Suggestion[]; skipped: number; by: string };
 
-/**
- *  Where the endpoint API key is kept. Mirrors `ApiKeyStorage` in
- *  src/settings/api.ts.
- */
-export type ApiKeyStorage =
-/**  The OS credential store (see `keychain.rs`); settings.json has no key. */
-"keychain" |
-/**  settings.json, because this system has no credential store that works. */
-"settingsFile";
+export type ApiKeyStorage = "keychain" | "settingsFile";
 
-/**  How Grab-it looks. Mirrors `Appearance` in src/settings/api.ts. */
 export type Appearance = Appearance_Serialize | Appearance_Deserialize;
 
-/**  How Grab-it looks. Mirrors `Appearance` in src/settings/api.ts. */
 export type Appearance_Deserialize = {
-	/**  How big the Grab-it window draws everything, in percent. */
 	textScale?: number,
-	/**  The same for the menu bar hub, whose window grows to match. */
 	hubScale?: number,
 	popupCorner?: PopupCorner,
-	/**  How long the popup stays, in seconds; 0 keeps it until it is closed. */
 	popupSeconds?: number,
 };
 
-/**  How Grab-it looks. Mirrors `Appearance` in src/settings/api.ts. */
 export type Appearance_Serialize = {
-	/**  How big the Grab-it window draws everything, in percent. */
 	textScale: number,
-	/**  The same for the menu bar hub, whose window grows to match. */
 	hubScale: number,
 	popupCorner: PopupCorner,
-	/**  How long the popup stays, in seconds; 0 keeps it until it is closed. */
 	popupSeconds: number,
 };
 
-/**
- *  What one source of a recording's sound is. Mirrors `AudioKind` in
- *  src/recording/api.ts.
- */
-export type AudioKind = "microphone" | "system" |
-/**
- *  The microphone and system sound in one track, which can only be
- *  edited together: recordings made before the sources were kept, or
- *  whose sound sidecar could not be written.
- */
-"mixed";
+export type AudioKind = "microphone" | "system" | "mixed";
 
-/**
- *  A backdrop saved under a name. Mirrors `BackdropPreset` in
- *  src/settings/api.ts. Names need not be unique; `id` tells presets apart.
- */
 export type BackdropPreset = {
 	id: string,
 	name: string,
-	/**
-	 *  The backdrop as the editor writes it in a sidecar. Kept as JSON:
-	 *  the editor checks each field when it reads it back.
-	 */
 	backdrop: Value,
 };
 
-/**  Where the menu opens. Mirrors `BarLayout` in src/recordbar/api.ts. */
 export type BarLayout = {
-	/**  Whether the menu sits above the pill. */
 	up: boolean,
 };
 
-/**
- *  What the recording toolbar shows. Mirrors `BarStatus` in
- *  src/recordbar/api.ts.
- */
 export type BarStatus = BarStatus_Serialize | BarStatus_Deserialize;
 
-/**
- *  What the recording toolbar shows. Mirrors `BarStatus` in
- *  src/recordbar/api.ts.
- */
 export type BarStatus_Deserialize = {
 	phase: Phase,
-	/**  Milliseconds since the Unix epoch when the countdown ends. */
 	countdownEndsAt?: number | null,
-	/**  Milliseconds since the Unix epoch when the first frame was grabbed. */
 	startedAt?: number | null,
-	/**  How long the recording has been paused, before the pause under way. */
 	pausedMs: number,
-	/**  When the pause under way began, if it is paused. */
 	pausedAt?: number | null,
-	/**  A GIF stops by itself after this many seconds; an MP4 has no limit. */
 	maxSeconds?: number | null,
 	format: RecordingFormat,
-	/**  Whether the microphone is muted, when it is recorded at all. */
 	microphone?: boolean | null,
-	/**  Whether the system sound is muted, when it is recorded at all. */
 	system?: boolean | null,
-	/**  Whether the webcam bubble is showing. */
 	webcam: boolean,
 };
 
-/**
- *  What the recording toolbar shows. Mirrors `BarStatus` in
- *  src/recordbar/api.ts.
- */
 export type BarStatus_Serialize = {
 	phase: Phase,
-	/**  Milliseconds since the Unix epoch when the countdown ends. */
 	countdownEndsAt: number | null,
-	/**  Milliseconds since the Unix epoch when the first frame was grabbed. */
 	startedAt: number | null,
-	/**  How long the recording has been paused, before the pause under way. */
 	pausedMs: number,
-	/**  When the pause under way began, if it is paused. */
 	pausedAt: number | null,
-	/**  A GIF stops by itself after this many seconds; an MP4 has no limit. */
 	maxSeconds: number | null,
 	format: RecordingFormat,
-	/**  Whether the microphone is muted, when it is recorded at all. */
 	microphone: boolean | null,
-	/**  Whether the system sound is muted, when it is recorded at all. */
 	system: boolean | null,
-	/**  Whether the webcam bubble is showing. */
 	webcam: boolean,
 };
 
-/**
- *  A camera the webview listed by name. Mirrors `Camera` in
- *  src/settings/api.ts.
- */
 export type Camera = {
-	/**  The webview's `deviceId`, as `RecordingSettings::camera` saves it. */
 	id: string,
 	name: string,
 };
 
-/**  What the user asked to capture. */
-export type CaptureMode = "region" | "window" |
-/**  Every monitor, stitched into one image. */
-"screen" |
-/**  A single monitor. */
-"monitor";
+export type CaptureMode = "region" | "window" | "screen" | "monitor";
 
-/**
- *  A capture's pointer as `meta.json` keeps it. Mirrors `CapturedPointer`
- *  in src/editor/api.ts.
- */
 export type CapturedPointer = {
-	/**  Where the hot spot is, in the saved image's pixels. */
 	x: number,
 	y: number,
-	/**  The pixel that points, from the pointer image's top-left corner. */
 	hotX: number,
 	hotY: number,
-	/**  The pointer image's size in pixels. */
 	width: number,
 	height: number,
-	/**  The pointer image as a base64 PNG. */
 	image: string,
 };
 
-/**
- *  What one version brought, as `latest.json` lists it. Mirrors
- *  `UpdateChanges` in the frontend.
- */
 export type Changes = Changes_Serialize | Changes_Deserialize;
 
-/**
- *  What one version brought, as `latest.json` lists it. Mirrors
- *  `UpdateChanges` in the frontend.
- */
 export type Changes_Deserialize = {
 	version: string,
 	items?: string[],
 };
 
-/**
- *  What one version brought, as `latest.json` lists it. Mirrors
- *  `UpdateChanges` in the frontend.
- */
 export type Changes_Serialize = {
 	version: string,
 	items: string[],
 };
 
-/**
- *  What an All-in-one overlay's toolbar chose, sent with its selection.
- *  An overlay opened for one mode has no toolbar, and this is ignored.
- */
 export type Choice = Choice_Serialize | Choice_Deserialize;
 
-/**
- *  What an All-in-one overlay's toolbar chose, sent with its selection.
- *  An overlay opened for one mode has no toolbar, and this is ignored.
- */
 export type Choice_Deserialize = {
 	intent?: Intent | null,
 	mode?: CaptureMode | null,
-	/**
-	 *  The Timer: how long to wait, with the overlay closed, before the
-	 *  chosen area is captured as it looks then.
-	 */
 	delaySeconds?: number | null,
-	/**  Scroll: the user scrolls by hand instead of Grab-it scrolling. */
 	scrollByHand?: boolean | null,
 };
 
-/**
- *  What an All-in-one overlay's toolbar chose, sent with its selection.
- *  An overlay opened for one mode has no toolbar, and this is ignored.
- */
 export type Choice_Serialize = {
 	intent: Intent | null,
 	mode: CaptureMode | null,
-	/**
-	 *  The Timer: how long to wait, with the overlay closed, before the
-	 *  chosen area is captured as it looks then.
-	 */
 	delaySeconds: number | null,
-	/**  Scroll: the user scrolls by hand instead of Grab-it scrolling. */
 	scrollByHand?: boolean,
 };
 
-/**  What a cleanup removed. Mirrors `Cleaned` in src/library/api.ts. */
 export type Cleaned = {
 	count: number,
 	bytes: number,
 };
 
-/**  One code found in an image. Mirrors `QuickCode` in src/quick/api.ts. */
 export type Code = {
-	/**  The code's format as people call it, such as "QR code". */
 	format: string,
-	/**  What the code holds. */
 	value: string,
-	/**  Whether `value` is an http(s) link, which the card offers to open. */
 	isLink: boolean,
 };
 
-/**  A point in a page's CSS pixels. Mirrors `Point` in src/overlay/geometry.ts. */
 export type CssPoint = {
 	x: number | null,
 	y: number | null,
 };
 
-/**  A rectangle in CSS pixels of an overlay window, as the frontend sends it. */
 export type CssRect = {
 	x: number | null,
 	y: number | null,
@@ -1087,295 +384,99 @@ export type CssRect = {
 	height: number | null,
 };
 
-/**
- *  The pointer's smoothed path: a point a frame, as fractions of the frame,
- *  held inside it. Mirrors `CursorPath` in src/recording/zooms.ts.
- */
 export type CursorPath = {
 	fps: number,
 	points: ([(number | null), (number | null)])[],
 };
 
-/**  Space on a disk, in bytes. Mirrors `DiskSpace` in src/library/api.ts. */
 export type DiskSpace = {
-	/**  What Grab-it may still write. */
 	free: number,
 	total: number,
 };
 
-/**  Mirrors `EditorInfo` in src/editor/api.ts. */
 export type EditorInfo = EditorInfo_Serialize | EditorInfo_Deserialize;
 
-/**  Mirrors `EditorInfo` in src/editor/api.ts. */
 export type EditorInfo_Deserialize = {
 	path: string,
 	fileName: string,
-	/**  The saved sidecar, or `None` when the capture has no annotations yet. */
 	annotations?: Value | null,
-	/**
-	 *  The capture's pixels per point, from its `meta.json`; `None` for
-	 *  captures saved before it was recorded (the editor then uses its own
-	 *  window's density).
-	 */
 	scaleFactor?: number | null,
-	/**
-	 *  The mouse pointer saved with the capture, from its `meta.json`;
-	 *  `None` when there was none.
-	 */
 	pointer?: CapturedPointer | null,
-	/**
-	 *  Whether the Library has a newer image capture to step back to.
-	 *  `false` for a capture the Library does not know.
-	 */
 	hasNewer: boolean,
-	/**  Whether the Library has an older image capture to step on to. */
 	hasOlder: boolean,
 };
 
-/**  Mirrors `EditorInfo` in src/editor/api.ts. */
 export type EditorInfo_Serialize = {
 	path: string,
 	fileName: string,
-	/**  The saved sidecar, or `None` when the capture has no annotations yet. */
 	annotations: Value | null,
-	/**
-	 *  The capture's pixels per point, from its `meta.json`; `None` for
-	 *  captures saved before it was recorded (the editor then uses its own
-	 *  window's density).
-	 */
 	scaleFactor: number | null,
-	/**
-	 *  The mouse pointer saved with the capture, from its `meta.json`;
-	 *  `None` when there was none.
-	 */
 	pointer: CapturedPointer | null,
-	/**
-	 *  Whether the Library has a newer image capture to step back to.
-	 *  `false` for a capture the Library does not know.
-	 */
 	hasNewer: boolean,
-	/**  Whether the Library has an older image capture to step on to. */
 	hasOlder: boolean,
 };
 
-/**
- *  The annotation editor's remembered choices, saved as they change and
- *  restored when it opens. Every key is optional: the editor uses its own
- *  default for anything missing, and checks each value it reads.
- */
 export type EditorPreferences = EditorPreferences_Serialize | EditorPreferences_Deserialize;
 
-/**
- *  The annotation editor's remembered choices, saved as they change and
- *  restored when it opens. Every key is optional: the editor uses its own
- *  default for anything missing, and checks each value it reads.
- */
 export type EditorPreferences_Deserialize = {
-	/**  The drawing colour, as `#rrggbb`. */
 	color?: string | null,
-	/**
-	 *  The highlighter's own colour, as `#rrggbb`. Absent until picked with
-	 *  the highlighter, when it falls back to `color`.
-	 */
 	highlighterColor?: string | null,
-	/**  The last tool picked, by its frontend name (`arrow`, `rect`…). */
 	tool?: string | null,
-	/**
-	 *  Each tool's own width in pixels: the stroke width, or the font size
-	 *  for text and the badge size for steps.
-	 */
 	widths?: { [key in string]: number },
-	/**  Rectangles and ellipses are filled. */
 	fill?: boolean | null,
-	/**  Text sits on a coloured pill. */
 	textBackground?: boolean | null,
-	/**
-	 *  How text without a pill is drawn: `outline` or `shadow`, by the
-	 *  frontend's `TextStyle`; absent for plain text. Ignored while
-	 *  `text_background` is on.
-	 */
 	textStyle?: string | null,
-	/**  `pixelate` or `blur`. */
 	blurMode?: string | null,
-	/**
-	 *  The stamp the Stamp tool places: a bundled stamp's name, or
-	 *  `keycap:<label>` for a keycap preset.
-	 */
 	stamp?: string | null,
-	/**
-	 *  The last backdrop picked, as the editor writes it in a sidecar. Kept
-	 *  as JSON: the editor checks each field when it reads it back.
-	 */
 	backdrop?: Value | null,
-	/**
-	 *  Frame captures that have no annotations yet with `backdrop`. Set
-	 *  from the Settings window; the editor's own saves keep it.
-	 */
 	autoBackdrop?: boolean | null,
-	/**
-	 *  New captures start with their mouse pointer shown in the editor and
-	 *  drawn into the copy made at capture time. Set from the Settings
-	 *  window; the editor's own saves keep it. Off when unset.
-	 */
 	showPointer?: boolean | null,
-	/**
-	 *  Backdrops saved by name in the editor's backdrop panel. Set with
-	 *  [`SettingsStore::set_backdrop_presets`]; the editor's other saves
-	 *  keep them.
-	 */
 	backdropPresets?: BackdropPreset[],
-	/**
-	 *  Colours saved beside the built-in swatches, as `#rrggbb`, oldest
-	 *  first. Set with [`SettingsStore::set_favorite_colors`]; the editor's
-	 *  other saves keep them.
-	 */
 	favoriteColors?: string[],
 };
 
-/**
- *  The annotation editor's remembered choices, saved as they change and
- *  restored when it opens. Every key is optional: the editor uses its own
- *  default for anything missing, and checks each value it reads.
- */
 export type EditorPreferences_Serialize = {
-	/**  The drawing colour, as `#rrggbb`. */
 	color?: string,
-	/**
-	 *  The highlighter's own colour, as `#rrggbb`. Absent until picked with
-	 *  the highlighter, when it falls back to `color`.
-	 */
 	highlighterColor?: string,
-	/**  The last tool picked, by its frontend name (`arrow`, `rect`…). */
 	tool?: string,
-	/**
-	 *  Each tool's own width in pixels: the stroke width, or the font size
-	 *  for text and the badge size for steps.
-	 */
 	widths?: { [key in string]: number },
-	/**  Rectangles and ellipses are filled. */
 	fill?: boolean,
-	/**  Text sits on a coloured pill. */
 	textBackground?: boolean,
-	/**
-	 *  How text without a pill is drawn: `outline` or `shadow`, by the
-	 *  frontend's `TextStyle`; absent for plain text. Ignored while
-	 *  `text_background` is on.
-	 */
 	textStyle?: string,
-	/**  `pixelate` or `blur`. */
 	blurMode?: string,
-	/**
-	 *  The stamp the Stamp tool places: a bundled stamp's name, or
-	 *  `keycap:<label>` for a keycap preset.
-	 */
 	stamp?: string,
-	/**
-	 *  The last backdrop picked, as the editor writes it in a sidecar. Kept
-	 *  as JSON: the editor checks each field when it reads it back.
-	 */
 	backdrop?: Value,
-	/**
-	 *  Frame captures that have no annotations yet with `backdrop`. Set
-	 *  from the Settings window; the editor's own saves keep it.
-	 */
 	autoBackdrop?: boolean,
-	/**
-	 *  New captures start with their mouse pointer shown in the editor and
-	 *  drawn into the copy made at capture time. Set from the Settings
-	 *  window; the editor's own saves keep it. Off when unset.
-	 */
 	showPointer?: boolean,
-	/**
-	 *  Backdrops saved by name in the editor's backdrop panel. Set with
-	 *  [`SettingsStore::set_backdrop_presets`]; the editor's other saves
-	 *  keep them.
-	 */
 	backdropPresets?: BackdropPreset[],
-	/**
-	 *  Colours saved beside the built-in swatches, as `#rrggbb`, oldest
-	 *  first. Set with [`SettingsStore::set_favorite_colors`]; the editor's
-	 *  other saves keep them.
-	 */
 	favoriteColors?: string[],
 };
 
-/**  What [`editor_step`] did. */
-export type EditorStepped =
-/**  This editor now shows the neighbour; the page loads it afresh. */
-"moved" |
-/**  Another editor already showed the neighbour and came to the front. */
-"focused" |
-/**  There is no neighbour that way; nothing changed. */
-"stayed";
+export type EditorStepped = "moved" | "focused" | "stayed";
 
-/**  One flattened step, as the Guide window sends it for export. */
 export type ExportStep = {
 	description: string,
-	/**  The flattened image as base64 PNG. */
 	png: string,
 };
 
-/**  Where ffmpeg is up to. Mirrors `FfmpegStatus` in src/settings/api.ts. */
 export type FfmpegStatus = FfmpegStatus_Serialize | FfmpegStatus_Deserialize;
 
-/**  Where ffmpeg is up to. Mirrors `FfmpegStatus` in src/settings/api.ts. */
-export type FfmpegStatus_Deserialize =
-/**  Not looked for yet: nothing has asked for MP4. */
-{ state: "missing" } |
-/**  Being downloaded; `total` is 0 until the server says. */
-{ state: "downloading"; downloaded: number; total: number } |
-/**  Found; its encoders are being tried. */
-{ state: "checking" } |
-/**  Ready to record with the ffmpeg at `path` and its `encoder`. */
-{ state: "ready"; path: string; encoder: string } |
-/**
- *  No ffmpeg is installed, and none can be downloaded for this
- *  platform. `install` is the command that installs one, if known.
- *  Retry looks again.
- */
-{ state: "notInstalled"; install?: string | null } |
-/**  It could not be downloaded or used. Retry tries again. */
-{ state: "failed"; message: string };
+export type FfmpegStatus_Deserialize = { state: "missing" } | { state: "downloading"; downloaded: number; total: number } | { state: "checking" } | { state: "ready"; path: string; encoder: string } | { state: "notInstalled"; install?: string | null } | { state: "failed"; message: string };
 
-/**  Where ffmpeg is up to. Mirrors `FfmpegStatus` in src/settings/api.ts. */
-export type FfmpegStatus_Serialize =
-/**  Not looked for yet: nothing has asked for MP4. */
-{ state: "missing" } |
-/**  Being downloaded; `total` is 0 until the server says. */
-{ state: "downloading"; downloaded: number; total: number } |
-/**  Found; its encoders are being tried. */
-{ state: "checking" } |
-/**  Ready to record with the ffmpeg at `path` and its `encoder`. */
-{ state: "ready"; path: string; encoder: string } |
-/**
- *  No ffmpeg is installed, and none can be downloaded for this
- *  platform. `install` is the command that installs one, if known.
- *  Retry looks again.
- */
-{ state: "notInstalled"; install: string | null } |
-/**  It could not be downloaded or used. Retry tries again. */
-{ state: "failed"; message: string };
+export type FfmpegStatus_Serialize = { state: "missing" } | { state: "downloading"; downloaded: number; total: number } | { state: "checking" } | { state: "ready"; path: string; encoder: string } | { state: "notInstalled"; install: string | null } | { state: "failed"; message: string };
 
-/**
- *  The values the filter bar offers. Mirrors `FilterOptions` in
- *  src/library/api.ts.
- */
 export type FilterOptions = {
 	apps: string[],
-	/**  Every tag, the user's and the AI's. */
 	tags: string[],
-	/**  The AI categories some shot is in. */
 	categories: string[],
 };
 
-/**  What the Guide window shows. */
 export type GuideInfo = {
 	path: string,
 	title: string,
 	steps: GuideStepInfo[],
 };
 
-/**  One step: its capture, as a path from the save folder, and what it says. */
 export type GuideStep = {
 	capture: string,
 	description: string,
@@ -1384,227 +485,107 @@ export type GuideStep = {
 export type GuideStepInfo = {
 	capture: string,
 	description: string,
-	/**  The capture's annotations sidecar, or null without one. */
 	annotations: Value,
-	/**  False when the capture's file is gone. */
 	exists: boolean,
 };
 
 export type Hotkeys = Hotkeys_Serialize | Hotkeys_Deserialize;
 
-/**  The saved settings and any hotkey the system would not register. */
 export type HotkeysUpdate = HotkeysUpdate_Serialize | HotkeysUpdate_Deserialize;
 
-/**  The saved settings and any hotkey the system would not register. */
 export type HotkeysUpdate_Deserialize = {
 	settings: Settings_Deserialize,
 	warnings: string[],
 };
 
-/**  The saved settings and any hotkey the system would not register. */
 export type HotkeysUpdate_Serialize = {
 	settings: Settings_Serialize,
 	warnings: string[],
 };
 
 export type Hotkeys_Deserialize = {
-	/**  Opens the overlay with a toolbar offering every capture mode. */
 	allInOne: string,
 	region: string,
 	window: string,
 	screen: string,
-	/**  Reads the text in a region and copies it. */
 	text: string,
-	/**  Copies the colour under the pointer. */
 	colour: string,
-	/**  Opens the Grab-it window on the library. */
 	library: string,
-	/**
-	 *  Starts a step capture, or stops it and opens its guide. Settings
-	 *  from before step capture get the default.
-	 */
 	steps?: string,
-	/**
-	 *  Scrolling capture. Empty by default, and allowed to stay empty, which
-	 *  registers nothing; settings from before it load as empty.
-	 */
 	scroll?: string,
 };
 
 export type Hotkeys_Serialize = {
-	/**  Opens the overlay with a toolbar offering every capture mode. */
 	allInOne: string,
 	region: string,
 	window: string,
 	screen: string,
-	/**  Reads the text in a region and copies it. */
 	text: string,
-	/**  Copies the colour under the pointer. */
 	colour: string,
-	/**  Opens the Grab-it window on the library. */
 	library: string,
-	/**
-	 *  Starts a step capture, or stops it and opens its guide. Settings
-	 *  from before step capture get the default.
-	 */
 	steps: string,
-	/**
-	 *  Scrolling capture. Empty by default, and allowed to stay empty, which
-	 *  registers nothing; settings from before it load as empty.
-	 */
 	scroll: string,
 };
 
-/**
- *  What is running, so the hub's Record and Step capture items can say
- *  Stop. Mirrors `HubActivity` in src/hub/api.ts.
- */
 export type HubActivity = {
-	/**  A recording is under way, counting down included. */
 	recording: boolean,
-	/**  A step capture is under way. */
 	steps: boolean,
 };
 
-/**  A monitor the hub offers to capture. */
 export type HubMonitor = {
 	index: number,
 	label: string,
 };
 
-/**
- *  What the overlay's selection is for. Mirrors `Intent` in
- *  src/overlay/api.ts.
- */
-export type Intent =
-/**  Save the selection as a capture. */
-"capture" |
-/**  Read the text in the selection and copy it. */
-"text" |
-/**  Copy the colour of the clicked pixel. */
-"color" |
-/**  Record the selection as an MP4 or an animated GIF. */
-"record" |
-/**  Stitch manually scrolled frames of the selected area. */
-"scroll";
+export type Intent = "capture" | "text" | "color" | "record" | "scroll";
 
-/**
- *  How many items of one kind the library holds and their total size.
- *  Mirrors `KindUsage` in src/library/api.ts.
- */
 export type KindUsage = {
 	count: number,
-	/**
-	 *  The sum of the items' file sizes; items whose size is not known yet
-	 *  count as nothing.
-	 */
 	bytes: number,
 };
 
-/**
- *  What `library_storage` answers. Mirrors `LibraryStorage` in
- *  src/library/api.ts.
- */
 export type LibraryStorage = LibraryStorage_Serialize | LibraryStorage_Deserialize;
 
-/**
- *  What `library_storage` answers. Mirrors `LibraryStorage` in
- *  src/library/api.ts.
- */
 export type LibraryStorage_Deserialize = {
 	image: KindUsage,
 	gif: KindUsage,
 	video: KindUsage,
-	/**  The save folder's disk; `None` when it cannot be read. */
 	disk?: DiskSpace | null,
-	/**
-	 *  The items of each kind older than its Keep setting and not
-	 *  protected: what the next cleanup removes.
-	 */
 	due: Usage,
 };
 
-/**
- *  What `library_storage` answers. Mirrors `LibraryStorage` in
- *  src/library/api.ts.
- */
 export type LibraryStorage_Serialize = {
 	image: KindUsage,
 	gif: KindUsage,
 	video: KindUsage,
-	/**  The save folder's disk; `None` when it cannot be read. */
 	disk: DiskSpace | null,
-	/**
-	 *  The items of each kind older than its Keep setting and not
-	 *  protected: what the next cleanup removes.
-	 */
 	due: Usage,
 };
 
-/**
- *  The `shots_fts` columns, in index order. Mirrors `MatchField` in
- *  src/library/api.ts.
- */
-export type MatchField =
-/**  Text OCR found in the image. */
-"text" | "tags" | "notes" | "app" | "windowTitle" |
-/**  The AI description. */
-"description";
+export type MatchField = "text" | "tags" | "notes" | "app" | "windowTitle" | "description";
 
-/**
- *  A microphone that can be picked. Mirrors `Microphone` in
- *  src/settings/api.ts.
- */
 export type MicrophoneInfo = {
-	/**  What `recording.microphone` saves to pick it. */
 	id: string,
-	/**  What Settings shows. */
 	name: string,
-	/**  The system's default microphone. */
 	isDefault: boolean,
 };
 
-/**
- *  Which sound the toolbar mutes. Mirrors `MutedInput` in
- *  src/recordbar/api.ts.
- */
 export type MutedInput = "microphone" | "system";
 
-/**  A name and how many shots have it, for the sidebar. */
 export type NameCount = {
 	name: string,
 	count: number,
 };
 
-/**
- *  Which neighbour of a capture to step to, in Library order (newest
- *  first): `Newer` is the previous capture, `Older` the next.
- */
 export type Neighbour = "newer" | "older";
 
-/**
- *  A line of text OCR read, with its box and its words. Stored as JSON in
- *  the library's `ocr_words` column; mirrors `OcrLine` in
- *  src/library/api.ts.
- */
 export type OcrLine = {
 	text: string,
 	words: OcrWord[],
 } & Rect;
 
-/**  What the OCR queue is doing. Mirrors `OcrStatus` in src/library/api.ts. */
-export type OcrStatus =
-/**  Nothing waits for OCR. */
-{ state: "idle" } |
-/**  Captures are being read; `pending` counts the one being read too. */
-{ state: "working"; pending: number } |
-/**
- *  The models could not be loaded, so the install is damaged. The next
- *  capture tries again.
- */
-{ state: "failed"; message: string };
+export type OcrStatus = { state: "idle" } | { state: "working"; pending: number } | { state: "failed"; message: string };
 
-/**  A word in an [`OcrLine`]. Mirrors `OcrWord` in src/library/api.ts. */
 export type OcrWord = {
 	text: string,
 } & Rect;
@@ -1614,147 +595,45 @@ export type OverlayInfo = OverlayInfo_Serialize | OverlayInfo_Deserialize;
 export type OverlayInfo_Deserialize = {
 	mode: CaptureMode,
 	intent: Intent,
-	/**  Opened by All-in-one: show the mode toolbar. */
 	allInOne: boolean,
-	/**
-	 *  Opened by Capture region with its toolbar on, not by Capture &
-	 *  record…: a click on bare desktop still captures the display.
-	 */
 	regionShortcut: boolean,
-	/**
-	 *  What the toolbar has chosen so far on another monitor, for a page
-	 *  that loads after the choice was made.
-	 */
 	choice?: Choice_Deserialize | null,
 	monitorWidth: number,
 	monitorHeight: number,
-	/**
-	 *  The frozen image's width in its own pixels, for sizes shown before
-	 *  the image itself has arrived.
-	 */
 	imageWidth: number,
-	/**  Front to back. */
 	windows: OverlayWindow[],
-	/**
-	 *  How far down the monitor the menu bar or a camera notch reaches, as
-	 *  a share of its height (0 to 0.2): the hint goes below it.
-	 */
 	topInset: number | null,
-	/**
-	 *  The last region captured, in this monitor's frozen image pixels,
-	 *  when it was on this monitor. Only an All-in-one overlay gets one: it
-	 *  starts with the region selected.
-	 */
 	lastRegion?: Rect | null,
-	/**
-	 *  The pointer was on this monitor when the page asked: the Record
-	 *  overlay's setup toolbar shows here, and Screen starts picked here.
-	 */
 	pointerHere: boolean,
-	/**
-	 *  Where the recording toolbar would open on this monitor, as the
-	 *  centre of its pill in the page's CSS pixels: the setup toolbar opens
-	 *  centred on it. `None` when the monitor cannot be told.
-	 */
 	barCentre?: CssPoint | null,
-	/**  The monitor's name, shown when Screen records it. */
 	monitorName: string,
-	/**
-	 *  Scrolling capture: the Who scrolls? card the user picked last was
-	 *  Me. The guide starts on it.
-	 */
 	scrollByHand: boolean,
-	/**
-	 *  The area held last is on another display, so Scroll's guide shows
-	 *  there instead. Asked again on each `HOLD_EVENT`.
-	 */
 	heldElsewhere: boolean,
-	/**
-	 *  Settings → Capture's Show a tick in the toolbar after a capture: the
-	 *  toolbar shows a tick and the result before the overlay closes.
-	 */
 	toolbarTick: boolean,
-	/**
-	 *  Settings → Capture's Copy to clipboard: the tick says Copied only
-	 *  when a screenshot was copied.
-	 */
 	copyToClipboard: boolean,
 };
 
 export type OverlayInfo_Serialize = {
 	mode: CaptureMode,
 	intent: Intent,
-	/**  Opened by All-in-one: show the mode toolbar. */
 	allInOne: boolean,
-	/**
-	 *  Opened by Capture region with its toolbar on, not by Capture &
-	 *  record…: a click on bare desktop still captures the display.
-	 */
 	regionShortcut: boolean,
-	/**
-	 *  What the toolbar has chosen so far on another monitor, for a page
-	 *  that loads after the choice was made.
-	 */
 	choice: Choice_Serialize | null,
 	monitorWidth: number,
 	monitorHeight: number,
-	/**
-	 *  The frozen image's width in its own pixels, for sizes shown before
-	 *  the image itself has arrived.
-	 */
 	imageWidth: number,
-	/**  Front to back. */
 	windows: OverlayWindow[],
-	/**
-	 *  How far down the monitor the menu bar or a camera notch reaches, as
-	 *  a share of its height (0 to 0.2): the hint goes below it.
-	 */
 	topInset: number | null,
-	/**
-	 *  The last region captured, in this monitor's frozen image pixels,
-	 *  when it was on this monitor. Only an All-in-one overlay gets one: it
-	 *  starts with the region selected.
-	 */
 	lastRegion: Rect | null,
-	/**
-	 *  The pointer was on this monitor when the page asked: the Record
-	 *  overlay's setup toolbar shows here, and Screen starts picked here.
-	 */
 	pointerHere: boolean,
-	/**
-	 *  Where the recording toolbar would open on this monitor, as the
-	 *  centre of its pill in the page's CSS pixels: the setup toolbar opens
-	 *  centred on it. `None` when the monitor cannot be told.
-	 */
 	barCentre: CssPoint | null,
-	/**  The monitor's name, shown when Screen records it. */
 	monitorName: string,
-	/**
-	 *  Scrolling capture: the Who scrolls? card the user picked last was
-	 *  Me. The guide starts on it.
-	 */
 	scrollByHand: boolean,
-	/**
-	 *  The area held last is on another display, so Scroll's guide shows
-	 *  there instead. Asked again on each `HOLD_EVENT`.
-	 */
 	heldElsewhere: boolean,
-	/**
-	 *  Settings → Capture's Show a tick in the toolbar after a capture: the
-	 *  toolbar shows a tick and the result before the overlay closes.
-	 */
 	toolbarTick: boolean,
-	/**
-	 *  Settings → Capture's Copy to clipboard: the tick says Copied only
-	 *  when a screenshot was copied.
-	 */
 	copyToClipboard: boolean,
 };
 
-/**
- *  A window the overlay can highlight, relative to the overlay's monitor in
- *  the monitor's own units (`monitorWidth` by `monitorHeight`).
- */
 export type OverlayWindow = {
 	id: number,
 	title: string,
@@ -1765,125 +644,50 @@ export type OverlayWindow = {
 	height: number,
 };
 
-/**  What a recording's pauses were heard in. */
-export type PauseSound =
-/**  The microphone alone, kept apart in the sound sidecar. */
-"microphone" |
-/**
- *  The MP4's one track, the microphone not kept apart: mixed with
- *  system sound, or a microphone whose sound sidecar was never
- *  written. It can only be played as recorded.
- */
-"mixed" |
-/**  System sound only: no voice to pause. */
-"system" |
-/**  No sound at all; pauses come from the pointer alone. */
-"silent";
+export type PauseSound = "microphone" | "mixed" | "system" | "silent";
 
-/**  A stretch of a recording, in its own time. */
 export type PauseSpan = {
 	startMs: number,
 	endMs: number,
 };
 
-/**  The permissions the Permissions page lists, in its order. */
 export type Permission = "screenRecording" | "inputMonitoring" | "microphone" | "camera";
 
-/**
- *  Where the macOS Permissions page (the Welcome window's first step) has
- *  got to. No system API says whether Screen Recording or Input Monitoring
- *  were ever asked for, so Grab-it remembers it. Kept outside
- *  [`Preferences`], so saving any other settings carries it over.
- */
 export type PermissionSetup = PermissionSetup_Serialize | PermissionSetup_Deserialize;
 
-/**
- *  Where the macOS Permissions page (the Welcome window's first step) has
- *  got to. No system API says whether Screen Recording or Input Monitoring
- *  were ever asked for, so Grab-it remembers it. Kept outside
- *  [`Preferences`], so saving any other settings carries it over.
- */
 export type PermissionSetup_Deserialize = {
-	/**  Allow all has asked for Screen Recording and Input Monitoring. */
 	asked?: boolean,
-	/**
-	 *  Allow all ran and setup is not finished: until Skip for now or
-	 *  Continue, each launch reopens the Welcome window.
-	 */
 	resume?: boolean,
 };
 
-/**
- *  Where the macOS Permissions page (the Welcome window's first step) has
- *  got to. No system API says whether Screen Recording or Input Monitoring
- *  were ever asked for, so Grab-it remembers it. Kept outside
- *  [`Preferences`], so saving any other settings carries it over.
- */
 export type PermissionSetup_Serialize = {
-	/**  Allow all has asked for Screen Recording and Input Monitoring. */
 	asked: boolean,
-	/**
-	 *  Allow all ran and setup is not finished: until Skip for now or
-	 *  Continue, each launch reopens the Welcome window.
-	 */
 	resume: boolean,
 };
 
-/**
- *  What `permission_status` reports. Mirrors `PermissionStatus` in
- *  src/welcome/permissions.ts.
- */
 export type PermissionStatus = {
 	screenRecording: Access,
 	inputMonitoring: Access,
 	microphone: Access,
 	camera: Access,
-	/**  Allow all ran and setup is not finished. */
 	resume: boolean,
-	/**
-	 *  Allow all ran since Grab-it started, so a grant of Screen Recording
-	 *  or Input Monitoring only shows after a restart. Unlike `resume`, a
-	 *  restart clears it.
-	 */
 	askedThisLaunch: boolean,
 };
 
-/**  Where a recording is in its life, as the toolbar shows it. */
-export type Phase =
-/**  Counting down to the first frame. */
-"countdown" | "recording" |
-/**  Stopped, and finishing the file. */
-"saving";
+export type Phase = "countdown" | "recording" | "saving";
 
-/**  Mirrors `PinInfo` in src/pin/api.ts. */
 export type PinInfo = {
 	width: number,
 	height: number,
-	/**
-	 *  False for images pinned from the editor, which have no capture of
-	 *  their own to open.
-	 */
 	editable: boolean,
 };
 
-/**  Which corner of the screen the popup after a capture sits in. */
 export type PopupCorner = "bottomLeft" | "bottomRight" | "topLeft" | "topRight";
 
-/**  The choices on the Settings window's Capture and AI sections. */
 export type Preferences = Preferences_Serialize | Preferences_Deserialize;
 
-/**
- *  What `set_preferences` takes: [`Preferences`], where a missing `ai`,
- *  `regionToolbar` or `toolbarTick` keeps the current value (frontends
- *  from before it existed).
- */
 export type PreferencesUpdate = PreferencesUpdate_Serialize | PreferencesUpdate_Deserialize;
 
-/**
- *  What `set_preferences` takes: [`Preferences`], where a missing `ai`,
- *  `regionToolbar` or `toolbarTick` keeps the current value (frontends
- *  from before it existed).
- */
 export type PreferencesUpdate_Deserialize = {
 	afterCapture: AfterCapture,
 	copyToClipboard: boolean,
@@ -1892,11 +696,6 @@ export type PreferencesUpdate_Deserialize = {
 	toolbarTick?: boolean | null,
 };
 
-/**
- *  What `set_preferences` takes: [`Preferences`], where a missing `ai`,
- *  `regionToolbar` or `toolbarTick` keeps the current value (frontends
- *  from before it existed).
- */
 export type PreferencesUpdate_Serialize = {
 	afterCapture: AfterCapture,
 	copyToClipboard: boolean,
@@ -1905,497 +704,152 @@ export type PreferencesUpdate_Serialize = {
 	toolbarTick: boolean | null,
 };
 
-/**  The choices on the Settings window's Capture and AI sections. */
 export type Preferences_Deserialize = {
 	afterCapture: AfterCapture,
-	/**  Copy every capture to the clipboard as it is saved. */
 	copyToClipboard: boolean,
-	/**  Describing captures with a vision model. */
 	ai?: AiSettings_Deserialize,
-	/**
-	 *  The Region shortcut and the tray's Region open the toolbar on
-	 *  Capture → Region instead of a bare region capture. Off for files
-	 *  from before it existed; a first run turns it on.
-	 */
 	regionToolbar?: boolean,
-	/**  Show a tick in the toolbar after a capture is copied and saved. */
 	toolbarTick?: boolean,
 };
 
-/**  The choices on the Settings window's Capture and AI sections. */
 export type Preferences_Serialize = {
 	afterCapture: AfterCapture,
-	/**  Copy every capture to the clipboard as it is saved. */
 	copyToClipboard: boolean,
-	/**  Describing captures with a vision model. */
 	ai: AiSettings_Serialize,
-	/**
-	 *  The Region shortcut and the tray's Region open the toolbar on
-	 *  Capture → Region instead of a bare region capture. Off for files
-	 *  from before it existed; a first run turns it on.
-	 */
 	regionToolbar: boolean,
-	/**  Show a tick in the toolbar after a capture is copied and saved. */
 	toolbarTick: boolean,
 };
 
-/**  What a button on the card does. Mirrors `QuickAction` in src/quick/api.ts. */
-export type QuickAction = "copy" | "edit" | "pin" | "reveal" |
-/**  Opens a recording in the app that plays it. */
-"open" | "delete" | "close" |
-/**  Copies what OCR read, in place of the tidied text. */
-"copyOriginal" |
-/**  Copies the text read around the codes, in place of their values. */
-"copyText" |
-/**
- *  Opens the first code's link in the browser, and dismisses the card.
- *  Only ever on a click: a decoded link is never opened by itself.
- */
-"openLink";
+export type QuickAction = "copy" | "edit" | "pin" | "reveal" | "open" | "delete" | "close" | "copyOriginal" | "copyText" | "openLink";
 
-/**  What the card shows. Mirrors `QuickItem` in src/quick/api.ts. */
 export type QuickItem = QuickItem_Serialize | QuickItem_Deserialize;
 
-/**  What the card shows. Mirrors `QuickItem` in src/quick/api.ts. */
-export type QuickItem_Deserialize = { kind: "capture"; path: string; fileName: string; width: number; height: number;
-/**  Whether the capture is on the clipboard already. */
-copied: boolean } |
-/**  Text read from the screen, already on the clipboard. */
-{ kind: "text"; text: string;
-/**  What OCR read, when the AI's tidied text took its place. */
-original?: string | null;
-/**  How tidying the text with AI went, when it was asked to. */
-tidy?: TextTidy_Deserialize | null } |
-/**
- *  QR codes or barcodes read from the screen, their values already on
- *  the clipboard one per line. `text` is what OCR read around them,
- *  empty when it read nothing; the card offers it to copy instead, and
- *  offers to open the first link.
- */
-{ kind: "code"; codes: Code[]; text: string } |
-/**  A picked colour as `#RRGGBB`, already on the clipboard. */
-{ kind: "colour"; hex: string; rgb: string } |
-/**  Something slow is under way, such as reading text. */
-{ kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } |
-/**  A finished recording. */
-{ kind: "recorded"; path: string; fileName: string;
-/**  How long the recording runs, in milliseconds. */
-durationMs: number;
-/**  The file's size in bytes. */
-bytes: number;
-/**  What it was saved as. */
-format: RecordingFormat;
-/**
- *  Why an MP4 recording was saved as a GIF instead, or without
- *  the sound it was to have.
- */
-fallback?: string | null };
+export type QuickItem_Deserialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string | null; tidy?: TextTidy_Deserialize | null } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string | null };
 
-/**  What the card shows. Mirrors `QuickItem` in src/quick/api.ts. */
-export type QuickItem_Serialize = { kind: "capture"; path: string; fileName: string; width: number; height: number;
-/**  Whether the capture is on the clipboard already. */
-copied: boolean } |
-/**  Text read from the screen, already on the clipboard. */
-{ kind: "text"; text: string;
-/**  What OCR read, when the AI's tidied text took its place. */
-original?: string;
-/**  How tidying the text with AI went, when it was asked to. */
-tidy?: TextTidy_Serialize } |
-/**
- *  QR codes or barcodes read from the screen, their values already on
- *  the clipboard one per line. `text` is what OCR read around them,
- *  empty when it read nothing; the card offers it to copy instead, and
- *  offers to open the first link.
- */
-{ kind: "code"; codes: Code[]; text: string } |
-/**  A picked colour as `#RRGGBB`, already on the clipboard. */
-{ kind: "colour"; hex: string; rgb: string } |
-/**  Something slow is under way, such as reading text. */
-{ kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } |
-/**  A finished recording. */
-{ kind: "recorded"; path: string; fileName: string;
-/**  How long the recording runs, in milliseconds. */
-durationMs: number;
-/**  The file's size in bytes. */
-bytes: number;
-/**  What it was saved as. */
-format: RecordingFormat;
-/**
- *  Why an MP4 recording was saved as a GIF instead, or without
- *  the sound it was to have.
- */
-fallback?: string };
+export type QuickItem_Serialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string; tidy?: TextTidy_Serialize } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string };
 
-/**  What sound an MP4 records. */
-export type RecordingAudio =
-/**  Silent. */
-"none" |
-/**  The chosen microphone (see audio.rs). */
-"microphone" |
-/**
- *  What the computer plays (see audio.rs). Not offered on macOS
- *  before 13.
- */
-"system" |
-/**
- *  The chosen microphone and what the computer plays, mixed into one
- *  track.
- */
-"both";
+export type RecordingAudio = "none" | "microphone" | "system" | "both";
 
-/**
- *  A recording a clip of the sequence plays. Mirrors `RecordingSource` in
- *  src/recording/api.ts.
- */
 export type RecordingClipSource = RecordingClipSource_Serialize | RecordingClipSource_Deserialize;
 
-/**
- *  A recording a clip of the sequence plays. Mirrors `RecordingSource` in
- *  src/recording/api.ts.
- */
 export type RecordingClipSource_Deserialize = {
 	path: string,
 	fileName: string,
-	/**  The recording's source reference within the recordings folder. */
 	source: string,
-	/**  The frame rate it was recorded at. */
 	fps: number,
-	/**  Its pointer path, for follow-the-pointer zooms. */
 	cursor?: CursorPath | null,
-	/**  Whether it holds sound. */
 	hasAudio: boolean,
-	/**
-	 *  Each source of its sound, by kind, in [`audio_sources`]' order, as
-	 *  `RecordingInfo.audio` lists the opened recording's: what its
-	 *  waveform lanes draw. Before ffmpeg is ready an older recording
-	 *  lists none.
-	 */
 	audio: AudioKind[],
-	/**
-	 *  Whether background noise was removed from the microphone in the
-	 *  MP4's sound, from its pointer sidecar.
-	 */
 	removeNoise: boolean,
-	/**
-	 *  Whether the sound sidecar keeps its microphone apart, so an export
-	 *  can remove background noise or leave it in ([`kept_sound`]).
-	 */
 	separateMicrophone: boolean,
 };
 
-/**
- *  A recording a clip of the sequence plays. Mirrors `RecordingSource` in
- *  src/recording/api.ts.
- */
 export type RecordingClipSource_Serialize = {
 	path: string,
 	fileName: string,
-	/**  The recording's source reference within the recordings folder. */
 	source: string,
-	/**  The frame rate it was recorded at. */
 	fps: number,
-	/**  Its pointer path, for follow-the-pointer zooms. */
 	cursor: CursorPath | null,
-	/**  Whether it holds sound. */
 	hasAudio: boolean,
-	/**
-	 *  Each source of its sound, by kind, in [`audio_sources`]' order, as
-	 *  `RecordingInfo.audio` lists the opened recording's: what its
-	 *  waveform lanes draw. Before ffmpeg is ready an older recording
-	 *  lists none.
-	 */
 	audio: AudioKind[],
-	/**
-	 *  Whether background noise was removed from the microphone in the
-	 *  MP4's sound, from its pointer sidecar.
-	 */
 	removeNoise: boolean,
-	/**
-	 *  Whether the sound sidecar keeps its microphone apart, so an export
-	 *  can remove background noise or leave it in ([`kept_sound`]).
-	 */
 	separateMicrophone: boolean,
 };
 
-/**  What recordings are saved as. */
-export type RecordingFormat =
-/**  An animated GIF, silent and at most a minute long. */
-"gif" |
-/**  An H.264 MP4, encoded by ffmpeg (see ffmpeg.rs). */
-"mp4";
+export type RecordingFormat = "gif" | "mp4";
 
-/**  Mirrors `RecordingInfo` in src/recording/api.ts. */
 export type RecordingInfo = RecordingInfo_Serialize | RecordingInfo_Deserialize;
 
-/**  Mirrors `RecordingInfo` in src/recording/api.ts. */
 export type RecordingInfo_Deserialize = {
 	path: string,
 	fileName: string,
-	/**  The recording's source reference within the recordings folder. */
 	source: string,
-	/**  The folder the file picker starts in, containing flat files and months. */
 	recordingsFolder: string,
-	/**  The saved sidecar, or `None` when the recording has no edits yet. */
 	edits?: Value | null,
-	/**  The frame rate it was recorded at. */
 	fps: number,
-	/**
-	 *  The pointer's smoothed path from `<recording>.cursor.json`, which
-	 *  follow-the-pointer zooms centre on; the export uses the same one.
-	 */
 	cursor?: CursorPath | null,
-	/**
-	 *  Each source of its sound, by kind, in [`audio_sources`]' order:
-	 *  empty when it is silent.
-	 */
 	audio: AudioKind[],
-	/**
-	 *  Whether background noise was removed from the microphone in the
-	 *  MP4's sound, from its pointer sidecar.
-	 */
 	removeNoise: boolean,
-	/**
-	 *  Whether the sound sidecar keeps its microphone apart, so an export
-	 *  can remove background noise or leave it in ([`kept_sound`]).
-	 */
 	separateMicrophone: boolean,
 };
 
-/**  Mirrors `RecordingInfo` in src/recording/api.ts. */
 export type RecordingInfo_Serialize = {
 	path: string,
 	fileName: string,
-	/**  The recording's source reference within the recordings folder. */
 	source: string,
-	/**  The folder the file picker starts in, containing flat files and months. */
 	recordingsFolder: string,
-	/**  The saved sidecar, or `None` when the recording has no edits yet. */
 	edits: Value | null,
-	/**  The frame rate it was recorded at. */
 	fps: number,
-	/**
-	 *  The pointer's smoothed path from `<recording>.cursor.json`, which
-	 *  follow-the-pointer zooms centre on; the export uses the same one.
-	 */
 	cursor: CursorPath | null,
-	/**
-	 *  Each source of its sound, by kind, in [`audio_sources`]' order:
-	 *  empty when it is silent.
-	 */
 	audio: AudioKind[],
-	/**
-	 *  Whether background noise was removed from the microphone in the
-	 *  MP4's sound, from its pointer sidecar.
-	 */
 	removeNoise: boolean,
-	/**
-	 *  Whether the sound sidecar keeps its microphone apart, so an export
-	 *  can remove background noise or leave it in ([`kept_sound`]).
-	 */
 	separateMicrophone: boolean,
 };
 
-/**
- *  The quiet stretches of one recording; the page reads it from the
- *  generated bindings.
- */
 export type RecordingPauses = RecordingPauses_Serialize | RecordingPauses_Deserialize;
 
-/**
- *  The quiet stretches of one recording; the page reads it from the
- *  generated bindings.
- */
 export type RecordingPauses_Deserialize = {
 	sound: PauseSound,
-	/**  Sorted, never overlapping; empty for a silent recording. */
 	pauses: PauseSpan[],
-	/**
-	 *  Whether an audition can play the stretch cleaned as the export
-	 *  would: only with the microphone kept apart.
-	 */
 	canClean: boolean,
-	/**
-	 *  The pointer as recorded, not smoothed, so a rest is found where the
-	 *  pointer really stopped; None without a pointer track.
-	 */
 	pointer?: CursorPath | null,
 };
 
-/**
- *  The quiet stretches of one recording; the page reads it from the
- *  generated bindings.
- */
 export type RecordingPauses_Serialize = {
 	sound: PauseSound,
-	/**  Sorted, never overlapping; empty for a silent recording. */
 	pauses: PauseSpan[],
-	/**
-	 *  Whether an audition can play the stretch cleaned as the export
-	 *  would: only with the microphone kept apart.
-	 */
 	canClean: boolean,
-	/**
-	 *  The pointer as recorded, not smoothed, so a rest is found where the
-	 *  pointer really stopped; None without a pointer track.
-	 */
 	pointer: CursorPath | null,
 };
 
-/**  How good an MP4 looks, and so how big it is. */
 export type RecordingQuality = "low" | "medium" | "high";
 
-/**
- *  How screen recordings are made. Mirrors `RecordingSettings` in
- *  src/settings/api.ts.
- */
 export type RecordingSettings = RecordingSettings_Serialize | RecordingSettings_Deserialize;
 
-/**
- *  How screen recordings are made. Mirrors `RecordingSettings` in
- *  src/settings/api.ts.
- */
 export type RecordingSettings_Deserialize = {
 	format?: RecordingFormat,
-	/**  MP4 only. */
 	quality?: RecordingQuality,
-	/**
-	 *  An MP4's frames a second: one of [`RECORDING_FPS`]. A GIF is about
-	 *  ten frames a second whatever this says.
-	 */
 	fps?: number,
-	/**  Whether the pointer is drawn into the recording. */
 	showCursor?: boolean,
-	/**  Whether a fading ring is drawn where each click lands. */
 	showClicks?: boolean,
-	/**  Whether the keys pressed are drawn as a label at the bottom centre. */
 	showKeystrokes?: boolean,
-	/**  MP4 only: a GIF is always silent. */
 	audio?: RecordingAudio,
-	/**
-	 *  The microphone recorded, by the id `audio::microphones` lists it
-	 *  with. None records the system's default microphone.
-	 */
 	microphone?: string | null,
-	/**
-	 *  Whether background noise is removed from the microphone (never
-	 *  from system sound) when an MP4 is saved, with the bundled RNNoise
-	 *  model. The sound sidecar keeps it unfiltered.
-	 */
 	removeNoise?: boolean,
-	/**
-	 *  Whether the webcam is shown in a bubble on screen, and so recorded
-	 *  with it.
-	 */
 	showWebcam?: boolean,
-	/**
-	 *  The camera in the bubble, by the `deviceId` the webview lists it
-	 *  with. None shows the system's default camera.
-	 */
 	camera?: string | null,
 	webcamShape?: WebcamShape_Deserialize,
-	/**
-	 *  Whether the bubble shows the camera mirrored, as a mirror would, so
-	 *  pointing at the screen points the right way in the recording.
-	 */
 	mirrorWebcam?: boolean,
-	/**  What the bubble shows behind the person in it. */
 	webcamBackground?: WebcamBackground,
-	/**
-	 *  The colour behind the person with [`WebcamBackground::Color`], as
-	 *  `#rrggbb`.
-	 */
 	webcamBackgroundColor?: string,
-	/**
-	 *  How much the background is blurred with [`WebcamBackground::Blur`],
-	 *  in percent: 1 to [`MAX_WEBCAM_BLUR`].
-	 */
 	webcamBlur?: number,
-	/**
-	 *  Seconds counted down on the recording toolbar before the first
-	 *  frame: one of [`RECORDING_COUNTDOWNS`].
-	 */
 	countdown?: number,
-	/**  The source the Record overlay opens on: the one used last. */
 	source?: RecordingSource,
 };
 
-/**
- *  How screen recordings are made. Mirrors `RecordingSettings` in
- *  src/settings/api.ts.
- */
 export type RecordingSettings_Serialize = {
 	format: RecordingFormat,
-	/**  MP4 only. */
 	quality: RecordingQuality,
-	/**
-	 *  An MP4's frames a second: one of [`RECORDING_FPS`]. A GIF is about
-	 *  ten frames a second whatever this says.
-	 */
 	fps: number,
-	/**  Whether the pointer is drawn into the recording. */
 	showCursor: boolean,
-	/**  Whether a fading ring is drawn where each click lands. */
 	showClicks: boolean,
-	/**  Whether the keys pressed are drawn as a label at the bottom centre. */
 	showKeystrokes: boolean,
-	/**  MP4 only: a GIF is always silent. */
 	audio: RecordingAudio,
-	/**
-	 *  The microphone recorded, by the id `audio::microphones` lists it
-	 *  with. None records the system's default microphone.
-	 */
 	microphone: string | null,
-	/**
-	 *  Whether background noise is removed from the microphone (never
-	 *  from system sound) when an MP4 is saved, with the bundled RNNoise
-	 *  model. The sound sidecar keeps it unfiltered.
-	 */
 	removeNoise: boolean,
-	/**
-	 *  Whether the webcam is shown in a bubble on screen, and so recorded
-	 *  with it.
-	 */
 	showWebcam: boolean,
-	/**
-	 *  The camera in the bubble, by the `deviceId` the webview lists it
-	 *  with. None shows the system's default camera.
-	 */
 	camera: string | null,
 	webcamShape: WebcamShape_Serialize,
-	/**
-	 *  Whether the bubble shows the camera mirrored, as a mirror would, so
-	 *  pointing at the screen points the right way in the recording.
-	 */
 	mirrorWebcam: boolean,
-	/**  What the bubble shows behind the person in it. */
 	webcamBackground: WebcamBackground,
-	/**
-	 *  The colour behind the person with [`WebcamBackground::Color`], as
-	 *  `#rrggbb`.
-	 */
 	webcamBackgroundColor: string,
-	/**
-	 *  How much the background is blurred with [`WebcamBackground::Blur`],
-	 *  in percent: 1 to [`MAX_WEBCAM_BLUR`].
-	 */
 	webcamBlur: number,
-	/**
-	 *  Seconds counted down on the recording toolbar before the first
-	 *  frame: one of [`RECORDING_COUNTDOWNS`].
-	 */
 	countdown: number,
-	/**  The source the Record overlay opens on: the one used last. */
 	source: RecordingSource,
 };
 
-/**
- *  What the Record overlay's setup toolbar records: a dragged region, a
- *  picked window's area or a whole display. Mirrors `RecordingSource` in
- *  src/settings/api.ts.
- */
 export type RecordingSource = "region" | "window" | "screen";
 
-/**  A rectangle in some pixel space. */
 export type Rect = {
 	x: number,
 	y: number,
@@ -2403,26 +857,10 @@ export type Rect = {
 	height: number,
 };
 
-/**
- *  How cleanup removes items older than their Keep setting. Mirrors
- *  `Removal` in src/settings/api.ts.
- */
-export type Removal =
-/**  To the system Trash, where they can be restored. */
-"trash" |
-/**  Deleted for good. */
-"permanent";
+export type Removal = "trash" | "permanent";
 
-/**
- *  How long each kind of item is kept, in days; `None` keeps it forever.
- *  Mirrors `Retention` in src/settings/api.ts.
- */
 export type Retention = Retention_Serialize | Retention_Deserialize;
 
-/**
- *  How long each kind of item is kept, in days; `None` keeps it forever.
- *  Mirrors `Retention` in src/settings/api.ts.
- */
 export type Retention_Deserialize = {
 	image?: number | null,
 	gif?: number | null,
@@ -2430,10 +868,6 @@ export type Retention_Deserialize = {
 	removal?: Removal,
 };
 
-/**
- *  How long each kind of item is kept, in days; `None` keeps it forever.
- *  Mirrors `Retention` in src/settings/api.ts.
- */
 export type Retention_Serialize = {
 	image: number | null,
 	gif: number | null,
@@ -2441,362 +875,178 @@ export type Retention_Serialize = {
 	removal: Removal,
 };
 
-/**  Independent options for the location and name of new media files. */
 export type SaveLayout = SaveLayout_Serialize | SaveLayout_Deserialize;
 
-/**  Independent options for the location and name of new media files. */
 export type SaveLayout_Deserialize = {
-	/**  Save media in a subfolder named for the local year and month. */
 	byMonth?: boolean,
-	/**  Add the app name when it can be identified. */
 	includeAppName?: boolean,
 };
 
-/**  Independent options for the location and name of new media files. */
 export type SaveLayout_Serialize = {
-	/**  Save media in a subfolder named for the local year and month. */
 	byMonth: boolean,
-	/**  Add the app name when it can be identified. */
 	includeAppName: boolean,
 };
 
-/**  What the bar shows. Mirrors `ScrollBarState` in src/scrollbar/api.ts. */
 export type ScrollBarState = ScrollBarState_Serialize | ScrollBarState_Deserialize;
 
-/**  What the bar shows. Mirrors `ScrollBarState` in src/scrollbar/api.ts. */
 export type ScrollBarState_Deserialize = {
 	sessionId: number,
 	width: number,
 	height: number,
-	/**  The image's length along the scroll axis, in pixels. */
 	length: number,
-	/**  How far the image is toward its length limit, from 0 to 1. */
 	progress: number | null,
 	capped: boolean,
-	/**  Grab-it is the one scrolling, or was when the limit was reached. */
 	autoScrolling: boolean,
-	/**  What to do now, or why automatic scrolling stopped. */
 	message?: string | null,
-	/**  Done was chosen and the image is being saved. */
 	saving: boolean,
-	/**  The newest part of the image as a PNG data URL, up to 240 px wide. */
 	preview?: string | null,
 };
 
-/**  What the bar shows. Mirrors `ScrollBarState` in src/scrollbar/api.ts. */
 export type ScrollBarState_Serialize = {
 	sessionId: number,
 	width: number,
 	height: number,
-	/**  The image's length along the scroll axis, in pixels. */
 	length: number,
-	/**  How far the image is toward its length limit, from 0 to 1. */
 	progress: number | null,
 	capped: boolean,
-	/**  Grab-it is the one scrolling, or was when the limit was reached. */
 	autoScrolling: boolean,
-	/**  What to do now, or why automatic scrolling stopped. */
 	message: string | null,
-	/**  Done was chosen and the image is being saved. */
 	saving: boolean,
-	/**  The newest part of the image as a PNG data URL, up to 240 px wide. */
 	preview: string | null,
 };
 
-/**
- *  A shot that matched, with where and how. Mirrors `SearchHit` in
- *  src/library/api.ts.
- */
 export type SearchHit = SearchHit_Serialize | SearchHit_Deserialize;
 
-/**
- *  A shot that matched, with where and how. Mirrors `SearchHit` in
- *  src/library/api.ts.
- */
 export type SearchHit_Deserialize = {
 	shot: Shot_Deserialize,
-	/**  The first field the words were found in; `None` without words. */
 	field?: MatchField | null,
-	/**  Text around the match in that field, empty without words. */
 	snippet: SnippetPart[],
 };
 
-/**
- *  A shot that matched, with where and how. Mirrors `SearchHit` in
- *  src/library/api.ts.
- */
 export type SearchHit_Serialize = {
 	shot: Shot_Serialize,
-	/**  The first field the words were found in; `None` without words. */
 	field: MatchField | null,
-	/**  Text around the match in that field, empty without words. */
 	snippet: SnippetPart[],
 };
 
-/**  One page of results. Mirrors `SearchPage` in src/library/api.ts. */
 export type SearchPage = SearchPage_Serialize | SearchPage_Deserialize;
 
-/**  One page of results. Mirrors `SearchPage` in src/library/api.ts. */
 export type SearchPage_Deserialize = {
 	hits: SearchHit_Deserialize[],
 	offset: number,
-	/**  Every shot that matches. */
 	total: number,
 };
 
-/**  One page of results. Mirrors `SearchPage` in src/library/api.ts. */
 export type SearchPage_Serialize = {
 	hits: SearchHit_Serialize[],
 	offset: number,
-	/**  Every shot that matches. */
 	total: number,
 };
 
-/**  What to look for. Mirrors `SearchQuery` in src/library/api.ts. */
 export type SearchQuery = SearchQuery_Serialize | SearchQuery_Deserialize;
 
-/**  What to look for. Mirrors `SearchQuery` in src/library/api.ts. */
 export type SearchQuery_Deserialize = {
-	/**  Words to find; each matches as a prefix, and all must match. */
 	text?: string,
-	/**  Captured at or after, in milliseconds since the Unix epoch. */
 	from?: number | null,
-	/**  Captured before, in milliseconds since the Unix epoch. */
 	to?: number | null,
-	/**  Captured from exactly this app. */
 	app?: string | null,
-	/**  Has this tag (case-insensitive), from the user or the AI. */
 	tag?: string | null,
-	/**  The AI put it in exactly this category (see `ai::CATEGORIES`). */
 	category?: string | null,
-	/**  Only captures (`"image"`) or only recordings (`"recording"`). */
 	kind?: string | null,
 };
 
-/**  What to look for. Mirrors `SearchQuery` in src/library/api.ts. */
 export type SearchQuery_Serialize = {
-	/**  Words to find; each matches as a prefix, and all must match. */
 	text: string,
-	/**  Captured at or after, in milliseconds since the Unix epoch. */
 	from: number | null,
-	/**  Captured before, in milliseconds since the Unix epoch. */
 	to: number | null,
-	/**  Captured from exactly this app. */
 	app: string | null,
-	/**  Has this tag (case-insensitive), from the user or the AI. */
 	tag: string | null,
-	/**  The AI put it in exactly this category (see `ai::CATEGORIES`). */
 	category: string | null,
-	/**  Only captures (`"image"`) or only recordings (`"recording"`). */
 	kind: string | null,
 };
 
-/**  What the user picked in an overlay. */
 export type Selection = Selection_Serialize | Selection_Deserialize;
 
-/**  What the user picked in an overlay. */
-export type Selection_Deserialize =
-/**
- *  A dragged region in the overlay's CSS pixels, with the overlay's
- *  viewport width to derive the scale.
- */
-{ kind: "region"; rect: CssRect; viewportWidth: number | null;
-/**  The selected window, when confirming its held recording area. */
-windowId?: number | null } |
-/**  A window from [`OverlayInfo::windows`]. */
-{ kind: "window"; id: number } |
-/**  A clicked point in the overlay's CSS pixels, for picking a colour. */
-{ kind: "point"; x: number | null; y: number | null; viewportWidth: number | null } |
-/**
- *  Every frozen monitor, stitched. Only All-in-one's Screen mode
- *  sends it.
- */
-{ kind: "screen" };
+export type Selection_Deserialize = { kind: "region"; rect: CssRect; viewportWidth: number | null; windowId?: number | null } | { kind: "window"; id: number } | { kind: "point"; x: number | null; y: number | null; viewportWidth: number | null } | { kind: "screen" };
 
-/**  What the user picked in an overlay. */
-export type Selection_Serialize =
-/**
- *  A dragged region in the overlay's CSS pixels, with the overlay's
- *  viewport width to derive the scale.
- */
-{ kind: "region"; rect: CssRect; viewportWidth: number | null;
-/**  The selected window, when confirming its held recording area. */
-windowId: number | null } |
-/**  A window from [`OverlayInfo::windows`]. */
-{ kind: "window"; id: number } |
-/**  A clicked point in the overlay's CSS pixels, for picking a colour. */
-{ kind: "point"; x: number | null; y: number | null; viewportWidth: number | null } |
-/**
- *  Every frozen monitor, stitched. Only All-in-one's Screen mode
- *  sends it.
- */
-{ kind: "screen" };
+export type Selection_Serialize = { kind: "region"; rect: CssRect; viewportWidth: number | null; windowId: number | null } | { kind: "window"; id: number } | { kind: "point"; x: number | null; y: number | null; viewportWidth: number | null } | { kind: "screen" };
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
 export type Settings_Deserialize = {
-	/**  Where new captures are saved. Holds `originals/` and `thumbs/`. */
 	saveFolder: string,
-	/**  How new screenshots and recordings are organised on disk. */
 	saveLayout: SaveLayout_Deserialize,
-	/**  Folder most recently chosen for an export. */
 	lastExportFolder?: string | null,
-	/**  Global hotkeys for region, window and screen captures. */
 	hotkeys: Hotkeys_Deserialize,
-	/**  Plays a sound when Grab-it copies something to the clipboard. */
 	copySound: boolean,
-	/**  How loud the copy sound plays, as a percent from 0 to 100. */
 	copySoundVolume: number,
-	/**  The annotation editor's remembered style and tool. */
 	editor: EditorPreferences_Deserialize,
-	/**
-	 *  macOS: Grab-it has a Dock icon that opens its window. Off, it lives
-	 *  in the menu bar only. Other systems ignore it.
-	 */
 	showInDock: boolean,
-	/**  Text size and the popup's place and time on screen. */
 	appearance: Appearance_Deserialize,
-	/**  What screen recordings are saved as. */
 	recording: RecordingSettings_Deserialize,
-	/**  How long items are kept and how cleanup removes them. */
 	retention?: Retention_Deserialize,
-	/**  The macOS Permissions page's progress. */
 	permissions?: PermissionSetup_Deserialize,
-	/**
-	 *  Settings › AI agents: the grab-it command line may capture. Off, the
-	 *  control connection refuses every request.
-	 */
 	agentAccess?: boolean,
-	/**  Settings › Updates: which releases the updater checks. */
 	updateChannel?: UpdateChannel,
 } & Preferences_Deserialize;
 
 export type Settings_Serialize = {
-	/**  Where new captures are saved. Holds `originals/` and `thumbs/`. */
 	saveFolder: string,
-	/**  How new screenshots and recordings are organised on disk. */
 	saveLayout: SaveLayout_Serialize,
-	/**  Folder most recently chosen for an export. */
 	lastExportFolder?: string,
-	/**  Global hotkeys for region, window and screen captures. */
 	hotkeys: Hotkeys_Serialize,
-	/**  Plays a sound when Grab-it copies something to the clipboard. */
 	copySound: boolean,
-	/**  How loud the copy sound plays, as a percent from 0 to 100. */
 	copySoundVolume: number,
-	/**  The annotation editor's remembered style and tool. */
 	editor: EditorPreferences_Serialize,
-	/**
-	 *  macOS: Grab-it has a Dock icon that opens its window. Off, it lives
-	 *  in the menu bar only. Other systems ignore it.
-	 */
 	showInDock: boolean,
-	/**  Text size and the popup's place and time on screen. */
 	appearance: Appearance_Serialize,
-	/**  What screen recordings are saved as. */
 	recording: RecordingSettings_Serialize,
-	/**  How long items are kept and how cleanup removes them. */
 	retention: Retention_Serialize,
-	/**  The macOS Permissions page's progress. */
 	permissions: PermissionSetup_Serialize,
-	/**
-	 *  Settings › AI agents: the grab-it command line may capture. Off, the
-	 *  control connection refuses every request.
-	 */
 	agentAccess: boolean,
-	/**  Settings › Updates: which releases the updater checks. */
 	updateChannel: UpdateChannel,
 } & Preferences_Serialize;
 
-/**  One capture or recording. Mirrors `Shot` in src/library/api.ts. */
 export type Shot = Shot_Serialize | Shot_Deserialize;
 
-/**
- *  A capture's saved annotations and pixels per point, for drawing it
- *  with its edits. Mirrors `ShotAnnotations` in src/library/api.ts.
- */
 export type ShotAnnotations = ShotAnnotations_Serialize | ShotAnnotations_Deserialize;
 
-/**
- *  A capture's saved annotations and pixels per point, for drawing it
- *  with its edits. Mirrors `ShotAnnotations` in src/library/api.ts.
- */
 export type ShotAnnotations_Deserialize = {
-	/**  The sidecar, or `None` when the capture has no edits. */
 	annotations?: Value | null,
-	/**  From the capture's `meta.json`; `None` when it was not recorded. */
 	scaleFactor?: number | null,
-	/**
-	 *  When the sidecar read was saved (ms since the Unix epoch), to send
-	 *  back with the thumbnail drawn from it; `None` without edits.
-	 */
 	editedAt?: number | null,
 };
 
-/**
- *  A capture's saved annotations and pixels per point, for drawing it
- *  with its edits. Mirrors `ShotAnnotations` in src/library/api.ts.
- */
 export type ShotAnnotations_Serialize = {
-	/**  The sidecar, or `None` when the capture has no edits. */
 	annotations: Value | null,
-	/**  From the capture's `meta.json`; `None` when it was not recorded. */
 	scaleFactor: number | null,
-	/**
-	 *  When the sidecar read was saved (ms since the Unix epoch), to send
-	 *  back with the thumbnail drawn from it; `None` without edits.
-	 */
 	editedAt: number | null,
 };
 
-/**  What a library item is. Mirrors `ShotKind` in src/library/api.ts. */
-export type ShotKind =
-/**  A capture: a PNG in `originals/`. */
-"image" |
-/**  An MP4 recording. */
-"video" |
-/**  A GIF recording. */
-"gif";
+export type ShotKind = "image" | "video" | "gif";
 
-/**  One page of shots, newest first. Mirrors `ShotPage` in src/library/api.ts. */
 export type ShotPage = ShotPage_Serialize | ShotPage_Deserialize;
 
-/**  One page of shots, newest first. Mirrors `ShotPage` in src/library/api.ts. */
 export type ShotPage_Deserialize = {
 	shots: Shot_Deserialize[],
 	offset: number,
-	/**  Every shot in the library. */
 	total: number,
 };
 
-/**  One page of shots, newest first. Mirrors `ShotPage` in src/library/api.ts. */
 export type ShotPage_Serialize = {
 	shots: Shot_Serialize[],
 	offset: number,
-	/**  Every shot in the library. */
 	total: number,
 };
 
-/**
- *  The text in a shot, as far as OCR has got. Mirrors `ShotText` in
- *  src/library/api.ts.
- */
-export type ShotText =
-/**  OCR has not read it yet. */
-{ state: "waiting" } |
-/**  OCR read it; `text` is empty when it found none. */
-{ state: "read"; text: string } |
-/**  OCR could not read the image. */
-{ state: "failed" };
+export type ShotText = { state: "waiting" } | { state: "read"; text: string } | { state: "failed" };
 
-/**  One capture or recording. Mirrors `Shot` in src/library/api.ts. */
 export type Shot_Deserialize = {
 	id: number,
 	kind: ShotKind,
 	path: string,
 	fileName: string,
 	thumbPath: string,
-	/**  Milliseconds since the Unix epoch. */
 	capturedAt: number,
 	mode?: string | null,
 	app?: string | null,
@@ -2805,44 +1055,23 @@ export type Shot_Deserialize = {
 	height: number,
 	tags: string[],
 	notes: string,
-	/**  One or two sentences from the vision model, once described. */
 	aiDescription?: string | null,
-	/**  One of `ai::CATEGORIES`, once described. */
 	aiCategory?: string | null,
-	/**  Tags the vision model gave; the user's own are in `tags`. */
 	aiTags: string[],
-	/**
-	 *  An image waiting in the AI queue to be described (or described
-	 *  again), so the Library can mark it.
-	 */
 	aiWaiting: boolean,
-	/**  How long a recording runs, once known. */
 	durationMs?: number | null,
-	/**  A recording's file size, once known. */
 	bytes?: number | null,
-	/**  Starred Keep forever: cleanup never removes it. */
 	keep: boolean,
-	/**
-	 *  When its annotations sidecar was last saved, in milliseconds since
-	 *  the Unix epoch; `None` for a capture never edited.
-	 */
 	editedAt?: number | null,
-	/**
-	 *  It has edits, and its thumbnail is missing or older than them, so
-	 *  the Library draws a new one with the edits (see
-	 *  [`library_save_thumbnail`]).
-	 */
 	thumbStale: boolean,
 };
 
-/**  One capture or recording. Mirrors `Shot` in src/library/api.ts. */
 export type Shot_Serialize = {
 	id: number,
 	kind: ShotKind,
 	path: string,
 	fileName: string,
 	thumbPath: string,
-	/**  Milliseconds since the Unix epoch. */
 	capturedAt: number,
 	mode: string | null,
 	app: string | null,
@@ -2851,176 +1080,66 @@ export type Shot_Serialize = {
 	height: number,
 	tags: string[],
 	notes: string,
-	/**  One or two sentences from the vision model, once described. */
 	aiDescription: string | null,
-	/**  One of `ai::CATEGORIES`, once described. */
 	aiCategory: string | null,
-	/**  Tags the vision model gave; the user's own are in `tags`. */
 	aiTags: string[],
-	/**
-	 *  An image waiting in the AI queue to be described (or described
-	 *  again), so the Library can mark it.
-	 */
 	aiWaiting: boolean,
-	/**  How long a recording runs, once known. */
 	durationMs: number | null,
-	/**  A recording's file size, once known. */
 	bytes: number | null,
-	/**  Starred Keep forever: cleanup never removes it. */
 	keep: boolean,
-	/**
-	 *  When its annotations sidecar was last saved, in milliseconds since
-	 *  the Unix epoch; `None` for a capture never edited.
-	 */
 	editedAt: number | null,
-	/**
-	 *  It has edits, and its thumbnail is missing or older than them, so
-	 *  the Library draws a new one with the edits (see
-	 *  [`library_save_thumbnail`]).
-	 */
 	thumbStale: boolean,
 };
 
-/**
- *  What is on the card, numbered so that an action can say which card it
- *  was clicked on. Mirrors `QuickShown` in src/quick/api.ts.
- */
 export type Shown = Shown_Serialize | Shown_Deserialize;
 
-/**
- *  What is on the card, numbered so that an action can say which card it
- *  was clicked on. Mirrors `QuickShown` in src/quick/api.ts.
- */
 export type Shown_Deserialize = {
-	/**  Different for every item the card has shown. */
 	generation: number,
 	item: QuickItem_Deserialize,
-	/**
-	 *  How long the card stays, in seconds, as Settings has it; 0 keeps it
-	 *  until it is closed.
-	 */
 	seconds: number,
 };
 
-/**
- *  What is on the card, numbered so that an action can say which card it
- *  was clicked on. Mirrors `QuickShown` in src/quick/api.ts.
- */
 export type Shown_Serialize = {
-	/**  Different for every item the card has shown. */
 	generation: number,
 	item: QuickItem_Serialize,
-	/**
-	 *  How long the card stays, in seconds, as Settings has it; 0 keeps it
-	 *  until it is closed.
-	 */
 	seconds: number,
 };
 
-/**
- *  What the Grab-it window's sidebar lists. Mirrors `SidebarSummary` in
- *  src/library/api.ts.
- */
 export type SidebarSummary = {
 	total: number,
-	/**  How many of them are recordings. */
 	recordings: number,
-	/**  Every app, by name. */
 	apps: NameCount[],
-	/**  The most used tags, yours and the AI's, most used first. */
 	tags: NameCount[],
 };
 
-/**  A piece of a snippet; `hit` pieces matched the search. */
 export type SnippetPart = {
 	text: string,
 	hit: boolean,
 };
 
-/**
- *  A cue a subtitle file holds, in the exported sequence's time. Mirrors
- *  `SubtitleCue` in src/recording/captions.ts.
- */
 export type SubtitleCue = {
 	startMs: number,
 	endMs: number,
 	text: string,
 };
 
-/**
- *  One suggested shape, in whole pixels of the original capture and
- *  inside it.
- *  Mirrors `AiSuggestion` in src/editor/aiAnnotate.ts.
- */
-export type Suggestion =
-/**  A rectangle outline. */
-{ kind: "rect"; x: number | null; y: number | null; width: number | null; height: number | null } |
-/**  An arrow from its tail (`x1`, `y1`) to its head (`x2`, `y2`). */
-{ kind: "arrow"; x1: number | null; y1: number | null; x2: number | null; y2: number | null } |
-/**  A label whose top-left corner is at `x`, `y`. */
-{ kind: "text"; x: number | null; y: number | null; text: string };
+export type Suggestion = { kind: "rect"; x: number | null; y: number | null; width: number | null; height: number | null } | { kind: "arrow"; x1: number | null; y1: number | null; x2: number | null; y2: number | null } | { kind: "text"; x: number | null; y: number | null; text: string };
 
-/**  A text size keyboard shortcut: ⌘+, ⌘− or ⌘0. */
-export type TextSizeStep = "bigger" | "smaller" |
-/**  Back to [`DEFAULT_TEXT_SCALE`]. */
-"reset";
+export type TextSizeStep = "bigger" | "smaller" | "reset";
 
-/**
- *  How tidying a text capture with AI is going (see `tidy.rs`). `by` is
- *  who tidies it, as the card names them. Mirrors `TextTidy` in
- *  src/quick/api.ts.
- */
 export type TextTidy = TextTidy_Serialize | TextTidy_Deserialize;
 
-/**
- *  How tidying a text capture with AI is going (see `tidy.rs`). `by` is
- *  who tidies it, as the card names them. Mirrors `TextTidy` in
- *  src/quick/api.ts.
- */
-export type TextTidy_Deserialize =
-/**  The AI is reading the text again. */
-{ state: "working"; by: string } |
-/**
- *  The AI's text is on the card. `format` is one of `tidy::FORMATS`;
- *  `changed` is false when it matched what OCR read, and `copied` says
- *  whether it is on the clipboard: not when the user copied something
- *  else while the AI was reading.
- */
-{ state: "done"; by: string; format: string; language?: string | null; changed: boolean; copied: boolean } |
-/**  The AI could not tidy it; the card keeps what OCR read. */
-{ state: "failed"; by: string; message: string };
+export type TextTidy_Deserialize = { state: "working"; by: string } | { state: "done"; by: string; format: string; language?: string | null; changed: boolean; copied: boolean } | { state: "failed"; by: string; message: string };
 
-/**
- *  How tidying a text capture with AI is going (see `tidy.rs`). `by` is
- *  who tidies it, as the card names them. Mirrors `TextTidy` in
- *  src/quick/api.ts.
- */
-export type TextTidy_Serialize =
-/**  The AI is reading the text again. */
-{ state: "working"; by: string } |
-/**
- *  The AI's text is on the card. `format` is one of `tidy::FORMATS`;
- *  `changed` is false when it matched what OCR read, and `copied` says
- *  whether it is on the clipboard: not when the user copied something
- *  else while the AI was reading.
- */
-{ state: "done"; by: string; format: string; language: string | null; changed: boolean; copied: boolean } |
-/**  The AI could not tidy it; the card keeps what OCR read. */
-{ state: "failed"; by: string; message: string };
+export type TextTidy_Serialize = { state: "working"; by: string } | { state: "done"; by: string; format: string; language: string | null; changed: boolean; copied: boolean } | { state: "failed"; by: string; message: string };
 
-/**
- *  Whether the model is downloaded, and how big it is, so Transcribe can
- *  say what it will download.
- */
 export type TranscribeModel = {
 	downloaded: boolean,
 	bytes: number,
 };
 
-/**  `<name>.transcript.json`: what was said in one recording. */
 export type Transcript = Transcript_Serialize | Transcript_Deserialize;
 
-/**  One stretch Whisper heard, in the recording's own time. */
 export type TranscriptSegment = {
 	startMs: number,
 	endMs: number,
@@ -3028,110 +1147,50 @@ export type TranscriptSegment = {
 	words: TranscriptWord[],
 };
 
-/**  One word, in the recording's own time. */
 export type TranscriptWord = {
 	text: string,
 	startMs: number,
 	endMs: number,
 };
 
-/**  `<name>.transcript.json`: what was said in one recording. */
 export type Transcript_Deserialize = {
 	version: number,
 	model: string,
-	/**
-	 *  The language Whisper heard, as its code (`en`); None when nothing
-	 *  was heard.
-	 */
 	language?: string | null,
-	/**  Sorted, never overlapping; empty when there was no voice to hear. */
 	segments: TranscriptSegment[],
 };
 
-/**  `<name>.transcript.json`: what was said in one recording. */
 export type Transcript_Serialize = {
 	version: number,
 	model: string,
-	/**
-	 *  The language Whisper heard, as its code (`en`); None when nothing
-	 *  was heard.
-	 */
 	language: string | null,
-	/**  Sorted, never overlapping; empty when there was no voice to hear. */
 	segments: TranscriptSegment[],
 };
 
-/**
- *  Which releases Grab-it updates to. Mirrors `UpdateChannel` in
- *  src/settings/api.ts.
- */
-export type UpdateChannel =
-/**  Releases the owner has promoted. Every copy starts here. */
-"stable" |
-/**  Every merge to main, as soon as it is built. */
-"edge";
+export type UpdateChannel = "stable" | "edge";
 
-/**  An update a check found. Mirrors `UpdateInfo` in the frontend. */
 export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;
 
-/**  An update a check found. Mirrors `UpdateInfo` in the frontend. */
 export type UpdateInfo_Deserialize = {
-	/**  This copy's version. */
 	current: string,
-	/**  The update's version. */
 	version: string,
-	/**  When the update was published, in RFC 3339. */
 	date?: string | null,
-	/**  What each version since this one brought, newest first. */
 	changes: Changes_Deserialize[],
 };
 
-/**  An update a check found. Mirrors `UpdateInfo` in the frontend. */
 export type UpdateInfo_Serialize = {
-	/**  This copy's version. */
 	current: string,
-	/**  The update's version. */
 	version: string,
-	/**  When the update was published, in RFC 3339. */
 	date: string | null,
-	/**  What each version since this one brought, newest first. */
 	changes: Changes_Serialize[],
 };
 
-/**  Where updating stands. Mirrors `UpdateStatus` in the frontend. */
 export type UpdateStatus = UpdateStatus_Serialize | UpdateStatus_Deserialize;
 
-/**  Where updating stands. Mirrors `UpdateStatus` in the frontend. */
-export type UpdateStatus_Deserialize =
-/**  Not checked yet. */
-{ state: "idle"; current: string } | { state: "checking"; current: string } | { state: "upToDate"; current: string;
-/**  When, in milliseconds since the Unix epoch. */
-checkedAt: number } | { state: "available"; info: UpdateInfo_Deserialize;
-/**  The user chose "Later" for this version. */
-declined: boolean } | { state: "installing"; info: UpdateInfo_Deserialize;
-/**  Bytes downloaded so far. */
-downloaded: number;
-/**  The download's size, when the server says. */
-total?: number | null } | { state: "failed"; current: string; message: string;
-/**  The update that failed to install; `None` when a check failed. */
-info?: UpdateInfo_Deserialize | null };
+export type UpdateStatus_Deserialize = { state: "idle"; current: string } | { state: "checking"; current: string } | { state: "upToDate"; current: string; checkedAt: number } | { state: "available"; info: UpdateInfo_Deserialize; declined: boolean } | { state: "installing"; info: UpdateInfo_Deserialize; downloaded: number; total?: number | null } | { state: "failed"; current: string; message: string; info?: UpdateInfo_Deserialize | null };
 
-/**  Where updating stands. Mirrors `UpdateStatus` in the frontend. */
-export type UpdateStatus_Serialize =
-/**  Not checked yet. */
-{ state: "idle"; current: string } | { state: "checking"; current: string } | { state: "upToDate"; current: string;
-/**  When, in milliseconds since the Unix epoch. */
-checkedAt: number } | { state: "available"; info: UpdateInfo_Serialize;
-/**  The user chose "Later" for this version. */
-declined: boolean } | { state: "installing"; info: UpdateInfo_Serialize;
-/**  Bytes downloaded so far. */
-downloaded: number;
-/**  The download's size, when the server says. */
-total: number | null } | { state: "failed"; current: string; message: string;
-/**  The update that failed to install; `None` when a check failed. */
-info: UpdateInfo_Serialize | null };
+export type UpdateStatus_Serialize = { state: "idle"; current: string } | { state: "checking"; current: string } | { state: "upToDate"; current: string; checkedAt: number } | { state: "available"; info: UpdateInfo_Serialize; declined: boolean } | { state: "installing"; info: UpdateInfo_Serialize; downloaded: number; total: number | null } | { state: "failed"; current: string; message: string; info: UpdateInfo_Serialize | null };
 
-/**  The library's items by kind. */
 export type Usage = {
 	image: KindUsage,
 	gif: KindUsage,
@@ -3140,71 +1199,13 @@ export type Usage = {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
-/**
- *  What the webcam bubble shows behind the person in it (see
- *  src/webcam/WebcamBubble.tsx). Mirrors `WebcamBackground` in
- *  src/settings/api.ts.
- */
-export type WebcamBackground =
-/**  The camera as it is. */
-"none" |
-/**  The camera's own picture, blurred by [`RecordingSettings::webcam_blur`]. */
-"blur" |
-/**  [`RecordingSettings::webcam_background_color`]. */
-"color";
+export type WebcamBackground = "none" | "blur" | "color";
 
-/**
- *  The webcam bubble's outline while recording (see webcam.rs). Mirrors
- *  `WebcamShape` in src/settings/api.ts.
- */
 export type WebcamShape = WebcamShape_Serialize | WebcamShape_Deserialize;
 
-/**
- *  The webcam bubble's outline while recording (see webcam.rs). Mirrors
- *  `WebcamShape` in src/settings/api.ts.
- */
-export type WebcamShape_Deserialize =
-/**
- *  A square with smooth, continuous corners. Saved as `rounded` before
- *  it was drawn as a squircle.
- */
-"squircle" |
-/**
- *  A square with smooth, continuous corners. Saved as `rounded` before
- *  it was drawn as a squircle.
- */
-"rounded" |
-/**  A circle. */
-"round" |
-/**  Portrait: a round top on a square base with soft corners. */
-"arch" |
-/**  A tall capsule. */
-"pill" |
-/**  Landscape, 16:10, with soft corners. */
-"wide" |
-/**  A soft outline that slowly changes. */
-"blob";
+export type WebcamShape_Deserialize = "squircle" | "rounded" | "round" | "arch" | "pill" | "wide" | "blob";
 
-/**
- *  The webcam bubble's outline while recording (see webcam.rs). Mirrors
- *  `WebcamShape` in src/settings/api.ts.
- */
-export type WebcamShape_Serialize =
-/**
- *  A square with smooth, continuous corners. Saved as `rounded` before
- *  it was drawn as a squircle.
- */
-"squircle" |
-/**  A circle. */
-"round" |
-/**  Portrait: a round top on a square base with soft corners. */
-"arch" |
-/**  A tall capsule. */
-"pill" |
-/**  Landscape, 16:10, with soft corners. */
-"wide" |
-/**  A soft outline that slowly changes. */
-"blob";
+export type WebcamShape_Serialize = "squircle" | "round" | "arch" | "pill" | "wide" | "blob";
 
 /* Tauri Specta mocks */
 

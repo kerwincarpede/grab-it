@@ -52,40 +52,25 @@ function withFormat(recording: RecordingSettings, choice: FormatChoice): Recordi
   return { ...recording, format: "mp4", fps: choice === "mp4-60" ? 60 : 30 };
 }
 
-/**
- * Keeps the mouseup and click of a press that closed a list from reaching
- * the overlay, which would otherwise let go of the held selection.
- */
 function swallowClick() {
   const stopClick = (event: Event) => event.stopPropagation();
   const stopUp = (event: globalThis.MouseEvent) => {
     if (event.button !== 0) return;
     event.stopPropagation();
     window.removeEventListener("mouseup", stopUp, true);
-    // The click, if any, comes straight after its mouseup.
     window.setTimeout(() => window.removeEventListener("click", stopClick, true), 0);
   };
   window.addEventListener("mouseup", stopUp, true);
   window.addEventListener("click", stopClick, { capture: true, once: true });
 }
 
-/**
- * Places an open popup by its control, both measured once it has
- * rendered: the way it fits, inside the screen (see placePopup). Called
- * after every render while open, so rows that arrive later (a device list
- * loading, Refresh camera list) move it too. The popup is absolutely
- * placed inside `anchor`, so it is moved relative to that.
- */
 function placeIn(anchor: HTMLElement, popup: HTMLElement, preferUp: boolean, align: "start" | "end") {
   popup.style.maxHeight = "";
   const rect = anchor.getBoundingClientRect();
-  // A toolbar's own popups keep their gap from the toolbar's pill, above
-  // or below alike; a row's menu in Recording options, from its row.
   const bar = anchor.closest(".overlay-options-popover") ? null : anchor.closest(".overlay-toolbar, .overlay-setup");
   const edge = bar?.getBoundingClientRect() ?? rect;
   const placed = placePopup(
     { top: edge.top, bottom: edge.bottom, left: rect.left, right: rect.right },
-    // The whole box, borders included, so the gap is the same both ways.
     { width: popup.offsetWidth, height: Math.max(popup.offsetHeight, popup.scrollHeight) },
     { width: window.innerWidth, height: window.innerHeight },
     preferUp,
@@ -99,36 +84,26 @@ function placeIn(anchor: HTMLElement, popup: HTMLElement, preferUp: boolean, ali
   popup.dataset.up = placed.up ? "true" : "false";
 }
 
-/** A row of a chip's list: an option to pick, or a separator, heading or action between them. */
 type ChipRow =
   | { kind?: "option"; key: string; title: string; detail?: string; selected: boolean; onPick: () => void }
-  /** A level, 0 to 1 before scaling, as a bar; empty while nothing is heard. */
   | { kind: "meter"; key: string; title: string; level: number | null }
   | { kind: "separator"; key: string }
   | { kind: "heading"; key: string; title: string }
-  /** Does something rather than pick; the list stays open, as it may change the list. */
   | { kind: "action"; key: string; title: string; icon?: ReactNode; busy?: boolean; onPick: () => void };
 
 interface ChipMenuProps {
-  /** What the chip says; left out, it shows its icon alone. */
   label?: ReactNode;
   icon?: ReactNode;
   title: string;
   disabled?: boolean;
-  /** Opens above the chip, for a panel near the bottom of the screen. */
   up: boolean;
-  /** Marks the option picked with a check, and lines the others up with it. */
   checks?: boolean;
-  /** Its tooltip; without one, the title is. */
   tip?: TipText;
-  /** An icon button with no chevron, as the toolbar's microphone and camera. */
   bare?: boolean;
-  /** Lines the list up with the chip's start (the default) or end. */
   align?: "start" | "end";
   options: ChipRow[];
 }
 
-/** A chip that opens a short list to pick from. */
 export function ChipMenu({
   label,
   icon,
@@ -149,13 +124,11 @@ export function ChipMenu({
   });
   useEffect(() => {
     if (!open) return;
-    // A first click outside only closes it: the overlay never sees it.
     const close = (event: globalThis.MouseEvent) => {
       if (root.current?.contains(event.target as Node)) return;
       const inList = event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"]');
       if (event.button === 0 && !inList) {
         event.stopPropagation();
-        // The focus stays where it was, as for any click on the toolbar.
         event.preventDefault();
         swallowClick();
       }
@@ -260,35 +233,23 @@ export function ChipMenu({
   );
 }
 
-/** What Remove background noise does, on the toolbar. */
 const NOISE_USE = "Cleans fan hum, keyboard clatter and room noise from your microphone.";
 
 interface SwitchRowProps {
   label: string;
   on: boolean;
   disabled?: boolean;
-  /** What its tooltip says it does. */
   use: string;
   onToggle: () => void;
 }
 
 interface RecordOptionsFieldsProps {
   options: RecordingOptions;
-  /** Lists and tooltips open above, for a toolbar in the lower half. */
   up: boolean;
-  /** Unused: the microphone and camera are always icons, their tooltips name the choice. */
   iconsOnly?: boolean;
-  /** The chosen microphone's level, 0 to 1, while setup listens to it; null for none. */
   level?: number | null;
 }
 
-/**
- * Settings → Recording's most used options, each with a tooltip: the
- * format, the microphone, the webcam, and the system sound, noise
- * removal, clicks and keys as icons. In the Record overlay's setup
- * toolbar and in the middle of Capture & record's toolbar while Record
- * is on.
- */
 export function RecordOptionsFields({ options, up, level = null }: RecordOptionsFieldsProps) {
   const { recording, microphones, cameras, refreshingCameras, refreshCameras, system, error, save } = options;
   if (!recording) {
@@ -297,9 +258,6 @@ export function RecordOptionsFields({ options, up, level = null }: RecordOptions
   const gif = recording.format === "gif";
   const silent = "A GIF is silent.";
   const micOn = recordsMicrophone(recording.audio);
-  // Default, each device, then Off, as the camera's list is.
-  // As the prototype: a heading, Default with the device it stands for,
-  // each device, Off, then the input level while setup listens.
   const defaultMic = microphones.find((mic) => mic.isDefault)?.name;
   const micOptions: ChipRow[] = [
     { kind: "heading", key: "microphone-heading", title: "Microphone" },
@@ -371,11 +329,9 @@ export function RecordOptionsFields({ options, up, level = null }: RecordOptions
         icon={
           <>
             {micIcon}
-            {/* Unlit until the first level arrives, so the chip keeps its width. */}
             {micOn && !gif && <MicLevel level={level ?? 0} />}
           </>
         }
-        // An icon alone: its tooltip names the choice.
         tip={{ name: "Microphone", use: `${micLabel}. ${micUse}` }}
         options={micOptions}
       />
@@ -485,7 +441,6 @@ export function RecordOptionsFields({ options, up, level = null }: RecordOptions
   );
 }
 
-/** A labelled row of Recording options, its control on the right. */
 function OptionRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="overlay-options-row">
@@ -495,7 +450,6 @@ function OptionRow({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-/** An option that is on or off: its label, and a switch on the right. */
 function SwitchRow({ label, on, disabled, use, onToggle }: SwitchRowProps) {
   return (
     <Tipped tip={{ name: `${label} · ${on ? "on" : "off"}`, use }}>
@@ -517,7 +471,6 @@ function SwitchRow({ label, on, disabled, use, onToggle }: SwitchRowProps) {
   );
 }
 
-/** The microphone's level as three bars beside its icon, lit from the left. */
 function MicLevel({ level }: { level: number }) {
   const shown = perceivedLevel(level);
   return (
@@ -529,11 +482,6 @@ function MicLevel({ level }: { level: number }) {
   );
 }
 
-/**
- * Recording options: the format and the system sound, noise removal,
- * clicks and keys, in a popover that a button opens, so the toolbar's
- * row keeps to the microphone and camera.
- */
 function OptionsPopover({ up, countdown, children }: { up: boolean; countdown: string | null; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -543,13 +491,11 @@ function OptionsPopover({ up, countdown, children }: { up: boolean; countdown: s
   });
   useEffect(() => {
     if (!open) return;
-    // A first click outside only closes it: the overlay never sees it.
     const close = (event: globalThis.MouseEvent) => {
       if (root.current?.contains(event.target as Node)) return;
       const inList = event.target instanceof Element && event.target.closest('[role="menu"], [role="dialog"]');
       if (event.button === 0 && !inList) {
         event.stopPropagation();
-        // The focus stays where it was, as for any click on the toolbar.
         event.preventDefault();
         swallowClick();
       }
@@ -594,15 +540,10 @@ function OptionsPopover({ up, countdown, children }: { up: boolean; countdown: s
 
 interface RecordSetupProps {
   options: RecordingOptions;
-  /** The chosen microphone's level, 0 to 1, or null for none. */
   level?: number | null;
-  /** What is being recorded; the source buttons and keys 1 to 3 switch it. */
   source: RecordingSource;
-  /** Something is picked, so Record can start. */
   canRecord: boolean;
-  /** Lists and tooltips open above, for a toolbar in the lower half. */
   up: boolean;
-  /** Places the toolbar; it follows the grip by this alone. */
   transform: string;
   onGrip: (event: MouseEvent) => void;
   onSource: (source: RecordingSource) => void;
@@ -610,13 +551,6 @@ interface RecordSetupProps {
   onCancel: () => void;
 }
 
-/**
- * The Record overlay's setup toolbar, in the recording toolbar's look: a
- * grip to move it, what to record (Region, Window or Screen), the
- * recording options, the countdown, Record and Cancel. Every item has a
- * tooltip, in place of a hint line. Capture & record shows the same
- * options in its own toolbar instead.
- */
 function RecordSetup({ options, level = null, source, canRecord, up, transform, onGrip, onSource, onRecord, onCancel }: RecordSetupProps) {
   const { recording, save } = options;
   const first = SOURCES.find((each) => each.source === source)?.first ?? "";
@@ -630,8 +564,6 @@ function RecordSetup({ options, level = null, source, canRecord, up, transform, 
       role="toolbar"
       aria-label="Record"
       style={{ transform }}
-      // A click on a button leaves the focus where it was, so Enter never
-      // presses it again.
       onMouseDown={(event) => {
         if ((event.target as HTMLElement).closest("button")) event.preventDefault();
       }}
@@ -697,7 +629,6 @@ function RecordSetup({ options, level = null, source, canRecord, up, transform, 
             type="button"
             className="overlay-setup-record"
             data-testid="overlay-record"
-            // Dimmed, not disabled, so its tooltip still says what to do first.
             aria-disabled={canRecord ? undefined : "true"}
             aria-describedby={describedBy}
             aria-keyshortcuts="Enter"

@@ -3,21 +3,17 @@ import * as clips from "./clips";
 import type { Clip } from "./clips";
 import type { Zoom } from "./zooms";
 
-// Taken from the module once: calling through the test runner's export
-// getters on every iteration would time the getters as well.
 const { clipStarts, moveClip, parseClips, sequenceDuration, splitClip, toSequence, toSource, zoomOwners } = clips;
 
 const OWN = "own.mp4";
 const SOURCES = [OWN, "second.mp4", "third.mp4", "fourth.mp4"];
 
-/** A sequence of 200 clips of four recordings, with a gap after every tenth. */
 const CLIPS: Clip[] = Array.from({ length: 200 }, (_, i): Clip => {
   if (i % 10 === 9) return { id: `g${i}`, source: "", startMs: 0, endMs: 1500, gap: true };
   const startMs = (i * 7919) % 60_000;
   return { id: `c${i}`, source: SOURCES[i % SOURCES.length], startMs, endMs: startMs + 2000 + (i % 13) * 500 };
 });
 
-/** 400 zooms spread over the four recordings, half of them untagged (on `OWN`). */
 const ZOOMS: Zoom[] = Array.from({ length: 400 }, (_, i): Zoom => {
   const startMs = (i * 4513) % 70_000;
   return {
@@ -31,7 +27,6 @@ const ZOOMS: Zoom[] = Array.from({ length: 400 }, (_, i): Zoom => {
 });
 
 const DURATION = sequenceDuration(CLIPS);
-/** The clips as a sidecar stores them. */
 const SAVED = JSON.parse(JSON.stringify(CLIPS.map((clip) => (clip.gap ? { id: clip.id, gapMs: clip.endMs } : clip)))) as unknown;
 
 test("recording/clips", async ({ bench }) => {

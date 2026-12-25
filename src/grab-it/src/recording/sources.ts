@@ -1,14 +1,12 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { fetchRecording, playsFromBlob, videoSrc } from "./api";
 
-/** What the page learns about a recording a clip plays, from its metadata. */
 export interface SourceMeta {
   durationMs: number;
   width: number;
   height: number;
 }
 
-/** Asks for an MP4 in the recordings folder `folder`. Null when the user cancels. */
 export async function chooseRecording(folder: string): Promise<string | null> {
   const picked = await open({
     multiple: false,
@@ -20,10 +18,6 @@ export async function chooseRecording(folder: string): Promise<string | null> {
   return typeof picked === "string" ? picked : null;
 }
 
-/**
- * The duration and size of the MP4 at `path`, read from its metadata by a
- * video element of its own (from a blob on Linux, as the preview plays).
- */
 export async function probeVideo(path: string): Promise<SourceMeta> {
   const blobUrl = playsFromBlob() ? URL.createObjectURL(await fetchRecording(videoSrc(path))) : null;
   const video = document.createElement("video");

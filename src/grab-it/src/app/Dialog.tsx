@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
 interface DialogProps {
-  /** Read out as the dialog's name; also its visible heading unless `hideTitle`. */
   title: string;
   hideTitle?: boolean;
   className?: string;
@@ -11,10 +10,6 @@ interface DialogProps {
 
 const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
-/**
- * A modal over the Grab-it window: a dimmed backdrop, Escape or a click
- * outside closes it, and Tab stays inside while it is open.
- */
 function Dialog({ title, hideTitle = false, className = "", onClose, children }: DialogProps) {
   const box = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -28,8 +23,6 @@ function Dialog({ title, hideTitle = false, className = "", onClose, children }:
     const first = box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? box.current;
     first?.focus();
     const onKey = (event: KeyboardEvent) => {
-      // A dialog opened inside this one, such as a confirmation over a
-      // Settings page, has Escape and Tab while it is open.
       if (box.current?.querySelector('[aria-modal="true"]')) return;
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
@@ -49,7 +42,6 @@ function Dialog({ title, hideTitle = false, className = "", onClose, children }:
         head.focus();
       }
     };
-    // Capture, so the library's own Escape (closing the details) waits.
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);

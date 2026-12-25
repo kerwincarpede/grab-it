@@ -1,8 +1,3 @@
-//! Searching the library: full-text search over OCR text, tags, notes,
-//! app, window title and the AI description and tags (the `shots_fts`
-//! index, see `library.rs`), with date, app, tag and category filters and
-//! highlighted snippets.
-
 use rusqlite::{params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -12,49 +7,33 @@ use crate::library::{
     shot_from_row,
 };
 
-/// Marks the start and end of a match in snippets. Private-use characters,
-/// so they never clash with real text.
 const HIT_START: char = '\u{E000}';
 const HIT_END: char = '\u{E001}';
-/// Roughly how many words a snippet holds.
 const SNIPPET_TOKENS: u32 = 12;
 
-/// What to look for. Mirrors `SearchQuery` in src/library/api.ts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SearchQuery {
-    /// Words to find; each matches as a prefix, and all must match.
     pub text: String,
-    /// Captured at or after, in milliseconds since the Unix epoch.
     pub from: Option<i64>,
-    /// Captured before, in milliseconds since the Unix epoch.
     pub to: Option<i64>,
-    /// Captured from exactly this app.
     pub app: Option<String>,
-    /// Has this tag (case-insensitive), from the user or the AI.
     pub tag: Option<String>,
-    /// The AI put it in exactly this category (see `ai::CATEGORIES`).
     pub category: Option<String>,
-    /// Only captures (`"image"`) or only recordings (`"recording"`).
     pub kind: Option<String>,
 }
 
-/// The `shots_fts` columns, in index order. Mirrors `MatchField` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum MatchField {
-    /// Text OCR found in the image.
     Text,
     Tags,
     Notes,
     App,
     WindowTitle,
-    /// The AI description.
     Description,
 }
 
-/// What each `shots_fts` column reports as. AI tags count as tags.
 const FIELDS: [MatchField; 7] = [
     MatchField::Text,
     MatchField::Tags,
@@ -65,73 +44,52 @@ const FIELDS: [MatchField; 7] = [
     MatchField::Tags,
 ];
 
-/// A piece of a snippet; `hit` pieces matched the search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct SnippetPart {
     pub text: String,
     pub hit: bool,
 }
 
-/// A shot that matched, with where and how. Mirrors `SearchHit` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub shot: Shot,
-    /// The first field the words were found in; `None` without words.
     pub field: Option<MatchField>,
-    /// Text around the match in that field, empty without words.
     pub snippet: Vec<SnippetPart>,
 }
 
-/// One page of results. Mirrors `SearchPage` in src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchPage {
     pub hits: Vec<SearchHit>,
     pub offset: u32,
-    /// Every shot that matches.
     pub total: u32,
 }
 
-/// The values the filter bar offers. Mirrors `FilterOptions` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FilterOptions {
     pub apps: Vec<String>,
-    /// Every tag, the user's and the AI's.
     pub tags: Vec<String>,
-    /// The AI categories some shot is in.
     pub categories: Vec<String>,
 }
 
-/// A name and how many shots have it, for the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct NameCount {
     pub name: String,
     pub count: u32,
 }
 
-/// What the Grab-it window's sidebar lists. Mirrors `SidebarSummary` in
-/// src/library/api.ts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
 pub struct SidebarSummary {
     pub total: u32,
-    /// How many of them are recordings.
     pub recordings: u32,
-    /// Every app, by name.
     pub apps: Vec<NameCount>,
-    /// The most used tags, yours and the AI's, most used first.
     pub tags: Vec<NameCount>,
 }
 
-/// How many tags the sidebar lists.
 const SIDEBAR_TAGS: u32 = 8;
 
-/// Turns typed words into an FTS5 query: every word must match, each as a
-/// prefix, and FTS5 syntax is quoted away. `None` when there is nothing to
-/// search for.
 pub fn fts_query(text: &str) -> Option<String> {
     let terms: Vec<String> = text
         .split_whitespace()
@@ -142,7 +100,6 @@ pub fn fts_query(text: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
-/// Splits a snippet from SQLite into plain and highlighted parts.
 fn parse_snippet(raw: &str) -> Vec<SnippetPart> {
     let mut parts: Vec<SnippetPart> = Vec::new();
     let mut current = String::new();
@@ -166,7 +123,6 @@ fn parse_snippet(raw: &str) -> Vec<SnippetPart> {
     parts
 }
 
-/// The WHERE clause and its parameters for the filters (not the words).
 fn filter_clause(query: &SearchQuery, params: &mut Vec<Value>) -> String {
     let mut clauses = Vec::new();
     if let Some(from) = query.from {
@@ -205,8 +161,6 @@ fn filter_clause(query: &SearchQuery, params: &mut Vec<Value>) -> String {
 }
 
 impl Library {
-    /// Shots matching `query`: best matches first when there are words,
-    /// otherwise newest first.
     pub fn search(
         &self,
         query: &SearchQuery,
@@ -286,8 +240,6 @@ impl Library {
         })
     }
 
-    /// Every app, tag (yours and the AI's) and AI category in the library,
-    /// for the filter bar.
     pub fn filter_options(&self) -> LibraryResult<FilterOptions> {
         let conn = self.connection();
         let column = |sql: &str| -> LibraryResult<Vec<String>> {
@@ -315,7 +267,6 @@ impl Library {
 }
 
 impl Library {
-    /// Every app and the most used tags, each with its count.
     pub fn sidebar(&self) -> LibraryResult<SidebarSummary> {
         let conn = self.connection();
         let counts = |sql: &str| -> LibraryResult<Vec<NameCount>> {
@@ -430,8 +381,6 @@ mod tests {
         }
     }
 
-    /// Three shots: (firefox "Pricing page", day 1), (code "main.rs", day 2),
-    /// (firefox "Login form", day 3).
     fn sample(dir: &Path) -> (Library, [i64; 3]) {
         let mut library = Library::open_in_memory().unwrap();
         let a = library
@@ -481,7 +430,6 @@ mod tests {
         assert_eq!(fts_query("  "), None);
         assert_eq!(fts_query("- \"\" ()"), None);
         assert_eq!(fts_query("inv 2026"), Some("\"inv\"* \"2026\"*".to_owned()));
-        // FTS5 syntax is just text.
         assert_eq!(
             fts_query("a\"b OR NEAR(x"),
             Some("\"ab\"* \"OR\"* \"NEAR(x\"*".to_owned())
@@ -531,7 +479,6 @@ mod tests {
                 .any(|part| part.hit && part.text == "Login")
         );
 
-        // Every word must match.
         assert_eq!(
             ids(&library.search(&words("firefox pric"), 0, 10).unwrap()),
             vec![a]
@@ -540,9 +487,7 @@ mod tests {
             library.search(&words("firefox main"), 0, 10).unwrap().total,
             0
         );
-        // Mid-word text does not match.
         assert_eq!(library.search(&words("efox"), 0, 10).unwrap().total, 0);
-        // Odd input is searched for, not parsed.
         assert_eq!(library.search(&words("\"main OR"), 0, 10).unwrap().total, 0);
         assert_eq!(
             ids(&library.search(&words("main.rs"), 0, 10).unwrap()),
@@ -607,7 +552,6 @@ mod tests {
         assert_eq!((ids(&page), page.total), (vec![a], 1));
         assert_eq!(page.hits[0].shot.tags, vec!["Receipts"]);
 
-        // Empty filter values mean "any".
         let empty = SearchQuery {
             app: Some(String::new()),
             tag: Some(String::new()),
@@ -643,7 +587,6 @@ mod tests {
         assert_eq!(ids(&page), vec![b]);
         assert_eq!(page.hits[0].field, Some(MatchField::Text));
 
-        // Re-adding a known file keeps its OCR text, tags and notes indexed.
         let path = library.get(b).unwrap().path;
         library.add_capture(&path).unwrap();
         assert_eq!(count(&library, "due"), 1);
@@ -675,7 +618,6 @@ mod tests {
         let db = dir.path().join("library.db");
         let png = shoot(dir.path(), day(1), "firefox", "Pricing page");
         {
-            // A library as PR 4 left it: schema 1 with one tagged shot.
             let conn = rusqlite::Connection::open(&db).unwrap();
             conn.execute_batch(crate::library::MIGRATIONS[0]).unwrap();
             conn.execute(
@@ -711,8 +653,6 @@ mod tests {
         let db = dir.path().join("library.db");
         let png = shoot(dir.path(), day(1), "firefox", "Pricing page");
         {
-            // A library as the OCR release left it: schema 2, one shot
-            // with OCR text, a tag and notes.
             let conn = rusqlite::Connection::open(&db).unwrap();
             for migration in &crate::library::MIGRATIONS[..2] {
                 conn.execute_batch(migration).unwrap();
@@ -760,7 +700,6 @@ mod tests {
             Some("Total due 42 EUR")
         );
 
-        // The rebuilt triggers keep the index in step, old fields and new.
         library.set_notes(1, "monthly").unwrap();
         assert_eq!(library.search(&words("quarterly"), 0, 10).unwrap().total, 0);
         assert_eq!(library.search(&words("monthly"), 0, 10).unwrap().total, 1);
@@ -822,12 +761,10 @@ mod tests {
         assert_eq!(page.hits[0].shot.ai_tags, vec!["Invoice", "stripe"]);
         assert_eq!(page.hits[0].shot.ai_category.as_deref(), Some("receipt"));
 
-        // AI tags are searched, and reported as tags.
         let page = library.search(&words("lifetime"), 0, 10).unwrap();
         assert_eq!(ids(&page), vec![b]);
         assert_eq!(page.hits[0].field, Some(MatchField::Tags));
 
-        // A new description replaces the old one in the index.
         library
             .set_ai_description(b, &described("A terminal."), "llava")
             .unwrap();
@@ -835,12 +772,10 @@ mod tests {
         assert_eq!(library.search(&words("lifetimes"), 0, 10).unwrap().total, 0);
         assert_eq!(library.search(&words("saas"), 0, 10).unwrap().total, 1);
 
-        // Clearing drops it from the index too.
         library.clear_ai(a).unwrap();
         assert_eq!(library.search(&words("unpaid"), 0, 10).unwrap().total, 0);
         assert_eq!(library.search(&words("stripe"), 0, 10).unwrap().total, 0);
 
-        // Deleting a described shot leaves no index row behind.
         library.delete(b).unwrap();
         let rows: i64 = library
             .connection()
@@ -886,7 +821,6 @@ mod tests {
             ids(&library.search(&by_category("browser"), 0, 10).unwrap()),
             vec![b]
         );
-        // Exact: neither a prefix nor another case.
         assert_eq!(library.search(&by_category("rec"), 0, 10).unwrap().total, 0);
         assert_eq!(
             library
@@ -897,7 +831,6 @@ mod tests {
         );
         assert_eq!(library.search(&by_category(""), 0, 10).unwrap().total, 3);
 
-        // A tag filter matches the user's tags or the AI's, in any case.
         let by_tag = |tag: &str| SearchQuery {
             tag: Some(tag.into()),
             ..SearchQuery::default()
@@ -921,7 +854,6 @@ mod tests {
 
         let options = library.filter_options().unwrap();
         assert_eq!(options.categories, vec!["browser", "receipt"]);
-        // AI tags are offered too, once each whoever added them.
         assert_eq!(options.tags, vec!["Finance", "pricing", "Saas Plans"]);
         assert_eq!(
             serde_json::to_value(&options).unwrap()["categories"],
@@ -948,7 +880,6 @@ mod tests {
         assert_eq!(json["aiDescription"], serde_json::Value::Null);
         assert_eq!(json["aiCategory"], serde_json::Value::Null);
         assert_eq!(json["aiTags"], serde_json::json!([]));
-        // A query without a category, as older frontends send it, is fine.
         let query: SearchQuery = serde_json::from_str(r#"{"text": "x", "tag": "y"}"#).unwrap();
         assert_eq!(query.category, None);
         let query: SearchQuery = serde_json::from_str(r#"{"category": "code"}"#).unwrap();
@@ -959,12 +890,10 @@ mod tests {
     fn the_ai_queue_waits_for_ocr_and_runs_newest_first() {
         let dir = TempDir::new().unwrap();
         let (mut library, [a, b, c]) = sample(dir.path());
-        // Nothing has been read by OCR yet.
         assert!(library.next_for_ai().unwrap().is_none());
         library.set_ocr_text(a, "older").unwrap();
         library.mark_ocr_failed(b).unwrap();
         let job = library.next_for_ai().unwrap().unwrap();
-        // b is newer than a; its OCR failed, so it goes without text.
         assert_eq!((job.id, job.ocr_text), (b, None));
         assert_eq!(job.app.as_deref(), Some("code"));
         assert_eq!(job.window_title.as_deref(), Some("main.rs"));
@@ -1079,8 +1008,6 @@ mod tests {
         assert_eq!(library.ocr_text(a).unwrap(), None);
     }
 
-    /// The outcome end to end: a word that appears only in the image is
-    /// found by OCR and then by search, as a prefix, with a highlight.
     #[test]
     fn a_word_only_in_the_image_is_found_after_ocr() {
         let dir = TempDir::new().unwrap();
@@ -1115,8 +1042,6 @@ mod tests {
         assert!(library.next_for_ocr().unwrap().is_none());
     }
 
-    /// A capture holding a QR code and a barcode is found by what they
-    /// hold once its text is stored with their values.
     #[test]
     fn a_capture_is_found_by_the_values_of_its_codes() {
         use crate::codes::{

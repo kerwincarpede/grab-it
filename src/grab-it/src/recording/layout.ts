@@ -1,34 +1,21 @@
 import { backdropLayout, backdropPaint, paintBackdrop, roundedRectPath, type BackdropSources } from "../editor/flatten";
 import type { Backdrop } from "../editor/model";
 
-/** The longest side an export may have, so 9:16 of a full-HD recording is 1080 × 1920. */
 export const MAX_EXPORT_SIDE = 1920;
 
-/** Where the video goes in the export, in output pixels. */
 export interface VideoLayout {
-  /** The output's size, even both ways as H.264 needs. */
   width: number;
   height: number;
-  /** The video's top-left corner and the size it takes there. */
   x: number;
   y: number;
   videoWidth: number;
   videoHeight: number;
-  /** The video's corner radius. */
   radius: number;
   shadow: { blur: number; offsetY: number; opacity: number } | null;
 }
 
-/** The nearest even size, at least 2. */
 const even = (side: number) => Math.max(2, Math.round(side / 2) * 2);
 
-/**
- * Lays a `video`-sized recording out on its backdrop as captures are laid
- * out (`backdropLayout`: padding, then the aspect ratio), radius in pixels,
- * then scales the whole so its longer side is at most `MAX_EXPORT_SIDE`
- * and rounds the output to even sizes. Without a backdrop the video is the
- * output, scaled the same way.
- */
 export function recordingLayout(video: { width: number; height: number }, backdrop: Backdrop | null | undefined): VideoLayout {
   const base = backdropLayout(video, backdrop);
   const fit = Math.min(1, MAX_EXPORT_SIDE / Math.max(1, base.width, base.height));
@@ -69,12 +56,6 @@ type FrameContext = Pick<
   | "shadowOffsetY"
 >;
 
-/**
- * Paints what lies under the video: black (a video has no transparency),
- * the backdrop's fill as captures paint it, and the shadow, cast by an
- * opaque plate where the video will go. Shared by the preview and the
- * export, so they match.
- */
 export function paintUnderlay(ctx: FrameContext, layout: VideoLayout, backdrop: Backdrop, sources: BackdropSources): void {
   const size = { width: layout.width, height: layout.height };
   ctx.fillStyle = "#000000";
@@ -92,12 +73,10 @@ export function paintUnderlay(ctx: FrameContext, layout: VideoLayout, backdrop: 
   ctx.restore();
 }
 
-/** The video's place in the output. */
 export function videoRect(layout: VideoLayout) {
   return { x: layout.x, y: layout.y, width: layout.videoWidth, height: layout.videoHeight };
 }
 
-/** Paints the video's rounded rectangle opaque on a clear canvas: how much of the video shows at each pixel. */
 export function paintMask(ctx: Pick<CanvasRenderingContext2D, "fillStyle" | "beginPath" | "fill" | "moveTo" | "lineTo" | "arcTo" | "closePath">, layout: VideoLayout): void {
   ctx.fillStyle = "#ffffff";
   ctx.beginPath();
@@ -120,7 +99,6 @@ function canvasOf(layout: VideoLayout): { canvas: HTMLCanvasElement; ctx: Canvas
   return { canvas, ctx };
 }
 
-/** The backdrop and mask PNGs the export composes every frame onto. */
 export async function exportLayers(layout: VideoLayout, backdrop: Backdrop, sources: BackdropSources): Promise<{ backdrop: Uint8Array; mask: Uint8Array }> {
   const under = canvasOf(layout);
   paintUnderlay(under.ctx, layout, backdrop, sources);

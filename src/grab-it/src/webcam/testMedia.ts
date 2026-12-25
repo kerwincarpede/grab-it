@@ -1,21 +1,12 @@
-/**
- * A stand-in for `navigator.mediaDevices` in tests: jsdom has none. Returns
- * what it was asked and a function that takes it away again.
- */
 export interface FakeMedia {
-  /** The constraints `getUserMedia` was called with, in order. */
   requests: MediaStreamConstraints[];
-  /** How many tracks were stopped. */
   stopped: number;
-  /** Puts `navigator.mediaDevices` back as it was. */
   restore: () => void;
 }
 
 export interface FakeMediaOptions {
-  /** What `enumerateDevices` lists, before and after a camera was opened. */
   devices?: Partial<MediaDeviceInfo>[];
   devicesAfterOpen?: Partial<MediaDeviceInfo>[];
-  /** Makes `getUserMedia` fail, for a request matching `when` (every one by default). */
   fail?: { name: string; when?: (constraints: MediaStreamConstraints) => boolean };
 }
 

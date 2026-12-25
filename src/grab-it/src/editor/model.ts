@@ -1,7 +1,5 @@
 import type { ArrowStyle } from "./arrowStyles";
 
-/** Annotation shapes, in capture pixels. Stored in `<capture>.annotations.json`. */
-
 export type Tool =
   | "select"
   | "pan"
@@ -39,18 +37,11 @@ interface Stroked {
   strokeWidth: number;
 }
 
-/**
- * Two points: `[x1, y1, x2, y2]`. With `control`, a quadratic curve bent
- * towards that point; without it (every sidecar from before curves), straight.
- */
 export interface LineShape extends Stroked {
   type: "arrow" | "line";
   points: number[];
-  /** The quadratic curve's control point, `[cx, cy]`. */
   control?: [number, number];
-  /** The arrow preset. Missing means Classic. */
   arrowStyle?: ArrowStyle;
-  /** The axis and capture coordinate of an Elbow's middle segment. */
   elbow?: ElbowRoute;
 }
 
@@ -59,23 +50,19 @@ export interface ElbowRoute {
   at: number;
 }
 
-/** A drawn path: `[x1, y1, x2, y2, ...]`. */
 export interface PathShape extends Stroked {
   type: "freehand" | "highlighter";
   points: number[];
-  /** A fitted highlighter's text-line height, in capture pixels; absent for freehand strokes and older sidecars. */
   band?: number;
 }
 
 export interface BoxShape extends Stroked, Rect {
   type: "rect" | "ellipse";
-  /** Filled with the colour at `FILL_OPACITY`; absent means outline only. */
   fill?: boolean;
 }
 
 export type BlurMode = "pixelate" | "blur";
 
-/** Hides the capture under it: pixelated (the default) or smoothly blurred. */
 export interface BlurShape extends Rect {
   id: string;
   type: "blur";
@@ -83,16 +70,13 @@ export interface BlurShape extends Rect {
   mode?: BlurMode;
 }
 
-/** Keeps its area bright; everything outside every spotlight is dimmed. */
 export interface SpotlightShape extends Rect {
   id: string;
   type: "spotlight";
 }
 
-/** How text other than Plain or Pill is drawn: with a contrasting outline or a soft drop shadow. */
 export type TextStyle = "outline" | "shadow";
 
-/** The looks the text style picker offers; Pill is `background`, Outline and Shadow are `textStyle`. */
 export type TextLook = "plain" | "pill" | TextStyle;
 
 export interface TextShape {
@@ -103,28 +87,15 @@ export interface TextShape {
   y: number;
   text: string;
   fontSize: number;
-  /** Drawn on a rounded pill of the colour, in a contrasting text colour. Wins over `textStyle`. */
   background?: boolean;
-  /** Drawn with an outline or a drop shadow; ignored when `background` is set. */
   textStyle?: TextStyle;
 }
 
-/**
- * Text in a rounded bubble with a tail whose tip points at `tail`. The text
- * fields mean what they mean on `TextShape`: x, y is the text's corner, and
- * the bubble sits around the text. Without `background` the bubble is white,
- * outlined in the colour, with the text in the colour.
- */
 export interface CalloutShape extends Omit<TextShape, "type" | "textStyle"> {
   type: "callout";
-  /** Where the tail's tip points, in capture pixels. */
   tail: Point;
 }
 
-/**
- * A numbered badge centred on x, y; numbered by its order among steps, or
- * by `number` when set (a step capture's place in its guide).
- */
 export interface StepShape {
   id: string;
   type: "step";
@@ -135,33 +106,20 @@ export interface StepShape {
   number?: number;
 }
 
-/** A square lens enlarging capture pixels around a separate, fixed spot. */
 export interface MagnifyShape extends Stroked, Rect {
   type: "magnify";
   spot: [number, number];
   zoom: number;
-  /** Absent means round. */
   lens?: "square";
   line?: boolean;
 }
 
-/**
- * An image added on top of the capture, by drop or paste. `src` is a file
- * name inside `<capture>.assets/`, never a path. It may sit past the
- * capture's edges; the canvas then grows to fit (see `canvasBounds`).
- */
 export interface ImageShape extends Rect {
   id: string;
   type: "image";
   src: string;
 }
 
-/**
- * A bundled stamp (stamps.ts), stored by `name`, centred on x, y. `size` is
- * its longer side; `rotation` is in degrees, clockwise, relative to the
- * capture. `color` is set on stamps that take one (icons and the keycap);
- * cursors and emoji keep their own colours. `label` is a keycap's text.
- */
 export interface StampShape {
   id: string;
   type: "stamp";
@@ -188,57 +146,30 @@ export type Shape =
   | StampShape;
 export type ShapeType = Shape["type"];
 
-/** The output shapes a backdrop can pad the capture to; "auto" pads evenly. */
 export type BackdropAspect = "auto" | "16:9" | "4:3" | "1:1" | "9:16";
 
-/** A two-colour gradient the user mixed, at a CSS angle (0 is bottom to top, 90 left to right). */
 export interface CustomGradient {
   from: string;
   to: string;
   angle: number;
 }
 
-/**
- * A decorative frame around the capture, added on copy/export. `fill` is a
- * `BACKDROP_PRESETS` or `BACKDROP_MESHES` id, a hex colour, or one of the
- * `BACKDROP_FILLS`. `padding` is in capture pixels; `radius` is in points,
- * multiplied by the capture's scale factor, when `radiusUnit` is "pt", and
- * in capture pixels otherwise (sidecars written before points).
- *
- * Every field after `shadow` came later and is optional, so sidecars from
- * before still load and look as they did.
- */
 export interface Backdrop {
   fill: string;
   padding: number;
   radius: number;
   shadow: boolean;
-  /** "pt" for a radius in points; absent in older sidecars, whose radius is in pixels. */
   radiusUnit?: "pt";
-  /** How far the shadow spreads, 0–100; `DEFAULT_SHADOW_SIZE` when absent. */
   shadowSize?: number;
-  /** How dark the shadow is, 0–100; `DEFAULT_SHADOW_STRENGTH` when absent. */
   shadowStrength?: number;
-  /** "auto" when absent. */
   aspect?: BackdropAspect;
-  /** The colours and angle of the `custom` fill. */
   gradient?: CustomGradient;
-  /** The file the `image` fill shows. */
   image?: string;
-  /** Pads unevenly so the content, inside the capture's own plain border, looks centred; off when absent. */
   balance?: boolean;
 }
 
-/** How the two parts either side of a cut-out strip meet. */
 export type CutEdge = "straight" | "zigzag" | "torn";
 
-/**
- * A strip cut out of the capture, its two parts joined. `axis` is the
- * direction `start` and `end` run along: "y" removes the rows from `start`
- * to `end` (a horizontal strip), "x" the columns. Both are in the pixels of
- * the image after the earlier cuts. A torn edge is drawn from `seed`, so it
- * looks the same every time.
- */
 export interface Cut {
   axis: "x" | "y";
   start: number;
@@ -247,71 +178,41 @@ export interface Cut {
   seed?: number;
 }
 
-/** A quarter turn clockwise, in degrees. */
 export type Rotation = 0 | 90 | 180 | 270;
 
-/**
- * The sidecar document. `cuts`, `crop`, the orientation, `scale` and
- * `backdrop` are non-destructive: applied on copy/export in the order cuts,
- * crop, rotate and flip, backdrop, then resize. Shapes and the crop are in
- * the pixels of the capture after its cuts. The cuts, orientation and scale
- * fields came later and are optional; absent means unchanged.
- */
 export interface Annotations {
   version: 1;
   shapes: Shape[];
-  /** Strips cut out, in the order they were made; none when absent. */
   cuts?: Cut[];
   crop?: Rect | null;
   backdrop?: Backdrop | null;
-  /** Turns clockwise after the crop; 0 when absent. */
   rotation?: Rotation;
-  /** Mirrored left to right after rotating. */
   flipX?: boolean;
-  /** Mirrored top to bottom after rotating. */
   flipY?: boolean;
-  /** Resizes the whole output, backdrop included; 1 when absent. */
   scale?: number;
-  /**
-   * The user's changes to the captured mouse pointer; absent until they
-   * first change it, when the pointer shows where it was captured.
-   */
   pointer?: PointerEdit;
 }
 
-/** Where the captured pointer is shown, whether it is, and what it looks like. */
 export interface PointerEdit {
   shown: boolean;
-  /** The hot spot, in capture pixels. */
   x: number;
   y: number;
-  /** Against the size of the image it shows as: the captured pointer's, or the look's. */
   scale: number;
-  /** A built-in pointer drawn in place of the captured image; the captured image when absent. */
   look?: PointerLook;
 }
 
-/** The built-in pointers the captured one can be swapped for. */
 export type PointerLook = "arrow" | "hand" | "text";
 
-/** What the next shape is drawn with. */
 export interface Style {
   color: string;
   strokeWidth: number;
   arrowStyle?: ArrowStyle;
-  /** Text font size; `DEFAULT_FONT_SIZE` when absent. */
   fontSize?: number;
-  /** Step badge radius; `DEFAULT_STEP_RADIUS` when absent. */
   stepRadius?: number;
-  /** Stamp size (its longer side); `DEFAULT_STAMP_SIZE` when absent. */
   stampSize?: number;
-  /** The stamp picker entry the Stamp tool places (`stampPick` in stamps.ts); `DEFAULT_STAMP` when absent. */
   stamp?: string;
-  /** Rectangles and ellipses are filled. */
   fill?: boolean;
-  /** Text sits on a pill; a callout's bubble is filled with the colour. */
   background?: boolean;
-  /** Text is outlined or shadowed; ignored when `background` is set. */
   textStyle?: TextStyle;
   blurMode?: BlurMode;
   zoom?: number;
@@ -322,29 +223,18 @@ export interface Style {
 export const COLORS = ["#e5484d", "#f5a524", "#30a46c", "#0090ff", "#8e4ec6", "#1f2328", "#ffffff"];
 export const STROKE_WIDTHS = [1, 2, 3, 4, 6, 8, 12, 16, 24];
 export const DEFAULT_STROKE_WIDTH = 4;
-/** Text sizes; the default matches what the old default width gave text. */
 export const FONT_SIZES = [12, 16, 20, 24, 30, 36, 48, 64, 96];
 export const DEFAULT_FONT_SIZE = 30;
-/** Step badge radii; the default matches what the old default width gave badges. */
 export const STEP_RADII = [10, 12, 14, 16, 20, 24, 30, 36, 48];
 export const DEFAULT_STEP_RADIUS = 20;
-/** Stamp sizes: the longer side, in capture pixels. */
 export const STAMP_SIZES = [24, 32, 40, 48, 64, 80, 96, 128, 160];
 export const DEFAULT_STAMP_SIZE = 48;
 export const DEFAULT_STYLE: Style = { color: COLORS[0], strokeWidth: DEFAULT_STROKE_WIDTH };
 
-/**
- * Each tool's own width, by tool: the stroke width for stroked tools, the
- * font size for text, the badge radius for steps and the size of stamps. A missing tool uses
- * its default.
- */
 export type Widths = Partial<Record<Tool, number>>;
 
-/** What a tool's width sets, and the choices offered for it. */
 export interface WidthKind {
-  /** Names the control: "Width" for strokes, "Size" for text and badges. */
   label: string;
-  /** What the width popover previews: a line, a line of text, a badge or a stamp. */
   preview: "stroke" | "text" | "step" | "stamp";
   presets: number[];
   fallback: number;
@@ -355,7 +245,6 @@ const FONT_KIND: WidthKind = { label: "Text size", preview: "text", presets: FON
 const STEP_KIND: WidthKind = { label: "Badge size", preview: "step", presets: STEP_RADII, fallback: DEFAULT_STEP_RADIUS };
 const STAMP_KIND: WidthKind = { label: "Stamp size", preview: "stamp", presets: STAMP_SIZES, fallback: DEFAULT_STAMP_SIZE };
 
-/** The width a tool (or a shape of that type) takes, or null when it has none (blur, crop…). */
 export function widthKind(tool: Tool | ShapeType): WidthKind | null {
   switch (tool) {
     case "arrow":
@@ -378,14 +267,11 @@ export function widthKind(tool: Tool | ShapeType): WidthKind | null {
   }
 }
 
-/** The width `tool` draws with: its remembered one, else its default. */
 export function widthFor(widths: Widths, tool: Tool | ShapeType): number {
-  // Shape types that are not tools (an added image) have no remembered width.
   const remembered = (widths as Partial<Record<Tool | ShapeType, number>>)[tool];
   return remembered ?? widthKind(tool)?.fallback ?? DEFAULT_STROKE_WIDTH;
 }
 
-/** The index of the preset closest to `value`, for a slider over the presets. */
 export function nearestPreset(presets: number[], value: number): number {
   let best = 0;
   presets.forEach((preset, i) => {
@@ -394,12 +280,9 @@ export function nearestPreset(presets: number[], value: number): number {
   return best;
 }
 
-/** Opacity of a filled rectangle or ellipse. */
 export const FILL_OPACITY = 0.25;
-/** How dark the area outside the spotlights is. */
 export const SPOTLIGHT_DIM = 0.55;
 
-/** Tools in rail order; a separator is drawn between groups. */
 export const TOOLS: { tool: Tool; label: string; key: string; group: number }[] = [
   { tool: "select", label: "Select", key: "v", group: 0 },
   { tool: "pan", label: "Pan", key: "m", group: 0 },
@@ -421,10 +304,8 @@ export const TOOLS: { tool: Tool; label: string; key: string; group: number }[] 
 ];
 
 export const BACKDROP_MAX_PADDING = 200;
-/** Corner radius, in points. */
 export const BACKDROP_MAX_RADIUS = 80;
 export const DEFAULT_BACKDROP_RADIUS = 36;
-/** The shadow sliders run 0–100; these defaults give the shadow backdrops always had. */
 export const DEFAULT_SHADOW_SIZE = 50;
 export const DEFAULT_SHADOW_STRENGTH = 35;
 
@@ -436,13 +317,8 @@ export const BACKDROP_ASPECTS: { aspect: BackdropAspect; label: string; ratio: n
   { aspect: "9:16", label: "9:16", ratio: 9 / 16 },
 ];
 
-/** A crop shape the Crop tool holds drags to. Chosen per editor session, never saved. */
 export type CropAspect = "free" | "original" | "16:9" | "4:3" | "1:1" | "9:16";
 
-/**
- * The crop ratios, in picker order. `ratio` is width over height: null for
- * Free, and for Original, whose ratio is the capture's own (see `cropAspectRatio`).
- */
 export const CROP_ASPECTS: { aspect: CropAspect; label: string; ratio: number | null }[] = [
   { aspect: "free", label: "Free", ratio: null },
   { aspect: "original", label: "Original", ratio: null },
@@ -452,7 +328,6 @@ export const CROP_ASPECTS: { aspect: CropAspect; label: string; ratio: number | 
   { aspect: "9:16", label: "9:16", ratio: 9 / 16 },
 ];
 
-/** Gradient backdrops, drawn corner to corner (top-left to bottom-right). */
 export const BACKDROP_PRESETS: { id: string; label: string; colors: string[] }[] = [
   { id: "ocean", label: "Ocean", colors: ["#4c8dff", "#7b5cff"] },
   { id: "sunset", label: "Sunset", colors: ["#ff9a5a", "#ff5e7e"] },
@@ -468,7 +343,6 @@ export const BACKDROP_PRESETS: { id: string; label: string; colors: string[] }[]
   { id: "nebula", label: "Nebula", colors: ["#0f0c29", "#302b63", "#b06ab3"] },
 ];
 
-/** A soft blob of colour in a mesh: centred at x, y (0–1 of the output), reaching `radius` of its longer side. */
 export interface MeshBlob {
   x: number;
   y: number;
@@ -476,7 +350,6 @@ export interface MeshBlob {
   color: string;
 }
 
-/** Mesh backdrops: soft radial blobs of colour layered over a base colour. */
 export const BACKDROP_MESHES: { id: string; label: string; base: string; blobs: MeshBlob[] }[] = [
   {
     id: "mesh-bloom",
@@ -545,7 +418,6 @@ export const BACKDROP_SOLIDS: { fill: string; label: string }[] = [
   { fill: "#000000", label: "Black" },
 ];
 
-/** Fills that are not a colour: the user's gradient, the capture blurred, nothing, or a picked image. */
 export const BACKDROP_FILLS = { custom: "custom", blur: "blur", transparent: "transparent", image: "image" } as const;
 
 export const DEFAULT_GRADIENT: CustomGradient = { from: "#4c8dff", to: "#ff6ac1", angle: 135 };
@@ -577,16 +449,10 @@ export function sameBackdrop(a: Backdrop | null | undefined, b: Backdrop | null 
   );
 }
 
-/** The colours a backdrop fill paints: one for a solid, several for a gradient. */
 export function backdropColors(fill: string): string[] {
   return BACKDROP_PRESETS.find((preset) => preset.id === fill)?.colors ?? [fill];
 }
 
-/**
- * The area the editor shows and exports before any crop: the smallest box
- * around the capture and every image, which starts at negative x or y when
- * an image sits above or left of the capture. Derived, never saved.
- */
 export function canvasBounds(imageSize: { width: number; height: number }, shapes: Shape[]): Rect {
   let left = 0;
   let top = 0;
@@ -602,7 +468,6 @@ export function canvasBounds(imageSize: { width: number; height: number }, shape
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** Whether a canvas reaches past the capture of `imageSize`, so part of it may be clear. */
 export function isGrown(canvas: Rect, imageSize: { width: number; height: number }): boolean {
   return canvas.x < 0 || canvas.y < 0 || canvas.x + canvas.width > imageSize.width || canvas.y + canvas.height > imageSize.height;
 }

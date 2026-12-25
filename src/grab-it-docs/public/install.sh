@@ -1,18 +1,4 @@
 #!/bin/sh
-# Installs the latest Grab-it on macOS or Linux, then opens it.
-#
-#   curl -fsSL https://kerwincarpede.github.io/grab-it/install.sh | sh
-#
-# It reads the newest release's latest.json (the same manifest the in-app
-# updater uses) and takes the package for this machine from it:
-#
-#   macOS  the .app.tar.gz, unpacked into /Applications.
-#   Linux  the .deb with apt, or the .rpm with dnf or zypper (through sudo
-#          unless run as root); otherwise the AppImage in ~/.local/bin with
-#          an app menu entry.
-#
-# Needs curl, tar, and jq or python3. The script is wrapped in main(), so a
-# download cut short runs nothing.
 
 set -eu
 
@@ -45,7 +31,6 @@ fail() {
 }
 has() { command -v "$1" >/dev/null 2>&1; }
 
-# The latest.json field `.platforms[KEY].url`, or nothing when KEY is absent.
 platform_url() {
   if has jq; then
     jq -r --arg key "$1" '.platforms[$key].url // empty' "$MANIFEST"
@@ -75,7 +60,6 @@ download() {
   curl -fsSL --retry 3 -o "$2" "$1" || fail "could not download $1"
 }
 
-# Runs a command as root: directly when already root, otherwise with sudo.
 as_root() {
   if [ "$(id -u)" -eq 0 ]; then
     "$@"
@@ -92,7 +76,6 @@ has_display() {
   [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]
 }
 
-# Starts Grab-it in the background for the desktop user, when there is one.
 launch() {
   if [ "$(id -u)" -eq 0 ] || ! has_display; then
     say "Open Grab-it from your app menu."
@@ -108,7 +91,6 @@ detect_arch() {
     arm64 | aarch64) arch=aarch64 ;;
     *) fail "Grab-it has no build for $(uname -m) processors." ;;
   esac
-  # A shell running under Rosetta reports x86_64 on Apple silicon.
   if [ "$os" = darwin ] && [ "$arch" = x86_64 ] &&
     [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
     arch=aarch64
@@ -138,7 +120,6 @@ install_macos() {
     run=sudo
   fi
 
-  # Quit a running copy before replacing it.
   if pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
     say "Quitting the running Grab-it..."
     osascript -e "tell application id \"$APP_ID\" to quit" >/dev/null 2>&1 || true
@@ -148,16 +129,12 @@ install_macos() {
   say "Installing into $dest..."
   $run rm -rf "$dest"
   $run mv "$app" "$dest"
-  # curl leaves no quarantine flag, but clear any so Gatekeeper never asks.
   $run xattr -dr com.apple.quarantine "$dest" 2>/dev/null || true
 
   say "Grab-it $version is installed. Opening it..."
   open "$dest"
 }
 
-# Sets kind and url to the native package to install: the .deb where apt is,
-# the .rpm where dnf or zypper is. Leaves kind empty when there is no package
-# manager, no way to become root, or no such package for this machine.
 pick_linux_native() {
   kind=""
   url=""
@@ -173,20 +150,16 @@ pick_linux_native() {
   [ -n "$url" ] || kind=""
 }
 
-# .deb with apt, or .rpm with dnf or zypper, as chosen by pick_linux_native.
 install_linux_native() {
   say "Downloading Grab-it $version (.$kind)..."
   pkg="$tmp/grab-it.$kind"
   download "$url" "$pkg"
-  # apt reads local packages as its unprivileged _apt user.
   chmod 755 "$tmp"
   chmod 644 "$pkg"
 
   [ "$(id -u)" -eq 0 ] || say "Installing the package needs sudo."
   case "$kind" in
     deb)
-      # Refresh the package lists first: the .deb needs libraries (WebKitGTK,
-      # GTK) that a missing or stale index cannot find.
       as_root apt-get update
       as_root apt-get install -y "$pkg"
       bin=$(dpkg-deb -c "$pkg" | awk '{print $NF}' | sed -n 's|^\./usr/bin/|/usr/bin/|p' | head -n 1)
@@ -195,7 +168,6 @@ install_linux_native() {
       if has dnf; then
         as_root dnf install -y "$pkg"
       else
-        # The .rpm is not GPG-signed; its download is verified by HTTPS.
         as_root zypper --non-interactive install --allow-unsigned-rpm "$pkg"
       fi
       bin=$(rpm -qlp "$pkg" 2>/dev/null | grep '^/usr/bin/' | head -n 1 || true)
@@ -219,10 +191,8 @@ install_linux_appimage() {
   download "$url" "$tmp/Grab-it.AppImage"
   chmod 755 "$tmp/Grab-it.AppImage"
   mkdir -p "$bin_dir" "$apps_dir" "$icon_dir"
-  # A new file in its place, so a running copy keeps working until it quits.
   mv -f "$tmp/Grab-it.AppImage" "$appimage"
 
-  # The icon is cosmetic; a failed download leaves the menu's default.
   curl -fsSL -o "$icon_dir/grab-it.png" "$ICON_URL" 2>/dev/null ||
     say "Could not download the icon; the app menu shows a default one."
 

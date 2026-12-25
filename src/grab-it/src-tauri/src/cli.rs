@@ -1,14 +1,3 @@
-//! Command-line arguments.
-//!
-//! `--open <target>` opens a window directly at startup. It lets the app be
-//! driven without a tray host, for example under `xvfb-run` for screenshots.
-//!
-//! The subcommands (`grab-it displays`, `windows`, `shot`, `record`,
-//! `stop`, `gif` and `frames`) are the command
-//! line agents and scripts use: they ask the running Grab-it over the
-//! control connection (see `control.rs`), starting it in the tray first
-//! when it is not running, and print one JSON line with the result.
-
 use std::{
     fmt,
     io::Write,
@@ -21,37 +10,22 @@ use crate::{
     settings::{RECORDING_FPS, RecordingFormat},
 };
 
-/// A window that `--open` can show at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenTarget {
     Settings,
-    /// Starts a region capture, showing the overlay.
     Region,
-    /// Opens the overlay with its toolbar of every capture mode.
     AllInOne,
-    /// Opens a capture in the annotation editor: `--open editor <file>`.
     Editor(PathBuf),
-    /// The Library window.
     Library,
-    /// The Welcome window: what Grab-it does and its hotkeys.
     Welcome,
-    /// Starts a text capture: drag over text to copy it.
     Text,
-    /// Starts the colour picker.
     Colour,
-    /// Captures the last dragged region again.
     Repeat,
-    /// Starts a recording, or stops the one under way.
     Record,
-    /// Shows a capture on the Quick Access card: `--open quick <file>`.
     Quick(PathBuf),
-    /// Pins an image above other windows: `--open pin <file>`.
     Pin(PathBuf),
-    /// Starts a step capture, or stops the one under way.
     Steps,
-    /// Opens Capture & record… with Scroll picked.
     Scroll,
-    /// Opens a step guide in the Guide window: `--open guide <file>`.
     Guide(PathBuf),
 }
 
@@ -59,7 +33,6 @@ pub enum OpenTarget {
 pub enum ArgsError {
     MissingTarget,
     UnknownTarget(String),
-    /// `--open editor`, `quick` or `pin` without the file to open.
     MissingFile(String),
 }
 
@@ -87,10 +60,6 @@ impl fmt::Display for ArgsError {
 
 impl std::error::Error for ArgsError {}
 
-/// Finds the `--open` target in the process arguments.
-///
-/// The first item is the program name and is skipped. Other arguments are
-/// ignored, since platforms may add their own (macOS adds `-psn_…`).
 pub fn parse_open_target<I, S>(args: I) -> Result<Option<OpenTarget>, ArgsError>
 where
     I: IntoIterator<Item = S>,
@@ -142,12 +111,9 @@ where
     Ok(None)
 }
 
-/// How long a command waits for a Grab-it it started to be ready.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
-/// How often it tries to connect meanwhile.
 const START_POLL: Duration = Duration::from_millis(200);
 
-/// What `grab-it help` prints.
 pub const USAGE: &str = "\
 Usage: grab-it <command> [options]
 
@@ -204,17 +170,12 @@ Other:
   help                     Show this help
 ";
 
-/// A command-line subcommand.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Help,
-    /// A request for the running app.
     Request(Request),
 }
 
-/// Parses a subcommand from the process arguments. `Ok(None)` when the
-/// first argument is not one, so Grab-it starts as an app (with `--open`
-/// or the arguments a platform adds).
 pub fn parse_command<I, S>(args: I) -> Result<Option<Command>, String>
 where
     I: IntoIterator<Item = S>,
@@ -257,7 +218,6 @@ where
     Ok(Some(command))
 }
 
-/// The options that take a value.
 const VALUE_OPTIONS: [&str; 12] = [
     "--display",
     "--window",
@@ -273,7 +233,6 @@ const VALUE_OPTIONS: [&str; 12] = [
     "--count",
 ];
 
-/// Splits `--name=value` and `--name value` into the name and its value.
 fn option_value<'a>(
     arg: &'a str,
     rest: &mut impl Iterator<Item = &'a String>,
@@ -288,7 +247,6 @@ fn option_value<'a>(
     (name, inline)
 }
 
-/// The value an option was given, trimmed; an error when it has none.
 fn needs(name: &str, value: Option<&str>) -> Result<String, String> {
     value
         .filter(|value| !value.trim().is_empty())
@@ -297,8 +255,6 @@ fn needs(name: &str, value: Option<&str>) -> Result<String, String> {
         .ok_or_else(|| format!("{name} needs a value; see `grab-it help`"))
 }
 
-/// The target `name` chooses, for shot and record; None when `name` is
-/// not a target option.
 fn target_option(name: &str, value: Option<&str>) -> Option<Result<ShotTarget, String>> {
     Some(match name {
         "--screen" if value.is_some() => Err("--screen takes no value".into()),
@@ -310,7 +266,6 @@ fn target_option(name: &str, value: Option<&str>) -> Option<Result<ShotTarget, S
     })
 }
 
-/// Keeps `chosen` as the one target; an error when there already is one.
 fn choose_target(
     target: &mut Option<ShotTarget>,
     chosen: ShotTarget,
@@ -362,7 +317,6 @@ fn parse_shot(args: &[String]) -> Result<ShotRequest, String> {
     })
 }
 
-/// `x,y,w,h` in desktop coordinates.
 fn parse_region(text: &str) -> Result<ShotTarget, String> {
     let wrong = || format!("--region needs x,y,width,height, such as 0,0,800,600, not `{text}`");
     let parts: Vec<&str> = text.split(',').map(str::trim).collect();
@@ -384,7 +338,6 @@ fn parse_region(text: &str) -> Result<ShotTarget, String> {
     })
 }
 
-/// Seconds, whole or not, as milliseconds, for the option `name`.
 fn parse_seconds(name: &str, text: &str) -> Result<u64, String> {
     let seconds = text
         .trim_end_matches('s')
@@ -395,7 +348,6 @@ fn parse_seconds(name: &str, text: &str) -> Result<u64, String> {
     Ok((seconds * 1000.0).round() as u64)
 }
 
-/// A whole number from `low` to `high`, for the option `name`.
 fn parse_number(name: &str, text: &str, low: u32, high: u32) -> Result<u32, String> {
     text.parse::<u32>()
         .ok()
@@ -458,11 +410,8 @@ fn parse_record(args: &[String]) -> Result<RecordRequest, String> {
     })
 }
 
-/// An option as given: its name, its value, and the whole argument.
 type GivenOption<'a> = (&'a str, Option<&'a str>, &'a String);
 
-/// The video a command names, and its options; an error when it names
-/// none or more than one.
 fn video_and_options<'a>(
     command: &str,
     args: &'a [String],
@@ -535,8 +484,6 @@ fn parse_frames(args: &[String]) -> Result<FramesRequest, String> {
     Ok(FramesRequest { video, count })
 }
 
-/// Makes the video a request names absolute, from the folder the command
-/// was run in, since the app runs in a folder of its own.
 fn absolute_video(request: Request) -> Result<Request, String> {
     let absolute = |video: PathBuf| {
         std::path::absolute(&video)
@@ -555,7 +502,6 @@ fn absolute_video(request: Request) -> Result<Request, String> {
     })
 }
 
-/// Seconds, whole or not, up to [`crate::agent::MAX_DELAY_MS`].
 fn parse_delay(text: &str) -> Result<u64, String> {
     let ms = parse_seconds("--delay", text)?;
     if ms > crate::agent::MAX_DELAY_MS {
@@ -567,9 +513,6 @@ fn parse_delay(text: &str) -> Result<u64, String> {
     Ok(ms)
 }
 
-/// Runs a subcommand when the arguments hold one, returning the exit code;
-/// None when Grab-it should start as an app. Called before anything else,
-/// so the single-instance plugin never sees a subcommand.
 pub fn run_command<I, S>(args: I) -> Option<i32>
 where
     I: IntoIterator<Item = S>,
@@ -608,8 +551,6 @@ where
     Some(code)
 }
 
-/// Sends `request` to the running Grab-it, starting it in the tray first
-/// when it is not running, and returns the result.
 fn ask(request: &Request) -> Result<serde_json::Value, String> {
     let stream = match control::connect() {
         Ok(stream) => stream,
@@ -620,11 +561,7 @@ fn ask(request: &Request) -> Result<serde_json::Value, String> {
         .into_result()
 }
 
-/// Starts Grab-it with no arguments, so it waits in the tray, and connects
-/// once it is listening.
 fn start_and_connect() -> Result<interprocess::local_socket::Stream, String> {
-    // In an AppImage, the AppImage itself: a program started from this
-    // process's own mount would quit when the mount goes with it.
     let exe = control::executable()
         .map_err(|err| format!("could not find Grab-it to start it: {err}"))?;
     std::process::Command::new(&exe)
@@ -649,15 +586,11 @@ fn start_and_connect() -> Result<interprocess::local_socket::Stream, String> {
     }
 }
 
-/// Windows release builds are GUI programs, with no console: attaches to
-/// the terminal Grab-it was run from, so what it prints reaches it. Output
-/// already going to a pipe or file (as an agent reads it) is left alone.
 #[cfg(windows)]
 fn attach_console() {
     use windows::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
     };
-    // SAFETY: both only look up or attach the process's console.
     unsafe {
         let has_output = GetStdHandle(STD_OUTPUT_HANDLE)
             .map(|handle| !handle.is_invalid())
@@ -831,7 +764,6 @@ mod tests {
         assert_eq!(command(&[]), Ok(None));
         assert_eq!(command(&["--open", "settings"]), Ok(None));
         assert_eq!(command(&["-psn_0_12345"]), Ok(None));
-        // A subcommand name later on is not one.
         assert_eq!(command(&["--open", "library", "shot"]), Ok(None));
     }
 
@@ -1050,7 +982,6 @@ mod tests {
                 width: Some(800),
             }))
         );
-        // The video may come after the options.
         assert_eq!(
             request(&["gif", "--fps", "12", "/v/a.mp4"]),
             Ok(Request::Gif(GifRequest {

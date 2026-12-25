@@ -1,4 +1,3 @@
-/** Keys that only modify; pressing one alone does not finish a hotkey. */
 const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta", "AltGraph", "OS"]);
 
 const NAMED_CODES: Record<string, string> = {
@@ -30,7 +29,6 @@ const NAMED_CODES: Record<string, string> = {
   Backquote: "`",
 };
 
-/** The main key of a hotkey, named as the global-shortcut parser expects. */
 function keyName(code: string): string | null {
   if (code in NAMED_CODES) return NAMED_CODES[code];
   const letter = /^Key([A-Z])$/.exec(code);
@@ -51,12 +49,6 @@ export interface KeyPress {
   metaKey: boolean;
 }
 
-/**
- * Turns a key press into an accelerator like `Ctrl+Shift+S`, or null while
- * only modifiers are held or the key cannot be a hotkey. Uses the physical
- * key (`code`), so the result does not depend on the keyboard layout or on
- * Shift changing the character.
- */
 export function acceleratorFromEvent(event: KeyPress, isMac = false): string | null {
   if (MODIFIER_KEYS.has(event.key)) return null;
   const key = keyName(event.code);
@@ -70,12 +62,10 @@ export function acceleratorFromEvent(event: KeyPress, isMac = false): string | n
   return parts.join("+");
 }
 
-/** True on macOS, where hotkeys use Cmd and Option. */
 export function isMacPlatform(): boolean {
   return typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
 }
 
-/** Splits an accelerator like `Ctrl+Shift+PrintScreen` into its keys, for showing each as a key cap. */
 export function acceleratorKeys(accelerator: string): string[] {
   return accelerator
     .split("+")

@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the Homebrew cask for a release, and prints it.
-
-    homebrew_cask.py --version VERSION --url DMG_URL --sha256 SHA256
-
-The cask installs the release's universal .dmg, which runs on Apple
-silicon and Intel Macs. It lives in the kerwincarpede/homebrew-tap repo as
-Casks/grab-it.rb, so users install with
-
-    brew install --cask kerwincarpede/tap/grab-it
-
-Grab-it updates itself, so the cask sets `auto_updates`: `brew upgrade`
-leaves a running copy alone. The app is not notarized, so the postflight
-clears the quarantine flag Homebrew puts on the download, and Grab-it
-opens without the Gatekeeper prompt.
-"""
 
 import argparse
 import re
@@ -24,7 +9,6 @@ IDENTIFIER = "com.kerwincarpede.grabit"
 
 VERSION = re.compile(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-# An https URL that is safe inside a Ruby double-quoted string.
 URL = re.compile(r'^https://[^\s"\\#]+\.dmg$')
 
 TEMPLATE = """\
@@ -62,7 +46,6 @@ end
 
 
 def render(version, url, sha256):
-    """The cask's Ruby source; raises ValueError on an input it can't hold."""
     version = version.removeprefix("v")
     sha256 = sha256.lower()
     if not VERSION.match(version):
@@ -77,7 +60,7 @@ def render(version, url, sha256):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Writes the Homebrew cask for a release, and prints it.")
     parser.add_argument("--version", required=True)
     parser.add_argument("--url", required=True)
     parser.add_argument("--sha256", required=True)

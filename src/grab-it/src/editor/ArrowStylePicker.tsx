@@ -89,7 +89,6 @@ export default function ArrowStylePicker({ value, onPick }: {
       className="bar-group"
       ref={anchor}
       onKeyDown={(event) => {
-        // Space activates these buttons and must not reach the canvas pan shortcut.
         if (event.key === " ") event.stopPropagation();
       }}
     >
@@ -113,7 +112,6 @@ export default function ArrowStylePicker({ value, onPick }: {
           role="dialog"
           aria-label="Arrow style"
           onKeyDown={(event) => {
-            // The canvas also uses the arrow keys to nudge a selection.
             const offset = OPTION_STEP[event.key];
             if (!offset) return;
             const options = Array.from(event.currentTarget.querySelectorAll("button"));

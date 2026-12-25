@@ -2,9 +2,6 @@ import type { CSSProperties } from 'react';
 
 const cache = new Map<string, CSSProperties>();
 
-// Turns a CSS declaration string into a React style object, so the demos can
-// keep the design's declarations as written, like the Astro parts do. Each
-// string is parsed once and the same object is returned after that.
 export function sx(css: string): CSSProperties {
 	const cached = cache.get(css);
 	if (cached) return cached;

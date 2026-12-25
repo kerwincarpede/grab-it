@@ -11,29 +11,13 @@ interface WebcamBubbleProps {
   options?: WebcamOptions;
 }
 
-/**
- * How long the video waits after its first frame before it fades in:
- * cameras send a few dark frames while their exposure settles.
- */
 const SETTLE_MS = 150;
-/** Shown anyway this long after the camera opened, should the video never say it is playing. */
 const SHOW_ANYWAY_MS = 1000;
 
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/**
- * The webcam bubble shown while recording: the camera, in a see-through,
- * borderless window, clipped to the chosen shape with a soft shadow
- * around it, and recorded along with the screen. Drag it anywhere; it
- * closes with the recording.
- *
- * With a Blur or Colour background, each frame is segmented and the person
- * drawn on a canvas over the video, which is blurred or covered by the
- * colour. Should segmenting fail, the plain camera is shown instead for as
- * long as the bubble is open.
- */
 function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamBubbleProps) {
   const video = useRef<HTMLVideoElement>(null);
   const person = useRef<HTMLCanvasElement>(null);
@@ -47,14 +31,10 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
   const [still] = useState(prefersReducedMotion);
   const { shape, mirror, camera } = options;
   const outline = shapeOutline(shape);
-  // What is behind the person: nothing once segmenting has failed.
   const background = failed ? "none" : options.background;
   const segmenting = background !== "none";
-  // Never the room with a background chosen: the pulse stays until the
-  // first frame with the person cut out is drawn.
   const shown = settled && (!segmenting || masked);
 
-  // The window is see-through: only the bubble may paint.
   useLayoutEffect(() => {
     document.documentElement.classList.add("webcam-clear");
     return () => document.documentElement.classList.remove("webcam-clear");
@@ -73,7 +53,6 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
         for (const element of [video.current, backing.current]) {
           if (!element) continue;
           element.srcObject = opened;
-          // jsdom has no media playback, and returns nothing here.
           const playing = element.play() as Promise<void> | undefined;
           void playing?.catch(() => undefined);
         }
@@ -88,8 +67,6 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
     };
   }, [camera]);
 
-  // With a camera live, the webview names its cameras: they are remembered
-  // for the setup toolbar's Camera chip.
   useEffect(() => {
     if (!live) return;
     listCameras()
@@ -97,36 +74,30 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
       .catch(() => undefined);
   }, [live]);
 
-  // The video fades in once its picture has settled.
   useEffect(() => {
     if (!live) return;
     const timer = window.setTimeout(() => setSettled(true), playing ? SETTLE_MS : SHOW_ANYWAY_MS);
     return () => window.clearTimeout(timer);
   }, [live, playing]);
 
-  // With a background, every frame the model has time for is segmented.
   useEffect(() => {
     const element = video.current;
     const canvas = person.current;
     if (!live || !segmenting || !element || !canvas) return;
     return startSegmenting(element, canvas, {
       onDrawn: () => setMasked(true),
-      // The model's own error stays in the backend; the bubble shows the
-      // plain camera for the rest of the recording.
       onFailed: () => setFailed(true),
     });
   }, [live, segmenting]);
 
   function onMouseDown(event: MouseEvent) {
     if (event.button !== 0) return;
-    // A drag must not start a text selection, which would be recorded.
     event.preventDefault();
     try {
       void getCurrentWindow()
         .startDragging()
         .catch(() => undefined);
     } catch {
-      // Outside a Tauri window there is nothing to drag.
     }
   }
 
@@ -141,11 +112,6 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
       onMouseDown={onMouseDown}
       onContextMenu={(event) => event.preventDefault()}
     >
-      {/*
-        The shape, once, for everything drawn to it: the bubble's clip,
-        the video's (mirrored with the video, so it lands back on the
-        bubble's) and the outline's.
-      */}
       <svg className="webcam-defs" width="0" height="0" aria-hidden="true" focusable="false">
         <defs>
           <path id="webcam-shape" d={outline.path} vectorEffect="non-scaling-stroke">
@@ -179,12 +145,6 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
             <CameraIcon size={28} />
           </div>
         )}
-        {/*
-          A blur fades the video's edge to see-through, as it blurs in the
-          nothing outside it. A second copy, blurred as much but scaled up
-          past the bubble, fills in behind that edge, so the blurred room
-          reaches the outline. Being blurred, it need not line up.
-        */}
         {options.background === "blur" && (
           <div className="webcam-backing" hidden={background !== "blur"} aria-hidden="true">
             <video

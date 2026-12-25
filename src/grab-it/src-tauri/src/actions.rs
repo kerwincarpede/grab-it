@@ -1,12 +1,3 @@
-//! Starting captures from the tray, hotkeys and `--open region`, and
-//! finishing them: save to `originals/`, write the sidecar, copy to the
-//! clipboard and show the capture in Quick Access or the editor.
-//!
-//! Two more actions reuse the region overlay without saving a capture:
-//! reading the text in a region, and picking a colour. Reading text reads
-//! any QR code or barcode in the region first (see `codes.rs`); text with
-//! no code in it can be tidied up by AI afterwards (see `tidy.rs`).
-
 use std::time::Duration;
 
 use chrono::Local;
@@ -32,33 +23,21 @@ use crate::{
     windows,
 };
 
-/// Emitted to every window after a capture is saved, with [`SavedCapture`].
 pub const CAPTURE_SAVED_EVENT: &str = "capture-saved";
-/// Emitted when a capture fails, with the message.
 pub const CAPTURE_FAILED_EVENT: &str = "capture-failed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Region,
     Window,
-    /// Every monitor.
     Screen,
-    /// One monitor, by index in `screen::monitors()`.
     Monitor(usize),
-    /// The region dragged last time, captured again without the overlay.
     Repeat,
-    /// Read the text in a dragged region and copy it; nothing is saved.
     Text,
-    /// Copy the colour of the pixel the user clicks; nothing is saved.
     Colour,
-    /// Record a region or window as an MP4 or a GIF, or stop the recording under way.
     Record,
-    /// The region overlay with a toolbar offering every capture mode.
     AllInOne,
-    /// Start a step capture, saving each click as a guide step, or stop the
-    /// one under way and open its guide (see `steps.rs`).
     Steps,
-    /// Scrolling capture: Capture & record… with Scroll already picked.
     Scroll,
 }
 
@@ -79,15 +58,10 @@ impl Action {
         }
     }
 
-    /// Whether this action stops a recording under way instead of starting
-    /// anything: Record, and All-in-one, whose toolbar starts recordings
-    /// too, so the shortcut that started one ends it.
     fn stops_recording(self) -> bool {
         matches!(self, Self::Record | Self::AllInOne)
     }
 
-    /// Whether the overlay opens with Capture & record…'s toolbar. Region
-    /// opens it too when `region_toolbar` (Settings → Capture) is on.
     fn chooser(self, region_toolbar: bool) -> bool {
         match self {
             Self::AllInOne | Self::Scroll => true,
@@ -96,8 +70,6 @@ impl Action {
         }
     }
 
-    /// What the toolbar starts with already picked: Scroll for Scrolling
-    /// capture, and Capture → Region for Region when it has the toolbar.
     fn choice(self, region_toolbar: bool) -> Option<overlay::Choice> {
         let (intent, mode) = match self {
             Self::Scroll => (Intent::Scroll, None),
@@ -112,7 +84,6 @@ impl Action {
         })
     }
 
-    /// What the region overlay is asked to pick, for the actions that use it.
     fn intent(self) -> Intent {
         match self {
             Self::Text => Intent::Text,
@@ -126,7 +97,6 @@ impl Action {
 #[cfg(target_os = "linux")]
 const SCROLL_ON_WAYLAND: &str =
     "Scrolling capture is not available on Wayland yet: apps cannot scroll other windows there.";
-/// Says why scrolling capture cannot start on this desktop, if it cannot.
 fn scroll_available() -> Result<(), &'static str> {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
@@ -135,55 +105,37 @@ fn scroll_available() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Starts `action` after `delay`, leaving time to open a menu or hover a
-/// tooltip that a capture taken at once would miss. A delay of a second
-/// or more is counted down by the timer pill, which can cancel it.
 pub fn start_after(app: &AppHandle, action: Action, delay: Duration) {
     crate::timer_bar::after(app, delay, move |app| start(app, action));
 }
 
-/// Starts a capture without blocking the caller (often the main thread).
 pub fn start(app: &AppHandle, action: Action) {
     dispatch(app, action, false);
 }
 
-/// The global chooser binding also dismisses a chooser already on screen.
 pub fn start_from_hotkey(app: &AppHandle, action: Action) {
     dispatch(app, action, action == Action::AllInOne);
 }
 
-/// Whether a start first closes an overlay still held for the toolbar's
-/// tick, so its windows are off screen before anything is grabbed: every
-/// start does, except the chooser's own shortcut, whose
-/// [`overlay::cancel_chooser`] closes it instead of opening a new chooser.
 fn releases_tick_hold(action: Action, toggle_chooser: bool) -> bool {
     !(toggle_chooser && action == Action::AllInOne)
 }
 
 fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
-    // Screen, Monitor and Repeat grab the screens without an overlay of
-    // their own, so this comes before any capture is chosen. The capture
-    // thread waits for the released windows to leave the screen.
     let released = releases_tick_hold(action, toggle_chooser) && overlay::release_tick_hold(app);
     if action == Action::Steps {
         crate::steps::toggle(app, crate::steps::Trigger::Keys);
         return;
     }
-    // The same action that starts a recording ends it.
     if action.stops_recording() && record::stop(app) {
         return;
     }
-    // A selection left behind that can no longer be seen or finished is
-    // let go first, or this start would be turned away (or spent on
-    // dismissing it) with nothing shown.
     if overlay::is_open(app) {
         overlay::clear_stale(app);
     }
     if toggle_chooser && overlay::cancel_chooser(app) {
         return;
     }
-    // Refused before a region is picked; record::start_with refuses
-    // every other way of starting one too.
     if action == Action::Scroll
         && let Err(message) = scroll_available()
     {
@@ -198,7 +150,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         return;
     }
     if overlay::is_open(app) {
-        // A region or window selection is already on screen.
         return;
     }
 
@@ -208,8 +159,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         tauri::async_runtime::spawn(async move {
             let mode = action.mode();
             if action == Action::Repeat {
-                // The portal always asks the user to pick; it cannot be
-                // handed a rectangle.
                 report_failure(
                     &app,
                     "Repeat last region is not available on Wayland; capture a region instead.",
@@ -226,22 +175,16 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
             if action == Action::Colour {
                 match crate::portal::pick_colour().await {
                     Ok(Some(rgb)) => finish_colour(&app, rgb),
-                    // The user cancelled the picker.
                     Ok(None) => {}
                     Err(err) => report_failure(&app, &err),
                 }
                 return;
             }
-            // All-in-one has no toolbar here: the portal's own picker offers
-            // the area, as it does for Region.
             match crate::portal::screenshot(mode).await {
                 Ok(Some(image)) if action == Action::Text => {
-                    // OCR is slow: keep it off the async runtime's threads.
                     std::thread::spawn(move || finish_text(&app, &image));
                 }
-                // The desktop portal does not say which monitor it captured.
                 Ok(Some(image)) => finish(&app, &image, mode, &Foreground::default(), None, None),
-                // The user cancelled the desktop's picker.
                 Ok(None) => {}
                 Err(err) => report_failure(&app, &err),
             }
@@ -249,8 +192,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         return;
     }
 
-    // Claimed before the thread starts, so a second press while the
-    // monitors are still freezing does not open a second overlay.
     enum CaptureJob {
         Overlay(u64),
         Repeat,
@@ -262,7 +203,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         .preferences
         .region_toolbar;
     let chooser = action.chooser(region_toolbar);
-    // Region always starts empty, even when it uses the chooser's toolbar.
     let restore_region = chooser && action != Action::Region;
     let choice = action.choice(region_toolbar);
     let job = match action {
@@ -285,8 +225,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
-        // Off the main thread, so its event loop can take the held tick's
-        // hidden windows off the screen before they would be grabbed.
         if released {
             std::thread::sleep(overlay::OFF_SCREEN_WAIT);
         }
@@ -365,8 +303,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     });
 }
 
-/// The editor scale for monitor `index`, or for a stitched capture of
-/// every monitor when `index` is `None`.
 pub(crate) fn monitor_scale(index: Option<usize>) -> Option<f64> {
     let monitors = screen::monitors().ok()?;
     match index {
@@ -375,10 +311,6 @@ pub(crate) fn monitor_scale(index: Option<usize>) -> Option<f64> {
     }
 }
 
-/// Saves a finished capture, copies it to the clipboard and shows it as
-/// the user chose in Settings. `scale_factor` is the source monitor's
-/// pixels per point, when known, and `pointer` the mouse pointer in the
-/// image's pixels. Runs off the main thread, so creating a window is safe.
 pub fn finish(
     app: &AppHandle,
     image: &RgbaImage,
@@ -424,7 +356,6 @@ pub fn finish(
     }
 }
 
-/// A finished capture on its way to disk.
 struct Capture<'a> {
     image: &'a RgbaImage,
     mode: CaptureMode,
@@ -433,9 +364,6 @@ struct Capture<'a> {
     pointer: Option<CapturedPointer>,
 }
 
-/// Saves the capture and, when asked, copies it, with the pointer drawn
-/// in when `show_pointer` is on. The second value says whether the
-/// capture reached the clipboard.
 fn save(
     app: &AppHandle,
     shot: Capture<'_>,
@@ -476,7 +404,6 @@ fn save(
     let copied = match crate::file_clipboard::copy_image_with_png(app, image, pre_encoded_png) {
         Ok(()) => true,
         Err(err) => {
-            // The file is saved; a clipboard failure is not worth losing it over.
             eprintln!("Grab-it: saved, but {err}");
             false
         }
@@ -484,17 +411,6 @@ fn save(
     Ok((saved, copied))
 }
 
-/// Reads the text in `image` and copies it. Nothing is saved. Slow the
-/// first time (the OCR models are downloaded and loaded), so Quick Access
-/// says what is happening meanwhile.
-///
-/// With tidying on, the text OCR read is copied straight away and the AI
-/// then reads the image again: its text takes the place of OCR's on the
-/// card, and on the clipboard unless something else was copied meanwhile.
-/// When OCR found nothing, the AI's text is the only one.
-///
-/// A QR code or barcode in `image` comes first: its value is copied in
-/// place of the text, which the card offers instead, and nothing is tidied.
 pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
     let working = quick::show(
         app,
@@ -506,7 +422,6 @@ pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
     if !found.is_empty() {
         let text = ocr::read_now(app, image).map_or_else(
             |err| {
-                // The codes are what matter; the text around them is a bonus.
                 eprintln!("Grab-it: read a code, but OCR could not read the text: {err}");
                 String::new()
             },
@@ -525,7 +440,6 @@ pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
     let tidies = ai.tidies_text();
     let read = match ocr::read_now(app, image) {
         Ok(lines) => ocr::lines_text(&lines),
-        // The AI may still read it.
         Err(err) if tidies => {
             eprintln!("Grab-it: OCR could not read the text, asking AI: {err}");
             String::new()
@@ -548,7 +462,6 @@ pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
 
     let by = tidy::tidier_name(&ai);
     let shown = if read.trim().is_empty() {
-        // Nothing to copy yet. Closing this card cancels.
         quick::replace(
             app,
             working,
@@ -576,7 +489,6 @@ pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
     let tidied = tidy::tidy(&clients, &ai, image, &read);
     let clipboard = app.clipboard().read_text().ok();
     let outcome = tidied_outcome(&read, clipboard.as_deref(), &by, tidied);
-    // The user may have closed the card, or captured again, meanwhile.
     if quick::replace(app, generation, outcome.item).is_none() {
         return;
     }
@@ -592,18 +504,12 @@ fn no_text_found() -> QuickItem {
     }
 }
 
-/// What Capture text ends with when it found codes: the card's item, and
-/// the text to put on the clipboard.
 #[derive(Debug, PartialEq, Eq)]
 struct CodeOutcome {
     item: QuickItem,
     copy: String,
 }
 
-/// What the card shows, and what is copied, when Capture text found
-/// `codes` in an area where OCR read `text`: every code's value, one per
-/// line, with the text kept for the card's Copy text. Text that is only
-/// whitespace counts as none.
 fn code_outcome(codes: Vec<Code>, text: &str) -> CodeOutcome {
     let text = if text.trim().is_empty() {
         String::new()
@@ -616,18 +522,12 @@ fn code_outcome(codes: Vec<Code>, text: &str) -> CodeOutcome {
     }
 }
 
-/// What tidying a text capture ends with: the card's item, and the text to
-/// put on the clipboard.
 #[derive(Debug, PartialEq, Eq)]
 struct TidyOutcome {
     item: QuickItem,
     copy: Option<String>,
 }
 
-/// What the card shows once the AI answered about the text OCR `read`, and
-/// what is copied. `clipboard` is the clipboard's text now: the AI's text
-/// only replaces OCR's there when the user has not copied something else
-/// since.
 fn tidied_outcome(
     read: &str,
     clipboard: Option<&str>,
@@ -687,7 +587,6 @@ fn tidied_outcome(
     }
 }
 
-/// Copies a picked colour as `#RRGGBB`.
 pub fn finish_colour(app: &AppHandle, rgb: [u8; 3]) {
     match file_clipboard::copy_text(app, &quick::hex_colour(rgb)) {
         Ok(()) => {
@@ -697,16 +596,11 @@ pub fn finish_colour(app: &AppHandle, rgb: [u8; 3]) {
     }
 }
 
-/// Reports a failed capture. Grab-it usually has no window open, so the
-/// message is shown on the Quick Access card as well as sent to any window
-/// listening. May be called on any thread.
 pub fn report_failure(app: &AppHandle, message: &str) {
     eprintln!("Grab-it: capture failed: {message}");
     let _ = app.emit(CAPTURE_FAILED_EVENT, message);
     let app = app.clone();
     let message = message.to_owned();
-    // The card may need a window, which must not be made on the main thread
-    // from inside an event handler.
     std::thread::spawn(move || quick::show(&app, QuickItem::Error { message }));
 }
 
@@ -731,7 +625,6 @@ mod tests {
         ] {
             assert!(releases_tick_hold(action, false), "{action:?}");
         }
-        // The chooser's shortcut closes the held one through cancel_chooser.
         assert!(!releases_tick_hold(Action::AllInOne, true));
     }
 
@@ -961,7 +854,6 @@ mod tests {
             assert_eq!(Action::AllInOne.choice(region_toolbar), None);
         }
         assert_eq!(Action::Scroll.mode(), CaptureMode::Region);
-        // The shortcut that opens it does not stop a recording.
         assert!(!Action::Scroll.stops_recording());
     }
 
@@ -979,7 +871,6 @@ mod tests {
                 scroll_by_hand: None,
             })
         );
-        // Window and Screen ignore the setting.
         for action in [Action::Window, Action::Screen, Action::Text, Action::Record] {
             assert!(!action.chooser(true));
             assert_eq!(action.choice(true), None);

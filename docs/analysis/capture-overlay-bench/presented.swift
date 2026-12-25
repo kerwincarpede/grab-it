@@ -1,13 +1,9 @@
-// Usage: presented <seconds> [binary to run with --open region at 1 s] [pid: only that app's "Grab-it capture" window]
-// Counts frames with new content that reach the display (ScreenCaptureKit
-// delivers .complete only when something changed), in 250 ms buckets.
 import Foundation
 import ScreenCaptureKit
 import CoreMedia
 
 let args = Array(CommandLine.arguments.dropFirst())
 let seconds = Double(args.first ?? "9") ?? 9
-/// Optional: a binary to run with `--open region` one second in.
 let trigger = args.count > 1 ? args[1] : nil
 var triggeredAt: Double? = nil
 final class Out: NSObject, SCStreamOutput {
@@ -26,7 +22,6 @@ Task {
   let display = content.displays[0]
   var filter = SCContentFilter(display: display, excludingWindows: [])
   if args.count > 2, let pid = Int32(args[2]) {
-    // Only the overlay window: changes under a see-through window would count too.
     let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
     guard let win = all.windows.first(where: { $0.owningApplication?.processID == pid && $0.title == "Grab-it capture" }) else {
       print("no overlay window for pid", pid); exit(1)
@@ -54,7 +49,6 @@ Task {
   try? await stream.stopCapture()
   sem.signal()
 }
-// The window may be gone (Esc destroys it), so never wait forever.
 _ = sem.wait(timeout: .now() + seconds + 3)
 let t = out.times
 guard let t0 = t.first else { print("no frames"); exit(0) }

@@ -1,12 +1,3 @@
-/*
- * Starlight theme: every docs and reference page in the landing page's look.
- *
- * Maps the site tokens (tokens.css) onto Starlight's --sl-* properties, then
- * restyles the parts the properties don't reach. This file is unlayered, so it
- * wins over Starlight's own cascade layers without !important.
- */
-
-/* Dark (Starlight's default) */
 :root,
 ::backdrop {
 	--sl-font: var(--gi-font-sans);
@@ -67,7 +58,6 @@ body {
 	background-color: var(--gi-accent-soft);
 }
 
-/* Header: translucent, blurred, with a hairline */
 .header {
 	background-color: var(--gi-nav);
 	-webkit-backdrop-filter: blur(14px);
@@ -101,7 +91,6 @@ site-search button[data-open-modal] > kbd {
 	background-color: transparent;
 }
 
-/* Sidebar: muted links, the current page an accent-tinted pill */
 .sidebar-content a {
 	border-radius: 6px;
 	color: var(--gi-muted);
@@ -125,7 +114,6 @@ site-search button[data-open-modal] > kbd {
 	font-weight: 650;
 }
 
-/* Headings */
 h1#_top,
 .sl-markdown-content :is(h1, h2, h3, h4):not(:where(.not-content *)) {
 	font-weight: 650;
@@ -136,7 +124,6 @@ h1#_top,
 	letter-spacing: -0.02em;
 }
 
-/* Inline code and keycaps */
 .sl-markdown-content :not(pre) > code:not(:where(.not-content *)) {
 	font-size: 0.86em;
 	background-color: var(--gi-docs-surface);
@@ -161,7 +148,6 @@ h1#_top,
 	box-shadow: inset 0 -2px 0 var(--gi-hair-strong), 0 3px 8px rgb(0 0 0 / 14%);
 }
 
-/* Asides: rounded with a hairline, tinted by kind */
 .starlight-aside {
 	border: 1px solid var(--gi-aside-edge);
 	border-radius: 9px;
@@ -193,7 +179,6 @@ h1#_top,
 	font-weight: 650;
 }
 
-/* Tables: a rounded panel with hairlines and a tinted header row */
 .sl-markdown-content table:not(:where(.not-content *)) {
 	border: 1px solid var(--gi-hair);
 	border-radius: 9px;
@@ -217,12 +202,10 @@ h1#_top,
 	border-bottom: 0;
 }
 
-/* Code blocks sit on a deeper panel; radius, border and background are set in astro.config.mjs */
 .expressive-code .frame {
 	box-shadow: none;
 }
 
-/* Buttons: the landing page's gradient call to action */
 .sl-link-button {
 	border-radius: 11px;
 	font-weight: 650;
@@ -248,7 +231,6 @@ h1#_top,
 	transform: translateY(-1px);
 }
 
-/* Cards and the previous/next links */
 .card,
 .sl-link-card,
 .pagination-links a {

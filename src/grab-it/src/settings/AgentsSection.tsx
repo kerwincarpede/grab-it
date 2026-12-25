@@ -8,14 +8,11 @@ function errorMessage(err: unknown): string {
 }
 
 interface Props {
-  /** Whether the grab-it command line may capture. */
   access: boolean;
   disabled: boolean;
-  /** Saves the access switch. */
   onAccess: (enabled: boolean) => void;
 }
 
-/** "~/.claude/skills/grab-it/SKILL.md" → "~/.claude/skills": where a copy went, as the hint names it. */
 function skillsFolder(path: string): string {
   const parts = path.split(/[\\/]/);
   const index = parts.lastIndexOf("skills");
@@ -23,13 +20,7 @@ function skillsFolder(path: string): string {
   return `~/${parts[index - 1]}/skills`;
 }
 
-/**
- * Settings › AI agents: lets agents such as Claude Code and Codex take
- * screenshots with the grab-it command line, and installs the skill that
- * teaches them its commands.
- */
 function AgentsSection({ access, disabled, onAccess }: Props) {
-  /** Null until read, or when it cannot be: the button still installs. */
   const [skill, setSkill] = useState<AgentSkill | null>(null);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,7 +32,6 @@ function AgentsSection({ access, disabled, onAccess }: Props) {
         if (!cancelled && status && Array.isArray(status.installed)) setSkill(status);
       })
       .catch(() => {
-        // Without the status the button still installs.
       });
     return () => {
       cancelled = true;

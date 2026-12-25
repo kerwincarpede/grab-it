@@ -1,16 +1,3 @@
-//! Describing captures with a vision model, so the Library can search and
-//! filter by what a capture shows.
-//!
-//! Off by default: nothing is sent anywhere until the user turns it on in
-//! Settings. Then, like the OCR queue in `ocr.rs`, one background thread
-//! describes every capture waiting for it, newest first and one at a time,
-//! once OCR has finished with it. Each capture goes, downscaled, with its
-//! OCR text, app and window title, to the provider picked in Settings: the
-//! user's own Claude Code or Codex CLI (see `ai_cli.rs`), or an
-//! OpenAI-compatible `/chat/completions` endpoint (Ollama, LM Studio,
-//! llama.cpp's server, OpenAI, OpenRouter…). The model answers with a
-//! description, a category and a few tags.
-//!
 use std::{
     fmt,
     io::Cursor,
@@ -36,61 +23,29 @@ use crate::{
     settings::{AiProvider, AiSettings},
 };
 
-/// What a capture can be. Mirrors `CATEGORIES` in src/library/api.ts.
 pub const CATEGORIES: [&str; 10] = [
     "code", "terminal", "browser", "chat", "document", "design", "error", "receipt", "photo",
     "other",
 ];
-/// The category stored when the model gives one not in [`CATEGORIES`].
 pub const FALLBACK_CATEGORY: &str = "other";
-/// Emitted with an [`AiStatus`] whenever the queue changes state.
 pub const AI_STATUS_EVENT: &str = "ai-status";
 
-/// How long a request may wait to connect, or for the model's answer or
-/// any part of it, before it gives up. Much longer than the OCR model
-/// download's: a local model on a CPU can take minutes for one image, and
-/// the answer only starts once it is done.
 pub const AI_STALL_TIMEOUT: Duration = Duration::from_secs(300);
-/// The same for "Test connection", which the user is waiting on. Still
-/// long enough for Ollama to load a model from disk.
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(90);
-/// Captures are scaled down to fit this many pixels on their long edge
-/// before they are sent: enough to read screen text, and the most that
-/// several vision APIs use anyway.
 pub const MAX_IMAGE_EDGE: u32 = 1568;
-/// After the provider fails, a new capture retries it no sooner than this.
-/// Changing the settings or asking for a description retries at once.
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// How much OCR text goes into the prompt.
 const MAX_OCR_CHARS: usize = 2000;
-/// How much of the window title goes into the prompt.
 const MAX_TITLE_CHARS: usize = 200;
-/// AI tags stay few and short, so they read at a glance on a tile.
 const MAX_TAGS: usize = 3;
 const MAX_TAG_CHARS: usize = 20;
-/// A tag of more words than this is a phrase, and is dropped.
 const MAX_TAG_WORDS: usize = 2;
 const MAX_DESCRIPTION_CHARS: usize = 600;
-/// The most of a response that is read.
 const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
-/// The longest description an endpoint may send, in tokens: a description
-/// and its tags take about 150.
 const DESCRIPTION_MAX_TOKENS: u32 = 400;
-/// The reply budget a reasoning model gets when it thought through the
-/// usual one without answering. Gemma 4 26B in LM Studio thought for 755
-/// tokens before answering the connection test, and for more than 397 of
-/// a description's 400.
 const REASONING_MAX_TOKENS: u32 = 2048;
-/// The most a reasoning retry raises a budget to. A request that already
-/// asks for about [`REASONING_MAX_TOKENS`], such as Annotate with AI's,
-/// gets double its own instead, up to this.
 const REASONING_MAX_TOKENS_CAP: u32 = 8192;
 
-/// The budget a reasoning model is retried with after it thought through
-/// `budget`: [`REASONING_MAX_TOKENS`], or double `budget` when that is
-/// more, at most [`REASONING_MAX_TOKENS_CAP`]. None when that is no more
-/// than `budget`.
 fn raised_budget(budget: &Value) -> Option<u32> {
     let budget = u32::try_from(budget.as_u64()?).ok()?;
     let raised = budget
@@ -98,24 +53,15 @@ fn raised_budget(budget: &Value) -> Option<u32> {
         .clamp(REASONING_MAX_TOKENS, REASONING_MAX_TOKENS_CAP);
     (raised > budget).then_some(raised)
 }
-/// Request fields some servers refuse; one named in an error is dropped
-/// and the request sent again.
 const OPTIONAL_FIELDS: [&str; 3] = ["response_format", "max_tokens", "temperature"];
 
-/// Sent as the system prompt to every provider.
 pub(crate) const SYSTEM_PROMPT: &str = "You describe screenshots for a personal screenshot library, so \
      they can be found again by searching. You reply with a single JSON object and nothing else.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiError {
-    /// The capture could not be read. Only this capture fails.
     Image(String),
-    /// The model's answer was not the JSON asked for. Only this capture
-    /// fails.
     Response(String),
-    /// The endpoint could not be reached, timed out or refused the
-    /// request, or the CLI is missing, failed or timed out. The queue
-    /// stops, and the capture waits, until it is retried.
     Endpoint(String),
 }
 
@@ -131,34 +77,23 @@ impl fmt::Display for AiError {
 
 impl std::error::Error for AiError {}
 
-/// What the queue is doing. Mirrors `AiStatus` in src/library/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStatus {
     pub state: AiState,
-    /// Captures described, or that could not be described.
     pub done: u32,
-    /// Captures that are not skipped.
     pub total: u32,
-    /// Why the provider failed, in the `error` state.
     pub error: Option<String>,
-    /// Who describes captures, so a failure can say whom to check.
     pub provider: AiProvider,
-    /// The capture being described, in the `working` state.
     pub current: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AiState {
-    /// Describing is turned off in Settings.
     Off,
-    /// Nothing waits to be described (or waits for OCR first).
     Idle,
-    /// A capture is being described.
     Working,
-    /// The provider failed; waiting captures are described once it is
-    /// retried.
     Error,
 }
 
@@ -181,10 +116,6 @@ impl AiStatus {
     }
 }
 
-/// An HTTP agent whose every network phase gives up after `stall` without
-/// progress, and which hands back error responses so their message can be
-/// shown. Certificates are checked against the OS trust store
-/// (`net::tls_config`).
 pub fn agent(stall: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(crate::net::tls_config())
@@ -201,23 +132,16 @@ pub fn agent(stall: Duration) -> ureq::Agent {
         .new_agent()
 }
 
-/// What describing runs with: an HTTP agent for endpoints, and the
-/// `claude` and `codex` CLIs, when they were found, with how long they may
-/// take.
 #[derive(Clone)]
 pub struct Clients {
     pub http: ureq::Agent,
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
     pub cli_timeout: Duration,
-    /// The endpoint and model that last needed [`REASONING_MAX_TOKENS`],
-    /// so their later requests start with it instead of thinking through a
-    /// smaller budget first. Another endpoint or model starts small again.
     pub reasoning: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl Clients {
-    /// Clients that give up after `stall`, with the CLIs looked up now.
     pub fn new(stall: Duration) -> Self {
         Self {
             http: agent(stall),
@@ -237,18 +161,15 @@ impl Clients {
     }
 }
 
-/// The capture as PNG bytes, scaled down to fit [`MAX_IMAGE_EDGE`].
 pub fn png_bytes(png: &Path) -> Result<Vec<u8>, AiError> {
     let image = image::open(png).map_err(|err| AiError::Image(err.to_string()))?;
     fit_png(image)
 }
 
-/// `image` as PNG bytes, scaled down to fit [`MAX_IMAGE_EDGE`].
 pub fn fit_png(image: image::DynamicImage) -> Result<Vec<u8>, AiError> {
     encode_png(fit_image(image))
 }
 
-/// `image` scaled down to fit [`MAX_IMAGE_EDGE`], keeping its shape.
 pub fn fit_image(image: image::DynamicImage) -> image::DynamicImage {
     if image.width().max(image.height()) > MAX_IMAGE_EDGE {
         image.resize(
@@ -261,7 +182,6 @@ pub fn fit_image(image: image::DynamicImage) -> image::DynamicImage {
     }
 }
 
-/// `image` as PNG bytes, as it is.
 pub fn encode_png(image: image::DynamicImage) -> Result<Vec<u8>, AiError> {
     let mut bytes = Vec::new();
     image::DynamicImage::ImageRgb8(image.into_rgb8())
@@ -270,7 +190,6 @@ pub fn encode_png(image: image::DynamicImage) -> Result<Vec<u8>, AiError> {
     Ok(bytes)
 }
 
-/// At most `max` characters of `text`, with `…` when cut.
 pub(crate) fn truncate(text: &str, max: usize) -> String {
     let text = text.trim();
     match text.char_indices().nth(max) {
@@ -279,7 +198,6 @@ pub(crate) fn truncate(text: &str, max: usize) -> String {
     }
 }
 
-/// The instructions and context sent with a capture.
 pub fn prompt(job: &AiJob) -> String {
     let mut prompt = format!(
         "Describe this screenshot. Reply with JSON only, in exactly this shape:\n\
@@ -328,8 +246,6 @@ pub fn prompt(job: &AiJob) -> String {
     prompt
 }
 
-/// A chat completion request for `model` with `system` as the system
-/// prompt and one user message: `text`, after an image when there is one.
 fn request_body(
     model: &str,
     system: &str,
@@ -355,17 +271,13 @@ fn request_body(
     })
 }
 
-/// Why one request failed: the HTTP status when there was a response.
 struct Failure {
     status: Option<u16>,
     message: String,
-    /// The server's own message in an error response, without the URL or
-    /// status around it; empty when there was no response.
     detail: String,
 }
 
 impl Failure {
-    /// `url` answered `status` with the error response `body`.
     fn answered(url: &str, status: u16, body: &str) -> Self {
         let detail = api_error_message(body);
         Self {
@@ -376,8 +288,6 @@ impl Failure {
     }
 }
 
-/// The message in an error response: OpenAI's `{"error": {"message"}}`,
-/// Ollama's `{"error": "..."}`, or the start of the body.
 fn api_error_message(body: &str) -> String {
     let parsed: Option<Value> = serde_json::from_str(body).ok();
     let message = parsed.as_ref().and_then(|value| {
@@ -392,7 +302,6 @@ fn api_error_message(body: &str) -> String {
     truncate(&message.unwrap_or_else(|| body.to_owned()), 300)
 }
 
-/// POSTs one request and returns the response body.
 fn post(agent: &ureq::Agent, ai: &AiSettings, body: &Value) -> Result<String, Failure> {
     let url = format!("{}/chat/completions", ai.endpoint.trim_end_matches('/'));
     let mut request = agent.post(&url).header("Content-Type", "application/json");
@@ -418,7 +327,6 @@ fn post(agent: &ureq::Agent, ai: &AiSettings, body: &Value) -> Result<String, Fa
     Ok(text)
 }
 
-/// `text` with its first letter in upper case, to stand as a sentence.
 fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars
@@ -427,14 +335,9 @@ fn capitalized(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// What an empty reply from a reasoning model that ran out of tokens says.
 const THOUGHT_OUT: &str = "the model spent its whole reply budget thinking and sent no answer. \
      Choose a model without reasoning, or turn reasoning off in the server.";
 
-/// Whether a chat completion stopped before answering because the model
-/// was still reasoning: it ran out of tokens, or sent only its reasoning
-/// (`reasoning_content` from LM Studio and llama.cpp, `reasoning` from
-/// OpenRouter and Ollama).
 fn thought_out(value: &Value) -> bool {
     let choice = value.pointer("/choices/0");
     let length = choice
@@ -450,8 +353,6 @@ fn thought_out(value: &Value) -> bool {
     length || reasoned
 }
 
-/// The assistant's reply in a chat completion response. An empty reply
-/// from a model that was still thinking is [`THOUGHT_OUT`].
 fn reply_text(body: &str) -> Result<String, AiError> {
     let value: Value = serde_json::from_str(body)
         .map_err(|err| AiError::Response(format!("not a chat completion: {err}")))?;
@@ -460,7 +361,6 @@ fn reply_text(body: &str) -> Result<String, AiError> {
         .ok_or_else(|| AiError::Response(format!("no reply in {}", truncate(body, 200))))?;
     let text: String = match content {
         Value::String(text) => text.clone(),
-        // Some servers send the content as parts.
         Value::Array(parts) => parts
             .iter()
             .filter_map(|part| part.get("text").and_then(Value::as_str))
@@ -478,20 +378,6 @@ fn reply_text(body: &str) -> Result<String, AiError> {
     Ok(text)
 }
 
-/// Sends `body` and returns the reply. A field from [`OPTIONAL_FIELDS`]
-/// that the server says it does not support is dropped and the request
-/// sent again.
-///
-/// A reasoning model that thinks through its whole `max_tokens` without
-/// answering is asked once more with a larger budget ([`raised_budget`]:
-/// [`REASONING_MAX_TOKENS`] for a description). That retry
-/// sends the image again, and each request bills the tokens spent, so it
-/// costs one more request with the screenshot and the first attempt's
-/// tokens. `clients` then remembers the endpoint and model, so their later
-/// requests start with the larger budget and pay that once, not for every
-/// capture. When the larger budget also runs out, the model will not
-/// answer within it, so the error is [`AiError::Endpoint`]: the queue
-/// stops with what to do and the capture waits.
 fn complete(clients: &Clients, ai: &AiSettings, mut body: Value) -> Result<String, AiError> {
     let key = (ai.endpoint.clone(), ai.model.clone());
     let reasoning = |clients: &Clients| {
@@ -552,10 +438,6 @@ fn complete(clients: &Clients, ai: &AiSettings, mut body: Value) -> Result<Strin
     }
 }
 
-/// Whether the server's own message in an error response says the model
-/// reads only text. The model ID is left out first, as servers often quote
-/// it and one such as `llama3.2-vision` would otherwise always match; the
-/// URL is not in `detail` at all.
 fn refuses_images(model: &str, detail: &str) -> bool {
     let mut lower = detail.to_lowercase();
     let model = model.trim().to_lowercase();
@@ -567,9 +449,6 @@ fn refuses_images(model: &str, detail: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
-/// A failed request as an [`AiError::Endpoint`] that starts with what to
-/// fix: the server, the API key or the model. The server's own message
-/// follows.
 fn endpoint_error(model: &str, failure: Failure) -> AiError {
     let message = failure.message;
     AiError::Endpoint(match failure.status {
@@ -579,8 +458,6 @@ fn endpoint_error(model: &str, failure: Failure) -> AiError {
         Some(401 | 403) => {
             format!("The server did not accept the API key. Check the key. Details: {message}")
         }
-        // What servers answer a request they cannot run, not "not found",
-        // rate limits or gateway errors, which a model name cannot fix.
         Some(400 | 415 | 422 | 500) if refuses_images(model, &failure.detail) => {
             format!("{model} does not accept images. Choose a vision model. Details: {message}")
         }
@@ -588,8 +465,6 @@ fn endpoint_error(model: &str, failure: Failure) -> AiError {
     })
 }
 
-/// The first JSON object in `text`: code fences and chatter around it are
-/// ignored.
 pub(crate) fn first_object(text: &str) -> Option<&str> {
     let start = text.find('{')?;
     let mut depth = 0usize;
@@ -620,9 +495,6 @@ pub(crate) fn first_object(text: &str) -> Option<&str> {
     None
 }
 
-/// Lowercased, trimmed, `#` and quotes dropped. Two words are joined with
-/// a hyphen; a longer phrase, or a tag too long to read at a glance,
-/// becomes empty and is dropped.
 fn clean_tag(tag: &str) -> String {
     let words: Vec<&str> = tag
         .trim()
@@ -640,9 +512,6 @@ fn clean_tag(tag: &str) -> String {
     tag
 }
 
-/// Reads the model's reply into a description. Servers that ignore
-/// `response_format` may wrap the JSON in code fences or chatter; the first
-/// object is used. An unknown category becomes [`FALLBACK_CATEGORY`].
 pub fn parse_description(reply: &str) -> Result<AiDescription, AiError> {
     let object = first_object(reply)
         .ok_or_else(|| AiError::Response(format!("no JSON in {:?}", truncate(reply, 200))))?;
@@ -685,22 +554,14 @@ pub fn parse_description(reply: &str) -> Result<AiDescription, AiError> {
     })
 }
 
-/// One question about one image, for whichever provider is chosen.
 pub struct Ask<'a> {
-    /// The system prompt; Codex gets it ahead of the prompt.
     pub system: &'a str,
-    /// The instructions, after the image.
     pub prompt: &'a str,
-    /// The image as PNG bytes, already scaled down.
     pub png: &'a [u8],
-    /// The JSON schema the answer follows, for providers that hold their
-    /// answer to one.
     pub schema: &'a Value,
-    /// The longest answer an endpoint may give, in tokens.
     pub max_tokens: u32,
 }
 
-/// Asks the provider's model `question` and returns its reply as sent.
 pub fn ask(clients: &Clients, ai: &AiSettings, question: &Ask) -> Result<String, AiError> {
     match ai.provider() {
         AiProvider::Endpoint => {
@@ -737,7 +598,6 @@ pub fn ask(clients: &Clients, ai: &AiSettings, question: &Ask) -> Result<String,
     }
 }
 
-/// Asks the provider's model about one capture.
 pub fn describe(clients: &Clients, ai: &AiSettings, job: &AiJob) -> Result<AiDescription, AiError> {
     let png = png_bytes(&job.path)?;
     let reply = ask(
@@ -754,10 +614,6 @@ pub fn describe(clients: &Clients, ai: &AiSettings, job: &AiJob) -> Result<AiDes
     parse_description(&reply)
 }
 
-/// The JSON schema a description follows, for providers that hold their
-/// answer to one. Strict, as OpenAI's structured outputs want it: every
-/// field required and no others; [`parse_description`] still cuts the
-/// tags down.
 pub fn description_schema() -> Value {
     json!({
         "type": "object",
@@ -773,7 +629,6 @@ pub fn description_schema() -> Value {
 
 const TEST_PROMPT: &str = "This is a connection test. Reply with {\"ok\": true}.";
 
-/// The JSON schema the connection test's answer follows.
 fn test_schema() -> Value {
     json!({
         "type": "object",
@@ -783,8 +638,6 @@ fn test_schema() -> Value {
     })
 }
 
-/// Sends a tiny image and checks the provider's model answers, for
-/// Settings' "Test connection".
 pub fn test_connection(clients: &Clients, ai: &AiSettings) -> Result<String, AiError> {
     let reply = ask(
         clients,
@@ -794,8 +647,6 @@ pub fn test_connection(clients: &Clients, ai: &AiSettings) -> Result<String, AiE
             prompt: TEST_PROMPT,
             png: include_bytes!("../fixtures/connection-test.png"),
             schema: &test_schema(),
-            // A description's budget, so a reasoning model that passes
-            // the test has room to describe captures too.
             max_tokens: DESCRIPTION_MAX_TOKENS,
         },
     )?;
@@ -822,21 +673,13 @@ pub fn test_connection(clients: &Clients, ai: &AiSettings) -> Result<String, AiE
     Ok(answered)
 }
 
-/// Whether a listed model ID is plainly an embedding or reranking model,
-/// which cannot describe a capture, such as LM Studio's
-/// `text-embedding-nomic-embed-text-v1.5`.
 fn is_embedding_model(id: &str) -> bool {
     let lower = id.to_lowercase();
     lower.contains("embed") || lower.contains("rerank")
 }
 
-/// How long listing an endpoint's models may take.
 pub const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The model IDs an OpenAI-compatible endpoint offers, from its `/models`:
-/// `{"data": [{"id": ...}]}`, as OpenAI, OpenRouter, LM Studio and
-/// Ollama send it, without embedding models. Empty when the server lists
-/// none.
 pub fn list_models(
     agent: &ureq::Agent,
     endpoint: &str,
@@ -888,28 +731,16 @@ pub fn list_models(
     Ok(models)
 }
 
-/// What one turn of the queue did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// Describing is turned off.
     Off,
-    /// Nothing is ready to be described.
     Empty,
-    /// The capture was described.
     Described(i64),
-    /// The capture could not be described and will not be retried.
     Failed(i64),
-    /// The capture was deleted, or its describing cancelled, while it was
-    /// described; nothing was stored.
     Gone(i64),
-    /// The provider failed; the capture still waits.
     Stopped(String),
 }
 
-/// Describes the next waiting capture, if describing is on. `working` runs
-/// with its id once a capture is picked, before the request. The library is
-/// not locked while the model works, so the answer is dropped if the
-/// capture stopped waiting meanwhile (the user cancelled).
 pub fn step(
     library: &LibraryState,
     ai: &AiSettings,
@@ -944,22 +775,16 @@ pub fn step(
     }
 }
 
-/// Whether saving `after` over `before` turned describing on for new
-/// captures only, so the captures already waiting are skipped.
 pub fn skips_existing(before: &AiSettings, after: &AiSettings) -> bool {
     !before.describes() && after.describes() && after.new_captures_only
 }
 
-/// Why the queue is woken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wake {
-    /// A capture was added or read by OCR.
     Kick,
-    /// The user changed something: retry a failed provider at once.
     Retry,
 }
 
-/// The describing queue, managed as Tauri state.
 pub struct AiQueue {
     wake: Mutex<Sender<Wake>>,
     status: Mutex<AiStatus>,
@@ -995,7 +820,6 @@ impl AiQueue {
     }
 }
 
-/// Describes waiting captures when automatic descriptions are enabled.
 pub fn start(app: &AppHandle) {
     let (sender, receiver) = mpsc::channel();
     app.manage(AiQueue::new(sender));
@@ -1010,22 +834,18 @@ pub fn start(app: &AppHandle) {
     }
 }
 
-/// Tells the queue captures may be waiting.
 pub fn wake(app: &AppHandle) {
     if let Some(queue) = app.try_state::<AiQueue>() {
         queue.send(Wake::Kick);
     }
 }
 
-/// Tells the queue the user changed something, retrying a failed provider.
 pub fn retry(app: &AppHandle) {
     if let Some(queue) = app.try_state::<AiQueue>() {
         queue.send(Wake::Retry);
     }
 }
 
-/// Runs after the AI settings are saved, while the settings are still
-/// locked so the queue cannot start on a capture that is to be skipped.
 pub fn settings_saved(app: &AppHandle, before: &AiSettings, after: &AiSettings) {
     if skips_existing(before, after)
         && let Some(library) = app.try_state::<LibraryState>()
@@ -1067,18 +887,14 @@ fn set_status(
     let _ = app.emit(AI_STATUS_EVENT, status);
 }
 
-/// Blocks until woken. False once nothing can wake the thread any more.
 fn wait(receiver: &Receiver<Wake>) -> bool {
     if receiver.recv().is_err() {
         return false;
     }
-    // Several wakes while busy need only one more pass.
     while receiver.try_recv().is_ok() {}
     true
 }
 
-/// Blocks after the provider failed, until the user retries or a capture
-/// arrives at least [`RETRY_AFTER`] later. False once nothing can wake it.
 fn wait_to_retry(receiver: &Receiver<Wake>) -> bool {
     let failed = Instant::now();
     loop {
@@ -1112,7 +928,6 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
     loop {
         let ai = current_settings(app);
         let provider = ai.provider();
-        // Looked up each time, so installing it later needs no restart.
         if ai.describes() && provider == AiProvider::ClaudeCode {
             clients.claude = ai_cli::find_claude();
         }
@@ -1143,7 +958,6 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
                 wait_to_retry(receiver)
             }
             Err(err) => {
-                // Do not spin on a database that refuses writes.
                 eprintln!("Grab-it: could not store a description: {err}");
                 set_status(app, AiState::Idle, provider, None, None);
                 wait(receiver)
@@ -1166,7 +980,6 @@ pub fn ai_status(queue: State<'_, AiQueue>) -> AiStatus {
     queue.status()
 }
 
-/// Queues one capture to be described again, with the current model.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_redescribe(id: i64, app: AppHandle) -> Result<(), String> {
@@ -1178,7 +991,6 @@ pub fn ai_redescribe(id: i64, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Drops a capture's description, category and AI tags, and skips it.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_clear(id: i64, app: AppHandle) -> Result<(), String> {
@@ -1190,7 +1002,6 @@ pub fn ai_clear(id: i64, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Queues every capture, skipped ones too, to be described again.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_redescribe_all(app: AppHandle) -> Result<(), String> {
@@ -1202,9 +1013,6 @@ pub fn ai_redescribe_all(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Stops describing: every capture still waiting leaves the queue, and the
-/// answer for the one being described is dropped. Captures made later are
-/// described as usual.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_cancel(app: AppHandle) -> Result<(), String> {
@@ -1212,14 +1020,12 @@ pub fn ai_cancel(app: AppHandle) -> Result<(), String> {
         .lock()
         .cancel_waiting_ai()
         .map_err(|err| err.to_string())?;
-    // Said at once: the request in flight may take a while to come back.
     let provider = current_settings(&app).provider();
     set_status(&app, AiState::Idle, provider, None, None);
     changed(&app);
     Ok(())
 }
 
-/// Tests draft settings with a synthetic image without changing the active provider.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_test_connection(draft: AiSettings) -> Result<String, String> {
@@ -1232,8 +1038,6 @@ pub fn ai_test_connection(draft: AiSettings) -> Result<String, String> {
     test_connection(&Clients::new(TEST_TIMEOUT), &ai).map_err(|err| err.to_string())
 }
 
-/// Lists the models an OpenAI-compatible endpoint offers, for Settings to
-/// suggest. Nothing is saved, and no image is sent.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_list_models(endpoint: String, api_key: Option<String>) -> Result<Vec<String>, String> {
@@ -1248,9 +1052,6 @@ pub fn ai_list_models(endpoint: String, api_key: Option<String>) -> Result<Vec<S
         .map_err(|err| err.to_string())
 }
 
-/// Counts the screenshots a whole-library request would describe: every
-/// image for Re-describe all, or with `waiting` only those still waiting,
-/// which is what a save that describes earlier captures sends.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_capture_count(app: AppHandle, waiting: bool) -> Result<u32, String> {
@@ -1260,8 +1061,6 @@ pub fn ai_capture_count(app: AppHandle, waiting: bool) -> Result<u32, String> {
         .map_err(|err| err.to_string())
 }
 
-/// Which AI CLIs are installed, by where they were found. Mirrors
-/// `AiClis` in src/settings/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiClis {
@@ -1269,8 +1068,6 @@ pub struct AiClis {
     pub codex: Option<PathBuf>,
 }
 
-/// Looks for the AI CLIs, for Settings to say when the chosen one is
-/// missing. Async: the lookup may ask the login shell for its PATH.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn ai_clis() -> AiClis {
@@ -1297,8 +1094,6 @@ mod tests {
         sync::Arc,
     };
     use tempfile::TempDir;
-
-    // --- Parsing the model's reply -------------------------------------
 
     #[test]
     fn plain_json_is_parsed() {
@@ -1478,23 +1273,16 @@ mod tests {
         assert!(!skips_existing(&on, &off));
     }
 
-    // --- The queue against a fake server -------------------------------
-
-    /// One request the fake server received.
     #[derive(Debug, Clone)]
     struct Received {
         head: String,
         body: Value,
     }
 
-    /// How the fake server answers one request.
     #[derive(Clone)]
     enum Reply {
-        /// A status and a JSON body.
         Json(u16, Value),
-        /// A chat completion whose reply is this text.
         Chat(String),
-        /// Reads the request, then sends nothing.
         Stall,
     }
 
@@ -1532,7 +1320,6 @@ mod tests {
         Some(Received { head, body })
     }
 
-    /// Serves one connection per reply, in order.
     fn serve(replies: Vec<Reply>) -> FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -1598,8 +1385,6 @@ mod tests {
         }
     }
 
-    /// A library with one capture from firefox, "Billing", whose OCR read
-    /// `ocr` (or failed, for `None`).
     fn library_with_shot(dir: &Path, ocr: Option<&str>) -> (LibraryState, i64) {
         let image = RgbaImage::from_pixel(2000, 400, Rgba([240, 240, 240, 255]));
         let foreground = Foreground {
@@ -1626,7 +1411,6 @@ mod tests {
         (LibraryState::new(library), id)
     }
 
-    /// Clients that give up fast, with no `claude` or `codex`.
     fn fast() -> Clients {
         Clients {
             http: agent(Duration::from_millis(500)),
@@ -1682,7 +1466,6 @@ mod tests {
             .unwrap();
         assert_eq!(page.hits[0].field, Some(MatchField::Description));
 
-        // What was sent.
         let requests = server.requests();
         assert_eq!(requests.len(), 1);
         let Received { head, body } = &requests[0];
@@ -1709,7 +1492,6 @@ mod tests {
         assert!(text.contains("App: firefox"));
         assert!(text.contains("Window title: Billing"));
 
-        // Nothing left to do.
         drop(guard);
         assert_eq!(step_again(&library, &ai), Step::Empty);
     }
@@ -1742,7 +1524,6 @@ mod tests {
             .connection()
             .execute("UPDATE shots SET ocr_state = 0 WHERE id = ?1", [id])
             .unwrap();
-        // Nothing listens there: any request would fail the step.
         let ai = AiSettings {
             enabled: true,
             endpoint: "http://127.0.0.1:9".into(),
@@ -1762,14 +1543,11 @@ mod tests {
     fn switching_descriptions_off_leaves_waiting_captures_waiting() {
         let dir = TempDir::new().unwrap();
         let (library, id) = library_with_shot(dir.path(), Some("x"));
-        // Nothing listens there: any request would fail the step.
         let on = AiSettings {
             enabled: true,
             endpoint: "http://127.0.0.1:9".into(),
             ..AiSettings::default()
         };
-        // The provider stays on for manual use, but automatic descriptions
-        // are off: the waiting capture is neither sent nor skipped.
         let off = AiSettings {
             automatic_descriptions: Some(false),
             ..on.clone()
@@ -1777,7 +1555,6 @@ mod tests {
         assert!(!off.describes());
         assert_eq!(step_again(&library, &off), Step::Off);
         assert_eq!(library.lock().ai_state(id).unwrap(), AI_WAITING);
-        // Turning them back on for new captures only skips what waited.
         assert!(skips_existing(
             &off,
             &AiSettings {
@@ -1786,7 +1563,6 @@ mod tests {
                 ..off.clone()
             }
         ));
-        // Settings from before the switch existed describe as they did.
         assert!(on.describes());
     }
 
@@ -1797,7 +1573,6 @@ mod tests {
         let guard = library.lock();
         assert_eq!(guard.ai_capture_count(true).unwrap(), 1);
         assert_eq!(guard.ai_capture_count(false).unwrap(), 1);
-        // Described or skipped, a save would not send it; Re-describe all would.
         for state in [AI_DONE, AI_SKIPPED] {
             guard
                 .connection()
@@ -1845,7 +1620,6 @@ mod tests {
     fn an_unreachable_endpoint_stops_the_queue() {
         let dir = TempDir::new().unwrap();
         let (library, id) = library_with_shot(dir.path(), Some("x"));
-        // Bound, then closed: nothing listens on the port.
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -1952,7 +1726,6 @@ mod tests {
             answer.to_string().contains("did not answer with the JSON"),
             "{answer}"
         );
-        // Nothing listens on the port any more.
         drop(server);
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1993,7 +1766,6 @@ mod tests {
         }
     }
 
-    /// A reasoning model's answer when it ran out of tokens while thinking.
     fn thought_out_reply() -> Reply {
         Reply::Json(
             200,
@@ -2028,8 +1800,6 @@ mod tests {
         assert_eq!(raise(REASONING_MAX_TOKENS_CAP), None);
         assert_eq!(raised_budget(&Value::from("lots")), None);
 
-        // A request that asks for 2000 is retried with 4000, and so starts
-        // the next time.
         let server = serve(vec![
             thought_out_reply(),
             Reply::Chat("{\"ok\": true}".into()),
@@ -2077,7 +1847,6 @@ mod tests {
             message.contains("turn reasoning off in the server"),
             "{message}"
         );
-        // Asked once more, not again and again.
         assert_eq!(server.requests().len(), 2);
     }
 
@@ -2113,7 +1882,6 @@ mod tests {
         let ai = settings(&server);
         describe(&clients, &ai, &job).unwrap();
         describe(&clients, &ai, &job).unwrap();
-        // Another model starts small again.
         let other = AiSettings {
             model: "other-vision".into(),
             ..ai.clone()
@@ -2191,7 +1959,6 @@ mod tests {
         let mut guard = library.lock();
         guard.requeue_ai(id).unwrap();
         assert_eq!(guard.ai_state(id).unwrap(), AI_WAITING);
-        // The old description stays until a new one replaces it.
         assert!(guard.get(id).unwrap().ai_description.is_some());
 
         guard.clear_ai(id).unwrap();
@@ -2234,13 +2001,11 @@ mod tests {
         guard.requeue_ai(id).unwrap();
         assert!(guard.get(id).unwrap().ai_waiting);
         assert_eq!(guard.cancel_waiting_ai().unwrap(), 1);
-        // Described before, so it is described again, as it was.
         assert_eq!(guard.ai_state(id).unwrap(), AI_DONE);
         let shot = guard.get(id).unwrap();
         assert!(!shot.ai_waiting);
         assert!(shot.ai_description.is_some());
 
-        // Never described: skipped until the user asks again.
         guard.clear_ai(id).unwrap();
         guard.requeue_ai(id).unwrap();
         assert_eq!(guard.cancel_waiting_ai().unwrap(), 1);
@@ -2266,8 +2031,6 @@ mod tests {
         assert_eq!(guard.ai_state(id).unwrap(), AI_SKIPPED);
         assert_eq!(guard.get(id).unwrap().ai_description, None);
     }
-
-    // --- The queue with Claude Code --------------------------------------
 
     fn claude_settings() -> AiSettings {
         AiSettings {
@@ -2304,7 +2067,6 @@ mod tests {
             guard.ai_model(id).unwrap().as_deref(),
             Some("claude-code/haiku")
         );
-        // The prompt and the scaled-down capture went in on stdin.
         let stdin: Value = serde_json::from_str(
             &std::fs::read_to_string(cli.path().join("log").join("stdin")).unwrap(),
         )
@@ -2384,8 +2146,6 @@ mod tests {
         assert!(stdin.contains("connection test"), "{stdin}");
     }
 
-    // --- The queue with Codex ---------------------------------------------
-
     fn codex_settings() -> AiSettings {
         AiSettings {
             enabled: true,
@@ -2418,7 +2178,6 @@ mod tests {
         assert_eq!(shot.ai_category.as_deref(), Some("receipt"));
         assert_eq!(shot.ai_tags, vec!["acme", "billing", "invoice"]);
         assert_eq!(guard.ai_model(id).unwrap().as_deref(), Some("codex"));
-        // The scaled-down capture, the prompt and the description's schema.
         let log = cli.path().join("log");
         let sent = image::load_from_memory(&std::fs::read(log.join("image")).unwrap()).unwrap();
         assert_eq!(sent.width(), MAX_IMAGE_EDGE);

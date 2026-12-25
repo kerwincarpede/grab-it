@@ -1,0 +1,38 @@
+# Docs site, landing page and animations
+
+The Starlight site in `src/grab-it-docs/`, its landing page, and the generated animations it shares with the README. `docs.yml` publishes it to <https://kerwincarpede.github.io/grab-it/>, so every internal link starts with `/grab-it`.
+
+## Files
+
+| Path | Owns |
+| --- | --- |
+| `docs/assets/animkit.py` | Timeline helpers and drawings shared by the generators |
+| `docs/assets/demo.py`, `demo_gif.py` | `demo.svg`, and the README's `demo.gif` rendered from it |
+| `docs/assets/tours.py` | The four tour SVGs in `src/components/landing/tours/` |
+| `src/styles/tokens.css`, `theme.css` | Site colours, and Starlight restyled with them |
+| `src/components/landing/` | The landing page: hero demo, tour, downloads, 3D field |
+| `public/install.sh` | The one-line installer; see [releases](../releases.md#the-manifest) |
+
+## Generated animations
+
+Edit the Python, never the SVG or GIF. Run `npm ci` first, because the fonts are embedded from `node_modules`. From the repository root:
+
+```sh
+python3 docs/assets/demo.py docs/assets/demo.svg
+python3 docs/assets/demo_gif.py docs/assets/demo.svg docs/assets/demo.gif
+python3 docs/assets/tours.py                  # all four tours
+python3 docs/assets/tours.py capture video    # only these
+```
+
+`demo_gif.py` needs ffmpeg and Chrome, Chromium or Edge (`CHROME` names the binary), and takes about two minutes.
+
+`TourAnimation.tsx` shows a tour as an `<img>`, which keeps the SVG's ids and keyframes out of the page. It pauses by showing the SVG again with its animations held at the current moment.
+
+## Landing page
+
+- **Hero demo.** `hero/scene.ts` builds the markup at build time in a fixed 1280×720 world, `hero/timeline.ts` says when each thing happens and where the pointer is, and `hero/player.ts` draws any second of it. The selection and arrow are drawn from the pointer's position, so they cannot drift from it. To change the workflow, edit `buildTimeline()` and `pointerKeys()`.
+- Without JavaScript the hero shows its poster, the editor with the finished arrow. Keep the static markup complete.
+- **Reduced motion.** The demos still play, but the hero stays face-on, and the field stops following the scroll and the pointer.
+- **3D field.** `field.ts` uses three.js. It loads only when the page is idle, so that it never delays the first paint, and removes its canvas without WebGL. A section's `data-hue` sets the frames' colour.
+- Mark an element `data-reveal`, and its children `data-reveal-child`, to have them rise into view.
+- `LandingLayout.astro` sets `data-theme` before the first paint, as Starlight does on the docs pages. In `tokens.css`, the light colours are written twice, once for `data-theme` and once for pages without JavaScript; change both.

@@ -1,11 +1,3 @@
-// The landing page's background: a slow field of glass "captures" in WebGL.
-// Each one is a rounded frame with faint UI lines; some carry the logo's crop
-// corners, and some a mark from the app (an arrow, a numbered step, a
-// highlight, a recording dot or the Library's search loupe). The camera glides
-// down the field as the page scrolls and leans a little with the pointer.
-// Frames and corners take the colour of the section on screen; the marks keep
-// their feature's colour. Reduce Motion keeps the slow drift but drops the
-// scroll and pointer camera moves.
 import {
 	AdditiveBlending,
 	BufferGeometry,
@@ -33,7 +25,6 @@ type Hue = 'capture' | 'editor' | 'video' | 'library';
 const HUES: Record<Hue, string> = { capture: '#8297ff', editor: '#ff8a7a', video: '#b18cff', library: '#4fd1c5' };
 const HUES_LIGHT: Record<Hue, string> = { capture: '#4b62e3', editor: '#d9473a', video: '#7c4fe0', library: '#0d8f84' };
 
-// A seeded random, so the field is the same on every visit.
 let seed = 7;
 const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
 const range = (a: number, b: number) => a + rand() * (b - a);
@@ -54,14 +45,12 @@ function roundedRect(w: number, h: number, r: number) {
 	return s;
 }
 
-/** A rounded-rectangle outline `t` thick. */
 function frameGeometry(w: number, h: number, r: number, t: number): BufferGeometry {
 	const outer = roundedRect(w, h, r);
 	outer.holes.push(roundedRect(w - 2 * t, h - 2 * t, Math.max(0.001, r - t)));
 	return new ShapeGeometry(outer, 6);
 }
 
-/** One L-shaped crop corner, its corner at the origin, arms along +x and +y. */
 function cornerGeometry(arm: number, t: number): BufferGeometry {
 	const s = new Shape();
 	s.moveTo(0, 0);
@@ -96,8 +85,6 @@ export function startField(canvas: HTMLCanvasElement) {
 	const camera = new PerspectiveCamera(48, 1, 0.1, 140);
 	camera.position.set(0, 0, 12);
 
-	// Shared materials: the frame parts follow the section's colour, the marks keep their own.
-	// Templates: every capture clones them, so each can fade on its own as the camera nears it.
 	const mat = (dark: number, light: number, hue: Hue | null) => {
 		const m = new MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: dark, depthWrite: false, blending: AdditiveBlending, fog: true });
 		m.userData = { dark, light, hue };
@@ -127,7 +114,6 @@ export function startField(canvas: HTMLCanvasElement) {
 		const h = w * range(0.56, 0.7);
 		g.add(new Mesh(frameGeometry(w, h, 0.12, 0.016), frameMat));
 		g.add(new Mesh(new ShapeGeometry(roundedRect(w, h, 0.12), 4), glassMat));
-		// A title bar and a few lines of "content"
 		const bar = new Mesh(new PlaneGeometry(w * 0.32, 0.05), uiMat);
 		bar.position.set(-w * 0.28, h * 0.32, 0.001);
 		g.add(bar);
@@ -149,7 +135,6 @@ export function startField(canvas: HTMLCanvasElement) {
 		}
 		const kind = rand();
 		if (kind < 0.16) {
-			// An arrow
 			const curve = new CatmullRomCurve3([new Vector3(-w * 0.35, h * 0.3, 0.02), new Vector3(-w * 0.05, h * 0.22, 0.05), new Vector3(w * 0.18, -h * 0.05, 0.02)]);
 			g.add(new Mesh(new TubeGeometry(curve, 24, 0.022, 6), markMats.editor));
 			const head = new Mesh(new ConeGeometry(0.08, 0.2, 12), markMats.editor);
@@ -159,26 +144,22 @@ export function startField(canvas: HTMLCanvasElement) {
 			head.rotation.z = Math.atan2(dir.y, dir.x) - Math.PI / 2;
 			g.add(head);
 		} else if (kind < 0.3) {
-			// Numbered steps
 			for (let s = 0; s < 2; s++) {
 				const disc = new Mesh(new CircleGeometry(0.11, 24), markMats.editor);
 				disc.position.set(w * (s ? 0.28 : -0.34), h * (s ? -0.2 : 0.18), 0.02);
 				g.add(disc);
 			}
 		} else if (kind < 0.4) {
-			// A highlight over a line
 			const hl = new Mesh(new PlaneGeometry(w * 0.42, 0.11), highlightMat);
 			hl.position.set(-w * 0.1, h * 0.08, 0.015);
 			g.add(hl);
 		} else if (kind < 0.52) {
-			// A recording: a ring and a dot
 			const ring = new Mesh(new RingGeometry(0.15, 0.18, 32), markMats.video);
 			const dot = new Mesh(new CircleGeometry(0.08, 24), markMats.video);
 			ring.position.set(w * 0.36, h * 0.3, 0.02);
 			dot.position.copy(ring.position);
 			g.add(ring, dot);
 		} else if (kind < 0.62) {
-			// The Library's search loupe
 			const lens = new Mesh(new RingGeometry(0.14, 0.17, 32), markMats.library);
 			const handle = new Mesh(new PlaneGeometry(0.035, 0.16), markMats.library);
 			lens.position.set(w * 0.3, -h * 0.18, 0.02);
@@ -187,7 +168,6 @@ export function startField(canvas: HTMLCanvasElement) {
 			g.add(lens, handle);
 		}
 
-		// Keep a clear lane down the middle, where the text is.
 		const side = rand() < 0.5 ? -1 : 1;
 		const x = side * range(4.2, 12.5);
 		const y = range(-6, 6);
@@ -211,7 +191,6 @@ export function startField(canvas: HTMLCanvasElement) {
 		field.add(g);
 	}
 
-	// Colour: each section with data-hue sets the target as it crosses the middle of the screen.
 	const target = new Color(HUES.capture);
 	const current = new Color(HUES.capture);
 	let hue: Hue = 'capture';
@@ -245,7 +224,6 @@ export function startField(canvas: HTMLCanvasElement) {
 		const h = window.innerHeight;
 		renderer.setSize(w, h, false);
 		camera.aspect = w / h;
-		// Narrow screens see the field from further back, so the lane stays clear.
 		camera.position.z = w < 760 ? 16 : 12;
 		camera.updateProjectionMatrix();
 	};
@@ -293,7 +271,6 @@ export function startField(canvas: HTMLCanvasElement) {
 
 		const isLight = light();
 		for (const it of items) {
-			// Fade out as the camera comes close, so nothing big sweeps over the text.
 			const dz = camera.position.z - it.g.position.z;
 			const fade = smoothstep(2.5, 10, dz);
 			it.g.visible = fade > 0.01 && dz > 0;

@@ -1,13 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { sx } from './sx';
 
-// One tour's animation: an SVG of the app at work, made by docs/assets/tours.py.
-// It is shown as an <img>, so its ids and keyframes stay out of the page. To
-// pause it, the SVG is shown again with every animation held at the current
-// moment; to play, it carries on from there. The loop starts from the beginning
-// when it first scrolls into view and waits while it is off screen. It plays
-// even when motion is reduced; its pause button stays. The page frames it.
-
 interface Props {
 	src: string;
 	alt: string;
@@ -18,7 +11,6 @@ export default function TourAnimation({ src, alt }: Props) {
 	const svg = useRef<{ text: string; loop: number } | null>(null);
 	const [shown, setShown] = useState(src);
 	const [playing, setPlaying] = useState(true);
-	// Where the loop is: playing, the moment it was at second 0; paused, the second it is held at.
 	const clock = useRef({ start: 0, held: 0 });
 	const userPaused = useRef(false);
 	const visible = useRef(false);
@@ -30,13 +22,11 @@ export default function TourAnimation({ src, alt }: Props) {
 		return playing ? (now() - clock.current.start) % s.loop : clock.current.held;
 	};
 
-	// Shows the SVG at second `at`, running or held there.
 	const show = async (at: number, running: boolean) => {
 		const s = svg.current;
 		if (!s) return;
 		const style = `<style>*{animation-delay:-${at.toFixed(3)}s!important;animation-play-state:${running ? 'running' : 'paused'}!important}</style>`;
 		const url = URL.createObjectURL(new Blob([s.text.replace('</svg>', `${style}</svg>`)], { type: 'image/svg+xml' }));
-		// Decode before swapping, so the picture never blanks.
 		const img = new Image();
 		img.src = url;
 		await img.decode().catch(() => undefined);
@@ -69,7 +59,6 @@ export default function TourAnimation({ src, alt }: Props) {
 				return;
 			}
 			if (userPaused.current) return;
-			// Off screen it waits where it is, and carries on when it is back.
 			if (entry.isIntersecting) await show(clock.current.held, true);
 			else await show((now() - clock.current.start) % svg.current.loop, false);
 		}, { threshold: 0.35 });

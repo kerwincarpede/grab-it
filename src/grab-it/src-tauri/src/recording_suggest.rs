@@ -1,11 +1,3 @@
-//! Suggest edits in the recording editor: the pauses in a recording's
-//! sound, which the page weighs against the pointer to propose cuts, and
-//! short auditions of a stretch's sound as recorded and as the export
-//! cleans it.
-//!
-//! Everything runs on the computer, through the bundled ffmpeg and noise
-//! model; nothing is sent anywhere.
-
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -24,19 +16,12 @@ use crate::recording_editor::{
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::zoom::CursorPath;
 
-/// The quietest and loudest thresholds the page may ask for, in dBFS.
 pub const PAUSE_NOISE_DB_RANGE: std::ops::RangeInclusive<i32> = -60..=-20;
-/// The shortest stretch of quiet reported as a pause: the page's lowest
-/// Minimum cut, so it filters the rest itself without listening again.
 pub const MIN_PAUSE_MS: u64 = 500;
-/// The longest stretch an audition plays.
 pub const MAX_AUDITION_MS: u64 = 30_000;
-/// How long finding the pauses of one recording may take.
 const PAUSES_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long rendering one audition may take.
 const AUDITION_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A stretch of a recording, in its own time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PauseSpan {
@@ -44,42 +29,24 @@ pub struct PauseSpan {
     pub end_ms: u64,
 }
 
-/// What a recording's pauses were heard in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum PauseSound {
-    /// The microphone alone, kept apart in the sound sidecar.
     Microphone,
-    /// The MP4's one track, the microphone not kept apart: mixed with
-    /// system sound, or a microphone whose sound sidecar was never
-    /// written. It can only be played as recorded.
     Mixed,
-    /// System sound only: no voice to pause.
     System,
-    /// No sound at all; pauses come from the pointer alone.
     Silent,
 }
 
-/// The quiet stretches of one recording; the page reads it from the
-/// generated bindings.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingPauses {
     pub sound: PauseSound,
-    /// Sorted, never overlapping; empty for a silent recording.
     pub pauses: Vec<PauseSpan>,
-    /// Whether an audition can play the stretch cleaned as the export
-    /// would: only with the microphone kept apart.
     pub can_clean: bool,
-    /// The pointer as recorded, not smoothed, so a rest is found where the
-    /// pointer really stopped; None without a pointer track.
     pub pointer: Option<CursorPath>,
 }
 
-/// The sound pauses are heard in, and where it is read from: the
-/// microphone kept apart in `video`'s sound sidecar when there is one,
-/// else the MP4's one track. A microphone in the MP4 itself (its sidecar
-/// never written) is not kept apart, so it counts as mixed.
 pub(crate) fn pause_source(
     video: &Path,
     kinds: &[(AudioKind, PathBuf, usize)],
@@ -99,8 +66,6 @@ pub(crate) fn pause_source(
     }
 }
 
-/// ffmpeg's arguments to print the stretches of audio stream `stream` of
-/// `file` quieter than `noise_db` dBFS, at least `MIN_PAUSE_MS` long.
 pub fn silence_args(file: &Path, stream: usize, noise_db: i32) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-nostats", "-i"]
         .into_iter()
@@ -123,9 +88,6 @@ pub fn silence_args(file: &Path, stream: usize, noise_db: i32) -> Vec<OsString> 
     args
 }
 
-/// The pauses in what `silencedetect` printed. A pause still open when
-/// the sound ends runs to `duration_ms` when it is known, else is
-/// dropped. Malformed lines are skipped.
 pub fn parse_silences(said: &str, duration_ms: Option<u64>) -> Vec<PauseSpan> {
     let value = |line: &str, key: &str| -> Option<f64> {
         let rest = &line[line.find(key)? + key.len()..];
@@ -164,7 +126,6 @@ pub fn parse_silences(said: &str, duration_ms: Option<u64>) -> Vec<PauseSpan> {
     spans
 }
 
-/// Runs ffmpeg with `args` and returns what it printed to stderr.
 fn stderr_of(ffmpeg_path: &Path, args: Vec<OsString>, timeout: Duration) -> Result<String, String> {
     let mut child = ffmpeg::command(ffmpeg_path)
         .args(args)
@@ -193,7 +154,6 @@ fn stderr_of(ffmpeg_path: &Path, args: Vec<OsString>, timeout: Duration) -> Resu
     }
 }
 
-/// `noise_db` when it is a threshold the page may ask for, else why not.
 pub fn pause_threshold(noise_db: i32) -> Result<i32, String> {
     if PAUSE_NOISE_DB_RANGE.contains(&noise_db) {
         Ok(noise_db)
@@ -206,8 +166,6 @@ pub fn pause_threshold(noise_db: i32) -> Result<i32, String> {
     }
 }
 
-/// The pauses in recording `file_name`'s sound, for Suggest edits: the
-/// stretches quieter than `noise_db` dBFS, from -60 to -20.
 #[tauri::command]
 #[specta::specta]
 pub async fn recording_pauses(
@@ -255,8 +213,6 @@ pub async fn recording_pauses(
     .map_err(|err| format!("could not listen for pauses: {err}"))?
 }
 
-/// ffmpeg's arguments to write `output`, a 16-bit WAV, from `clip`'s
-/// sound, through the same filters the export uses.
 pub fn audition_args(clip: &ClipSound<'_>, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
@@ -278,10 +234,6 @@ pub fn audition_args(clip: &ClipSound<'_>, output: &Path) -> Vec<OsString> {
     args
 }
 
-/// Where an audition of `video` reads its sound: `cleaned` takes the kept
-/// microphone through `noise_model`, as the export removes noise; the
-/// original takes the kept sound unfiltered, or the MP4's own track when
-/// the microphone is not kept apart.
 pub fn audition_from<'a>(
     video: &'a Path,
     kept: Option<&'a KeptSound>,
@@ -310,8 +262,6 @@ pub fn audition_from<'a>(
     }
 }
 
-/// A fresh file in the temporary folder for one audition, removed once
-/// it is read.
 fn audition_path() -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -319,9 +269,6 @@ fn audition_path() -> PathBuf {
     std::env::temp_dir().join(format!("grab-it-audition-{}-{n}.wav", std::process::id()))
 }
 
-/// The stretch `start_ms`..`end_ms` of recording `file_name`'s sound as a
-/// WAV, as recorded or `cleaned` as the export cleans it. At most
-/// `MAX_AUDITION_MS` long.
 #[tauri::command]
 pub async fn recording_audition(
     file_name: String,
@@ -487,8 +434,6 @@ size=N/A time=00:00:09.00
 
     #[test]
     fn a_microphone_left_in_the_mp4_is_not_isolated() {
-        // Its sound sidecar was never written, so the MP4's own track is
-        // the microphone, which cannot be cleaned apart.
         let video = Path::new("/r/clip.mp4");
         let in_video = [(AudioKind::Microphone, video.to_path_buf(), 0)];
         assert_eq!(

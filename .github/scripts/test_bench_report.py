@@ -81,7 +81,6 @@ class Report(unittest.TestCase):
         self.assertEqual(warnings, [])
 
     def test_without_a_base_ignores_the_heads_own_base_folder(self):
-        # A plain `cargo bench` saves the head's numbers to base/ too.
         self.bench("detect/ocr", base=2e8, head=2e8, change=0.0)
         self.assertEqual(
             criterion_results(self.root, has_base=False),
@@ -92,7 +91,6 @@ class Report(unittest.TestCase):
         self.assertIn("| `detect/ocr` | – | 200 ms | – |  |", summary.read_text())
 
     def vitest(self, name, means):
-        """A vitest JSON report of `means` (milliseconds) by `test/bench` name."""
         tests = {}
         for bench, mean in means.items():
             test, task = bench.rsplit("/", 1)
@@ -132,7 +130,6 @@ class Report(unittest.TestCase):
         (self.root / "broken.json").write_text("{")
         self.assertEqual(vitest_results(str(self.root / "broken.json")), ([], False))
 
-        # Rows read back with `bench.from()` and malformed tasks are skipped.
         write(self.root / "odd.json", {"testResults": [{"assertionResults": [{"benchmarks": [{
             "name": "t",
             "tasks": [
@@ -156,10 +153,8 @@ class Report(unittest.TestCase):
         self.assertLess(markdown.index("### Frontend"), markdown.index("`overlay/geometry/drag`"))
         self.assertIn("| `overlay/geometry/drag` | 1 ms | 2 ms | +100.0% | **Slower** |", markdown)
         self.assertIn("overlay/geometry/drag is 100.0% slower", out.getvalue())
-        # The log carries both tables too.
         self.assertIn(markdown, out.getvalue())
 
-        # A base whose Rust benches failed still compares the frontend.
         summary.unlink()
         with redirect_stdout(io.StringIO()):
             main([str(self.root), "--no-base", "--vitest", head, "--vitest-base", base, "--summary", str(summary)])
@@ -167,7 +162,6 @@ class Report(unittest.TestCase):
         self.assertIn("only this PR's numbers", rust)
         self.assertNotIn("only this PR's numbers", frontend)
 
-        # The frontend alone, with no base report.
         summary.unlink()
         with redirect_stdout(io.StringIO()):
             main(["--vitest", head, "--summary", str(summary)])
@@ -205,7 +199,6 @@ class Report(unittest.TestCase):
         script = textwrap.dedent(scope.split('        run: |\n', 1)[1].split('\n\n', 1)[0])
         output = self.root / 'outputs'
         env = dict(os.environ, BASE='base', HEAD='head', RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output))
-        # Supply the NUL-delimited output of git diff for this path-only PR.
         subprocess.run(['bash', '-e', '-c', "git() { printf '%s\\0' src/grab-it/src-tauri/src/editor.rs; }\n" + script], env=env, check=True)
         self.assertIn('time=true', output.read_text().splitlines())
 
@@ -237,10 +230,8 @@ class Report(unittest.TestCase):
             self.assertEqual(main([str(self.root), "--summary", str(summary)]), 0)
         self.assertIn("::warning title=Benchmark slower::detect/ocr", out.getvalue())
         self.assertIn("`detect/ocr`", summary.read_text())
-        # The log carries the same report as the summary.
         self.assertIn(render([("Rust", criterion_results(self.root), True)])[0], out.getvalue())
 
-        # A summary that cannot be written is a warning, not a failure.
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(main([str(self.root), "--summary", str(self.root)]), 0)

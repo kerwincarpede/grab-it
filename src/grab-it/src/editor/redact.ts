@@ -1,17 +1,9 @@
-/**
- * Finds private details in a capture's text, for Blur private details and
- * the Blur tool's word click. Works on the word boxes text recognition
- * reads (`OcrLine`), in capture pixels, so each match maps straight to a
- * `BlurShape` rect. Everything runs locally.
- */
 import type { OcrLine } from "../library/api";
 import { DEFAULT_PIXEL_SIZE, newId } from "./tools";
 import type { BlurShape, Point, Rect, Style } from "./model";
 
-/** The kinds of private detail Blur private details finds in text. */
 export type DetailKind = "email" | "phone" | "card" | "address";
 
-/** A word of the capture's text, where it sits in `TextIndex.text`. */
 interface IndexedWord {
   line: number;
   start: number;
@@ -19,11 +11,6 @@ interface IndexedWord {
   rect: Rect;
 }
 
-/**
- * The capture's words joined into one string, a space between the words of
- * a line and a newline between lines, so patterns can run over it and map
- * back to boxes.
- */
 interface TextIndex {
   text: string;
   words: IndexedWord[];
@@ -59,7 +46,6 @@ function union(a: Rect, b: Rect): Rect {
   };
 }
 
-/** One rect per line for the words overlapping text `[start, end)`: their union there. */
 function rectsForSpan(index: TextIndex, start: number, end: number): Rect[] {
   const byLine = new Map<number, Rect>();
   for (const word of index.words) {
@@ -70,7 +56,6 @@ function rectsForSpan(index: TextIndex, start: number, end: number): Rect[] {
   return [...byLine.values()].filter((rect) => rect.width > 0 && rect.height > 0);
 }
 
-/** True when the digits of `number` pass the Luhn check card numbers carry. */
 export function luhn(number: string): boolean {
   const digits = number.replace(/\D/g, "");
   if (digits.length === 0) return false;
@@ -87,39 +72,21 @@ export function luhn(number: string): boolean {
 }
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-/** 13 to 19 digits, in groups split by single spaces or dashes. */
 const CARD = /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g;
-/**
- * International (`+44 20 7946 0958`) or local (`(555) 123-4567`,
- * `555.123.4567`) numbers; at least 7 digits are checked after matching.
- */
 const PHONE = /(?<![\w+.-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{1,4}(?:[ .-]?\d{2,4}){1,5}(?![\w-])/g;
-/** Dates and times look like phone numbers but are not private. */
 const DATE_LIKE = /^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})$/;
-/**
- * Street suffixes, capitalised or in capitals. UI words that end street
- * names too (Close, Row) are left out, so "Step 2 Click Close" is not one.
- */
 const STREET_SUFFIXES = [
   "Street", "St", "Avenue", "Ave", "Road", "Rd", "Boulevard", "Blvd", "Lane", "Ln", "Drive", "Dr",
   "Court", "Ct", "Place", "Pl", "Way", "Terrace", "Ter", "Parkway", "Pkwy", "Highway", "Hwy",
   "Circle", "Cir", "Square", "Sq", "Crescent", "Cres", "Alley",
 ].flatMap((suffix) => [suffix, suffix.toUpperCase()]);
-/** A space within a line, or one line break. */
 const ADDRESS_GAP = String.raw`(?:[ \t]+|[ \t]*\n[ \t]*)`;
-/** A capitalised street-name word, or an ordinal such as 5th. */
 const STREET_WORD = String.raw`(?:[A-Z][\w.'-]*|\d+(?:st|nd|rd|th))`;
-/**
- * A house number, one to four capitalised words of street name and a
- * capitalised suffix: `221B Baker Street`, `350 5th Avenue`. At most one
- * line break; see `findDetails`.
- */
 const ADDRESS = new RegExp(
   String.raw`(?<![\w-])\d{1,6}[A-Za-z]?${ADDRESS_GAP}(?:${STREET_WORD}${ADDRESS_GAP}){1,4}(?:${STREET_SUFFIXES.join("|")})\b\.?`,
   "g",
 );
 
-/** The digits in `text`. */
 function digitCount(text: string): number {
   return text.replace(/\D/g, "").length;
 }
@@ -141,19 +108,12 @@ function spans(text: string, pattern: RegExp, kind: DetailKind, keep: (match: st
 
 const overlaps = (a: Span, b: Span) => a.start < b.end && b.start < a.end;
 
-/** A private detail found in the capture's text, and the rects covering it. */
 export interface Detail {
   kind: DetailKind;
   text: string;
   rects: Rect[];
 }
 
-/**
- * The emails, phone numbers, Luhn-checked card numbers and street addresses
- * in `lines`. A match spanning several words gets one rect per line, the
- * union of its words' boxes there. A number that is a card is not also a
- * phone number.
- */
 export function findDetails(lines: OcrLine[]): Detail[] {
   const index = indexText(lines);
   const { text } = index;
@@ -178,7 +138,6 @@ export function findDetails(lines: OcrLine[]): Detail[] {
     .filter((detail) => detail.rects.length > 0);
 }
 
-/** The text of a word without the punctuation OCR reads around it. */
 export function bareWord(text: string): string {
   return text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 }
@@ -187,11 +146,6 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/**
- * The boxes of every word in `lines` holding `word` as a whole word,
- * ignoring case and the punctuation around it: `Pineapple,` matches
- * `pineapple`, `pineapples` does not.
- */
 export function findWord(lines: OcrLine[], word: string): Rect[] {
   const bare = bareWord(word);
   if (bare === "") return [];
@@ -203,7 +157,6 @@ export function findWord(lines: OcrLine[], word: string): Rect[] {
     .filter((rect) => rect.width > 0 && rect.height > 0);
 }
 
-/** The word whose box holds `at`, or null when none does. */
 export function wordAt(lines: OcrLine[], at: Point): string | null {
   for (const line of lines) {
     for (const word of line.words) {
@@ -215,10 +168,8 @@ export function wordAt(lines: OcrLine[], at: Point): string | null {
   return null;
 }
 
-/** How far a blur reaches past the box it covers, so letters' edges are hidden too. */
 export const BLUR_PADDING = 2;
 
-/** `rect` grown by `BLUR_PADDING` on every side, kept within `bounds` when given. */
 export function padded(rect: Rect, bounds?: { width: number; height: number }): Rect {
   let x = rect.x - BLUR_PADDING;
   let y = rect.y - BLUR_PADDING;
@@ -233,7 +184,6 @@ export function padded(rect: Rect, bounds?: { width: number; height: number }): 
   return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
 }
 
-/** Ordinary Blur shapes over `rects`, as the Blur tool draws them; the same rect is covered once. */
 export function blursFor(rects: Rect[], style: Style, bounds?: { width: number; height: number }): BlurShape[] {
   const seen = new Set<string>();
   const shapes: BlurShape[] = [];

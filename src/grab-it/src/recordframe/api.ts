@@ -1,12 +1,8 @@
-/** Mirrors `Shape` in src-tauri/src/record_frame.rs. */
 export type FrameShape = "region" | "window" | "screen";
 
-/** How the outline is drawn, as record_frame.rs puts it in the hash (`#/recordframe?shape=window&margin=6&protected=1`). */
 export interface FrameOptions {
   shape: FrameShape;
-  /** The room around the recorded area that the outline is drawn in, in CSS px. */
   margin: number;
-  /** Whether the window is left out of the recording, so it may draw on the area itself. */
   protected: boolean;
 }
 

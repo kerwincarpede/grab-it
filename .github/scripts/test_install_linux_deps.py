@@ -1,5 +1,3 @@
-"""Exercise mirror fallback without changing this machine's package manager."""
-
 import subprocess
 import tempfile
 import unittest

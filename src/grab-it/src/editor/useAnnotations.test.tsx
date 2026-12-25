@@ -11,16 +11,11 @@ import { mockCommands } from "../test/mockCommands";
 const step: Shape = { id: "s1", type: "step", color: "#e5484d", x: 10, y: 10, radius: 16 };
 const rect: Shape = { id: "r1", type: "rect", color: "#0090ff", strokeWidth: 4, x: 1, y: 2, width: 30, height: 40 };
 
-/**
- * Mocks the editor commands inside an `editor-1` window; returns every
- * sidecar written. `calls` records each write and window destroy in order.
- */
 function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = []): Annotations[] {
   const saved: Annotations[] = [];
   mockWindows("editor-1");
   mockCommands(
     {
-      // Any JSON the sidecar might hold, including ones the editor must reject.
       editor_info: () => ({ path: "/p/originals/shot.png", fileName: "shot.png", annotations: annotations as Value, scaleFactor: null, pointer: null, hasNewer: false, hasOlder: false }),
       editor_save_annotations: (payload) => {
         saved.push(JSON.parse(JSON.stringify(payload.annotations)));
@@ -108,7 +103,6 @@ describe("useAnnotations", () => {
     const saved = mockEditor(undefined, calls);
     const { result } = await loaded();
     act(() => result.current.commit(addShape(result.current.doc, rect)));
-    // Closed well inside the autosave delay: the close itself must write.
     await act(() => emit("tauri://close-requested"));
     await waitFor(() => expect(calls).toEqual(["save", "destroy"]), { timeout: AUTOSAVE_DELAY_MS / 2 });
     expect(last(saved)).toEqual({ version: 1, shapes: [step, rect], crop: null });

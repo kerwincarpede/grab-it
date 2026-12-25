@@ -55,7 +55,6 @@ describe("flatten", () => {
   });
 
   it("exports the crop as it shows once rotated", () => {
-    // A 400×300 capture turned right shows 300×400; the crop turns with it.
     expect(
       exportArea({ x: 10, y: 20, width: 100, height: 50 }, { width: 400, height: 300 }, { scale: 1, x: 0, y: 0 }, { rotation: 90, flipX: false, flipY: false }),
     ).toEqual({ x: 230, y: 10, width: 50, height: 100, pixelRatio: 1 });
@@ -65,7 +64,6 @@ describe("flatten", () => {
   });
 
   it("exports a canvas grown past the capture by added images", () => {
-    // A 400×300 capture with images above-left and to the right of it.
     const canvas = canvasBounds({ width: 400, height: 300 }, [
       { id: "l", type: "image", src: "left.png", x: -50, y: -20, width: 60, height: 40 },
       { id: "r", type: "image", src: "right.png", x: 400, y: 0, width: 400, height: 300 },
@@ -89,7 +87,6 @@ describe("flatten", () => {
       height: 300,
       pixelRatio: 1,
     });
-    // A crop still wins, and a turned canvas turns about the capture.
     expect(exportArea({ x: 0, y: 0, width: 10, height: 10 }, { width: 400, height: 300 }, { scale: 1, x: 0, y: 0 }, undefined, canvas)).toMatchObject({
       width: 10,
       height: 10,
@@ -109,13 +106,11 @@ describe("flatten", () => {
     expect(reachesPast({ x: 0, y: 0, width: 400, height: 300 }, capture)).toBe(false);
     expect(reachesPast({ x: 0, y: 0, width: 600, height: 300 }, capture)).toBe(true);
     expect(reachesPast({ x: -1, y: 0, width: 100, height: 100 }, capture)).toBe(true);
-    // Turned, the capture shows 300×400.
     expect(reachesPast({ x: 0, y: 0, width: 300, height: 400 }, capture, { rotation: 90, flipX: false, flipY: false })).toBe(false);
     expect(reachesPast({ x: 0, y: 0, width: 400, height: 300 }, capture, { rotation: 90, flipX: false, flipY: false })).toBe(true);
   });
 
   it("makes the shadow's silhouette from the content's own alpha", () => {
-    // A 4×1 strip: opaque, half see-through, clear (an image's transparent margin), opaque.
     const alpha = [1, 0.5, 0, 1];
     const pixels = new WeakMap<object, { alpha: number[]; color: string[] }>();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
@@ -136,7 +131,6 @@ describe("flatten", () => {
             own.color[x] = "content";
           });
         },
-        // Only `source-in` is used: the colour, kept to what is already there.
         fillRect: () => {
           if (ctx.globalCompositeOperation !== "source-in") throw new Error("the plate must keep the content's alpha");
           own.color = own.color.map((_, x) => (own.alpha[x] > 0 ? ctx.fillStyle : ""));
@@ -148,7 +142,6 @@ describe("flatten", () => {
       const plate = shadowPlate({ alpha } as unknown as CanvasImageSource, { width: 4, height: 1 }, 0);
       expect(plate).not.toBeNull();
       const drawn = pixels.get(plate as HTMLCanvasElement);
-      // Black only where there are pixels, and only as solid as they are: nothing under the clear margin.
       expect(drawn?.alpha).toEqual([1, 0.5, 0, 1]);
       expect(drawn?.color).toEqual(["#000000", "#000000", "", "#000000"]);
     } finally {
@@ -159,7 +152,6 @@ describe("flatten", () => {
   it("blurs only the part of the area over the capture", () => {
     expect(blurArea({ x: -100, y: 0, width: 900, height: 300 }, { width: 400, height: 300 })).toEqual({ x: 0, y: 0, width: 400, height: 300 });
     expect(blurArea({ x: 300, y: 50, width: 400, height: 100 }, { width: 400, height: 300 })).toEqual({ x: 300, y: 50, width: 100, height: 100 });
-    // An area all past the capture blurs the whole capture.
     expect(blurArea({ x: 500, y: 0, width: 100, height: 100 }, { width: 400, height: 300 })).toEqual({ x: 0, y: 0, width: 400, height: 300 });
   });
 
@@ -177,7 +169,6 @@ describe("flatten", () => {
     expect(exportTarget("/tmp/a.TIFF")).toEqual({ path: "/tmp/a.TIFF", format: "tiff" });
     expect(exportTarget("/tmp/a.bmp")).toEqual({ path: "/tmp/a.bmp", format: "bmp" });
     expect(exportTarget("/tmp/a.Pdf")).toEqual({ path: "/tmp/a.Pdf", format: "pdf" });
-    // An unknown ending is kept and saved as PNG.
     expect(exportTarget("/tmp/a.heic")).toEqual({ path: "/tmp/a.heic.png", format: "png" });
   });
 
@@ -216,7 +207,6 @@ describe("backdrop", () => {
   it("casts a shadow only when asked, scaled to the capture", () => {
     expect(backdropLayout(size, { ...backdrop, shadow: false }).shadow).toBeNull();
     expect(backdropLayout(size, backdrop).shadow).toEqual({ blur: 18, offsetY: 6, opacity: 0.35 });
-    // Small captures still get a visible shadow.
     expect(backdropLayout({ width: 40, height: 40 }, backdrop).shadow?.blur).toBe(12);
   });
 
@@ -232,7 +222,6 @@ describe("backdrop", () => {
     expect(sameBackdrop(backdrop, { ...backdrop, padding: 65 })).toBe(false);
     expect(sameBackdrop(null, undefined)).toBe(true);
     expect(sameBackdrop(backdrop, null)).toBe(false);
-    // A missing balance is balance off.
     expect(sameBackdrop(backdrop, { ...backdrop, balance: false })).toBe(true);
     expect(sameBackdrop(backdrop, { ...backdrop, balance: true })).toBe(false);
   });
@@ -245,9 +234,7 @@ describe("backdrop shape", () => {
   it("turns the corner radius from points into pixels with the scale factor", () => {
     expect(backdropLayout(size, backdrop, 2).radius).toBe(72);
     expect(backdropLayout(size, backdrop, 1).radius).toBe(36);
-    // Points × scale still never passes half the shorter side.
     expect(backdropLayout({ width: 100, height: 100 }, { ...backdrop, radius: 80 }, 2).radius).toBe(50);
-    // A nonsense scale counts as 1.
     expect(backdropLayout(size, backdrop, 0).radius).toBe(36);
     expect(backdropLayout(size, backdrop, Number.NaN).radius).toBe(36);
   });
@@ -259,14 +246,11 @@ describe("backdrop shape", () => {
   });
 
   it("pads one axis further to reach the aspect ratio, keeping the capture centred", () => {
-    // 528×428 padded evenly.
     expect(backdropLayout(size, { ...backdrop, aspect: "auto" })).toMatchObject({ width: 528, height: 428, x: 64, y: 64 });
     expect(backdropLayout(size, { ...backdrop, aspect: "16:9" })).toMatchObject({ width: 761, height: 428, x: 181, y: 64 });
     expect(backdropLayout(size, { ...backdrop, aspect: "4:3" })).toMatchObject({ width: 571, height: 428, x: 86, y: 64 });
     expect(backdropLayout(size, { ...backdrop, aspect: "1:1" })).toMatchObject({ width: 528, height: 528, x: 64, y: 114 });
-    // 9:16, for phones, grows a landscape capture downwards.
     expect(backdropLayout(size, { ...backdrop, aspect: "9:16" })).toMatchObject({ width: 528, height: 939, x: 64, y: 320 });
-    // A tall capture grows sideways for 16:9, a wide one grows downwards for 1:1.
     expect(backdropLayout({ width: 100, height: 400 }, { ...backdrop, padding: 0, aspect: "16:9" })).toMatchObject({ width: 711, height: 400, x: 306, y: 0 });
     expect(backdropLayout({ width: 400, height: 100 }, { ...backdrop, padding: 0, aspect: "1:1" })).toMatchObject({ width: 400, height: 400, x: 0, y: 150 });
   });
@@ -281,7 +265,6 @@ describe("backdrop shape", () => {
     expect(backdropLayout(size, { ...backdrop, shadowSize: 100 }).shadow).toEqual({ blur: 36, offsetY: 12, opacity: 0.35 });
     expect(backdropLayout(size, { ...backdrop, shadowSize: 0 }).shadow).toEqual({ blur: 0, offsetY: 0, opacity: 0.35 });
     expect(backdropLayout(size, { ...backdrop, shadowStrength: 80 }).shadow?.opacity).toBe(0.8);
-    // No strength is no shadow.
     expect(backdropLayout(size, { ...backdrop, shadowStrength: 0 }).shadow).toBeNull();
     expect(backdropLayout(size, { ...backdrop, shadow: false, shadowSize: 80 }).shadow).toBeNull();
   });
@@ -321,7 +304,6 @@ describe("backdrop fills", () => {
     expect(line.start.y).toBeCloseTo(50);
     expect(line.end.x).toBeCloseTo(200);
     expect(line.end.y).toBeCloseTo(50);
-    // Without its own colours, the default gradient.
     expect(backdropPaint({ ...base, fill: "custom" }, size)[0]).toMatchObject({ stops: [0, "#4c8dff", 1, "#ff6ac1"] });
   });
 
@@ -333,7 +315,6 @@ describe("backdrop fills", () => {
     const toTop = angleLine(0, 200, 100);
     expect(toTop.start.y).toBeCloseTo(100);
     expect(toTop.end.y).toBeCloseTo(0);
-    // Diagonals reach past the corners so the end colours land on them.
     const diagonal = angleLine(45, 100, 100);
     expect(diagonal.end.x - diagonal.start.x).toBeCloseTo(100);
   });
@@ -343,7 +324,6 @@ describe("backdrop fills", () => {
       Object.fromEntries(Object.entries(rect).map(([key, value]) => [key, Math.round(value * 1000) / 1000]));
     expect(rounded(coverCrop({ x: 0, y: 0, width: 400, height: 300 }, { width: 160, height: 90 }))).toEqual({ x: 0, y: 37.5, width: 400, height: 225 });
     expect(rounded(coverCrop({ x: 0, y: 0, width: 400, height: 300 }, { width: 100, height: 100 }))).toEqual({ x: 50, y: 0, width: 300, height: 300 });
-    // A crop of the capture is covered from within the crop.
     expect(rounded(coverCrop({ x: 10, y: 20, width: 100, height: 100 }, { width: 200, height: 100 }))).toEqual({ x: 10, y: 45, width: 100, height: 50 });
   });
 
@@ -352,12 +332,10 @@ describe("backdrop fills", () => {
     expect(geometry.crop).toEqual({ x: geometry.blur * 2, y: geometry.blur * 2, width: BLURRED_SIZE, height: 160 });
     expect(geometry.canvas).toEqual({ width: BLURRED_SIZE + geometry.blur * 4, height: 160 + geometry.blur * 4 });
     expect(geometry.blur).toBe(16);
-    // Small outputs are not enlarged.
     expect(blurredGeometry({ width: 100, height: 50 }).crop).toMatchObject({ width: 100, height: 50 });
   });
 });
 
-/** A 2D context that records what is drawn. */
 function recordingContext() {
   const calls: unknown[][] = [];
   const gradient = (kind: string, args: unknown[]) => {
@@ -413,10 +391,8 @@ describe("backdrop compose", () => {
   it("casts the shadow from what has pixels only, leaving the clear parts clear", () => {
     const { canvas, calls } = compose({ fill: "transparent", padding: 20, radius: 10, shadow: true }, { clear: true });
     const shift = shadowShift(400, 18);
-    // No solid plate the size of the canvas: a silhouette of the source, filled black inside its own alpha.
     expect(calls.filter((call) => call[0] === "fill")).toEqual([]);
     expect(calls).toContainEqual(["fillRect", "#000000", 0, 0, 400, 300]);
-    // The silhouette is drawn out of sight, past its own shadow, then the source itself.
     expect(calls.filter((call) => call[0] === "drawImage")).toEqual([
       ["drawImage", 0, 0, 400, 300],
       ["drawImage", 20 - shift, 20],
@@ -436,14 +412,12 @@ describe("backdrop compose", () => {
     const { calls } = compose({ fill: "mesh-bloom", padding: 50, radius: 0, shadow: false });
     const radial = calls.filter((call) => call[0] === "radial");
     expect(radial).toHaveLength(3);
-    // Centre (0, 0), from nothing out to 90% of the longer side (500px).
     expect(radial[0]).toEqual(["radial", 0, 0, 0, 0, 0, 450, [0, "#ffd36e", 1, "#ffd36e00"]]);
   });
 
   it("covers the output with the picked image", () => {
     const image = { width: 1000, height: 1000 } as HTMLImageElement;
     const { calls } = compose({ fill: "image", image: "/a.png", padding: 50, radius: 0, shadow: false }, { image });
-    // 500×400 output: the square image's middle 1000×800.
     expect(calls).toContainEqual(["drawImage", 0, 100, 1000, 800, 0, 0, 500, 400]);
   });
 
@@ -452,7 +426,6 @@ describe("backdrop compose", () => {
     const { calls } = compose({ fill: "blur", padding: 50, radius: 0, shadow: false }, { capture: { image: capture, area: { x: 0, y: 0, width: 400, height: 300 } } });
     const geometry = blurredGeometry({ width: 500, height: 400 });
     const { crop } = geometry;
-    // The blurred canvas's middle, stretched over the whole output.
     expect(calls).toContainEqual(["drawImage", crop.x, crop.y, crop.width, crop.height, 0, 0, 500, 400]);
   });
 
@@ -467,7 +440,6 @@ describe("backdrop compose", () => {
   });
 });
 
-/** Mounts an annotation on a real Konva layer with a recording 2D context. */
 function drawnShape(shape: Shape) {
   const noop = () => undefined;
   const calls: unknown[][] = [];
@@ -544,7 +516,6 @@ describe("arrows in exports", () => {
   it("paints the curve through the tip with its filled head pointing along the end tangent", () => {
     const calls = drawArrow({ ...arrow, control: [220, 50] });
     expect(calls).toContainEqual(["quadraticCurveTo", 220, 50, 220, 110]);
-    // This curve ends pointing straight down, with the horizontal head base above it.
     expect(calls).toContainEqual(["moveTo", 211, 92]);
     expect(calls).toContainEqual(["lineTo", 229, 92]);
     expect(calls).toContainEqual(["fill", arrow.color]);
@@ -554,7 +525,6 @@ describe("arrows in exports", () => {
 describe("oriented and resized export", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  /** Flattens a fake layer; returns what it was asked to render and the size encoded. */
   async function run(doc: Parameters<typeof flatten>[1], format: "png" | "jpg" = "png", options: Parameters<typeof flatten>[5] = {}) {
     const { ctx, calls } = recordingContext();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
@@ -589,7 +559,6 @@ describe("oriented and resized export", () => {
       { crop: null, rotation: 270, scale: 0.5, backdrop: { fill: "#ffffff", padding: 50, radius: 0, shadow: false } },
       "jpg",
     );
-    // 300×400 turned, 400×500 framed, halved.
     expect(encoded).toEqual([{ width: 200, height: 250, mime: "image/jpeg" }]);
     expect(calls).toContainEqual(["drawImage", 0, 0, 200, 250]);
   });
@@ -607,7 +576,6 @@ describe("oriented and resized export", () => {
     expect(plain.encoded).toEqual([{ width: 800, height: 300, mime: "image/png" }]);
     const framed = await run({ crop: null, backdrop: { fill: "#ffffff", padding: 20, radius: 0, shadow: true } }, "png", { canvas });
     expect(framed.encoded).toEqual([{ width: 840, height: 340, mime: "image/png" }]);
-    // The shadow follows the content's silhouette, not a solid plate over the clear parts.
     expect(framed.calls).toContainEqual(["drawImage", 20 - shadowShift(800, 18), 20]);
     expect(framed.calls.filter((call) => call[0] === "fill")).toEqual([]);
   });
@@ -640,7 +608,6 @@ describe("oriented and resized export", () => {
 
 type RGBA = [number, number, number, number];
 
-/** A `width`×`height` image of `background`, with each of `boxes` painted over it. */
 function pixels(width: number, height: number, background: RGBA, boxes: { x: number; y: number; width: number; height: number; color: RGBA }[] = []): ImageData {
   const data = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i++) data.set(background, i * 4);
@@ -675,7 +642,6 @@ describe("plain borders", () => {
   });
 
   it("measures each edge against its own colour", () => {
-    // A grey band down the left, white elsewhere.
     const image = pixels(10, 8, WHITE, [
       { x: 0, y: 0, width: 3, height: 8, color: [128, 128, 128, 255] },
       { x: 4, y: 2, width: 2, height: 2, color: BLACK },
@@ -684,7 +650,6 @@ describe("plain borders", () => {
   });
 
   it("measures the side margins only between the top and bottom borders", () => {
-    // A red title bar across the top would otherwise stop the left margin at column 0.
     const image = pixels(10, 8, WHITE, [
       { x: 0, y: 0, width: 10, height: 2, color: [229, 72, 77, 255] },
       { x: 6, y: 4, width: 2, height: 2, color: BLACK },
@@ -703,10 +668,8 @@ describe("balanced backdrop", () => {
   const size = { width: 400, height: 300 };
 
   it("shifts the capture so its content is centred, keeping the output size", () => {
-    // 80px of empty margin on the right: the left gets 40 more padding, the right 40 less.
     const layout = backdropLayout(size, backdrop, 1, { top: 0, right: 80, bottom: 0, left: 0 });
     expect(layout).toMatchObject({ width: 528, height: 428, x: 104, y: 64 });
-    // Plain border plus padding match: 104 on the left, 24 + 80 on the right.
     expect(layout.width - layout.x - size.width + 80).toBe(layout.x);
     expect(backdropLayout(size, backdrop, 1, { top: 40, right: 0, bottom: 0, left: 60 })).toMatchObject({ width: 528, height: 428, x: 34, y: 44 });
   });
@@ -727,7 +690,6 @@ describe("balanced backdrop", () => {
   });
 
   it("reaches the aspect ratio after balancing, keeping the balance", () => {
-    // As the even 16:9 layout (x 181), shifted by the same 40px.
     expect(backdropLayout(size, { ...backdrop, aspect: "16:9" }, 1, { top: 0, right: 80, bottom: 0, left: 0 })).toMatchObject({
       width: 761,
       height: 428,
@@ -788,10 +750,6 @@ describe("magnify lenses in exports", () => {
   });
 });
 
-/**
- * Stamps are drawn on the same layer copy and export flatten, turned about
- * their centre: what is exported is what shows.
- */
 describe("rotated stamps in exports", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -801,7 +759,6 @@ describe("rotated stamps in exports", () => {
     try {
       expect(node?.rotation()).toBe(45);
       expect(node?.position()).toEqual({ x: 100, y: 80 });
-      // The 48px square turned 45° covers 48√2 each way, still centred on 100, 80.
       const box = node!.getClientRect({ skipStroke: true });
       expect(box.width).toBeCloseTo(48 * Math.SQRT2, 1);
       expect(box.height).toBeCloseTo(48 * Math.SQRT2, 1);

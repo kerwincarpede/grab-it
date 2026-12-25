@@ -1,29 +1,30 @@
 # Frontend standards
 
-These apply to `src/grab-it/src/`: React, TypeScript (strict) and Vite.
+These apply to `src/grab-it/src/`: React, strict TypeScript and Vite.
 
 ## Structure
 
-- Every window is a route in `routes.ts` and has its own folder: `library/`, `editor/`, `pin/` and so on. A window's component, its `api.ts`, its CSS and its tests stay in that folder.
+- Every window is a route in `routes.ts` with its own folder (`library/`, `editor/`, `pin/`) that holds its component, `api.ts`, CSS and tests.
 - `src/app/` holds what more than one window shares. Move code there only when a second window needs it.
 - Put pure logic (geometry, history, parsing) in its own `.ts` module with its own tests, apart from the component.
 
 ## Talking to Rust
 
 - Only a folder's `api.ts` calls `invoke`. Components call the typed functions it exports.
-- The types of the commands and of what they send and receive are generated from Rust into `src/app/bindings.ts` by `npm run bindings`. Never edit that file; change the Rust and regenerate it. Byte commands (`BYTE_COMMANDS` in `src-tauri/src/lib.rs`) are not in it and are typed by hand as `ArrayBuffer`.
-- An interface that still mirrors a Rust struct by hand says so: `/** Mirrors \`PinInfo\` in src-tauri/src/pin.rs. */`. Change both sides in the same PR.
-- Command names are the Rust function names (`pin_zoom`). Argument keys are camelCase, as Tauri expects.
+- Command types are generated into `src/app/bindings.ts`. Never edit that file; change the Rust and run `npm run bindings`. Byte commands are not in it and are typed by hand as `ArrayBuffer`.
+- An interface that still mirrors a Rust struct by hand keeps the struct's name. Change both sides in the same PR.
+- Command names are the Rust function names (`pin_zoom`), and argument keys are camelCase.
 
 ## Styling
 
-- Colours come from the tokens in `App.css` (`--bg`, `--text`, `--accent` and so on). Those tokens are redefined for dark mode. Never hard-code a colour that has a token, and check new UI in both light and dark.
-- Each window's stylesheet builds on the shared tokens. It does not redefine them.
-- Anything that follows the pointer is moved with `transform` and has no transition. Under `prefers-reduced-motion`, use `transition: none`. See the overlay notes in [development.md](../development.md).
+- Colours come from the tokens in `App.css` (`--bg`, `--text`, `--accent`), which are redefined for dark mode. Never hard-code a colour that has a token, and check new UI in light and dark.
+- A window's stylesheet uses the shared tokens and does not redefine them.
+- Move anything that follows the pointer with `transform`, and give it no transition. For `prefers-reduced-motion`, use `transition: none`, because even a 0.01 ms transition paints a frame late.
 
 ## Tests
 
-- Vitest with Testing Library. Test files sit beside the code as `*.test.ts(x)`.
-- Fake the backend with `mockCommands` from `src/test/mockCommands.ts`, which wraps `mockIPC` and types each handler's arguments and result by Rust command name, so a mock of the wrong shape fails `tsc`. It returns the calls the page made; assert on the commands and payloads the page sends. `src/test/setup.ts` clears mocks after each test.
+- Vitest with Testing Library, in `*.test.ts(x)` files beside the code.
+- Fake the backend with `mockCommands` (`src/test/mockCommands.ts`), which types each handler by its Rust command. Assert on the commands and payloads the page sends.
 - Test what a user does and sees (role, label, text), not component internals.
-- `npm run lint` runs ESLint and `tsc --noEmit`. Both must pass with no `any` or disabled rules left behind.
+- `npm run lint` must pass with no `any` and no disabled rules.
+- An empty `catch` is allowed only where failure is expected and harmless.

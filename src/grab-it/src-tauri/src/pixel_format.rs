@@ -1,34 +1,14 @@
-//! Pixel layouts and fast native-to-YUV conversion for MP4 video recording.
-//!
-//! Screen capture APIs deliver BGRA on macOS (`AVCaptureScreenInput`), Windows
-//! (DXGI desktop duplication / GDI) and most Linux X11 displays, while H.264
-//! encoders take `yuv420p` (`libx264`, `libopenh264`, `h264_videotoolbox`,
-//! `h264_nvenc`, `h264_amf`, `h264_mf`) or `nv12` (`h264_qsv`, `h264_vaapi`).
-//!
-//! Keeping captured frames in their native [`ColorOrder`] skips the CPU
-//! BGRA→RGBA channel swap, and converting + downscaling directly into the
-//! encoder's 4:2:0 YUV layout before writing to ffmpeg's pipe cuts pipe
-//! bandwidth by 2.67× at 1080p and 10.7× at 4K (3840×2160 → 1920×1080) while
-//! avoiding ffmpeg's software `swscale` pass.
-
 use image::RgbaImage;
 use rayon::prelude::*;
 
-/// Pixel layout of raw video frame bytes piped to or from ffmpeg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
-    /// 4 bytes per pixel: R, G, B, A.
     Rgba,
-    /// 4:2:0 semi-planar YUV (12 bits/pixel): W×H luma plane followed by an
-    /// interleaved U,V chroma plane of W×(H/2) bytes, BT.601 limited range.
     Nv12,
-    /// 4:2:0 planar YUV (12 bits/pixel): W×H Y plane, (W/2)×(H/2) U plane,
-    /// and (W/2)×(H/2) V plane, BT.601 limited range.
     Yuv420p,
 }
 
 impl PixelFormat {
-    /// ffmpeg's `-pix_fmt` name for this layout.
     pub const fn ffmpeg_name(self) -> &'static str {
         match self {
             Self::Rgba => "rgba",
@@ -37,7 +17,6 @@ impl PixelFormat {
         }
     }
 
-    /// Exact byte length of one packed frame of `width` × `height`.
     pub const fn frame_bytes(self, width: u32, height: u32) -> usize {
         let w = width as usize;
         let h = height as usize;
@@ -52,17 +31,13 @@ impl PixelFormat {
     }
 }
 
-/// Channel ordering of a packed 4-byte-per-pixel captured frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorOrder {
-    /// Bytes `[R, G, B, A]`.
     Rgba,
-    /// Bytes `[B, G, R, A]` (or `[B, G, R, X]` on X11 / GDI).
     Bgra,
 }
 
 impl ColorOrder {
-    /// Byte indices `(r, g, b)` within a 4-byte pixel.
     #[inline(always)]
     pub const fn rgb_indices(self) -> (usize, usize, usize) {
         match self {
@@ -71,7 +46,6 @@ impl ColorOrder {
         }
     }
 
-    /// Reorders an `[r, g, b]` colour into this layout's first three bytes.
     #[inline(always)]
     pub const fn arrange(self, rgb: [u8; 3]) -> [u8; 3] {
         match self {
@@ -81,7 +55,6 @@ impl ColorOrder {
     }
 }
 
-/// One captured frame in its native 32-bit pixel layout (RGBA or BGRA).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeFrame {
     pub width: u32,
@@ -91,8 +64,6 @@ pub struct NativeFrame {
 }
 
 impl NativeFrame {
-    /// Creates a frame from tightly packed 32-bit pixel bytes. Returns `None`
-    /// when `data.len()` does not match `width × height × 4`.
     pub fn from_raw(width: u32, height: u32, order: ColorOrder, data: Vec<u8>) -> Option<Self> {
         let expected = (width as usize)
             .checked_mul(height as usize)?
@@ -105,7 +76,6 @@ impl NativeFrame {
         })
     }
 
-    /// Wraps an [`RgbaImage`] with zero copies.
     pub fn from_rgba(image: RgbaImage) -> Self {
         let (width, height) = image.dimensions();
         Self {
@@ -116,12 +86,10 @@ impl NativeFrame {
         }
     }
 
-    /// The frame's `(width, height)` in pixels.
     pub const fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
-    /// Converts into an opaque [`RgbaImage`]. Zero-copy when already RGBA.
     pub fn into_rgba(mut self) -> RgbaImage {
         if self.order == ColorOrder::Bgra {
             for pixel in self.data.as_chunks_mut::<4>().0 {
@@ -134,15 +102,11 @@ impl NativeFrame {
     }
 }
 
-/// BT.601 limited-range luma (`Y` in `16..=235`) from 8-bit `R, G, B`.
-/// Exact integer formula matching libyuv / ffmpeg default `swscale` RGB→YUV.
 #[inline(always)]
 fn rgb_to_y(r: i32, g: i32, b: i32) -> u8 {
     (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
 }
 
-/// BT.601 limited-range chroma (`U`, `V` in `16..=240`) from 8-bit `R, G, B`.
-/// Neutral greys (`r == g == b`) produce exact `(128, 128)`.
 #[inline(always)]
 fn rgb_to_uv(r: i32, g: i32, b: i32) -> (u8, u8) {
     let u = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
@@ -150,23 +114,14 @@ fn rgb_to_uv(r: i32, g: i32, b: i32) -> (u8, u8) {
     (u, v)
 }
 
-/// Resampling strategy chosen once per recording for [`FrameConverter`].
 enum ScalePlan {
-    /// Exact 1:1 (or trimming a single odd trailing column/row when `in_w <= out_w + 1`
-    /// and `in_h <= out_h + 1`, with `in_w >= out_w && in_h >= out_h`).
     Direct,
-    /// Exact 2×2 box downscale (`in_w == out_w * 2 && in_h == out_h * 2`),
-    /// such as 4K (3840×2160) → 1080p (1920×1080), fused directly into YUV.
     Box2x,
-    /// Area box average for >2× downscales (such as 5K 5120×2880 → 1080p),
-    /// preventing text shimmering on thin strokes.
     Area {
         x_spans: Vec<(usize, usize)>,
         y_spans: Vec<(usize, usize)>,
         scaled: Vec<u8>,
     },
-    /// Precomputed fixed-point bilinear resize for 1×–2× downscales (such as
-    /// 2560×1440 → 1920×1080) or tiny odd upscales (1×1 → 2×2).
     Bilinear {
         x_map: Vec<(usize, usize, u32)>,
         y_map: Vec<(usize, usize, u32)>,
@@ -174,9 +129,6 @@ enum ScalePlan {
     },
 }
 
-/// Converts captured [`NativeFrame`]s directly into the target video size and
-/// encoder 4:2:0 pixel format (`yuv420p` or `nv12`), reusing its scratch
-/// buffers so recording allocates nothing per frame.
 pub struct FrameConverter {
     in_size: (u32, u32),
     out_size: (u32, u32),
@@ -185,8 +137,6 @@ pub struct FrameConverter {
 }
 
 impl FrameConverter {
-    /// Builds a converter from `in_size` to even `out_size` in `target`
-    /// (`PixelFormat::Yuv420p` or `PixelFormat::Nv12`).
     pub fn new(in_size: (u32, u32), out_size: (u32, u32), target: PixelFormat) -> Self {
         debug_assert!(
             matches!(target, PixelFormat::Yuv420p | PixelFormat::Nv12),
@@ -208,13 +158,10 @@ impl FrameConverter {
         }
     }
 
-    /// Output byte length required for the buffer passed to [`Self::convert`].
     pub const fn output_bytes(&self) -> usize {
         self.target.frame_bytes(self.out_size.0, self.out_size.1)
     }
 
-    /// Converts `frame` (which must have dimensions `self.in_size`) into `out`
-    /// (resized if needed to [`Self::output_bytes`]).
     pub fn convert(&mut self, frame: &NativeFrame, out: &mut Vec<u8>) {
         debug_assert_eq!(frame.dimensions(), self.in_size);
         let needed = self.output_bytes();
@@ -359,8 +306,6 @@ fn build_scale_plan(in_size: (u32, u32), out_size: (u32, u32)) -> ScalePlan {
     }
 }
 
-/// Direct 1:1 conversion from packed 32-bit BGRA/RGBA to YUV420p or NV12.
-/// Monomorphised on `BGRA` and `NV12` so the inner loop has zero branches.
 fn convert_1to1(
     src: &[u8],
     src_stride: usize,
@@ -387,10 +332,6 @@ fn convert_1to1(
     }
 }
 
-/// Runs `row` once for each pair of output luma rows and the chroma row they
-/// share, in parallel: `row(cy, y_top, y_bottom, chroma_a, chroma_b)`, where
-/// `chroma_a` is the interleaved UV row for NV12 (`chroma_b` empty), or the U
-/// row with `chroma_b` the V row for YUV420p.
 fn for_each_chroma_row<const NV12: bool>(
     out: &mut [u8],
     width: usize,
@@ -421,7 +362,6 @@ fn for_each_chroma_row<const NV12: bool>(
     }
 }
 
-/// Writes one chroma sample from the average `(r, g, b)` of its 2×2 block.
 #[inline(always)]
 fn put_chroma<const NV12: bool>(cx: usize, rgb: (i32, i32, i32), c0: &mut [u8], c1: &mut [u8]) {
     let (u, v) = rgb_to_uv(rgb.0, rgb.1, rgb.2);
@@ -434,7 +374,6 @@ fn put_chroma<const NV12: bool>(cx: usize, rgb: (i32, i32, i32), c0: &mut [u8], 
     }
 }
 
-/// The `(r, g, b)` of the pixel at byte `at` of `row`.
 #[inline(always)]
 fn rgb_at<const BGRA: bool>(row: &[u8], at: usize) -> (i32, i32, i32) {
     let (r, b) = if BGRA { (at + 2, at) } else { (at, at + 2) };
@@ -474,8 +413,6 @@ fn convert_1to1_impl<const BGRA: bool, const NV12: bool>(
     });
 }
 
-/// Fused 2×2 box downscale + BGRA/RGBA → YUV420p/NV12 in a single pass.
-/// Handles 4K (3840×2160) → 1080p (1920×1080) with zero intermediate buffers.
 fn convert_2x_box(
     src: &[u8],
     in_width: usize,
@@ -502,7 +439,6 @@ fn convert_2x_box(
     }
 }
 
-/// Sums the 2×2 block of source pixels whose top-left is byte `at` of `top`.
 #[inline(always)]
 fn sum_2x2<const BGRA: bool>(top: &[u8], bottom: &[u8], at: usize) -> (i32, i32, i32) {
     let a = rgb_at::<BGRA>(top, at);
@@ -554,7 +490,6 @@ fn convert_2x_box_impl<const BGRA: bool, const NV12: bool>(
     });
 }
 
-/// Box-averages each `(x0..x1) × (y0..y1)` source tile in native byte order.
 fn scale_area(
     src: &[u8],
     in_width: usize,
@@ -592,7 +527,6 @@ fn scale_area(
         });
 }
 
-/// Fixed-point bilinear scaler in native byte order (works identically for RGBA and BGRA).
 fn scale_bilinear(
     src: &[u8],
     in_width: usize,
@@ -666,13 +600,11 @@ mod tests {
         assert_eq!(wrapped.order, ColorOrder::Rgba);
         assert_eq!(wrapped.into_rgba(), src);
 
-        // Wrong buffer length is refused.
         assert!(NativeFrame::from_raw(2, 2, ColorOrder::Bgra, vec![0; 12]).is_none());
     }
 
     #[test]
     fn bt601_rgb_to_yuv_matches_standard_reference_values() {
-        // Pure black, white, neutral grey, red, green, blue.
         assert_eq!(rgb_to_y(0, 0, 0), 16);
         assert_eq!(rgb_to_uv(0, 0, 0), (128, 128));
         assert_eq!(rgb_to_y(255, 255, 255), 235);
@@ -691,16 +623,14 @@ mod tests {
     #[test]
     fn bgra_and_rgba_produce_identical_yuv420p_and_nv12_planes() {
         let sizes = [
-            ((16, 12), (16, 12)), // Direct 1:1
-            ((17, 13), (16, 12)), // Odd trim direct
-            ((32, 24), (16, 12)), // Fused 2x box (4K -> 1080p path)
-            ((48, 36), (16, 12)), // Area >2x (5K -> 1080p path)
-            ((24, 18), (16, 12)), // Bilinear 1.5x (1440p -> 1080p path)
-            ((1, 1), (2, 2)),     // Tiny 1x1 -> 2x2
+            ((16, 12), (16, 12)),
+            ((17, 13), (16, 12)),
+            ((32, 24), (16, 12)),
+            ((48, 36), (16, 12)),
+            ((24, 18), (16, 12)),
+            ((1, 1), (2, 2)),
         ];
         for (in_size, out_size) in sizes {
-            // Build a patterned frame with distinct R, G, B channels so swapped
-            // channels would immediately diverge.
             let mut rgba_data = Vec::with_capacity(in_size.0 as usize * in_size.1 as usize * 4);
             let mut bgra_data = Vec::with_capacity(rgba_data.capacity());
             for y in 0..in_size.1 {
@@ -736,8 +666,6 @@ mod tests {
                 "nv12 mismatch for {in_size:?}->{out_size:?}"
             );
 
-            // Y planes must be identical, and NV12 interleaved UV must match
-            // planar U and V from YUV420p byte for byte.
             let y_len = out_size.0 as usize * out_size.1 as usize;
             let uv_len = y_len / 4;
             assert_eq!(&i420_r[..y_len], &nv12_r[..y_len]);
@@ -774,7 +702,6 @@ mod tests {
         }
     }
 
-    /// A frame's pixels as plain `[r, g, b]`, row by row.
     fn patterned_rgb(width: usize, height: usize) -> Vec<[i32; 3]> {
         (0..width * height)
             .map(|i| {
@@ -788,7 +715,6 @@ mod tests {
             .collect()
     }
 
-    /// Naive YUV420p from `pixels` already at the output size.
     fn reference_i420(pixels: &[[i32; 3]], width: usize, height: usize) -> Vec<u8> {
         let mut out: Vec<u8> = pixels.iter().map(|p| rgb_to_y(p[0], p[1], p[2])).collect();
         let (mut u, mut v) = (Vec::new(), Vec::new());
@@ -832,7 +758,6 @@ mod tests {
         .convert(&bgra_frame(&pixels, w as u32, h as u32), &mut out);
         assert_eq!(out, reference_i420(&pixels, w, h));
 
-        // 2× box: each output pixel is the rounded mean of its 2×2 source block.
         let big = patterned_rgb(w * 2, h * 2);
         let halved: Vec<[i32; 3]> = (0..w * h)
             .map(|i| {
@@ -856,8 +781,6 @@ mod tests {
         .convert(&bgra_frame(&big, (w * 2) as u32, (h * 2) as u32), &mut out);
         let expected = reference_i420(&halved, w, h);
         let y_len = w * h;
-        // Luma is exact; chroma averages 16 source pixels at once, so it may
-        // differ from averaging the rounded 2×2 means by one step.
         assert_eq!(out[..y_len], expected[..y_len]);
         for (got, want) in out[y_len..].iter().zip(&expected[y_len..]) {
             assert!(got.abs_diff(*want) <= 1, "{got} vs {want}");

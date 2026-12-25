@@ -1,11 +1,3 @@
-"""Generate the tour animations on the docs site's landing page, one SVG per tour.
-
-Run from the repository root:  python3 docs/assets/tours.py
-
-Writes src/grab-it-docs/src/components/landing/tours/{capture,editor,video,library}.svg.
-Each is a short loop of the real app at work, drawn like the README demo
-(docs/assets/demo.py) and sharing its pieces from docs/assets/animkit.py.
-"""
 import math
 import random
 import sys
@@ -22,17 +14,15 @@ CROSS = ('<path d="M0 -14v10M0 4v10M-14 0h10M4 0h10" stroke="#fff" stroke-width=
          '<path d="M-1 -14v10M-1 4v10M-14 -1h10M4 -1h10" stroke="#000" stroke-opacity=".35" stroke-width="1"/>')
 RED = "#e5484d"
 
-# The dashboard window on the desktop: the README's, a little smaller.
 DK, DX0, DY0 = .92, 45.5, 36
 
 
 def D(x, y):
-    """Dashboard coordinates -> desktop coordinates."""
     return DX0 + (x - 140) * DK, DY0 + (y - 58) * DK
 
 
 DASH_ON_DESK = f'<g transform="translate({DX0} {DY0}) scale({DK}) translate(-140 -58)"><use href="#dash"/></g>'
-DESK_BOX = (*D(140, 58), 684 * DK, 404 * DK)  # x, y, w, h of the window
+DESK_BOX = (*D(140, 58), 684 * DK, 404 * DK)
 
 BASE_DEFS = """
   <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b3a67"/><stop offset="1" stop-color="#7a4b94"/></linearGradient>
@@ -54,7 +44,6 @@ STYLE = """
 
 
 def write(name, A, title, desc, defs="", poster=0.0):
-    """Wrap the animation in its SVG and write it. `poster` is the moment shown when motion is reduced."""
     style = STYLE + f"@media (prefers-reduced-motion:reduce){{*{{animation-delay:-{poster}s!important;animation-play-state:paused!important}}}}\n" + "\n".join(A.css)
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-labelledby="title desc" data-loop="{A.T}" data-poster="{poster}">
 <title id="title">{title}</title>
@@ -73,7 +62,6 @@ def write(name, A, title, desc, defs="", poster=0.0):
 
 
 def cursor(A, points, ease="cubic-bezier(.45,0,.3,1)"):
-    """The pointer's path: (seconds, (x, y), opacity)."""
     A.kf("cur", [(t, f"opacity:{o};{tr(x, y)}") for t, (x, y), o in points], "#cur", ease)
 
 
@@ -94,7 +82,6 @@ def desktop(A, extra=""):
 
 
 def keycaps(A, name, wins, label="Capture &amp; record…  ·  ⌘ ⇧ A on a Mac", cx=360, cy=210):
-    """Ctrl + Alt + PrtSc, popping in and pressed once in each (start, end) window."""
     caps = [("Ctrl", 66), ("Alt", 56), ("PrtSc", 86)]
     gap = 26
     x = -(sum(w for _, w in caps) + gap * (len(caps) - 1)) / 2
@@ -122,7 +109,6 @@ def keycaps(A, name, wins, label="Capture &amp; record…  ·  ⌘ ⇧ A on a Ma
 
 
 def key_badge(A, name, label, x, y, t):
-    """A single key, pressed at time t."""
     w = max(30, text_w(label, 14) + 20)
     A.body.append(f'<g id="{name}"><rect x="{x - w / 2}" y="{y - 18}" width="{w}" height="36" rx="8" fill="#f4f5f8"/>'
                   f'<rect x="{x - w / 2}" y="{y - 18}" width="{w}" height="32" rx="8" fill="#fff"/>'
@@ -136,9 +122,6 @@ TB_SCALE = .72
 
 
 def toolbar(A, wins, states, y=8):
-    """Capture &amp; record…'s toolbar, drawn at TB_SCALE. wins: when it is on screen. states: [(picked mode,
-    chooser_toolbar options, [(start, end)])], one drawing each, shown in its windows. Returns, for each
-    state, every mode's and ratio's (x, width) on the canvas."""
     cx, out, placed = W / 2, [], []
     for i, (picked, options, _) in enumerate(states):
         svg, _, width, places = chooser_toolbar(cx, y, picked, **options)
@@ -173,13 +156,11 @@ def check_icon(x, y, col="#30a46c"):
 
 
 def reset_cover(A, a, fill="#0d1016"):
-    """A cover that hides the jump from the loop's end back to its start."""
     A.body.append(f'<rect id="reset" width="{W}" height="{H}" fill="{fill}"/>')
     A.kf("reset", [(.0, "opacity:1"), (.3, "opacity:0"), (a, "opacity:0"), (A.T, "opacity:1")], "#reset")
 
 
 def qr(x, y, size, seed=5):
-    """A QR-looking code: three finder squares around random modules."""
     random.seed(seed)
     n = 25
     c = size / n
@@ -196,10 +177,8 @@ def qr(x, y, size, seed=5):
     return f'<rect x="{x - 6}" y="{y - 6}" width="{size + 12}" height="{size + 12}" rx="4" fill="#fff"/><g fill="#111">{"".join(cells)}</g>'
 
 
-# ============================================================ 1. capture ======
 def tour_capture():
     A = Anim(17.0)
-    # A beta invite with a QR code, beside the dashboard.
     QX, QY, QS = 548, 238, 92
     invite = f"""<g>
   <rect x="520" y="196" width="168" height="214" rx="10" fill="#000" opacity=".35" filter="url(#shadow)"/>
@@ -218,7 +197,6 @@ def tour_capture():
     A.body.append(f'<rect id="dim" width="{W}" height="{H}" fill="#05070c"/>')
     A.show("#dim", "dim", [(1.3, 4.65), (7.45, 9.65), (11.75, 14.1)], fade=.15, on="opacity:.5")
 
-    # Region: drag around a card, then lock 4:3 around the centre.
     SX, SY, SW, SH = 142, 104, 292, 244
     RH = SW * 3 / 4
     dy = (SH - RH) / 2
@@ -239,10 +217,8 @@ def tour_capture():
     A.show("#hd0", "hd0", [(2.95, 3.55)], fade=.1)
     A.show("#hd1", "hd1", [(3.8, 4.65)], fade=.1)
 
-    # The size and ratios are in the toolbar's middle section while the region is held; 4:3 is clicked there.
     key_badge(A, "enter", "Enter", SX + SW / 2, SY + SH / 2, 4.3)
 
-    # Copy text, here the link inside a QR code.
     TX, TY, TW, TH = QX - 6, QY - 6, QS + 12, QS + 12
     A.body.append(f"""<g id="sel2"><rect x="{TX}" y="{TY}" width="{TW}" height="{TH}" fill="#fff" fill-opacity=".12" stroke="#0090ff" stroke-width="2"/></g>
 <g clip-path="url(#scanclip)"><rect id="scanbar" x="{TX - 50}" y="{TY}" width="50" height="{TH}" fill="url(#scangrad)"/></g>""")
@@ -252,7 +228,6 @@ def tour_capture():
          "#sel2", "ease-in-out")
     A.kf("scanbar", [(8.9, "transform:translateX(0)"), (9.35, f"transform:translateX({TW + 50}px)")], "#scanbar", "ease-in-out")
 
-    # Colour: a loupe over the tallest bar.
     BAR = D(492 + 11, 250)
     loupe = ['<circle r="40" fill="#fff"/>', '<g clip-path="url(#loupeclip)">',
              '<rect x="-40" y="-40" width="80" height="80" fill="#ffffff"/>',
@@ -286,7 +261,6 @@ def tour_capture():
     A.body.append(f'<rect id="flash" width="{W}" height="{H}" fill="#fff"/>')
     A.kf("flash", [(4.6, "opacity:0"), (4.65, "opacity:.9"), (4.9, "opacity:0")], "#flash")
 
-    # Quick Access card for the screenshot.
     qx, qy, qs = 16, 300, .3
     qa = card(qx, qy, 200, 112, f"""
   <g clip-path="url(#qaclip)"><g transform="translate({qx + 12} {qy + 10}) scale({qs})"><g transform="translate({-SX} {-SY - dy:.1f})">
@@ -302,7 +276,6 @@ def tour_capture():
     A.body.append(qa)
     slide_in(A, "qa", 4.8, 6.6)
 
-    # Codes: the link in the QR code.
     tc = card(16, 316, 300, 96, f"""
   {check_icon(36, 338)}
   <text x="52" y="342" class="t b" font-size="12" fill="#f3f4f7">QR code copied</text>
@@ -324,7 +297,6 @@ def tour_capture():
     A.body.append(cc)
     slide_in(A, "ccard", 14.05, 16.4)
 
-    # Pointer and crosshairs.
     A.body.append(f'<g id="xh">{CROSS}</g>')
     A.kf("xh", [(1.8, f"opacity:0;{tr(SX - 40, SY - 30)}"), (1.85, f"opacity:1;{tr(SX - 40, SY - 30)}"), (2.0, f"opacity:1;{tr(SX, SY)}"),
                 (2.9, f"opacity:1;{tr(SX + SW, SY + SH)}"), (3.0, f"opacity:0;{tr(SX + SW, SY + SH)}"),
@@ -345,7 +317,6 @@ def tour_capture():
 
 
 
-# ============================================================= 2. editor ======
 RAIL = ["V", "M", None, "A", "L", "R", "E", "P", None, "T", "N", "H", None, "B", "S", None, "C"]
 RAIL_STEP, RAIL_Y0 = 22, 74
 
@@ -371,7 +342,7 @@ def rail_icon(key, cx, cy):
 
 def tour_editor():
     A = Anim(15.0)
-    SX, SY, SW, SH = 252, 138, 560, 254  # the capture, in dashboard coordinates (the README's)
+    SX, SY, SW, SH = 252, 138, 560, 254
     K = 1.05
     cw, ch = SW * K, SH * K
     CX, CY = 36 + (684 - cw) / 2, 58 + (368 - ch) / 2
@@ -380,7 +351,6 @@ def tour_editor():
     def ed(x, y):
         return CX + (x - SX) * K, CY + (y - SY) * K
 
-    # Rail and top bar, as in the app.
     rail, ys, y = [], {}, RAIL_Y0
     for key in RAIL:
         if key is None:
@@ -441,7 +411,6 @@ def tour_editor():
   <text x="{W - 12}" y="442" class="t" font-size="10.5" fill="#9aa3b2" text-anchor="end">100%</text>
 </g>""")
 
-    # When each tool is picked, by its key.
     picks = [("A", .5), ("R", 1.75), ("N", 2.75), ("H", 3.75), ("B", 4.65), ("S", 5.6), ("T", 6.6)]
     fr, prev = [], ys["V"]
     for key, t in picks:
@@ -452,7 +421,6 @@ def tour_editor():
     for i, (key, t) in enumerate(picks):
         key_badge(A, f"kb{i}", key, 62, ys[key], t)
 
-    # The capture and its annotations, in dashboard coordinates.
     AR0, ARC, AR1 = (468, 168), (548, 196), (566, 312)
     alen = qlen(AR0, ARC, AR1)
     ang = math.atan2(AR1[1] - ARC[1], AR1[0] - ARC[0])
@@ -505,7 +473,6 @@ def tour_editor():
     A.kf("spot", [(5.85, "opacity:0"), (6.2, "opacity:1")], "#spot")
     pop("#note", "note", 6.85, (652, 266), rot=-3)
 
-    # Backdrop: open the panel, pick a gradient, add padding.
     PX, PY = 352, 60
     sw_fills = ["url(#bd)", "url(#bd2)", "url(#bd3)", "url(#bd4)", "url(#bd5)", "#f4f5f8", "#1f2328", "#ffd166"]
     sw = "".join(f'<rect x="{PX + 14 + (i % 4) * 34}" y="{PY + 50 + (i // 4) * 34}" width="28" height="28" rx="7" fill="{f}"/>' for i, f in enumerate(sw_fills))
@@ -544,7 +511,6 @@ def tour_editor():
     A.kf("bdwrap", [(8.2, "opacity:0;transform:scale(.88)"), (8.6, "opacity:1;transform:scale(.96)")], "#bdwrap", "cubic-bezier(.3,1.2,.5,1)")
     A.kf("capshadow", [(8.2, "opacity:0"), (8.6, "opacity:1")], "#capshadow")
 
-    # Copy.
     A.click(*COPY, 10.25)
     A.show("#copybg", "copybg", [(10.2, 10.6)], fade=.1, on="opacity:1;fill:#4c8dff", off="opacity:1;fill:#2a2f39")
     A.show("#sb0", "sb0", [(0, 10.3)], fade=.02)
@@ -572,7 +538,6 @@ def tour_editor():
           poster=7.3)
 
 
-# ============================================================== 3. video =======
 def tour_video():
     A = Anim(19.0)
     desktop(A)
@@ -583,8 +548,6 @@ def tour_video():
     A.body.append(f'<rect id="winhl" x="{wx}" y="{wy}" width="{ww}" height="{wh}" rx="11" fill="#4c8dff" fill-opacity=".14" stroke="#4c8dff" stroke-width="2.5"/>')
     A.show("#winhl", "winhl", [(2.35, 3.25)], fade=.12)
 
-    # Record stays in the Capture &amp; record… toolbar: Region, Window and Screen pick what to record,
-    # its options fill the middle, the countdown takes the Timer's place and the main button is a red Record.
     ic = 'fill="none" stroke="#e6e8ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"'
     rec = {"timer": "3 s", "timer_on": True, "main": "Record"}
     on = {"clicks", "keys"}
@@ -600,7 +563,6 @@ def tour_video():
     mx, mw = placed[3]["main"]
     REC = (mx + mw / 2, 8 + 20 * TB_SCALE)
 
-    # Countdown, then the recording.
     cx, cy = wx + ww / 2, wy + wh / 2
     for i, n in enumerate("321"):
         t = 3.35 + i * .5
@@ -613,7 +575,6 @@ def tour_video():
     A.body.append(f"""<g id="recframe" fill="none" stroke="{RED}">
   <rect x="{wx - 5}" y="{wy - 5}" width="{ww + 10}" height="{wh + 10}" rx="14" stroke-width="1.5" stroke-dasharray="6 4"/></g>""")
     A.show("#recframe", "recframe", [(REC_A - .2, REC_B)], fade=.15)
-    # The webcam bubble: on the screen, so it's in the recording too (dashboard coordinates).
     CAM = (760, 400)
     cam = (f'<circle cx="{CAM[0]}" cy="{CAM[1]}" r="40" fill="#3a4152" stroke="#fff" stroke-width="4"/>'
            f'<clipPath id="camclip"><circle cx="{CAM[0]}" cy="{CAM[1]}" r="38"/></clipPath>'
@@ -655,7 +616,6 @@ def tour_video():
     A.click(*SHIP, 7.05, "#f5a524")
     A.click(*STOP, 7.75)
 
-    # Quick Access card for the recording.
     qx, qy = 16, 300
     qs = 176 / 684
     A.body.append(card(qx, qy, 230, 114, f"""
@@ -672,7 +632,6 @@ def tour_video():
     EDIT = (qx + 38, qy + 92)
     A.click(*EDIT, 8.95)
 
-    # ---- the video editor
     VE_IN = 9.15
     VX, VY, VW = 170, 86, 380
     KV = VW / 684
@@ -777,7 +736,6 @@ def tour_video():
         A.show(f"#vt{i}", f"vt{i}", [(a, b)], fade=.02)
     A.show("#playico", "playico", [(0, PB0), (PB1, A.T)], fade=.02)
     A.show("#pauseico", "pauseico", [(PB0, PB1)], fade=.02)
-    # Follow cursor: the view scales up around the pointer and moves with it.
     A.kf("vzoom", [(z0, f"transform:scale(1);{zoom_origin[0][1]}"), (z0 + .3, "transform:scale(2)"), (z1 - .3, "transform:scale(2)"), (z1, "transform:scale(1)")],
          "#vzoom", "ease-in-out")
     A.kf("vzoomo", zoom_origin, None)
@@ -819,7 +777,6 @@ def tour_video():
           poster=13.0)
 
 
-# ============================================================ 4. library =======
 def tour_library():
     A = Anim(15.0)
     SBW = 150

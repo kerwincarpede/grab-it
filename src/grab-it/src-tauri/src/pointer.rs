@@ -1,17 +1,3 @@
-//! The mouse pointer: where it is and what it looks like, per platform.
-//!
-//! Recordings ask for it every frame (see frames.rs). Captures take one
-//! [`Snapshot`] when the screen is read, and keep it beside the saved
-//! image as a [`CapturedPointer`] in `meta.json`, so the editor can show,
-//! move or hide it; the PNG never has it drawn in.
-//!
-//! - **X11**: XFixes gives the place and the image.
-//! - **Windows**: `GetCursorInfo` gives the place; the image is drawn with
-//!   `DrawIconEx` over black and over white to recover its transparency.
-//! - **macOS**: `CGEvent` gives the place and the system's current
-//!   `NSCursor` the image.
-//! - **Wayland**: nothing; the portal does not hand over the pointer.
-
 use std::io::Cursor;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -22,10 +8,6 @@ use crate::{capture::Rect, pixel_format::ColorOrder};
 
 pub use platform::Pointer;
 
-/// Where a pointer at `position`, in the desktop coordinates monitors are
-/// placed in, lies in a frame of `rect`. `scale` is the monitor image's
-/// pixels per desktop unit: 1 where desktop coordinates are pixels, the
-/// backing scale on macOS, where they are points.
 pub fn pointer_in_frame(
     position: (f64, f64),
     origin: (i32, i32),
@@ -37,24 +19,19 @@ pub fn pointer_in_frame(
     (x - rect.x, y - rect.y)
 }
 
-/// A pointer image: premultiplied ARGB, one `u32` a pixel, as XFixes sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorImage {
     pub width: u32,
     pub height: u32,
-    /// The pixel that points, from the image's top-left corner.
     pub hot: (u32, u32),
     pub argb: Vec<u32>,
 }
 
-/// Exact rounded division by 255 for all `v` in `0..=65025` (`(v + 127) / 255`).
 #[inline]
 pub(crate) fn div255(v: u32) -> u32 {
     (v + 128 + ((v + 128) >> 8)) >> 8
 }
 
-/// Draws `cursor` over `frame` with its hot spot at `pointer`, in frame
-/// pixels, clipping whatever falls outside the frame.
 pub fn draw_cursor(frame: &mut RgbaImage, cursor: &CursorImage, pointer: (i32, i32)) {
     let (width, height) = frame.dimensions();
     draw_cursor_raw(
@@ -67,8 +44,6 @@ pub fn draw_cursor(frame: &mut RgbaImage, cursor: &CursorImage, pointer: (i32, i
     );
 }
 
-/// Draws `cursor` over a packed 32-bit pixel buffer (`RGBA` or `BGRA`) with its
-/// hot spot at `pointer`, clipping whatever falls outside `width` × `height`.
 pub fn draw_cursor_raw(
     pixels: &mut [u8],
     width: u32,
@@ -114,7 +89,6 @@ pub fn draw_cursor_raw(
             let g = (argb >> 8) & 0xff;
             let b = argb & 0xff;
             let inv = 255 - alpha;
-            // Premultiplied: the colour already carries its alpha.
             dst[r_i] = (r + div255(u32::from(dst[r_i]) * inv)).min(255) as u8;
             dst[g_i] = (g + div255(u32::from(dst[g_i]) * inv)).min(255) as u8;
             dst[b_i] = (b + div255(u32::from(dst[b_i]) * inv)).min(255) as u8;
@@ -124,9 +98,6 @@ pub fn draw_cursor_raw(
 }
 
 impl CursorImage {
-    /// The pointer from two drawings of it, one over opaque black and one
-    /// over opaque white: where they differ, the pointer lets the
-    /// background through.
     #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
     pub fn from_backgrounds(black: &RgbaImage, white: &RgbaImage, hot: (u32, u32)) -> Self {
         let (width, height) = black.dimensions();
@@ -138,7 +109,6 @@ impl CursorImage {
                 .unwrap_or(0)
                 .clamp(0, 255) as u32;
             let alpha = 255 - through;
-            // Over black, a premultiplied colour is drawn as it is.
             let [r, g, b, _] = dark.0.map(|value| u32::from(value).min(alpha));
             argb.push(alpha << 24 | r << 16 | g << 8 | b);
         }
@@ -150,7 +120,6 @@ impl CursorImage {
         }
     }
 
-    /// Straight (not premultiplied) RGBA, as a PNG stores it.
     pub fn to_rgba(&self) -> Option<RgbaImage> {
         let mut out = RgbaImage::new(self.width, self.height);
         for (pixel, &argb) in out.pixels_mut().zip(&self.argb) {
@@ -169,7 +138,6 @@ impl CursorImage {
         (self.argb.len() as u64 >= u64::from(self.width) * u64::from(self.height)).then_some(out)
     }
 
-    /// Back from straight RGBA to premultiplied ARGB.
     pub fn from_rgba(image: &RgbaImage, hot: (u32, u32)) -> Self {
         let argb = image
             .pixels()
@@ -188,19 +156,13 @@ impl CursorImage {
     }
 }
 
-/// The pointer at the moment a capture read the screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
-    /// The hot spot, in the desktop coordinates monitors are placed in.
     pub position: (f64, f64),
     pub image: CursorImage,
-    /// The image's pixels per desktop unit: 1 where desktop coordinates
-    /// are pixels, 1 or 2 on macOS, where they are points.
     pub density: f64,
 }
 
-/// Reads the pointer's place and image now. `None` on Wayland, when the
-/// pointer is hidden, or when the platform could not say.
 pub fn snapshot() -> Option<Snapshot> {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
@@ -217,29 +179,19 @@ pub fn snapshot() -> Option<Snapshot> {
     })
 }
 
-/// A capture's pointer as `meta.json` keeps it. Mirrors `CapturedPointer`
-/// in src/editor/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CapturedPointer {
-    /// Where the hot spot is, in the saved image's pixels.
     pub x: i32,
     pub y: i32,
-    /// The pixel that points, from the pointer image's top-left corner.
     pub hot_x: u32,
     pub hot_y: u32,
-    /// The pointer image's size in pixels.
     pub width: u32,
     pub height: u32,
-    /// The pointer image as a base64 PNG.
     pub image: String,
 }
 
 impl Snapshot {
-    /// The pointer in an image of `crop`, where `crop` is in the pixels of
-    /// an image whose top-left corner is the desktop point `origin` and
-    /// which has `density` pixels per desktop unit. `None` when the hot
-    /// spot falls outside `crop`.
     pub fn place(&self, origin: (f64, f64), density: f64, crop: Rect) -> Option<CapturedPointer> {
         if !(density.is_finite() && density > 0.0) {
             return None;
@@ -253,8 +205,6 @@ impl Snapshot {
         }
         let mut rgba = self.image.to_rgba()?;
         let mut hot = self.image.hot;
-        // A pointer drawn at another density than the image (a 1x pointer
-        // over a Retina capture) is resized to look as it did.
         let ratio = density / self.density;
         if (ratio - 1.0).abs() > 0.01 {
             let resize = |value: u32| ((f64::from(value) * ratio).round() as u32).max(1);
@@ -283,7 +233,6 @@ impl Snapshot {
         })
     }
 
-    /// The pointer in a whole image of `size` taken of `monitor`.
     pub fn place_on_monitor(
         &self,
         monitor: &crate::screen::MonitorInfo,
@@ -304,8 +253,6 @@ impl Snapshot {
         self.place((f64::from(monitor.x), f64::from(monitor.y)), density, crop)
     }
 
-    /// The pointer in an image of `size` with every monitor stitched in,
-    /// as [`crate::capture::stitch`] lays them out.
     pub fn place_on_desktop(
         &self,
         monitors: &[crate::screen::MonitorInfo],
@@ -324,7 +271,6 @@ impl Snapshot {
         self.place_in_area(area, size)
     }
 
-    /// The pointer in an image of `size` showing the desktop `area`.
     pub fn place_in_area(&self, area: Rect, size: (u32, u32)) -> Option<CapturedPointer> {
         let density = if area.width > 0 {
             f64::from(size.0) / f64::from(area.width)
@@ -345,7 +291,6 @@ impl Snapshot {
 }
 
 impl CapturedPointer {
-    /// The pointer image, decoded; `None` when it is not a readable PNG.
     pub fn cursor(&self) -> Option<CursorImage> {
         let bytes = BASE64_STANDARD.decode(&self.image).ok()?;
         let image = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
@@ -355,8 +300,6 @@ impl CapturedPointer {
     }
 }
 
-/// `image` with `pointer` drawn in, for the clipboard copy made at capture
-/// time. The saved PNG never has it.
 pub fn with_pointer(image: &RgbaImage, pointer: &CapturedPointer) -> RgbaImage {
     let mut out = image.clone();
     if let Some(cursor) = pointer.cursor() {
@@ -365,7 +308,6 @@ pub fn with_pointer(image: &RgbaImage, pointer: &CapturedPointer) -> RgbaImage {
     out
 }
 
-/// The pointer on X11: its place and image through XFixes.
 #[cfg(target_os = "linux")]
 mod platform {
     use x11rb::{
@@ -389,8 +331,6 @@ mod platform {
             Some(Self { conn, cursor: None })
         }
 
-        /// Where the pointer is on the desktop, keeping its image for
-        /// [`Pointer::draw`].
         pub fn position(&mut self) -> Option<(f64, f64)> {
             let reply = self.conn.xfixes_get_cursor_image().ok()?.reply().ok()?;
             self.cursor = Some(CursorImage {
@@ -402,7 +342,6 @@ mod platform {
             Some((f64::from(reply.x), f64::from(reply.y)))
         }
 
-        /// Draws the pointer onto a native 32-bit frame (`RGBA` or `BGRA`).
         pub fn draw(&mut self, frame: &mut NativeFrame, at: (i32, i32)) {
             if let Some(cursor) = &self.cursor {
                 draw_cursor_raw(
@@ -416,15 +355,12 @@ mod platform {
             }
         }
 
-        /// The image seen by the last [`Pointer::position`], in pixels.
         pub fn image(&mut self) -> Option<(CursorImage, f64)> {
             self.cursor.clone().map(|cursor| (cursor, 1.0))
         }
     }
 }
 
-/// The pointer on Windows: `GetCursorInfo` for its place, `DrawIconEx` to
-/// draw it, which gets inverting pointers such as the I-beam right.
 #[cfg(target_os = "windows")]
 mod platform {
     use ::windows::Win32::{
@@ -443,13 +379,10 @@ mod platform {
     use super::CursorImage;
     use crate::pixel_format::{ColorOrder, NativeFrame};
 
-    /// A pointer with its hot spot and size.
     type Measured = (HCURSOR, (i32, i32), (i32, i32));
 
     pub struct Pointer {
-        /// The pointer last seen, if it was showing.
         current: Option<HCURSOR>,
-        /// The last pointer measured, with its hot spot and size.
         shape: Option<Measured>,
     }
 
@@ -472,7 +405,6 @@ mod platform {
             Some((f64::from(info.ptScreenPos.x), f64::from(info.ptScreenPos.y)))
         }
 
-        /// The hot spot and size of `cursor`.
         fn shape(&mut self, cursor: HCURSOR) -> Option<((i32, i32), (i32, i32))> {
             if let Some((known, hot, size)) = self.shape
                 && known == cursor
@@ -493,8 +425,6 @@ mod platform {
                 (read != 0).then_some((bits.bmWidth, bits.bmHeight))
             };
             let size = if info.hbmColor.is_invalid() {
-                // A monochrome pointer: its mask holds the AND and XOR
-                // halves one above the other.
                 measure(info.hbmMask).map(|(width, height)| (width, height / 2))
             } else {
                 measure(info.hbmColor)
@@ -513,14 +443,10 @@ mod platform {
             Some((hot, size))
         }
 
-        /// Opaque identifier of the cursor handle last seen by [`Self::position`],
-        /// used to detect cursor shape changes even when the pointer stands still.
         pub fn cursor_id(&self) -> usize {
             self.current.map_or(0, |cursor| cursor.0 as usize)
         }
 
-        /// Draws the pointer onto a native 32-bit frame (`BGRA` copies scanlines
-        /// directly into and out of the GDI DIB without channel swapping).
         pub fn draw(&mut self, frame: &mut NativeFrame, at: (i32, i32)) {
             let (pixels, frame_width, frame_height, order) =
                 (&mut frame.data, frame.width, frame.height, frame.order);
@@ -547,9 +473,6 @@ mod platform {
             };
         }
 
-        /// The pointer last seen by [`Pointer::position`], drawn once over
-        /// black and once over white to recover its transparency. In
-        /// pixels, as the desktop is.
         pub fn image(&mut self) -> Option<(CursorImage, f64)> {
             let cursor = self.current?;
             let (hot, (width, height)) = self.shape(cursor)?;
@@ -587,11 +510,6 @@ mod platform {
         }
     }
 
-    /// Draws `icon` with its top-left corner at `corner` in a packed 32-bit
-    /// pixel buffer (`RGBA` or `BGRA`): the pixels under it are copied into a
-    /// 32-bit BGRA DIB, the icon is drawn over them there, and the result is
-    /// copied back. When `order` is `BGRA`, rows are copied directly without
-    /// swapping channels.
     unsafe fn draw_icon_raw(
         pixels: &mut [u8],
         frame_width: u32,
@@ -619,7 +537,6 @@ mod platform {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: width,
-                    // Negative: rows run top to bottom.
                     biHeight: -height,
                     biPlanes: 1,
                     biBitCount: 32,
@@ -708,9 +625,6 @@ mod platform {
     }
 }
 
-/// The pointer on macOS: its place from `CGEvent`, and for captures its
-/// image from the system's current `NSCursor`. Recordings leave the
-/// drawing to AVFoundation.
 #[cfg(target_os = "macos")]
 mod platform {
     use image::ImageFormat;
@@ -731,8 +645,6 @@ mod platform {
             Some(Self)
         }
 
-        /// In global points from the top-left of the main display, as
-        /// monitors are placed.
         pub fn position(&mut self) -> Option<(f64, f64)> {
             let event = CGEvent::new(None)?;
             let point = CGEvent::location(Some(&*event));
@@ -741,10 +653,7 @@ mod platform {
 
         pub fn draw(&mut self, _frame: &mut NativeFrame, _at: (i32, i32)) {}
 
-        /// The pointer showing now, with its pixels per point.
         pub fn image(&mut self) -> Option<(CursorImage, f64)> {
-            // Deprecated for capturing the screen, which is what this is:
-            // `currentCursor` would only give Grab-it's own pointer.
             #[allow(deprecated)]
             let cursor = NSCursor::currentSystemCursor()?;
             let picture = cursor.image();
@@ -753,7 +662,6 @@ mod platform {
             let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
             let properties: Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> =
                 NSDictionary::new();
-            // SAFETY: an empty dictionary is a valid set of properties.
             let png = unsafe {
                 bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
             }?;
@@ -828,33 +736,27 @@ mod tests {
     #[test]
     fn the_snapshot_is_placed_in_the_saved_image_and_dropped_outside() {
         let shot = snapshot((2120.0, 80.0));
-        // A region of a second monitor to the right of a 1920 px one.
         let placed = shot
             .place((1920.0, 0.0), 1.0, rect(100, 50, 400, 300))
             .unwrap();
         assert_eq!((placed.x, placed.y), (100, 30));
         assert_eq!((placed.hot_x, placed.hot_y), (1, 1));
         assert_eq!((placed.width, placed.height), (2, 2));
-        // The same pointer is outside a region further down.
         assert!(
             shot.place((1920.0, 0.0), 1.0, rect(100, 100, 400, 300))
                 .is_none()
         );
-        // macOS: points at twice the pixels.
         let retina = snapshot((75.5, 40.0));
         let placed = retina
             .place((0.0, 0.0), 2.0, rect(100, 50, 400, 300))
             .unwrap();
         assert_eq!((placed.x, placed.y), (51, 30));
-        // A 1x pointer over a 2x capture is drawn twice the size.
         assert_eq!((placed.width, placed.height), (4, 4));
         assert_eq!((placed.hot_x, placed.hot_y), (2, 2));
-        // A window's own image: the area's size against the image's.
         let placed = retina
             .place_in_area(rect(50, 20, 100, 100), (200, 200))
             .unwrap();
         assert_eq!((placed.x, placed.y), (51, 40));
-        // The right edge is outside.
         assert!(
             snapshot((150.0, 20.0))
                 .place_in_area(rect(50, 20, 100, 100), (100, 100))
@@ -872,7 +774,6 @@ mod tests {
         assert_eq!(cursor.argb[0], 0xffff0000);
         assert_eq!(cursor.argb[1] >> 24, 0);
         assert_eq!(cursor.argb[3], 0xff00ff00);
-        // Half transparent: the colour comes back within rounding.
         let half = cursor.argb[2];
         assert_eq!(half >> 24, 0x80);
         assert!(((half >> 16) & 0xff).abs_diff(0x80) <= 1);
@@ -895,7 +796,6 @@ mod tests {
     fn a_pointer_drawn_over_black_and_white_keeps_its_transparency() {
         let mut black = RgbaImage::from_pixel(3, 1, Rgba([0, 0, 0, 255]));
         let mut white = RgbaImage::from_pixel(3, 1, Rgba([255, 255, 255, 255]));
-        // Opaque red; nothing; half-transparent black.
         black.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
         white.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
         white.put_pixel(2, 0, Rgba([128, 128, 128, 255]));
@@ -911,24 +811,20 @@ mod tests {
             width: 400,
             height: 300,
         };
-        // A second monitor to the right of a 1920 px one.
         assert_eq!(
             pointer_in_frame((2120.0, 80.0), (1920, 0), 1.0, rect),
             (100, 30)
         );
-        // Left of and above the area: outside the frame.
         assert_eq!(
             pointer_in_frame((1950.0, 10.0), (1920, 0), 1.0, rect),
             (-70, -40)
         );
-        // macOS: points at twice the pixels.
         assert_eq!(pointer_in_frame((75.5, 40.0), (0, 0), 2.0, rect), (51, 30));
     }
 
     #[test]
     fn the_cursor_is_drawn_at_its_hot_spot_and_clipped() {
         let mut frame = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 255, 255]));
-        // 2×2: opaque red, transparent, half-transparent white, opaque green.
         let cursor = CursorImage {
             width: 2,
             height: 2,
@@ -938,12 +834,10 @@ mod tests {
         draw_cursor(&mut frame, &cursor, (2, 2));
         assert_eq!(frame.get_pixel(1, 1), &Rgba([255, 0, 0, 255]));
         assert_eq!(frame.get_pixel(2, 1), &Rgba([0, 0, 255, 255]));
-        // 0x80 white premultiplied over blue.
         assert_eq!(frame.get_pixel(1, 2), &Rgba([128, 128, 255, 255]));
         assert_eq!(frame.get_pixel(2, 2), &Rgba([0, 255, 0, 255]));
         assert_eq!(frame.get_pixel(0, 0), &Rgba([0, 0, 255, 255]));
 
-        // Hanging off the top-left corner: only the part inside is drawn.
         let mut frame = RgbaImage::from_pixel(2, 2, Rgba([0, 0, 0, 255]));
         draw_cursor(&mut frame, &cursor, (0, 0));
         assert_eq!(frame.get_pixel(0, 0), &Rgba([0, 255, 0, 255]));

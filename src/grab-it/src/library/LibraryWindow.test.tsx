@@ -14,7 +14,6 @@ vi.mock("@tauri-apps/api/path", async () => {
   return { join: posix.join, dirname: posix.dirname };
 });
 
-// Drawing a capture with its edits needs a real canvas; the image it gives is stood in for.
 vi.mock("../editor/renderCapture", () => ({ renderCapture: vi.fn(async () => new Uint8Array([137, 80, 78, 71, 1])) }));
 import { DETAILS_WIDTH, clampDetailsWidth } from "./detailsWidth";
 import { resetThumbnails } from "./thumbnails";
@@ -73,7 +72,6 @@ function shot(id: number, overrides: Partial<Shot> = {}): Shot {
   };
 }
 
-/** Settings as `get_settings` sends them, with AI describing as the backend says. */
 function settings(backend: Backend): Settings_Serialize {
   return {
     lastExportFolder: backend.lastExportFolder,
@@ -146,44 +144,27 @@ interface Backend {
   shots: Shot[];
   calls: CommandCall[];
   fail?: string;
-  /** Text OCR found, by shot id. */
   ocr: Record<number, string>;
-  /** Shots OCR has not read yet, and the text it finds when asked to read one now. */
   unread?: Record<number, string>;
   ocrStatus: OcrStatus;
   aiStatus: AiStatus;
-  /** Grab-it turned AI descriptions on and the Library has not said so yet. */
   aiNotice: boolean;
-  /** Whether describing is on now; the notice's own flag when unset. */
   aiEnabled?: boolean;
-  /** Settings' Describe captures with AI; left out, as from an earlier version, when unset. */
   aiAutomatic?: boolean;
-  /** The provider now; Claude Code when unset. */
   aiProvider?: "claudeCode" | "codex" | "endpoint" | null;
-  /** The save folder's disk; unreadable when null. */
   disk?: { free: number; total: number } | null;
-  /** `library_storage` fails, as an older backend without it would. */
   storageFails?: boolean;
-  /** What cleanup would remove, by kind; left out of `library_storage` when unset, as older backends do. */
   due?: Partial<Record<"image" | "gif" | "video", { count: number; bytes: number }>>;
-  /** How Settings says cleanup removes items; no Keep settings when unset. */
   removal?: Removal;
-  /** The system can ask which app to open a file with; it cannot when unset. */
   openWith?: boolean;
-  /** What the save dialog answers; cancelled when unset. */
   lastExportFolder?: string;
   saveAs?: string | null;
-  /** The folder the open dialog answers; cancelled when unset. */
   openFolder?: string | null;
-  /** Commands that fail for these shot ids, by command. */
   failIds?: Record<string, number[]>;
-  /** `library_set_tags` fails with this. */
   tagsFail?: string;
-  /** Answers `library_clean_up`; nothing removed when unset. */
   cleanUp?: (removal: Removal) => Promise<{ count: number; bytes: number }> | { count: number; bytes: number };
 }
 
-/** A small stand-in for `Library::search`: every word must start a word in some field. */
 function search(backend: Backend, query: SearchQuery_Deserialize): SearchHit[] {
   const words = (query.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const hits: SearchHit[] = [];
@@ -237,7 +218,6 @@ function mockBackend(shots: Shot[]): Backend {
     if (!found) throw `no capture with id ${id}`;
     return found;
   };
-  /** Fails a command as the backend would: all of them with `fail`, or for the ids in `failIds`. */
   const check = (cmd: string, payload: unknown) => {
     if (backend.fail) throw backend.fail;
     const id = (payload as { id?: number } | undefined)?.id;
@@ -269,7 +249,6 @@ function mockBackend(shots: Shot[]): Backend {
         gif: backend.due.gif ?? none,
         video: backend.due.video ?? none,
       };
-      // Without `due` set, it is left out as older backends do, which the generated type does not allow.
       return {
         image: usage("image"),
         gif: usage("gif"),
@@ -279,7 +258,6 @@ function mockBackend(shots: Shot[]): Backend {
       } as LibraryStorage;
     },
     library_clean_up: ({ removal, confirmed }) => {
-      // As the backend does: nothing is removed when more is due than the dialog showed.
       const due = Object.values(backend.due ?? {});
       const count = due.reduce((sum, kind) => sum + kind.count, 0);
       const bytes = due.reduce((sum, kind) => sum + kind.bytes, 0);
@@ -306,7 +284,6 @@ function mockBackend(shots: Shot[]): Backend {
       return null;
     },
     library_rename: ({ id, name }) => {
-      // As the backend does: the extension is kept, and a taken name is refused.
       const current = find(id);
       const extension = current.fileName.slice(current.fileName.lastIndexOf("."));
       const fileName = `${name.trim()}${extension}`;
@@ -603,7 +580,6 @@ describe("LibraryWindow", () => {
     mockBackend([shot(1), shot(2), shot(3)]);
     render(<LibraryWindow />);
     const middle = await screen.findByRole("button", { name: "Grab-it 2.png" });
-    // WebKit on macOS dispatches the click without focusing the button first.
     fireEvent.click(middle);
     expect(middle).toHaveFocus();
     await userEvent.keyboard("{ArrowRight}");
@@ -625,9 +601,7 @@ describe("LibraryWindow", () => {
     screen.getByRole("button", { name: "Keep forever" }).focus();
     await userEvent.keyboard("{ArrowRight}");
     showing("Grab-it 1.png");
-    // The new capture's details keep the focus, so the next arrow steps again.
     expect(screen.getByLabelText("Capture details")).toHaveFocus();
-    // The oldest capture has no next one.
     await userEvent.keyboard("{ArrowDown}");
     showing("Grab-it 1.png");
     await userEvent.keyboard("{ArrowUp}");
@@ -635,7 +609,6 @@ describe("LibraryWindow", () => {
     await userEvent.keyboard("{ArrowLeft}");
     showing("Grab-it 3.png");
 
-    // Fields and the resizer keep their arrows.
     await userEvent.click(screen.getByLabelText("Notes"));
     await userEvent.keyboard("{ArrowDown}");
     showing("Grab-it 3.png");
@@ -643,7 +616,6 @@ describe("LibraryWindow", () => {
     showing("Grab-it 3.png");
     fireEvent.keyDown(screen.getByRole("separator", { name: "Resize details" }), { key: "ArrowRight" });
     showing("Grab-it 3.png");
-    // A modified arrow is not a step.
     fireEvent.keyDown(screen.getByRole("button", { name: "Keep forever" }), { key: "ArrowRight", altKey: true });
     showing("Grab-it 3.png");
   });
@@ -652,9 +624,7 @@ describe("LibraryWindow", () => {
     expect(clampDetailsWidth(100)).toBe(DETAILS_WIDTH.min);
     expect(clampDetailsWidth(5000)).toBe(DETAILS_WIDTH.max);
     expect(clampDetailsWidth(450.4)).toBe(450);
-    // A 900px body leaves the grid 360px, so the details stop at 540px.
     expect(clampDetailsWidth(600, 900)).toBe(540);
-    // Never below the minimum, however narrow the window.
     expect(clampDetailsWidth(600, 500)).toBe(DETAILS_WIDTH.min);
   });
 
@@ -689,7 +659,6 @@ describe("LibraryWindow", () => {
     const first = await screen.findByRole("button", { name: "Grab-it 1.png" });
     const second = screen.getByRole("button", { name: "Grab-it 2.png" });
 
-    // The first click opens the details; the second lands on the tile that moved under the pointer.
     fireEvent.click(first, { detail: 1 });
     fireEvent.click(second, { detail: 2 });
     fireEvent.doubleClick(second, { detail: 2 });
@@ -755,7 +724,6 @@ describe("LibraryWindow", () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
     await screen.findByRole("button", { name: "Grab-it 1.png" });
-    // Let the event listener finish registering.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -805,7 +773,6 @@ describe("LibraryWindow", () => {
     mockBackend([shot(1)]);
     render(<LibraryWindow />);
     await screen.findByRole("button", { name: "Grab-it 1.png" });
-    // Let the event listener finish registering.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -921,7 +888,6 @@ describe("LibraryWindow storage", () => {
     const pill = await screen.findByRole("button", { name: /1 capture/ });
     expect(pill).toHaveTextContent("977 KB");
     await userEvent.click(pill);
-    // Let the event listener finish registering.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -959,7 +925,6 @@ describe("LibraryWindow storage", () => {
 const MB = 1024 ** 2;
 
 describe("LibraryWindow cleanup", () => {
-  /** Four items, of which a GIF and a video are older than their Keep settings. */
   function dueBackend() {
     const backend = mockBackend([
       shot(1, { bytes: 1_000_000 }),
@@ -977,17 +942,14 @@ describe("LibraryWindow cleanup", () => {
     return screen.getByRole("dialog", { name: "Storage" });
   }
 
-  /** Opens the Clean up dialog from the popover. */
   async function openCleanUp() {
     const popover = await openPopover();
     await userEvent.click(within(popover).getByRole("button", { name: "Clean up" }));
     const dialog = screen.getByRole("dialog", { name: "Clean up storage" });
-    // It reads what is due afresh before it offers to remove anything.
     await within(dialog).findByText(/older than your Keep settings\.$/);
     return dialog;
   }
 
-  /** Lets event listeners finish registering. */
   async function settle() {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1003,7 +965,6 @@ describe("LibraryWindow cleanup", () => {
     expect(within(popover).getByRole("button", { name: "Clean up" })).toBeEnabled();
     const stripes = popover.querySelectorAll(".storage-donut .storage-arc-due");
     expect([...stripes].map((stripe) => stripe.getAttribute("data-kind"))).toEqual(["gif", "video"]);
-    // The stripes do not take the arcs' tooltips.
     expect(stripes[0]).toHaveAttribute("pointer-events", "none");
     const rows = within(within(popover).getByRole("list", { name: "Storage by type" })).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -1102,7 +1063,6 @@ describe("LibraryWindow cleanup", () => {
     ).toBeInTheDocument();
     expect(callsTo(backend, "library_clean_up")).toHaveLength(0);
 
-    // Back keeps the choice.
     await userEvent.click(within(confirm).getByRole("button", { name: "Back" }));
     const again = screen.getByRole("dialog", { name: "Clean up storage" });
     expect(within(again).getByRole("radio", { name: /Delete permanently/ })).toBeChecked();
@@ -1145,7 +1105,6 @@ describe("LibraryWindow cleanup", () => {
     expect(within(running).getByText("1 of 2 items · 2.0 MB of 12 MB")).toBeInTheDocument();
     expect(within(running).getByRole("progressbar", { name: "Cleanup progress" })).toHaveAttribute("aria-valuenow", "1");
 
-    // A running cleanup is not closed by Escape.
     await userEvent.keyboard("{Escape}");
     expect(screen.getByRole("dialog", { name: "Moving to the Trash…" })).toBeInTheDocument();
 
@@ -1177,7 +1136,6 @@ describe("LibraryWindow cleanup", () => {
     const popover = await openPopover();
     expect(within(popover).getByText(/Cleanup frees/)).toHaveTextContent("Cleanup frees 12 MB · 2 items");
 
-    // A shorter Keep setting makes another video due while the popover is open.
     backend.due = { gif: { count: 1, bytes: 2 * MB }, video: { count: 2, bytes: 20 * MB } };
     await userEvent.click(within(popover).getByRole("button", { name: "Clean up" }));
     const dialog = screen.getByRole("dialog", { name: "Clean up storage" });
@@ -1206,7 +1164,6 @@ describe("LibraryWindow cleanup", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Continue…" }));
     const confirm = screen.getByRole("dialog", { name: "Delete 2 items permanently?" });
 
-    // Items age past their Keep setting before the user confirms.
     backend.due = { gif: { count: 1, bytes: 2 * MB }, video: { count: 3, bytes: 30 * MB } };
     await userEvent.click(within(confirm).getByRole("button", { name: "Delete permanently" }));
 
@@ -1242,7 +1199,6 @@ describe("LibraryWindow cleanup", () => {
   });
 });
 
-/** An MP4 (or, with `kind: "gif"`, a GIF) recording. */
 function recording(id: number, overrides: Partial<Shot> = {}): Shot {
   const ext = overrides.kind === "gif" ? "gif" : "mp4";
   return shot(id, {
@@ -1269,7 +1225,6 @@ describe("LibraryWindow recordings", () => {
     const tile = card.closest("li")!;
     expect(within(tile).getByText("0:46")).toBeInTheDocument();
     expect(within(tile).getByText(/^Video · /)).toBeInTheDocument();
-    // Copying as an image, its text and pinning are for captures.
     expect(within(tile).queryByRole("button", { name: "Copy Grab-it 2.mp4" })).not.toBeInTheDocument();
     expect(within(tile).queryByRole("button", { name: "Pin Grab-it 2.mp4" })).not.toBeInTheDocument();
 
@@ -1290,7 +1245,6 @@ describe("LibraryWindow recordings", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Grab-it 2.mp4" }));
 
     const details = screen.getByLabelText("Recording details");
-    // On the preview and under Length.
     expect(within(details).getAllByText("0:46")).toHaveLength(2);
     expect(within(details).getByText("10.3 MB")).toBeInTheDocument();
     expect(within(details).getByText("1920 × 1080")).toBeInTheDocument();
@@ -1360,7 +1314,6 @@ describe("LibraryWindow recordings", () => {
 });
 
 describe("LibraryWindow right-click menu", () => {
-  /** Right-clicks the tile for `name` and resolves to its menu. */
   async function openMenu(name: string) {
     const card = await screen.findByRole("button", { name });
     fireEvent.contextMenu(card, { clientX: 120, clientY: 80 });
@@ -1428,7 +1381,6 @@ describe("LibraryWindow right-click menu", () => {
     const menu = await openMenu("Grab-it 1.png");
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
     expect(callsTo(backend, "library_delete")).toHaveLength(0);
-    // Moving to another entry disarms it.
     await userEvent.hover(within(menu).getByRole("menuitem", { name: "Move to Trash" }));
     expect(within(menu).getByRole("menuitem", { name: "Delete permanently…" })).toBeInTheDocument();
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete permanently…" }));
@@ -1571,7 +1523,6 @@ describe("LibraryWindow right-click menu", () => {
     expect(field).toHaveValue("Grab-it 1");
     expect(within(menu).getByText(".png")).toBeInTheDocument();
     await userEvent.clear(field);
-    // Typed letters go to the field, not to the menu's type-ahead or the search box.
     await userEvent.type(field, "Login bug/x{Backspace}{Backspace}{Enter}");
 
     await waitFor(() =>
@@ -1613,7 +1564,6 @@ describe("LibraryWindow right-click menu", () => {
     expect(screen.getByRole("menu")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
 
-    // An empty name is not sent.
     await userEvent.clear(field);
     await userEvent.keyboard("{Enter}");
     expect(within(menu).getByRole("alert")).toHaveTextContent("Give it a name.");
@@ -1664,7 +1614,6 @@ describe("LibraryWindow right-click menu", () => {
     expect(callsTo(backend, "library_copy")).toHaveLength(0);
   });
 
-  /** Waits for the library's tags, which the Add tag submenu offers. */
   async function tagsLoaded(backend: Backend) {
     await waitFor(() => expect(callsTo(backend, "library_filter_options").length).toBeGreaterThan(0));
     await act(async () => {
@@ -1697,12 +1646,10 @@ describe("LibraryWindow right-click menu", () => {
     );
     expect(within(submenu).getByRole("menuitemcheckbox", { name: "login" })).toHaveAttribute("aria-checked", "true");
 
-    // Unchecking keeps the row, so it can be checked again.
     await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
     await waitFor(() => expect(callsTo(backend, "library_set_tags")[1].payload).toEqual({ id: 1, tags: ["login"] }));
     expect(within(submenu).getByRole("menuitemcheckbox", { name: "bug" })).toHaveAttribute("aria-checked", "false");
 
-    // The menu stays open, and the tile shows the new tags.
     expect(screen.getByRole("menu", { name: "Actions for Grab-it 1.png" })).toBeInTheDocument();
     const card = screen.getByRole("button", { name: "Grab-it 1.png" });
     await waitFor(() => expect(within(card).getByText("login")).toBeInTheDocument());
@@ -1720,7 +1667,6 @@ describe("LibraryWindow right-click menu", () => {
 
     const field = within(submenu).getByRole("textbox", { name: "New tag" });
     expect(field).toHaveFocus();
-    // Typed letters go to the field, not to the submenu's type-ahead.
     await userEvent.type(field, "Release, ui{Enter}");
 
     await waitFor(() =>
@@ -1731,7 +1677,6 @@ describe("LibraryWindow right-click menu", () => {
     expect(rows.every((row) => row.getAttribute("aria-checked") === "true")).toBe(true);
     expect(within(submenu).queryByRole("textbox", { name: "New tag" })).not.toBeInTheDocument();
 
-    // Escape leaves the field without adding anything.
     await userEvent.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
     await userEvent.type(within(submenu).getByRole("textbox", { name: "New tag" }), "draft");
     await userEvent.keyboard("{Escape}");
@@ -1745,7 +1690,6 @@ describe("LibraryWindow right-click menu", () => {
     await tagsLoaded(backend);
     const menu = await openMenu("Grab-it 1.png");
 
-    // "a" jumps to Add tag; the right arrow opens it on its first row.
     await userEvent.keyboard("a{ArrowRight}");
     const submenu = within(menu).getByRole("menu", { name: "Tags" });
     expect(menu).toHaveAttribute("aria-activedescendant", "shot-menu-tag-0");
@@ -1864,17 +1808,14 @@ describe("LibraryWindow right-click menu", () => {
 
 describe("LibraryWindow multi-select", () => {
   const tile = (name: string) => screen.getByRole("button", { name });
-  /** The tiles selected, by file name, in the order shown. */
   const selectedTiles = () =>
     [...document.querySelectorAll<HTMLElement>(".tile-main[aria-pressed='true']")].map((item) => item.getAttribute("aria-label"));
 
-  /** Clicks `first` and Shift-clicks `last`, selecting both and every tile between. */
   async function selectRange(first: string, last: string) {
     fireEvent.click(await screen.findByRole("button", { name: first }));
     fireEvent.click(tile(last), { shiftKey: true });
   }
 
-  /** Right-clicks the tile for `name` and resolves to the menu that opens. */
   function openMenu(name: string) {
     fireEvent.contextMenu(tile(name), { clientX: 120, clientY: 80 });
     return screen.getByRole("menu");
@@ -1889,17 +1830,14 @@ describe("LibraryWindow multi-select", () => {
     expect(selectedTiles()).toEqual(["Grab-it 4.png"]);
     expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
 
-    // Several selected: no details.
     fireEvent.click(tile("Grab-it 2.png"), { ctrlKey: true });
     expect(selectedTiles()).toEqual(["Grab-it 4.png", "Grab-it 2.png"]);
     expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
 
-    // Toggled off again, one is left and its details come back.
     fireEvent.click(tile("Grab-it 2.png"), { metaKey: true });
     expect(selectedTiles()).toEqual(["Grab-it 4.png"]);
     expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
 
-    // Shift selects from the last tile clicked without it, either way; a Ctrl/Cmd-click counts.
     fireEvent.click(tile("Grab-it 4.png"));
     fireEvent.click(tile("Grab-it 1.png"), { shiftKey: true });
     expect(selectedTiles()).toEqual(["Grab-it 4.png", "Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"]);
@@ -1912,7 +1850,6 @@ describe("LibraryWindow multi-select", () => {
     expect(selectedTiles()).toEqual(["Grab-it 4.png", "Grab-it 3.png", "Grab-it 2.png"]);
     expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
 
-    // Ctrl/Cmd+Shift adds a range to what is selected.
     fireEvent.click(tile("Grab-it 5.png"));
     fireEvent.click(tile("Grab-it 4.png"), { shiftKey: true });
     fireEvent.click(tile("Grab-it 1.png"), { ctrlKey: true });
@@ -1922,7 +1859,6 @@ describe("LibraryWindow multi-select", () => {
     await userEvent.keyboard("{Escape}");
     expect(selectedTiles()).toEqual([]);
 
-    // A plain click selects just that tile.
     await selectRange("Grab-it 5.png", "Grab-it 3.png");
     fireEvent.click(tile("Grab-it 1.png"));
     expect(selectedTiles()).toEqual(["Grab-it 1.png"]);
@@ -1939,7 +1875,6 @@ describe("LibraryWindow multi-select", () => {
     expect(within(menu).getByText("3 items selected")).toBeInTheDocument();
     expect(within(menu).getByText("2 screenshots · 1 recording")).toBeInTheDocument();
 
-    // Escape closes the menu and keeps the selection.
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(selectedTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.mp4", "Grab-it 1.png"]);
@@ -1987,7 +1922,6 @@ describe("LibraryWindow multi-select", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not move 1 of 3 items to the Trash: could not reach shot 2");
     expect(screen.getByText("2 items moved to the Trash")).toBeInTheDocument();
-    // The one that failed stays, still selected.
     expect(tile("Grab-it 2.png")).toBeInTheDocument();
     expect(selectedTiles()).toEqual(["Grab-it 2.png"]);
     expect(screen.queryByRole("button", { name: "Grab-it 1.png" })).not.toBeInTheDocument();
@@ -2012,7 +1946,6 @@ describe("LibraryWindow multi-select", () => {
     await selectRange("Grab-it 3.png", "Grab-it 1.png");
     await userEvent.click(within(openMenu("Grab-it 2.png")).getByRole("menuitem", { name: "Keep forever" }));
 
-    // Only those not kept yet are changed.
     await waitFor(() =>
       expect(callsTo(backend, "library_set_keep").map((call) => call.payload)).toEqual([
         { id: 3, keep: true },
@@ -2082,7 +2015,6 @@ describe("LibraryWindow multi-select", () => {
     expect(screen.getByText("Exported 2 items to Shots")).toBeInTheDocument();
   });
 
-  /** Waits for the library's tags, which the Add tag submenu offers. */
   async function tagsLoaded(backend: Backend) {
     await waitFor(() => expect(callsTo(backend, "library_filter_options").length).toBeGreaterThan(0));
     await act(async () => {
@@ -2101,14 +2033,12 @@ describe("LibraryWindow multi-select", () => {
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Add tag" }));
     const submenu = within(menu).getByRole("menu", { name: "Tags" });
 
-    // Tags on some of them are mixed, those on the most first; others are offered below.
     const rows = within(submenu).getAllByRole("menuitemcheckbox");
     expect(rows.map((row) => row.textContent)).toEqual(["bug", "ui", "docs"]);
     expect(rows.map((row) => row.getAttribute("aria-checked"))).toEqual(["mixed", "mixed", "false"]);
 
     await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
     await waitFor(() => expect(within(submenu).getByRole("menuitemcheckbox", { name: "bug" })).toHaveAttribute("aria-checked", "true"));
-    // Only the one without it is saved.
     await waitFor(() => expect(callsTo(backend, "library_set_tags").map((call) => call.payload)).toEqual([{ id: 3, tags: ["bug"] }]));
 
     await userEvent.click(within(submenu).getByRole("menuitemcheckbox", { name: "bug" }));
@@ -2118,10 +2048,8 @@ describe("LibraryWindow multi-select", () => {
     expect(tagsOf(backend, 3)).toEqual([]);
     expect(within(submenu).getByRole("menuitemcheckbox", { name: "bug" })).toHaveAttribute("aria-checked", "false");
 
-    // A new tag goes on them all.
     await userEvent.click(within(submenu).getByRole("menuitem", { name: "New tag…" }));
     await userEvent.type(within(submenu).getByRole("textbox", { name: "New tag" }), "Release{Enter}");
-    // Saved in the order shown, the last one last.
     await waitFor(() => expect(tagsOf(backend, 1)).toEqual(["Release"]));
     expect(tagsOf(backend, 3)).toEqual(["Release"]);
     expect(tagsOf(backend, 2)).toEqual(["ui", "Release"]);
@@ -2164,7 +2092,6 @@ describe("LibraryWindow search", () => {
     const mark = card.querySelector("mark");
     expect(mark).toHaveTextContent("pineapple");
     expect(screen.getByText("1 result")).toBeInTheDocument();
-    // Debounced: no search for the partly typed word.
     expect(searchesOf(backend).map((query) => query.text)).toEqual(["pinea"]);
   });
 
@@ -2195,7 +2122,6 @@ describe("LibraryWindow search", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Grab-it 2.png" })).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Grab-it 1.png" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
-    // The date menu stays idle: the time switch already says which dates are shown.
     await userEvent.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.getByRole("button", { name: "Filter by date" })).toHaveTextContent("Any dates");
     expect(screen.getByRole("button", { name: "Filters" })).not.toHaveTextContent("1");
@@ -2255,7 +2181,6 @@ describe("LibraryWindow search", () => {
     render(<LibraryWindow />);
 
     expect(await screen.findByText("Reading text in 1 capture…")).toBeInTheDocument();
-    // Let the event listener finish registering.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -2295,7 +2220,6 @@ describe("LibraryWindow AI descriptions", () => {
       aiTags: ["rust", "compiler"],
       ...overrides,
     });
-  /** Lets the event listeners finish registering. */
   const settle = () =>
     act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2306,7 +2230,6 @@ describe("LibraryWindow AI descriptions", () => {
     render(<LibraryWindow />);
 
     const card = await screen.findByRole("button", { name: "Grab-it 1.png" });
-    // AI tags show on the card like the user's own.
     expect(within(card).getByText("rust")).toHaveClass("tag");
     expect(within(card).queryByText(/A Rust compiler error/)).not.toBeInTheDocument();
     expect(within(card).queryByText("Error / dialog")).not.toBeInTheDocument();
@@ -2328,7 +2251,6 @@ describe("LibraryWindow AI descriptions", () => {
     const card = screen.getByRole("button", { name: "Grab-it 1.png" });
     expect(within(card).getByText("Description:", { exact: false })).toBeInTheDocument();
     expect(card.querySelector("mark")).toHaveTextContent("borrowed");
-    // Shown once: as the snippet, not also as the plain line.
     expect(card.querySelector(".shot-description")).toBeNull();
     expect(searchesOf(backend).pop()?.text).toBe("borrow");
   });
@@ -2473,7 +2395,6 @@ describe("LibraryWindow AI descriptions", () => {
     await waitFor(() => expect(callsTo(backend, "dismiss_ai_notice")).toHaveLength(1));
     unmount();
 
-    // The next time the Library opens it is gone.
     render(<LibraryWindow />);
     await screen.findByRole("button", { name: "Grab-it 1.png" });
     await settle();

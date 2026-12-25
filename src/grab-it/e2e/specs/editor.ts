@@ -18,7 +18,6 @@ import {
 } from "../support/app";
 import { currentSandbox } from "../support/sandbox";
 
-/** The parts of `<name>.annotations.json` this spec checks (src/editor/sidecar.ts). */
 interface Annotations {
   version: number;
   shapes: { type: string }[];
@@ -50,7 +49,6 @@ describe("Editor", () => {
     await clickElement(rectangle);
     await expect($(rectangle)).toHaveAttribute("aria-pressed", "true");
 
-    // The capture is fitted in the middle of the canvas.
     const canvas = await boxOf(".editor-canvas");
     const centre = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 };
     await drag({ x: centre.x - 80, y: centre.y - 50 }, { x: centre.x + 80, y: centre.y + 50 });
@@ -64,9 +62,6 @@ describe("Editor", () => {
 
   it("exports a PNG and leaves the original unchanged", async function () {
     if (process.platform !== "linux") {
-      // The native Save dialog sits outside the webview, so WebDriver cannot
-      // answer it; on Linux xdotool does, on X11. Windows' common dialog is
-      // not driven, so this flow is skipped there.
       this.skip();
     }
     await switchToPage("editor", EDITOR_READY);
@@ -78,8 +73,6 @@ describe("Editor", () => {
       timeoutMsg: `Nothing was exported to ${target}`,
     });
     await waitForText(".editor-status .status-message", (text) => text.includes("Exported to"));
-    // Without a crop or backdrop the export is the capture's size
-    // (exportArea in src/editor/flatten.ts).
     expect(pngSize(target)).toEqual(pngSize(capture));
     expect(sha256(capture)).toBe(originalHash);
   });

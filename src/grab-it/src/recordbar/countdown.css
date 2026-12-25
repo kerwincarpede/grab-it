@@ -1,8 +1,3 @@
-/*
- * The pieces the recording, timer and scroll bars share with the capture
- * toolbar (src/overlay/overlay.css): the 50 px pill, its round buttons,
- * the 34 px main button, the countdown ring and the rolling seconds.
- */
 .bar-pill {
   display: flex;
   flex: none;
@@ -33,7 +28,6 @@
   font-weight: 600;
 }
 
-/* A round icon button, its focus ring inside it. */
 .bar-tool {
   display: inline-flex;
   flex: none;
@@ -77,7 +71,6 @@
   font-weight: 600;
 }
 
-/* The main button: the capture toolbar's size, blue, or red for recording. */
 .bar-main {
   display: inline-flex;
   flex: none;
@@ -135,7 +128,6 @@
   border-radius: 4px;
 }
 
-/* The white dot or square at the start of a recording's main button. */
 .bar-main-dot,
 .bar-main-square {
   flex: none;
@@ -150,7 +142,6 @@
   border-radius: 2px;
 }
 
-/* A dot that fades and rings outwards while something runs. */
 .bar-dot {
   flex: none;
   width: 9px;
@@ -199,7 +190,6 @@
   stroke: #2f81f7;
 }
 
-/* The seconds left, each new one rolling up into place. */
 .bar-roll {
   position: relative;
   display: inline-block;
@@ -218,7 +208,6 @@
   animation: bar-roll 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* Two labels in one place: the shown one settles in, the other waits below. */
 .bar-stack {
   display: inline-grid;
 }
@@ -266,7 +255,6 @@
   }
 }
 
-/* Reduced motion: fades only, no loops. */
 @media (prefers-reduced-motion: reduce) {
   .bar-dot {
     animation: none;

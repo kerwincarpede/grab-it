@@ -32,20 +32,16 @@ interface Backend {
   failAction?: string;
   drag?: Promise<void>;
   failDrag?: string;
-  /** What `library_text` answers; the capture is not in the library when unset. */
   text?: ShotText;
-  /** Mock Tauri events, so tests can emit them. */
   events?: boolean;
 }
 
-/** The capture's id in the mocked library. */
 const SHOT_ID = 42;
 
 function mockBackend(item: QuickItem | null, options: Partial<Backend> = {}): Backend {
   const backend: Backend = { calls: [], ...options };
   backend.calls = mockCommands(
     {
-      // Settings' 8 seconds, which the card falls back to as well.
       quick_info: () => item && { generation: 7, item, seconds: 8 },
       quick_thumbnail: () => new ArrayBuffer(4),
       quick_drag: () => {
@@ -68,7 +64,6 @@ function mockBackend(item: QuickItem | null, options: Partial<Backend> = {}): Ba
     },
     {
       shouldMockEvents: backend.events,
-      // Event plumbing (`plugin:event|listen`) and anything else.
       otherwise: () => null,
     },
   );
@@ -119,7 +114,6 @@ describe("QuickAccess", () => {
     const backend = mockBackend({ ...CAPTURE, copied: false });
     render(<QuickAccess />);
     const toolbar = await screen.findByRole("toolbar", { name: "Capture actions" });
-    // "Annotate" also names the preview; the toolbar's button is meant here.
     const button =
       name === "Dismiss"
         ? screen.getByRole("button", { name })
@@ -188,7 +182,6 @@ describe("QuickAccess", () => {
     expect(backend.calls.find((call) => call.cmd === "library_shot_id")?.payload).toEqual({ path: CAPTURE.path });
     expect(backend.calls.find((call) => call.cmd === "library_copy_text")?.payload).toEqual({ id: SHOT_ID });
     expect(await screen.findByRole("status")).toHaveTextContent("Copied 2 lines of text");
-    // Copy text leaves the card up.
     expect(actions(backend)).toEqual([]);
   });
 
@@ -197,7 +190,6 @@ describe("QuickAccess", () => {
     render(<QuickAccess />);
 
     expect(await screen.findByRole("button", { name: "Reading text…" })).toBeDisabled();
-    // Let the event listeners finish registering.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -533,7 +525,6 @@ describe("quick helpers", () => {
       dismissAfter({ kind: "text", text: "x", tidy: { state: "failed", by: "Codex", message: "x" } }, 20),
     ).toBe(20000);
     expect(dismissAfter({ kind: "error", message: "x" }, 3)).toBe(10000);
-    // "Until I close it".
     expect(dismissAfter(CAPTURE, 0)).toBeNull();
   });
 
@@ -573,7 +564,6 @@ describe("quick helpers", () => {
 });
 
 
-// MouseEvent supplies coordinates in jsdom, which has no native PointerEvent.
 function pointer(target: Element | Window, type: string, x: number, y: number, button = 0) {
   const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button });
   Object.defineProperty(event, "pointerId", { value: 1 });
@@ -611,7 +601,6 @@ describe("Quick Access native dragging", () => {
     await waitFor(() => expect(dragCalls(backend)).toHaveLength(1));
     expect(dragCalls(backend)[0].payload).toEqual({ generation: 7 });
     expect(actions(backend)).toEqual([]);
-    // A separate later press is a click again.
     pointer(source, "pointerdown", 10, 10);
     pointer(window, "pointerup", 10, 10);
     fireEvent.click(source, { detail: 1 });
@@ -675,7 +664,6 @@ describe("Quick Access native dragging", () => {
     const backend = mockBackend(CAPTURE, { events: true });
     render(<QuickAccess />);
     const source = await screen.findByRole("button", { name: `Annotate ${CAPTURE.fileName}` });
-    // Let the event subscription and its refresh finish.
     await waitFor(() => expect(backend.calls.filter((call) => call.cmd === "quick_info")).toHaveLength(2));
     pointer(source, "pointerdown", 0, 0);
     await act(async () => {

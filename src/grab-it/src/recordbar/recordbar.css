@@ -1,15 +1,9 @@
-/*
- * The recording toolbar's window is see-through: the page paints only the
- * pill and its menu. The colour scheme is pinned because a dark one makes
- * the browser fill the page behind the root.
- */
 :root.recordbar-clear,
 :root.recordbar-clear body {
   color-scheme: light;
   background: transparent;
 }
 
-/* Always the dark "Graphite" palette of Quick Access, so it reads over any desktop. */
 .recordbar {
   --rb-bg: #101113;
   --rb-border: #2a2c31;
@@ -30,7 +24,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  /* Room for the shadow; the window is fitted to it (EDGE in RecordBar.tsx). */
   padding: 10px;
   color: var(--rb-text);
   font-family: var(--font-sans);
@@ -44,7 +37,6 @@
   justify-content: flex-end;
 }
 
-/* A base the `.bar-*` buttons build on: no weight here outranks theirs. */
 :where(.recordbar) button {
   font: inherit;
   color: inherit;
@@ -52,7 +44,6 @@
   border: 0;
 }
 
-/* The pill itself is `.bar-pill` (countdown.css); it is dragged by its body. */
 .recordbar-pill {
   cursor: grab;
 }
@@ -78,7 +69,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Paused, the time blinks slowly. */
 .recordbar-pill[data-paused="true"] .recordbar-time {
   animation: recordbar-blink 1.4s steps(1) infinite;
 }
@@ -97,7 +87,6 @@
   outline-offset: -2px;
 }
 
-/* A muted input reads as struck through, in soft red. */
 .bar-tool.recordbar-off {
   color: var(--rb-danger);
 }

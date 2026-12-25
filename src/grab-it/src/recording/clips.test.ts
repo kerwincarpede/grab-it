@@ -65,7 +65,6 @@ describe("clips", () => {
     expect(withClips({ version: 2, clips: [A, B] }, [A], OWN, 8000)).toEqual({ version: 1, trim: { startMs: 1000, endMs: 5000 } });
     expect(withClips({ version: 1, trim: { startMs: 1, endMs: 2 } }, [{ ...A, startMs: 0, endMs: 8000 }], OWN, 8000)).toEqual({ version: 1 });
     expect(withClips({ version: 1, trim: { startMs: 1000, endMs: 5000 } }, [A, B], OWN, 8000)).toEqual({ version: 2, clips: [A, B] });
-    // A single clip of another recording still needs the list.
     expect(withClips({ version: 1 }, [B], OWN, 8000)).toEqual({ version: 2, clips: [B] });
   });
 
@@ -74,7 +73,6 @@ describe("clips", () => {
     const written = JSON.parse(JSON.stringify(serializeEdits(edits)));
     expect(written).toEqual(edits);
     expect(parseEdits(written)).toEqual(edits);
-    // Zooms on different recordings may share times; on one they may not.
     expect(parseEdits({ version: 1, zooms: [zoom("z1", 0, 1000), zoom("z2", 500, 1500)] }).zooms).toEqual([zoom("z1", 0, 1000)]);
   });
 
@@ -84,7 +82,6 @@ describe("clips", () => {
     expect(sequenceDuration(clips)).toBe(7000);
     expect(toSource(clips, 0)).toEqual({ index: 0, clip: A, sourceMs: 1000 });
     expect(toSource(clips, 3999)).toEqual({ index: 0, clip: A, sourceMs: 4999 });
-    // The line between two clips belongs to the later one.
     expect(toSource(clips, 4000)).toEqual({ index: 1, clip: B, sourceMs: 0 });
     expect(toSource(clips, 6500)).toEqual({ index: 2, clip: C, sourceMs: 1000 });
     expect(toSource(clips, 99_000)).toEqual({ index: 2, clip: C, sourceMs: 1500 });
@@ -115,7 +112,6 @@ describe("clips", () => {
 
   it("splits a clip at the playhead into two that meet there, each long enough", () => {
     expect(splitClip([A, B], 0, 3000, "a2")).toEqual([{ ...A, endMs: 3000 }, { ...A, id: "a2", startMs: 3000 }, B]);
-    // Each part keeps at least half a second.
     expect(canSplit([A], 0, 1499)).toBe(false);
     expect(canSplit([A], 0, 1500)).toBe(true);
     expect(canSplit([A], 0, 4501)).toBe(false);
@@ -132,7 +128,6 @@ describe("clips", () => {
   it("leaves a gap the length of a deleted clip, merging it with neighbouring gaps", () => {
     expect(leaveGap([A, B, C], "b", "g")).toEqual([A, gapOf("g", 2000), C]);
     expect(leaveGap([A, gapOf("g", 1000), B], "b", "x")).toEqual([A, gapOf("g", 3000)]);
-    // Never the last clip that plays a recording.
     expect(leaveGap([A, gapOf("g", 1000)], "a", "x")).toEqual([A, gapOf("g", 1000)]);
     expect(canRemove([A, gapOf("g", 1000)], "a")).toBe(false);
     expect(canRemove([A, gapOf("g", 1000)], "g")).toBe(true);
@@ -150,7 +145,6 @@ describe("clips", () => {
     const next = moveClip([A, g1, B, g2, C], "g2", 2);
     expect(next).toEqual([A, gapOf("g1", 1500), B, C]);
     expect(movedIndex(next, "g2", 2)).toBe(1);
-    // Moved up against a gap after it, it keeps its own id.
     const after = moveClip([A, g1, B, g2, C], "g1", 2);
     expect(after).toEqual([A, B, gapOf("g1", 1500), C]);
     expect(movedIndex(after, "g1", 2)).toBe(2);
@@ -171,10 +165,8 @@ describe("clips", () => {
     const written = JSON.parse(JSON.stringify(serializeEdits(gapped)));
     expect(written).toEqual({ version: 3, clips: [A, { id: "g", gapMs: 1500 }, B] });
     expect(parseEdits(written)).toEqual(gapped);
-    // Closing the gap writes version 2 again, and one clip version 1.
     expect(serializeEdits(withClips(gapped, [A, B], OWN, 8000)).version).toBe(2);
     expect(serializeEdits(withClips(gapped, [A], OWN, 8000)).version).toBe(1);
-    // A gap needs version 3; gaps alone hold nothing to play.
     expect(parseClips([A, { id: "g", gapMs: 1500 }])).toEqual([A]);
     expect(parseClips([{ id: "g", gapMs: 1500 }], 3)).toEqual([]);
     expect(parseClips([A, { id: "g", gapMs: 0 }, { id: "h", gapMs: 500 }, { id: "i", gapMs: 500 }], 3)).toEqual([A, gapOf("h", 1000)]);

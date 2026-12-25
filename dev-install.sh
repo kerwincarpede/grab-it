@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Builds Grab-it from this checkout as "Grab-it Dev" and (re)installs it in
-# /Applications, next to the released Grab-it.
-#
-# The dev copy has its own name and bundle identifier, so its settings,
-# library and macOS permissions are its own and the real Grab-it is never
-# touched. It is stamped with the latest release's version, so its update
-# check never offers to replace it with the released app.
-#
-# It is signed with the same identity every time, so macOS keeps its Screen
-# Recording permission across reinstalls: an Apple Development or Developer
-# ID certificate in your keychain if you have one, otherwise a local
-# self-signed certificate this script makes once and keeps. Set
-# GRAB_IT_SIGNING_IDENTITY to pick another identity.
-#
-# Usage: ./dev-install.sh [--no-open] [--version X.Y.Z]
-#   --no-open        install without starting it
-#   --version X.Y.Z  stamp this version instead of the latest release tag
 set -euo pipefail
 
 APP_NAME="Grab-it Dev"
@@ -33,7 +16,19 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
+      cat <<'USAGE'
+Builds Grab-it from this checkout as "Grab-it Dev" and (re)installs it in
+/Applications, next to the released Grab-it, with its own settings, library
+and macOS permissions.
+
+Usage: ./dev-install.sh [--no-open] [--version X.Y.Z]
+  --no-open        install without starting it
+  --version X.Y.Z  stamp this version instead of the latest release tag
+
+It signs with an Apple certificate from your keychain, or with a local
+self-signed one it makes once and keeps. Set GRAB_IT_SIGNING_IDENTITY to pick
+another identity.
+USAGE
       exit 0
       ;;
     *)
@@ -52,7 +47,6 @@ fi
 root="$(cd "$(dirname "$0")" && pwd)"
 cd "$root/src/grab-it"
 
-# A shell that did not load your profile may not have Rust on its PATH.
 export PATH="$HOME/.cargo/bin:$PATH"
 for tool in cargo npm; do
   command -v "$tool" >/dev/null || { echo "$tool is not installed or not on PATH." >&2; exit 1; }
@@ -66,18 +60,10 @@ if [[ -z "$version" ]]; then
   fi
 fi
 
-# --- Signing ------------------------------------------------------------
-# macOS remembers Screen Recording permission by the app's code signature.
-# An ad-hoc signature is a hash of one exact build, so every reinstall
-# looked like a new app; a certificate gives every build the same identity.
-
 LOCAL_IDENTITY="Grab-it Dev Local Signing"
 LOCAL_KEYCHAIN="$HOME/Library/Keychains/grab-it-dev-signing.keychain-db"
 LOCAL_SECRETS="$HOME/Library/Application Support/Grab-it Dev Signing"
 
-# Makes the local self-signed identity once, in a keychain of its own so
-# codesign can use it without asking. Keep it: a new one means granting
-# Screen Recording once more.
 make_local_identity() {
   echo "==> Making a local signing certificate (once): ${LOCAL_IDENTITY}"
   mkdir -p "$LOCAL_SECRETS"
@@ -100,8 +86,6 @@ basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
 CNF
-  # /usr/bin/openssl (LibreSSL) writes the older PKCS#12 that `security
-  # import` reads; a Homebrew OpenSSL 3 would not by default.
   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 7300 \
     -config "$work/cert.cnf" -extensions ext \
     -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
@@ -117,12 +101,11 @@ CNF
   rm -rf "$work"
 }
 
-# Unlocks the local keychain and puts it where codesign looks.
 use_local_identity() {
   [[ -f "$LOCAL_KEYCHAIN" ]] || make_local_identity
   security unlock-keychain -p "$(cat "$LOCAL_SECRETS/keychain-password")" "$LOCAL_KEYCHAIN"
   if ! security list-keychains -d user | grep -q "grab-it-dev-signing"; then
-    # shellcheck disable=SC2046 # the existing list, one keychain per word
+    # shellcheck disable=SC2046
     security list-keychains -d user -s "$LOCAL_KEYCHAIN" $(security list-keychains -d user | tr -d '"')
   fi
 }
@@ -130,7 +113,6 @@ use_local_identity() {
 if [[ -n "${GRAB_IT_SIGNING_IDENTITY:-}" ]]; then
   identity="$GRAB_IT_SIGNING_IDENTITY"
 else
-  # An Apple-issued certificate already has a lasting identity.
   identity="$(security find-identity -v -p codesigning 2>/dev/null \
     | grep -oE '"(Apple Development|Developer ID Application): [^"]+"' | head -n 1 | tr -d '"' || true)"
   if [[ -z "$identity" ]]; then
@@ -141,7 +123,6 @@ fi
 echo "==> Signing as: ${identity}"
 
 echo "==> Building ${APP_NAME} ${version} from $(git -C "$root" rev-parse --abbrev-ref HEAD) ($(git -C "$root" rev-parse --short HEAD))"
-# The root package.json is an npm workspace over src/*, so dependencies install there.
 [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci)
 APPLE_SIGNING_IDENTITY="$identity" npm run tauri build -- --bundles app --config \
   "{\"productName\":\"${APP_NAME}\",\"version\":\"${version}\",\"identifier\":\"${IDENTIFIER}\"}"
@@ -149,7 +130,6 @@ APPLE_SIGNING_IDENTITY="$identity" npm run tauri build -- --bundles app --config
 bundle="$root/src/grab-it/src-tauri/target/release/bundle/macos/${APP_NAME}.app"
 [[ -d "$bundle" ]] || { echo "The build did not produce ${bundle}." >&2; exit 1; }
 
-# Ad-hoc would mean granting Screen Recording again after every reinstall.
 requirement="$(codesign -d -r- "$bundle" 2>&1 || true)"
 if [[ "$requirement" == *"cdhash"* ]] || ! codesign --verify --strict "$bundle" 2>/dev/null; then
   echo "The app was not signed with a lasting identity (${identity}):" >&2

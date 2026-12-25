@@ -1,21 +1,3 @@
-//! The webcam bubble: with Show webcam on, a small borderless window shows
-//! the camera over the recorded area while a recording runs, so it is
-//! recorded along with the screen. It opens at the area's bottom-right
-//! corner, can be dragged anywhere, and closes when the recording stops.
-//! The window is a little larger than the bubble: the see-through room
-//! around it is where the bubble's shadow falls.
-//!
-//! The page (src/webcam/) shows the camera with getUserMedia, so each
-//! webview has to be allowed to use it: WebKitGTK only offers media
-//! streams once they are turned on, and WebKitGTK and WebView2 ask before
-//! a page may use the camera. [`allow_camera`] grants it to Grab-it's own
-//! pages, and [`enable_media_streams`] turns them on. macOS asks for the
-//! camera itself the first time, with Info.plist's `NSCameraUsageDescription`.
-//!
-//! The cameras' names are remembered in [`CAMERAS_FILE`], so the setup
-//! toolbar can list them without turning a camera on: a webview names its
-//! cameras only once one has been opened.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -38,25 +20,13 @@ use crate::{
 };
 
 pub const LABEL: &str = "webcam";
-/// The cameras last listed with their names, in the app data dir.
 const CAMERAS_FILE: &str = "cameras.json";
-/// The bubble's size, in points, when the recorded area has room for it: a
-/// round or square bubble's side. Other shapes take about the same area.
 const SIZE: f64 = 200.0;
-/// The most of the recorded area's shorter side the bubble takes up, so it
-/// never hides most of a small recording.
 const MAX_SHARE: f64 = 0.4;
-/// The bubble never shrinks below this many points, unless the recorded
-/// area itself is smaller.
 const MIN_SIZE: f64 = 72.0;
-/// The gap between the bubble and the recorded area's edges, in points.
 const MARGIN: f64 = 24.0;
-/// The see-through room around the bubble for its shadow, in points: the
-/// page draws the bubble this far in from the window's edges (webcam.css).
-/// It is no more than [`MARGIN`], so the shadow stays in the recorded area.
 const SHADOW_ROOM: f64 = 24.0;
 
-/// A bubble of `shape`'s width and height, as a share of its size.
 fn proportions(shape: WebcamShape) -> (f64, f64) {
     match shape {
         WebcamShape::Squircle | WebcamShape::Round | WebcamShape::Blob => (1.0, 1.0),
@@ -66,11 +36,8 @@ fn proportions(shape: WebcamShape) -> (f64, f64) {
     }
 }
 
-/// A camera the webview listed by name. Mirrors `Camera` in
-/// src/settings/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct Camera {
-    /// The webview's `deviceId`, as `RecordingSettings::camera` saves it.
     pub id: String,
     pub name: String,
 }
@@ -82,7 +49,6 @@ fn cameras_path(app: &AppHandle) -> Option<PathBuf> {
         .map(|dir| dir.join(CAMERAS_FILE))
 }
 
-/// The cameras saved at `path`; none when the file is missing or unreadable.
 fn read_cameras(path: &Path) -> Vec<Camera> {
     fs::read(path)
         .ok()
@@ -90,7 +56,6 @@ fn read_cameras(path: &Path) -> Vec<Camera> {
         .unwrap_or_default()
 }
 
-/// Saves `cameras` at `path`, making its folder first.
 fn write_cameras(path: &Path, cameras: &[Camera]) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(cameras).map_err(|err| err.to_string())?;
     if let Some(dir) = path.parent() {
@@ -99,7 +64,6 @@ fn write_cameras(path: &Path, cameras: &[Camera]) -> Result<(), String> {
     fs::write(path, json).map_err(|err| err.to_string())
 }
 
-/// The cameras last listed with their names.
 #[tauri::command]
 #[specta::specta]
 pub fn known_cameras(app: AppHandle) -> Vec<Camera> {
@@ -108,7 +72,6 @@ pub fn known_cameras(app: AppHandle) -> Vec<Camera> {
         .unwrap_or_default()
 }
 
-/// Remembers `cameras`, a listing in which every camera had its name.
 #[tauri::command]
 #[specta::specta]
 pub fn remember_cameras(app: AppHandle, cameras: Vec<Camera>) -> Result<(), String> {
@@ -117,8 +80,6 @@ pub fn remember_cameras(app: AppHandle, cameras: Vec<Camera>) -> Result<(), Stri
     write_cameras(&path, &cameras)
 }
 
-/// Lets a window's page use the camera, and nothing else it asks for that
-/// the webview would otherwise prompt for.
 pub fn allow_camera<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
@@ -128,9 +89,6 @@ pub fn allow_camera<'a, R: Runtime, M: Manager<R>>(
     })
 }
 
-/// WebKitGTK leaves `navigator.mediaDevices` out unless media streams are
-/// turned on. The setting is read when a page loads, so a page already
-/// loading is loaded again. Other webviews always have them.
 pub fn enable_media_streams<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
     window.with_webview(|webview| {
@@ -149,8 +107,6 @@ pub fn enable_media_streams<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Res
     Ok(())
 }
 
-/// Opens the bubble over `rect`, an area of `monitor`'s image of
-/// `image_size` pixels, as `recording` says. Call this off the main thread.
 pub fn open(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -170,7 +126,6 @@ fn try_open(
     rect: Rect,
     recording: &RecordingSettings,
 ) -> tauri::Result<()> {
-    // One recording at a time, so a bubble left over is from the last one.
     close(app);
     let placements = app.available_monitors().unwrap_or_default();
     let (origin, size) = crate::overlay::placement_for(monitor, &placements);
@@ -192,20 +147,16 @@ fn try_open(
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(page_url(recording).into()))
             .e2e_browser_args()
             .title("Grab-it webcam")
-            // Built at its size: GTK keeps a window that may not be resized at the
-            // size it was built with, and ignores a later set_size.
             .inner_size(
                 logical(size.width, monitor.scale_factor),
                 logical(size.height, monitor.scale_factor),
             )
             .decorations(false)
-            // See-through, so only the bubble and its shadow show.
             .transparent(true)
             .resizable(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .visible_on_all_workspaces(true)
-            // The bubble must not pull the keyboard away from what is recorded.
             .focused(false)
             .shadow(false)
             .visible(false);
@@ -216,12 +167,10 @@ fn try_open(
     Ok(())
 }
 
-/// `length` physical pixels in logical pixels at `scale`.
 fn logical(length: u32, scale: f64) -> f64 {
     f64::from(length) / sane_scale(scale)
 }
 
-/// `scale`, or 1 when it is not a usable scale factor.
 fn sane_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
         scale
@@ -230,10 +179,6 @@ fn sane_scale(scale: f64) -> f64 {
     }
 }
 
-/// The person mask of the camera frame in the request body, for the
-/// bubble's Blur and Colour backgrounds: the frame is
-/// [`segmentation::FRAME_SIZE`] square RGBA, and the mask is one byte a
-/// pixel, from 0 (the room) to 255 (the person).
 #[tauri::command(async)]
 pub fn webcam_segment(
     request: tauri::ipc::Request<'_>,
@@ -247,7 +192,6 @@ pub fn webcam_segment(
         .map_err(|err| err.to_string())
 }
 
-/// Closes the bubble, if it is open.
 pub fn close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL)
         && let Err(err) = window.destroy()
@@ -256,9 +200,6 @@ pub fn close(app: &AppHandle) {
     }
 }
 
-/// The bubble's page, told the shape, whether to mirror, the camera and
-/// what to show behind the person in its hash, so it needs nothing from the
-/// backend.
 fn page_url(recording: &RecordingSettings) -> String {
     let mut url = format!(
         "index.html#/webcam?shape={}",
@@ -290,8 +231,6 @@ fn page_url(recording: &RecordingSettings) -> String {
     url
 }
 
-/// Percent-encodes everything but the unreserved characters, as
-/// `encodeURIComponent` does, so `URLSearchParams` reads it back as it was.
 fn encode_component(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for byte in text.bytes() {
@@ -304,10 +243,6 @@ fn encode_component(text: &str) -> String {
     encoded
 }
 
-/// The recorded area on screen, in physical pixels: `rect` is in the
-/// pixels of the monitor's image of `image_size`, and the monitor covers
-/// `monitor_size` from `monitor_origin` on screen. The two sizes differ
-/// where the image is in a different unit from the screen's.
 pub fn screen_area(
     rect: Rect,
     image_size: (u32, u32),
@@ -337,10 +272,6 @@ pub fn screen_area(
     )
 }
 
-/// Where the bubble's top-left corner goes and its width and height, in
-/// physical pixels, for a `shape` bubble over a recorded area at `origin`
-/// of `size` on a monitor at `scale`: in the bottom-right corner, inside
-/// the area, so it is recorded.
 pub fn place(
     origin: (i32, i32),
     size: (u32, u32),
@@ -353,15 +284,12 @@ pub fn place(
     let side = (SIZE * scale)
         .min(shorter * MAX_SHARE)
         .max((MIN_SIZE * scale).min(shorter));
-    // A shape that is not square shrinks, keeping its proportions, where
-    // it would not fit the area.
     let (share_x, share_y) = proportions(shape);
     let fit = (area_width / (side * share_x))
         .min(area_height / (side * share_y))
         .min(1.0);
     let width = (side * share_x * fit).round().max(1.0);
     let height = (side * share_y * fit).round().max(1.0);
-    // The margin shrinks with a small area, so the bubble stays inside it.
     let margin = (MARGIN * scale)
         .min(((area_width - width) / 2.0).max(0.0))
         .min(((area_height - height) / 2.0).max(0.0))
@@ -377,9 +305,6 @@ pub fn place(
     )
 }
 
-/// The window around a bubble at `position` of `size`, in physical pixels
-/// on a monitor at `scale`: [`SHADOW_ROOM`] larger on every side, so the
-/// bubble itself stays where [`place`] put it.
 pub fn with_shadow_room(
     position: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
@@ -396,7 +321,6 @@ pub fn with_shadow_room(
 mod tests {
     use super::*;
 
-    /// A round bubble's position and side.
     fn place_round(
         origin: (i32, i32),
         size: (u32, u32),
@@ -429,7 +353,6 @@ mod tests {
 
     #[test]
     fn shrinks_to_fit_a_small_area_and_stays_inside_it() {
-        // 40% of 300 is 120, under the full 200.
         let (position, side) = place_round((10, 20), (500, 300), 1.0);
         assert_eq!(side, 120);
         assert_eq!(
@@ -437,10 +360,8 @@ mod tests {
             PhysicalPosition::new(10 + 500 - 120 - 24, 20 + 300 - 120 - 24)
         );
 
-        // Never below 72 points...
         let (_, side) = place_round((0, 0), (150, 150), 1.0);
         assert_eq!(side, 72);
-        // ...unless the area is smaller still, and then the margin goes.
         let (position, side) = place_round((5, 5), (60, 40), 1.0);
         assert_eq!(side, 40);
         assert_eq!(position, PhysicalPosition::new(5 + 60 - 40, 5));
@@ -471,8 +392,6 @@ mod tests {
 
     #[test]
     fn a_tall_or_wide_shape_shrinks_to_fit_a_narrow_area() {
-        // At its smallest, 72 points, a pill is 86 points tall: more than
-        // this area's 80, so it shrinks to fit, keeping its proportions.
         let (position, size) = place((0, 0), (400, 80), 1.0, WebcamShape::Pill);
         assert_eq!(size, PhysicalSize::new(56, 80));
         assert_eq!(position, PhysicalPosition::new(400 - 56, 0));
@@ -529,17 +448,14 @@ mod tests {
             width: 800,
             height: 600,
         };
-        // Image and screen in the same pixels, on a second monitor.
         assert_eq!(
             screen_area(rect, (1920, 1080), (1920, 0), (1920, 1080)),
             ((2120, 100), (800, 600))
         );
-        // A 2x image of a screen measured in points.
         assert_eq!(
             screen_area(rect, (2880, 1800), (0, 0), (1440, 900)),
             ((100, 50), (400, 300))
         );
-        // An empty image leaves the numbers as they are.
         assert_eq!(
             screen_area(rect, (0, 0), (-1280, 0), (1280, 1024)),
             ((-1080, 100), (800, 600))
@@ -613,7 +529,6 @@ mod tests {
             page_url(&color),
             "index.html#/webcam?shape=squircle&background=color&color=336699"
         );
-        // None says nothing, whatever the colour and blur.
         let none = RecordingSettings {
             webcam_background_color: "#336699".into(),
             webcam_blur: 10,

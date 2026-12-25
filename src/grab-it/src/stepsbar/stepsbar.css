@@ -1,15 +1,9 @@
-/*
- * The step capture pill's window is see-through: the page paints only the
- * pill. The colour scheme is pinned because a dark one makes the browser
- * fill the page behind the root.
- */
 :root.stepsbar-clear,
 :root.stepsbar-clear body {
   color-scheme: light;
   background: transparent;
 }
 
-/* Always the dark palette of the recording toolbar, so it reads over any desktop. */
 .stepsbar {
   --sb-bg: #101113;
   --sb-border: #2a2c31;
@@ -23,7 +17,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  /* Room for the shadow; the window is sized to it (SIZE in steps_bar.rs). */
   padding: 8px;
   color: var(--sb-text);
   font-family: var(--font-sans);

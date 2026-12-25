@@ -1,24 +1,3 @@
-//! ffmpeg, which encodes MP4 recordings.
-//!
-//! ffmpeg is not shipped with Grab-it. `$GRAB_IT_FFMPEG` names one to use;
-//! otherwise Grab-it looks for one already on this computer: on `PATH`,
-//! then where package managers put it ([`system_dirs`]), then the copy it
-//! downloaded earlier to `ffmpeg/` in the app data directory. When none of
-//! those can encode H.264, it downloads FFmpeg-Builds' static LGPL build
-//! for this platform from a pinned release ([`RELEASE_URL`]), checks it
-//! against the SHA-256 compiled in here ([`build_for`]), and keeps its `ffmpeg`
-//! there. There is no such build for macOS, where Settings asks for
-//! Homebrew's. That happens in the background when Grab-it starts with MP4
-//! chosen, or when MP4 is chosen in Settings, with progress shown on the
-//! Recording page.
-//!
-//! Each H.264 encoder an ffmpeg may have is tried in turn by encoding one
-//! frame, hardware encoders first, and the first ffmpeg with one that works
-//! is kept, with that encoder, until Grab-it quits. A recording then pipes
-//! raw RGBA frames into ffmpeg's stdin ([`Video`]), and its sound, if any,
-//! is muxed in once it stops ([`add_audio`]): the microphone, the system
-//! sound, or both mixed into one track.
-
 use std::{
     ffi::OsString,
     fmt, fs,
@@ -39,22 +18,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
 
-/// Where the downloaded ffmpeg lives, under the app data directory.
 pub const FFMPEG_DIR: &str = "ffmpeg";
-/// Names an ffmpeg to use instead of looking for or downloading one.
 pub const FFMPEG_ENV: &str = "GRAB_IT_FFMPEG";
-/// Emitted with an [`FfmpegStatus`] whenever it changes.
 pub const FFMPEG_STATUS_EVENT: &str = "ffmpeg-status";
-/// The FFmpeg-Builds (BtbN) release the builds are downloaded from. It is a
-/// month-end autobuild: FFmpeg-Builds keeps those for about two years, but
-/// its daily ones for only about two weeks. To move to a newer one, take
-/// the builds' names and checksums from its `checksums.sha256`; the
-/// `pinned_builds_are_still_published` test checks them.
 pub const RELEASE_URL: &str =
     "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59";
 
-/// One of FFmpeg-Builds' static LGPL ffmpeg 8.1 builds: its archive in the
-/// release, and that archive's SHA-256.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Build {
     pub archive: &'static str,
@@ -77,25 +46,14 @@ pub const WINDOWS_ARM64: Build = Build {
     archive: "ffmpeg-n8.1.3-27-g8dca1586f4-winarm64-lgpl-8.1.zip",
     sha256: "c918142d3920f6b15282739dd523885be0586cbd8684f400acea9d4a8c97002f",
 };
-/// Every build Grab-it may download.
 #[cfg(test)]
 pub const BUILDS: [Build; 4] = [LINUX_X64, LINUX_ARM64, WINDOWS_X64, WINDOWS_ARM64];
 
-/// How long trying one encoder may take. A hardware encoder whose driver
-/// hangs must not keep Grab-it from trying the next one.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// The size of the frame each encoder is tried with: large enough for every
-/// hardware encoder's minimum.
 const PROBE_SIZE: (u32, u32) = (256, 256);
-/// How long finishing a video may take once its last frame is written:
-/// moving the index to the front (`+faststart`) rewrites the whole file.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
-/// The VA-API device on Linux.
 const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
-/// The build for an OS and architecture, as Rust names them
-/// (`std::env::consts`). None where FFmpeg-Builds publishes none, as for
-/// macOS.
 pub fn build_for(os: &str, arch: &str) -> Option<Build> {
     match (os, arch) {
         ("linux", "x86_64") => Some(LINUX_X64),
@@ -106,12 +64,10 @@ pub fn build_for(os: &str, arch: &str) -> Option<Build> {
     }
 }
 
-/// This platform's build.
 pub fn platform_build() -> Option<Build> {
     build_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// The executable's file name on `os`.
 pub fn executable_name_for(os: &str) -> &'static str {
     if os == "windows" {
         "ffmpeg.exe"
@@ -120,18 +76,14 @@ pub fn executable_name_for(os: &str) -> &'static str {
     }
 }
 
-/// The executable's file name on this platform.
 pub fn executable_name() -> &'static str {
     executable_name_for(std::env::consts::OS)
 }
 
-/// Where the downloaded ffmpeg is kept.
 pub fn installed_path(app_data: &Path) -> PathBuf {
     app_data.join(FFMPEG_DIR).join(executable_name())
 }
 
-/// What a person installs ffmpeg with on `os`, when Grab-it cannot
-/// download it there.
 pub fn install_command(os: &str) -> Option<&'static str> {
     match os {
         "macos" => Some("brew install ffmpeg"),
@@ -139,11 +91,6 @@ pub fn install_command(os: &str) -> Option<&'static str> {
     }
 }
 
-/// The directories an ffmpeg installed on `os` may be in, most likely
-/// first: each one on `PATH` (`path`), then where package managers put it.
-/// An app opened from the Dock, Finder or Start menu often does not have
-/// those on its `PATH`, and one installed after Grab-it started never does.
-/// `env` reads the other environment variables they are found from.
 pub fn system_dirs(
     os: &str,
     path: Option<OsString>,
@@ -159,14 +106,10 @@ pub fn system_dirs(
         })
     };
     match os {
-        "macos" => dirs.extend(
-            // Homebrew on Apple silicon, then on Intel, then MacPorts.
-            ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from),
-        ),
+        "macos" => dirs
+            .extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from)),
         "windows" => dirs.extend(
             [
-                // winget's links, which it adds to PATH only for apps
-                // started after it.
                 under("LOCALAPPDATA", &["Microsoft", "WinGet", "Links"]),
                 under("ProgramData", &["chocolatey", "bin"]),
                 under("USERPROFILE", &["scoop", "shims"]),
@@ -190,9 +133,6 @@ pub fn system_dirs(
     dirs
 }
 
-/// The ffmpegs in `dirs` called `name`, in order, each once: a directory
-/// that is a link to another, such as `/bin` to `/usr/bin`, finds the
-/// same one twice.
 pub fn find_in(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
     let mut seen = Vec::new();
     let mut found = Vec::new();
@@ -210,15 +150,9 @@ pub fn find_in(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
     found
 }
 
-/// Where ffmpeg comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// `$GRAB_IT_FFMPEG`, used as it is.
     Override(PathBuf),
-    /// The ffmpegs already on this computer, to try in order (the copy
-    /// Grab-it downloaded earlier last), then what to download when none
-    /// of them can encode H.264. With no download, Settings says how to
-    /// install one (`install`).
     Search {
         found: Vec<PathBuf>,
         download: Option<Download>,
@@ -226,15 +160,12 @@ pub enum Source {
     },
 }
 
-/// A build to download, and where its ffmpeg goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Download {
     pub build: Build,
     pub to: PathBuf,
 }
 
-/// Where ffmpeg comes from, given `$GRAB_IT_FFMPEG` (`env`), the ffmpegs
-/// installed on this computer (`system`), and this platform's build.
 pub fn locate_with(
     app_data: &Path,
     env: Option<OsString>,
@@ -260,7 +191,6 @@ pub fn locate_with(
     }
 }
 
-/// Where ffmpeg comes from on this machine.
 pub fn locate(app_data: &Path) -> Source {
     let os = std::env::consts::OS;
     let system = find_in(
@@ -278,24 +208,12 @@ pub fn locate(app_data: &Path) -> Source {
 
 #[derive(Debug)]
 pub enum FfmpegError {
-    /// The download failed.
     Download(String),
-    /// The download did not match its pinned checksum.
-    Checksum {
-        expected: String,
-        actual: String,
-    },
+    Checksum { expected: String, actual: String },
     Io(io::Error),
-    /// No ffmpeg is installed, and none can be downloaded for this
-    /// platform. `install` says how to install one.
-    NotInstalled {
-        install: Option<&'static str>,
-    },
-    /// `$GRAB_IT_FFMPEG` names no file.
+    NotInstalled { install: Option<&'static str> },
     Missing(PathBuf),
-    /// None of the H.264 encoders worked.
     NoEncoder,
-    /// ffmpeg failed while encoding.
     Encode(String),
 }
 
@@ -335,15 +253,8 @@ impl From<io::Error> for FfmpegError {
 
 pub type FfmpegResult<T> = std::result::Result<T, FfmpegError>;
 
-/// How long the ffmpeg download may wait to resolve the host, connect, or
-/// for any single read or write before it gives up. A stalled connection
-/// (Wi-Fi drop, sleep, hung proxy) then fails the download, so Settings
-/// offers Retry instead of waiting forever.
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// An HTTP agent whose every network phase gives up after `stall`
-/// without progress. ureq has no timeouts by default. Certificates are
-/// checked against the OS trust store (`net::tls_config`).
 pub(crate) fn download_agent(stall: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(crate::net::tls_config())
@@ -357,9 +268,6 @@ pub(crate) fn download_agent(stall: Duration) -> ureq::Agent {
         .new_agent()
 }
 
-/// Downloads `build` from the release and installs its ffmpeg as the
-/// executable `to`. `progress` gets the bytes downloaded so far and the
-/// total (0 when the server does not say).
 pub fn download(build: Build, to: &Path, progress: impl FnMut(u64, u64)) -> FfmpegResult<()> {
     download_from(
         &download_agent(DOWNLOAD_STALL_TIMEOUT),
@@ -371,11 +279,6 @@ pub fn download(build: Build, to: &Path, progress: impl FnMut(u64, u64)) -> Ffmp
     )
 }
 
-/// [`download`] from the release at `base_url`, taking the executable
-/// `name` out of the archive. The archive is written and unpacked beside
-/// `to`, and the executable renamed into place only once the archive's
-/// checksum matched, so a cut-off or damaged download is never mistaken for
-/// ffmpeg.
 fn download_from(
     agent: &ureq::Agent,
     base_url: &str,
@@ -386,7 +289,6 @@ fn download_from(
 ) -> FfmpegResult<()> {
     let dir = to.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    // Unique per download, so parallel downloads (tests) never share one.
     static NEXT_PART: AtomicU64 = AtomicU64::new(0);
     let suffix = format!(
         "part-{}-{}",
@@ -420,7 +322,6 @@ fn download_from(
     result
 }
 
-/// Streams `url` into `to`, returning the SHA-256 of what was written.
 pub(crate) fn download_hashed(
     agent: &ureq::Agent,
     url: &str,
@@ -430,8 +331,6 @@ pub(crate) fn download_hashed(
     download_hashed_until(agent, url, to, progress, &|| false)
 }
 
-/// [`download_hashed`], stopping between chunks once `cancelled` says so;
-/// `to` is then left for the caller to remove.
 pub(crate) fn download_hashed_until(
     agent: &ureq::Agent,
     url: &str,
@@ -481,8 +380,6 @@ pub(crate) fn download_hashed_until(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Whether `path`, inside a build's archive, is its executable `name`:
-/// `bin/<name>` in the build's own top folder.
 fn is_executable_entry(path: &Path, name: &str) -> bool {
     path.file_name().is_some_and(|file| file == name)
         && path
@@ -491,8 +388,6 @@ fn is_executable_entry(path: &Path, name: &str) -> bool {
             .is_some_and(|dir| dir == "bin")
 }
 
-/// Takes the executable `name` out of the archive `from` (`archive` names
-/// how it is packed: `.tar.xz` or `.zip`) and writes it to `to`.
 fn unpack(from: &Path, archive: &str, name: &str, to: &Path) -> FfmpegResult<()> {
     let damaged = |err: &dyn fmt::Display| {
         FfmpegError::Download(format!("could not unpack {archive}: {err}"))
@@ -513,8 +408,6 @@ fn unpack(from: &Path, archive: &str, name: &str, to: &Path) -> FfmpegResult<()>
             }
         }
     } else {
-        // bin/ffmpeg comes first in FFmpeg-Builds' archives, so little more
-        // than it is decompressed.
         let xz = lzma_rust2::XzReader::new(file, true);
         let mut tar = tar::Archive::new(xz);
         for entry in tar.entries().map_err(|err| damaged(&err))? {
@@ -543,17 +436,11 @@ fn make_executable(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// An H.264 encoder ffmpeg may have, with what it needs to be fed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Encoder {
-    /// ffmpeg's name for it.
     pub name: &'static str,
-    /// The pixel format frames are encoded in.
     pix_fmt: PixelFormat,
-    /// VA-API takes its frames on the GPU, uploaded from `pix_fmt`.
     vaapi: bool,
-    /// Optional `-preset` argument for encoders whose default is too slow for
-    /// real-time screen recording (e.g. `libx264`).
     preset: Option<&'static str>,
 }
 
@@ -567,9 +454,6 @@ impl Encoder {
         }
     }
 
-    /// The 4:2:0 pixel format this encoder takes directly without software
-    /// colour conversion (`yuv420p` for most encoders, `nv12` for QSV and
-    /// VA-API).
     pub const fn pixel_format(self) -> PixelFormat {
         self.pix_fmt
     }
@@ -586,22 +470,14 @@ pub const VAAPI: Encoder = Encoder {
     vaapi: true,
     preset: None,
 };
-/// x264, the better software encoder. It is GPL, so the LGPL builds
-/// Grab-it downloads leave it out, but most ffmpegs installed from a
-/// package manager have it. Uses `veryfast` so real-time 1080p60 recording
-/// keeps up without sacrificing CABAC/subpixel text crispness at target bitrate.
 pub const X264: Encoder = Encoder {
     name: "libx264",
     pix_fmt: PixelFormat::Yuv420p,
     vaapi: false,
     preset: Some("veryfast"),
 };
-/// Cisco's software encoder, in every build Grab-it downloads: the last
-/// resort.
 pub const OPENH264: Encoder = Encoder::new("libopenh264", PixelFormat::Yuv420p);
 
-/// The encoders to try on `os` (`std::env::consts::OS`), in order:
-/// the platform's hardware encoders, then x264, then OpenH264.
 pub fn candidates(os: &str) -> Vec<Encoder> {
     let mut list = match os {
         "macos" => vec![VIDEOTOOLBOX],
@@ -613,13 +489,10 @@ pub fn candidates(os: &str) -> Vec<Encoder> {
     list
 }
 
-/// The first of `candidates` that `works`, trying them in order and none
-/// after it.
 pub fn choose(candidates: &[Encoder], mut works: impl FnMut(Encoder) -> bool) -> Option<Encoder> {
     candidates.iter().copied().find(|encoder| works(*encoder))
 }
 
-/// The H.264 encoder `ffmpeg` encodes with on this platform.
 pub fn choose_encoder(ffmpeg: &Path) -> Option<Encoder> {
     choose(&candidates(std::env::consts::OS), |encoder| {
         match probe(ffmpeg, encoder) {
@@ -632,8 +505,6 @@ pub fn choose_encoder(ffmpeg: &Path) -> Option<Encoder> {
     })
 }
 
-/// Encodes one frame with `encoder` into a scratch MP4, just as a
-/// recording would.
 fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
     static NEXT_PROBE: AtomicU64 = AtomicU64::new(0);
     let output = std::env::temp_dir().join(format!(
@@ -664,12 +535,8 @@ fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
     result
 }
 
-/// The widest an MP4 is written; wider regions are scaled down.
 pub const MAX_VIDEO_WIDTH: u32 = 1920;
 
-/// The size a video of frames `input` big is written at: at most
-/// [`MAX_VIDEO_WIDTH`] wide, keeping the ratio, and even both ways as
-/// yuv420p needs.
 pub fn video_size(input: (u32, u32)) -> (u32, u32) {
     let (width, height) = (input.0.max(2), input.1.max(2));
     let (width, height) = if width > MAX_VIDEO_WIDTH {
@@ -682,30 +549,22 @@ pub fn video_size(input: (u32, u32)) -> (u32, u32) {
     (even(width), even(height))
 }
 
-/// What a video is made of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoSpec {
-    /// The size of the frames written to ffmpeg's stdin.
     pub input: (u32, u32),
-    /// The pixel format of the frames written to ffmpeg's stdin.
     pub input_format: PixelFormat,
-    /// The size of the video, from [`video_size`].
     pub output: (u32, u32),
     pub fps: u32,
-    /// The bitrate, as bits per pixel of each frame.
     pub bits_per_pixel: f64,
 }
 
 impl VideoSpec {
-    /// Bits per second.
     pub fn bitrate(&self) -> u64 {
         let pixels = f64::from(self.output.0) * f64::from(self.output.1);
         (pixels * f64::from(self.fps) * self.bits_per_pixel).round() as u64
     }
 }
 
-/// ffmpeg's arguments to encode raw frames from stdin with `encoder`
-/// into the MP4 `output`.
 pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
@@ -756,7 +615,6 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     }
     push("-b:v");
     push(&spec.bitrate().to_string());
-    // A keyframe every two seconds, so players can seek.
     push("-g");
     push(&(spec.fps * 2).to_string());
     for arg in ["-an", "-movflags", "+faststart"] {
@@ -766,7 +624,6 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     args
 }
 
-/// A command running `ffmpeg`, without a console window on Windows.
 pub(crate) fn command(ffmpeg: &Path) -> Command {
     #[allow(unused_mut)]
     let mut command = Command::new(ffmpeg);
@@ -779,11 +636,9 @@ pub(crate) fn command(ffmpeg: &Path) -> Command {
     command
 }
 
-/// An MP4 being written by ffmpeg, frame by frame.
 pub struct Video {
     child: Child,
     stdin: Option<ChildStdin>,
-    /// Reads what ffmpeg says, so its stderr never fills up and blocks it.
     stderr: Option<JoinHandle<String>>,
     frame_size: (u32, u32),
     input_format: PixelFormat,
@@ -791,7 +646,6 @@ pub struct Video {
 }
 
 impl Video {
-    /// Starts ffmpeg writing `output`.
     pub fn start(
         ffmpeg: &Path,
         encoder: Encoder,
@@ -825,8 +679,6 @@ impl Video {
         })
     }
 
-    /// Writes one RGBA frame, which must match the size and `PixelFormat::Rgba`
-    /// the video was started with.
     pub fn write(&mut self, frame: &RgbaImage) -> FfmpegResult<()> {
         if self.input_format != PixelFormat::Rgba {
             return Err(FfmpegError::Encode(format!(
@@ -846,8 +698,6 @@ impl Video {
         self.write_raw(frame.as_raw())
     }
 
-    /// Writes one raw frame in the [`PixelFormat`] and size the video was
-    /// started with.
     pub fn write_raw(&mut self, bytes: &[u8]) -> FfmpegResult<()> {
         if bytes.len() != self.frame_bytes {
             return Err(FfmpegError::Encode(format!(
@@ -861,19 +711,16 @@ impl Video {
             return Err(FfmpegError::Encode("the video is finished".to_owned()));
         };
         if let Err(err) = stdin.write_all(bytes) {
-            // ffmpeg stopped reading: it has most likely said why.
             let said = self.close(PROBE_TIMEOUT, || false).err();
             return Err(said.unwrap_or_else(|| FfmpegError::Encode(err.to_string())));
         }
         Ok(())
     }
 
-    /// Ends the video and waits for ffmpeg to finish the file.
     pub fn finish(self) -> FfmpegResult<()> {
         self.finish_within(FINISH_TIMEOUT)
     }
 
-    /// Finishes the video or stops and reaps the encoder on cancellation.
     pub(crate) fn finish_cancellable(mut self, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
         self.close(FINISH_TIMEOUT, cancelled)
     }
@@ -882,7 +729,6 @@ impl Video {
         self.close(timeout, || false)
     }
 
-    /// Closes stdin and waits for ffmpeg to exit, time out or be cancelled.
     fn close(&mut self, timeout: Duration, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
         drop(self.stdin.take());
         let status = wait_for_unless(&mut self.child, timeout, &cancelled);
@@ -916,25 +762,16 @@ impl Drop for Video {
     }
 }
 
-/// The bitrate of a recording's sound, as AAC.
 pub(crate) const AUDIO_BITRATE: &str = "160k";
-/// Ends the name of the file the sound is muxed into, beside the video.
 const MUXING_SUFFIX: &str = ".muxing.mp4";
 
-/// One WAV muxed into a recording, and when it starts against the first
-/// frame, in seconds (see `audio::offset`).
 #[derive(Debug, Clone, Copy)]
 pub struct AudioTrack<'a> {
     pub wav: &'a Path,
     pub offset: f64,
-    /// Whether it is the microphone, the only sound noise is removed
-    /// from: never system sound.
     pub microphone: bool,
 }
 
-/// Escapes `value` for one filter option in an ffmpeg filter graph: once
-/// for the option (`\`, `'` and `:`), then again for the graph (`\`,
-/// `'`, `[`, `]`, `,` and `;`). A Windows path holds `\` and `:`.
 fn escape_filter_value(value: &str) -> String {
     let escape = |text: &str, special: &[char]| {
         let mut escaped = String::with_capacity(text.len());
@@ -952,9 +789,6 @@ fn escape_filter_value(value: &str) -> String {
     )
 }
 
-/// The filter that removes background noise with the RNNoise model at
-/// `model` (ffmpeg's `arnndn`), followed by a comma, or nothing for
-/// `None` or a track other than the microphone.
 fn denoise(track: &AudioTrack<'_>, model: Option<&Path>) -> String {
     match model {
         Some(model) if track.microphone => format!("{},", noise_filter(model)),
@@ -962,24 +796,16 @@ fn denoise(track: &AudioTrack<'_>, model: Option<&Path>) -> String {
     }
 }
 
-/// The `arnndn` filter that removes background noise with the RNNoise
-/// model at `model`, its path escaped for a filter graph.
 pub fn noise_filter(model: &Path) -> String {
     format!("arnndn=m={}", escape_filter_value(&model.to_string_lossy()))
 }
 
-/// The channels and rate each sound is brought to before two are mixed.
 pub const MIX_FORMAT: &str = "aformat=sample_rates=48000:channel_layouts=stereo";
 
-/// The filter that mixes `inputs` sounds into one. Not normalised: each
-/// keeps its own level rather than being turned down by the number mixed.
 pub fn mix(inputs: usize) -> String {
     format!("amix=inputs={inputs}:duration=longest:dropout_transition=0:normalize=0")
 }
 
-/// Adds each WAV of `tracks` to `args` as an input, its start cut by
-/// `-ss` when it started before the first frame. Returns how long each
-/// is to be delayed instead, in whole milliseconds.
 fn push_audio_inputs(args: &mut Vec<OsString>, tracks: &[AudioTrack<'_>]) -> Vec<i64> {
     let mut delays = Vec::with_capacity(tracks.len());
     for track in tracks {
@@ -995,8 +821,6 @@ fn push_audio_inputs(args: &mut Vec<OsString>, tracks: &[AudioTrack<'_>]) -> Vec
     delays
 }
 
-/// The filter that delays a sound by `millis` with silence, followed by a
-/// comma, or nothing for no delay.
 fn delay(millis: i64) -> String {
     if millis > 0 {
         format!("adelay=delays={millis}:all=1,")
@@ -1005,14 +829,6 @@ fn delay(millis: i64) -> String {
     }
 }
 
-/// ffmpeg's arguments to mux the WAVs `tracks` into the MP4 `video` as one
-/// AAC track (ffmpeg's own `aac` encoder), writing `output`. The video is
-/// copied as it is. Each WAV is shifted by its offset: sound that started
-/// later is delayed with silence, and sound that started earlier has its
-/// start cut. Two or more are brought to 48 kHz stereo and mixed with
-/// `amix` at their own levels. The sound is padded or cut to `duration`,
-/// the video's length. With `noise_model`, background noise is first
-/// removed from the microphone alone with that RNNoise model.
 pub fn mux_args(
     video: &Path,
     tracks: &[AudioTrack<'_>],
@@ -1074,9 +890,6 @@ pub fn mux_args(
     args
 }
 
-/// Muxes the WAVs `tracks` into the MP4 `video` in place, as [`mux_args`]
-/// says. The video is replaced only once the muxed copy is finished, so
-/// on failure it is left as it was, silent.
 pub fn add_audio(
     ffmpeg: &Path,
     video: &Path,
@@ -1097,12 +910,6 @@ pub fn add_audio(
     result
 }
 
-/// ffmpeg's arguments to write the WAVs `tracks` to `output`, an M4A
-/// holding each as its own AAC stream, in their order and unmixed. Each
-/// is shifted by its offset and padded or cut to `duration` as
-/// [`mux_args`] does, so every stream lines up with the video, but is
-/// otherwise left as it was heard: no filter, no change of rate or
-/// channels.
 pub fn sound_args(tracks: &[AudioTrack<'_>], duration: Duration, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
@@ -1132,8 +939,6 @@ pub fn sound_args(tracks: &[AudioTrack<'_>], duration: Duration, output: &Path) 
     args
 }
 
-/// Writes the WAVs `tracks` to `output` as [`sound_args`] says. On
-/// failure nothing is left at `output`.
 pub fn write_sound(
     ffmpeg: &Path,
     tracks: &[AudioTrack<'_>],
@@ -1147,14 +952,10 @@ pub fn write_sound(
     result
 }
 
-/// Runs `ffmpeg` with `args` to the end, for up to `timeout`. Fails with
-/// the last line it printed when it fails.
 pub(crate) fn run(ffmpeg: &Path, args: Vec<OsString>, timeout: Duration) -> FfmpegResult<()> {
     run_cancellable(ffmpeg, args, timeout, || false)
 }
 
-/// Runs ffmpeg until it finishes, times out, or cancellation is requested.
-/// Reaps the child before returning so its output can be removed.
 pub(crate) fn run_cancellable(
     ffmpeg: &Path,
     args: Vec<OsString>,
@@ -1195,12 +996,10 @@ pub(crate) fn run_cancellable(
     }
 }
 
-/// The last line ffmpeg printed, if any.
 pub(crate) fn last_line(text: &str) -> Option<&str> {
     text.lines().map(str::trim).rfind(|line| !line.is_empty())
 }
 
-/// Waits up to `timeout` for `child`, killing it if it has not exited.
 pub(crate) fn wait_for(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     wait_for_unless(child, timeout, || false)
 }
@@ -1226,20 +1025,13 @@ pub(crate) fn wait_for_unless(
     }
 }
 
-/// What ffmpeg says a video or GIF holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Probe {
-    /// How long it runs, in milliseconds, when ffmpeg says.
     pub duration_ms: Option<u64>,
-    /// Its first video stream's size, when ffmpeg says.
     pub size: Option<(u32, u32)>,
-    /// Whether it has a sound stream.
     pub audio: bool,
 }
 
-/// Reads `Duration: 00:00:46.12`, the first video stream's `1920x1080`
-/// and whether there is an `Audio:` stream from what `ffmpeg -i` prints
-/// about a file.
 pub fn parse_probe(said: &str) -> Probe {
     let duration_ms = said.lines().find_map(|line| {
         let rest = line.trim().strip_prefix("Duration:")?;
@@ -1272,12 +1064,10 @@ pub fn parse_probe(said: &str) -> Probe {
     }
 }
 
-/// What ffmpeg says `video` holds; empty when it cannot say.
 pub fn probe_file(ffmpeg: &Path, video: &Path) -> Probe {
     probe_file_cancellable(ffmpeg, video, || false)
 }
 
-/// Probes the file, stopping and reaping ffmpeg if the export is cancelled.
 pub(crate) fn probe_file_cancellable(
     ffmpeg: &Path,
     video: &Path,
@@ -1300,17 +1090,12 @@ pub(crate) fn probe_file_cancellable(
                     text
                 })
             });
-            // ffmpeg exits with an error here (no output named), after
-            // printing what the file holds.
             wait_for_unless(&mut child, Duration::from_secs(10), cancelled);
             reader.and_then(|reader| reader.join().ok())
         });
     said.as_deref().map(parse_probe).unwrap_or_default()
 }
 
-/// One frame of `video`, `at_ms` in, fitted inside `max` × `max` pixels.
-/// Decoded through a temporary PNG: a pipe would fill and stall ffmpeg
-/// while it waits to be read.
 pub fn video_frame(
     ffmpeg: &Path,
     video: &Path,
@@ -1345,33 +1130,21 @@ pub fn video_frame(
     image.map_err(|err| format!("could not read a frame of {}: {err}", video.display()))
 }
 
-/// Where in a recording its preview frame is taken: a second in, or
-/// halfway through a shorter one, so it is rarely the blank first frame.
 pub fn preview_at_ms(duration_ms: Option<u64>) -> u64 {
     duration_ms.map_or(1000, |duration| duration.min(2000) / 2)
 }
 
-/// Where ffmpeg is up to. Mirrors `FfmpegStatus` in src/settings/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum FfmpegStatus {
-    /// Not looked for yet: nothing has asked for MP4.
     Missing,
-    /// Being downloaded; `total` is 0 until the server says.
     Downloading { downloaded: u64, total: u64 },
-    /// Found; its encoders are being tried.
     Checking,
-    /// Ready to record with the ffmpeg at `path` and its `encoder`.
     Ready { path: String, encoder: String },
-    /// No ffmpeg is installed, and none can be downloaded for this
-    /// platform. `install` is the command that installs one, if known.
-    /// Retry looks again.
     NotInstalled { install: Option<String> },
-    /// It could not be downloaded or used. Retry tries again.
     Failed { message: String },
 }
 
-/// An ffmpeg ready to record with, and the encoder it uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
     pub path: PathBuf,
@@ -1381,11 +1154,9 @@ pub struct Ready {
 struct Inner {
     status: FfmpegStatus,
     ready: Option<Ready>,
-    /// A download or encoder check is under way.
     busy: bool,
 }
 
-/// ffmpeg's state, managed as Tauri state.
 pub struct FfmpegState {
     app_data: PathBuf,
     inner: Mutex<Inner>,
@@ -1414,8 +1185,6 @@ impl FfmpegState {
     }
 }
 
-/// Sets up ffmpeg's state, and gets ffmpeg ready in the background when
-/// recordings are MP4.
 pub fn start(app: &AppHandle, app_data: PathBuf, wants_mp4: bool) {
     app.manage(FfmpegState::new(app_data));
     if wants_mp4 {
@@ -1423,13 +1192,11 @@ pub fn start(app: &AppHandle, app_data: PathBuf, wants_mp4: bool) {
     }
 }
 
-/// The ffmpeg to record with, when it is ready.
 pub fn ready(app: &AppHandle) -> Option<Ready> {
     app.try_state::<FfmpegState>()
         .and_then(|state| state.lock().ready.clone())
 }
 
-/// Where ffmpeg is up to.
 pub fn status(app: &AppHandle) -> FfmpegStatus {
     app.try_state::<FfmpegState>()
         .map_or(FfmpegStatus::Missing, |state| state.status())
@@ -1449,8 +1216,6 @@ fn set_status(app: &AppHandle, status: FfmpegStatus) {
     let _ = app.emit(FFMPEG_STATUS_EVENT, status);
 }
 
-/// Finds or downloads ffmpeg and chooses its encoder, on a thread of its
-/// own. Does nothing when ffmpeg is ready or already being prepared.
 pub fn prepare_in_background(app: &AppHandle) {
     let Some(state) = app.try_state::<FfmpegState>() else {
         return;
@@ -1463,7 +1228,6 @@ pub fn prepare_in_background(app: &AppHandle) {
         inner.busy = true;
         locate(&state.app_data)
     };
-    // Said at once, so Settings shows the work as soon as it is asked for.
     set_status(
         app,
         match &source {
@@ -1491,8 +1255,6 @@ pub fn prepare_in_background(app: &AppHandle) {
                         encoder: ready.encoder.name.to_owned(),
                     };
                     state.lock().ready = Some(ready);
-                    // Recordings found before now get their length, size
-                    // and preview.
                     crate::library::rescan_in_background(
                         &handle,
                         crate::library::current_save_folder(&handle),
@@ -1523,8 +1285,6 @@ pub fn prepare_in_background(app: &AppHandle) {
     }
 }
 
-/// Gets ffmpeg from `source`: the first ffmpeg found that can encode
-/// H.264, or else one downloaded with progress, and its encoder.
 fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
     let (found, download_to, install) = match source {
         Source::Override(path) => {
@@ -1549,7 +1309,6 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
                 encoder,
             });
         }
-        // A copy Grab-it downloaded earlier may be damaged: fetch it again.
         if *path == installed {
             let _ = fs::remove_file(path);
         }
@@ -1570,7 +1329,6 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
     );
     let mut last_percent = None;
     download(build, &to, |downloaded, total| {
-        // Every percent, or every megabyte while the size is unknown.
         let step = (downloaded * 100)
             .checked_div(total)
             .unwrap_or(downloaded >> 20);
@@ -1580,12 +1338,10 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
         }
     })?;
     set_status(app, FfmpegStatus::Checking);
-    // Just downloaded and checked, so kept even when no encoder works.
     let encoder = choose_encoder(&to).ok_or(FfmpegError::NoEncoder)?;
     Ok(Ready { path: to, encoder })
 }
 
-/// Why an MP4 recording was saved as a GIF instead, as the card says it.
 pub fn fallback_reason(status: &FfmpegStatus) -> String {
     match status {
         FfmpegStatus::Downloading { .. } | FfmpegStatus::Missing => {
@@ -1612,8 +1368,6 @@ pub fn ffmpeg_status(app: AppHandle) -> FfmpegStatus {
     status(&app)
 }
 
-/// Looks again for ffmpeg, downloading it or finding an encoder. Returns the status
-/// as the new attempt starts.
 #[tauri::command]
 #[specta::specta]
 pub fn ffmpeg_retry(app: AppHandle) -> FfmpegStatus {
@@ -1776,10 +1530,8 @@ At least one output file must be specified";
         });
         fs::write(first.join("ffmpeg"), b"").unwrap();
         fs::write(second.join("ffmpeg"), b"").unwrap();
-        // A directory linked to one already searched finds the same ffmpeg.
         let linked = root.path().join("linked");
         std::os::unix::fs::symlink(&first, &linked).unwrap();
-        // A directory called ffmpeg is not one.
         fs::create_dir_all(empty.join("ffmpeg")).unwrap();
         assert_eq!(
             find_in(
@@ -1846,7 +1598,6 @@ At least one output file must be specified";
             }
         );
 
-        // The copy downloaded earlier is tried after the system's.
         fs::create_dir_all(installed.parent().unwrap()).unwrap();
         fs::write(&installed, b"ffmpeg").unwrap();
         let Source::Search { found, .. } =
@@ -1931,7 +1682,6 @@ At least one output file must be specified";
                 .join(" ")
         };
 
-        // RGBA input with scaling still builds scale + format filter.
         let spec = VideoSpec {
             input: (3840, 2160),
             input_format: PixelFormat::Rgba,
@@ -1957,8 +1707,6 @@ At least one output file must be specified";
             "{joined}"
         );
 
-        // Pre-scaled yuv420p input matching software/hardware yuv420p encoders
-        // omits -vf completely (no swscale pass in ffmpeg).
         let yuv_spec = VideoSpec {
             input: (1920, 1080),
             input_format: PixelFormat::Yuv420p,
@@ -1979,7 +1727,6 @@ At least one output file must be specified";
             );
         }
 
-        // Pre-scaled nv12 input matching QSV omits -vf completely.
         let nv12_spec = VideoSpec {
             input_format: PixelFormat::Nv12,
             ..yuv_spec
@@ -1991,8 +1738,6 @@ At least one output file must be specified";
         );
         assert!(!qsv.contains("-vf"), "{qsv}");
 
-        // VA-API always uploads to GPU surfaces; with nv12 input at output size
-        // it omits scale and only negotiates format=nv12,hwupload.
         let vaapi = join(encode_args(VAAPI, &nv12_spec, Path::new("clip.mp4")));
         assert!(
             vaapi.contains("-vaapi_device /dev/dri/renderD128 -f rawvideo -pix_fmt nv12"),
@@ -2033,14 +1778,12 @@ At least one output file must be specified";
             .collect::<Vec<_>>()
             .join(" ")
         };
-        // The sound started 250 ms before the first frame: its start is cut.
         assert_eq!(
             args(-0.25),
             "-hide_banner -loglevel error -y -i /rec/clip.mp4 -ss 0.250 -i /tmp/mic.wav \
              -map 0:v:0 -map 1:a:0 -c:v copy -af apad -c:a aac -b:a 160k -t 12.345 \
              -movflags +faststart /rec/clip.muxing.mp4"
         );
-        // It started 120 ms after: it is delayed by as much.
         let later = args(0.1204);
         assert!(
             later.contains("-i /rec/clip.mp4 -i /tmp/mic.wav"),
@@ -2050,7 +1793,6 @@ At least one output file must be specified";
             later.contains("-af adelay=delays=120:all=1,apad -c:a aac"),
             "{later}"
         );
-        // Under half a millisecond either way is no shift at all.
         let none = args(-0.0004);
         assert!(!none.contains("-ss"), "{none}");
         assert!(none.contains("-af apad -c:a"), "{none}");
@@ -2081,8 +1823,6 @@ At least one output file must be specified";
             .map(|arg| arg.into_string().unwrap())
             .collect::<Vec<_>>()
         };
-        // The microphone started 250 ms early and the system sound 120 ms
-        // late: one has its start cut, the other is delayed.
         assert_eq!(
             args(-0.25, 0.12).join(" "),
             "-hide_banner -loglevel error -y -i /rec/clip.mp4 \
@@ -2094,7 +1834,6 @@ At least one output file must be specified";
              -map 0:v:0 -map [mix] -c:v copy -c:a aac -b:a 160k -t 12.345 \
              -movflags +faststart /rec/clip.muxing.mp4"
         );
-        // The graph is one argument, and there is one sound track.
         let both = args(0.0, -0.5);
         let graph = both
             .iter()
@@ -2110,8 +1849,6 @@ At least one output file must be specified";
         );
     }
 
-    /// The tracks of a recording with the microphone, and with system
-    /// sound when `system`, muxed with noise removed by `model`.
     fn denoised(system: bool, model: &str) -> Vec<String> {
         let mut tracks = vec![AudioTrack {
             wav: Path::new("/tmp/mic.wav"),
@@ -2137,7 +1874,6 @@ At least one output file must be specified";
         .collect()
     }
 
-    /// The argument after `flag` in `args`.
     fn after<'a>(args: &'a [String], flag: &str) -> &'a str {
         let at = args.iter().position(|arg| arg == flag).unwrap();
         &args[at + 1]
@@ -2146,8 +1882,6 @@ At least one output file must be specified";
     #[test]
     fn noise_is_removed_from_the_microphone_alone() {
         let args = denoised(false, "/opt/grab-it/noise-models/bd.rnnn");
-        // Before it is delayed and padded, so the delay's silence is not
-        // run through the model.
         assert_eq!(
             after(&args, "-af"),
             "arnndn=m=/opt/grab-it/noise-models/bd.rnnn,adelay=delays=120:all=1,apad"
@@ -2192,15 +1926,12 @@ At least one output file must be specified";
     fn a_windows_model_path_is_escaped_for_the_filter_graph() {
         let args = denoised(true, r"C:\Program Files\Grab-it\noise-models\bd.rnnn");
         let graph = after(&args, "-filter_complex");
-        // `\` and `:` escaped for the option, then each `\` again for the
-        // graph.
         assert!(
             graph.starts_with(
                 r"[1:a]arnndn=m=C\\:\\\\Program Files\\\\Grab-it\\\\noise-models\\\\bd.rnnn,adelay="
             ),
             "{graph}"
         );
-        // The graph's own separators in a path are escaped too.
         assert_eq!(
             escape_filter_value("/a,b;c[d]'e'"),
             r"/a\,b\;c\[d\]\\\'e\\\'"
@@ -2224,14 +1955,12 @@ At least one output file must be specified";
             .collect::<Vec<_>>()
             .join(" ")
         };
-        // Started 250 ms before the first frame: its start is cut.
         assert_eq!(
             args(-0.25),
             "-hide_banner -loglevel error -y -ss 0.250 -i /tmp/mic.wav \
              -filter_complex [0:a]apad[s0] -map [s0] -c:a aac -b:a 160k -t 12.345 \
              -movflags +faststart /rec/clip.sound.m4a"
         );
-        // Started 120 ms after: delayed by as much, and never resampled.
         let later = args(0.12);
         assert!(
             later.contains("-i /tmp/mic.wav -filter_complex [0:a]adelay=delays=120:all=1,apad[s0]"),
@@ -2268,7 +1997,6 @@ At least one output file must be specified";
              -map [s0] -map [s1] -c:a aac -b:a 160k -t 12.345 \
              -movflags +faststart /rec/clip.sound.m4a"
         );
-        // Not mixed: two streams, in the order given, and no video.
         assert!(!args.iter().any(|arg| arg.contains("amix")));
         assert_eq!(args.iter().filter(|arg| *arg == "-map").count(), 2);
         assert!(!args.iter().any(|arg| arg.contains(":v")));
@@ -2329,7 +2057,6 @@ At least one output file must be specified";
         );
     }
 
-    /// Serves each of `replies` to one connection in turn, by path.
     fn release_server(replies: Vec<(&'static str, Vec<u8>)>) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2366,7 +2093,6 @@ At least one output file must be specified";
         (url, server)
     }
 
-    /// A `.tar.xz` like FFmpeg-Builds': `files` in one top folder.
     fn tar_xz(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut tar = tar::Builder::new(Vec::new());
         for (path, bytes) in files {
@@ -2384,7 +2110,6 @@ At least one output file must be specified";
         xz.finish().unwrap()
     }
 
-    /// A `.zip` like FFmpeg-Builds': `files` in one top folder.
     fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         for (path, bytes) in files {
@@ -2403,7 +2128,6 @@ At least one output file must be specified";
         format!("{:x}", Sha256::digest(bytes))
     }
 
-    /// A build called `archive` whose checksum is `bytes`'.
     fn build_of(archive: &'static str, bytes: &[u8]) -> Build {
         Build {
             archive,
@@ -2411,8 +2135,6 @@ At least one output file must be specified";
         }
     }
 
-    /// Serves one connection: sends `reply`, then holds the connection
-    /// open without sending anything more, like a stalled network.
     fn stalling_server(reply: &'static [u8]) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/ffmpeg.zip", listener.local_addr().unwrap());
@@ -2458,7 +2180,6 @@ At least one output file must be specified";
         );
     }
 
-    /// Downloads `build`, served as `bytes`, taking out `name`.
     fn download_served(
         build: Build,
         bytes: Vec<u8>,
@@ -2507,7 +2228,6 @@ At least one output file must be specified";
                 0o111
             );
         }
-        // Nothing but ffmpeg is left behind.
         assert_eq!(fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
     }
 
@@ -2645,9 +2365,6 @@ At least one output file must be specified";
         }
     }
 
-    /// FFmpeg-Builds still publishes every pinned build with the pinned
-    /// checksum. It prunes old releases, so this fails CI, and with it a
-    /// release, before installed copies would find their build gone.
     #[test]
     fn pinned_builds_are_still_published() {
         let url = format!("{RELEASE_URL}/checksums.sha256");

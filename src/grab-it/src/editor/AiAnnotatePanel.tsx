@@ -1,20 +1,14 @@
 import type { Shape } from "./model";
 
 interface AiAnnotatePanelProps {
-  /** What the user asked for; kept while Settings is open and after suggestions come back. */
   prompt: string;
   onPrompt: (prompt: string) => void;
-  /** The provider is working on it. */
   busy: boolean;
-  /** No provider is set up yet: the panel offers Settings, keeping the request. */
   needsProvider: boolean;
-  /** How the last request went, or why it failed. */
   message: string | null;
-  /** The suggestions on preview, not yet in the document; null before any came back. */
   suggestions: Shape[] | null;
   onSuggest: () => void;
   onCancel: () => void;
-  /** Adds every suggestion on preview as one undo step. */
   onApply: () => void;
   onDiscard: (id: string) => void;
   onDiscardAll: () => void;
@@ -34,11 +28,6 @@ function describe(shape: Shape): string {
   }
 }
 
-/**
- * The Annotate with AI popover: a request in the user's words, then the
- * suggested shapes, previewed on the canvas until they are applied or
- * discarded.
- */
 export default function AiAnnotatePanel(props: AiAnnotatePanelProps) {
   const { prompt, busy, needsProvider, message, suggestions } = props;
   const canSuggest = !busy && prompt.trim() !== "";

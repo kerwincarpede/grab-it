@@ -1,6 +1,5 @@
 import type { Annotations } from "./model";
 
-/** Undo/redo over whole documents; each edit commits one entry. */
 export interface History<Doc = Annotations> {
   past: Doc[];
   present: Doc;

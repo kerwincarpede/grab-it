@@ -9,7 +9,6 @@ import { HUB_ACTIVITY_EVENT, type HubActivity } from "./api";
 import type { Shot_Serialize } from "../app/bindings";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
 
-/** A shot the Library lists, as `library_list` sends it. */
 function shot(index: number): Shot_Serialize {
   return {
     id: index + 1,
@@ -171,7 +170,6 @@ describe("Hub", () => {
   it("opens the Grab-it window and Settings", async () => {
     const calls = backend();
     render(<Hub />);
-    // Its tooltip names the library hotkey.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Open Grab-it" })).toHaveAttribute("title", expect.stringMatching(/^Open Grab-it \(.+\)$/)),
     );
@@ -213,7 +211,6 @@ describe("Hub", () => {
   it("updates as a recording starts and stops while it is open", async () => {
     backend();
     render(<Hub />);
-    // Loaded, so the first answer cannot land after the event.
     await screen.findByText("Ctrl+Shift+R");
     expect(screen.queryByRole("button", { name: "Stop recording" })).not.toBeInTheDocument();
     await act(() => emit(HUB_ACTIVITY_EVENT, { recording: true, steps: false }));

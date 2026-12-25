@@ -3,7 +3,6 @@ import { $, browser, expect } from "@wdio/globals";
 import { clickElement, clickText, markByText, switchToMainWindow, waitForJson } from "../support/app";
 import { currentSandbox } from "../support/sandbox";
 
-/** Opens Settings on its After a capture page and returns the copy switch's selector. */
 async function openCaptureSettings(): Promise<string> {
   await switchToMainWindow();
   await clickText("nav.sidebar button.nav-item", "Settings");
@@ -16,7 +15,6 @@ async function openCaptureSettings(): Promise<string> {
   return copy;
 }
 
-/** Whether the switch at `selector` is on, read from the DOM. */
 function isOn(selector: string): Promise<boolean> {
   return browser.execute((wanted: string) => document.querySelector<HTMLInputElement>(wanted)?.checked === true, selector);
 }

@@ -2,15 +2,12 @@ import { test } from "vitest";
 import * as geometry from "./geometry";
 import type { Box, Drag, Point, Size } from "./geometry";
 
-// Taken from the module once: calling through the test runner's export
-// getters on every iteration would time the getters as well.
 const { advanceDrag, cutoutPath, dragBox, frameParts, HANDLES, labelPlacement, labelTransform, resizeBox, snapToImage, surround, topmostAt } =
   geometry;
 
 const VIEW: Size = { width: 2560, height: 1440 };
 const LABEL: Size = { width: 120, height: 24 };
 
-/** A pointer path of `count` moves, sweeping out from the centre and back. */
 function pointerPath(count: number): Point[] {
   return Array.from({ length: count }, (_, i) => {
     const t = i / count;
@@ -20,13 +17,11 @@ function pointerPath(count: number): Point[] {
 
 const PATH = pointerPath(1000);
 
-/** 200 windows, front to back, scattered over the view. */
 const WINDOWS = Array.from({ length: 200 }, (_, i) => ({
   id: i,
   box: { x: (i * 397) % 2200, y: (i * 211) % 1100, width: 300 + (i % 7) * 40, height: 200 + (i % 5) * 30 },
 }));
 
-/** What the overlay works out for one pointer move while a selection is dragged. */
 function dragMove(drag: Drag, from: Point, to: Point, ratio: number | null): Drag {
   const next = advanceDrag(drag, from, to, { move: false, square: false, bounds: VIEW, ratio });
   const box: Box = snapToImage(dragBox(next, false, VIEW, ratio), 2);

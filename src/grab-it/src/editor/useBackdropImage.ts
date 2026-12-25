@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { backdropImage } from "./api";
 
-/** Loads the image a backdrop is filled with; null until it loads, or when it cannot. */
 export function useBackdropImage(path: string | null) {
   const [loaded, setLoaded] = useState<{ path: string; image: HTMLImageElement } | null>(null);
   useEffect(() => {
@@ -22,7 +21,6 @@ export function useBackdropImage(path: string | null) {
         img.onload = () => !cancelled && setLoaded({ path, image: img });
         img.src = url;
       })
-      // A moved or unreadable image leaves the plain underlay showing.
       .catch(() => undefined);
     return () => {
       cancelled = true;

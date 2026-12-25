@@ -1,11 +1,3 @@
-//! Pinned captures: an image floating above every other window, for
-//! keeping a reference in view while working in another app.
-//!
-//! Each pin is a borderless always-on-top window showing one image. Drag it
-//! anywhere, scroll to resize, Esc or double-click to close. A pin can be
-//! locked, making it click-through until it is unlocked from the tray menu,
-//! and nudged with the arrow keys.
-
 use std::{
     collections::HashMap,
     fs,
@@ -27,24 +19,17 @@ use crate::rt::{AppHandle, WebviewWindow};
 use crate::windows::E2eBrowserArgs;
 use crate::{quick, tray, windows};
 
-/// Pin windows are labelled `pin-<n>`.
 pub const LABEL_PREFIX: &str = "pin-";
-/// Where images pinned from the editor are kept, in the app cache directory.
 const PINS_DIR: &str = "pins";
 
-/// A pin never opens larger than this share of its monitor.
 const MAX_SCREEN_SHARE: f64 = 0.6;
-/// The smallest a pin can be zoomed, in logical pixels on its longer side.
 const MIN_SIDE: f64 = 64.0;
-/// The largest a pin can be zoomed, relative to the image's own pixels.
 const MAX_ZOOM: f64 = 4.0;
 
 struct Pin {
     path: PathBuf,
-    /// A flattened copy made for this pin, deleted when the pin closes.
     temporary: bool,
     size: (u32, u32),
-    /// Click-through: mouse input goes to the window underneath.
     locked: bool,
 }
 
@@ -58,7 +43,6 @@ impl PinState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Marks the pin `label` locked or unlocked. False if there is no such pin.
     fn set_locked(&self, label: &str, locked: bool) -> bool {
         match self.lock().get_mut(label) {
             Some(pin) => {
@@ -69,7 +53,6 @@ impl PinState {
         }
     }
 
-    /// The labels of the pins that are locked now.
     fn locked_labels(&self) -> Vec<String> {
         let mut labels: Vec<String> = self
             .lock()
@@ -86,15 +69,10 @@ impl PinState {
     }
 }
 
-/// Where a pin at `current` lands after moving by `delta`, in logical
-/// pixels, rounded to whole pixels so repeated nudges do not drift.
 pub fn nudged_position(current: (f64, f64), delta: (f64, f64)) -> (f64, f64) {
     ((current.0 + delta.0).round(), (current.1 + delta.1).round())
 }
 
-/// The size a pin opens at, in logical pixels: the image at the monitor's
-/// scale (so one image pixel is one physical pixel), shrunk to fit
-/// [`MAX_SCREEN_SHARE`] of the monitor, keeping its ratio.
 pub fn initial_size(image: (u32, u32), monitor: (f64, f64), scale: f64) -> (f64, f64) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
@@ -117,14 +95,10 @@ pub fn initial_size(image: (u32, u32), monitor: (f64, f64), scale: f64) -> (f64,
     )
 }
 
-/// A pin's size after zooming by `factor`, keeping the image's ratio and
-/// staying between [`MIN_SIDE`] and [`MAX_ZOOM`] times the image.
 pub fn zoomed_size(current_width: f64, image: (u32, u32), factor: f64) -> (f64, f64) {
     let image_width = f64::from(image.0.max(1));
     let image_height = f64::from(image.1.max(1));
     let ratio = image_height / image_width;
-    // The limit applies to the longer side, so a wide strip keeps a
-    // grabbable height and a tall one a grabbable width.
     let min_width = if ratio >= 1.0 {
         MIN_SIDE / ratio
     } else {
@@ -135,8 +109,6 @@ pub fn zoomed_size(current_width: f64, image: (u32, u32), factor: f64) -> (f64, 
     (width.round(), (width * ratio).round().max(1.0))
 }
 
-/// Floats the image at `path` above other windows. `temporary` images are
-/// deleted when their pin closes. Call this off the main thread.
 pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String> {
     static NEXT_PIN: AtomicU32 = AtomicU32::new(1);
 
@@ -175,7 +147,6 @@ pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String>
         .title("Grab-it pin")
         .inner_size(width, height)
         .decorations(false)
-        // See-through, so a faded pin shows the windows behind it.
         .transparent(true)
         .always_on_top(true)
         .skip_taskbar(true)
@@ -198,7 +169,6 @@ pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String>
     Ok(())
 }
 
-/// Drops a closed pin, deleting its image when it was a temporary copy.
 fn forget(app: &AppHandle, label: &str) {
     let pin = app.state::<PinState>().lock().remove(label);
     let was_locked = pin.as_ref().is_some_and(|pin| pin.locked);
@@ -210,17 +180,13 @@ fn forget(app: &AppHandle, label: &str) {
     }
 }
 
-/// Enables the tray's Unlock item while any pin is locked.
 fn sync_tray(app: &AppHandle) {
     let any_locked = app.state::<PinState>().any_locked();
     tray::set_unlock_enabled(app, any_locked);
 }
 
-/// Makes every locked pin take mouse input again. Called from the tray menu.
 pub fn unlock_all(app: &AppHandle) {
     let state = app.state::<PinState>();
-    // The labels are collected first: the state lock is never held across
-    // window calls.
     for label in state.locked_labels() {
         let Some(window) = app.get_webview_window(&label) else {
             continue;
@@ -235,14 +201,11 @@ pub fn unlock_all(app: &AppHandle) {
     sync_tray(app);
 }
 
-/// Mirrors `PinInfo` in src/pin/api.ts.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PinInfo {
     pub width: u32,
     pub height: u32,
-    /// False for images pinned from the editor, which have no capture of
-    /// their own to open.
     pub editable: bool,
 }
 
@@ -268,7 +231,6 @@ pub fn pin_info(window: WebviewWindow, state: State<'_, PinState>) -> Result<Pin
     })
 }
 
-/// The pinned image's bytes.
 #[tauri::command(async)]
 pub fn pin_image(
     window: WebviewWindow,
@@ -280,7 +242,6 @@ pub fn pin_image(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// Resizes the pin by `factor` (above 1 grows it), keeping its ratio.
 #[tauri::command]
 #[specta::specta]
 pub fn pin_zoom(
@@ -303,8 +264,6 @@ pub fn pin_zoom(
         .map_err(|err| err.to_string())
 }
 
-/// Locks the pin: clicks pass through it to the window underneath while it
-/// stays on top, until Unlock pinned captures in the tray menu.
 #[tauri::command]
 #[specta::specta]
 pub fn pin_lock(
@@ -321,7 +280,6 @@ pub fn pin_lock(
     Ok(())
 }
 
-/// Moves the pin by `dx`, `dy` logical pixels.
 #[tauri::command]
 #[specta::specta]
 pub fn pin_nudge(
@@ -356,8 +314,6 @@ pub fn pin_copy(
     quick::copy_file(&app, &path)
 }
 
-/// Opens the pinned capture in the editor. Async, so the editor window is
-/// not created on the main thread inside a command.
 #[tauri::command]
 #[specta::specta]
 pub async fn pin_edit(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
@@ -375,7 +331,6 @@ pub fn pin_close(window: WebviewWindow) -> Result<(), String> {
     window.destroy().map_err(|err| err.to_string())
 }
 
-/// Pins the flattened PNG in the request body: the editor's annotated image.
 #[tauri::command]
 pub async fn editor_pin(request: tauri::ipc::Request<'_>, app: AppHandle) -> Result<(), String> {
     let InvokeBody::Raw(bytes) = request.body() else {
@@ -398,7 +353,6 @@ pub async fn editor_pin(request: tauri::ipc::Request<'_>, app: AppHandle) -> Res
     })
 }
 
-/// Removes pin images left behind by a crash or a forced quit.
 pub fn clear_stale(app: &AppHandle) {
     if let Ok(cache) = app.path().app_cache_dir() {
         let _ = fs::remove_dir_all(cache.join(PINS_DIR));
@@ -415,7 +369,6 @@ mod tests {
             initial_size((400, 300), (1920.0, 1080.0), 1.0),
             (400.0, 300.0)
         );
-        // On a 2x monitor the same image takes half the logical size.
         assert_eq!(
             initial_size((400, 300), (1440.0, 900.0), 2.0),
             (200.0, 150.0)
@@ -424,12 +377,10 @@ mod tests {
 
     #[test]
     fn large_pins_shrink_to_fit_the_monitor() {
-        // A full-screen capture opens at 60% of the screen, same ratio.
         assert_eq!(
             initial_size((1920, 1080), (1920.0, 1080.0), 1.0),
             (1152.0, 648.0)
         );
-        // A tall capture is limited by the height.
         let (width, height) = initial_size((500, 4000), (1920.0, 1000.0), 1.0);
         assert_eq!(height, 600.0);
         assert_eq!(width, 75.0);
@@ -438,9 +389,7 @@ mod tests {
     #[test]
     fn zooming_keeps_the_ratio_and_stays_in_bounds() {
         assert_eq!(zoomed_size(400.0, (400, 200), 1.5), (600.0, 300.0));
-        // Never beyond four times the image.
         assert_eq!(zoomed_size(1500.0, (400, 200), 2.0), (1600.0, 800.0));
-        // Never smaller than a grabbable size.
         assert_eq!(zoomed_size(100.0, (400, 200), 0.1), (64.0, 32.0));
         assert_eq!(zoomed_size(100.0, (200, 400), 0.1), (32.0, 64.0));
     }
@@ -470,7 +419,6 @@ mod tests {
         assert!(state.set_locked("pin-1", false));
         assert_eq!(state.locked_labels(), ["pin-2"]);
 
-        // A closed pin is no longer counted.
         state.lock().remove("pin-2");
         assert!(!state.any_locked());
         assert!(!state.set_locked("pin-2", true));
@@ -482,10 +430,7 @@ mod tests {
         assert_eq!(nudged_position((100.0, 50.0), (1.0, 0.0)), (101.0, 50.0));
         assert_eq!(nudged_position((100.0, 50.0), (0.0, -10.0)), (100.0, 40.0));
         assert_eq!(nudged_position((100.0, 50.0), (-10.0, 0.0)), (90.0, 50.0));
-        // A position off the pixel grid (a scaled monitor) snaps to it.
         assert_eq!(nudged_position((100.4, 49.6), (1.0, 1.0)), (101.0, 51.0));
-        // Off the left or top edge of the primary monitor is allowed: other
-        // monitors can sit there.
         assert_eq!(nudged_position((0.0, 0.0), (-1.0, -1.0)), (-1.0, -1.0));
     }
 }

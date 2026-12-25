@@ -1,18 +1,3 @@
-//! Reading QR codes and barcodes in an image.
-//!
-//! On macOS, [`decode`] tries Apple Vision's `VNDetectBarcodesRequest` first
-//! and falls back to rxing (a port of ZXing) when Vision is unavailable,
-//! errors, or finds nothing (which keeps MaxiCode and light-on-dark codes
-//! working). On other platforms it decodes with rxing directly. Every 1D hit
-//! from rxing is checked across parallel scanline bands so prose never
-//! false-triggers an accidental barcode.
-//!
-//! Capture text decodes the dragged area before reading its text: when it
-//! holds a code, the code's value is what the user wanted. Every format
-//! Vision and rxing know is tried, 2D (QR, Data Matrix, Aztec, PDF417,
-//! MaxiCode) and 1D (Code 128, EAN, UPC and the rest), and an area may hold
-//! several.
-
 use std::collections::HashSet;
 
 use image::RgbaImage;
@@ -22,20 +7,15 @@ use rxing::{
 };
 use serde::Serialize;
 
-/// One code found in an image. Mirrors `QuickCode` in src/quick/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Code {
-    /// The code's format as people call it, such as "QR code".
     pub format: String,
-    /// What the code holds.
     pub value: String,
-    /// Whether `value` is an http(s) link, which the card offers to open.
     pub is_link: bool,
 }
 
 impl Code {
-    /// A code of `format` holding `value`.
     pub fn new(format: impl Into<String>, value: impl Into<String>) -> Self {
         let value = value.into();
         Self {
@@ -46,9 +26,6 @@ impl Code {
     }
 }
 
-/// Every code in `image`, top to bottom and then left to right; empty when
-/// there is none. On macOS Vision runs first and falls back to validated rxing
-/// when unavailable, on error, or empty.
 pub fn decode(image: &RgbaImage) -> Vec<Code> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -63,7 +40,6 @@ pub fn decode(image: &RgbaImage) -> Vec<Code> {
     decode_with_rxing(image)
 }
 
-/// Decodes `image` with rxing, validating every 1D hit across parallel bands.
 fn decode_with_rxing(image: &RgbaImage) -> Vec<Code> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -71,11 +47,9 @@ fn decode_with_rxing(image: &RgbaImage) -> Vec<Code> {
     }
     let luma = image::imageops::grayscale(image).into_raw();
     let mut hints = DecodeHints {
-        // Light-on-dark codes, as dark themes draw them.
         AlsoInverted: Some(true),
         ..DecodeHints::default()
     };
-    // rxing reports "nothing found" as an error.
     let Ok(results) =
         rxing::helpers::detect_multiple_in_luma_with_hints(luma.clone(), width, height, &mut hints)
     else {
@@ -91,8 +65,6 @@ fn decode_with_rxing(image: &RgbaImage) -> Vec<Code> {
     in_reading_order(validated)
 }
 
-/// Whether `format` is a 2D symbology whose finder patterns and error
-/// correction already rule out accidental prose hits.
 fn is_2d_format(format: &BarcodeFormat) -> bool {
     matches!(
         format,
@@ -106,19 +78,10 @@ fn is_2d_format(format: &BarcodeFormat) -> bool {
     )
 }
 
-/// Parallel band offsets (in pixels from the hit scanline) checked to confirm
-/// a 1D barcode spans consistent vertical bars rather than one row of prose.
 const BAND_OFFSETS: [i32; 11] = [-20, -16, -12, -8, -4, 0, 4, 8, 12, 16, 20];
-/// Height (or width, for vertical codes) of each probe strip. With a 4 px step
-/// between offsets, 3 px strips never share a pixel row.
 const BAND_THICKNESS: u32 = 3;
-/// Minimum number of contiguous matching non-overlapping bands required to
-/// accept a 1D hit (3 bands at 4 px spacing = at least 8 px of consistent bars).
 const MIN_CONTIGUOUS_BANDS: usize = 3;
 
-/// Confirms a 1D rxing hit by re-decoding non-overlapping parallel bands
-/// around its scanline and requiring at least [`MIN_CONTIGUOUS_BANDS`]
-/// contiguous bands to yield the same format and payload.
 fn validate_1d_result(luma: &[u8], width: u32, height: u32, result: &RXingResult) -> bool {
     let text = result.getText();
     if text.trim().is_empty() {
@@ -191,8 +154,6 @@ fn validate_1d_result(luma: &[u8], width: u32, height: u32, result: &RXingResult
                 run = 0;
                 continue;
             }
-            // Transpose the vertical strip into a horizontal band so rxing
-            // decodes along the bar axis without 90-degree rotation.
             let band = extract_vertical_band_transposed(luma, width, y0, y1, (x - 1) as u32);
             if decode_band_matches(band, band_len, BAND_THICKNESS, format, text) {
                 run += 1;
@@ -209,8 +170,6 @@ fn validate_1d_result(luma: &[u8], width: u32, height: u32, result: &RXingResult
     false
 }
 
-/// Copies [`BAND_THICKNESS`] consecutive rows `[y_start..y_start + BAND_THICKNESS)`
-/// across columns `[x0..x1)` from `luma`.
 fn extract_horizontal_band(luma: &[u8], width: u32, x0: u32, x1: u32, y_start: u32) -> Vec<u8> {
     let band_w = (x1 - x0) as usize;
     let stride = width as usize;
@@ -222,8 +181,6 @@ fn extract_horizontal_band(luma: &[u8], width: u32, x0: u32, x1: u32, y_start: u
     band
 }
 
-/// Copies [`BAND_THICKNESS`] consecutive columns `[x_start..x_start + BAND_THICKNESS)`
-/// across rows `[y0..y1)` from `luma`, transposed into horizontal rows.
 fn extract_vertical_band_transposed(
     luma: &[u8],
     width: u32,
@@ -243,7 +200,6 @@ fn extract_vertical_band_transposed(
     band
 }
 
-/// Returns true when `band` decodes as `format` with payload `expected_text`.
 fn decode_band_matches(
     band: Vec<u8>,
     width: u32,
@@ -267,8 +223,6 @@ fn decode_band_matches(
         .is_ok_and(|res| res.getBarcodeFormat() == &format && res.getText() == expected_text)
 }
 
-/// The codes in `results` in reading order, without empty values or
-/// repeats (rxing can find one code twice while it searches around it).
 fn in_reading_order(results: Vec<RXingResult>) -> Vec<Code> {
     let found = results
         .iter()
@@ -281,11 +235,7 @@ fn in_reading_order(results: Vec<RXingResult>) -> Vec<Code> {
     sort_and_dedup(found)
 }
 
-/// Sorts `(top_left, Code)` pairs top to bottom then left to right, dropping
-/// duplicates.
 fn sort_and_dedup(mut found: Vec<((i64, i64), Code)>) -> Vec<Code> {
-    // Rows a few pixels apart still count as one row, so codes side by
-    // side read left to right.
     found.sort_by_key(|((x, y), _)| (y / 32, *x));
     let mut codes: Vec<Code> = Vec::with_capacity(found.len());
     for (_, code) in found {
@@ -296,7 +246,6 @@ fn sort_and_dedup(mut found: Vec<((i64, i64), Code)>) -> Vec<Code> {
     codes
 }
 
-/// The top-left corner of the points rxing located a code by.
 fn top_left(result: &RXingResult) -> (i64, i64) {
     let points = result.getPoints();
     let min = |pick: fn(&rxing::Point) -> f32| {
@@ -312,7 +261,6 @@ fn top_left(result: &RXingResult) -> (i64, i64) {
     (min(|point| point.x), min(|point| point.y))
 }
 
-/// What people call `format`.
 fn format_name(format: &BarcodeFormat) -> String {
     match format {
         BarcodeFormat::QR_CODE => "QR code",
@@ -341,9 +289,6 @@ fn format_name(format: &BarcodeFormat) -> String {
     .to_owned()
 }
 
-/// Maps a Vision `VNBarcodeSymbology` identifier to Grab-it's human-readable
-/// format name. Matching by string avoids strong links to symbols introduced
-/// in newer macOS versions (such as Codabar or MicroQR on macOS 12).
 #[cfg(any(target_os = "macos", test))]
 fn vision_format_name(symbology: &str) -> String {
     match symbology {
@@ -386,8 +331,6 @@ mod mac {
 
     use super::{Code, sort_and_dedup, vision_format_name};
 
-    /// Decodes barcodes in `image` with Vision, or returns `None` when
-    /// `VNDetectBarcodesRequest` is absent on this macOS version.
     pub fn decode(image: &RgbaImage) -> Option<Result<Vec<Code>, String>> {
         AnyClass::get(c"VNDetectBarcodesRequest")?;
         Some(autoreleasepool(|_| detect(image)))
@@ -404,8 +347,6 @@ mod mac {
         let provider = CGDataProvider::with_cf_data(Some(&data))
             .ok_or("could not hand the image to Vision")?;
         let space = CGColorSpace::new_device_rgb().ok_or("no RGB colour space")?;
-        // SAFETY: the provider holds w * h packed 8-bit RGB pixels, three
-        // bytes each, and `decode` may be null.
         unsafe {
             CGImage::new(
                 w,
@@ -429,9 +370,7 @@ mod mac {
         let (wf, hf) = (f64::from(w), f64::from(h));
         let cg_image = cg_image(image)?;
 
-        // SAFETY: class existence was verified via `AnyClass::get`.
         let request = unsafe { VNDetectBarcodesRequest::new() };
-        // SAFETY: fresh handler over a valid CGImage with empty options.
         let handler = unsafe {
             VNImageRequestHandler::initWithCGImage_options(
                 VNImageRequestHandler::alloc(),
@@ -444,13 +383,11 @@ mod mac {
             .performRequests_error(&NSArray::from_slice(&[requests]))
             .map_err(|err| err.localizedDescription().to_string())?;
 
-        // SAFETY: plain property read on a finished request.
         let Some(observations) = (unsafe { request.results() }) else {
             return Ok(Vec::new());
         };
         let mut found: Vec<((i64, i64), Code)> = Vec::new();
         for observation in observations.iter() {
-            // SAFETY: plain property reads on a finished observation.
             let Some(payload) = (unsafe { observation.payloadStringValue() }) else {
                 continue;
             };
@@ -470,8 +407,6 @@ mod mac {
     }
 }
 
-/// Whether `value` is an http:// or https:// link and nothing else. Only
-/// these are offered to open: a code could hold any other scheme.
 pub fn is_link(value: &str) -> bool {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
@@ -484,7 +419,6 @@ pub fn is_link(value: &str) -> bool {
     }
 }
 
-/// The values of `codes`, one per line, as Capture text copies them.
 pub fn values(codes: &[Code]) -> String {
     codes
         .iter()
@@ -499,8 +433,6 @@ pub(crate) mod tests {
     use image::{Rgba, imageops};
     use rxing::{MultiFormatWriter, Writer};
 
-    /// `value` drawn as a black-on-white `format` code of about
-    /// `width` x `height` pixels, quiet zone included.
     pub fn draw(value: &str, format: BarcodeFormat, width: u32, height: u32) -> RgbaImage {
         let matrix = MultiFormatWriter
             .encode(value, &format, width as i32, height as i32)
@@ -514,7 +446,6 @@ pub(crate) mod tests {
         })
     }
 
-    /// A white canvas of `width` x `height`.
     pub fn canvas(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255]))
     }
@@ -577,7 +508,6 @@ pub(crate) mod tests {
     #[test]
     fn an_image_without_codes_has_none() {
         assert!(decode(&canvas(300, 200)).is_empty());
-        // A soft gradient with a solid block on it, like a button.
         let mut shapes = RgbaImage::from_fn(300, 200, |x, _| {
             let shade = 120 + (x * 120 / 300) as u8;
             Rgba([shade, shade, shade, 255])
@@ -655,9 +585,6 @@ pub(crate) mod tests {
 
     #[test]
     fn single_scanline_1d_impostor_is_rejected() {
-        // Paste only a 3 px tall sliver of a real Code 128 barcode onto a
-        // white canvas: one scanline decodes, but parallel bands 4 px away do
-        // not, so validation rejects it just as it rejects prose hits.
         let full = draw("FAKE-ROW-1", BarcodeFormat::CODE_128, 480, 120);
         let sliver = imageops::crop_imm(&full, 0, 58, full.width(), 3).to_image();
         let mut page = canvas(full.width(), 120);

@@ -8,7 +8,6 @@ describe("canvasBounds", () => {
   it("is the capture alone without images", () => {
     const arrow: Shape = { id: "a", type: "arrow", points: [-50, -50, 900, 900], color: "#f00", strokeWidth: 4 };
     expect(canvasBounds(capture, [])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
-    // Annotations past the edge do not grow it; only images do.
     expect(canvasBounds(capture, [arrow])).toEqual({ x: 0, y: 0, width: 400, height: 300 });
   });
 

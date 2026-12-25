@@ -4,17 +4,12 @@ import { paintCue, type CaptionStyle, type CueBox } from "./captions";
 interface CaptionPreviewProps {
   text: string;
   style: CaptionStyle;
-  /** The video box's size in output pixels, which the export paints the cue at. */
   width: number;
   height: number;
 }
 
 const share = (part: number, whole: number) => `${whole > 0 ? (part / whole) * 100 : 0}%`;
 
-/**
- * The playhead's caption over the preview, painted as the export burns it
- * in and placed by the same shares of the video's box.
- */
 export default function CaptionPreview({ text, style, width, height }: CaptionPreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState<CueBox | null>(null);

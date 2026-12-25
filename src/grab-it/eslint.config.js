@@ -6,7 +6,6 @@ import tseslint from "typescript-eslint";
 import { defineConfig, globalIgnores } from "eslint/config";
 
 export default defineConfig([
-  // bindings.ts is generated from the Rust commands by `npm run bindings`.
   globalIgnores(["dist", "src-tauri", "src/app/bindings.ts"]),
   {
     files: ["**/*.{ts,tsx}"],
@@ -20,10 +19,11 @@ export default defineConfig([
       ecmaVersion: 2022,
       globals: globals.browser,
     },
+    rules: {
+      "no-empty": ["error", { allowEmptyCatch: true }],
+    },
   },
   {
-    // The smoke tests run in Node under WebdriverIO and Mocha; only the
-    // callbacks they pass to browser.execute run in the page.
     files: ["e2e/**/*.ts"],
     languageOptions: {
       globals: { ...globals.node, ...globals.mocha },

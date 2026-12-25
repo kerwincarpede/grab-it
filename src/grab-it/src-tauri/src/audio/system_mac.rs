@@ -1,16 +1,3 @@
-//! What the computer plays on macOS 13 and later: an audio-only
-//! ScreenCaptureKit stream of the main display.
-//!
-//! ScreenCaptureKit sends the mix of everything playing, as 48 kHz float
-//! samples, one plane a channel. The stream also captures the display, so
-//! it is asked for the smallest picture at one frame a second, and those
-//! frames are thrown away. It needs the Screen Recording permission, which
-//! recording has already checked.
-//!
-//! ScreenCaptureKit is linked weakly (see build.rs), so Grab-it still starts
-//! on macOS before 12.3, where it does not exist; [`available`] keeps it
-//! from being used before 13, where it cannot capture sound.
-
 use std::{
     path::Path,
     ptr::{self, NonNull},
@@ -40,13 +27,10 @@ use objc2_screen_capture_kit::{
 
 use super::{START_TIMEOUT, SharedSink, Sink, interleave_planes, lock};
 
-/// The sound ScreenCaptureKit is asked for.
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
-/// How long stopping the stream may take.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Whether this macOS can record what it plays: 13 or later.
 pub fn available() -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
         majorVersion: 13,
@@ -55,12 +39,8 @@ pub fn available() -> bool {
     })
 }
 
-/// An Objective-C object handed from the queue a completion handler runs
-/// on to the thread waiting for it.
 struct Handed<T>(T);
 
-// SAFETY: only the retain count of the object is shared; the waiting
-// thread is the only one that uses it once it is handed over.
 unsafe impl<T> Send for Handed<T> {}
 
 define_class!(
@@ -79,8 +59,6 @@ define_class!(
             sample_buffer: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
-            // The display's frames are only there because the stream
-            // needs them.
             if kind != SCStreamOutputType::Audio {
                 return;
             }
@@ -99,11 +77,8 @@ impl SoundOutput {
     }
 }
 
-/// The sound in `sample_buffer` as interleaved 16-bit stereo.
 unsafe fn samples_of(sample_buffer: &CMSampleBuffer) -> Option<Vec<i16>> {
     let mut needed = 0usize;
-    // SAFETY: asks only for the size of the list; every out pointer but
-    // that one is null.
     let status = unsafe {
         sample_buffer.audio_buffer_list_with_retained_block_buffer(
             &mut needed,
@@ -118,11 +93,9 @@ unsafe fn samples_of(sample_buffer: &CMSampleBuffer) -> Option<Vec<i16>> {
     if status != 0 || needed < size_of::<AudioBufferList>() {
         return None;
     }
-    // u64s keep the list's pointers aligned.
     let mut storage = vec![0u64; needed.div_ceil(size_of::<u64>())];
     let list = storage.as_mut_ptr().cast::<AudioBufferList>();
     let mut block: *mut CMBlockBuffer = ptr::null_mut();
-    // SAFETY: `list` has the room the call above asked for.
     let status = unsafe {
         sample_buffer.audio_buffer_list_with_retained_block_buffer(
             ptr::null_mut(),
@@ -134,14 +107,10 @@ unsafe fn samples_of(sample_buffer: &CMSampleBuffer) -> Option<Vec<i16>> {
             &mut block,
         )
     };
-    // The samples point into the block, which is released when this returns.
-    // SAFETY: the call hands back a retained block buffer, or null.
     let _block = NonNull::new(block).map(|block| unsafe { CFRetained::from_raw(block) });
     if status != 0 {
         return None;
     }
-    // SAFETY: the call filled in the list, whose buffers run on past the
-    // one its type declares, up to `mNumberBuffers`.
     let buffers: &[AudioBuffer] = unsafe {
         let count = (*list).mNumberBuffers as usize;
         slice::from_raw_parts((&raw const (*list).mBuffers).cast::<AudioBuffer>(), count)
@@ -152,8 +121,6 @@ unsafe fn samples_of(sample_buffer: &CMSampleBuffer) -> Option<Vec<i16>> {
             let samples: &[f32] = if buffer.mData.is_null() {
                 &[]
             } else {
-                // SAFETY: ScreenCaptureKit's sound is 32-bit float, and the
-                // buffer holds `mDataByteSize` bytes of it.
                 unsafe {
                     slice::from_raw_parts(
                         buffer.mData.cast::<f32>(),
@@ -167,13 +134,10 @@ unsafe fn samples_of(sample_buffer: &CMSampleBuffer) -> Option<Vec<i16>> {
     Some(interleave_planes(&planes, usize::from(CHANNELS)))
 }
 
-/// The error a completion handler was given, as text, or None for none.
 fn error_text(error: *mut NSError) -> Option<String> {
-    // SAFETY: the handler is given a valid NSError or null.
     unsafe { error.as_ref() }.map(|error| error.localizedDescription().to_string())
 }
 
-/// The audio-only stream, stopped when dropped.
 pub struct Stream {
     stream: Retained<SCStream>,
     _output: Retained<SoundOutput>,
@@ -181,15 +145,12 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Starts recording what the computer plays into a WAV at `wav`.
     pub fn start(wav: &Path) -> Result<(Self, SharedSink), String> {
         if !available() {
             return Err("recording the system sound needs macOS 13 or later".to_owned());
         }
         let display = main_display()?;
         let sink = Sink::create(wav, CHANNELS, RATE, true)?;
-        // SAFETY: plain ScreenCaptureKit calls on objects made here, with
-        // the arguments they document.
         unsafe {
             let filter = SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),
@@ -201,7 +162,6 @@ impl Stream {
             config.setSampleRate(RATE as isize);
             config.setChannelCount(CHANNELS as isize);
             config.setExcludesCurrentProcessAudio(true);
-            // The picture is thrown away: as little of it as there can be.
             config.setWidth(2);
             config.setHeight(2);
             config.setMinimumFrameInterval(CMTime::new(1, 1));
@@ -251,8 +211,6 @@ impl Drop for Stream {
         let handler = RcBlock::new(move |_error: *mut NSError| {
             let _ = stopped_tx.send(());
         });
-        // SAFETY: stopping a stream that was started; one that failed to
-        // start answers with an error, which is ignored.
         unsafe {
             self.stream
                 .stopCaptureWithCompletionHandler(Some(&*handler))
@@ -261,14 +219,11 @@ impl Drop for Stream {
     }
 }
 
-/// The main display, which the stream needs although only its sound is
-/// kept.
 fn main_display() -> Result<Retained<SCDisplay>, String> {
     let (content_tx, content_rx) =
         mpsc::channel::<Result<Handed<Retained<SCShareableContent>>, String>>();
     let handler = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
-            // SAFETY: the handler is given a valid SCShareableContent or null.
             let content = unsafe { Retained::retain(content) };
             let _ = content_tx.send(match content {
                 Some(content) => Ok(Handed(content)),
@@ -278,14 +233,12 @@ fn main_display() -> Result<Retained<SCDisplay>, String> {
             });
         },
     );
-    // SAFETY: the handler only sends what it is given on a channel.
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
     let content = match content_rx.recv_timeout(START_TIMEOUT) {
         Ok(Ok(Handed(content))) => content,
         Ok(Err(err)) => return Err(format!("could not record the system sound: {err}")),
         Err(_) => return Err("the system sound did not start".to_owned()),
     };
-    // SAFETY: a property of the content handed back.
     let displays = unsafe { content.displays() };
     displays
         .firstObject()

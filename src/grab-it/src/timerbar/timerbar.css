@@ -1,15 +1,9 @@
-/*
- * The timed capture pill's window is see-through: the page paints only the
- * pill. The colour scheme is pinned because a dark one makes the browser
- * fill the page behind the root.
- */
 :root.timerbar-clear,
 :root.timerbar-clear body {
   color-scheme: light;
   background: transparent;
 }
 
-/* The pill and its buttons are the shared `.bar-*` pieces (src/recordbar/countdown.css). */
 .timerbar {
   position: fixed;
   inset: 0;
@@ -17,7 +11,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  /* Room for the shadow; the window is sized to it (SIZE in timer_bar.rs). */
   padding: 8px;
   color: #ecedef;
   font-family: var(--font-sans);

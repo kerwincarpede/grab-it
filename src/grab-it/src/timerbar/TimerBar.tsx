@@ -5,24 +5,16 @@ import { CountdownRing, Rolling } from "../recordbar/countdown";
 import { isBareKey, useCountdownTotal } from "../recordbar/countdownState";
 import { cancelTimer, endsFromHash, secondsLeft, startTimerNow } from "./api";
 
-/** How often the count is redrawn, in ms. */
 const TICK_MS = 250;
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** A click on a bar button leaves the focus where it was, as the capture toolbar's do. */
 function keepFocus(event: MouseEvent) {
   event.preventDefault();
 }
 
-/**
- * The pill shown while a timed capture waits (src-tauri/src/timer_bar.rs),
- * like the recording toolbar's countdown in blue: a ring that empties each
- * second, the seconds left, Start now to capture at once and Cancel to stop
- * the capture from starting.
- */
 function TimerBar() {
   const [ends] = useState(() => endsFromHash(window.location.hash));
   const [now, setNow] = useState(() => Date.now());
@@ -30,7 +22,6 @@ function TimerBar() {
   const left = secondsLeft(ends, now);
   const total = useCountdownTotal(ends, left);
 
-  // The window is see-through: only the pill may paint.
   useLayoutEffect(() => {
     document.documentElement.classList.add("timerbar-clear");
     return () => document.documentElement.classList.remove("timerbar-clear");
@@ -43,7 +34,6 @@ function TimerBar() {
 
   function end(action: () => Promise<void>) {
     if (ending) return;
-    // Once: the pill closes as the countdown ends.
     setEnding(true);
     action().catch((err: unknown) => {
       console.error(`Grab-it: ${errorText(err)}`);
@@ -51,7 +41,6 @@ function TimerBar() {
     });
   }
 
-  // Enter starts now and Esc cancels, on a pill that has the focus.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!isBareKey(event)) return;

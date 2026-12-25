@@ -19,7 +19,6 @@ describe("Launch", () => {
       timeoutMsg: `No library.db in ${sandbox.appData}`,
     });
     if (process.platform !== "win32") {
-      // The control connection's socket (control.rs) sits beside it.
       await browser.waitUntil(() => fs.existsSync(path.join(sandbox.appData, "control.sock")), {
         timeoutMsg: `No control.sock in ${sandbox.appData}`,
       });

@@ -1,5 +1,3 @@
-/* The hub under the tray icon ("Graphite"): a menu, not a dashboard. One
-   highlighted capture, a plain list with shortcuts, the last few captures. */
 html:has(.hub),
 body:has(.hub) {
   height: 100%;
@@ -17,7 +15,6 @@ body:has(.hub) {
   color: var(--text);
   font-size: 13px;
   background: var(--bg);
-  /* The window itself is rounded on macOS (hub.rs); the edge follows it. */
   border-radius: 12px;
   box-shadow: inset 0 0 0 1px var(--border);
   user-select: none;
@@ -85,7 +82,6 @@ body:has(.hub) {
   color: var(--text-muted);
 }
 
-/* Keep the focus outline while a hovered row takes the filled highlight. */
 .hub-item:where(:hover),
 .hub-scroll:where(:not(:has(button:hover))) .hub-item:where(:focus-visible) {
   background: var(--fill-hover);
@@ -119,7 +115,6 @@ body:has(.hub) {
   }
 }
 
-/* A recording or step capture is running: choosing the item stops it. */
 .hub-item.is-running,
 .hub-item.is-running > .icon:first-child {
   color: var(--danger);

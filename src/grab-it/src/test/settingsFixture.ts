@@ -1,7 +1,6 @@
 import type { Settings_Serialize } from "../app/bindings";
 import { DEFAULT_AI_PREFERENCES, DEFAULT_APPEARANCE, DEFAULT_RECORDING, DEFAULT_RETENTION } from "../settings/api";
 
-/** Settings as `get_settings` sends them: the backend's defaults, with `overrides`. */
 export function testSettings(overrides: Partial<Settings_Serialize> = {}): Settings_Serialize {
   return {
     saveFolder: "/home/me/Pictures/Grab-it",

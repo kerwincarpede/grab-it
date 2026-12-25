@@ -1,5 +1,3 @@
-/* The recording editor shares the capture editor's dark chrome (editor.css). */
-
 .recording-stage-area {
   flex: 1;
   min-height: 0;
@@ -11,7 +9,6 @@
   container-type: size;
 }
 
-/* The output's shape, as large as fits; the video sits on it where it is exported. */
 .recording-stage {
   position: relative;
   width: min(100cqw, calc(100cqh * var(--stage-ratio, 1.7778)));
@@ -32,7 +29,6 @@
   height: 100%;
 }
 
-/* The video's place on the backdrop; a zoom shows part of the video, cut to it. */
 .recording-frame {
   position: absolute;
   inset: 0;
@@ -50,14 +46,12 @@
   transform-origin: 0 0;
 }
 
-/* A recording another clip is showing stays laid out, so WebKitGTK keeps its player ready to show again. */
 .recording-video[hidden] {
   display: block;
   visibility: hidden;
   pointer-events: none;
 }
 
-/* Choosing a zoom's area: the area, with the rest of the frame dimmed. */
 .zoom-picker {
   position: absolute;
   inset: 0;
@@ -102,20 +96,17 @@
   min-width: 0;
 }
 
-/* The track and its rows scroll sideways together when zoomed. */
 .timeline-scroll {
   overflow-x: auto;
   overflow-y: hidden;
 }
 
-/* As wide as the zoom makes the track; the padding leaves room for the handles and playhead. */
 .timeline-content {
   position: relative;
   box-sizing: border-box;
   padding: 4px 12px;
 }
 
-/* Keeps the scroller as wide as when a drag began, so a shorter timeline can't pull its scroll offset back. */
 .timeline-hold {
   position: absolute;
   top: 0;
@@ -140,7 +131,6 @@
   touch-action: none;
 }
 
-/* What the trim cuts off is dimmed. */
 .timeline-cut {
   position: absolute;
   top: 0;
@@ -209,7 +199,6 @@
   outline: none;
 }
 
-/* The zoom row, lined up under the track. */
 .zoom-track {
   position: relative;
   height: 26px;
@@ -219,7 +208,6 @@
   touch-action: none;
 }
 
-/* Sticky, as wide as the visible track, so it stays in view however the row is zoomed and scrolled. */
 .zoom-track-hint {
   position: sticky;
   left: 12px;
@@ -354,8 +342,6 @@
   }
 }
 
-/* --- Joined clips ------------------------------------------------------- */
-
 .clip-track {
   position: relative;
   height: 28px;
@@ -394,7 +380,6 @@
   background: rgba(229, 83, 75, 0.18);
 }
 
-/* A gap: an empty stretch with nothing playing in it. */
 .clip[data-gap="true"] {
   border: 1px dashed var(--ed-muted);
   background: transparent;
@@ -434,10 +419,6 @@
   right: 0;
 }
 
-/* A cut Suggest edits proposes, hatched over the clip it would cut: red
-   stripes when ticked, faint grey dashed ones when not. The selectors
-   outrank the editor's own button rules (`.editor button` and its hover
-   and pressed states), which would otherwise hide the stripes. */
 .clip-track button.clip-cut,
 .clip-track button.clip-cut:hover:not(:disabled),
 .clip-track button.clip-cut:active:not(:disabled) {
@@ -476,7 +457,6 @@
   background: #000000;
 }
 
-/* Over a gap the video box shows black, with nothing playing in it. */
 .recording-fit[data-gap="true"] .recording-video {
   visibility: hidden;
 }
@@ -489,10 +469,8 @@
   background: var(--ed-surface);
   color: var(--ed-text);
   font-variant-numeric: tabular-nums;
-  /* A fixed height: the timeline above and the sliders stay put as rows come and go. */
   height: min(40vh, 340px);
   box-sizing: border-box;
-  /* In a short window the fixed parts may not fit: the panel scrolls. */
   overflow-y: auto;
 }
 
@@ -500,13 +478,11 @@
   flex: none;
 }
 
-/* The rows take what the panel has left, scrolling beyond it. */
 .recording-suggest-panel > .suggest-rows {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   gap: 8px;
-  /* Room for at least two rows, however short the window. */
   min-height: 76px;
   overflow-y: auto;
 }
@@ -597,7 +573,6 @@
   min-width: 3.5em;
 }
 
-/* Waveform lanes, one per kind of sound, under the zoom row. */
 .waveform-lanes {
   margin-top: 6px;
 }
@@ -609,11 +584,6 @@
   background: var(--ed-bg);
 }
 
-/*
- * As wide as the track the timeline shows, and kept over it while the
- * timeline scrolls: from the lane's start, or the scroller's left edge
- * once the track runs under the side padding.
- */
 .waveform-view {
   position: sticky;
   left: 0;
@@ -624,7 +594,6 @@
   display: block;
 }
 
-/* The lane's name and how its sound is coming, together where the lane is in view. */
 .waveform-tags {
   position: absolute;
   top: 2px;
@@ -644,11 +613,6 @@
   line-height: 14px;
 }
 
-/*
- * Drags, or takes the arrow keys, to change the lanes' height. Sticky and
- * as wide as the visible track, so its grip stays centred in view however
- * the timeline is zoomed and scrolled.
- */
 .waveform-resize {
   position: sticky;
   left: 12px;
@@ -680,7 +644,6 @@
   outline-offset: 1px;
 }
 
-/* The caption row, under the zoom row. */
 .caption-track {
   position: relative;
   height: 26px;
@@ -722,7 +685,6 @@
   width: min(320px, 32vw);
 }
 
-/* The Captions popover, hung under its button like the backdrop's. */
 .captions-panel {
   position: absolute;
   top: calc(100% + 10px);
@@ -758,13 +720,11 @@
   gap: 8px;
 }
 
-/* The playhead's caption over the preview, placed as the export burns it in. */
 .caption-preview {
   position: absolute;
   pointer-events: none;
 }
 
-/* Tracks other than Video 1: a named head over a lane of placed clips. */
 .track-rows {
   display: flex;
   flex-direction: column;
@@ -776,11 +736,9 @@
   position: relative;
 }
 
-/* Stays in view while the rows scroll sideways (see .timeline-scroll). */
 .track-head {
   position: sticky;
   left: 12px;
-  /* Only as wide as its name and controls, so it can stick while the lane scrolls. */
   width: fit-content;
   display: flex;
   align-items: center;
@@ -859,7 +817,6 @@
 .track-lane {
   position: relative;
   height: 22px;
-  /* Nothing past the timeline's end shows or widens the page. */
   overflow: hidden;
 }
 
@@ -885,7 +842,6 @@
   box-shadow: 0 0 0 2px var(--ed-text);
 }
 
-/* A clip linked to others: edited together with them. */
 .track-clip[data-linked="true"],
 .clip[data-linked="true"] {
   border-left: 3px solid var(--ed-accent);

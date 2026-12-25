@@ -1,77 +1,33 @@
-//! Text recognition with the system's own on-device engine on macOS
-//! (Vision's `VNRecognizeTextRequest`), which reads ordinary UI text far
-//! better than ocrs. [`read`] gives `None` where Vision is unavailable
-//! (other platforms, and macOS before 10.15), and [`crate::ocr::Ocr`] then
-//! reads the image with ocrs instead.
-//!
-//! Vision reports boxes normalised to the image, with the origin at the
-//! bottom left; [`pixel_rect`] turns them into the top-left image pixels
-//! every other OCR box uses. Short lines Vision is unsure of are mostly
-//! icons read as letters, so [`keep_line`] leaves them out.
-//!
-//! Vision scales a very large image down until ordinary UI text is too
-//! small to read (a capture across two displays gave 2 lines where one
-//! display gave 97), so images over [`MAX_TILE`] pixels either way are read
-//! as overlapping tiles ([`tiles`]). Each tile offers the lines whose box
-//! centre lies in or just past its core ([`tile_lines`]), and
-//! [`merge_tiles`] keeps one of each line two tiles both read, so the
-//! overlaps give no duplicates and a line on a seam is never lost.
-
 use image::RgbImage;
 
 #[cfg(any(target_os = "macos", test))]
 use crate::capture::Rect;
 use crate::ocr::OcrLine;
 
-/// Lines of at most this many characters are left out when Vision's
-/// confidence in them is below [`MIN_SHORT_CONFIDENCE`]: they are mostly
-/// icons (a search box's magnifier and clear button read as `xQ`).
 #[cfg(any(target_os = "macos", test))]
 const SHORT_LINE_CHARS: usize = 2;
-/// The confidence a short line needs to be kept.
 #[cfg(any(target_os = "macos", test))]
 const MIN_SHORT_CONFIDENCE: f32 = 0.5;
-/// The minimum confidence a 1-character structural code candidate (`}`, `{`,
-/// `)`, `]`, `;`) needs before post-collection alignment filtering.
 #[cfg(any(target_os = "macos", test))]
 const MIN_STRUCTURAL_CONFIDENCE: f32 = 0.3;
 
-/// Compact crops whose width and height are both at most this many pixels are
-/// upscaled 2x before Vision OCR so small 11-13 px UI text and dark monospace
-/// lines are not dropped or mangled.
 #[cfg(any(target_os = "macos", test))]
 const UPSCALE_MAX_EDGE: u32 = 2048;
 
-/// The largest tile Vision reads at once, in pixels either way: larger
-/// images are read in tiles of at most this size.
 #[cfg(any(target_os = "macos", test))]
 const MAX_TILE: u32 = 4096;
-/// How far neighbouring tiles overlap at least, in pixels, so a line cut at
-/// one tile's edge is whole in its neighbour.
 #[cfg(any(target_os = "macos", test))]
 const TILE_OVERLAP: u32 = 128;
-/// How far past its core a tile still offers a line. Each tile measures a
-/// line on its own, a pixel or two apart, so a line centred on a seam
-/// could otherwise fall just outside both cores and be lost.
 #[cfg(any(target_os = "macos", test))]
 const SEAM_SLACK: u32 = TILE_OVERLAP / 4;
 
-/// A part of an image Vision reads on its own, in the image's pixels.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tile {
-    /// The pixels read.
     rect: Rect,
-    /// The part of `rect` this tile alone owns: `[left, right)` and
-    /// `[top, bottom)`. The cores of all tiles cover the image once.
     core: (u32, u32, u32, u32),
 }
 
-/// One axis of the tile layout: `(start, length, core start, core end)` of
-/// each span of an axis `length` pixels long. One span when it fits in
-/// [`MAX_TILE`]; else the fewest spans of [`MAX_TILE`] that overlap by at
-/// least [`TILE_OVERLAP`], evenly spread, the last ending at the edge, and
-/// each core ending halfway through the overlap with the next.
 #[cfg(any(target_os = "macos", test))]
 fn spans(length: u32) -> Vec<(u32, u32, u32, u32)> {
     if length <= MAX_TILE {
@@ -87,7 +43,6 @@ fn spans(length: u32) -> Vec<(u32, u32, u32, u32)> {
         } else if i == starts.len() {
             length
         } else {
-            // Halfway between where this span starts and the last one ends.
             (starts[i] + starts[i - 1] + MAX_TILE) / 2
         }
     };
@@ -98,8 +53,6 @@ fn spans(length: u32) -> Vec<(u32, u32, u32, u32)> {
         .collect()
 }
 
-/// The tiles to read an image of `size` in, row by row: the whole image
-/// when it fits in [`MAX_TILE`] both ways.
 #[cfg(any(target_os = "macos", test))]
 fn tiles((width, height): (u32, u32)) -> Vec<Tile> {
     let columns = spans(width);
@@ -119,21 +72,14 @@ fn tiles((width, height): (u32, u32)) -> Vec<Tile> {
         .collect()
 }
 
-/// A line one tile read, in the image's pixels.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]
 struct TileLine {
     line: OcrLine,
-    /// The tile that read it.
     tile: Tile,
-    /// Whether its box's centre lies in the tile's core, rather than just
-    /// past it.
     in_core: bool,
 }
 
-/// The `lines` Vision read in `tile`, boxes in the tile's pixels, moved
-/// into the image's pixels, keeping only those whose box's centre lies in
-/// the tile's core or within [`SEAM_SLACK`] of it.
 #[cfg(any(target_os = "macos", test))]
 fn tile_lines(lines: Vec<OcrLine>, tile: &Tile) -> Vec<TileLine> {
     let shift = |rect: &mut Rect| {
@@ -141,7 +87,6 @@ fn tile_lines(lines: Vec<OcrLine>, tile: &Tile) -> Vec<TileLine> {
         rect.y += tile.rect.y;
     };
     let (left, right, top, bottom) = tile.core;
-    // Twice the centre, to stay in whole pixels.
     let within = |rect: &Rect, slack: u32| {
         let cx = 2 * i64::from(rect.x) + i64::from(rect.width);
         let cy = 2 * i64::from(rect.y) + i64::from(rect.height);
@@ -165,7 +110,6 @@ fn tile_lines(lines: Vec<OcrLine>, tile: &Tile) -> Vec<TileLine> {
         .collect()
 }
 
-/// The area two boxes share.
 #[cfg(any(target_os = "macos", test))]
 fn shared_area(a: &Rect, b: &Rect) -> i64 {
     let span = |a0: i32, a1: u32, b0: i32, b1: u32| {
@@ -176,11 +120,6 @@ fn shared_area(a: &Rect, b: &Rect) -> i64 {
     span(a.x, a.width, b.x, b.width) * span(a.y, a.height, b.y, b.height)
 }
 
-/// The lines of all tiles, each line two tiles both read kept once: a line
-/// is dropped when another tile's kept line covers at least half of the
-/// smaller of their boxes. Lines centred in their tile's core are kept
-/// first, then larger boxes, so a line whole in one tile wins over the
-/// part of it cut at another tile's edge.
 #[cfg(any(target_os = "macos", test))]
 fn merge_tiles(mut lines: Vec<TileLine>) -> Vec<OcrLine> {
     let area = |rect: &Rect| i64::from(rect.width) * i64::from(rect.height);
@@ -199,10 +138,6 @@ fn merge_tiles(mut lines: Vec<TileLine>) -> Vec<OcrLine> {
     kept.into_iter().map(|l| l.line).collect()
 }
 
-/// `lines` gathered from several tiles in reading order: multi-line columns
-/// (2+ vertically stacked lines across a wide gutter) are clustered left to
-/// right and read top to bottom within each column, while single-row layouts
-/// keep top-to-bottom then left-to-right order.
 #[cfg(any(target_os = "macos", test))]
 fn reading_order(lines: Vec<OcrLine>) -> Vec<OcrLine> {
     if lines.len() <= 1 {
@@ -231,8 +166,6 @@ fn order_block(lines: Vec<OcrLine>, ref_h: u32) -> Vec<OcrLine> {
     if lines.len() <= 1 {
         return lines;
     }
-    // Split on clear vertical section gaps (> 1.5x line height) first so a
-    // toolbar or header row above two columns is not absorbed into them.
     if let Some(bands) = split_section_bands(&lines, ref_h)
         && bands
             .iter()
@@ -249,8 +182,6 @@ fn order_block(lines: Vec<OcrLine>, ref_h: u32) -> Vec<OcrLine> {
             .flat_map(|col| order_block(col, ref_h))
             .collect();
     }
-    // If a full-width banner or footer bridges the gutter without a large gap,
-    // peel off the bridging rows and cluster the multi-line columns between them.
     if let Some((before, middle, after)) = split_around_multiline_columns(&lines, ref_h) {
         let mut ordered = Vec::with_capacity(lines.len());
         ordered.extend(order_block(before, ref_h));
@@ -261,9 +192,6 @@ fn order_block(lines: Vec<OcrLine>, ref_h: u32) -> Vec<OcrLine> {
     row_order(lines)
 }
 
-/// Splits `lines` left-to-right across vertical gutters of at least
-/// `max(2 * ref_h, 24)` px when at least two resulting groups are vertically
-/// overlapping multi-line columns (each containing 2+ stacked rows).
 #[cfg(any(target_os = "macos", test))]
 fn split_multiline_columns(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrLine>>> {
     if lines.len() < 4 {
@@ -313,7 +241,6 @@ fn split_multiline_columns(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrL
         return None;
     }
 
-    // Confirm at least two multi-line groups overlap vertically (side-by-side).
     let y_span = |group: &[usize]| -> (i64, i64) {
         let min_y = group
             .iter()
@@ -345,9 +272,6 @@ fn split_multiline_columns(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrL
     )
 }
 
-/// Splits `lines` top-to-bottom into vertical section bands only where there
-/// is a clear gap (> 1.5x `ref_h`), so normal line spacing inside stacked
-/// columns stays intact.
 #[cfg(any(target_os = "macos", test))]
 fn split_section_bands(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrLine>>> {
     if lines.len() < 2 {
@@ -386,9 +310,6 @@ fn split_section_bands(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrLine>
     )
 }
 
-/// Groups `lines` into visual rows and finds a maximal contiguous slice of
-/// rows that splits into multi-line columns when full-width banner or footer
-/// rows sit directly above or below them.
 #[cfg(any(target_os = "macos", test))]
 fn split_around_multiline_columns(
     lines: &[OcrLine],
@@ -439,8 +360,6 @@ fn split_around_multiline_columns(
     None
 }
 
-/// Top-to-bottom, same-row left-to-right ordering. A line joins the row of the
-/// line above it when its centre lies within that line's height.
 #[cfg(any(target_os = "macos", test))]
 fn row_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
     lines.sort_by_key(|line| (line.rect.y, line.rect.x));
@@ -449,7 +368,6 @@ fn row_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
     while let Some(first) = rest.next() {
         let bottom = i64::from(first.rect.y) + i64::from(first.rect.height);
         let mut row = vec![first];
-        // Twice the centre, to stay in whole pixels.
         while let Some(next) = rest
             .next_if(|line| 2 * i64::from(line.rect.y) + i64::from(line.rect.height) < 2 * bottom)
         {
@@ -461,53 +379,38 @@ fn row_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
     ordered
 }
 
-/// The lines of text in `image` as Vision reads them, top-left boxes in the
-/// image's pixels. `None` when Vision cannot be used here, so the caller
-/// reads the image with ocrs; an error when Vision failed on it.
 #[cfg(target_os = "macos")]
 pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
     mac::read(image)
 }
 
-/// Vision exists only on macOS: other platforms always read with ocrs.
 #[cfg(not(target_os = "macos"))]
 pub fn read(_image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
     None
 }
 
-/// Whether a line Vision read is worth keeping: single characters never
-/// are (as with ocrs), and lines of [`SHORT_LINE_CHARS`] or fewer only when
-/// Vision is fairly sure of them. Structural 1-character code lines (`}`, `{`,
-/// `)`, `]`, `;`) are collected separately and filtered against neighbouring
-/// line boxes by [`filter_structural_lines`].
 #[cfg(any(target_os = "macos", test))]
 fn keep_line(text: &str, confidence: f32) -> bool {
     let chars = text.chars().count();
     chars > 1 && (chars > SHORT_LINE_CHARS || confidence >= MIN_SHORT_CONFIDENCE)
 }
 
-/// Whether `text` is a single structural code character that may legitimately
-/// stand on its own line (`}`, `{`, `)`, `]`, `;`).
 #[cfg(any(target_os = "macos", test))]
 fn is_structural_char(text: &str) -> bool {
     matches!(text, "}" | "{" | ")" | "]" | ";")
 }
 
-/// Whether an observation should be collected before post-collection
-/// structural alignment filtering.
 #[cfg(any(target_os = "macos", test))]
 fn keep_candidate(text: &str, confidence: f32) -> bool {
     keep_line(text, confidence)
         || (is_structural_char(text) && confidence >= MIN_STRUCTURAL_CONFIDENCE)
 }
 
-/// Whether an image of `size` should be upscaled 2x before Vision OCR.
 #[cfg(any(target_os = "macos", test))]
 fn should_upscale((width, height): (u32, u32)) -> bool {
     width > 0 && height > 0 && width <= UPSCALE_MAX_EDGE && height <= UPSCALE_MAX_EDGE
 }
 
-/// Whether `line` looks like a line of source code or a shell command.
 #[cfg(any(target_os = "macos", test))]
 fn line_looks_like_code(text: &str) -> bool {
     let trimmed = text.trim();
@@ -527,14 +430,12 @@ fn line_looks_like_code(text: &str) -> bool {
             return true;
         }
     }
-    // CLI flags like `--strict` or `--dry-run` (two dashes followed by a letter).
     let bytes = trimmed.as_bytes();
     for window in bytes.windows(3) {
         if window[0] == b'-' && window[1] == b'-' && window[2].is_ascii_alphabetic() {
             return true;
         }
     }
-    // snake_case identifier such as `load_config` or `is_empty`.
     for window in bytes.windows(3) {
         if window[0].is_ascii_alphanumeric()
             && window[1] == b'_'
@@ -566,8 +467,6 @@ fn line_looks_like_code(text: &str) -> bool {
     false
 }
 
-/// Whether `lines` represent a code or terminal block that should be retried
-/// without language correction.
 #[cfg(any(target_os = "macos", test))]
 fn is_code_like(lines: &[OcrLine]) -> bool {
     if lines.is_empty() {
@@ -591,10 +490,6 @@ fn is_code_like(lines: &[OcrLine]) -> bool {
     false
 }
 
-/// Replaces stray Cyrillic lookalike letters inside tokens that also contain
-/// ASCII Latin letters (Vision with `usesLanguageCorrection = false` can emit
-/// mixed-script words like `Som\u{0435}` or `js\u{043e}n` in code blocks).
-/// Pure Cyrillic words are left untouched.
 #[cfg(any(target_os = "macos", test))]
 fn normalise_mixed_script_homoglyphs(text: &str) -> String {
     if text.is_ascii() {
@@ -650,9 +545,6 @@ fn normalise_mixed_script_homoglyphs(text: &str) -> String {
     out
 }
 
-/// Retains 1-character structural code lines (`}`, `{`, `)`, `]`, `;`) only
-/// when their box size is plausible and they align vertically and horizontally
-/// with neighbouring non-structural lines; isolated noise is dropped.
 #[cfg(any(target_os = "macos", test))]
 fn filter_structural_lines(lines: Vec<OcrLine>) -> Vec<OcrLine> {
     let anchors: Vec<Rect> = lines
@@ -687,8 +579,6 @@ fn filter_structural_lines(lines: Vec<OcrLine>) -> Vec<OcrLine> {
             let left = i64::from(line.rect.x);
             let right = left + i64::from(line.rect.width);
 
-            // Must sit vertically near at least one non-structural line in the
-            // same horizontal span so isolated margin/toolbar noise is dropped.
             let has_nearby_anchor = anchors.iter().any(|anchor| {
                 let a_top = i64::from(anchor.y);
                 let a_bottom = a_top + i64::from(anchor.height);
@@ -710,9 +600,6 @@ fn filter_structural_lines(lines: Vec<OcrLine>) -> Vec<OcrLine> {
                 return false;
             }
 
-            // Must align with some non-structural line's left margin (closing
-            // brace aligned with its opening line) or sit on the same baseline
-            // right beside an anchor (split trailing `{` or `;`).
             anchors.iter().any(|anchor| {
                 let a_left = i64::from(anchor.x);
                 let a_right = a_left + i64::from(anchor.width);
@@ -728,9 +615,6 @@ fn filter_structural_lines(lines: Vec<OcrLine>) -> Vec<OcrLine> {
         .collect()
 }
 
-/// Whether `ch` is a non-alphanumeric symbol that icons commonly decode as
-/// (`•`, `@`, `§`, geometric shapes, dingbats) rather than meaningful text or
-/// code punctuation (`-`, `+`, `#`, `$`, `/`, `(`, `>`, etc.).
 #[cfg(any(target_os = "macos", test))]
 fn is_icon_symbol(ch: char) -> bool {
     if ch.is_alphanumeric() {
@@ -772,10 +656,6 @@ fn is_icon_symbol(ch: char) -> bool {
     )
 }
 
-/// Whether `line` is a short UI label starting with a single-character token
-/// followed by an alphanumeric word (e.g. `• Save`, `Q Search`, `v OK`),
-/// excluding meaningful punctuation prefixes (`-`, `+`, `*`, `#`, `$`, `>`,
-/// etc.).
 #[cfg(any(target_os = "macos", test))]
 fn is_short_icon_candidate(line: &OcrLine) -> bool {
     if line.words.len() < 2 || line.words.len() > 4 {
@@ -788,7 +668,6 @@ fn is_short_icon_candidate(line: &OcrLine) -> bool {
     if chars.next().is_some() {
         return false;
     }
-    // Preserve meaningful non-alphanumeric prefixes such as `-`, `$`, `#`, `>`.
     if !ch.is_alphanumeric() && !is_icon_symbol(ch) {
         return false;
     }
@@ -803,8 +682,6 @@ fn is_short_icon_candidate(line: &OcrLine) -> bool {
     !line_looks_like_code(&line.text)
 }
 
-/// Whether word 0's bounding box or horizontal gap to word 1 marks it as a
-/// leading icon glyph (wide/square icon box or unusually wide gap).
 #[cfg(any(target_os = "macos", test))]
 fn has_icon_box_geometry(line: &OcrLine) -> bool {
     let first = &line.words[0];
@@ -824,8 +701,6 @@ fn has_icon_box_geometry(line: &OcrLine) -> bool {
     aspect >= 1.15 || (aspect >= 0.95 && width_ratio >= 1.85)
 }
 
-/// Whether `chars` look like a real numbered or lettered list rather than
-/// heterogeneous icon glyphs (e.g. all ASCII digits, or sequential letters).
 #[cfg(any(target_os = "macos", test))]
 fn is_list_markers(chars: &[char]) -> bool {
     if chars.len() < 2 {
@@ -839,10 +714,6 @@ fn is_list_markers(chars: &[char]) -> bool {
         .all(|w| (w[1] as u32) == (w[0] as u32) + 1 && w[0].is_ascii_alphabetic())
 }
 
-/// Checks whether candidate `lines[idx]` sits in a contiguous vertical icon
-/// column next to sibling stacked short labels. Returns `Some(Some(label_x))`
-/// when clean sibling labels anchor the text column, `Some(None)` for an
-/// all-prefixed icon column, and `None` otherwise.
 #[cfg(any(target_os = "macos", test))]
 fn vertical_icon_column(idx: usize, lines: &[OcrLine]) -> Option<Option<i32>> {
     let line = &lines[idx];
@@ -856,9 +727,6 @@ fn vertical_icon_column(idx: usize, lines: &[OcrLine]) -> Option<Option<i32>> {
     let second_x = i64::from(second.rect.x);
     let max_step_gap = (h * 3).max(40);
 
-    // Collect every short label in the same horizontal column band, then walk
-    // only the contiguous vertical stack around `idx` (consecutive gaps <= 3*h)
-    // so separate sections or lists never contaminate one another.
     let mut column_items: Vec<(usize, bool)> = Vec::new();
     for (j, other) in lines.iter().enumerate() {
         if other.rect.height == 0 || other.words.is_empty() || other.words.len() > 4 {
@@ -964,9 +832,6 @@ fn vertical_icon_column(idx: usize, lines: &[OcrLine]) -> Option<Option<i32>> {
     None
 }
 
-/// Strips stray leading icon glyphs (such as `•`, `@`, `§`, `o`, `Q`, `v`, `1`)
-/// attached to short UI labels, updating each stripped line's text, words, and
-/// bounding box.
 #[cfg(any(target_os = "macos", test))]
 fn strip_leading_icons(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
     let mut decisions: Vec<Option<Option<i32>>> = Vec::with_capacity(lines.len());
@@ -1015,11 +880,6 @@ fn strip_leading_icons(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
                 .join(" ");
         }
         let mut rect = words_union(&line.words);
-        // Vision linearly interpolates `boundingBoxForRange` across a line, so
-        // word 1's box can start left of clean sibling labels when an icon sat
-        // before it. Clamp its left edge to the sibling label column if it
-        // still leaves a positive width so `lines_text` does not infer bogus
-        // indentation on the clean siblings.
         if let Some(label_x) = anchor_x
             && rect.x < label_x
             && rect.x + rect.width as i32 > label_x
@@ -1034,7 +894,6 @@ fn strip_leading_icons(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
     lines
 }
 
-/// Smallest box holding every word in `words`.
 #[cfg(any(target_os = "macos", test))]
 fn words_union(words: &[crate::ocr::OcrWord]) -> Rect {
     let Some(first) = words.first() else {
@@ -1063,9 +922,6 @@ fn words_union(words: &[crate::ocr::OcrWord]) -> Rect {
     }
 }
 
-/// A Vision box (normalised, origin at the bottom left) as a box in the
-/// pixels of an image of `size` (origin at the top left), grown outwards to
-/// whole pixels and clipped to the image.
 #[cfg(any(target_os = "macos", test))]
 fn pixel_rect(x: f64, y: f64, width: f64, height: f64, (w, h): (u32, u32)) -> Rect {
     let (w, h) = (f64::from(w), f64::from(h));
@@ -1073,7 +929,6 @@ fn pixel_rect(x: f64, y: f64, width: f64, height: f64, (w, h): (u32, u32)) -> Re
     let right = ((x + width) * w).ceil().clamp(0.0, w);
     let top = ((1.0 - (y + height)) * h).floor().clamp(0.0, h);
     let bottom = ((1.0 - y) * h).ceil().clamp(0.0, h);
-    // NaN from a malformed box casts to 0: an empty box at the corner.
     Rect {
         x: left as i32,
         y: top as i32,
@@ -1082,13 +937,10 @@ fn pixel_rect(x: f64, y: f64, width: f64, height: f64, (w, h): (u32, u32)) -> Re
     }
 }
 
-/// The words of `text`, split at whitespace, each with its start and length
-/// in UTF-16 code units: the `NSRange` Vision takes for a word's box.
 #[cfg(any(target_os = "macos", test))]
 fn word_ranges(text: &str) -> Vec<(&str, usize, usize)> {
     let mut words = Vec::new();
     let mut utf16 = 0;
-    // The byte and UTF-16 offsets of the word being read.
     let mut start: Option<(usize, usize)> = None;
     for (byte, ch) in text.char_indices() {
         if ch.is_whitespace() {
@@ -1106,11 +958,6 @@ fn word_ranges(text: &str) -> Vec<(&str, usize, usize)> {
     words
 }
 
-/// The languages to read, from the system's preferred `preferred` (BCP 47,
-/// such as `en-GB`), each matched to one Vision `supported`: the same tag,
-/// else the longest supported tag it starts with (`zh-Hans` for
-/// `zh-Hans-CN`), else the first with the same language (`en-US` for
-/// `en-GB`). In order of preference, without repeats.
 #[cfg(any(target_os = "macos", test))]
 fn pick_languages(preferred: &[String], supported: &[String]) -> Vec<String> {
     let language = |tag: &str| tag.split(['-', '_']).next().unwrap_or("").to_lowercase();
@@ -1171,8 +1018,6 @@ mod mac {
     use crate::ocr::{OcrLine, OcrWord};
 
     pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
-        // Vision has text recognition from macOS 10.15; Grab-it sets no
-        // minimum, so look the class up before touching it.
         AnyClass::get(c"VNRecognizeTextRequest")?;
         Some(autoreleasepool(|_| recognize(image)))
     }
@@ -1181,7 +1026,6 @@ mod mac {
         err.localizedDescription().to_string()
     }
 
-    /// `image` as a Core Graphics image over a copy of its pixels.
     fn cg_image(image: &RgbImage) -> Result<objc2_core_foundation::CFRetained<CGImage>, String> {
         let (width, height) = image.dimensions();
         let (width, height) = (width as usize, height as usize);
@@ -1189,8 +1033,6 @@ mod mac {
         let provider = CGDataProvider::with_cf_data(Some(&data))
             .ok_or("could not hand the image to Vision")?;
         let space = CGColorSpace::new_device_rgb().ok_or("no RGB colour space")?;
-        // SAFETY: the provider holds width × height packed 8-bit RGB pixels,
-        // three bytes each, and `decode` may be null.
         unsafe {
             CGImage::new(
                 width,
@@ -1209,13 +1051,10 @@ mod mac {
         .ok_or_else(|| "could not make an image for Vision".to_owned())
     }
 
-    /// The system's preferred languages that Vision can read, or none to
-    /// keep Vision's default (before macOS 12, which cannot list them).
     fn languages(request: &VNRecognizeTextRequest) -> Option<Retained<NSArray<NSString>>> {
         if !request.respondsToSelector(sel!(supportedRecognitionLanguagesAndReturnError:)) {
             return None;
         }
-        // SAFETY: the selector exists, checked above.
         let supported = unsafe { request.supportedRecognitionLanguagesAndReturnError() }.ok()?;
         let supported: Vec<String> = supported.iter().map(|tag| tag.to_string()).collect();
         let preferred: Vec<String> = NSLocale::preferredLanguages()
@@ -1231,8 +1070,6 @@ mod mac {
         Some(NSArray::from_retained_slice(&picked))
     }
 
-    /// The lines in `image`, read in one go when it is small enough, else
-    /// tile by tile and put back into reading order.
     fn recognize(image: &RgbImage) -> Result<Vec<OcrLine>, String> {
         let tiles = tiles(image.dimensions());
         if let [_] = tiles.as_slice() {
@@ -1249,22 +1086,16 @@ mod mac {
                 rect.height,
             )
             .to_image();
-            // Each tile's objects go before the next is read.
             let read = autoreleasepool(|_| recognize_one(&part))?;
             lines.extend(tile_lines(read, tile));
         }
         Ok(reading_order(merge_tiles(lines)))
     }
 
-    /// The lines in `image`, read with Vision: compact crops are upscaled 2x
-    /// (with boxes mapped back into the original image's pixels), and blocks
-    /// that look like code are retried without language correction.
     fn recognize_one(image: &RgbImage) -> Result<Vec<OcrLine>, String> {
         let orig_size = image.dimensions();
         let upscaled;
         let source = if should_upscale(orig_size) {
-            // Bilinear (`Triangle`) avoids bicubic ringing halos on thin
-            // light-on-dark monospace strokes while still sharpening small UI text.
             upscaled = image::imageops::resize(
                 image,
                 orig_size.0 * 2,
@@ -1297,9 +1128,6 @@ mod mac {
         Ok(strip_leading_icons(lines))
     }
 
-    /// Runs one `VNRecognizeTextRequest` on `cg_image`, mapping normalised
-    /// boxes into `orig_size` pixels and filtering 1-character structural
-    /// candidates against neighbouring line boxes.
     fn run_text_request(
         cg_image: &CGImage,
         orig_size: (u32, u32),
@@ -1312,7 +1140,6 @@ mod mac {
             request.setRecognitionLanguages(&languages);
         }
 
-        // SAFETY: a fresh handler over a valid image, with no options.
         let handler = unsafe {
             VNImageRequestHandler::initWithCGImage_options(
                 VNImageRequestHandler::alloc(),
@@ -1339,7 +1166,6 @@ mod mac {
             if !keep_candidate(text, confidence) {
                 continue;
             }
-            // SAFETY: a plain property read on a finished observation.
             let rect = to_pixels(unsafe { observation.boundingBox() }, orig_size);
             let words = word_ranges(&full)
                 .into_iter()
@@ -1368,17 +1194,10 @@ mod mac {
         )
     }
 
-    /// The normalised box of the characters `start..start + length` (UTF-16)
-    /// of `text`, or `None` when Vision cannot give one.
     fn word_box(text: &VNRecognizedText, start: usize, length: usize) -> Option<CGRect> {
         let range = NSRange::new(start, length);
-        // objc2-vision does not bind `boundingBoxForRange:error:`.
-        // SAFETY: the method exists wherever VNRecognizedText does, takes
-        // an NSRange and returns a VNRectangleObservation or nil with an
-        // error.
         let found: Result<Retained<VNRectangleObservation>, Retained<NSError>> =
             unsafe { msg_send![text, boundingBoxForRange: range, error: _] };
-        // SAFETY: a plain property read.
         found
             .ok()
             .map(|observation| unsafe { observation.boundingBox() })
@@ -1391,7 +1210,6 @@ mod tests {
 
     #[test]
     fn a_box_at_the_bottom_left_lands_at_the_bottom_left_in_pixels() {
-        // The bottom-left quarter of a 200 × 100 image.
         assert_eq!(
             pixel_rect(0.0, 0.0, 0.5, 0.5, (200, 100)),
             Rect {
@@ -1405,8 +1223,6 @@ mod tests {
 
     #[test]
     fn a_box_near_the_top_is_measured_from_the_top() {
-        // An eighth from the left, a quarter from the top, a quarter wide
-        // and a quarter tall.
         assert_eq!(
             pixel_rect(0.125, 0.5, 0.25, 0.25, (800, 400)),
             Rect {
@@ -1443,7 +1259,6 @@ mod tests {
                 height: 50,
             }
         );
-        // Wholly outside: empty, at the nearest edge.
         let outside = pixel_rect(1.5, 0.2, 0.2, 0.2, (100, 50));
         assert_eq!((outside.x, outside.width), (100, 0));
     }
@@ -1476,7 +1291,6 @@ mod tests {
 
     #[test]
     fn characters_not_bytes_count_towards_a_short_line() {
-        // Two characters, four bytes: still a short line.
         assert!(!keep_line("éé", 0.2));
         assert!(keep_line("éé", 0.8));
     }
@@ -1493,7 +1307,6 @@ mod tests {
 
     #[test]
     fn word_ranges_count_utf16_units() {
-        // "é" is one UTF-16 unit, the emoji two.
         assert_eq!(
             word_ranges("café 😀 ok"),
             vec![("café", 0, 4), ("😀", 5, 2), ("ok", 8, 2)]
@@ -1517,8 +1330,6 @@ mod tests {
         );
     }
 
-    /// Checks the spans of an axis `length` long against the layout's
-    /// promises.
     fn check_spans(length: u32) -> Vec<(u32, u32, u32, u32)> {
         let spans = spans(length);
         assert_eq!(spans[0].0, 0, "{spans:?}");
@@ -1528,14 +1339,12 @@ mod tests {
         assert_eq!(last.3, length, "{spans:?}");
         for &(start, len, core_start, core_end) in &spans {
             assert!(len <= MAX_TILE, "{spans:?}");
-            // The core lies inside the span.
             assert!(start <= core_start && core_end <= start + len, "{spans:?}");
             assert!(core_start < core_end, "{spans:?}");
         }
         for pair in spans.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             assert!(a.0 + a.1 >= b.0 + TILE_OVERLAP, "overlap {spans:?}");
-            // The cores meet without a gap or overlap.
             assert_eq!(a.3, b.2, "{spans:?}");
         }
         spans
@@ -1543,7 +1352,6 @@ mod tests {
 
     #[test]
     fn a_wide_image_is_read_in_overlapping_tiles() {
-        // The full-screen capture of two displays that Vision misread.
         let spans = check_spans(10832);
         assert_eq!(spans.len(), 3, "{spans:?}");
         for length in [4097, 4224, 7000, 8064, 8065, 12000, 40000] {
@@ -1608,7 +1416,6 @@ mod tests {
             core: (left, right, 0, 3780),
         };
         let (first, second) = (make(spans[0]), make(spans[1]));
-        // A line in both tiles: the same place in the image, seen from each.
         let image_x = second.rect.x + 10;
         let from_first = vec![boxed("Labels", image_x - first.rect.x, 40, 50, 12)];
         let from_second = vec![boxed("Labels", image_x - second.rect.x, 40, 50, 12)];
@@ -1631,8 +1438,6 @@ mod tests {
         };
         let (first, second) = (make(spans[0]), make(spans[1]));
         let boundary = first.core.1 as i32;
-        // The first tile sees the centre just past its core, the second
-        // just before its own: neither core holds it.
         let seen = |tile: &Tile, centre: i32| {
             tile_lines(
                 vec![boxed("pineapple", centre - 224 - tile.rect.x, 58, 448, 49)],
@@ -1664,8 +1469,6 @@ mod tests {
 
     #[test]
     fn a_whole_line_wins_over_its_part_cut_at_a_tile_edge() {
-        // Tiles overlapping by the least they may, their cores meeting
-        // halfway through the overlap.
         let tile = |x: i32, core: (u32, u32, u32, u32)| Tile {
             rect: Rect {
                 x,
@@ -1678,8 +1481,6 @@ mod tests {
         let seam = MAX_TILE - TILE_OVERLAP / 2;
         let first = tile(0, (0, seam, 0, 400));
         let second = tile((MAX_TILE - TILE_OVERLAP) as i32, (seam, 8000, 0, 400));
-        // A line from 4000 to 4200: the first tile's edge cuts it at 4096,
-        // which puts the centre of what it reads just past its core.
         let mut lines = tile_lines(vec![boxed("pine", 4000, 40, 96, 12)], &first);
         assert_eq!(lines.len(), 1);
         lines.extend(tile_lines(
@@ -1707,7 +1508,6 @@ mod tests {
         let at = |tile: &Tile, text: &str, image_x: i32, y: i32| {
             boxed(text, image_x - tile.rect.x, y, 80, 20)
         };
-        // Each tile reads its own lines top to bottom, as Vision does.
         let mut lines = tile_lines(
             vec![
                 at(&left, "New issue", 100, 40),
@@ -1717,7 +1517,6 @@ mod tests {
         );
         lines.extend(tile_lines(
             vec![
-                // On the first row, its box a pixel higher.
                 at(&right, "Newest", 6000, 39),
                 at(&right, "Assignee", 6000, 200),
             ],
@@ -1781,7 +1580,6 @@ mod tests {
         use crate::ocr::{lines_text, tests::FIXTURE_WORD, tests::fixture_png};
         let image = image::open(fixture_png()).unwrap().into_rgb8();
         let Some(read) = read(&image) else {
-            // macOS before 10.15 has no text recognition.
             return;
         };
         let lines = read.unwrap();
@@ -1796,7 +1594,6 @@ mod tests {
             .flat_map(|line| &line.words)
             .find(|word| word.text.to_lowercase() == FIXTURE_WORD)
             .unwrap_or_else(|| panic!("no word {FIXTURE_WORD:?} in {lines:?}"));
-        // The word sits in the middle of the fixture, inside it.
         let rect = word.rect;
         assert!(rect.width > 0 && rect.height > 0, "{rect:?}");
         assert!(rect.x.unsigned_abs() + rect.width <= width, "{rect:?}");
@@ -1812,8 +1609,6 @@ mod tests {
     #[test]
     fn vision_reads_text_across_a_wide_image_once() {
         use crate::ocr::tests::{FIXTURE_WORD, fixture_png};
-        // The fixture three times along a canvas wider than one tile,
-        // the middle copy straddling the first seam.
         let fixture = image::open(fixture_png()).unwrap().into_rgb8();
         let mut wide = RgbImage::from_pixel(9000, 400, image::Rgb([255, 255, 255]));
         let seam = spans(9000)[0].3;
@@ -1922,15 +1717,12 @@ mod tests {
             boxed("work();", 131, 150, 120, 32),
             boxed("}", 99, 190, 16, 32),
             boxed("}", 67, 230, 16, 32),
-            // Isolated stray punctuation far away from the block.
             boxed(";", 900, 900, 12, 30),
-            // Oversized border glyph.
             boxed("]", 67, 270, 120, 120),
         ]);
         let texts: Vec<&str> = kept.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["fn demo() {", "if ready {", "work();", "}", "}"]);
 
-        // Without any non-structural anchor lines, lone structural noise drops.
         assert!(filter_structural_lines(vec![boxed("}", 50, 50, 16, 30)]).is_empty());
         assert!(keep_candidate("}", 0.3));
         assert!(!keep_candidate("}", 0.29));
@@ -1940,7 +1732,6 @@ mod tests {
     #[test]
     fn icon_stripping_removes_leading_glyphs_without_touching_real_labels() {
         let stripped = strip_leading_icons(vec![
-            // Symbol prefixes on toolbar buttons.
             line_with_words(
                 "• Save",
                 &[("•", 97, 81, 24, 31), ("Save", 124, 81, 79, 32)],
@@ -1953,12 +1744,10 @@ mod tests {
                     ("link", 393, 83, 49, 30),
                 ],
             ),
-            // Wide icon box read as lowercase `o`.
             line_with_words(
                 "o Settings",
                 &[("o", 515, 84, 38, 28), ("Settings", 555, 84, 112, 28)],
             ),
-            // Vertical SVG icon column beside clean sibling labels.
             boxed("Save", 147, 249, 59, 23),
             boxed("Share link", 147, 313, 122, 24),
             boxed("Settings", 145, 375, 106, 27),
@@ -1967,7 +1756,6 @@ mod tests {
                 &[("Q", 102, 436, 25, 29), ("Search", 129, 436, 105, 29)],
             ),
             line_with_words("v OK", &[("v", 104, 506, 17, 22), ("OK", 123, 506, 63, 22)]),
-            // Wide gap between icon digit and label.
             line_with_words(
                 "1 Save",
                 &[("1", 731, 252, 10, 19), ("Save", 750, 251, 65, 20)],
@@ -1988,12 +1776,10 @@ mod tests {
                 "Save",
             ]
         );
-        // Word 0 and line rect updated for stripped lines.
         assert_eq!(stripped[0].words.len(), 1);
         assert_eq!(stripped[0].words[0].text, "Save");
         assert_eq!(stripped[0].rect.x, 124);
 
-        // Real short labels and numbered lists stay intact.
         let preserved = strip_leading_icons(vec![
             line_with_words(
                 "I agree",
@@ -2025,7 +1811,6 @@ mod tests {
             ]
         );
 
-        // Vertical dash bullets and shell prompts with wide gaps stay intact.
         let bullets_and_prompts = strip_leading_icons(vec![
             line_with_words("- Save", &[("-", 40, 20, 10, 24), ("Save", 62, 20, 56, 24)]),
             line_with_words(
@@ -2084,7 +1869,6 @@ mod tests {
             ]
         );
 
-        // Full-width banner tightly above two columns (normal line spacing).
         let with_banner = vec![
             boxed("Full Width Banner Across Columns", 40, 20, 680, 24),
             boxed("Right Two", 600, 96, 120, 24),
@@ -2134,7 +1918,6 @@ mod tests {
             text.contains("More options…") || text.contains("More options..."),
             "small UI read:\n{text}"
         );
-        // Distinct button labels stay on separate lines.
         assert!(
             !text.contains("Confirm & Save Cancel (Esc)"),
             "buttons collapsed onto one line:\n{text}"
@@ -2147,7 +1930,6 @@ mod tests {
             normalise_mixed_script_homoglyphs("Som\u{0435}(\"js\u{043e}n\") => {"),
             "Some(\"json\") => {"
         );
-        // Pure Cyrillic words remain untouched.
         assert_eq!(
             normalise_mixed_script_homoglyphs("Привет мир"),
             "Привет мир"

@@ -1,15 +1,8 @@
-"""Shared pieces of Grab-it's animated SVGs: the README demo (demo.py) and the
-docs site's tour animations (tours.py).
-
-Every animation is one SVG driven by CSS keyframes that share a cycle of T
-seconds, so it also plays inside an <img>. Times are in seconds into that cycle.
-"""
 import math
 import random
 
 
 class Anim:
-    """The keyframes and markup of one animation, `T` seconds long."""
 
     def __init__(self, T):
         self.T = T
@@ -21,7 +14,6 @@ class Anim:
         return s / self.T * 100
 
     def kf(self, name, frames, sel=None, ease=None):
-        """Keyframes from (seconds, declarations) pairs; the first and last values are held to the ends."""
         T = self.T
         fr = list(frames)
         if fr[0][0] > 0:
@@ -37,17 +29,15 @@ class Anim:
         return name
 
     def show(self, sel, name, wins, fade=.3, off="opacity:0", on="opacity:1", ease=None):
-        """Visible during each (start, end) window, fading over `fade` seconds at each edge."""
         T = self.T
         fr = []
-        swap = fade <= .05  # a quick swap: shown from exactly a until exactly b, so no moment shows two or none
+        swap = fade <= .05
         for a, b in wins:
             fr += [(0, on)] if a <= 0 else [(a - .001, off), (a, on)] if swap else [(a, off), (a + fade, on)]
             fr += [(T, on)] if b >= T else [(b - .001, on), (b, off)] if swap else [(b - fade, on), (b, off)]
         self.kf(name, fr, sel, ease)
 
     def click(self, x, y, t, color="#fff"):
-        """A ring that grows out of (x, y) at time t."""
         i = len(self.ripples)
         self.ripples.append(f'<circle id="rp{i}" cx="{x:.1f}" cy="{y:.1f}" r="18" fill="none" stroke="{color}" stroke-width="3"/>')
         self.css.append(f"#rp{i}{{transform-origin:{x:.1f}px {y:.1f}px}}")
@@ -66,7 +56,6 @@ MONO = 'font-family="JetBrains Mono,SF Mono,Menlo,Consolas,monospace"'
 
 
 def dashboard():
-    """The app window being captured and recorded (desktop coordinates)."""
     bars = [52, 70, 61, 88, 79, 112, 150]
     b = []
     for i, h in enumerate(bars):
@@ -106,7 +95,6 @@ def dashboard():
 
 
 def logo(x, y, s=1.0, color="#fff"):
-    """Grab-it glyph: viewfinder corners around a dot."""
     return f"""<g transform="translate({x} {y}) scale({s})" fill="none" stroke="{color}" stroke-width="2.4" stroke-linecap="round">
 <path d="M-8 -3v-5h5M3 -8h5v5M8 3v5h-5M-3 8h-5v-5"/><circle r="2.6" fill="{color}" stroke="none"/></g>"""
 
@@ -116,7 +104,6 @@ ARIAL = {"a": 556, "e": 556, "f": 278, "g": 556, "i": 222, "l": 222, "m": 833, "
 
 
 def text_w(s, size):
-    """Rough width of s in a Helvetica/Arial-like font."""
     return sum(ARIAL.get(ch, 556) for ch in s) * size / 1000
 
 
@@ -272,18 +259,9 @@ CHOOSER_MODES = [("Region", "1"), ("Window", "2"), ("Screen", "3"), None,
 
 def chooser_toolbar(cx, y, picked, main=None, ready=False, size=None, ratio="Free", timer="Timer", timer_on=False,
                     colour=None, record=None):
-    """Capture &amp; record…'s one toolbar, centred on cx with its top at y: modes 1–3 and 4–7, the
-    picked one labelled in a grey pill, then the selection's size and ratios when `size` is (w, h),
-    or the hex value when `colour` is, the Timer (None hides it), the main button (dimmed until `ready`;
-    None hides it) and ×.
-    With Record picked, `record` is {"source": "Region" | "Window" | "Screen", "on": {"sound", "clicks",
-    "keys"} that are on}: the source is a grey pill too, Record's dot is red, the middle holds the format,
-    the microphone and webcam as icons and the three toggles, the Timer is the countdown and the main
-    button is red.
-    Returns (svg, left x, width, {mode: (x, width)})."""
     h, bh, pad, gap = 40, 30, 5, 2
     labelled = {picked} | ({record["source"]} if record else set())
-    parts = []  # (kind, payload, width)
+    parts = []
     for mode in CHOOSER_MODES:
         if mode is None:
             parts.append(("sep", None, 9))

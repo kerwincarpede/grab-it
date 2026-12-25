@@ -2,11 +2,8 @@ import { useState } from "react";
 import { MAX_SCALE, MIN_SCALE, scaledSize, scaleFrom } from "./orient";
 
 interface ResizePanelProps {
-  /** The output's size before resizing: the crop as it shows, framed by any backdrop. */
   output: { width: number; height: number };
-  /** The resize in force; 1 is the original size. */
   scale: number;
-  /** Keeps a new scale: one undo step. */
   onCommit: (scale: number) => void;
 }
 
@@ -14,7 +11,6 @@ type Field = "width" | "height" | "percent";
 
 const PERCENTS = [25, 50, 75, 100, 200];
 
-/** The scale a typed value asks for, or null while it is not a usable number. */
 function scaleFor(output: ResizePanelProps["output"], field: Field, value: string): number | null {
   const number = Number(value);
   if (value.trim() === "" || !Number.isFinite(number)) return null;
@@ -23,11 +19,6 @@ function scaleFor(output: ResizePanelProps["output"], field: Field, value: strin
   return scaleFrom(output, { percent: number });
 }
 
-/**
- * The Resize controls: a width and height with the ratio locked, or a
- * percentage. Typing previews the other fields; Enter or leaving the field
- * keeps it.
- */
 export default function ResizePanel({ output, scale, onCommit }: ResizePanelProps) {
   const [draft, setDraft] = useState<{ field: Field; value: string } | null>(null);
   const pending = draft ? scaleFor(output, draft.field, draft.value) : null;

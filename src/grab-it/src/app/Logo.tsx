@@ -1,6 +1,5 @@
 import { useId } from "react";
 
-/** The Grab-it mark: a viewfinder around a gradient dot. */
 function Logo({ size = 30 }: { size?: number }) {
   const gradient = `logo-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (

@@ -27,7 +27,6 @@ describe("captured pointer", () => {
   });
 
   it("starts moved through the cuts, and hidden when a strip took it", () => {
-    // 600 rows tall with the pointer at y 300: cutting rows 100 to 200 moves it up to 200.
     const tall: CapturedPointer = { ...captured, x: 50, y: 300 };
     const cut = { ...emptyAnnotations(), cuts: [{ axis: "y" as const, start: 100, end: 200, edge: "straight" as const }] };
     expect(pointerState(cut, tall, true)).toEqual({ shown: true, x: 50, y: 200, scale: 1 });
@@ -57,11 +56,8 @@ describe("captured pointer", () => {
 
   it("moves by dragging and resizes keeping its proportions", () => {
     const state = { shown: true, x: 120, y: 80, scale: 1 };
-    // Dragged: the node's corner is now at 40, 60.
     expect(transformPointer(captured, state, { x: 40, y: 60, scaleX: 1, scaleY: 1 })).toEqual({ shown: true, x: 42, y: 63, scale: 1 });
-    // A corner pulled out to twice the width and a bit more height: twice the size.
     expect(transformPointer(captured, state, { x: 118, y: 77, scaleX: 2, scaleY: 1.5 })).toEqual({ shown: true, x: 122, y: 83, scale: 2 });
-    // Never larger than the largest size.
     expect(transformPointer(captured, state, { x: 0, y: 0, scaleX: 100, scaleY: 100 }).scale).toBe(MAX_POINTER_SCALE);
     expect(movePointer(state, -10, 5)).toEqual({ shown: true, x: 110, y: 85, scale: 1 });
     const doc = emptyAnnotations();
@@ -92,7 +88,6 @@ describe("captured pointer", () => {
     const state = { shown: true, x: 120, y: 80, scale: 1.5 };
     const hand = changePointerLook(doc, state, "hand");
     expect(hand.pointer).toEqual({ shown: true, x: 120, y: 80, scale: 1.5, look: "hand" });
-    // The hand's fingertip sits on the hot spot: its box moves, the point does not.
     expect(pointerBox(builtInSprite("hand", 1), hand.pointer!)).toEqual({ x: 108, y: 77.75, width: 30, height: 36 });
     const back = changePointerLook(hand, hand.pointer!, null);
     expect(back.pointer).toEqual({ shown: true, x: 120, y: 80, scale: 1.5 });

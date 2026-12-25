@@ -1,5 +1,3 @@
-/* The editor is always dark, whatever the system theme: the capture is the
-   only bright thing on screen. */
 .editor {
   --ed-bg: #16181d;
   --ed-surface: #1e2128;
@@ -29,7 +27,6 @@
   user-select: none;
 }
 
-/* Buttons: quiet until hovered; the app-wide button style is reset here. */
 .editor button {
   display: inline-flex;
   align-items: center;
@@ -63,7 +60,6 @@
   color: var(--ed-accent-hover);
 }
 
-/* Hovering must not hide which toggle is on. */
 .editor button[aria-pressed="true"]:hover:not(:disabled),
 .editor button[aria-expanded="true"]:hover:not(:disabled) {
   background: var(--ed-accent-soft);
@@ -99,7 +95,6 @@
   background: var(--ed-accent-hover);
 }
 
-/* A dot on the Backdrop button while a backdrop is on. */
 .editor button[data-on="true"]::after {
   content: "";
   width: 6px;
@@ -108,7 +103,6 @@
   background: var(--ed-accent);
 }
 
-/* Top bar: style on the left, output actions on the right. */
 .editor-topbar {
   display: flex;
   flex-wrap: wrap;
@@ -185,14 +179,12 @@
   transform: scale(1.12);
 }
 
-/* The colour itself is the background, so the ring marks the choice. */
 .editor .swatch[aria-pressed="true"] {
   box-shadow:
     0 0 0 2px var(--ed-surface),
     0 0 0 4px var(--ed-accent);
 }
 
-/* Saves the colour on show as a favourite, after the saved ones. */
 .editor .swatch.add-favorite {
   display: inline-grid;
   place-items: center;
@@ -229,7 +221,6 @@
   text-align: center;
 }
 
-/* Width popover: a preview of the width above a slider over the presets. */
 .width-anchor {
   position: relative;
 }
@@ -294,7 +285,6 @@
   display: block;
 }
 
-/* Stamp picker: the stamp on show, and a popover of every stamp in sections. */
 .stamp-anchor {
   position: relative;
 }
@@ -385,7 +375,6 @@
   white-space: nowrap;
 }
 
-/* Backdrop popover, hung under its button. */
 .backdrop-anchor {
   position: relative;
 }
@@ -430,7 +419,6 @@
     0 0 0 4px var(--ed-accent);
 }
 
-/* Section headings between the swatch groups. */
 .backdrop-section {
   margin-bottom: -4px;
   color: var(--ed-muted);
@@ -440,13 +428,11 @@
   text-transform: uppercase;
 }
 
-/* Transparent: a checkerboard. */
 .editor .backdrop-swatch.transparent,
 .editor .backdrop-swatch.transparent:hover:not(:disabled) {
   background: repeating-conic-gradient(#c7ccd4 0% 25%, #ffffff 0% 50%) 50% / 10px 10px;
 }
 
-/* Blurred capture: soft colour, as a blurred screen looks. */
 .editor .backdrop-swatch.blurred,
 .editor .backdrop-swatch.blurred:hover:not(:disabled) {
   background:
@@ -455,7 +441,6 @@
     #8a919c;
 }
 
-/* Image: a small landscape. */
 .editor .backdrop-swatch.image,
 .editor .backdrop-swatch.image:hover:not(:disabled) {
   background:
@@ -464,7 +449,6 @@
     linear-gradient(#8ec5ff, #d7ecff);
 }
 
-/* Save as preset: a dashed tile with a plus. */
 .editor .backdrop-swatch.add {
   border-style: dashed;
   color: var(--ed-muted);
@@ -472,7 +456,6 @@
   line-height: 1;
 }
 
-/* The preset in use: its name and Delete. */
 .backdrop-preset {
   display: flex;
   align-items: center;
@@ -497,7 +480,6 @@
   color: var(--ed-danger);
 }
 
-/* The custom gradient's colours and angle. */
 .backdrop-gradient {
   display: grid;
   grid-template-columns: 28px 28px 1fr;
@@ -536,7 +518,6 @@
   color: #ffffff;
 }
 
-/* "No backdrop": an empty tile struck through. */
 .editor .backdrop-swatch.none,
 .editor .backdrop-swatch.none:hover:not(:disabled) {
   background: linear-gradient(to top right, transparent calc(50% - 1px), var(--ed-danger) 50%, transparent calc(50% + 1px));
@@ -566,7 +547,6 @@
   margin: 0;
 }
 
-/* Resize popover: the backdrop panel's look, narrower. */
 .resize-anchor {
   position: relative;
 }
@@ -597,7 +577,6 @@
   font-size: 11px;
 }
 
-/* Tool rail on the left, canvas beside it. */
 .editor-body {
   display: flex;
   flex: 1;
@@ -660,7 +639,6 @@
   cursor: grab;
 }
 
-/* The eyedropper is out: its loupe shows the pixel under the crosshair. */
 .editor-canvas.picking {
   cursor: crosshair;
 }
@@ -669,7 +647,6 @@
   z-index: 4;
 }
 
-/* The right-click tool wheel: a ring of tools centred on the pointer. */
 .tool-wheel {
   position: absolute;
   z-index: 5;
@@ -719,7 +696,6 @@
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.9);
   font: bold 16px system-ui, sans-serif;
-  /* The annotation is drawn on the (usually light) capture, not the dark chrome. */
   color-scheme: light;
   user-select: text;
 }
@@ -759,7 +735,6 @@
   }
 }
 
-/* Zoom controls at the right end of the status bar. */
 .status-zoom {
   display: flex;
   align-items: center;
@@ -779,12 +754,10 @@
   height: 15px;
 }
 
-/* Blur private details while it finds text and faces. */
 .editor button[aria-busy="true"] {
   cursor: progress;
 }
 
-/* Pointer look picker: the backdrop panel's look, with a tile per look. */
 .pointer-anchor {
   position: relative;
 }
@@ -874,7 +847,6 @@
   max-width: 100%;
 }
 
-/* Annotate with AI: hung under its button at the bar's end. */
 .ai-annotate-anchor {
   position: relative;
 }

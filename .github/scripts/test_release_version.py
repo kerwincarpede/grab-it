@@ -1,5 +1,3 @@
-"""Version reservations must survive retries and builds finishing out of order."""
-
 import json
 import os
 import subprocess
@@ -82,7 +80,6 @@ class GitHistory(unittest.TestCase):
             git("tag", "v1.2.3")
             parent = save("README.md", "docs", "docs: one")
             one = save("src/app.rs", "one", "feat: one")
-            # The merge has a plain title and gets its bump from its side commit.
             tree = git("rev-parse", "HEAD^{tree}")
             merged = git("commit-tree", tree, "-p", parent, "-p", one, "-m", "Merge pull request #123")
             save("src/app.rs", "two", "fix: two")

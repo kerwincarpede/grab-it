@@ -8,8 +8,6 @@ import { mockCommands } from "../test/mockCommands";
 import { testSettings } from "../test/settingsFixture";
 import WelcomeWindow from "./WelcomeWindow";
 
-// Keep AI subscriptions local to this component test. Late subscription cleanup
-// must not call Tauri internals after the shared setup clears the IPC mocks.
 const aiEvents = vi.hoisted(() => ({ listeners: new Set<() => void>() }));
 vi.mock("../library/api", () => ({
   onAiStatus: async (callback: () => void) => {
@@ -39,7 +37,6 @@ const NOTHING_ASKED: PermissionStatus = {
   askedThisLaunch: false,
 };
 
-/** Just after Allow all: macOS shows the two restart permissions as off until Grab-it restarts. */
 const WAITING_FOR_RESTART: PermissionStatus = {
   screenRecording: "off",
   inputMonitoring: "off",
@@ -64,12 +61,9 @@ function mockBackend(
     failOpen?: string;
     ai?: Partial<AiPreferences>;
     showInDock?: boolean;
-    /** What permission_status reports; everything allowed, as off macOS, by default. */
     permissions?: PermissionStatus;
     failPermissions?: boolean;
-    /** What permission_status reports once Allow all has run. */
     afterAllowAll?: PermissionStatus;
-    /** Windows' Print screen setting: on, whether Use PrintScreen for Grab-it leaves it on, and why it fails. */
     printScreen?: { on: boolean; staysOn?: boolean; failFix?: string };
   } = {},
 ) {
@@ -97,7 +91,6 @@ function mockBackend(
         if (options.failOpen) throw options.failOpen;
         return null;
       },
-      // The region hotkey is a bare PrintScreen, so the setting alone decides.
       printscreen_conflict: () => options.printScreen?.on ?? false,
       printscreen_fix: () => {
         const printScreen = options.printScreen;
@@ -147,7 +140,6 @@ describe("WelcomeWindow", () => {
 
     for (const ai of [
       { enabled: false, provider: "claudeCode" },
-      // The provider is on, but it describes nothing.
       { enabled: true, provider: "claudeCode", automaticDescriptions: false },
       { enabled: true, provider: null },
       undefined,
@@ -156,7 +148,6 @@ describe("WelcomeWindow", () => {
       const view = render(<WelcomeWindow />);
       await screen.findByLabelText("Shift+PrintScreen");
       expect(screen.queryByText(/Claude Code describes/)).not.toBeInTheDocument();
-      // Otherwise it says AI integration is optional and off until set up.
       expect(screen.getByText(/Optional and off until you choose a provider in Settings/)).toBeInTheDocument();
       view.unmount();
     }
@@ -282,7 +273,6 @@ describe("WelcomeWindow's PrintScreen notice", () => {
   });
 });
 
-/** The row for `title` on the Permissions page. */
 function row(title: string): HTMLElement {
   return screen.getByText(title).closest("li") as HTMLElement;
 }
@@ -307,7 +297,6 @@ describe("WelcomeWindow's Permissions page", () => {
     render(<WelcomeWindow />);
     expect(await screen.findByRole("heading", { name: "Welcome to Grab-it" })).toBeInTheDocument();
     await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("permission_finish"));
-    // Brings up macOS's window-picker alert now, not on the first real capture.
     expect(calls.map((call) => call.cmd)).toContain("permission_prime_capture");
   });
 
@@ -415,10 +404,8 @@ describe("WelcomeWindow's Permissions page", () => {
     await waitFor(() =>
       expect(calls).toContainEqual({ cmd: "permission_open_settings", payload: { permission: "camera" } }),
     );
-    // Turning on the camera needs no restart.
     expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
 
-    // Screen Recording does.
     await userEvent.click(
       within(row("Screen Recording")).getByRole("button", { name: "Open System Settings for Screen Recording" }),
     );
@@ -460,7 +447,6 @@ describe("WelcomeWindow's Permissions page", () => {
     );
     render(<WelcomeWindow />);
     await screen.findByRole("heading", { name: "Set up Grab-it" });
-    // Already asked: Continue, until System Settings is opened for one that needs a restart.
     await userEvent.click(within(row("Screen Recording")).getByRole("button", { name: /Open System Settings for/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Restart Grab-it" }));
     expect(await screen.findByText("could not restart")).toBeInTheDocument();

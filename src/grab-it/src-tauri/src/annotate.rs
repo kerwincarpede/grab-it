@@ -1,12 +1,3 @@
-//! Annotate with AI: the editor sends the capture, with the text Grab-it
-//! read in it, and the user's instruction ("box the provider controls and
-//! point at Test connection") to the provider chosen in Settings → AI
-//! integration. The model answers with typed rectangles, arrows and labels
-//! that name a text region by its ID or give coordinates in the image it
-//! was sent. They come back here as positions in the original capture's
-//! pixels, kept inside it; anything that cannot be placed is dropped and
-//! counted. The editor previews them and adds only what the user applies.
-
 use std::time::Duration;
 
 use image::GenericImageView;
@@ -24,63 +15,48 @@ use crate::{
     settings::AiSettings,
 };
 
-/// How long a suggestion may take: the user is waiting in the editor.
 pub const ANNOTATE_TIMEOUT: Duration = Duration::from_secs(120);
-/// The longest instruction sent.
 pub const MAX_INSTRUCTION_CHARS: usize = 1000;
-/// The most text regions listed in the prompt.
 const MAX_REGIONS: usize = 150;
-/// The longest region text listed.
 const MAX_REGION_CHARS: usize = 80;
-/// The most suggestions kept; the rest are counted as skipped.
 pub const MAX_SUGGESTIONS: usize = 24;
-/// The longest label kept.
 const MAX_LABEL_CHARS: usize = 120;
-/// The longest answer an endpoint may give, in tokens.
 const MAX_TOKENS: u32 = 2000;
-/// A box around a text region leaves this many capture pixels around it.
 const REGION_PADDING: f64 = 6.0;
-/// Boxes and arrows smaller than this, in capture pixels, are dropped.
 const MIN_SIZE: f64 = 3.0;
-/// Arrows shorter than this are dropped.
 const MIN_ARROW: f64 = 8.0;
-/// The gap left between a target and an arrow's head or a label.
 const GAP: f64 = 8.0;
-/// About how tall a label is, to place one above its target.
 const LABEL_HEIGHT: f64 = 40.0;
 
-/// Sent as the system prompt when suggesting annotations.
 pub const SYSTEM_PROMPT: &str = "You mark up screenshots with boxes, arrows and short labels, as \
      the user describes. You reply with a single JSON object and nothing else.";
 
-/// One suggested shape, in whole pixels of the original capture and
-/// inside it.
-/// Mirrors `AiSuggestion` in src/editor/aiAnnotate.ts.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Suggestion {
-    /// A rectangle outline.
     Rect {
         x: f64,
         y: f64,
         width: f64,
         height: f64,
     },
-    /// An arrow from its tail (`x1`, `y1`) to its head (`x2`, `y2`).
-    Arrow { x1: f64, y1: f64, x2: f64, y2: f64 },
-    /// A label whose top-left corner is at `x`, `y`.
-    Text { x: f64, y: f64, text: String },
+    Arrow {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
+    Text {
+        x: f64,
+        y: f64,
+        text: String,
+    },
 }
 
-/// What Annotate with AI found. Mirrors `AnnotateOutcome` in
-/// src/editor/aiAnnotate.ts.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum AnnotateOutcome {
-    /// No provider is set up: the editor offers Settings, keeping the
-    /// instruction.
     NeedsProvider,
-    /// The model's shapes that could be placed, and how many could not.
     Suggested {
         suggestions: Vec<Suggestion>,
         skipped: u32,
@@ -88,17 +64,14 @@ pub enum AnnotateOutcome {
     },
 }
 
-/// The capture's size, and how much it was scaled down for the model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    /// The sent image's pixels per capture pixel: at most 1.
     pub scale: f64,
 }
 
 impl Frame {
-    /// The frame for a capture of `width` × `height` sent at `sent_width`.
     pub fn new(width: u32, height: u32, sent_width: u32) -> Self {
         let scale = if width == 0 {
             1.0
@@ -129,7 +102,6 @@ impl Frame {
     }
 }
 
-/// A box in capture pixels, as floats.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Area {
     x: f64,
@@ -161,7 +133,6 @@ impl Area {
         }
     }
 
-    /// The part inside `frame`; None when too little is left.
     fn inside(&self, frame: &Frame) -> Option<Self> {
         let left = self.x.max(0.0);
         let top = self.y.max(0.0);
@@ -176,8 +147,6 @@ impl Area {
     }
 }
 
-/// The capture's text regions the model may name: one per line, `t1`
-/// first, at most [`MAX_REGIONS`].
 fn regions(lines: &[OcrLine]) -> impl Iterator<Item = (String, &OcrLine)> {
     lines
         .iter()
@@ -187,8 +156,6 @@ fn regions(lines: &[OcrLine]) -> impl Iterator<Item = (String, &OcrLine)> {
         .map(|(i, line)| (format!("t{}", i + 1), line))
 }
 
-/// The instructions: the user's request, the sent image's size and the
-/// text regions in its pixels.
 pub fn prompt(instruction: &str, lines: &[OcrLine], frame: &Frame) -> String {
     let (width, height) = (
         frame.sent(f64::from(frame.width)),
@@ -242,8 +209,6 @@ pub fn prompt(instruction: &str, lines: &[OcrLine], frame: &Frame) -> String {
     prompt
 }
 
-/// The JSON schema the answer follows, for providers that hold their
-/// answer to one. Strict, as OpenAI's structured outputs want it.
 pub fn schema() -> Value {
     json!({
         "type": "object",
@@ -279,17 +244,13 @@ pub fn schema() -> Value {
     })
 }
 
-/// Where a target names: a region, or nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Target {
     Region(Area),
-    /// Text that more than one region holds: which one is meant is unclear.
     Ambiguous,
     None,
 }
 
-/// The region `target` names: by ID, or, when the model wrote the text
-/// itself, the one line or word holding exactly that text.
 fn resolve(target: &str, lines: &[OcrLine]) -> Target {
     let target = target.trim();
     if target.is_empty() {
@@ -317,7 +278,6 @@ fn resolve(target: &str, lines: &[OcrLine]) -> Target {
     }
 }
 
-/// The numbers in `value`, when it is an array of exactly `len` of them.
 fn numbers(value: Option<&Value>, len: usize) -> Option<Vec<f64>> {
     let items = value?.as_array()?;
     if items.len() != len {
@@ -329,8 +289,6 @@ fn numbers(value: Option<&Value>, len: usize) -> Option<Vec<f64>> {
         .collect()
 }
 
-/// A `box` in sent pixels as capture pixels: a rectangle, or a point when
-/// it has two numbers.
 fn sent_box(value: Option<&Value>, frame: &Frame) -> Option<Area> {
     if let Some(rect) = numbers(value, 4) {
         let area = Area {
@@ -349,9 +307,6 @@ fn sent_box(value: Option<&Value>, frame: &Frame) -> Option<Area> {
     })
 }
 
-/// Where an arrow aimed at `target` from `tail` ends: just outside the
-/// target's edge on the way from its centre to the tail, or its centre
-/// when the tail is inside it.
 fn arrow_head(target: &Area, tail: (f64, f64)) -> (f64, f64) {
     let (cx, cy) = target.centre();
     let (dx, dy) = (tail.0 - cx, tail.1 - cy);
@@ -359,7 +314,6 @@ fn arrow_head(target: &Area, tail: (f64, f64)) -> (f64, f64) {
     if dx.abs() <= half_w && dy.abs() <= half_h {
         return (cx, cy);
     }
-    // The fraction of the way to the tail at which the line leaves the box.
     let t = [
         if dx == 0.0 {
             f64::INFINITY
@@ -379,8 +333,6 @@ fn arrow_head(target: &Area, tail: (f64, f64)) -> (f64, f64) {
     (cx + dx * t, cy + dy * t)
 }
 
-/// Where an arrow at `target` starts when the model gave no start: up and
-/// to the left, or on whichever side has room, kept inside the frame.
 fn default_tail(target: &Area, frame: &Frame) -> (f64, f64) {
     let reach = (f64::from(frame.width.max(frame.height)) * 0.08).max(48.0);
     let x = if target.x - reach >= 0.0 {
@@ -396,8 +348,6 @@ fn default_tail(target: &Area, frame: &Frame) -> (f64, f64) {
     (frame.clamp_x(x), frame.clamp_y(y))
 }
 
-/// Where a label beside `area` starts: below it, or above it when there is
-/// no room below.
 fn beside(area: &Area, frame: &Frame) -> (f64, f64) {
     let below = area.y + area.height + GAP;
     if below + LABEL_HEIGHT <= f64::from(frame.height) {
@@ -415,9 +365,6 @@ fn label_at(x: f64, y: f64, text: String, frame: &Frame) -> Suggestion {
     }
 }
 
-/// The label a box or an arrow asks for with its own `text`, which only
-/// labels should have: beside the box, or at the arrow's tail on the side
-/// away from its head. None for anything else, or without text.
 fn label_for(item: &Value, shape: &Suggestion, frame: &Frame) -> Option<Suggestion> {
     let text = item.get("text")?.as_str()?.trim();
     if text.is_empty() {
@@ -446,14 +393,12 @@ fn label_for(item: &Value, shape: &Suggestion, frame: &Frame) -> Option<Suggesti
     Some(label_at(x, y, text, frame))
 }
 
-/// Whether `item` is a label, by its kind.
 fn is_label(item: &Value) -> bool {
     item.get("kind")
         .and_then(Value::as_str)
         .is_some_and(|kind| matches!(kind.trim().to_lowercase().as_str(), "label" | "text"))
 }
 
-/// `item`'s `field`, trimmed and lowercased; empty when missing.
 fn key(item: &Value, field: &str) -> String {
     item.get(field)
         .and_then(Value::as_str)
@@ -462,13 +407,8 @@ fn key(item: &Value, field: &str) -> String {
         .to_lowercase()
 }
 
-/// Reads one annotation as a suggestion, or None when it cannot be placed.
-/// Each uses its target's region when it has one, which OCR measured,
-/// else the `box`: a box outlines the region, an arrow points at it and a
-/// label sits beside it, where it does not cover the text it names.
 fn suggestion(item: &Value, lines: &[OcrLine], frame: &Frame) -> Option<Suggestion> {
     let kind = item.get("kind")?.as_str()?.trim().to_lowercase();
-    // An ambiguous target is placed only by its box.
     let region = match resolve(
         item.get("target").and_then(Value::as_str).unwrap_or(""),
         lines,
@@ -521,15 +461,6 @@ fn suggestion(item: &Value, lines: &[OcrLine], frame: &Frame) -> Option<Suggesti
     }
 }
 
-/// Reads the model's reply as suggestions in capture pixels, and how many
-/// annotations could not be placed. A box or an arrow that carries text,
-/// as models do although only labels should, also gets that text as a
-/// label, unless one of the model's labels has its target or its text.
-///
-/// Those that could not be placed have an unknown kind, a target that is
-/// missing or names more than one region, a label without text, or a
-/// shape with no room inside the capture. Chatter or code fences around
-/// the JSON are ignored.
 pub fn parse(
     reply: &str,
     lines: &[OcrLine],
@@ -543,8 +474,6 @@ pub fn parse(
         .get("annotations")
         .and_then(Value::as_array)
         .ok_or_else(|| AiError::Response(format!("no annotations in {}", truncate(object, 200))))?;
-    // What the model's own labels are about, so a box or arrow that also
-    // carries text gets a label only when none of them is for it already.
     let labels: Vec<(String, String)> = items
         .iter()
         .filter(|item| is_label(item))
@@ -576,7 +505,6 @@ pub fn parse(
     Ok((suggestions, skipped))
 }
 
-/// Asks the provider in `ai` to mark up `image` as `instruction` says.
 pub fn annotate(
     clients: &Clients,
     ai: &AiSettings,
@@ -602,10 +530,6 @@ pub fn annotate(
     parse(&reply, lines, &frame)
 }
 
-/// Suggests annotations for the editor's capture as `instruction` asks.
-/// Without a provider set up, says so, so the editor can offer Settings.
-/// The text regions are the library's stored ones or read now; a capture
-/// with none is still sent, and the model places shapes by coordinates.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn editor_annotate(
@@ -674,7 +598,6 @@ mod tests {
         ]
     }
 
-    /// A 2x HiDPI capture sent at half its size.
     fn hidpi() -> Frame {
         Frame::new(3136, 2000, 1568)
     }
@@ -772,7 +695,6 @@ mod tests {
                 height: 50.0
             }
         );
-        // The unique text resolves like its ID.
         assert!(matches!(found[1], Suggestion::Arrow { .. }));
     }
 
@@ -784,7 +706,6 @@ mod tests {
             { "kind": "arrow", "target": "t2", "box": [], "from": [520, 400], "text": "" },
         ]));
         let (found, _) = parse(&answer, &lines, &frame).unwrap();
-        // Straight down onto the top edge (y 600), the gap above it.
         assert_eq!(
             found,
             vec![Suggestion::Arrow {
@@ -847,7 +768,6 @@ mod tests {
                 text: "Pick one".into()
             }
         );
-        // No room below the bottom region: above it.
         assert_eq!(
             found[1],
             Suggestion::Text {
@@ -892,10 +812,6 @@ mod tests {
         assert_eq!(skipped, 3);
     }
 
-    /// Gemma 4 26B's answer in LM Studio to "Box the provider controls,
-    /// point an arrow at Test connection and label it", on a 2180 × 1720
-    /// Settings screenshot sent at 1568 × 1237, where OCR read 44 regions
-    /// and Test connection was t41. It put each label in its shape's text.
     const GEMMA_REPLY: &str = "```json\n{\"annotations\": [{\"kind\": \"box\", \"target\": \"\", \
         \"box\": [403, 315, 731, 400], \"from\": [], \"text\": \"provider controls\"}, {\"kind\": \
         \"arrow\", \"target\": \"t41\", \"box\": [1167, 1050], \"from\": [1167, 1050], \"text\": \
@@ -904,7 +820,6 @@ mod tests {
     #[test]
     fn text_on_a_box_or_an_arrow_becomes_its_label() {
         let frame = Frame::new(2180, 1720, 1568);
-        // Forty other lines, then Test connection as t41, in capture pixels.
         let mut lines: Vec<OcrLine> = (0..40)
             .map(|i| line(&format!("Line {i}"), 40, 40 + i * 30, 120, 20))
             .collect();
@@ -921,7 +836,6 @@ mod tests {
                 height: 556.0
             }
         );
-        // Below the box.
         assert_eq!(
             found[1],
             Suggestion::Text {
@@ -934,12 +848,10 @@ mod tests {
             panic!("{:?}", found[2]);
         };
         assert_eq!((x1, y1), (1622.0, 1460.0));
-        // Down to just above Test connection.
         assert!(
             (1520.0..=1727.0).contains(&x2) && y2 < 1532.0 && y2 > y1,
             "{x2}, {y2}"
         );
-        // The arrow points down, so its label sits above its tail.
         assert_eq!(
             found[3],
             Suggestion::Text {
@@ -950,8 +862,6 @@ mod tests {
         );
     }
 
-    /// Gemma 4 26B's answer to the same request in a later run, with the
-    /// label's own `box` on Test connection itself.
     const GEMMA_LABEL_REPLY: &str = "```json\n{\"annotations\": [{\"kind\": \"box\", \"target\": \
         \"\", \"box\": [403, 260, 830, 450], \"from\": [], \"text\": \"\"}, {\"kind\": \"arrow\", \
         \"target\": \"t41\", \"box\": [], \"from\": [850, 1000], \"text\": \"\"}, {\"kind\": \
@@ -969,7 +879,6 @@ mod tests {
         let (found, skipped) = parse(GEMMA_LABEL_REPLY, &lines, &frame).unwrap();
         assert_eq!(skipped, 0);
         assert_eq!(found.len(), 3, "{found:?}");
-        // Below Test connection, not on it at the box's (1613, 1529).
         assert_eq!(
             found[2],
             Suggestion::Text {
@@ -978,7 +887,6 @@ mod tests {
                 text: "Test connection".into()
             }
         );
-        // Without a target, the label's box still places it.
         let answer = reply(json!([
             { "kind": "label", "target": "", "box": [1160, 1100], "from": [], "text": "Here" },
         ]));

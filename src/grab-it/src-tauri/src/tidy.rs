@@ -1,14 +1,3 @@
-//! Tidying up a text capture with AI.
-//!
-//! Capture text reads a region with the local OCR model first, so the text
-//! is on the clipboard at once. When AI is turned on (and "Tidy up captured
-//! text" is, which it is by default), the region then goes to the same
-//! provider that describes captures, with what OCR read. The model reads it
-//! again from the image, fixing what OCR got wrong, and lays out structured
-//! text the way it belongs: JSON valid and indented, code with its line
-//! breaks and indentation, tables as Markdown tables. Valid JSON is
-//! indented here too, so it always comes out the same way.
-
 use std::time::Duration;
 
 use image::{DynamicImage, RgbaImage};
@@ -21,36 +10,23 @@ use crate::{
     settings::{AiProvider, AiSettings},
 };
 
-/// What the text can be laid out as. Mirrors `TEXT_FORMATS` in
-/// src/quick/api.ts.
 pub const FORMATS: [&str; 7] = ["plain", "json", "yaml", "xml", "sql", "code", "table"];
-/// The format kept when the model gives one not in [`FORMATS`].
 const FALLBACK_FORMAT: &str = "plain";
-/// The most OCR text sent along as a hint.
 const MAX_OCR_CHARS: usize = 8000;
-/// The longest language name kept, such as `typescript`.
 const MAX_LANGUAGE_CHARS: usize = 20;
-/// The longest answer an endpoint may give, in tokens: a screenful of text.
 const MAX_TOKENS: u32 = 8192;
-/// How long tidying may take. The user is waiting, but a CLI starting up
-/// and a model writing out a screenful of text take a while.
 pub const TIDY_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Sent as the system prompt when tidying text.
 pub const SYSTEM_PROMPT: &str = "You transcribe the text in screenshots exactly, so it can be \
      pasted elsewhere. You reply with a single JSON object and nothing else.";
 
-/// The model's text, and what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tidied {
     pub text: String,
-    /// One of [`FORMATS`].
     pub format: String,
-    /// The programming language, for code.
     pub language: Option<String>,
 }
 
-/// The instructions, with what OCR read as a hint.
 pub fn prompt(ocr_text: &str) -> String {
     let mut prompt = format!(
         "Transcribe the text in this screenshot so it can be pasted elsewhere. Reply with \
@@ -86,8 +62,6 @@ pub fn prompt(ocr_text: &str) -> String {
     prompt
 }
 
-/// The JSON schema a tidied text follows, for providers that hold their
-/// answer to one. Strict, as OpenAI's structured outputs want it.
 pub fn schema() -> Value {
     json!({
         "type": "object",
@@ -101,9 +75,6 @@ pub fn schema() -> Value {
     })
 }
 
-/// Reads the model's reply. Chatter or code fences around the JSON are
-/// ignored; an unknown format is plain text. Valid JSON is indented with
-/// two spaces, however the model laid it out.
 pub fn parse(reply: &str) -> Result<Tidied, AiError> {
     let object = first_object(reply)
         .ok_or_else(|| AiError::Response(format!("no JSON in {:?}", truncate(reply, 200))))?;
@@ -141,9 +112,6 @@ pub fn parse(reply: &str) -> Result<Tidied, AiError> {
     })
 }
 
-/// `text` indented with two spaces when it is one valid JSON value, else
-/// None. Only the whitespace between tokens changes: keys keep their order
-/// and numbers their digits, however long.
 pub fn indent_json(text: &str) -> Option<String> {
     serde_json::from_str::<IgnoredAny>(text).ok()?;
     let mut out = String::with_capacity(text.len() * 2);
@@ -197,8 +165,6 @@ pub fn indent_json(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// Who tidies text with `ai`, as the card names them: the CLI, or the
-/// endpoint's model.
 pub fn tidier_name(ai: &AiSettings) -> String {
     match ai.provider() {
         AiProvider::ClaudeCode => ai_cli::CLAUDE_NAME.to_owned(),
@@ -207,8 +173,6 @@ pub fn tidier_name(ai: &AiSettings) -> String {
     }
 }
 
-/// Asks the provider in `ai` to read the text in `image` again, given what
-/// OCR read.
 pub fn tidy(
     clients: &Clients,
     ai: &AiSettings,

@@ -9,6 +9,7 @@ Grab-it is a Tauri 2 desktop app for screenshots and screen recording on Windows
 - **Users' data survives every update.** Originals are never modified, saved files stay readable, and library migrations are append-only. See [saved data](docs/standards/saved-data.md).
 - **Nothing new leaves the computer silently.** No analytics or telemetry. Any new network request must be added to the [privacy page](src/grab-it-docs/src/content/docs/reference/privacy.md).
 - **Never touch the signing setup.** Leave the updater key (`plugins.updater.pubkey`), the macOS certificate and their secrets alone. Losing them strands every installed copy.
+- **No comments in code.** Put a reason the code cannot show in the subsystem's page in `docs/architecture/`. The few exceptions, such as `eslint-disable`, are in [writing](docs/standards/writing.md#no-comments-in-code).
 - **Edit generators, not their output.** `docs/assets/demo.svg`, `demo.gif` and the landing tour SVGs come from `docs/assets/*.py`.
 
 ## Checks
@@ -37,7 +38,15 @@ Load only what the task touches.
 | Touching settings, the Library database, sidecars or files on disk | [docs/standards/saved-data.md](docs/standards/saved-data.md) |
 | Writing UI text, docs or a PR title | [docs/standards/writing.md](docs/standards/writing.md) |
 | Branching, committing or opening a PR | [docs/standards/pull-requests.md](docs/standards/pull-requests.md) |
-| Working on a subsystem (capture, recording, editor, OCR, AI, settings) | Its section under "How it works" in [docs/development.md](docs/development.md) |
-| Setting up, running the app, releases, updates, ffmpeg | The matching section of [docs/development.md](docs/development.md) |
+| Changing the tray, hub, overlay, scrolling or step capture, Quick Access, pins or the clipboard | [docs/architecture/capture.md](docs/architecture/capture.md) |
+| Changing the image editor, its export or Blur private details | [docs/architecture/image-editor.md](docs/architecture/image-editor.md) |
+| Changing recording, sound, the webcam or how ffmpeg is found | [docs/architecture/recording.md](docs/architecture/recording.md) |
+| Changing the video editor, captions or transcription | [docs/architecture/video-editor.md](docs/architecture/video-editor.md) |
+| Changing the Library, search, OCR or code reading | [docs/architecture/library.md](docs/architecture/library.md) |
+| Changing AI features, providers or the agent command line | [docs/architecture/ai.md](docs/architecture/ai.md) |
+| Changing settings, hotkeys, permissions or first run | [docs/architecture/settings.md](docs/architecture/settings.md) |
+| Editing the docs site, landing page or README animation | [docs/architecture/docs-site.md](docs/architecture/docs-site.md) |
+| Setting up, running the app, smoke tests, benchmarks or CI | [docs/development.md](docs/development.md) |
+| Changing releases, updates, signing or the ffmpeg builds | [docs/releases.md](docs/releases.md) |
 | Changing capture overlay performance | [docs/analysis/capture-overlay-performance.md](docs/analysis/capture-overlay-performance.md) |
-| Editing the docs site | "Improve these docs" in [contribute/index.md](src/grab-it-docs/src/content/docs/contribute/index.md) |
+| Considering a bundled vision model | [docs/analysis/offline-vision.md](docs/analysis/offline-vision.md) |

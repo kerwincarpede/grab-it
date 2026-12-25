@@ -1,31 +1,3 @@
-//! Screen recording to an MP4 or an animated GIF.
-//!
-//! The user drags a region (or clicks a window) on the usual overlay; that
-//! area of that monitor is then grabbed over and over and written straight
-//! into a file in `<save folder>/recordings/`, so memory use does not grow
-//! with the length of the recording. The recording toolbar (record_bar.rs)
-//! shows the elapsed time with Mute, Pause, Stop, Restart and Discard,
-//! after an optional countdown.
-//!
-//! An MP4 is piped through ffmpeg (see ffmpeg.rs) at a constant 30 or 60
-//! frames a second, with no length limit, and `<name>.cursor.json` beside
-//! it says where the pointer was in each frame. With Audio set to
-//! Microphone, System or Both, that sound is recorded alongside (see
-//! audio.rs) and muxed in when it stops, the two mixed into one track for
-//! Both; a recording whose sound failed is kept silent, or with only the
-//! sound that worked, and the card says why. A GIF is silent, encoded here at about ten frames a
-//! second, for at most [`MAX_DURATION`]. MP4 is the
-//! default; while ffmpeg is not ready yet, a recording is saved as a GIF
-//! and the card says why. Frames are grabbed as frames.rs says. With Show
-//! clicks or Show keystrokes on, click rings and a keystroke label are
-//! drawn into each frame after the pointer (see frame_overlays.rs). With
-//! Show webcam on, the camera is shown in a bubble over the recorded area
-//! for as long as the recording runs, and so recorded with it (see
-//! webcam.rs).
-//!
-//! Recording needs to read the screen freely, so it is not offered on
-//! Wayland, where only the desktop's own portal may do that.
-
 use std::{
     fs::{self, File},
     io::BufWriter,
@@ -62,47 +34,27 @@ use crate::{
 };
 
 pub const RECORDINGS_DIR: &str = "recordings";
-/// The time between GIF frames: ten frames a second.
 const FRAME_INTERVAL: Duration = Duration::from_millis(100);
-/// A GIF's frame rate, as [`FRAME_INTERVAL`] says.
 const GIF_FPS: u32 = 10;
-/// Ends the name of the pointer sidecar beside an MP4.
 pub const CURSOR_SUFFIX: &str = ".cursor.json";
-/// Ends the name of the sound sidecar beside an MP4 recorded with the
-/// microphone: each source of its sound, unmixed.
 pub const SOUND_SUFFIX: &str = ".sound.m4a";
-/// How long the desktop gets to repaint after the overlay closes.
 const SETTLE_DELAY: Duration = Duration::from_millis(200);
-/// How long quitting waits for a recording to write its last frames. An
-/// MP4 is finished by moving its index to the front, which rewrites it.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-/// A GIF recording stops by itself after this long.
 pub const MAX_DURATION: Duration = Duration::from_secs(60);
-/// Frames wider than this are scaled down, which keeps HiDPI recordings a
-/// sensible size and the encoder fast enough to hold the frame rate.
 const MAX_WIDTH: u32 = 1280;
-/// The GIF quantiser's speed, 1 (best) to 30 (fastest). 10 is the encoder's
-/// own recommendation for a good balance.
 const QUANTISER_SPEED: i32 = 10;
 
-/// How often a paused recording checks whether it should go on.
 const PAUSE_POLL: Duration = Duration::from_millis(20);
 
-/// What the recording toolbar can change while a recording runs, shared
-/// with the thread that records.
 #[derive(Debug, Default)]
 pub struct Controls {
     stop: AtomicBool,
-    /// Throw the recording away once it stops.
     discard: AtomicBool,
-    /// Throw it away and start again on the same area once it stops.
     restart: AtomicBool,
-    /// End the countdown now and start recording.
     start_now: AtomicBool,
     paused: AtomicBool,
     microphone_muted: AtomicBool,
     system_muted: AtomicBool,
-    /// How loud the microphone is, once it has started.
     meter: Mutex<Option<audio::Meter>>,
 }
 
@@ -115,7 +67,6 @@ impl Controls {
         self.paused.load(Ordering::SeqCst)
     }
 
-    /// Whether `input` is muted on the toolbar.
     fn muted(&self, input: &Input) -> bool {
         match input {
             Input::Microphone(_) => self.microphone_muted.load(Ordering::SeqCst),
@@ -123,7 +74,6 @@ impl Controls {
         }
     }
 
-    /// Waits while paused and not stopped. Returns how long it waited.
     fn wait_while_paused(&self) -> Duration {
         let began = Instant::now();
         while self.paused() && !self.stopped() {
@@ -133,55 +83,37 @@ impl Controls {
     }
 }
 
-/// Where a recording is in its life, as the toolbar shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
-    /// Counting down to the first frame.
     Countdown,
     Recording,
-    /// Stopped, and finishing the file.
     Saving,
 }
 
-/// What the recording toolbar shows. Mirrors `BarStatus` in
-/// src/recordbar/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BarStatus {
     pub phase: Phase,
-    /// Milliseconds since the Unix epoch when the countdown ends.
     pub countdown_ends_at: Option<u64>,
-    /// Milliseconds since the Unix epoch when the first frame was grabbed.
     pub started_at: Option<u64>,
-    /// How long the recording has been paused, before the pause under way.
     pub paused_ms: u64,
-    /// When the pause under way began, if it is paused.
     pub paused_at: Option<u64>,
-    /// A GIF stops by itself after this many seconds; an MP4 has no limit.
     pub max_seconds: Option<u64>,
     pub format: RecordingFormat,
-    /// Whether the microphone is muted, when it is recorded at all.
     pub microphone: Option<bool>,
-    /// Whether the system sound is muted, when it is recorded at all.
     pub system: Option<bool>,
-    /// Whether the webcam bubble is showing.
     pub webcam: bool,
 }
 
-/// What an agent's recording (`grab-it record`) asks for in place of the
-/// settings: its format, frame rate and pointer, with no sound, webcam,
-/// countdown, clicks or keystrokes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentOptions {
     pub format: RecordingFormat,
-    /// An MP4's frames a second: one of [`crate::settings::RECORDING_FPS`].
     pub fps: u32,
     pub show_cursor: bool,
 }
 
 impl AgentOptions {
-    /// `settings` with these options in place of the user's.
     pub fn apply(&self, settings: RecordingSettings) -> RecordingSettings {
         RecordingSettings {
             format: self.format,
@@ -197,21 +129,16 @@ impl AgentOptions {
     }
 }
 
-/// A recording that was saved: what `grab-it stop` and `grab-it record
-/// --for` print.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Finished {
     pub path: PathBuf,
     pub duration_ms: u64,
     pub format: RecordingFormat,
-    /// The Library item's id, when an agent's recording was added.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,
 }
 
-/// The recording under way: what it records, its controls and what the
-/// toolbar shows of it.
 pub struct Session {
     controls: Arc<Controls>,
     monitor: MonitorInfo,
@@ -219,47 +146,35 @@ pub struct Session {
     rect: Rect,
     recording: RecordingSettings,
     status: Mutex<BarStatus>,
-    /// The file it is written to.
     path: PathBuf,
-    /// Set when an agent started it: it is then tagged agent and told in a
-    /// notice, not on the Quick Access card.
     agent: Option<AgentOptions>,
-    /// How it ended, once it has: saved, or why not.
     outcome: Mutex<Option<Result<Finished, String>>>,
     ended: Condvar,
 }
 
 impl Session {
-    /// What the toolbar shows now.
     pub fn status(&self) -> BarStatus {
         lock_status(&self.status).clone()
     }
 
-    /// The file the recording is written to.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// What it is written as: an MP4, or a GIF.
     pub fn format(&self) -> RecordingFormat {
         lock_status(&self.status).format
     }
 
-    /// Asks this recording to finish. A recording still counting down has
-    /// nothing to keep, so it is dropped.
     pub fn request_stop(&self, app: &AppHandle) {
         let counting = self.status().phase == Phase::Countdown;
         if counting {
             self.controls.discard.store(true, Ordering::SeqCst);
         }
         self.controls.stop.store(true, Ordering::SeqCst);
-        // Unpaused, so a paused recording finishes at once.
         self.controls.paused.store(false, Ordering::SeqCst);
         self.update(app, |status| status.phase = Phase::Saving);
     }
 
-    /// Waits up to `timeout` for the recording to end, and says how it did;
-    /// None when it is still going.
     pub fn wait(&self, timeout: Duration) -> Option<Result<Finished, String>> {
         let outcome = self
             .outcome
@@ -272,7 +187,6 @@ impl Session {
         outcome.clone()
     }
 
-    /// Says how the recording ended, to whoever waits for it.
     fn end(&self, outcome: Result<Finished, String>) {
         *self
             .outcome
@@ -281,7 +195,6 @@ impl Session {
         self.ended.notify_all();
     }
 
-    /// Changes what the toolbar shows and tells it.
     fn update(&self, app: &AppHandle, change: impl FnOnce(&mut BarStatus)) {
         let status = {
             let mut status = lock_status(&self.status);
@@ -298,7 +211,6 @@ fn lock_status(status: &Mutex<BarStatus>) -> MutexGuard<'_, BarStatus> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Milliseconds since the Unix epoch.
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -306,11 +218,9 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// The recording under way, if any.
 #[derive(Default)]
 pub struct RecordState {
     session: Mutex<Option<Arc<Session>>>,
-    /// Changes at every start, invalidating playback requested before it.
     generation: AtomicU64,
     generation_changed: Condvar,
 }
@@ -334,13 +244,11 @@ impl RecordState {
     }
 }
 
-/// The recording under way, if any.
 pub fn session(app: &AppHandle) -> Option<Arc<Session>> {
     app.try_state::<RecordState>()
         .and_then(|state| state.lock().clone())
 }
 
-/// Takes a playback ticket only while no session is under way, including a paused session.
 pub(crate) fn playback_ticket(app: &AppHandle) -> Option<u64> {
     match app.try_state::<RecordState>() {
         Some(state) => {
@@ -353,14 +261,11 @@ pub(crate) fn playback_ticket(app: &AppHandle) -> Option<u64> {
     }
 }
 
-/// The playback ticket expires as soon as another recording starts.
 pub(crate) fn playback_current(app: &AppHandle, ticket: u64) -> bool {
     app.try_state::<RecordState>()
         .is_none_or(|state| state.generation.load(Ordering::Acquire) == ticket)
 }
 
-/// Keeps the output open while submitted samples play. A recording start
-/// wakes the audio worker even if the output device issues no more callbacks.
 pub(crate) fn wait_for_playback(app: &AppHandle, ticket: u64, drain: Duration) -> bool {
     let Some(state) = app.try_state::<RecordState>() else {
         std::thread::sleep(drain);
@@ -418,8 +323,6 @@ pub(crate) fn mark_test_recording(app: &AppHandle, paused_at: Option<u64>) {
         .unwrap();
 }
 
-/// Asks the recording under way to finish. False when there is none. A
-/// recording still counting down has nothing to keep, so it is dropped.
 pub fn stop(app: &AppHandle) -> bool {
     let Some(session) = session(app) else {
         return false;
@@ -428,8 +331,6 @@ pub fn stop(app: &AppHandle) -> bool {
     true
 }
 
-/// Stops the recording under way and waits, briefly, for its file to be
-/// finished. Returns at once when nothing is recording.
 pub fn stop_and_wait(app: &AppHandle) {
     if !stop(app) {
         return;
@@ -449,7 +350,6 @@ pub fn record_stop(app: AppHandle) {
     stop(&app);
 }
 
-/// Pauses the recording under way, or carries it on.
 #[tauri::command]
 #[specta::specta]
 pub fn record_pause(paused: bool, app: AppHandle) {
@@ -473,8 +373,6 @@ pub fn record_pause(paused: bool, app: AppHandle) {
     });
 }
 
-/// Which sound the toolbar mutes. Mirrors `MutedInput` in
-/// src/recordbar/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum MutedInput {
@@ -482,8 +380,6 @@ pub enum MutedInput {
     System,
 }
 
-/// Mutes the microphone or the system sound of the recording under way,
-/// or turns it back on: silence is recorded in its place meanwhile.
 #[tauri::command]
 #[specta::specta]
 pub fn record_mute(input: MutedInput, muted: bool, app: AppHandle) {
@@ -506,14 +402,12 @@ pub fn record_mute(input: MutedInput, muted: bool, app: AppHandle) {
     });
 }
 
-/// Shows or hides the webcam bubble of the recording under way.
 #[tauri::command]
 #[specta::specta]
 pub fn record_webcam(shown: bool, app: AppHandle) {
     let Some(session) = session(&app) else {
         return;
     };
-    // Opening a window waits on the main thread.
     std::thread::spawn(move || {
         if shown {
             crate::webcam::open(
@@ -530,7 +424,6 @@ pub fn record_webcam(shown: bool, app: AppHandle) {
     });
 }
 
-/// Throws the recording under way away.
 #[tauri::command]
 #[specta::specta]
 pub fn record_discard(app: AppHandle) {
@@ -540,8 +433,6 @@ pub fn record_discard(app: AppHandle) {
     stop(&app);
 }
 
-/// Ends the countdown of the recording about to start, so it starts at
-/// once. A recording past its countdown is left alone.
 #[tauri::command]
 #[specta::specta]
 pub fn record_start_now(app: AppHandle) {
@@ -552,7 +443,6 @@ pub fn record_start_now(app: AppHandle) {
     }
 }
 
-/// Throws the recording under way away and starts again on the same area.
 #[tauri::command]
 #[specta::specta]
 pub fn record_restart(app: AppHandle) {
@@ -562,15 +452,12 @@ pub fn record_restart(app: AppHandle) {
     stop(&app);
 }
 
-/// What the recording toolbar shows, or None when nothing is recording.
 #[tauri::command]
 #[specta::specta]
 pub fn record_bar_status(app: AppHandle) -> Option<BarStatus> {
     session(&app).map(|session| session.status())
 }
 
-/// How loud the microphone has been since this was last asked, from 0 to
-/// 1, or None when it is not being recorded.
 #[tauri::command]
 #[specta::specta]
 pub fn record_bar_level(app: AppHandle) -> Option<f32> {
@@ -584,7 +471,6 @@ pub fn record_bar_level(app: AppHandle) -> Option<f32> {
     Some(meter.take())
 }
 
-/// Reserves a new recording path for an encoder that opens its own output.
 pub(crate) fn reserve_recording(
     destination: &SaveDestination,
     time: &DateTime<Local>,
@@ -602,8 +488,6 @@ pub(crate) fn reserve_recording(
         })
 }
 
-/// The size frames are written at: the region's own size, or scaled down
-/// to [`MAX_WIDTH`] keeping its ratio.
 pub fn frame_size(region: (u32, u32)) -> (u32, u32) {
     let (width, height) = (region.0.max(1), region.1.max(1));
     if width <= MAX_WIDTH {
@@ -613,24 +497,11 @@ pub fn frame_size(region: (u32, u32)) -> (u32, u32) {
     (MAX_WIDTH, scaled.max(1))
 }
 
-/// Keeps an MP4 at a constant frame rate: says when the next frame is due,
-/// and how many times to repeat the last one when a grab took so long that
-/// frame times went by without one.
-///
-/// At most half a second of repeats follows each grab. Frame times further
-/// behind than that (ffmpeg taking frames in more slowly than the frame
-/// rate, or the computer sleeping mid-recording) are dropped, so a new
-/// frame is always grabbed soon and the video keeps moving. Each stretch
-/// dropped is kept as a [`Gap`], so the same stretch can be cut out of the
-/// sound, which does not skip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pacer {
     fps: u64,
-    /// Frames written so far, repeats included.
     frames: u64,
-    /// Frame times dropped because the recording fell too far behind.
     dropped: u64,
-    /// Where those frame times were, from the recording's start.
     gaps: Vec<Gap>,
 }
 
@@ -646,24 +517,17 @@ impl Pacer {
         }
     }
 
-    /// The most repeats written after one grab: half a second.
     pub fn max_repeats(&self) -> u64 {
         (self.fps / 2).max(1)
     }
 
-    /// Counts a frame just written, `elapsed` after the recording started.
-    /// Returns how many more times to write it, each counted with
-    /// [`Pacer::repeated`]: once for each frame time that has fully gone by
-    /// since, up to [`Pacer::max_repeats`].
     pub fn wrote_frame(&mut self, elapsed: Duration) -> u64 {
         self.frames += 1;
-        // The frame time under way now, which the next grab fills.
         let current = (elapsed.as_nanos() * u128::from(self.fps) / NANOS_PER_SECOND) as u64;
         let behind = current.saturating_sub(self.frames + self.dropped);
         let repeats = behind.min(self.max_repeats());
         let dropped = behind - repeats;
         if dropped > 0 {
-            // The dropped frame times follow this frame's repeats.
             let first = self.frames + repeats + self.dropped;
             self.gaps.push(Gap {
                 start: self.at(first),
@@ -674,9 +538,6 @@ impl Pacer {
         repeats
     }
 
-    /// Skips the frame times that went by during a pause that ended
-    /// `elapsed` after the recording started, keeping them as a [`Gap`] so
-    /// the same stretch is cut out of the sound.
     pub fn resume(&mut self, elapsed: Duration) {
         let current = (elapsed.as_nanos() * u128::from(self.fps) / NANOS_PER_SECOND) as u64;
         let next = self.frames + self.dropped;
@@ -690,22 +551,18 @@ impl Pacer {
         self.dropped += current - next;
     }
 
-    /// The stretches of the recording the video skipped, in order.
     pub fn gaps(&self) -> &[Gap] {
         &self.gaps
     }
 
-    /// Counts one repeat of the last frame.
     pub fn repeated(&mut self) {
         self.frames += 1;
     }
 
-    /// When the next frame should be grabbed, from the recording's start.
     pub fn next_frame_at(&self) -> Duration {
         self.at(self.frames + self.dropped)
     }
 
-    /// How long the frames written so far play for.
     pub fn duration(&self) -> Duration {
         self.at(self.frames)
     }
@@ -716,31 +573,18 @@ impl Pacer {
     }
 }
 
-/// Where the pointer was in each frame of an MP4, saved beside it as
-/// `<name>.cursor.json` for later edits such as zooming in on it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CursorTrack {
     pub version: u32,
-    /// The video's size: positions are in its pixels.
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// One entry a frame, repeats included: the pointer's hot spot as
-    /// `[x, y]` from the frame's top-left corner, which may lie outside
-    /// it, or null where it could not be told.
     pub positions: Vec<Option<[i32; 2]>>,
-    /// The sources the MP4's sound holds, in the order of the sound
-    /// sidecar's streams: empty when it is silent, its sound having
-    /// failed. Absent in recordings made before sources were kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<Vec<SoundSource>>,
-    /// Whether background noise was removed from the microphone in the
-    /// MP4's sound. Its sound sidecar is never filtered. Absent when it
-    /// was not, and in recordings made before it could be.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub remove_noise: bool,
-    /// The grabbed frames' size, which the video may be scaled from.
     #[serde(skip)]
     grabbed: (u32, u32),
 }
@@ -759,8 +603,6 @@ impl CursorTrack {
         }
     }
 
-    /// Adds `count` frames with the pointer at `pointer`, in the pixels of
-    /// the grabbed frame.
     pub fn push(&mut self, pointer: Option<(i32, i32)>, count: u64) {
         let scale = |value: i32, from: u32, to: u32| {
             (f64::from(value) * f64::from(to) / f64::from(from.max(1))).round() as i32
@@ -783,20 +625,14 @@ impl CursorTrack {
     }
 }
 
-/// The pointer sidecar of a recording: `<name>.mp4` gives
-/// `<name>.cursor.json`.
 pub fn cursor_path(video: &Path) -> PathBuf {
     capture::sidecar_path(video, CURSOR_SUFFIX)
 }
 
-/// The sound sidecar of a recording: `<name>.mp4` gives
-/// `<name>.sound.m4a`.
 pub fn sound_path(video: &Path) -> PathBuf {
     capture::sidecar_path(video, SOUND_SUFFIX)
 }
 
-/// One source of a recording's sound, as `<name>.cursor.json`'s `audio`
-/// names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SoundSource {
@@ -813,12 +649,8 @@ impl SoundSource {
     }
 }
 
-/// Why a recording cannot start while a step capture runs.
 pub const STEPS_RUNNING: &str = "Stop the step capture before recording.";
 
-/// Refuses a recording while a step capture is under way: both watch
-/// clicks through input.rs's one listener, and a recording ending would
-/// disconnect it from the step capture.
 fn refuse_during_steps(steps_running: bool) -> Result<(), crate::scroll::StartError> {
     if steps_running {
         Err(crate::scroll::StartError::Failed(STEPS_RUNNING.to_owned()))
@@ -827,16 +659,11 @@ fn refuse_during_steps(steps_running: bool) -> Result<(), crate::scroll::StartEr
     }
 }
 
-/// What a recording is written as.
 enum Output {
     Gif,
     Mp4(ffmpeg::Ready),
 }
 
-/// Starts recording `rect` of `monitor`. `rect` is in the pixels of the
-/// monitor's image, whose size is `image_size`. Counts down first when
-/// the settings say so, then runs until [`stop`], or for a GIF
-/// [`MAX_DURATION`] of recording time. Call this off the main thread.
 pub fn start(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -847,9 +674,6 @@ pub fn start(
     start_with(app, monitor, image_size, rect, app_name, None).map(|_| ())
 }
 
-/// [`start`], with `agent`'s options in place of the settings' format,
-/// frame rate, pointer, sound, webcam and countdown when an agent asked
-/// for the recording. Returns the recording under way.
 pub fn start_with(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -874,7 +698,6 @@ pub fn start_with(
             },
         )
     };
-    // MP4 needs ffmpeg; until it is ready, the recording is a GIF.
     let mut fallback = None;
     let output = match recording.format {
         RecordingFormat::Gif => Output::Gif,
@@ -882,7 +705,6 @@ pub fn start_with(
             Some(ready) => Output::Mp4(ready),
             None => {
                 fallback = Some(ffmpeg::fallback_reason(&ffmpeg::status(app)));
-                // Not asked for yet, or failed earlier: try again for next time.
                 ffmpeg::prepare_in_background(app);
                 Output::Gif
             }
@@ -930,11 +752,8 @@ pub fn start_with(
     }
     crate::tray::set_recording(app, true);
 
-    // Only an MP4 has sound. macOS asks for the microphone first, the
-    // first time; the recording waits for the answer.
     let mp4 = format == RecordingFormat::Mp4;
     let microphone = mp4 && recording.audio.microphone();
-    // Without the model the microphone is kept as it was heard.
     let noise_model = if microphone && recording.remove_noise {
         crate::noise::bundled_model(app)
     } else {
@@ -971,11 +790,7 @@ pub fn start_with(
             .then_some(false);
         status.system = inputs.contains(&Input::System).then_some(false);
     }
-    // What was refused is told on the card with whatever else fails, once
-    // the recording knows what sound it kept (see `record_mp4`).
 
-    // Clicks and keys are watched through global input hooks, which macOS
-    // only allows with Input Monitoring.
     let wants_input = recording.show_clicks || recording.show_keystrokes;
     let input_allowed = wants_input && crate::permissions::ensure_input_monitoring(app);
     if wants_input && !input_allowed && fallback.is_none() {
@@ -996,8 +811,6 @@ pub fn start_with(
         rect,
         crate::record_frame::shape_for(rect, image_size, recording.source),
     );
-    // Opened before the countdown and the settle delay, so the camera has
-    // started by the first frame.
     if recording.show_webcam {
         crate::webcam::open(app, monitor, image_size, rect, &recording);
     }
@@ -1015,9 +828,6 @@ pub fn start_with(
                 Duration::from_secs(u64::from(recording.countdown)),
             );
             let result = if counted {
-                // The overlay was closed when this thread started; only wait
-                // the remainder of SETTLE_DELAY (a countdown already let the
-                // desktop repaint).
                 if let Some(remaining) = SETTLE_DELAY.checked_sub(queued_at.elapsed())
                     && !remaining.is_zero()
                 {
@@ -1032,8 +842,6 @@ pub fn start_with(
                     status.countdown_ends_at = None;
                     status.started_at = Some(now_ms());
                 });
-                // Started after the settle delay, so the click that chose
-                // the area is not shown.
                 let mut overlays = if input_allowed {
                     Overlays::start(
                         recording.show_clicks,
@@ -1068,7 +876,6 @@ pub fn start_with(
                         )
                     }
                 };
-                // Stops collecting clicks and keys.
                 drop(overlays);
                 Some(result)
             } else {
@@ -1084,7 +891,6 @@ pub fn start_with(
                 crate::record_frame::close(&handle);
             }
             let outcome = match result {
-                // Stopped during the countdown: nothing was recorded.
                 None => {
                     let _ = fs::remove_file(&path);
                     Err("the recording was stopped before it began".to_owned())
@@ -1170,9 +976,6 @@ pub fn start_with(
     Ok(session)
 }
 
-/// Waits `length` before a recording starts, or until Start now ends the
-/// countdown early. False when it was stopped meanwhile, so there is
-/// nothing to record.
 fn count_down(controls: &Controls, length: Duration) -> bool {
     let deadline = Instant::now() + length;
     while Instant::now() < deadline {
@@ -1187,21 +990,16 @@ fn count_down(controls: &Controls, length: Duration) -> bool {
     !controls.stopped()
 }
 
-/// Deletes a recording thrown away, with its pointer and sound sidecars.
 fn remove_recording(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(cursor_path(path));
     let _ = fs::remove_file(sound_path(path));
 }
 
-/// What the card says when a recording was saved without its sound.
 fn no_sound(why: &str) -> String {
     format!("Saved without sound: {why}.")
 }
 
-/// What the card says about the sound that `failed`, each by what it is
-/// and why: nothing when nothing failed, that there is no sound when
-/// nothing was `kept` either, or which sound is missing.
 fn sound_note(kept: bool, failed: &[(&str, String)]) -> Option<String> {
     let (what, why) = failed.first()?;
     Some(if kept {
@@ -1211,10 +1009,6 @@ fn sound_note(kept: bool, failed: &[(&str, String)]) -> Option<String> {
     })
 }
 
-/// What the card says about a recording's sound once it is muxed in:
-/// every sound in `failed` (refused before the recording, or failed
-/// during it), told against whether any sound was `kept`; and when the
-/// kept sound could not be muxed in, that the video is silent.
 fn final_note(failed: &[(&str, String)], kept: bool, muxed: Result<(), String>) -> Option<String> {
     match muxed {
         Err(err) if kept => Some(no_sound(&err)),
@@ -1222,18 +1016,6 @@ fn final_note(failed: &[(&str, String)], kept: bool, muxed: Result<(), String>) 
     }
 }
 
-/// Grabs frames into the MP4 at `path` until `stop` is set, at a constant
-/// frame rate: a frame time that goes by while a grab is under way
-/// repeats the frame before. Draws `overlays` into each frame grabbed.
-/// Saves where the pointer was beside it, and muxes in the sound of
-/// `inputs`, mixed into one track when there are two. With the
-/// microphone, each source is also kept unmixed in the sound sidecar.
-/// With `noise_model`, background noise is removed from the microphone
-/// in the MP4 with that RNNoise model, though not in the sound sidecar.
-/// `refused` is the
-/// sound that was not allowed or not available, by what it is and why.
-/// Returns how long the video runs, and why it is missing sound when some
-/// was refused or failed.
 #[allow(clippy::too_many_arguments)]
 fn record_mp4(
     source: &mut dyn FrameSource,
@@ -1246,11 +1028,7 @@ fn record_mp4(
     noise_model: Option<&Path>,
     overlays: &mut Overlays,
 ) -> Result<(Duration, Option<String>), String> {
-    // What was refused or failed, and why.
     let mut failed: Vec<(&str, String)> = refused;
-    // Started before the first grab, so the sound covers the first frame;
-    // what it heard before that frame is cut when it is muxed in. Dropped
-    // on an early return, which stops them and deletes their WAVs.
     let sounds: Vec<Sound> = inputs
         .into_iter()
         .filter_map(|input| {
@@ -1312,7 +1090,6 @@ fn record_mp4(
             .write_raw(&encoded_frame)
             .map_err(|err| err.to_string())?;
         track.push(pointer, 1);
-        // Stop is checked between repeats, so it is never kept waiting.
         for _ in 0..pacer.wrote_frame(started.elapsed()) {
             if controls.stopped() {
                 break;
@@ -1327,8 +1104,6 @@ fn record_mp4(
             break;
         }
         if controls.paused() {
-            // The sound runs on meanwhile: the pause is cut out of it as
-            // a gap, as a stretch the video dropped is.
             controls.wait_while_paused();
             pacer.resume(started.elapsed());
             if controls.stopped() {
@@ -1341,8 +1116,6 @@ fn record_mp4(
         if due > now {
             std::thread::sleep(due - now);
         }
-        // Only allow skipping a copy + YUV pass when neither the previous frame
-        // nor this frame has click rings or keystroke labels.
         let reuse_generation = if !had_overlay && !overlays.may_draw() {
             last_generation
         } else {
@@ -1362,13 +1135,10 @@ fn record_mp4(
                 pointer = new_ptr;
                 last_generation = generation;
             }
-            // The monitor changed resolution: keep what was recorded.
             Ok(NativeGrab::Frame { .. }) => {
                 eprintln!("Grab-it: recording ended early: the recorded area changed size");
                 break;
             }
-            // The screen went away mid-recording (a monitor unplugged,
-            // say): keep what was recorded rather than throw it away.
             Err(err) => {
                 eprintln!("Grab-it: recording ended early: {err}");
                 break;
@@ -1376,15 +1146,12 @@ fn record_mp4(
         }
     }
     video.finish().map_err(|err| err.to_string())?;
-    // Each sound that was heard, and when it starts against the first frame.
     let mut captured = Vec::new();
     for sound in sounds {
         let what = sound.what();
         let source = SoundSource::of(sound.input());
         let prepared = sound.stop().and_then(|sound| {
             let offset = audio::offset(started, sound.first_sample);
-            // The sound runs on through the frame times the video dropped:
-            // cut them out of it too, or it would run ahead of the video.
             sound
                 .cut(pacer.gaps(), offset)
                 .map_err(|err| format!("could not cut the sound to the video: {err}"))?;
@@ -1398,7 +1165,6 @@ fn record_mp4(
             }
         }
     }
-    // In the sound sidecar's stream order: the microphone first.
     captured.sort_by_key(|(source, _, _)| *source);
     let sources: Vec<SoundSource> = captured.iter().map(|(source, _, _)| *source).collect();
     let kept = !captured.is_empty();
@@ -1411,8 +1177,6 @@ fn record_mp4(
                 microphone: *source == SoundSource::Microphone,
             })
             .collect();
-        // The video is kept, silent. When a microphone is present, write the
-        // unmixed sound sidecar in parallel with muxing the MP4.
         let has_mic = sources.contains(&SoundSource::Microphone);
         let noise_for_mux = noise_model.filter(|_| has_mic);
         let sidecar = sound_path(path);
@@ -1448,18 +1212,12 @@ fn record_mp4(
     };
     track.audio = Some(if muxed.is_ok() { sources } else { Vec::new() });
     let note = final_note(&failed, kept, muxed);
-    // The video is fine without it.
     if let Err(err) = track.save(path) {
         eprintln!("Grab-it: no pointer sidecar: {err}");
     }
     Ok((pacer.duration(), note))
 }
 
-/// Muxes a recording's sound with `mux`, removing background noise with
-/// `noise_model` when there is one. Noise removal is optional: when the
-/// filtered mux fails (an ffmpeg without `arnndn`, say, or one that
-/// rejects the model), the sound is muxed again unfiltered rather than
-/// lost. Returns how the mux went, and whether noise was removed.
 fn mux_removing_noise<E: std::fmt::Display>(
     noise_model: Option<&Path>,
     mut mux: impl FnMut(Option<&Path>) -> Result<(), E>,
@@ -1477,8 +1235,6 @@ fn mux_removing_noise<E: std::fmt::Display>(
     (muxed, false)
 }
 
-/// Grabs frames into the GIF at `path` until `stop` is set or the time is
-/// up, drawing `overlays` into each. Returns how long the recording runs.
 pub fn record_gif(
     source: &mut dyn FrameSource,
     path: &Path,
@@ -1488,8 +1244,6 @@ pub fn record_gif(
     record_gif_paced(source, path, controls, overlays, FRAME_INTERVAL)
 }
 
-/// Longest single GIF frame delay when coalescing identical consecutive frames
-/// (well under GIF's 16-bit centisecond cap of 655.35 s).
 const MAX_COALESCED_DELAY: Duration = Duration::from_secs(60);
 
 pub fn record_gif_paced(
@@ -1505,20 +1259,14 @@ pub fn record_gif_paced(
         .set_repeat(Repeat::Infinite)
         .map_err(|err| err.to_string())?;
 
-    // Moved on by each pause, so a pause does not count towards the limit.
     let mut started = Instant::now();
-    // Each frame is shown until the next distinct one is grabbed, so the GIF
-    // plays back in real time and static stretches do not re-run NeuQuant/LZW.
     let mut pending: Option<(RgbaImage, Instant)> = None;
     let mut total = Duration::ZERO;
     loop {
         let grabbed_at = Instant::now();
         let frame = match grab(source, overlays) {
             Ok(frame) => frame,
-            // Nothing recorded yet: the recording failed outright.
             Err(err) if pending.is_none() => return Err(err),
-            // The screen went away mid-recording (a monitor unplugged,
-            // say): keep what was recorded rather than throw it away.
             Err(err) => {
                 eprintln!("Grab-it: recording ended early: {err}");
                 break;
@@ -1526,14 +1274,11 @@ pub fn record_gif_paced(
         };
         if let Some((previous, since)) = pending.as_ref() {
             if frame.dimensions() != previous.dimensions() {
-                // The monitor changed resolution: keep what was recorded.
                 eprintln!("Grab-it: recording ended early: the recorded area changed size");
                 break;
             }
             let elapsed = grabbed_at.saturating_duration_since(*since);
             if frame.as_raw() == previous.as_raw() && elapsed < MAX_COALESCED_DELAY {
-                // Identical consecutive frame: keep extending its delay instead
-                // of quantizing and encoding duplicate pixels.
             } else if let Some((previous, _)) = pending.take() {
                 total += write_frame(&mut encoder, previous, elapsed)?;
                 pending = Some((frame, grabbed_at));
@@ -1543,8 +1288,6 @@ pub fn record_gif_paced(
         }
 
         if controls.paused() {
-            // The frame before the pause is shown only as long as it was
-            // on screen before it.
             let paused = controls.wait_while_paused();
             started += paused;
             if let Some((_, since)) = pending.as_mut() {
@@ -1560,15 +1303,12 @@ pub fn record_gif_paced(
         }
     }
     if let Some((last, since)) = pending {
-        // The last frame lingers at least a moment so it can be seen.
         let shown = since.elapsed().max(FRAME_INTERVAL);
         total += write_frame(&mut encoder, last, shown)?;
     }
     Ok(total)
 }
 
-/// Fast fixed-point bilinear downscaler for RGBA frames, roughly 10× faster
-/// than `imageops::resize(..., FilterType::Triangle)` on 1080p→720p GIF frames.
 fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
     let (src_w, src_h) = src.dimensions();
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
@@ -1579,7 +1319,6 @@ fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
     let dst_w_u = dst_w as usize;
     let dst_h_u = dst_h as usize;
 
-    // Precompute horizontal sample coordinates and 8-bit lerp weights once.
     let mut x_map = Vec::with_capacity(dst_w_u);
     let max_x = (src_w - 1) as usize;
     for dx in 0..dst_w_u {
@@ -1617,7 +1356,6 @@ fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
     RgbaImage::from_raw(dst_w, dst_h, out).expect("buffer size matches dst_w * dst_h * 4")
 }
 
-/// The recorded area with `overlays` drawn in, scaled down for a GIF.
 fn grab(source: &mut dyn FrameSource, overlays: &mut Overlays) -> Result<RgbaImage, String> {
     let Grabbed {
         image: mut cropped,
@@ -1632,8 +1370,6 @@ fn grab(source: &mut dyn FrameSource, overlays: &mut Overlays) -> Result<RgbaIma
     })
 }
 
-/// Writes one frame shown for `shown`. Returns the time the GIF actually
-/// shows it for, which is rounded to the format's hundredths of a second.
 fn write_frame(
     encoder: &mut GifEncoder<BufWriter<File>>,
     image: RgbaImage,
@@ -1712,7 +1448,6 @@ mod tests {
         assert!(!applied.show_clicks && !applied.show_keystrokes && !applied.show_webcam);
         assert_eq!(applied.audio, crate::settings::RecordingAudio::None);
         assert_eq!(applied.countdown, 0);
-        // What the agent does not choose is the user's.
         assert_eq!(applied.quality, settings.quality);
         assert_eq!(applied.webcam_shape, settings.webcam_shape);
     }
@@ -1756,17 +1491,14 @@ mod tests {
             "the system sound",
             "the computer played no sound".to_owned(),
         );
-        // Both are missing: the MP4 is silent, whichever was refused.
         assert_eq!(
             final_note(&[refused.clone(), failed.clone()], false, Ok(())).as_deref(),
             Some("Saved without sound: Grab-it may not use the microphone.")
         );
-        // Refused, and the other kept.
         assert_eq!(
             final_note(std::slice::from_ref(&refused), true, Ok(())).as_deref(),
             Some("Saved without the microphone: Grab-it may not use the microphone.")
         );
-        // Refused, and the other could not be muxed in: silent too.
         assert_eq!(
             final_note(
                 std::slice::from_ref(&refused),
@@ -1776,9 +1508,7 @@ mod tests {
             .as_deref(),
             Some("Saved without sound: it exited with 1.")
         );
-        // Nothing refused or failed, and the sound is in.
         assert_eq!(final_note(&[], true, Ok(())), None);
-        // No sound was wanted at all.
         assert_eq!(final_note(&[], false, Ok(())), None);
     }
 
@@ -1786,7 +1516,6 @@ mod tests {
     fn frames_on_time_are_written_once() {
         let mut pacer = Pacer::new(30);
         let ms = Duration::from_millis;
-        // Each grab finishes inside its own frame time.
         assert_eq!(pacer.wrote_frame(ms(5)), 0);
         assert_eq!(pacer.next_frame_at(), Duration::from_secs(1) / 30);
         assert_eq!(pacer.wrote_frame(ms(40)), 0);
@@ -1800,23 +1529,17 @@ mod tests {
         let ms = Duration::from_millis;
         assert_eq!(pacer.wrote_frame(ms(10)), 0);
         assert_eq!(pacer.next_frame_at(), ms(100));
-        // The second grab, due at 100 ms, took until 450 ms: the frame
-        // times at 200 and 300 ms went by, so it fills those too, and the
-        // grab for 400 ms starts at once.
         assert_eq!(pacer.wrote_frame(ms(450)), 2);
         pacer.repeated();
         pacer.repeated();
         assert_eq!(pacer.next_frame_at(), ms(400));
         assert_eq!(pacer.wrote_frame(ms(460)), 0);
         assert_eq!(pacer.next_frame_at(), ms(500));
-        // Five frames at 10 fps: the video is as long as the recording.
         assert_eq!(pacer.duration(), ms(500));
     }
 
     #[test]
     fn a_slow_encoder_still_gets_new_frames() {
-        // Every write, repeats included, takes 50 ms: longer than a frame
-        // time at 30 fps. Repeats stay capped, so grabs keep coming.
         let mut pacer = Pacer::new(30);
         let write = Duration::from_millis(50);
         let mut now = Duration::ZERO;
@@ -1833,7 +1556,6 @@ mod tests {
         }
         assert!(most <= pacer.max_repeats(), "{most} repeats after one grab");
         assert_eq!(pacer.max_repeats(), 15);
-        // The next grab is due no later than now: nothing waits on the past.
         assert!(pacer.next_frame_at() <= now + Duration::from_secs(1) / 30);
     }
 
@@ -1841,13 +1563,11 @@ mod tests {
     fn a_long_stall_writes_half_a_second_of_repeats_not_thousands() {
         let mut pacer = Pacer::new(30);
         assert_eq!(pacer.wrote_frame(Duration::ZERO), 0);
-        // The computer slept for an hour mid-recording.
         assert_eq!(pacer.wrote_frame(Duration::from_secs(3600)), 15);
         for _ in 0..15 {
             pacer.repeated();
         }
         assert_eq!(pacer.next_frame_at(), Duration::from_secs(3600));
-        // The video holds what was written, not the hour.
         assert_eq!(pacer.duration(), Duration::from_secs(17) / 30);
     }
 
@@ -1870,13 +1590,11 @@ mod tests {
     #[test]
     fn a_pause_is_skipped_in_the_video_and_kept_as_a_gap_for_the_sound() {
         let mut pacer = Pacer::new(30);
-        // A second of frames, on time.
         for frame in 0..30u64 {
             let elapsed = Duration::from_nanos(frame * 1_000_000_000 / 30);
             assert_eq!(pacer.wrote_frame(elapsed), 0);
         }
         assert_eq!(pacer.next_frame_at(), Duration::from_secs(1));
-        // Paused from 1 s until 3 s.
         pacer.resume(Duration::from_secs(3));
         assert_eq!(
             pacer.gaps(),
@@ -1885,14 +1603,12 @@ mod tests {
                 length: Duration::from_secs(2),
             }]
         );
-        // The next frame is due at once, and nothing is repeated for the pause.
         assert_eq!(pacer.next_frame_at(), Duration::from_secs(3));
         assert_eq!(pacer.wrote_frame(Duration::from_secs(3)), 0);
         assert_eq!(
             pacer.duration(),
             Duration::from_nanos(31 * 1_000_000_000 / 30)
         );
-        // A pause shorter than a frame skips nothing.
         let mut short = Pacer::new(30);
         short.wrote_frame(Duration::ZERO);
         short.resume(Duration::from_millis(10));
@@ -1905,8 +1621,6 @@ mod tests {
         let ms = Duration::from_millis;
         assert_eq!(pacer.wrote_frame(ms(10)), 0);
         assert!(pacer.gaps().is_empty());
-        // The second grab took until 1.25 s: frame times 2 to 11 went by.
-        // Five are repeats (half a second); 7 to 11 are dropped.
         let repeats = pacer.wrote_frame(ms(1250));
         assert_eq!(repeats, 5);
         for _ in 0..repeats {
@@ -1921,7 +1635,6 @@ mod tests {
         );
         assert_eq!(pacer.next_frame_at(), ms(1200));
         assert_eq!(pacer.wrote_frame(ms(1210)), 0);
-        // The video plays 0.8 s; with the gap, 1.3 s of sound went by.
         assert_eq!(pacer.duration(), ms(800));
         assert_eq!(pacer.duration() + pacer.gaps()[0].length, ms(1300));
     }
@@ -1957,21 +1670,17 @@ mod tests {
         };
         let json = |track: &CursorTrack| serde_json::to_value(track).unwrap();
         let mut track = CursorTrack::new((640, 360), &spec);
-        // Not set: no `audio` at all, as recordings made before it read.
         assert!(json(&track).get("audio").is_none());
         track.audio = Some(vec![SoundSource::Microphone, SoundSource::System]);
         assert_eq!(
             json(&track)["audio"],
             serde_json::json!(["microphone", "system"])
         );
-        // A recording whose sound failed holds none.
         track.audio = Some(Vec::new());
         assert_eq!(json(&track)["audio"], serde_json::json!([]));
-        // Noise removal is saved only once it ran.
         assert!(json(&track).get("removeNoise").is_none());
         track.remove_noise = true;
         assert_eq!(json(&track)["removeNoise"], true);
-        // The microphone sorts first, as the sound sidecar's streams do.
         let mut sources = [SoundSource::System, SoundSource::Microphone];
         sources.sort();
         assert_eq!(sources, [SoundSource::Microphone, SoundSource::System]);
@@ -1984,7 +1693,6 @@ mod tests {
     #[test]
     fn noise_removal_falls_back_to_unfiltered_sound() {
         let model = Path::new("/res/noise-models/bd.rnnn");
-        // Asked for and run.
         let mut asked = Vec::new();
         let (muxed, denoised) = mux_removing_noise(Some(model), |with: Option<&Path>| {
             asked.push(with.map(Path::to_path_buf));
@@ -1993,7 +1701,6 @@ mod tests {
         assert_eq!((muxed, denoised), (Ok(()), true));
         assert_eq!(asked, [Some(model.to_path_buf())]);
 
-        // An ffmpeg without `arnndn`: muxed again unfiltered, not silent.
         let mut asked = Vec::new();
         let (muxed, denoised) = mux_removing_noise(Some(model), |with: Option<&Path>| {
             asked.push(with.map(Path::to_path_buf));
@@ -2005,7 +1712,6 @@ mod tests {
         assert_eq!((muxed, denoised), (Ok(()), false));
         assert_eq!(asked, [Some(model.to_path_buf()), None]);
 
-        // Not asked for: one unfiltered mux, whose failure is reported.
         let mut asked = Vec::new();
         let (muxed, denoised) = mux_removing_noise(None, |with: Option<&Path>| {
             asked.push(with.map(Path::to_path_buf));
@@ -2030,8 +1736,6 @@ mod tests {
 
     #[test]
     fn the_pointer_is_saved_for_every_frame_in_video_pixels() {
-        // Grabbed at 1001×600, so the video is 1000×600 (already pre-scaled
-        // before piping to ffmpeg).
         let output = ffmpeg::video_size((1001, 600));
         let spec = VideoSpec {
             input: output,
@@ -2042,7 +1746,6 @@ mod tests {
         };
         let mut track = CursorTrack::new((1001, 600), &spec);
         track.push(Some((10, 20)), 1);
-        // A late grab: the frame and its repeat share the place.
         track.push(None, 2);
         track.push(Some((1001, -5)), 1);
         assert_eq!(
@@ -2073,7 +1776,6 @@ mod tests {
         let mut pacer = Pacer::new(60);
         let mut written = 0;
         while pacer.next_frame_at() < Duration::from_secs(2) {
-            // Each grab ends a little after its frame time, before the next.
             let at = pacer.next_frame_at() + Duration::from_millis(20);
             written += 1 + pacer.wrote_frame(at);
         }
@@ -2157,7 +1859,6 @@ mod tests {
 
         let decoder = GifDecoder::new(std::io::BufReader::new(File::open(&path).unwrap())).unwrap();
         let frames = decoder.into_frames().collect_frames().unwrap();
-        // 3 red + 2 blue coalesced into 2 frames; resized frame ended recording cleanly.
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].buffer().get_pixel(0, 0), &Rgba([255, 0, 0, 255]));
         assert_eq!(frames[1].buffer().get_pixel(0, 0), &Rgba([0, 0, 255, 255]));
@@ -2204,7 +1905,7 @@ mod tests {
                     1 => {
                         let mut data = Vec::with_capacity(640 * 360 * 4);
                         for _ in 0..640 * 360 {
-                            data.extend_from_slice(&[200, 100, 40, 255]); // BGRA -> RGB(40, 100, 200)
+                            data.extend_from_slice(&[200, 100, 40, 255]);
                         }
                         Ok(NativeGrab::Frame {
                             frame: crate::pixel_format::NativeFrame::from_raw(

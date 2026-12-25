@@ -1,5 +1,3 @@
-//! Creating and focusing the app's windows.
-
 use std::{
     path::Path,
     sync::{
@@ -17,12 +15,6 @@ use crate::{
     recording_editor::RecordingEditorState,
 };
 
-/// Smoke-test builds on Windows: keeps the browser arguments msedgedriver
-/// sets in `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, its
-/// `--remote-debugging-port` among them. The arguments wry passes in their
-/// place would replace them, and msedgedriver could not attach. Every
-/// webview builder calls it, since WebView2 wants one set of arguments per
-/// process. Other builds keep the builder as it is.
 pub trait E2eBrowserArgs {
     #[must_use]
     fn e2e_browser_args(self) -> Self;
@@ -40,12 +32,9 @@ impl<R: Runtime, M: Manager<R>> E2eBrowserArgs for WebviewWindowBuilder<'_, R, M
     }
 }
 
-/// The features wry turns off when nothing sets the browser arguments.
 #[cfg(all(feature = "e2e", any(target_os = "windows", test)))]
 const WRY_DISABLED_FEATURES: &str = "msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
-/// `args` with wry's turned-off features added to theirs, in one
-/// `--disable-features`, since Chromium reads only the last one.
 #[cfg(all(feature = "e2e", any(target_os = "windows", test)))]
 fn with_wry_browser_args(args: &str) -> String {
     const SWITCH: &str = "--disable-features=";
@@ -71,16 +60,11 @@ fn with_wry_browser_args(args: &str) -> String {
     rest.join(" ")
 }
 
-/// The Grab-it window: library, Settings, shortcuts and tips.
 pub const MAIN_LABEL: &str = "main";
-/// Emitted to the Grab-it window, with a [`MainView`] name, to switch views.
 pub const MAIN_NAVIGATE_EVENT: &str = "main-navigate";
-/// Editor windows are labelled `editor-<n>`.
 pub const EDITOR_LABEL_PREFIX: &str = "editor-";
-/// Recording editor windows are labelled `recording-<n>`.
 pub const RECORDING_LABEL_PREFIX: &str = "recording-";
 
-/// Shows the window for an `--open` target.
 pub fn open(app: &AppHandle, target: OpenTarget) -> tauri::Result<()> {
     match target {
         OpenTarget::Settings => show_settings(app),
@@ -144,8 +128,6 @@ pub fn open(app: &AppHandle, target: OpenTarget) -> tauri::Result<()> {
     }
 }
 
-/// The full path of a file named on the command line, or `None` (after
-/// saying so) when there is no such file.
 fn existing_file(path: &Path) -> Option<std::path::PathBuf> {
     match std::fs::canonicalize(path) {
         Ok(path) if path.is_file() => Some(path),
@@ -156,11 +138,8 @@ fn existing_file(path: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
-/// The Guide window, which edits and exports a step capture's guide.
 pub const GUIDE_LABEL: &str = "guide";
 
-/// Shows the Guide window titled after `title`, reloading it when it is
-/// already open so it shows the guide now chosen (see `steps::show_guide`).
 pub fn show_guide(app: &AppHandle, title: &str) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(GUIDE_LABEL) {
         window.set_title(&format!("{title} - Grab-it Guide"))?;
@@ -181,7 +160,6 @@ pub fn show_guide(app: &AppHandle, title: &str) -> tauri::Result<()> {
     .map(|_| ())
 }
 
-/// Opens `capture` in an editor window, or focuses the one already showing it.
 pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
     static NEXT_EDITOR: AtomicU32 = AtomicU32::new(1);
 
@@ -197,7 +175,6 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
         "{EDITOR_LABEL_PREFIX}{}",
         NEXT_EDITOR.fetch_add(1, Ordering::Relaxed)
     );
-    // Registered before the page loads so `editor_info` finds it.
     state.insert(&label, capture.to_path_buf());
     let window =
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#/editor".into()))
@@ -223,8 +200,6 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
     bring_to_front(&window)
 }
 
-/// Opens the MP4 `recording` in a recording editor window, or focuses the
-/// one already showing it.
 pub fn show_recording_editor(app: &AppHandle, recording: &Path) -> tauri::Result<()> {
     static NEXT_RECORDING: AtomicU32 = AtomicU32::new(1);
 
@@ -240,7 +215,6 @@ pub fn show_recording_editor(app: &AppHandle, recording: &Path) -> tauri::Result
         "{RECORDING_LABEL_PREFIX}{}",
         NEXT_RECORDING.fetch_add(1, Ordering::Relaxed)
     );
-    // Registered before the page loads so `recording_info` finds it.
     let configured = crate::library::current_save_folder(app).join(crate::record::RECORDINGS_DIR);
     state.register(&label, recording, &configured)?;
     let file_name = recording
@@ -271,12 +245,10 @@ pub fn show_recording_editor(app: &AppHandle, recording: &Path) -> tauri::Result
     bring_to_front(&window)
 }
 
-/// What the main window shows. Mirrors `MainView` in src/app/api.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainView {
     Library,
     Settings,
-    /// Settings, open at AI integration.
     AiSettings,
     Welcome,
 }
@@ -292,18 +264,11 @@ impl MainView {
     }
 }
 
-/// The Grab-it window's smallest size, and the size it opens at when the
-/// screen is not known or has no room for more.
 const MAIN_MIN_SIZE: (f64, f64) = (720.0, 480.0);
 const MAIN_BASE_SIZE: (f64, f64) = (1180.0, 760.0);
-/// The most it opens at, so a large display doesn't get a window the size
-/// of the screen.
 const MAIN_MAX_SIZE: (f64, f64) = (1720.0, 1120.0);
-/// How much of the screen's free area it takes.
 const MAIN_SHARE: (f64, f64) = (0.8, 0.85);
 
-/// The primary display's free area (without the menu bar, Dock or taskbar)
-/// in logical points, if Grab-it can find it.
 fn primary_work_area(app: &AppHandle) -> Option<(f64, f64)> {
     let monitor = app.primary_monitor().ok().flatten()?;
     let scale = monitor.scale_factor();
@@ -314,9 +279,6 @@ fn primary_work_area(app: &AppHandle) -> Option<(f64, f64)> {
     ))
 }
 
-/// The size the Grab-it window opens at on a screen whose free area is
-/// `area`: most of it, between the base size and the largest, and never
-/// past the screen.
 fn main_size(area: Option<(f64, f64)>) -> (f64, f64) {
     let Some((area_width, area_height)) = area else {
         return MAIN_BASE_SIZE;
@@ -342,8 +304,6 @@ fn main_size(area: Option<(f64, f64)>) -> (f64, f64) {
     )
 }
 
-/// Shows the Grab-it window on `view`, creating it on first use. It holds
-/// the library, Settings and the shortcuts, so there is one window to find.
 pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_LABEL) {
         window.emit(MAIN_NAVIGATE_EVENT, view.as_str())?;
@@ -360,10 +320,7 @@ pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
     .inner_size(width, height)
     .min_inner_size(MAIN_MIN_SIZE.0, MAIN_MIN_SIZE.1)
     .center();
-    // Settings → Recording lists the cameras for Show webcam.
     let builder = crate::webcam::allow_camera(builder);
-    // On macOS the sidebar runs to the top and holds the window buttons;
-    // the page marks where the window can be dragged.
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -379,7 +336,6 @@ pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
     set_zoom_now(&window, zoom);
     let handle = app.clone();
     window.on_window_event(move |event| {
-        // Closed while recording a hotkey in Settings: give the hotkeys back.
         if matches!(event, WindowEvent::Destroyed) {
             hotkeys::resume(&handle);
         }
@@ -387,34 +343,19 @@ pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
     bring_to_front(&window)
 }
 
-/// Shows `window` in front of every app's windows, not just Grab-it's, and
-/// makes Grab-it the active app.
-///
-/// Grab-it lives in the menu bar, so it is usually in the background when a
-/// window is asked for. Becoming the active app is what makes macOS, and
-/// window managers that follow focus such as AeroSpace, switch to the space
-/// or workspace the window is on rather than leaving it out of sight there.
 pub fn bring_to_front(window: &WebviewWindow) -> tauri::Result<()> {
     window.unminimize()?;
     window.show()?;
     window.set_focus()?;
-    // The mock runtime's windows in the IPC tests have no NSWindow to message.
     #[cfg(all(target_os = "macos", not(test)))]
     activate(window)?;
     Ok(())
 }
 
-/// macOS: activates Grab-it with all its windows and orders `window` front.
-///
-/// `set_focus` asks to activate only through `NSApp`, which newer macOS may
-/// turn down for an app in the background; asking the app's
-/// `NSRunningApplication` as well, and ordering the window front regardless,
-/// brings it forward even then.
 #[cfg(all(target_os = "macos", not(test)))]
 fn activate(window: &WebviewWindow) -> tauri::Result<()> {
     use objc2::runtime::AnyObject;
 
-    /// `NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps`.
     const ACTIVATE_ALL_IGNORING_OTHERS: usize = 1 | 2;
 
     let target = window.clone();
@@ -426,9 +367,6 @@ fn activate(window: &WebviewWindow) -> tauri::Result<()> {
         if ns_window.is_null() {
             return;
         }
-        // SAFETY: on the main thread, with this window's live NSWindow; each
-        // selector is a documented NSRunningApplication or NSWindow method
-        // with the argument and return types given.
         unsafe {
             let running: *mut AnyObject =
                 objc2::msg_send![objc2::class!(NSRunningApplication), currentApplication];
@@ -443,7 +381,6 @@ fn activate(window: &WebviewWindow) -> tauri::Result<()> {
     })
 }
 
-/// Draws the Grab-it window at `zoom` (1.0 is actual size), when it is open.
 pub fn apply_zoom(app: &AppHandle, zoom: f64) {
     let Some(window) = app.get_webview_window(MAIN_LABEL) else {
         return;
@@ -458,7 +395,6 @@ pub fn apply_zoom(app: &AppHandle, zoom: f64) {
         return;
     }
     let from = from.unwrap_or(zoom);
-    // Each frame is a message to the main thread, so the steps run here.
     std::thread::spawn(move || {
         let start = Instant::now();
         loop {
@@ -466,11 +402,9 @@ pub fn apply_zoom(app: &AppHandle, zoom: f64) {
             let step = eased_zoom(from, zoom, progress);
             {
                 let mut shown = lock_zoom();
-                // A newer size took over from here.
                 if shown.generation != generation {
                     return;
                 }
-                // Set under the lock, so an older step cannot land after a newer one.
                 if let Err(err) = window.set_zoom(step) {
                     eprintln!("Grab-it: could not set the text size: {err}");
                     return;
@@ -485,13 +419,9 @@ pub fn apply_zoom(app: &AppHandle, zoom: f64) {
     });
 }
 
-/// How long the Grab-it window takes to ease to a new text size.
 const ZOOM_EASE: Duration = Duration::from_millis(180);
-/// About one frame of a 60 Hz screen.
 const ZOOM_FRAME: Duration = Duration::from_millis(16);
 
-/// The zoom the Grab-it window shows, so the next ease starts from where the
-/// last one got to, and which ease is the current one.
 struct ShownZoom {
     zoom: Option<f64>,
     generation: u64,
@@ -508,7 +438,6 @@ fn lock_zoom() -> std::sync::MutexGuard<'static, ShownZoom> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Sets the Grab-it window's zoom at once, stopping any ease under way.
 fn set_zoom_now(window: &WebviewWindow, zoom: f64) {
     let mut shown = lock_zoom();
     shown.generation += 1;
@@ -518,31 +447,24 @@ fn set_zoom_now(window: &WebviewWindow, zoom: f64) {
     }
 }
 
-/// The zoom `progress` (0 to 1) of the way from `from` to `to`, easing out:
-/// quick at first, settling gently on the new size.
 fn eased_zoom(from: f64, to: f64, progress: f64) -> f64 {
     let progress = progress.clamp(0.0, 1.0);
     let eased = 1.0 - (1.0 - progress).powi(3);
     from + (to - from) * eased
 }
 
-/// Shows the Grab-it window on Settings.
 pub fn show_settings(app: &AppHandle) -> tauri::Result<()> {
     show_main(app, MainView::Settings)
 }
 
-/// Shows the Grab-it window on the library.
 pub fn show_library(app: &AppHandle) -> tauri::Result<()> {
     show_main(app, MainView::Library)
 }
 
-/// Shows the Grab-it window on the shortcuts and tips. Opened by itself on
-/// the first launch, and from the tray afterwards.
 pub fn show_welcome(app: &AppHandle) -> tauri::Result<()> {
     show_main(app, MainView::Welcome)
 }
 
-/// Gives Grab-it a Dock icon, or takes it away (macOS only).
 pub fn apply_dock_icon(app: &AppHandle, show: bool) {
     #[cfg(target_os = "macos")]
     {
@@ -559,10 +481,6 @@ pub fn apply_dock_icon(app: &AppHandle, show: bool) {
     let _ = (app, show);
 }
 
-/// macOS: rounds a borderless window (the hub, the Quick Access card) like
-/// a menu. The window is made see-through and
-/// its content clipped to rounded corners, so this needs no private API;
-/// the shadow is then redrawn to follow the new shape.
 #[cfg(target_os = "macos")]
 pub fn round_corners(window: &WebviewWindow, radius: f64) -> tauri::Result<()> {
     use objc2::runtime::AnyObject;
@@ -576,9 +494,6 @@ pub fn round_corners(window: &WebviewWindow, radius: f64) -> tauri::Result<()> {
         if ns_window.is_null() {
             return;
         }
-        // SAFETY: `ns_window` is this window's live NSWindow, used on the
-        // main thread. Each selector is a documented NSWindow, NSView,
-        // NSColor or CALayer method with the argument types given.
         unsafe {
             let clear: *mut AnyObject = objc2::msg_send![objc2::class!(NSColor), clearColor];
             let _: () = objc2::msg_send![ns_window, setOpaque: false];
@@ -605,19 +520,14 @@ mod tests {
 
     #[test]
     fn the_grab_it_window_opens_at_most_of_the_screen() {
-        // A 1512 x 949 MacBook Pro screen, less the menu bar.
         assert_eq!(main_size(Some((1512.0, 949.0))), (1210.0, 807.0));
-        // A 2560 x 1440 monitor stops at the largest size.
         assert_eq!(main_size(Some((2560.0, 1415.0))), (1720.0, 1120.0));
-        // A 1920 x 1080 monitor, less a taskbar.
         assert_eq!(main_size(Some((1920.0, 1040.0))), (1536.0, 884.0));
     }
 
     #[test]
     fn the_grab_it_window_never_opens_past_a_small_screen() {
-        // Smaller than the base size: the whole free area.
         assert_eq!(main_size(Some((1024.0, 700.0))), (1024.0, 700.0));
-        // Smaller than the smallest size: the smallest size.
         assert_eq!(main_size(Some((640.0, 400.0))), MAIN_MIN_SIZE);
         assert_eq!(main_size(None), MAIN_BASE_SIZE);
         assert!(MAIN_BASE_SIZE.0 <= MAIN_MAX_SIZE.0 && MAIN_BASE_SIZE.1 <= MAIN_MAX_SIZE.1);
@@ -627,11 +537,9 @@ mod tests {
     fn the_zoom_eases_out_from_the_old_size_to_the_new() {
         assert_eq!(eased_zoom(1.1, 1.2, 0.0), 1.1);
         assert_eq!(eased_zoom(1.1, 1.2, 1.0), 1.2);
-        // Most of the way there by half time, and never past it.
         let half = eased_zoom(1.0, 2.0, 0.5);
         assert!((half - 1.875).abs() < 1e-9, "{half}");
         assert_eq!(eased_zoom(1.0, 2.0, 1.5), 2.0);
-        // Smaller works the same way down.
         assert!(eased_zoom(1.2, 1.1, 0.5) < 1.2 && eased_zoom(1.2, 1.1, 0.5) > 1.1);
     }
 
@@ -648,7 +556,6 @@ mod tests {
              --disable-features=IgnoreDuplicateNavs,Prewarm,msWebOOUI,msPdfOOUI,msSmartScreenProtection \
              --remote-debugging-port=0"
         );
-        // No switch of their own: wry's is added. One already named once is not repeated.
         assert_eq!(
             with_wry_browser_args("--remote-debugging-port=0"),
             "--remote-debugging-port=0 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"

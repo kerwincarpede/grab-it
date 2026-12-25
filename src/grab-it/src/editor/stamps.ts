@@ -1,20 +1,7 @@
 import { textSize } from "./orient";
 
-/**
- * Every bundled stamp, by the name a sidecar stores. Icons are drawn from
- * path data in the stamp's colour; cursors and emoji are SVG files in
- * `stamps/` that keep their own colours; the keycap is a drawn cap with a
- * typed label. Emoji are from Noto Emoji (Apache 2.0, `stamps/LICENSE`),
- * named `emoji-<codepoint>` after Noto's `emoji_u<codepoint>.svg`.
- */
-
 export type StampKind = "icon" | "cursor" | "emoji" | "keycap";
 
-/**
- * One part of an icon, on a 24px grid. `stroke` is a line in the stamp's
- * colour with a white edge, `fill` an area in the colour with a white edge,
- * and `mark` a line on top in the colour's contrast (the warning's "!").
- */
 export interface IconPart {
   d: string;
   paint: "stroke" | "fill" | "mark";
@@ -22,18 +9,13 @@ export interface IconPart {
 
 export interface StampDef {
   name: string;
-  /** Names the stamp in the picker. */
   label: string;
   kind: StampKind;
-  /** Icons: what is drawn, on a 24px grid. */
   parts?: IconPart[];
-  /** Cursors and emoji: the bundled SVG. */
   url?: string;
-  /** Width over height. A keycap's depends on its label (see `stampBox`). */
   ratio: number;
 }
 
-/** The bundled SVGs as URLs, by file name. */
 const FILES = import.meta.glob<string>("./stamps/*.svg", { eager: true, query: "?url", import: "default" });
 const fileUrl = (file: string): string | undefined => FILES[`./stamps/${file}`];
 
@@ -77,7 +59,6 @@ const CURSORS: StampDef[] = [
 
 export const KEYCAP: StampDef = { name: "keycap", label: "Key", kind: "keycap", ratio: 1 };
 
-/** Codepoint (as Noto names its file), the emoji and its name. */
 const EMOJI_LIST: [string, string, string][] = [
   ["1f44d", "👍", "Thumbs up"],
   ["1f44e", "👎", "Thumbs down"],
@@ -119,12 +100,10 @@ const EMOJI: StampDef[] = EMOJI_LIST.map(([codepoint, , label]) => ({
   url: fileUrl(`emoji_u${codepoint}.svg`),
 }));
 
-/** Every bundled stamp, in picker order. */
 export const STAMPS: StampDef[] = [...ICONS, ...CURSORS, KEYCAP, ...EMOJI];
 
 const BY_NAME = new Map(STAMPS.map((stamp) => [stamp.name, stamp]));
 
-/** The bundled stamp called `name`, or undefined for one this version does not have. */
 export function stampDef(name: string): StampDef | undefined {
   return BY_NAME.get(name);
 }
@@ -133,36 +112,26 @@ export function isStampName(name: unknown): name is string {
   return typeof name === "string" && BY_NAME.has(name);
 }
 
-/** Icons and the keycap take the stamp colour; cursors and emoji keep their own. */
 export function takesColor(name: string): boolean {
   const kind = stampDef(name)?.kind;
   return kind === "icon" || kind === "keycap";
 }
 
-/** Common keys, offered as ready-labelled keycaps in the picker. */
 export const KEYCAP_PRESETS = ["Ctrl", "Shift", "Alt", "⌘", "⌥", "Enter", "Esc", "Tab", "Space", "←", "→", "↑", "↓"];
 
-/** The longest keycap label kept. */
 export const MAX_KEYCAP_LABEL = 40;
 
-/**
- * What the Stamp tool places: a stamp's name, and for a keycap preset its
- * label. A keycap without a label asks for one when it is placed.
- */
 export interface StampPick {
   name: string;
   label?: string;
 }
 
-/** The stamp picked when nothing else has been. */
 export const DEFAULT_STAMP = "check";
 
-/** A pick as one string, as the picker and the editor preferences hold it: the name, or `keycap:<label>`. */
 export function pickId(pick: StampPick): string {
   return pick.name === KEYCAP.name && pick.label ? `${KEYCAP.name}:${pick.label}` : pick.name;
 }
 
-/** The pick a `pickId` string stands for, or null when it names no bundled stamp. */
 export function stampPick(id: unknown): StampPick | null {
   if (typeof id !== "string") return null;
   const prefix = `${KEYCAP.name}:`;
@@ -173,7 +142,6 @@ export function stampPick(id: unknown): StampPick | null {
   return isStampName(id) ? { name: id } : null;
 }
 
-/** The picker's sections, each a list of pick ids. */
 export const PICKER_SECTIONS: { label: string; ids: string[] }[] = [
   { label: "Icons", ids: ICONS.map((stamp) => stamp.name) },
   { label: "Pointers", ids: CURSORS.map((stamp) => stamp.name) },
@@ -181,27 +149,22 @@ export const PICKER_SECTIONS: { label: string; ids: string[] }[] = [
   { label: "Emoji", ids: EMOJI.map((stamp) => stamp.name) },
 ];
 
-/** A keycap's label size, padding and face, as parts of its height. */
 export const KEYCAP_FONT = 0.45;
 const KEYCAP_PADDING = 0.3;
 
-/** A keycap's width over height: square for a short label, wider for a long one. */
 export function keycapRatio(label: string | undefined): number {
   const text = label ?? "";
   if (!text) return 1;
-  // Text width grows with the font size, so the ratio is the same at any size.
   const width = (textSize(text, 100).width / 100) * KEYCAP_FONT + KEYCAP_PADDING * 2;
   return Math.max(1, width);
 }
 
-/** The box a stamp covers, in capture pixels, before it is rotated: `size` is its longer side. */
 export function stampBox(shape: { name: string; size: number; label?: string }): { width: number; height: number } {
   const def = stampDef(shape.name);
   const ratio = def?.kind === "keycap" ? keycapRatio(shape.label) : (def?.ratio ?? 1);
   return ratio >= 1 ? { width: shape.size, height: shape.size / ratio } : { width: shape.size * ratio, height: shape.size };
 }
 
-/** Names a picker entry: a stamp's label, "Ctrl key" for a keycap preset, "Blank key" for the keycap you type. */
 export function pickLabel(id: string): string {
   const pick = stampPick(id);
   const def = pick ? stampDef(pick.name) : undefined;

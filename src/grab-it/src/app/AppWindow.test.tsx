@@ -34,10 +34,8 @@ const UPDATE: UpdateInfo_Serialize = {
   ],
 };
 
-/** A backend with two apps and no captures; records every call. */
 function backend({
   update = { state: "idle", current: "0.2.1" } as UpdateStatus_Serialize,
-  /** Null: the library cannot measure its sizes. */
   storage = null as LibraryStorage_Serialize | null,
   updateChannel = "stable" as UpdateChannel,
 } = {}) {
@@ -82,7 +80,6 @@ describe("AppWindow", () => {
     const capture = screen.getByRole("button", { name: "New capture" });
     expect(screen.getByRole("heading", { name: "All captures" })).toBeInTheDocument();
     expect(await screen.findByText("v0.2.1")).toBeInTheDocument();
-    // The region hotkey shows on the button, but is not part of its name.
     await waitFor(() => expect(capture).toHaveTextContent("⌘⇧2"));
   });
 
@@ -97,7 +94,6 @@ describe("AppWindow", () => {
         true,
       ),
     );
-    // The filter menu leaves the app to the sidebar.
     await userEvent.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.queryByRole("button", { name: /Filter by app/ })).not.toBeInTheDocument();
   });
@@ -139,11 +135,9 @@ describe("AppWindow", () => {
         calls.some(({ cmd, payload }) => cmd === "library_search" && JSON.stringify(payload).includes('"kind":"recording"')),
       ).toBe(true),
     );
-    // The filter menu leaves the type to the sidebar.
     await userEvent.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.queryByRole("button", { name: "Filter by type" })).not.toBeInTheDocument();
 
-    // Picking an app shows its captures and recordings alike.
     await userEvent.click(screen.getByRole("button", { name: "Filters" }));
     await userEvent.click(screen.getByRole("button", { name: "Chrome" }));
     expect(screen.getByRole("button", { name: "Recordings" })).not.toHaveAttribute("aria-current");
@@ -221,7 +215,6 @@ describe("AppWindow", () => {
     await userEvent.keyboard("{Meta>}{Shift>}+{/Shift}{/Meta}");
     await userEvent.keyboard("{Control>}-{/Control}");
     await userEvent.keyboard("{Meta>}0{/Meta}");
-    // Without the modifier the keys are just typing.
     await userEvent.keyboard("=-0");
     await waitFor(() =>
       expect(calls.filter((call) => call.cmd === "step_text_size").map((call) => call.payload)).toEqual([
@@ -251,7 +244,6 @@ describe("AppWindow", () => {
 
     render(<AppWindow />);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    // The editor's Open AI integration reaches an open window this way.
     await act(() => emit("main-navigate", "ai-settings"));
     const asked = await screen.findByRole("dialog", { name: "Settings" });
     expect(within(asked).getByRole("heading", { level: 1, name: "AI integration" })).toBeInTheDocument();
@@ -283,7 +275,6 @@ describe("AppWindow", () => {
     await userEvent.click(screen.getByRole("button", { name: "More captures" }));
     const first = screen.getByRole("menuitem", { name: /^Capture & record…/ });
     expect(first).toHaveFocus();
-    // WebKit on macOS blurs the focused item on mouse-down without focusing the pressed one.
     fireEvent.blur(first, { relatedTarget: null });
     expect(screen.getByRole("menu")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: /^Capture window/ }));

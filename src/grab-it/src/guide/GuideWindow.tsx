@@ -36,21 +36,17 @@ import {
 
 const noop = () => {};
 
-/** How long the "Step N deleted." toast stays up. */
 const TOAST_MS = 8000;
 
-/** True when `target` takes typing, where ⌘ Z / Ctrl Z belongs to the field. */
 function inTextField(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select") !== null);
 }
 
-/** A step taken out of the guide, and where it was, so Undo can put it back. */
 interface DeletedStep {
   step: GuideStep;
   index: number;
 }
 
-/** Loads a step's capture as an image element. */
 function useStepImage(capture: string, exists: boolean) {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [failed, setFailed] = useState(!exists);
@@ -87,10 +83,6 @@ interface StepCardProps {
   onDelete: () => void;
 }
 
-/**
- * One step: its capture flattened with its annotations, as the editor
- * exports it (so editor edits show), and its editable description.
- */
 function StepCard({ step, number, count, onFlattened, onDescription, onCommit, onMove, onDelete }: StepCardProps) {
   const { image, failed } = useStepImage(step.capture, step.exists);
   const layer = useRef<Konva.Layer>(null);
@@ -98,7 +90,6 @@ function StepCard({ step, number, count, onFlattened, onDescription, onCommit, o
   const [viewing, setViewing] = useState(false);
   const doc = useMemo(() => numbered(step.annotations, number), [step.annotations, number]);
   const badges = useMemo(() => stepNumbers(doc.shapes), [doc.shapes]);
-  /** The capture with the editor's cuts made: shapes and the crop live in its pixels, as in the editor and on export. */
   const joined = useMemo(() => {
     if (!image) return null;
     const original = { width: image.naturalWidth, height: image.naturalHeight };
@@ -178,7 +169,6 @@ function StepCard({ step, number, count, onFlattened, onDescription, onCommit, o
         </Dialog>
       )}
       {joined && (
-        // Drawn off screen at the joined capture's size, for flattening.
         <div className="guide-step-stage" aria-hidden="true">
           <Stage width={joined.size.width} height={joined.size.height} listening={false}>
             <Layer ref={layer}>
@@ -201,7 +191,6 @@ export default function GuideWindow() {
   const [notice, setNotice] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  // A new object on every Delete, so the toast's timer starts again.
   const [toast, setToast] = useState<{ number: number } | null>(null);
   const deleted = useRef<DeletedStep[]>([]);
   const flattened = useRef(new Map<string, Uint8Array>());
@@ -216,8 +205,6 @@ export default function GuideWindow() {
         setSteps(info.steps.map((step) => ({ ...step, annotations: readAnnotations(step.annotations) })));
       })
       .catch((err: unknown) => setError(String(err)));
-    // Stopped at once on unmount, or as soon as it is listening if that
-    // comes later.
     let disposed = false;
     let stop: (() => void) | null = null;
     onGuideChanged(() => {
@@ -249,7 +236,6 @@ export default function GuideWindow() {
     setToast({ number: index + 1 });
   };
 
-  /** Puts the most recently deleted step back in its place and saves. */
   const undo = useCallback(() => {
     if (!steps) return;
     const last = deleted.current.pop();
@@ -275,7 +261,6 @@ export default function GuideWindow() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo]);
 
-  /** The steps flattened for export, or null (after saying why) when one is not ready. */
   const exportSteps = useCallback((): ExportStep[] | null => {
     const shown = (steps ?? []).filter((step) => step.exists);
     const ready = shown.map((step) => ({ step, png: flattened.current.get(step.capture) }));

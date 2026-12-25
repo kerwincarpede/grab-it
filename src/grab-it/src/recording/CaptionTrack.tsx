@@ -2,7 +2,6 @@ import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEven
 import { cueLabel, MIN_CUE_MS, type CueShowing } from "./captions";
 import { formatTime } from "./edits";
 
-/** A showing's new place on the sequence while it is dragged. */
 export interface CueSpan {
   key: string;
   startMs: number;
@@ -11,20 +10,14 @@ export interface CueSpan {
 
 interface CaptionTrackProps {
   durationMs: number;
-  /** Every showing of every cue, in sequence time. */
   showings: CueShowing[];
   selectedKey: string | null;
   onSelect: (key: string | null) => void;
-  /** Where showing `key` may reach on the sequence: its clip, up to the cues either side of it there. */
   room: (key: string) => { low: number; high: number };
-  /** Shows a showing at a new place while it is still moving. */
   onPreview: (span: CueSpan | null) => void;
-  /** Keeps a showing's new place: saved to the sidecar. */
   onCommit: (span: CueSpan) => void;
   onDelete: (key: string) => void;
-  /** Adds a cue at `ms`, for a double-click on an empty stretch. */
   onAdd: (ms: number) => void;
-  /** Shows the frame at `ms` while an edge moves. */
   onSeek: (ms: number) => void;
 }
 
@@ -43,12 +36,6 @@ const KEY_STEP_MS = 100;
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
-/**
- * The caption row under the zoom row: a cue for each showing, which a drag
- * moves and a drag on either edge resizes inside its clip. A click selects
- * one, whose text the top bar edits; Delete removes it, the arrow keys move
- * it, and a double-click on an empty stretch of a clip adds one.
- */
 export default function CaptionTrack({ durationMs, showings, selectedKey, onSelect, room, onPreview, onCommit, onDelete, onAdd, onSeek }: CaptionTrackProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);

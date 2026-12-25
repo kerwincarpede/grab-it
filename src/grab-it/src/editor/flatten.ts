@@ -20,13 +20,8 @@ export interface View {
   y: number;
 }
 
-/**
- * The formats Export… writes. The page encodes PNG and JPEG itself and sends
- * a PNG for the others, which the backend re-encodes by the file's ending.
- */
 export type ExportFormat = "png" | "jpg" | "webp" | "gif" | "tiff" | "bmp" | "pdf";
 
-/** The file endings of each export format, lower case, the first one preferred. */
 const EXPORT_ENDINGS: [ExportFormat, string[]][] = [
   ["png", [".png"]],
   ["jpg", [".jpg", ".jpeg"]],
@@ -37,22 +32,14 @@ const EXPORT_ENDINGS: [ExportFormat, string[]][] = [
   ["pdf", [".pdf"]],
 ];
 
-/** Whether `format` has no transparency, so the image goes on white: JPEG, GIF, BMP and PDF. */
 export function exportsOnWhite(format: ExportFormat): boolean {
   return format === "jpg" || format === "gif" || format === "bmp" || format === "pdf";
 }
 
-/** The type the page encodes `format` in: JPEG for JPEG, PNG for the rest (the backend re-encodes those). */
 export function exportMime(format: ExportFormat): "image/jpeg" | "image/png" {
   return format === "jpg" ? "image/jpeg" : "image/png";
 }
 
-/**
- * The area to flatten, in stage (screen) pixels, and the ratio that maps it
- * back to capture pixels. The crop is in capture pixels; what is flattened
- * is the crop as it shows, turned and mirrored by `orientation`. Without a
- * crop it is the whole `canvas` (see `canvasBounds`), the capture by default.
- */
 export function exportArea(
   crop: Rect | null | undefined,
   image: { width: number; height: number },
@@ -70,7 +57,6 @@ export function exportArea(
   };
 }
 
-/** Picks the format from the chosen file name, adding `.png` when it has none. */
 export function exportTarget(path: string): { path: string; format: ExportFormat } {
   const lower = path.toLowerCase();
   for (const [format, endings] of EXPORT_ENDINGS) {
@@ -79,31 +65,24 @@ export function exportTarget(path: string): { path: string; format: ExportFormat
   return { path: `${path}.png`, format: "png" };
 }
 
-/** Where a backdrop puts the capture, in output pixels. */
 export interface BackdropLayout {
-  /** The size of the whole output image. */
   width: number;
   height: number;
-  /** The top-left corner of the capture inside it. */
   x: number;
   y: number;
-  /** The capture's corner radius in pixels, never more than half its shorter side. */
   radius: number;
   shadow: { blur: number; offsetY: number; opacity: number } | null;
 }
 
-/** Image pixels per point when a capture does not say: the editor window's own density. */
 export function fallbackScale(): number {
   const ratio = typeof window === "undefined" ? 1 : window.devicePixelRatio;
   return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
 }
 
-/** The output ratio (width / height) an aspect asks for, or null to pad evenly. */
 export function aspectRatio(aspect: BackdropAspect | undefined): number | null {
   return BACKDROP_ASPECTS.find((entry) => entry.aspect === aspect)?.ratio ?? null;
 }
 
-/** How many rows (top, bottom) and columns (left, right) of plain border a capture has on each side. */
 export interface PlainBorders {
   top: number;
   right: number;
@@ -111,21 +90,10 @@ export interface PlainBorders {
   left: number;
 }
 
-/** No plain border on any side: what a capture that cannot be measured balances as. */
 export const NO_BORDERS: PlainBorders = { top: 0, right: 0, bottom: 0, left: 0 };
 
-/** How far (0–255) each channel of a plain border's pixel may be from its edge's colour. */
 export const PLAIN_TOLERANCE = 8;
 
-/**
- * Counts the plain rows and columns on each side of `data`: a row or
- * column is plain when every pixel in it is within `PLAIN_TOLERANCE`, on
- * every channel, of the colour at the start of that edge. Rows are counted
- * first; columns are then measured only over the rows between the top and
- * bottom borders, so a band across the top does not hide a margin at the
- * side. A capture that is plain all over has no content to centre, so it
- * measures as `NO_BORDERS`.
- */
 export function plainBorders(data: ImageData): PlainBorders {
   const { width, height } = data;
   const px = data.data;
@@ -165,12 +133,6 @@ export function plainBorders(data: ImageData): PlainBorders {
   return { top, right, bottom, left };
 }
 
-/**
- * Measures the plain border of `area` of a capture image (its pixels only,
- * never the annotations) as it is exported: turned and mirrored by
- * `orientation`, so the sides match the output's. `size` is the whole
- * image's. Null when it cannot be read, such as without a 2D canvas.
- */
 export function measureBorders(
   image: CanvasImageSource,
   area: Rect,
@@ -188,7 +150,6 @@ export function measureBorders(
   }
 }
 
-/** The `area` of `image`, in whole pixels, on a canvas of its own; null without a 2D canvas. */
 function croppedCanvas(image: CanvasImageSource, area: Rect): HTMLCanvasElement | null {
   const width = Math.round(area.width);
   const height = Math.round(area.height);
@@ -201,13 +162,6 @@ function croppedCanvas(image: CanvasImageSource, area: Rect): HTMLCanvasElement 
   return canvas;
 }
 
-/**
- * The padding before and after the capture on one axis. Unbalanced, both
- * are `padding`. Balanced, the capture shifts so plain border plus padding
- * match on both sides, keeping the total; when the padding cannot absorb
- * the difference, the side with less border gets all of it and the other
- * none, so the output grows.
- */
 function axisGaps(padding: number, before: number, after: number, balance: boolean): [number, number] {
   if (!balance) return [padding, padding];
   const difference = after - before;
@@ -216,21 +170,6 @@ function axisGaps(padding: number, before: number, after: number, balance: boole
   return [lead, padding * 2 - lead];
 }
 
-/**
- * Lays a capture of `size` out on its backdrop: the output grows by the
- * padding on every side, then by more on one axis to reach the aspect
- * ratio, with the capture centred. A radius in points is turned into
- * pixels by `scale` (image pixels per point); an older radius in pixels
- * is used as it is. Without a backdrop the
- * capture is the output.
- *
- * With `balance` on and the capture's `borders` measured, the padding is
- * shared unevenly so the content inside the plain border is centred
- * instead (see `axisGaps`); the aspect ratio then pads evenly around that.
- *
- * The editor's preview and the export compose both lay out with this, so
- * they always agree.
- */
 export function backdropLayout(
   size: { width: number; height: number },
   backdrop: Backdrop | null | undefined,
@@ -238,7 +177,6 @@ export function backdropLayout(
   borders?: PlainBorders | null,
 ): BackdropLayout {
   if (!backdrop) return { width: size.width, height: size.height, x: 0, y: 0, radius: 0, shadow: null };
-  // Whole pixels, so the capture is not resampled.
   const padding = Math.max(0, Math.round(backdrop.padding));
   const balance = backdrop.balance === true && !!borders;
   const measured = borders ?? NO_BORDERS;
@@ -254,7 +192,6 @@ export function backdropLayout(
     else if (width / height > ratio) height = Math.round(width / ratio);
   }
   const shorter = Math.min(size.width, size.height);
-  // Older sidecars saved the radius in capture pixels; only points scale.
   const pixelsPerPoint = backdrop.radiusUnit === "pt" && Number.isFinite(scale) && scale > 0 ? scale : 1;
   return {
     width,
@@ -266,24 +203,16 @@ export function backdropLayout(
   };
 }
 
-/**
- * The shadow under the capture. At the default size and strength (and for
- * sidecars from before the sliders) this is the shadow backdrops always
- * had: a blur of 6% of the capture's shorter side, at least 12px, a third
- * of that down, at 35% black.
- */
 export function backdropShadow(backdrop: Backdrop, shorter: number): BackdropLayout["shadow"] {
   const strength = backdrop.shadowStrength ?? DEFAULT_SHADOW_STRENGTH;
   if (!backdrop.shadow || strength <= 0) return null;
   const size = backdrop.shadowSize ?? DEFAULT_SHADOW_SIZE;
-  // The shadow scales with the capture, and stays visible on small ones.
   const blur = Math.round((Math.max(12, shorter * 0.06) * size) / DEFAULT_SHADOW_SIZE);
   return { blur, offsetY: Math.round(blur / 3), opacity: Math.min(1, strength / 100) };
 }
 
 type PathContext = Pick<CanvasRenderingContext2D, "moveTo" | "lineTo" | "arcTo" | "closePath">;
 
-/** Adds a rounded rectangle to the current path; works on a canvas or Konva context. */
 export function roundedRectPath(ctx: PathContext, rect: Rect, radius: number): void {
   const { x, y, width, height } = rect;
   const r = Math.max(0, Math.min(radius, width / 2, height / 2));
@@ -299,17 +228,14 @@ export function roundedRectPath(ctx: PathContext, rect: Rect, radius: number): v
   ctx.closePath();
 }
 
-/** Evenly spaced gradient stops as Konva takes them: `[0, colour, ..., 1, colour]`. */
 export function gradientStops(colors: string[]): (number | string)[] {
   return colors.flatMap((color, i) => [colors.length > 1 ? i / (colors.length - 1) : 0, color]);
 }
 
-/** The start and end of a CSS-style linear gradient at `angle` degrees across a `width` × `height` box. */
 export function angleLine(angle: number, width: number, height: number): { start: Point; end: Point } {
   const radians = (angle * Math.PI) / 180;
   const dx = Math.sin(radians);
   const dy = -Math.cos(radians);
-  // Long enough that the end colours reach the corners, as in CSS.
   const half = (Math.abs(width * dx) + Math.abs(height * dy)) / 2;
   return {
     start: { x: width / 2 - dx * half, y: height / 2 - dy * half },
@@ -317,28 +243,15 @@ export function angleLine(angle: number, width: number, height: number): { start
   };
 }
 
-/**
- * One layer of a backdrop's fill, in output pixels from its top-left corner,
- * painted in order. Gradient stops are as Konva takes them.
- */
 export type PaintLayer =
   | { kind: "solid"; color: string }
   | { kind: "linear"; start: Point; end: Point; stops: (number | string)[] }
   | { kind: "radial"; center: Point; radius: number; stops: (number | string)[] }
-  /** The capture, covering the output, heavily blurred. */
   | { kind: "blurred" }
-  /** The picked image, covering the output. */
   | { kind: "image" };
 
-/** Shows under a blurred capture's soft edges, and in place of an image that cannot load. */
 export const BACKDROP_UNDERLAY = "#8a919c";
 
-/**
- * What a backdrop's fill paints over the whole output, as layers: a
- * gradient corner to corner for presets, a base colour with soft blobs
- * for meshes, nothing at all for transparent. Shared by the preview and
- * the export compose.
- */
 export function backdropPaint(backdrop: Backdrop, size: { width: number; height: number }): PaintLayer[] {
   const { width, height } = size;
   switch (backdrop.fill) {
@@ -363,7 +276,6 @@ export function backdropPaint(backdrop: Backdrop, size: { width: number; height:
           kind: "radial",
           center: { x: blob.x * width, y: blob.y * height },
           radius: blob.radius * reach,
-          // The blob fades out to its own colour, fully transparent.
           stops: [0, blob.color, 1, `${blob.color}00`],
         }),
       ),
@@ -374,11 +286,6 @@ export function backdropPaint(backdrop: Backdrop, size: { width: number; height:
   return [{ kind: "solid", color: colors[0] }];
 }
 
-/**
- * The part of `source` (a rectangle of an image) that fills `target`
- * the way CSS `background-size: cover` does: scaled to cover it, centred,
- * the overflow cut off.
- */
 export function coverCrop(source: Rect, target: { width: number; height: number }): Rect {
   const scale = Math.max(target.width / source.width, target.height / source.height);
   const width = target.width / scale;
@@ -386,16 +293,9 @@ export function coverCrop(source: Rect, target: { width: number; height: number 
   return { x: source.x + (source.width - width) / 2, y: source.y + (source.height - height) / 2, width, height };
 }
 
-/** The blurred capture is drawn this many pixels across its longer side, then stretched: the blur hides the low resolution. */
 export const BLURRED_SIZE = 320;
-/** The blur radius, as a share of the blurred image's longer side. */
 const BLUR_AMOUNT = 0.05;
 
-/**
- * How the blurred capture is drawn: `width` × `height` pixels with a blur
- * of `blur`, on a canvas `margin` larger on every side so the blur's soft
- * edges fall outside the part that is shown (`crop`).
- */
 export function blurredGeometry(size: { width: number; height: number }) {
   const shrink = Math.min(1, BLURRED_SIZE / Math.max(1, size.width, size.height));
   const width = Math.max(1, Math.round(size.width * shrink));
@@ -409,11 +309,6 @@ export function blurredGeometry(size: { width: number; height: number }) {
   };
 }
 
-/**
- * The capture (the `area` of `source`) blurred for a backdrop of `size`.
- * Draw `crop` of the canvas stretched over the whole output. Null when
- * there is no canvas to draw on.
- */
 export function blurredBackdrop(
   source: CanvasImageSource,
   area: Rect,
@@ -438,7 +333,6 @@ export function blurredBackdrop(
     ctx.drawImage(sharp, 0, 0);
     ctx.filter = "none";
   } else {
-    // No canvas filters here: shrinking hard and stretching back blurs too.
     const tiny = document.createElement("canvas");
     tiny.width = Math.max(1, Math.round(sharp.width / geometry.blur));
     tiny.height = Math.max(1, Math.round(sharp.height / geometry.blur));
@@ -452,11 +346,8 @@ export function blurredBackdrop(
   return { canvas, crop: geometry.crop };
 }
 
-/** What the blurred and image fills draw from. */
 export interface BackdropSources {
-  /** The capture and the area of it that is exported, for the blurred fill. */
   capture?: { image: CanvasImageSource; area: Rect } | null;
-  /** The picked image, once loaded, for the image fill. */
   image?: HTMLImageElement | null;
 }
 
@@ -465,7 +356,6 @@ type PaintContext = Pick<
   "fillStyle" | "fillRect" | "createLinearGradient" | "createRadialGradient" | "drawImage"
 >;
 
-/** Paints a backdrop's layers over a `size` output on a canvas. */
 export function paintBackdrop(ctx: PaintContext, layers: PaintLayer[], size: { width: number; height: number }, sources: BackdropSources): void {
   const addStops = (gradient: CanvasGradient, stops: (number | string)[]) => {
     for (let i = 0; i < stops.length; i += 2) gradient.addColorStop(stops[i] as number, stops[i + 1] as string);
@@ -505,42 +395,18 @@ export function paintBackdrop(ctx: PaintContext, layers: PaintLayer[], size: { w
   }
 }
 
-/** How to draw a backdrop: the capture's pixels per point, and what the blurred and image fills draw from. */
 export interface ComposeOptions extends BackdropSources {
   scale?: number;
-  /** The plain border of the exported capture, for a balanced backdrop. */
   borders?: PlainBorders | null;
-  /**
-   * The capture has see-through gaps (a zigzag or torn cut): its own pixels
-   * cast the shadow instead of an opaque plate, so the backdrop shows
-   * through the gaps.
-   */
   seeThrough?: boolean;
-  /**
-   * The source has clear parts (a canvas grown past the capture by added
-   * images): the shadow then follows its own alpha (see `shadowPlate`), so
-   * what nothing covers stays clear.
-   */
   clear?: boolean;
 }
 
-/**
- * Whether the exported `area` (on show) reaches past the capture of
- * `image`, so parts of it may be clear. Without added images past the
- * capture it never does, and the whole area is opaque.
- */
 export function reachesPast(area: Rect, image: { width: number; height: number }, orientation: Orientation = IDENTITY): boolean {
   const shown = displaySize(image, orientation);
   return area.x < 0 || area.y < 0 || area.x + area.width > shown.width || area.y + area.height > shown.height;
 }
 
-/**
- * A black silhouette of `source` (`size` pixels), rounded at its corners by
- * `radius`: black wherever the source has pixels, as see-through as they
- * are, and clear elsewhere. It casts the shadow under a canvas with clear
- * parts, so a transparent margin in an added image casts none. Null
- * without a 2D canvas.
- */
 export function shadowPlate(source: CanvasImageSource, size: { width: number; height: number }, radius: number): HTMLCanvasElement | null {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(size.width));
@@ -556,27 +422,16 @@ export function shadowPlate(source: CanvasImageSource, size: { width: number; he
   roundedRectPath(ctx, { x: 0, y: 0, width: size.width, height: size.height }, radius);
   ctx.clip();
   ctx.drawImage(source, 0, 0, size.width, size.height);
-  // Keeps the source's alpha, in black.
   ctx.globalCompositeOperation = "source-in";
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, size.width, size.height);
   return canvas;
 }
 
-/**
- * How far left the silhouette is drawn, its shadow offset back by as much:
- * past its own blurred shadow, so only the shadow shows and the
- * silhouette never darkens see-through pixels drawn over it.
- */
 export function shadowShift(width: number, blur: number): number {
   return Math.ceil(width + blur * 3 + 1);
 }
 
-/**
- * The part of `area` the blurred fill blurs: where it overlaps the capture
- * (`capture`, the capture's size in the same space), as the blur shows the
- * capture's colours only. The whole capture when they do not overlap.
- */
 export function blurArea(area: Rect, capture: { width: number; height: number }): Rect {
   const left = Math.max(0, area.x);
   const top = Math.max(0, area.y);
@@ -586,7 +441,6 @@ export function blurArea(area: Rect, capture: { width: number; height: number })
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** Draws the flattened capture on its backdrop: fill, shadow, then the capture with rounded corners. */
 export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, options: ComposeOptions = {}): HTMLCanvasElement {
   const layout = backdropLayout({ width: source.width, height: source.height }, backdrop, options.scale, options.borders);
   const canvas = document.createElement("canvas");
@@ -595,13 +449,11 @@ export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, o
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("could not draw the backdrop");
 
-  // Without the capture itself, the blurred fill blurs what is exported.
   const capture = options.capture ?? { image: source, area: { x: 0, y: 0, width: source.width, height: source.height } };
   paintBackdrop(ctx, backdropPaint(backdrop, layout), layout, { capture, image: options.image });
 
   const place = { x: layout.x, y: layout.y, width: source.width, height: source.height };
   if (layout.shadow && options.seeThrough) {
-    // The capture with its corners rounded, drawn once with the shadow it casts.
     const rounded = document.createElement("canvas");
     rounded.width = source.width;
     rounded.height = source.height;
@@ -622,7 +474,6 @@ export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, o
   }
   const plate = layout.shadow && options.clear ? shadowPlate(source, source, layout.radius) : null;
   if (layout.shadow && plate) {
-    // Only what has pixels casts the shadow, as see-through as it is: a solid plate would show through the clear parts.
     const shift = shadowShift(source.width, layout.shadow.blur);
     ctx.save();
     ctx.shadowColor = `rgba(0, 0, 0, ${layout.shadow.opacity})`;
@@ -632,7 +483,6 @@ export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, o
     ctx.drawImage(plate, layout.x - shift, layout.y);
     ctx.restore();
   } else if (layout.shadow) {
-    // An opaque plate the size of the capture casts the shadow; the capture covers it.
     ctx.save();
     ctx.shadowColor = `rgba(0, 0, 0, ${layout.shadow.opacity})`;
     ctx.shadowBlur = layout.shadow.blur;
@@ -652,10 +502,6 @@ export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, o
   return canvas;
 }
 
-/**
- * The output resized by `scale`. Shrinking halves at a time, so a big
- * reduction stays smooth rather than skipping pixels.
- */
 export function resample(source: HTMLCanvasElement, scale: number): HTMLCanvasElement {
   if (!Number.isFinite(scale) || scale <= 0 || scale === 1) return source;
   const target = scaledSize(source, scale);
@@ -681,7 +527,6 @@ function drawResized(source: HTMLCanvasElement, size: { width: number; height: n
   return canvas;
 }
 
-/** For formats without transparency (see `exportsOnWhite`): what is see-through becomes white, not black. */
 export function onWhite(source: HTMLCanvasElement): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = source.width;
@@ -694,20 +539,10 @@ export function onWhite(source: HTMLCanvasElement): HTMLCanvasElement {
   return canvas;
 }
 
-/** How to flatten: the backdrop's options, and the canvas when added images grow it. */
 export interface FlattenOptions extends Omit<ComposeOptions, "clear"> {
-  /** What is exported without a crop, in capture pixels (see `canvasBounds`); the capture by default. */
   canvas?: Rect;
 }
 
-/**
- * Renders the capture and its annotations (the content layer only, never
- * the selection handles) at capture resolution, cropped, turned and
- * mirrored as the layer shows it, then framed by the backdrop when there is
- * one, then resized by `scale`. Without a crop the whole canvas is
- * rendered; what no image covers stays transparent in a PNG, as a
- * transparent backdrop does.
- */
 export async function flatten(
   layer: Konva.Layer,
   doc: { crop?: Rect | null; backdrop?: Backdrop | null; rotation?: Orientation["rotation"]; flipX?: boolean; flipY?: boolean; scale?: number },

@@ -96,7 +96,6 @@ interface PickableWindow {
   box: Box;
 }
 
-/** Room each label needs, gap included; the widths are generous estimates. */
 const SIZE_LABEL: Size = { width: 130, height: 30 };
 const TITLE_LABEL: Size = { width: 320, height: 30 };
 
@@ -107,7 +106,6 @@ const HINTS: Record<OverlayIntent, string> = {
   scroll: "Drag an area or click a window, then press Enter to start scrolling. Esc cancels.",
   record: "Drag to choose the area to record, or click a window. Esc cancels.",
 };
-/** The Record overlay's hint for each source, before and after a pick. */
 const RECORD_HINTS: Record<RecordingSource, { open: string; held: string }> = {
   region: {
     open: "Drag to choose the area to record, or click a window.",
@@ -117,53 +115,28 @@ const RECORD_HINTS: Record<RecordingSource, { open: string; held: string }> = {
   screen: { open: "Click this display to record it.", held: "Press Record to record this display." },
 };
 const WINDOW_HINT = "Click a window to capture it. Esc cancels.";
-/** The size and ratio chip beside a recording's region, which has no button. */
 const SIZE_CHIP: Size = { width: 300, height: 46 };
-/** Half the setup toolbar's height, and room for the hint beside it, in CSS px. */
 const SETUP_HALF = 23;
 const SETUP_HINT_GAP = 10;
-/** The hint's height (`.overlay-hint`), in CSS px. */
 const HINT_HEIGHT = 50;
-/** How long Region's hint stays once the overlay is shown, in ms. */
 export const HINT_FADE_MS = 2000;
-/** How near Region's hint the pointer may come before it goes, in CSS px. */
 export const HINT_NEAR = 120;
-/** How near the edge the setup toolbar's centre may be dragged. */
 const SETUP_EDGE = 40;
-/** Scroll's guide's height until it has been measured, and its widest, in CSS px. */
 const SCROLL_GUIDE_HEIGHT = 360;
 const SCROLL_GUIDE_WIDTH = 440;
-/** Its padding and border across, outside that width. */
 const SCROLL_GUIDE_EDGES = 34;
-/** Scroll's guide's gap above the bottom edge (`.scroll-guide[data-edge="bottom"]`) and below the toolbar. */
 const SCROLL_GUIDE_BOTTOM = 24;
 const SCROLL_GUIDE_TOP_GAP = 8;
-/** How far in from the held area's left edge Image starts here sits, clear of the corner handle. */
 const SCROLL_START_INSET = 16;
-/**
- * The hovered window's rounded corners, in CSS px. Matches `.overlay-window`
- * and `.overlay-dim-corner`.
- */
 const WINDOW_RADIUS = 10;
 
-/** Room Capture & record's toolbar takes, gap included, in CSS px. */
 const TOOLBAR_ROOM = 58;
-/** The toolbar's gap from the bottom edge, when it moves there out of a selection's way. */
 const TOOLBAR_BOTTOM = 12;
-/**
- * Room Record's options take in the toolbar, in CSS px: Record lays the
- * toolbar out as a display this much narrower would, so its options shrink
- * to icons sooner.
- */
 const RECORD_ROOM = 434;
 
-/** What confirms each kind of selection: the main button's label, and the key tip's. */
-/** How often Record setup's microphone level is read, in ms. */
 const MIC_LEVEL_MS = 80;
 
-/** Counts this page's setup microphone starts, to name each one. */
 let setupStarts = 0;
-/** This page's name among the displays' pages, for its setup microphone starts. */
 const PAGE_ID = Math.random().toString(36).slice(2);
 
 const CONFIRM_LABELS: Record<OverlayIntent, string> = {
@@ -174,7 +147,6 @@ const CONFIRM_LABELS: Record<OverlayIntent, string> = {
   scroll: "Start scrolling",
 };
 
-/** What the main button's tooltip says once it can act. */
 const MAIN_USES: Record<OverlayIntent, string> = {
   capture: "Captures the selection.",
   text: "Reads the text in the selection and copies it.",
@@ -183,7 +155,6 @@ const MAIN_USES: Record<OverlayIntent, string> = {
   scroll: "Starts the scrolling capture.",
 };
 
-/** What the dimmed main button's tooltip asks for first. */
 const FIRST_STEPS: Record<OverlayIntent | "window", string> = {
   capture: "Drag an area or click a window first.",
   window: "Point at a window first.",
@@ -194,17 +165,12 @@ const FIRST_STEPS: Record<OverlayIntent | "window", string> = {
 };
 
 
-/**
- * An adjustable selection being changed: by a handle, or moved as a whole
- * from inside it. `box` is the selection when the pointer went down.
- */
 interface Grab {
   handle: Handle | "move";
   from: Point;
   box: Box;
 }
 
-/** Keys typed into a field are the field's, not the overlay's shortcuts. */
 function isField(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement;
 }
@@ -213,18 +179,15 @@ function toolIntent(tool: Tool): OverlayIntent {
   return tool === "text" || tool === "color" || tool === "record" || tool === "scroll" ? tool : "capture";
 }
 
-/** The toolbar mode another monitor's overlay chose, from its choice. */
 function toolOf(choice: OverlayChoice): Tool {
   if (choice.intent !== "capture") return choice.intent;
   return choice.mode === "window" ? "window" : "region";
 }
 
-/** The Timer only delays screenshots: Region, Window and Screen. */
 function isTimed(tool: Tool): boolean {
   return toolIntent(tool) === "capture";
 }
 
-/** The number key pressed, 1 to 9, from the top row or the keypad. */
 function digitOf(event: KeyboardEvent): number | null {
   const match = /^(?:Digit|Numpad)([1-9])$/.exec(event.code) ?? /^([1-9])$/.exec(event.key);
   return match ? Number(match[1]) : null;
@@ -238,32 +201,20 @@ function pointOf(event: MouseEvent): Point {
   return { x: event.clientX, y: event.clientY };
 }
 
-/** Turns the image bytes into a URL the <img> can show. */
 function toImageUrl(bytes: ArrayBuffer): string | null {
   if (typeof URL.createObjectURL !== "function") return null;
   return URL.createObjectURL(new Blob([bytes], { type: imageType(bytes) }));
 }
 
-/** The corners of a box, in the order `holeCorners` and `frameParts` give them. */
 const CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
 
 interface SelectionFrameProps {
   box: Box;
-  /** Left out for an adjustable selection, which has the size field instead. */
   label?: string;
   placement: LabelPlacement;
-  /** All-in-one's adjustable selection: a handle on each corner and edge. */
   handles?: boolean;
 }
 
-/**
- * The region being dragged: a border just outside it, a tick at each corner
- * and its size beside it.
- *
- * Every piece is placed by a transform. As one element the size of the
- * selection, the border was laid out and painted again, a layer that large,
- * on every pointer move.
- */
 function SelectionFrame({ box, label, placement, handles = false }: SelectionFrameProps) {
   const { edges, ticks } = frameParts(box);
   return (
@@ -302,13 +253,8 @@ function SelectionFrame({ box, label, placement, handles = false }: SelectionFra
   );
 }
 
-/** Room the size chip takes below a region, gap included, in CSS px. */
 const SIZE_CHIP_ROOM = 40;
 
-/**
- * Under the region's bottom-left corner, or inside it above that corner
- * when the region reaches the bottom of the screen.
- */
 function sizeChipTransform(box: Box, view: Size): string {
   const bottom = box.y + box.height;
   return bottom + SIZE_CHIP_ROOM > view.height
@@ -316,10 +262,6 @@ function sizeChipTransform(box: Box, view: Size): string {
     : `translate3d(${box.x}px, ${bottom + 8}px, 0)`;
 }
 
-/**
- * Capture & record's size chip: the held region's size in image pixels,
- * read-only, and its ratio as a menu (Free, 16:9, 4:3, 1:1).
- */
 function SizeChip({
   size,
   ratio,
@@ -365,7 +307,6 @@ function SizeChip({
 }
 
 interface SizePanelProps {
-  /** The selection's size in image pixels. */
   size: Size;
   ratio: RatioId;
   transform: string;
@@ -373,12 +314,6 @@ interface SizePanelProps {
   onRatio: (ratio: RatioId) => void;
 }
 
-/**
- * Beside the Record overlay's adjustable region: its width and height in
- * image pixels, which take an exact size, and the ratio presets. Placed by
- * a transform, as it follows the selection. Also beside a recording's
- * region in Capture & record, whose toolbar shows these for screenshots.
- */
 function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) {
   return (
     <div
@@ -386,8 +321,6 @@ function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) 
       data-testid="overlay-size-panel"
       data-chip="true"
       style={{ transform }}
-      // A click on a button leaves the focus where it was, so Enter never
-      // presses it again; the fields take the focus as fields do.
       onMouseDown={(event) => {
         if ((event.target as HTMLElement).closest("button")) event.preventDefault();
       }}
@@ -399,110 +332,55 @@ function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) 
   );
 }
 
-/**
- * Shows one monitor, frozen, fullscreen. What a selection means depends on
- * the intent: "capture" drags a region or clicks a window, and a click on
- * bare desktop captures the whole display (window mode only clicks
- * windows), "text" only drags, and "color" picks the pixel under a
- * click. While dragging, Shift keeps the selection square and Space moves it.
- * Esc or right-click cancels.
- *
- * Opened by Capture & record, one toolbar at the top switches between those
- * modes in place, keys 1 to 7 pick them and 8 steps the Timer through off,
- * 3, 5 and 10 s. Screen captures every monitor as frozen the moment it is
- * picked. With the Timer on, the overlay closes on the selection and the
- * backend captures the same area live once the time is up. Tooltips on the
- * toolbar take the place of the hint line. Record stays in the same
- * toolbar: 1 to 3 pick what to record, its options fill the middle, 8 is
- * the countdown and the main button is a red Record. The Record overlay
- * opened on its own has a setup toolbar instead, with tooltips too.
- *
- * In Capture & record a released drag stays selected, with handles that
- * resize it and room inside to move it; the toolbar's middle section takes
- * an exact size in image pixels and ratio presets, and Enter or the main
- * button confirms. In Window, Enter captures the window under the pointer;
- * in Colour, the pixel under it. Over the toolbar the pointer stands for
- * where it last rested, so the main button acts on that. The last region starts out selected when
- * it was on this monitor, and a drag elsewhere replaces it.
- *
- * The page is usually loaded ahead of time in a hidden spare window, and
- * draws nothing until a selection starts on it.
- */
 function RegionOverlay() {
   const [info, setInfo] = useState<OverlayInfo | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
-  // The frozen image decoded with non-zero dimensions, ready to paint on screen.
   const [imagePainted, setImagePainted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [pointer, setPointer] = useState<Point | null>(null);
-  // Where the pointer rested, which it stands for while over a toolbar.
   const trail = useRef(EMPTY_TRAIL);
   const [square, setSquare] = useState(false);
   const [moving, setMoving] = useState(false);
-  // A hidden window was shown once the frozen image was painted.
   const [revealed, setRevealed] = useState(false);
-  // The window may be given its size after the page has loaded.
   const [, resized] = useReducer((count: number) => count + 1, 0);
   const done = useRef(false);
-  // Tab in a bare Region capture switched this overlay to the toolbar.
   const [toolbarShown, setToolbarShown] = useState(false);
-  // With Show a tick on: what the toolbar says was done, until the overlay closes.
   const [doneText, setDoneText] = useState<string | null>(null);
-  // Record setup's microphone level, while it is listened to.
   const [micLevel, setMicLevel] = useState<number | null>(null);
-  // The pointer is over a toolbar, a chip or their popovers.
   const [overBar, setOverBar] = useState(false);
   const reported = useRef(false);
   const madeOpaque = useRef(false);
-  // All-in-one's toolbar: the mode picked, and the Timer in seconds.
   const [tool, setTool] = useState<Tool>("region");
   const [timer, setTimer] = useState(0);
-  // Scroll's setup: Grab-it scrolls unless the user chose Me, now or last time.
   const [scrollByHand, setScrollByHand] = useState(false);
-  // Where Scroll's guide panel is drawn, so Image starts here stays clear of it.
   const guideWrap = useRef<HTMLDivElement>(null);
   const [guideBand, setGuideBand] = useState<Blocker | null>(null);
-  // The edge the guide sits against. It moves only when a held area lies under it.
   const [guideEdge, setGuideEdge] = useState<GuideEdge>("bottom");
-  // Whether the pointer is on this display: as the page was opened until
-  // the pointer moves here or leaves. Only one display shows the guide.
   const [pointerOn, setPointerOn] = useState<boolean | null>(null);
-  // The area held last is on another display, which shows the guide.
   const [heldElsewhere, setHeldElsewhere] = useState(false);
-  // The area this overlay last told the backend it holds, or null.
   const toldHeld = useRef<string | null>(null);
   const toolbar = useRef<HTMLDivElement>(null);
-  // Each mode's global shortcut, for the toolbar's tooltips.
-  // As the tray, hub and Library show them: only those registered, or the desktop's own on Wayland.
   const [hotkeys, setHotkeys] = useState<BindingLabels>({});
-  // The toolbar's copy of the loupe's colour, written as the loupe draws.
   const colourText = useRef<HTMLSpanElement>(null);
   const colourSwatch = useRef<HTMLSpanElement>(null);
-  // Written straight to the DOM, as the loupe writes its own, so a pointer
-  // move renders the overlay once.
   const showColour = useCallback((hex: string | null) => {
     const text = colourText.current;
     const swatch = colourSwatch.current;
     if (text) text.textContent = hex ?? "—";
     if (swatch) swatch.style.backgroundColor = hex ?? "transparent";
   }, []);
-  // All-in-one's adjustable selection. Undefined until the user changes it,
-  // so the last region (`info.lastRegion`) is shown at the current scale.
   const [picked, setPicked] = useState<Box | null | undefined>(undefined);
   const [grab, setGrab] = useState<Grab | null>(null);
   const [ratio, setRatio] = useState<RatioId>("free");
   const sizePanel = useRef<HTMLDivElement>(null);
-  // A recording's window or display picked, and where the Record overlay's
-  // setup toolbar's centre was dragged to (null until it is).
   const setup = useRef<HTMLDivElement>(null);
   const [windowPick, setWindowPick] = useState<PickableWindow | null>(null);
   const [screenPick, setScreenPick] = useState<boolean | undefined>(undefined);
   const [setupAt, setSetupAt] = useState<Point | null>(null);
   const [gripping, setGripping] = useState<{ from: Point; centre: Point } | null>(null);
 
-  /** Takes on a choice another monitor's toolbar made. */
   const follow = useEffectEvent((choice: OverlayChoice) => {
     setTool(toolOf(choice));
     setTimer(TIMER_STEPS.includes(choice.delaySeconds) ? choice.delaySeconds : 0);
@@ -516,9 +394,6 @@ function RegionOverlay() {
     let url: string | null = null;
     let unlisten: (() => void) | null = null;
 
-    // Asks for the selection on this window. A spare has none until the
-    // backend says one has started, so this runs once on load and again on
-    // that event, whichever finds the selection first.
     function start() {
       benchMark("start");
       overlayInfo()
@@ -527,10 +402,8 @@ function RegionOverlay() {
           started = true;
           benchMark("info");
           setInfo(loaded);
-          // The Who scrolls? card picked last time.
           setScrollByHand(loaded.scrollByHand === true);
           setHeldElsewhere(loaded.heldElsewhere === true);
-          // Another monitor's toolbar may have chosen before this page loaded.
           if (loaded.allInOne && loaded.choice) follow(loaded.choice);
           return overlayImage().then((bytes) => {
             benchMark("bytes");
@@ -544,15 +417,12 @@ function RegionOverlay() {
         });
     }
 
-    // Listening before the first ask, so a selection that starts in
-    // between is not missed.
     onOverlayStart(start)
       .then((stop) => {
         if (cancelled) stop();
         else unlisten = stop;
       })
       .catch(() => {
-        // Without events, a window made for a selection still finds it.
       })
       .finally(start);
     return () => {
@@ -562,7 +432,6 @@ function RegionOverlay() {
     };
   }, []);
 
-  // Tab in a bare Region capture shows the toolbar too, with its shortcuts.
   const loadsHotkeys = info?.allInOne === true || toolbarShown;
   useEffect(() => {
     if (!loadsHotkeys) return;
@@ -572,7 +441,6 @@ function RegionOverlay() {
         if (!cancelled) setHotkeys(labels ?? {});
       })
       .catch(() => {
-        // The tooltips leave the global shortcuts out.
       });
     return () => {
       cancelled = true;
@@ -584,7 +452,6 @@ function RegionOverlay() {
     return () => window.removeEventListener("resize", resized);
   }, []);
 
-  // A see-through window is on screen from the start, ahead of its image.
   const instant = isInstantOverlay();
   const windows = isWindowsOverlay();
   const [hasRevealListener, setHasRevealListener] = useState<boolean | null>(null);
@@ -606,10 +473,6 @@ function RegionOverlay() {
       unlisten?.();
     };
   }, [windows]);
-  // A hidden window waits for its decoded image, except on Windows, where
-  // the frozen screen is already on show under this see-through page. An
-  // error is reported too, or it would never be seen. Windows tints the
-  // overlays after all are shown.
   const readyToShow =
     (info !== null && (image !== null || instant || windows)) || error !== null;
   useEffect(() => {
@@ -621,7 +484,6 @@ function RegionOverlay() {
         if (!hasRevealListener) setRevealed(true);
       });
   }, [hasRevealListener, readyToShow, windows]);
-  // On screen with a selection to draw; until then nothing is dimmed.
   const shown = revealed || (instant && info !== null);
 
   useEffect(() => {
@@ -629,7 +491,6 @@ function RegionOverlay() {
       if (event.key === "Escape") {
         if (done.current) return;
         event.preventDefault();
-        // The first Esc leaves the toolbar; the next one cancels.
         const target = event.target;
         if (target instanceof HTMLElement && target.closest('[data-testid="overlay-toolbar"]')) {
           target.blur();
@@ -638,8 +499,6 @@ function RegionOverlay() {
         done.current = true;
         void cancelOverlay();
       } else if (event.key === "Shift") {
-        // Tracked here as well as on mouse events so the selection snaps to a
-        // square the moment Shift goes down, before the cursor moves again.
         setSquare(true);
       } else if ((event.code === "Space" || event.key === " ") && !isField(event.target) && !(event.target instanceof HTMLButtonElement)) {
         event.preventDefault();
@@ -650,13 +509,7 @@ function RegionOverlay() {
       if (event.key === "Shift") setSquare(false);
       else if (event.code === "Space" || event.key === " ") setMoving(false);
     }
-    // On macOS the focus follows the pointer from display to display
-    // (`follow_pointer`), so it arrives with the pointer even before it
-    // moves. Elsewhere each overlay takes the focus as it is shown.
     const focusFollowsPointer = isInstantOverlay();
-    // A key released while another window has focus never reports its keyup.
-    // Another display's overlay takes the focus as the pointer moves onto it,
-    // so the crosshair and loupe go until the pointer comes back.
     function onBlur() {
       setSquare(false);
       setMoving(false);
@@ -683,10 +536,6 @@ function RegionOverlay() {
   const { width: viewWidth, height: viewHeight } = viewport();
   const view = useMemo(() => ({ width: viewWidth, height: viewHeight }), [viewWidth, viewHeight]);
 
-  // macOS (`#/overlay?instant`): the window starts see-through so it can
-  // appear ahead of its frozen image. Wait two animation frames after the
-  // decoded image commits so WebKit has composited it to the screen before
-  // switching the NSWindow to opaque (avoiding a black flash).
   useEffect(() => {
     if (!instant || !imagePainted || error !== null || madeOpaque.current) return;
     let second: number | null = null;
@@ -704,8 +553,6 @@ function RegionOverlay() {
     };
   }, [error, imagePainted, instant]);
 
-  // The overlay bench (`#/overlay?bench`): once the image is painted, replay
-  // a hover and a drag. Off, `setupBench` resolves false having called nothing.
   const root = useRef<HTMLDivElement>(null);
   const benched = useRef(false);
   useEffect(() => {
@@ -721,45 +568,29 @@ function RegionOverlay() {
     });
   }, [image]);
 
-  // Tab in a bare Region capture shows the toolbar on this overlay too.
   const allInOne = info?.allInOne === true || toolbarShown;
   const intent = allInOne ? toolIntent(tool) : (info?.intent ?? "capture");
   const accessibility = useAccessibility(intent === "scroll");
   const scrollManual = scrollByHand || accessibility === false;
 
-  /**
-   * Who scrolls, chosen in the guide, shared with every monitor's overlay
-   * and remembered for the next capture. Only a card the user picks is
-   * remembered, never the fallback to Me while Accessibility is off.
-   */
   function chooseWhoScrolls(byHand: boolean) {
     setScrollByHand(byHand);
     share(tool, timer, byHand);
     rememberScrollByHand(byHand).catch(() => {
-      // The next capture starts with the card picked before.
     });
   }
-  // Read as the toolbar opens, so switching to Record does not wait on it.
   const recording = useRecordingOptions(intent === "record", allInOne);
-  // What a recording records: the source used last, until another is picked.
   const source: RecordingSource | null =
     intent === "record" ? (recording.recording?.source ?? "region") : null;
-  // Only screenshots can be of a window; text and colour ignore window mode.
   const windowMode =
     (intent === "capture" && (allInOne ? tool === "window" : info?.mode === "window")) ||
     source === "window";
   const screenSource = source === "screen";
-  // A recording picks its area exactly as a screenshot does.
   const picksArea = intent === "capture" || intent === "record" || intent === "scroll";
   const canDrag = intent === "text" || (picksArea && !windowMode && !screenSource);
   const canPickWindow = picksArea && !screenSource;
-  // A screenshot of a region from its own shortcut, toolbar shown or not
-  // (by Tab or by Settings): a click on bare desktop captures this display,
-  // and the hint fades.
   const regionCapture =
     intent === "capture" && info !== null && (!info.allInOne || info.regionShortcut) && !windowMode;
-  // Region's hint has gone for good: 2 s after the overlay is shown, or once
-  // the pointer came near it. Only an error brings it back.
   const [hintGone, setHintGone] = useState(false);
   const hint = useRef<HTMLDivElement>(null);
   const hintRect = useRef<Box | null>(null);
@@ -777,19 +608,13 @@ function RegionOverlay() {
     return info.windows.map((win) => ({ window: win, box: monitorToCss(win, monitor, size) }));
   }, [info, view.width, view.height]);
 
-  // Image pixels per CSS pixel, the same ratio the backend crops with. The
-  // image's width is known before the image has loaded; without either
-  // there is nothing to measure, so sizes read in CSS px.
   const imageWidth = image?.naturalWidth || info?.imageWidth || 0;
   const scale = imageWidth > 0 && view.width > 0 ? imageWidth / view.width : 1;
 
-  // All-in-one keeps a dragged region selected until it is confirmed.
-  // So is a recording's area, which waits to be set up and started.
   const adjustable = (allInOne || intent === "record") && canDrag;
   const ratioValue = adjustable ? (RATIOS.find((each) => each.id === ratio)?.value ?? null) : null;
   const preset = allInOne && info?.lastRegion ? fromImagePixels(info.lastRegion, scale) : null;
   const fullView: Box = { x: 0, y: 0, width: view.width, height: view.height };
-  // Screen starts picked on the display the pointer is on.
   const screenPicked = screenPick ?? info?.pointerHere !== false;
   const held =
     source === "screen"
@@ -804,9 +629,6 @@ function RegionOverlay() {
             : picked
           : null;
 
-  // Tells the other displays when this one holds a new area or lets it go,
-  // once a move or resize is let go.
-  // Its edges in image pixels, as `capture::css_to_image_rect` captures them.
   const heldKey = held
     ? [
         Math.floor(held.x * scale),
@@ -820,27 +642,19 @@ function RegionOverlay() {
     if (!reportsHold || heldKey === toldHeld.current) return;
     toldHeld.current = heldKey;
     holdOverlay(heldKey !== null).catch(() => {
-      // Then the other displays keep their own guide.
     });
   }, [heldKey, reportsHold]);
 
   const selection = drag && canDrag ? dragBox(drag, square, view, ratioValue) : null;
   const dragging = selection !== null && isDrag(selection);
-  // A held selection being resized or moved follows the pointer as a drag does.
   const grabbing = grab !== null && held !== null;
   const active = dragging || grabbing;
   const framed = dragging ? selection : held;
   const hovered =
     canPickWindow && !dragging && !held && pointer ? topmostAt(pickable, pointer) : undefined;
-  // In Region, the pointer over bare desktop, where a click captures the
-  // whole display: the tint clears from it and its edge is outlined.
   const overDesktop =
     regionCapture && canPickWindow && pointer !== null && !hovered && !framed && !drag && !overBar;
-  // What a click captures shows as it is: a hovered window is cut out of
-  // the tint, rounded like the windows, as a selection is.
   const highlight = framed ?? hovered?.box ?? null;
-  // On Windows the scaled WebView can clip stretched tint pieces at its
-  // logical size. Cut the selection out of a viewport-sized background.
   const dimPath = windows && highlight ? cutoutPath(highlight, view, framed ? 0 : WINDOW_RADIUS) : undefined;
 
   function cancel() {
@@ -849,29 +663,21 @@ function RegionOverlay() {
     void cancelOverlay();
   }
 
-  /** The scrolling capture guide's docs link: cancels, then opens the page. */
   function openDocs() {
     if (done.current) return;
     done.current = true;
     openScrollDocs().catch(() => cancelOverlay());
   }
 
-  /** What All-in-one's toolbar chose, sent with a selection made in `mode`. */
   function toolbarChoice(mode: OverlayChoice["mode"]): OverlayChoice {
     return {
       intent,
       mode,
       delaySeconds: isTimed(tool) ? timer : 0,
-      // What the guide shows: by hand when chosen or when Grab-it may not scroll.
       ...(intent === "scroll" ? { scrollByHand: scrollManual } : {}),
     };
   }
 
-  /**
-   * Shares a new mode or Timer with every other monitor's overlay, so the
-   * selection finishes the same whichever monitor it is made on. The Timer
-   * is sent as set, even while a mode that ignores it is picked.
-   */
   function share(nextTool: Tool, seconds: number, byHand: boolean = scrollByHand) {
     const choice: OverlayChoice = {
       intent: toolIntent(nextTool),
@@ -880,19 +686,14 @@ function RegionOverlay() {
       scrollByHand: byHand,
     };
     chooseOverlay(choice).catch(() => {
-      // This monitor still finishes with its own choice.
     });
   }
 
   function finish(picked: Selection) {
     if (done.current) return;
     done.current = true;
-    // Recording uses region geometry for each target.
     const mode =
       picked.kind === "screen" ? "screen" : windowMode && intent !== "record" ? "window" : "region";
-    // The backend copies and saves at once, then keeps the overlay up for
-    // the tick (`TICK_HOLD` in overlay.rs) before it closes it. A timed
-    // capture, a recording or a scroll has nothing done yet to tick.
     const tick = allInOne && info?.toolbarTick === true && !(intent === "capture" && timer > 0) ? tickText(picked) : null;
     if (tick) setDoneText(tick);
     finishOverlay(picked, allInOne ? toolbarChoice(mode) : undefined).catch((err: unknown) => {
@@ -902,13 +703,10 @@ function RegionOverlay() {
     });
   }
 
-  /** What the toolbar's tick says was done with `picked`, or null for no tick. */
   function tickText(picked: Selection): string | null {
     if (intent === "color") return `Copied ${colourText.current?.textContent ?? ""}`.trim();
-    // The text is read after the overlay goes; the copy follows then.
     if (intent === "text") return "Reading the text to copy";
     if (intent !== "capture") return null;
-    // Only a screenshot follows Copy to clipboard; it is always saved.
     const copies = info?.copyToClipboard !== false;
     if (picked.kind === "screen") return copies ? "Copied every screen · Saved" : "Saved every screen";
     if (picked.kind === "window") return copies ? "Copied the window · Saved" : "Saved the window";
@@ -916,21 +714,17 @@ function RegionOverlay() {
   }
 
   function chooseTool(chosen: Tool) {
-    // Record again goes back to screenshots of what it was recording.
     const next: Tool = chosen === "record" && tool === "record" ? (source === "window" ? "window" : "region") : chosen;
     if (next === "screen") {
-      // Nothing to select: every monitor, as frozen.
       finish({ kind: "screen" });
       return;
     }
-    // A held selection stays for the next mode that drags one.
     setTool(next);
     setDrag(null);
     share(next, timer);
     setGrab(null);
   }
 
-  /** Captures, reads or records the held selection: Enter or its button. */
   function confirmHeld() {
     if (!held || !isDrag(held)) return;
     finish({
@@ -941,8 +735,6 @@ function RegionOverlay() {
     });
   }
 
-  // What Enter or the main button acts on: the window or pixel under the
-  // pointer in Window and Colour, else the held selection.
   const pointsAtWindow = allInOne && intent === "capture" && windowMode;
   const ready =
     intent === "color"
@@ -951,7 +743,6 @@ function RegionOverlay() {
         ? hovered !== undefined
         : held !== null && isDrag(held);
 
-  /** The main button, or Enter: whatever the mode does with what is ready. */
   function confirmMain() {
     if (intent === "color") {
       if (pointer) finish({ kind: "point", x: pointer.x, y: pointer.y, viewportWidth: view.width });
@@ -964,10 +755,8 @@ function RegionOverlay() {
     confirmHeld();
   }
 
-  /** The held selection at an exact size in image pixels, its corner kept. */
   function applySize(size: Size) {
     if (!held) return;
-    // A typed size has a shape of its own.
     setRatio("free");
     const corner = { x: Math.round(held.x * scale), y: Math.round(held.y * scale) };
     const image = { width: Math.round(view.width * scale), height: Math.round(view.height * scale) };
@@ -981,7 +770,6 @@ function RegionOverlay() {
     if (held && value) setPicked(snapToImage(withRatio(held, value, view), scale));
   }
 
-  /** Records from another source, saved so the next Record opens on it. */
   function chooseSource(next: RecordingSource) {
     const current = recording.recording;
     setDrag(null);
@@ -989,7 +777,6 @@ function RegionOverlay() {
     if (current && current.source !== next) recording.save({ ...current, source: next });
   }
 
-  /** Record's countdown, one step on, saved for the next recording too. */
   function stepCountdown() {
     const current = recording.recording;
     if (current) recording.save({ ...current, countdown: nextCountdown(current.countdown) });
@@ -1006,10 +793,6 @@ function RegionOverlay() {
     share(tool, seconds);
   }
 
-  // Another monitor's toolbar changed: follow it, without sharing it back.
-  // Listening from the start, not once the info says All-in-one, so a
-  // choice made while this page loads is not missed; only All-in-one
-  // selections send it.
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
@@ -1019,7 +802,6 @@ function RegionOverlay() {
         else unlisten = stop;
       })
       .catch(() => {
-        // Then each monitor keeps its own choice.
       });
     return () => {
       cancelled = true;
@@ -1027,8 +809,6 @@ function RegionOverlay() {
     };
   }, []);
 
-  // An area was held or let go on any display: only the display holding
-  // the area held last shows Scroll's guide.
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
@@ -1038,7 +818,6 @@ function RegionOverlay() {
           if (!cancelled) setHeldElsewhere(elsewhere);
         })
         .catch(() => {
-          // Then this display keeps what it knew.
         });
     })
       .then((stop) => {
@@ -1046,7 +825,6 @@ function RegionOverlay() {
         else unlisten = stop;
       })
       .catch(() => {
-        // Then each display decides for itself.
       });
     return () => {
       cancelled = true;
@@ -1055,8 +833,6 @@ function RegionOverlay() {
   }, []);
 
   const onToolKey = useEffectEvent((event: KeyboardEvent) => {
-    // Tab in a bare Region capture: this overlay takes the toolbar, on
-    // Capture → Region, keeping what is held.
     if (
       event.key === "Tab" &&
       !allInOne &&
@@ -1070,18 +846,15 @@ function RegionOverlay() {
       setTool("region");
       setToolbarShown(true);
       showOverlayToolbar().catch(() => {
-        // Then the toolbar's choices other than Region are not honoured.
       });
       return;
     }
-    // All-in-one's keys, and Enter and the sources' keys for a recording.
     const recordKeys = intent === "record";
     if (!(allInOne || adjustable || recordKeys) || event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
       return;
     }
     if (isField(event.target)) return;
     if (event.key === "Enter") {
-      // A focused button takes its own Enter.
       if (event.target instanceof HTMLButtonElement) return;
       if (held) {
         event.preventDefault();
@@ -1103,7 +876,6 @@ function RegionOverlay() {
     const digit = digitOf(event);
     if (digit === null || digit > TIMER_KEY) return;
     event.preventDefault();
-    // In Record, 1 to 3 pick what to record.
     if (intent === "record" && digit <= SOURCES.length) chooseSource(SOURCES[digit - 1].source);
     else if (digit === TIMER_KEY) stepTimer();
     else chooseTool(TOOLS[digit - 1].tool);
@@ -1114,10 +886,6 @@ function RegionOverlay() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  /**
-   * The toolbar and the size field take their own clicks; they never start
-   * or end a selection.
-   */
   function onToolbar(event: MouseEvent): boolean {
     const target = event.target as Node;
     return (
@@ -1133,10 +901,8 @@ function RegionOverlay() {
     const point = pointOf(event);
     setPointer(point);
     setSquare(event.shiftKey);
-    // A recording's window or display is picked on release.
     if (source === "window" || source === "screen") return;
     if (held) {
-      // On a handle it resizes, inside it moves; anywhere else starts anew.
       const handle = (event.target as HTMLElement).dataset?.handle as Handle | undefined;
       if (handle || contains(held, point)) {
         setGrab({ handle: handle ?? "move", from: point, box: held });
@@ -1146,15 +912,10 @@ function RegionOverlay() {
     setDrag({ anchor: point, head: point });
   }
 
-  /** The held selection as `grab` leaves it with the pointer at `point`. */
   function grabbed(current: Grab, point: Point, shift: boolean): Box {
     const delta = { x: point.x - current.from.x, y: point.y - current.from.y };
-    // A click that moves nothing leaves the area as it was.
     if (delta.x === 0 && delta.y === 0) return current.box;
     if (current.handle === "move") {
-      // Moved by whole image pixels, so a box on the pixel grid (a typed
-      // size, the last region) stays on it and keeps its exact size at any
-      // scale. Towards zero, so the clamped move still stays on screen.
       const clamped = clampedDelta(current.box, delta, view);
       const whole = (value: number) => Math.trunc(value * scale) / scale;
       return translate(current.box, { x: whole(clamped.x), y: whole(clamped.y) });
@@ -1166,11 +927,7 @@ function RegionOverlay() {
   }
 
   function onMouseMove(event: MouseEvent) {
-    // Over a toolbar the pointer stands for where it last rested, so the
-    // main button acts on the window or pixel pointed at, not on what lies
-    // under the toolbar or what the pointer crossed on its way there.
     if (!drag && !grab && !gripping && onToolbar(event)) {
-      // The loupe and crosshair go while the pointer is on the toolbar.
       setPointerOn(true);
       setOverBar(true);
       trail.current = reachedToolbar(trail.current, event.timeStamp);
@@ -1195,22 +952,12 @@ function RegionOverlay() {
         setDrag(advanceDrag(drag, pointer ?? point, point, options));
       }
       setPointer(point);
-      // The event knows best: Shift may have changed while we were not focused.
       setSquare(event.shiftKey);
     };
-    // Drawn before this event returns. React would otherwise render a pointer
-    // move in a task of its own, and a frame that goes out in between shows
-    // the selection where the pointer was a move ago. The bench's `lazy`
-    // switch leaves it to React, to cost the difference.
     if (benchSwitch("lazy")) follow();
     else flushSync(follow);
   }
 
-  /**
-   * The pointer left for another display: its crosshair, loupe and window
-   * highlight go with it rather than stay at the edge. A drag keeps them,
-   * as its moves still arrive here.
-   */
   function onMouseLeave() {
     if (drag || grab || gripping) return;
     setPointer(null);
@@ -1224,16 +971,12 @@ function RegionOverlay() {
       const centre = gripped(gripping, pointOf(event));
       setSetupAt(centre);
       setGripping(null);
-      // The recording toolbar opens where this one was left, and so does the next.
       rememberSetupSpot(centre).catch(() => {
-        // It still opens at the spot saved before.
       });
       return;
     }
-    // A click on a toolbar picks nothing; a grab released over one still ends below.
     if ((source === "window" || source === "screen") && onToolbar(event)) return;
     if (source === "window") {
-      // A click picks the window under it, or lets the picked one go.
       setDrag(null);
       const under = topmostAt(pickable, pointOf(event));
       const clipped = under ? clipToView(under.box, view) : null;
@@ -1265,23 +1008,19 @@ function RegionOverlay() {
       return;
     }
     if (canDrag && isDrag(box)) {
-      // All-in-one holds it for adjusting; elsewhere a drag captures at once.
       if (adjustable) setPicked(box);
       else finish({ kind: "region", rect: box, viewportWidth: view.width });
       return;
     }
     if (held) {
-      // A click away from the selection lets it go, and windows can be picked again.
       setPicked(null);
       return;
     }
     const under = canPickWindow ? topmostAt(pickable, end) : undefined;
     if (!under) {
-      // Bare desktop: the whole display, as frozen.
       if (regionCapture) finish({ kind: "region", rect: fullView, viewportWidth: view.width });
       return;
     }
-    // A recording holds the window's area, to be set up and started.
     if ((intent === "record" || intent === "scroll") && adjustable) {
       const clipped = clipToView(under.box, view);
       if (clipped) {
@@ -1292,7 +1031,6 @@ function RegionOverlay() {
     finish({ kind: "window", id: under.window.id });
   }
 
-  /** Where the setup toolbar's centre is with the pointer at `point`, kept on screen. */
   function gripped(current: { from: Point; centre: Point }, point: Point): Point {
     const clamp = (value: number, max: number) =>
       Math.min(Math.max(value, Math.min(SETUP_EDGE, max / 2)), Math.max(max - SETUP_EDGE, max / 2));
@@ -1302,7 +1040,6 @@ function RegionOverlay() {
     };
   }
 
-  // A drag is labelled with the size it will be captured at, in image pixels.
   const captured = dragging ? imageSize(selection, scale) : null;
   const label = captured
     ? `${captured.width} × ${captured.height}`
@@ -1318,13 +1055,8 @@ function RegionOverlay() {
 
   const top = hintTop(info?.topInset, view.height);
   const layout = toolbarLayout(view.width - (allInOne && intent === "record" ? RECORD_ROOM : 0));
-  // The selection's size and ratios sit in a chip under the region, in every
-  // mode that holds one; Record fills the toolbar's middle with its options.
   const sizeChip =
     !allInOne || intent === "record" ? source === "region" : intent === "capture" || intent === "text" || intent === "scroll";
-  // A held selection under the toolbar sends it to the bottom edge, if the
-  // selection leaves room there. In Scroll the toolbar and guide stay put
-  // while the area is resized or moved, and settle once it is let go.
   const placedBy = intent === "scroll" && grab ? grab.box : held;
   const toolbarEdge: "top" | "bottom" =
     allInOne &&
@@ -1333,9 +1065,6 @@ function RegionOverlay() {
     placedBy.y + placedBy.height <= view.height - TOOLBAR_BOTTOM - TOOLBAR_ROOM
       ? "bottom"
       : "top";
-  // Scroll's guide: under the toolbar, or above the bottom edge (and the
-  // toolbar, when it went there). It starts at the bottom and moves only
-  // when a held area lies under it.
   const guideTop = top + (allInOne && toolbarEdge === "top" ? TOOLBAR_ROOM : 0);
   const guideBottom = SCROLL_GUIDE_BOTTOM + (allInOne && toolbarEdge === "bottom" ? TOOLBAR_ROOM : 0);
   const guideHeight = guideBand ? guideBand.bottom - guideBand.top : SCROLL_GUIDE_HEIGHT;
@@ -1364,8 +1093,6 @@ function RegionOverlay() {
     info !== null &&
     !dragging &&
     showsGuide(held !== null, heldElsewhere, pointerOn ?? info.pointerHere !== false);
-  // Scroll's Image starts here: on the held area's top edge, or just inside
-  // it when the toolbar or the guide panel covers that edge.
   const startAt =
     intent === "scroll" && held
       ? startLabelY(held.y, held.x + SCROLL_START_INSET, [
@@ -1373,15 +1100,10 @@ function RegionOverlay() {
           ...(guideBand ? [guideBand] : []),
         ])
       : null;
-  // The Record overlay's setup toolbar: on the display the pointer is on
-  // (or with a pick of its own), centred where the recording toolbar opens.
-  // Capture & record shows Record in its own toolbar.
   const showSetup =
     info !== null && !allInOne && intent === "record" && (info.pointerHere !== false || held !== null);
   const setupCentre: Point = setupAt ?? info?.barCentre ?? { x: view.width / 2, y: top + SETUP_HALF };
 
-  // Record setup listens to the chosen microphone, so its button shows a
-  // level; only while setup is open, and never for a silent GIF.
   const settingsNow = recording.recording;
   const listensTo =
     intent === "record" && (allInOne || showSetup) && settingsNow && settingsNow.format !== "gif" && recordsMicrophone(settingsNow.audio)
@@ -1392,8 +1114,6 @@ function RegionOverlay() {
     if (listenKey === null) return;
     let stopped = false;
     let timer: number | undefined;
-    // This start's own name: a stop ends only it, never a newer start
-    // here or another display's.
     const owner = `${PAGE_ID}#${(setupStarts += 1)}`;
     const microphone = listenKey.slice(4) || null;
     startSetupLevel(microphone, owner)
@@ -1405,25 +1125,20 @@ function RegionOverlay() {
               if (!stopped) setMicLevel(level);
             })
             .catch(() => {
-              // Then the button shows no level.
             });
         }, MIC_LEVEL_MS);
       })
       .catch(() => {
-        // A microphone that cannot be read shows no level.
       });
     return () => {
       stopped = true;
       window.clearInterval(timer);
       setMicLevel(null);
-      // At once, so a start still on its way is dropped as it lands.
       stopSetupLevel(owner).catch(() => {
-        // Then it stops as the overlay closes.
       });
     };
   }, [listenKey]);
   const setupLow = setupCentre.y > view.height / 2;
-  // The hint (an error, there) goes under the setup toolbar, or over it in the lower half.
   const hintAt: { top: number; left?: number } = !showSetup
     ? { top: top + (allInOne ? TOOLBAR_ROOM : 0) }
     : {
@@ -1432,16 +1147,12 @@ function RegionOverlay() {
           : setupCentre.y + SETUP_HALF + SETUP_HINT_GAP,
         left: setupCentre.x,
       };
-  // The picked window's or display's name, with its size in image pixels.
   const nameTag =
     held && heldSize && source === "window" && windowPick
       ? `${windowPick.window.title || windowPick.window.appName} · ${heldSize.width} × ${heldSize.height}`
       : held && heldSize && source === "screen"
         ? `${info?.monitorName || "This display"} · ${heldSize.width} × ${heldSize.height}`
         : null;
-  // A toolbar explains itself in tooltips; the hint line stays for an
-  // error, for an overlay opened for one mode, and for a Record overlay's
-  // display that has no setup toolbar until it is clicked.
   const showHint = error !== null || (!allInOne && (intent !== "record" || !showSetup));
   const hintText =
     error ??
@@ -1450,12 +1161,8 @@ function RegionOverlay() {
       : windowMode
         ? WINDOW_HINT
         : HINTS[intent]);
-  // What the hint shows: a change of line or keys folds it to its new width.
   const hintMode = [hintText, allInOne, source, held !== null, canDrag].join("|");
 
-  // Cache the hint's bounding box whenever it appears, moves or finishes
-  // folding, avoiding forced layout reads on every pointer move while
-  // `fadesHint` is on.
   useLayoutEffect(() => {
     const element = hint.current;
     if (!fadesHint || !showHint || !element) {
@@ -1479,8 +1186,6 @@ function RegionOverlay() {
     };
   }, [fadesHint, showHint, hintMode, hintAt.top, hintAt.left, view.width, view.height]);
 
-  // Measured once laid out: the panel's height follows its text and its
-  // place follows the held area.
   useLayoutEffect(() => {
     const rect = guideWrap.current?.firstElementChild?.getBoundingClientRect();
     const next = rect && rect.height > 0 ? { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right } : null;
@@ -1545,7 +1250,6 @@ function RegionOverlay() {
           draggable={false}
           onLoad={(event) => {
             const img = event.currentTarget;
-            // Decode before asking the backend to show the window.
             benchMark("loaded");
             let decodedOk = true;
             const decoded = typeof img.decode === "function" ? img.decode() : Promise.resolve();
@@ -1564,10 +1268,7 @@ function RegionOverlay() {
         />
       )}
       {intent !== "color" && !overDesktop && (
-        // Colours have to be judged as they are, so the colour picker never dims.
         <div
-          // A hole that appears or goes does so at once; only a move from
-          // one window to the next glides.
           key={highlight ? "hole" : "whole"}
           className={windows || !highlight ? "overlay-dim overlay-dim-fill" : "overlay-dim"}
           data-testid="overlay-dim"
@@ -1696,7 +1397,6 @@ function RegionOverlay() {
           />
         </>
       )}
-      {/* On Windows the page is shown ahead of its image: no empty loupe meanwhile. */}
       {!windowMode &&
         !screenSource &&
         pointer &&
@@ -1803,7 +1503,6 @@ function RegionOverlay() {
           data-anchored={hintAt.left === undefined ? "false" : "true"}
           style={hintAt.left === undefined ? { top: hintAt.top } : { top: hintAt.top, left: hintAt.left }}
         >
-          {/* Its width eases from one line and set of keys to the next. */}
           <Fold mode={hintMode} className="overlay-hint-fold" testId="overlay-hint-fold">
             <p className="overlay-hint-text" role="status" data-error={error ? "true" : "false"} key={hintText}>
               {hintText}

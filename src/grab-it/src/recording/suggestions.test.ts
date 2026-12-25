@@ -13,7 +13,6 @@ const ids = () => {
 };
 const cut = (startMs: number, endMs: number, clipId = "own", source = OWN): CutProposal => ({ id: `${clipId}:${startMs}`, clipId, source, startMs, endMs, reason: "pause" });
 
-/** A pointer path at 10 fps: still at one point for `still` frames, moving for the rest. */
 function path(frames: number, still: [number, number]): CursorPath {
   const points: [number, number][] = [];
   for (let index = 0; index < frames; index++) {
@@ -65,7 +64,6 @@ describe("proposeCuts", () => {
   });
 
   it("cuts a pause the pointer rests through, padded only at its ends", () => {
-    // 15 s at 10 fps: still over the pauses at 2–4.5 s and 11–13 s, moving over the one at 6.5–9 s.
     const resting = (index: number) => (index >= 20 && index < 45) || (index >= 110 && index < 130);
     const points = Array.from({ length: 150 }, (_, index): [number, number] => (resting(index) ? [0.5, 0.5] : [(index % 2) * 0.5, 0.2]));
     const clips: Clip[] = [{ id: "own", source: OWN, startMs: 0, endMs: 15_000 }];
@@ -116,7 +114,6 @@ describe("proposeCuts", () => {
     ]);
     const highest = { ...INITIAL_TUNING, minCutMs: MIN_CUT_RANGE.max };
     expect(proposeCuts(whole, OWN, "microphone", pauses, null, highest).map((each) => [each.startMs, each.endMs])).toEqual([[4250, 9350]]);
-    // The bound is the cut after padding: 5.1 s of pause leaves a 4.1 s cut at the highest padding.
     const padded = { minCutMs: MIN_CUT_RANGE.max, padMs: PAD_RANGE.max };
     expect(proposeCuts(whole, OWN, "microphone", [{ startMs: 4000, endMs: 9100 }], null, padded)).toEqual([]);
   });
@@ -130,10 +127,8 @@ describe("proposeCuts", () => {
   it("still leaves at least MIN_CLIP_MS of a clip at the lowest padding and Minimum cut", () => {
     const tightest = { minCutMs: MIN_CUT_RANGE.min, padMs: PAD_RANGE.min };
     const spans = (pauses: { startMs: number; endMs: number }[]) => proposeCuts(whole, OWN, "microphone", pauses, null, tightest).map((each) => [each.startMs, each.endMs]);
-    // A cut may take a clip's very start or end...
     expect(spans([{ startMs: 0, endMs: 900 }])).toEqual([[0, 900]]);
     expect(spans([{ startMs: 11_400, endMs: 12_000 }])).toEqual([[11_400, 12_000]]);
-    // ...but never leave a sliver shorter than half a second before or after it.
     expect(spans([{ startMs: 300, endMs: 1200 }])).toEqual([]);
     expect(spans([{ startMs: 11_000, endMs: 11_700 }])).toEqual([]);
     expect(spans([{ startMs: 500, endMs: 1100 }])).toEqual([[500, 1100]]);

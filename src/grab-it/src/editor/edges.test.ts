@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EDGE_SCAN_SIZE, findEdges, orientEdges, type Pixels } from "./edges";
 
-/** Synthetic RGBA pixels, gray `shade(x, y)` everywhere. */
 function pixels(width: number, height: number, shade: (x: number, y: number) => number): Pixels {
   const data = new Uint8ClampedArray(width * height * 4);
   for (let y = 0; y < height; y += 1) {
@@ -14,11 +13,9 @@ function pixels(width: number, height: number, shade: (x: number, y: number) => 
   return { width, height, data };
 }
 
-/** A white capture with a dark panel over `[left, right) × [top, bottom)`. */
 const panel = (width: number, height: number, left: number, top: number, right: number, bottom: number) =>
   pixels(width, height, (x, y) => (x >= left && x < right && y >= top && y < bottom ? 30 : 250));
 
-/** A repeatable pseudo-random sequence in [0, 1). */
 function random(seed: number) {
   let state = seed;
   return () => {
@@ -42,12 +39,10 @@ describe("findEdges", () => {
   });
 
   it("ignores a line too short to be a border", () => {
-    // 20 of 100 rows (20%) step across the panel's sides.
     expect(findEdges(panel(100, 100, 20, 40, 60, 60)).x).toEqual([]);
   });
 
   it("keeps only the strongest of neighbouring lines", () => {
-    // A two-step edge: every row steps at x 10, only the top half at x 11.
     const soft = pixels(40, 40, (x, y) => (x < 10 ? 0 : x === 10 ? 200 : y < 20 ? 255 : 200));
     expect(findEdges(soft).x).toEqual([10]);
   });
@@ -80,7 +75,6 @@ describe("orientEdges", () => {
   });
 
   it("swaps vertical and horizontal lines for a quarter turn", () => {
-    // Turned right, the capture shows 300 wide: its top edge is on the right.
     expect(orientEdges(edges, size, { rotation: 90, flipX: false, flipY: false })).toEqual({ x: [220], y: [100] });
     expect(orientEdges(edges, size, { rotation: 270, flipX: false, flipY: false })).toEqual({ x: [80], y: [300] });
   });

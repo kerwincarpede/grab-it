@@ -1,43 +1,14 @@
-/**
- * Named video and audio tracks, which #199, #200 and #201 extend.
- *
- * The sidecar's `tracks` (edits `TRACKS_VERSION`) lists every track top first:
- * `{id, name, kind: "video" | "audio", locked?, clips}`. Video 1, the main
- * track, holds the joined sequence in order (clips with an optional `link`
- * and no `atMs`, and `{id, gapMs}` gaps); `tracks` replaces `clips` and
- * `trim`. Every other track places clips freely, `{id, source, startMs,
- * endMs, atMs, link?}`, never overlapping on one track. Video 1 and Audio 1
- * always exist.
- *
- * Clips sharing a `link` sit at the same timeline times and are moved,
- * trimmed, split, duplicated and deleted together. A recording's sound is
- * one clip on an audio track linked to its picture; video clips are silent.
- *
- * In memory the main sequence stays `RecordingEdits.clips` (see clips.ts),
- * so a `Timeline` is that sequence plus the tracks, whose Video 1 entry
- * keeps no clips of its own.
- *
- * Versions 1 to 4 load as Video 1 plus an Audio 1 clip linked to and
- * aligned with each main clip whose recording has sound. `tracks` is
- * written only when something differs from that: an extra track, an
- * unaligned or unlinked clip, a lock or a rename.
- */
 import { canRemove, clipLength, clipStarts, isClipSource, isGap, leaveGap, mergeGaps, newClipId, parseClips, sourceClips, withClips, type Clip } from "./clips";
 import { MIN_CLIP_MS, TRACKS_VERSION, versionForEdits, type RecordingEdits } from "./edits";
 
 export type TrackKind = "video" | "audio";
 
-/** A clip placed freely on a track other than Video 1. */
 export interface PlacedClip {
   id: string;
-  /** Its recording's reference within `recordings/`. */
   source: string;
-  /** The stretch kept, in its recording's time. */
   startMs: number;
   endMs: number;
-  /** Where it starts on the timeline. */
   atMs: number;
-  /** Clips sharing a link are edited together; absent when unlinked. */
   link?: string;
 }
 
@@ -45,13 +16,10 @@ export interface Track {
   id: string;
   name: string;
   kind: TrackKind;
-  /** Protects this track's clips from edits, including through links. */
   locked?: boolean;
-  /** Empty for Video 1, whose clips are the timeline's `main`. */
   clips: PlacedClip[];
 }
 
-/** The main sequence (Video 1's clips) and every track, top first. */
 export interface Timeline {
   main: Clip[];
   tracks: Track[];
@@ -60,7 +28,6 @@ export interface Timeline {
 export const MAIN_TRACK_ID = "video-1";
 export const FIRST_AUDIO_ID = "audio-1";
 
-/** The sidecar's first version with `tracks`, defined in edits.ts. */
 export { TRACKS_VERSION };
 
 const isNum = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -69,16 +36,9 @@ export const isMain = (track: Pick<Track, "id">) => track.id === MAIN_TRACK_ID;
 export const mainTrack = (timeline: Timeline) => timeline.tracks.find(isMain) as Track;
 export const placedEnd = (clip: PlacedClip) => clip.atMs + clipLength(clip);
 
-/** The link an Audio 1 clip loaded from a version 1 to 4 sidecar shares with main clip `id`. */
 export const defaultLink = (id: string) => `link-${id}`;
-/** The id of that Audio 1 clip. */
 export const defaultSoundId = (id: string) => `${id}-sound`;
 
-/**
- * The timeline older sidecars and a fresh recording load as: Video 1 and
- * Audio 1, which holds each main clip's sound (where `hasAudio`) linked
- * to it at the same time.
- */
 export function defaultTimeline(main: Clip[], hasAudio: (source: string) => boolean): Timeline {
   const starts = clipStarts(main);
   const linked: Clip[] = [];
@@ -103,16 +63,11 @@ export function defaultTimeline(main: Clip[], hasAudio: (source: string) => bool
   };
 }
 
-/**
- * The timeline `edits` hold: its `tracks` when saved (`TRACKS_VERSION`), else the
- * default for its sequence `main` (see `clipsOf`).
- */
 export function timelineOf(edits: RecordingEdits, main: Clip[], hasAudio: (source: string) => boolean): Timeline {
   if (edits.tracks && edits.tracks.length > 0) return withRequiredTracks({ main, tracks: edits.tracks });
   return defaultTimeline(main, hasAudio);
 }
 
-/** `timeline` with Video 1 and Audio 1 put back when missing. */
 function withRequiredTracks(timeline: Timeline): Timeline {
   let tracks = timeline.tracks;
   if (!tracks.some(isMain)) {
@@ -124,10 +79,6 @@ function withRequiredTracks(timeline: Timeline): Timeline {
   return tracks === timeline.tracks ? timeline : { ...timeline, tracks };
 }
 
-/**
- * `edits` holding `timeline`: as `withClips` writes the sequence when the
- * timeline is the default it loads as, else with `tracks` (`TRACKS_VERSION`).
- */
 export function withTimeline(edits: RecordingEdits, timeline: Timeline, own: string, ownDurationMs: number, hasAudio: (source: string) => boolean): RecordingEdits {
   if (!needsTracks(timeline, hasAudio)) {
     const main = timeline.main.map((clip) => {
@@ -142,7 +93,6 @@ export function withTimeline(edits: RecordingEdits, timeline: Timeline, own: str
   return { ...rest, clips: timeline.main, tracks: timeline.tracks, version: versionForEdits(timeline.main, rest.zooms, { tracks: timeline.tracks, captions: rest.captions }) };
 }
 
-/** Whether `timeline` differs from the default its sequence loads as, so it needs `tracks` saved. */
 export function needsTracks(timeline: Timeline, hasAudio: (source: string) => boolean): boolean {
   const plain = timeline.main.map((clip) => {
     const rest = { ...clip };
@@ -153,7 +103,6 @@ export function needsTracks(timeline: Timeline, hasAudio: (source: string) => bo
   return JSON.stringify(normalize(expected)) !== JSON.stringify(normalize(timeline));
 }
 
-/** Links renamed to the order they first appear in, so equal shapes compare equal. */
 function normalize(timeline: Timeline): unknown {
   const names = new Map<string, string>();
   const name = (link?: string) => {
@@ -173,12 +122,6 @@ function normalize(timeline: Timeline): unknown {
   };
 }
 
-/**
- * Reads the sidecar's `tracks` (`TRACKS_VERSION`): the main sequence and the
- * tracks. A track or clip that is not understood is dropped on its own,
- * and so is a clip overlapping one before it on its track or reusing an
- * id. Null when there is no Video 1 sequence to play.
- */
 export function parseTracks(value: unknown, version: RecordingEdits["version"]): Timeline | null {
   if (version < TRACKS_VERSION || !Array.isArray(value)) return null;
   const tracks: Track[] = [];
@@ -226,7 +169,6 @@ function parsePlaced(value: unknown, version: RecordingEdits["version"], ids: Se
 
 const overlaps = (a: PlacedClip, b: PlacedClip) => a.atMs < placedEnd(b) && b.atMs < placedEnd(a);
 
-/** The sidecar's `tracks`: Video 1 holds `main` as the sequence, gaps as `{id, gapMs}`. */
 export function serializeTracks(timeline: Timeline): unknown[] {
   return timeline.tracks.map((track) => ({
     id: track.id,
@@ -250,7 +192,6 @@ export function serializeTracks(timeline: Timeline): unknown[] {
   }));
 }
 
-/** Where a clip of the timeline sits: its track and its timeline span. */
 export interface ClipPlace {
   trackId: string;
   id: string;
@@ -259,7 +200,6 @@ export interface ClipPlace {
   link?: string;
 }
 
-/** Every clip (gaps left out) with its timeline span. */
 export function clipPlaces(timeline: Timeline): ClipPlace[] {
   const starts = clipStarts(timeline.main);
   const places: ClipPlace[] = [];
@@ -273,7 +213,6 @@ export function clipPlaces(timeline: Timeline): ClipPlace[] {
   return places;
 }
 
-/** Clip `id` and every clip linked to it. */
 export function linkedIds(timeline: Timeline, id: string): Set<string> {
   const places = clipPlaces(timeline);
   const link = places.find((place) => place.id === id)?.link;
@@ -282,13 +221,6 @@ export function linkedIds(timeline: Timeline, id: string): Set<string> {
   return ids;
 }
 
-/**
- * Gives the selected clips one new link. Linked clips sit at the same
- * timeline times: clips off Video 1 move to the start of the Video 1 clip
- * among them, or else of the earliest of them. Null when fewer than two
- * clips are selected, more than one is on Video 1, or that move would put
- * a clip over another.
- */
 export function linkClips(timeline: Timeline, ids: ReadonlySet<string>, link: string = `link-${newClipId()}`): Timeline | null {
   const found = clipPlaces(timeline).filter((place) => ids.has(place.id));
   if (found.length < 2) return null;
@@ -301,10 +233,8 @@ export function linkClips(timeline: Timeline, ids: ReadonlySet<string>, link: st
   return tracks.some(hasOverlap) ? null : { ...linked, tracks };
 }
 
-/** Whether two clips of `track` overlap. */
 const hasOverlap = (track: Track) => track.clips.some((clip, index) => index > 0 && overlaps(track.clips[index - 1], clip));
 
-/** Clears the links of the selected clips and of everything linked to them. */
 export function unlinkClips(timeline: Timeline, ids: ReadonlySet<string>): Timeline {
   const all = new Set<string>();
   for (const id of ids) for (const each of linkedIds(timeline, id)) all.add(each);
@@ -322,11 +252,6 @@ function mapClips(timeline: Timeline, ids: ReadonlySet<string>, change: <T exten
   };
 }
 
-/**
- * Puts each clip linked to a main clip at that clip's sequence time, after
- * the sequence changed. Null when that leaves two clips overlapping on a
- * track.
- */
 export function realign(timeline: Timeline): Timeline | null {
   const starts = clipStarts(timeline.main);
   const at = new Map<string, number>();
@@ -341,21 +266,11 @@ export function realign(timeline: Timeline): Timeline | null {
   return { ...timeline, tracks };
 }
 
-/** Why a move was refused. */
-/** How far before the timeline's end a moved clip starts at the latest. */
 export const END_MARGIN_MS = 100;
 
-/** Why an edit was refused; `overlap` when it would cut into sound not linked to the picture it removes. */
 export type Refusal = { refused: string; overlap?: true; locked?: true };
 export const isRefusal = <T extends object>(value: T | Refusal): value is Refusal => "refused" in value;
 
-/**
- * Moves clip `id` (not on Video 1) and its links by the same amount so it
- * starts at `atMs`, onto `toTrack` when given (of the same kind), and
- * with `endMs`, the timeline's end, kept starting `END_MARGIN_MS` before
- * it so it stays in sight. Refused when a link is on Video 1, a track is
- * locked, or a clip would overlap.
- */
 export function moveInTime(timeline: Timeline, id: string, atMs: number, toTrack?: string, endMs?: number): Timeline | Refusal {
   const places = clipPlaces(timeline);
   const place = places.find((each) => each.id === id);
@@ -380,7 +295,6 @@ export function moveInTime(timeline: Timeline, id: string, atMs: number, toTrack
   return { ...timeline, tracks };
 }
 
-/** Unlocked clips with room on both sides, unless an intersected partner is locked or too short. */
 function splittableIds(timeline: Timeline, at: number, only: string | undefined, minMs: number): Set<string> {
   const selected = only ? linkedIds(timeline, only) : null;
   const blockedLinks = new Set<string>();
@@ -393,17 +307,10 @@ function splittableIds(timeline: Timeline, at: number, only: string | undefined,
   return new Set(candidates.filter((place) => fits(place) && (!place.link || !blockedLinks.has(place.link))).map((place) => place.id));
 }
 
-/** Whether a Split at this time would cut any clips. */
 export function canSplitAt(timeline: Timeline, ms: number, only?: string): boolean {
   return splittableIds(timeline, Math.round(ms), only, MIN_CLIP_MS).size > 0;
 }
 
-/**
- * Splits at timeline time `ms`: with `only` set, that clip and its links;
- * otherwise every clip there on an unlocked track. Second parts take new
- * ids, and the second parts of one link group share a new link. Each part
- * keeps at least `minMs`; a clip that cannot is left whole with its links.
- */
 export function splitAt(timeline: Timeline, ms: number, only?: string, minMs: number = MIN_CLIP_MS, makeId: () => string = newClipId): Timeline {
   const at = Math.round(ms);
   const ids = splittableIds(timeline, at, only, minMs);
@@ -447,12 +354,6 @@ export function splitAt(timeline: Timeline, ms: number, only?: string, minMs: nu
   return { main, tracks };
 }
 
-/**
- * Removes timeline stretch `startMs`-`endMs` from every track and
- * shifts what follows back by its length (a ripple). Refused when it
- * overlaps a clip off Video 1 that is not linked to a main clip
- * the stretch also cuts, or would leave nothing that plays a recording.
- */
 export function cutSpan(timeline: Timeline, startMs: number, endMs: number, makeId: () => string = newClipId): Timeline | Refusal {
   const start = Math.round(startMs);
   const end = Math.round(endMs);
@@ -487,11 +388,6 @@ export function cutSpan(timeline: Timeline, startMs: number, endMs: number, make
   return { main, tracks };
 }
 
-/**
- * Ripple-deletes clip `id` and its links. A main clip's or gap's stretch
- * is cut from every track (see `cutSpan`); a clip off Video 1 with no
- * link there is removed and later clips on its own track close up.
- */
 export function rippleDelete(timeline: Timeline, id: string, makeId: () => string = newClipId): Timeline | Refusal {
   const places = clipPlaces(timeline);
   const ids = linkedIds(timeline, id);
@@ -501,7 +397,6 @@ export function rippleDelete(timeline: Timeline, id: string, makeId: () => strin
   }
   const onMain = places.find((place) => ids.has(place.id) && place.trackId === MAIN_TRACK_ID);
   if (onMain) return cutSpan(timeline, onMain.atMs, onMain.endMs, makeId);
-  // A gap's stretch closes on every track, as a clip's does.
   const gapIndex = timeline.main.findIndex((clip) => clip.id === id && isGap(clip));
   if (gapIndex >= 0) {
     const start = clipStarts(timeline.main)[gapIndex];
@@ -519,7 +414,6 @@ export function rippleDelete(timeline: Timeline, id: string, makeId: () => strin
   };
 }
 
-/** Removes a clip and its links without shifting any other clips. On Video 1, leaves a gap. */
 export function deleteTrackClip(timeline: Timeline, id: string): Timeline | Refusal {
   const ids = linkedIds(timeline, id);
   if ([...ids].some((each) => isLockedClip(timeline, each))) {
@@ -535,7 +429,6 @@ export function deleteTrackClip(timeline: Timeline, id: string): Timeline | Refu
   };
 }
 
-/** The nearest target within the snap radius, including an exact match. */
 function snapTarget(ms: number, targets: readonly number[], pxPerMs: number, thresholdPx: number): number | undefined {
   if (pxPerMs <= 0) return undefined;
   let best: number | undefined;
@@ -550,12 +443,10 @@ function snapTarget(ms: number, targets: readonly number[], pxPerMs: number, thr
   return best;
 }
 
-/** Where a drag lands: `ms` pulled to the nearest of `targets` within `thresholdPx`, unless `enabled` is false. */
 export function snapMs(ms: number, targets: readonly number[], pxPerMs: number, enabled: boolean = true, thresholdPx: number = 8): number {
   return enabled ? (snapTarget(ms, targets, pxPerMs, thresholdPx) ?? ms) : ms;
 }
 
-/** What drags snap to: 0, the playhead and every clip edge, leaving out the clips in `except`. */
 export function snapTargets(timeline: Timeline, playheadMs: number, except: ReadonlySet<string> = new Set()): number[] {
   const targets = new Set([0, Math.round(playheadMs)]);
   for (const place of clipPlaces(timeline)) {
@@ -566,10 +457,6 @@ export function snapTargets(timeline: Timeline, playheadMs: number, except: Read
   return [...targets].sort((a, b) => a - b);
 }
 
-/**
- * Where a clip `lengthMs` long dragged to start at `atMs` lands: whichever
- * of its edges is nearer a target snaps, unless `enabled` is false (Shift).
- */
 export function snapClip(atMs: number, lengthMs: number, targets: readonly number[], pxPerMs: number, enabled: boolean = true): number {
   if (!enabled) return Math.max(0, atMs);
   const start = snapTarget(atMs, targets, pxPerMs, 8);
@@ -580,7 +467,6 @@ export function snapClip(atMs: number, lengthMs: number, targets: readonly numbe
   return Math.max(0, endAligned);
 }
 
-/** Every clip on an audio track, as the export plan's `audio` mixes them. */
 export function exportAudio(timeline: Timeline): { source: string; startMs: number; endMs: number; atMs: number }[] {
   return timeline.tracks
     .filter((track) => track.kind === "audio")
@@ -588,18 +474,6 @@ export function exportAudio(timeline: Timeline): { source: string; startMs: numb
     .sort((a, b) => a.atMs - b.atMs);
 }
 
-/**
- * `timeline` after an edit of the main sequence alone made `next` (a
- * trim, reorder, duplicate, insert or delete from clips.ts): linked sound
- * follows its picture. A link no main clip keeps loses its clips off
- * Video 1 only when it was on Video 1; a trimmed edge trims linked clips
- * by the same amount, the picture too, clamped so each keeps
- * `MIN_CLIP_MS` and stays inside its recording (`durationOf` its source,
- * when known); a copied clip (a second main clip with a link
- * already used) gets copies of its linked clips under a new link; a new
- * clip whose recording `hasAudio` gets its sound on the first audio track
- * with room, or a new one. Null when linked sound would overlap.
- */
 export function reconcile(
   timeline: Timeline,
   next: Clip[],
@@ -622,7 +496,6 @@ export function reconcile(
     }
     const old = before.get(clip.id);
     if (seen.has(clip.link) || !old) {
-      // A copy: its own link, and copies of what the original links.
       const link = `link-${makeId()}`;
       for (const { track, clip: partner } of partnersOf(clip.link)) track.clips.push({ ...partner, id: makeId(), link });
       main.push({ ...clip, link });
@@ -633,7 +506,6 @@ export function reconcile(
     let startBy = clip.startMs - old.startMs;
     let endBy = clip.endMs - old.endMs;
     if (startBy !== 0 || endBy !== 0) {
-      // The whole group moves its edge by the amount every one of them can.
       for (const { clip: partner } of partnersOf(clip.link)) {
         const shortest = Math.min(MIN_CLIP_MS, clipLength(partner));
         startBy = Math.min(Math.max(startBy, -partner.startMs), clipLength(partner) - shortest);
@@ -651,7 +523,6 @@ export function reconcile(
     }
     main.push(clip);
   }
-  // Sound whose picture is gone goes with it.
   tracks = tracks.map((track) => ({ ...track, clips: track.clips.filter((clip) => !clip.link || !mainLinks.has(clip.link) || seen.has(clip.link)) }));
   let result = realign({ main, tracks });
   if (!result) return null;
@@ -670,12 +541,6 @@ export function reconcile(
   return result;
 }
 
-/**
- * Moves every unlinked clip off Video 1 back by `byMs`, as when one
- * recording's trim start moves on by `byMs`: its sound keeps playing at
- * the same moment of the recording. What would start before 0 is cut
- * there, and dropped when nothing is left.
- */
 export function shiftUnlinked(timeline: Timeline, byMs: number): Timeline {
   if (byMs === 0) return timeline;
   return {
@@ -693,14 +558,12 @@ export function shiftUnlinked(timeline: Timeline, byMs: number): Timeline {
   };
 }
 
-/** Renames track `id`; an empty name keeps the old one. */
 export function renameTrack(timeline: Timeline, id: string, name: string): Timeline {
   const trimmed = name.trim();
   if (!trimmed) return timeline;
   return { ...timeline, tracks: timeline.tracks.map((track) => (track.id === id ? { ...track, name: trimmed } : track)) };
 }
 
-/** Locks or unlocks track `id`. */
 export function lockTrack(timeline: Timeline, id: string, locked: boolean): Timeline {
   return {
     ...timeline,
@@ -713,7 +576,6 @@ export function lockTrack(timeline: Timeline, id: string, locked: boolean): Time
   };
 }
 
-/** A new, empty track of `kind`: a video track goes on top, so it shows over the others; an audio track goes last. */
 export function addTrack(timeline: Timeline, kind: TrackKind, makeId: () => string = newClipId): { timeline: Timeline; id: string } {
   const names = new Set(timeline.tracks.map((track) => track.name));
   let number = timeline.tracks.filter((track) => track.kind === kind).length + 1;
@@ -724,7 +586,6 @@ export function addTrack(timeline: Timeline, kind: TrackKind, makeId: () => stri
   return { timeline: { ...timeline, tracks }, id: track.id };
 }
 
-/** Removes track `id`; refused for Video 1, Audio 1 and a track that holds clips. */
 export function removeTrack(timeline: Timeline, id: string): Timeline | Refusal {
   const track = timeline.tracks.find((each) => each.id === id);
   if (!track) return timeline;
@@ -733,26 +594,17 @@ export function removeTrack(timeline: Timeline, id: string): Timeline | Refusal 
   return { ...timeline, tracks: timeline.tracks.filter((each) => each.id !== id) };
 }
 
-/** The ids of the locked tracks. */
 const lockedIds = (timeline: Timeline) => new Set(timeline.tracks.filter((track) => track.locked).map((track) => track.id));
 
-/** Whether clip `id` sits on a locked track, so it can't be selected or edited. */
 export function isLockedClip(timeline: Timeline, id: string): boolean {
   return trackOf(timeline, id)?.locked === true;
 }
 
-/** The track clip `id` sits on. */
 export const trackOf = (timeline: Timeline, id: string): Track | undefined => {
   if (timeline.main.some((clip) => clip.id === id)) return mainTrack(timeline);
   return timeline.tracks.find((track) => track.clips.some((clip) => clip.id === id));
 };
 
-/**
- * Places recording `source` (its stretch `startMs`-`endMs`) on extra video
- * track `trackId` at timeline time `atMs`. When the recording `hasAudio`,
- * its sound goes, linked, on the first unlocked audio track with room, or
- * a new one. Refused on Video 1, a locked track or over another clip.
- */
 export function placeRecording(
   timeline: Timeline,
   trackId: string,
@@ -784,7 +636,6 @@ export function placeRecording(
   return { timeline: next, id: picture.id };
 }
 
-/** One video track's clips as timeline spans: Video 1's sequence, or a track's placed clips. */
 function videoSpans(timeline: Timeline, track: Track): { atMs: number; clip: Clip }[] {
   if (isMain(track)) {
     const starts = clipStarts(timeline.main);
@@ -793,16 +644,8 @@ function videoSpans(timeline: Timeline, track: Track): { atMs: number; clip: Cli
   return track.clips.map((clip) => ({ atMs: clip.atMs, clip: { id: clip.id, source: clip.source, startMs: clip.startMs, endMs: clip.endMs } }));
 }
 
-/** Whether a video track other than Video 1 holds a clip, so the picture is no longer Video 1 alone. */
 export const hasOverlay = (timeline: Timeline) => timeline.tracks.some((track) => track.kind === "video" && !isMain(track) && track.clips.length > 0);
 
-/**
- * The picture every video track makes, as one sequence of clips and gaps
- * (what `ExportPlan.clips` holds): at each moment the highest video track
- * with a clip there shows; where none has one is a gap. It ends with the
- * last video clip. Pieces keep their clip's id, the later pieces of one
- * clip taking `<id>@<ms>`. A timeline with only Video 1 gives `main` back.
- */
 export function flattenPicture(timeline: Timeline): Clip[] {
   if (!hasOverlay(timeline)) return timeline.main;
   const layers = timeline.tracks.filter((track) => track.kind === "video").map((track) => videoSpans(timeline, track));
@@ -841,7 +684,6 @@ export function flattenPicture(timeline: Timeline): Clip[] {
     }
     lastClip = { id: hit.clip.id, endAt: to };
   }
-  // A leading stretch with no clip is a gap from 0.
   const first = sorted[0] ?? 0;
   if (first > 0) out.unshift({ id: "gap@0", source: "", startMs: 0, endMs: first, gap: true });
   while (out.length > 0 && isGap(out[out.length - 1])) out.pop();

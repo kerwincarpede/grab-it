@@ -12,7 +12,6 @@ describe("App", () => {
   });
 
   it("renders the Settings window for the settings route", async () => {
-    // Only the save folder is checked; the window's other calls get the settings too, unchecked.
     mockCommands({ get_settings: () => testSettings() }, { otherwise: () => testSettings() });
     render(<App route="settings" />);
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
@@ -25,7 +24,6 @@ describe("App", () => {
     render(<App route="recordframe" />);
     expect(screen.getByTestId("recordframe")).toBeInTheDocument();
     expect(screen.getAllByTestId("recordframe-corner")).toHaveLength(4);
-    // It follows the recording's status, for the countdown.
     await waitFor(() => expect(asked()).toContain("record_bar_status"));
   });
 });

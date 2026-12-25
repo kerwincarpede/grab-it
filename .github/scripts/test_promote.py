@@ -1,5 +1,3 @@
-"""Tests for promote.py: python3 -m unittest discover .github/scripts"""
-
 import unittest
 
 import promote

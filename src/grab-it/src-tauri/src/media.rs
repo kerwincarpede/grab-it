@@ -1,5 +1,3 @@
-//! Paths shared by screenshots and recordings.
-
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -17,7 +15,6 @@ use crate::{
     settings::{SaveLayout, Settings},
 };
 
-/// A snapshot of the save folder and both options for a new file.
 pub(crate) struct SaveDestination {
     pub(crate) folder: PathBuf,
     pub(crate) layout: SaveLayout,
@@ -43,8 +40,6 @@ impl SaveDestination {
         }
     }
 
-    /// Chooses and creates a free media file without overwriting an existing
-    /// file, sidecar or thumbnail shared by two recording formats.
     pub(crate) fn reserve(
         &self,
         media: &str,
@@ -97,8 +92,6 @@ impl SaveDestination {
             ],
             _ => &[],
         };
-        // MP4s and GIFs with the same stem would share a thumbnail. Check
-        // sibling extensions and claim the path under one lock.
         static RESERVING: Mutex<()> = Mutex::new(());
         let _reservation = RESERVING
             .lock()
@@ -145,8 +138,6 @@ fn media_stem(time: &DateTime<Local>, app_label: Option<&str>, counter: u32) -> 
     stem
 }
 
-/// Keeps app names portable and leaves room for extensions, sidecars and
-/// thumbnail temp names. The timestamp prefix also avoids device names.
 fn safe_app_label(app_name: &str) -> Option<String> {
     const MAX_BYTES: usize = 80;
     let mut label = String::new();
@@ -167,7 +158,6 @@ fn safe_app_label(app_name: &str) -> Option<String> {
     (!label.is_empty()).then(|| label.to_owned())
 }
 
-/// Whether a single folder name matches the supported YYYY-MM layout.
 pub(crate) fn is_month_folder(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;

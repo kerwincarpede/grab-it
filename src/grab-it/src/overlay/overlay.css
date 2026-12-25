@@ -1,31 +1,16 @@
-/*
- * Registered so it can be transitioned: the tint fades in once the window is
- * shown, instead of the whole screen changing in one frame, and deepens as a
- * drag starts.
- */
 @property --overlay-dim-alpha {
   syntax: "<number>";
   inherits: true;
   initial-value: 0;
 }
 
-/*
- * A see-through overlay window: the page must not paint a backdrop of its
- * own. The colour scheme is pinned because a dark one makes the browser
- * fill the page behind the root.
- */
 :root.overlay-clear {
   color-scheme: light;
   background: transparent;
 }
 
-/* Capture overlay: the frozen monitor fills the window. */
 .overlay {
   --overlay-accent: #2f81f7;
-  /*
-   * A cool slate rather than black: it darkens a light screen and lifts a
-   * dark one, so the tint shows on either.
-   */
   --overlay-tint: 58 68 92;
   --overlay-dim-alpha: 0;
   --overlay-dim: rgb(var(--overlay-tint) / var(--overlay-dim-alpha));
@@ -50,7 +35,6 @@
   --overlay-dim-alpha: 0.3;
 }
 
-/* A region is being drawn: everything outside it steps further back. */
 .overlay[data-shown="true"][data-dragging="true"] {
   --overlay-dim-alpha: 0.46;
 }
@@ -59,7 +43,6 @@
   cursor: default;
 }
 
-/* Space is held: the selection travels with the cursor. */
 .overlay[data-moving="true"] {
   cursor: move;
 }
@@ -82,12 +65,10 @@
   background: var(--overlay-dim);
 }
 
-/* Glide between hovered windows when Windows uses a cutout. */
 .overlay[data-dragging="false"][data-selected="false"] .overlay-dim-fill {
   transition: clip-path 90ms ease-out;
 }
 
-/* Outside Windows, the selection moves four stretched pieces without repainting. */
 .overlay-dim-piece,
 .overlay-dim-corner {
   position: absolute;
@@ -103,7 +84,6 @@
   background: var(--overlay-dim);
 }
 
-/* Rounds off a corner of the hole around a hovered window. 10px: its radius. */
 .overlay-dim-corner {
   --at: 0 0;
 
@@ -133,7 +113,6 @@
   transition: transform 90ms ease-out;
 }
 
-/* Guide lines through the cursor; moved with transforms, so no layout. */
 .overlay-guide {
   position: absolute;
   top: 0;
@@ -141,7 +120,6 @@
   background: #fff;
   opacity: 0.7;
   pointer-events: none;
-  /* Inverts whatever is underneath, so the lines show on any background. */
   mix-blend-mode: difference;
   will-change: transform;
 }
@@ -156,12 +134,6 @@
   height: 100%;
 }
 
-/*
- * The region being dragged. Its border, corner ticks and size label are
- * separate small pieces, each placed by a transform from the page: an
- * element the size of the selection would be laid out and painted again,
- * whole, on every pointer move.
- */
 .overlay-frame {
   position: absolute;
   inset: 0;
@@ -178,14 +150,12 @@
   will-change: transform;
 }
 
-/* A crisp 1px border just outside, so the selected pixels stay untouched. */
 .overlay-frame-edge {
   width: 1px;
   height: 1px;
   background: var(--overlay-accent);
 }
 
-/* Corner ticks: two short bars per corner, hugging the outside of the border. */
 .overlay-frame-tick {
   --tick: linear-gradient(var(--overlay-accent) 0 0);
   --corner: top left;
@@ -208,11 +178,6 @@
   --corner: bottom right;
 }
 
-/*
- * All-in-one's held selection: a handle on each corner and edge, placed by
- * a transform (moved onto its point, then centred on it). Never a
- * transition: the handles follow the pointer while the selection is resized.
- */
 .overlay-handle {
   position: absolute;
   top: 0;
@@ -247,20 +212,14 @@
   cursor: ew-resize;
 }
 
-/* Inside a held selection the pointer moves it. */
 .overlay[data-over="selection"] {
   cursor: move;
 }
 
-/* A held selection's tint follows its handles exactly, with no glide. */
 .overlay[data-selected="true"] .overlay-dim-piece {
   transition: none;
 }
 
-/*
- * The size field, ratio presets and confirm button beside a held
- * selection, in the toolbar's look. Placed by a transform from the page.
- */
 .overlay-size-panel {
   position: absolute;
   top: 0;
@@ -283,11 +242,6 @@
   will-change: transform;
 }
 
-/*
- * Scoped by the panel so it outranks App.css's `input[type="text"]`, whose
- * light `--surface` background otherwise showed under white digits; native
- * styling is turned off so WebKitGTK's light theme does not draw one either.
- */
 .overlay-size-panel .overlay-size-input,
 .overlay-toolbar .overlay-size-input {
   width: 56px;
@@ -345,12 +299,6 @@
   height: 28px;
 }
 
-/*
- * A hovered window is shown as it is, cut out of the tint with no blur, so
- * it is clear a click captures it: it gets a crisp outline in the
- * selection's colour, rounded like the windows themselves. A short glide
- * from one window to the next.
- */
 .overlay-window {
   position: absolute;
   border-radius: 10px;
@@ -385,7 +333,6 @@
   box-shadow: 0 0 0 1px var(--overlay-panel-edge);
 }
 
-/* A window's title hangs off the window; a drag's size is placed by the page. */
 .overlay-window > .overlay-label[data-side="above"] {
   bottom: calc(100% + 8px);
 }
@@ -394,7 +341,6 @@
   top: calc(100% + 8px);
 }
 
-/* The selection spans the full height: the only room left is inside it. */
 .overlay-window > .overlay-label[data-side="inside"] {
   top: 8px;
   margin-inline: 8px;
@@ -408,14 +354,6 @@
   right: 0;
 }
 
-/*
- * The hint, in Capture & record's toolbar's pill and palette: 50px tall,
- * 8px round its 34px line and keys, which are keycaps as the toolbar draws
- * them. It sits just below the menu bar or camera notch (its `top` comes
- * from the backend), centred by its margins as the toolbar is, or on the
- * setup toolbar's centre when it is anchored there. Its width eases as its
- * line or keys change (Fold in ChooserToolbar.tsx).
- */
 .overlay-hint {
   position: absolute;
   right: 0;
@@ -448,17 +386,11 @@
   transform: translateX(-50%);
 }
 
-/* Out of the way while a selection is being drawn underneath it. */
 .overlay-hint[data-hidden="true"],
 .overlay[data-shown="false"] .overlay-hint {
   opacity: 0;
 }
 
-/*
- * No wider than the pill can be (the viewport less its 16px gutters and
- * 8px padding), so a long line ends in an ellipsis, and the fold still
- * measures the contents' own width.
- */
 .overlay-hint-fold {
   min-width: 0;
 }
@@ -482,16 +414,6 @@
   color: #ec7a80;
 }
 
-/*
- * Capture & record's toolbar, in the recording toolbar's pill and palette
- * (as .overlay-setup): 50px tall, 8px above and below its 34px buttons and
- * 6px at the sides. The picked mode, a set Timer and on toggles are a grey
- * pill; only the main button is coloured.
- *
- * Centred by its margins between both sides, not by left: 50%, which would
- * leave it only half the screen to fit in: as wide as its content, up to
- * 16px from each edge.
- */
 .overlay-toolbar {
   position: absolute;
   right: 0;
@@ -532,7 +454,6 @@
   border-radius: 999px;
 }
 
-/* Every mode's icon at the same size, drawn with or without its own. */
 .overlay-toolbar .overlay-mode > svg {
   flex: none;
   width: 16px;
@@ -545,10 +466,6 @@
   align-items: center;
 }
 
-/*
- * Modes and targets share one highlight per group, which slides to the
- * picked button (see useSlide); the buttons themselves stay clear.
- */
 .overlay-slider {
   position: relative;
 }
@@ -577,12 +494,6 @@
   background: transparent;
 }
 
-/*
- * Each mode's label, open only on the picked mode: Slider in
- * ChooserToolbar.tsx sets its width, which moves with the pill, so the old
- * label closes as the new one opens. The gap to the icon is inside it, so
- * a closed label takes no room.
- */
 .overlay-toolbar .overlay-mode {
   gap: 0;
 }
@@ -608,11 +519,6 @@
   padding-left: 6px;
 }
 
-/*
- * A mode's own controls. Their width opens or closes as the mode changes
- * (Fold in ChooserToolbar.tsx sets it for the length of the fold); each
- * newly shown part fades, settles 3 px and loses a 2 px blur.
- */
 .overlay-fold {
   display: flex;
   align-items: center;
@@ -665,7 +571,6 @@
   }
 }
 
-/* After a capture, with Show a tick on: a green tick and what was done. */
 .overlay-toolbar-done {
   display: inline-flex;
   gap: 8px;
@@ -685,7 +590,6 @@
   border-radius: 999px;
 }
 
-/* The selection's size and ratios, in a chip under the selected region. */
 .overlay-size-panel[data-chip="true"] {
   border-radius: 999px;
 }
@@ -695,7 +599,6 @@
     transition: opacity 120ms ease-out;
   }
 
-  /* Only fades: nothing slides or folds. */
   .overlay-fold {
     transition: none;
   }
@@ -718,10 +621,6 @@
   border-inline: 1px solid #2a2c31;
 }
 
-/*
- * No gap of its own: the Timer's fold is empty outside Capture, and a gap
- * beside it would stay. The Timer brings its own space instead.
- */
 .overlay-toolbar-actions {
   gap: 0;
   margin-left: auto;
@@ -735,7 +634,6 @@
   padding-right: 2px;
 }
 
-/* The main button's dot and label, which fold from one label to the next. */
 .overlay-main-fold .overlay-fold-contents {
   gap: 7px;
 }
@@ -744,7 +642,6 @@
   animation: overlay-fade-in 160ms ease-out;
 }
 
-/* The picked colour's hex value, copied from the loupe as it draws. */
 .overlay-toolbar-colour {
   display: inline-flex;
   gap: 8px;
@@ -759,11 +656,6 @@
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 25%);
 }
 
-/*
- * Too narrow for one row: the actions wrap below the modes when they do
- * not fit beside them. A mode's own controls stay in the row: they fold in
- * and out with the mode, so they cannot take a row of their own.
- */
 .overlay-toolbar[data-layout="stacked"] {
   flex-wrap: wrap;
   row-gap: 8px;
@@ -773,7 +665,6 @@
   border-radius: 25px;
 }
 
-/* The main button: blue with a glow when it can act, dimmed until then. */
 .overlay-main {
   display: inline-flex;
   gap: 7px;
@@ -807,7 +698,6 @@
   cursor: default;
 }
 
-/* Record's main button: the setup toolbar's red, with its dot. */
 .overlay-main[data-tone="record"] {
   background: #ff4d4f;
   box-shadow: 0 0 0 3px rgb(255 77 79 / 28%), 0 0 18px rgb(255 77 79 / 45%);
@@ -822,7 +712,6 @@
   box-shadow: none;
 }
 
-/* While Record is on, its icon keeps a red dot as the sources take the grey pill. */
 .overlay-mode[data-tool="record"][aria-pressed="true"] .record-dot {
   fill: #ff4d4f;
 }
@@ -836,11 +725,6 @@
   border-radius: 4px;
 }
 
-/*
- * Tooltips: every toolbar item explains itself on hover and on keyboard
- * focus, in place of a hint line. Below the toolbar, or above it at the
- * bottom edge.
- */
 .overlay-tip-anchor {
   position: relative;
   display: inline-flex;
@@ -891,7 +775,6 @@
   transition-delay: 0s;
 }
 
-/* No tooltips while a menu is open over them. */
 .overlay-toolbar:has([aria-expanded="true"]) .overlay-tip,
 .overlay-setup:has([aria-expanded="true"]) .overlay-tip {
   display: none;
@@ -935,7 +818,6 @@
   background: rgb(255 255 255 / 8%);
 }
 
-/* On is a neutral grey pill, never the accent: only a main button is coloured. */
 .overlay-tool[aria-pressed="true"],
 .overlay-tool[data-active="true"] {
   color: #fff;
@@ -985,7 +867,6 @@
   list-style: none;
 }
 
-/* Each key as the toolbar's items: 34px tall, a newly shown one fading in. */
 .overlay-keys li {
   display: flex;
   gap: 6px;
@@ -1007,7 +888,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* The hint's line and keys only fade, as a fold's parts do. */
   .overlay-hint-text,
   .overlay-keys li {
     animation-name: overlay-fade-in;
@@ -1026,7 +906,6 @@
   }
 }
 
-/* The size row, and a recording's options below it. */
 .overlay-size-panel[data-rows="2"] {
   flex-direction: column;
   align-items: stretch;
@@ -1079,7 +958,6 @@
   opacity: 0.55;
 }
 
-/* A chip shrunk to its icon, for a toolbar short of room. */
 .overlay-chip[data-icon-only="true"] {
   gap: 2px;
   padding: 0 6px 0 8px;
@@ -1094,9 +972,6 @@
   flex-direction: column;
   gap: 1px;
   min-width: 200px;
-  /* Placed from its measured size inside the screen (placeIn in
-     RecordSetup.tsx), which sets a max-height only for a list taller than
-     the whole screen. */
   overflow-y: auto;
   padding: 4px;
   background: #17181b;
@@ -1140,7 +1015,6 @@
   align-items: center;
 }
 
-/* The check in a list that marks its pick, and the icon of an action. */
 .overlay-chip-mark {
   display: inline-flex;
   flex-shrink: 0;
@@ -1189,12 +1063,6 @@
   white-space: normal;
 }
 
-/*
- * The Record overlay's setup toolbar: the recording toolbar's pill and
- * palette (src/recordbar/recordbar.css), so the two read as one control.
- * Centred on its point by a transform from the page; it follows the grip
- * by that transform alone, without a transition.
- */
 .overlay-setup {
   --setup-bg: #101113;
   --setup-border: #2a2c31;
@@ -1266,7 +1134,6 @@
   color: #8d919a;
 }
 
-/* An option that is on is tinted, not filled: the source is the one filled. */
 .overlay-setup .overlay-setup-icon[aria-pressed="true"],
 .overlay-setup .overlay-setup-countdown[aria-pressed="true"] {
   color: #c3cbff;
@@ -1304,7 +1171,6 @@
   outline-offset: 2px;
 }
 
-/* Dimmed until there is something to record; its tooltip says what to do first. */
 .overlay-setup-record[aria-disabled="true"] {
   color: rgb(255 255 255 / 55%);
   background: rgb(255 77 79 / 32%);
@@ -1328,12 +1194,10 @@
   border-radius: 4px;
 }
 
-/* Window picks a window in violet, hovered and held. */
 .overlay[data-source="window"] {
   --overlay-accent: #a78bfa;
 }
 
-/* The picked window's or display's name, beside its outline. */
 .overlay-name-tag {
   position: absolute;
   top: 0;
@@ -1361,10 +1225,6 @@
   content: "";
 }
 
-/*
- * A whole display picked, or about to be by a click on bare desktop in
- * Region: outlined just inside its edge.
- */
 .overlay-screen-frame {
   position: absolute;
   inset: 0;
@@ -1386,7 +1246,6 @@
   margin-left: 0;
 }
 
-/* Scroll's guide: the step the setup is on, who scrolls, what happens and Start. */
 .scroll-guide {
   position: absolute;
   left: 50%;
@@ -1440,7 +1299,6 @@
 
 .scroll-guide-head h2 {
   margin: 0;
-  /* The app's global h2 colour is for light pages, not this dark panel. */
   color: inherit;
   font-size: 14px;
   font-weight: 600;
@@ -1654,7 +1512,6 @@
   flex: none;
 }
 
-/* The held area's top edge, where the image starts, and which way it grows. */
 .scroll-start-label,
 .scroll-direction {
   position: absolute;
@@ -1692,12 +1549,6 @@
   line-height: 18px;
 }
 
-/*
- * Recording options: a heading, labelled rows, then switches. Its own
- * panel, never a scroll container: every row shows, it opens the way
- * there is room for it (OptionsPopover), and the menus its rows open draw
- * over it in full.
- */
 .overlay-options-popover {
   position: absolute;
   top: calc(100% + 6px);
@@ -1789,13 +1640,11 @@
   font-size: 12px;
 }
 
-/* The toolbar's microphone and camera: icons alone, no chevron. */
 .overlay-chip[data-bare="true"] {
   gap: 4px;
   background: transparent;
 }
 
-/* The setup microphone's level: three bars, lit from the left. */
 .overlay-mic-level {
   display: inline-flex;
   gap: 1.5px;
@@ -1826,7 +1675,6 @@
   background: #3fb950;
 }
 
-/* Capture & record's size chip under the region's bottom-left corner. */
 .overlay-size-chip {
   position: absolute;
   top: 0;
@@ -1878,7 +1726,6 @@
   bottom: calc(100% + 6px);
 }
 
-/* A menu option's detail, such as the device Default stands for. */
 .overlay-chip-detail {
   margin-left: auto;
   padding-left: 16px;
@@ -1886,7 +1733,6 @@
   font-size: 12px;
 }
 
-/* The microphone menu's input level, on the setup level's decibel scale. */
 .overlay-chip-meter {
   display: flex;
   gap: 12px;
@@ -1925,7 +1771,6 @@
   align-items: center;
 }
 
-/* A row's menu draws over the panel (placed by placeIn). */
 .overlay-options-popover .overlay-chip-list {
   z-index: 3;
 }

@@ -74,8 +74,6 @@ mod zoom;
 #[cfg(test)]
 mod ipc_tests;
 
-/// What the criterion benches in `benches/` time. Only built with the
-/// `bench` feature, so the app's modules stay private in release builds.
 #[cfg(feature = "bench")]
 pub mod bench {
     use std::path::{Path, PathBuf};
@@ -110,7 +108,6 @@ pub mod bench {
         ByteOrder, DISABLE_SHM_ENV, PixelLayout, X11ShmCapturer, decode_zpixmap,
     };
 
-    /// Saves the benchmark's fixture with the default flat layout.
     pub fn save_capture(
         save_folder: &Path,
         image: &image::RgbaImage,
@@ -129,8 +126,6 @@ pub mod bench {
         )
     }
 
-    /// Saves a capture and prepares its Library entry (including thumbnail),
-    /// matching the hot path of `actions::save`.
     pub fn save_and_prepare_capture(
         save_folder: &Path,
         image: &image::RgbaImage,
@@ -159,17 +154,14 @@ pub mod bench {
         Ok((saved, prepared))
     }
 
-    /// The OCR models as the app bundles them.
     pub fn ocr_models_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(crate::ocr::MODELS_DIR)
     }
 
-    /// The face model as the app bundles it.
     pub fn face_models_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(crate::faces::MODELS_DIR)
     }
 
-    /// A file in `tests/fixtures/`, which the tests use too.
     pub fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
@@ -177,8 +169,6 @@ pub mod bench {
             .join(name)
     }
 
-    /// Brings `library` up to date with `save_folder`, as
-    /// `LibraryState::rescan` does without ffmpeg, in one thread.
     pub fn rescan(library: &mut Library, save_folder: &Path) -> LibraryResult<RescanReport> {
         let known = library.known()?;
         let scan = crate::library::scan_files(&known, save_folder, None)?;
@@ -196,8 +186,6 @@ use settings::{SETTINGS_FILE, Settings, SettingsStore};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // `grab-it shot` and the other subcommands talk to the running Grab-it
-    // and exit, before the single-instance plugin could hand them to it.
     if let Some(code) = cli::run_command(std::env::args()) {
         std::process::exit(code);
     }
@@ -207,9 +195,6 @@ pub fn run() {
     });
 
     let builder = Builder::<Rt>::new()
-        // Registered first, as the plugin asks: a second launch hands its
-        // arguments to the running Grab-it and exits, so `grab-it --open
-        // region` works as a desktop shortcut or a script.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             second_launch(app, args);
         }))
@@ -221,7 +206,6 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // The recording editor plays recordings from here, a range at a time.
         .register_asynchronous_uri_scheme_protocol(
             recording_editor::VIDEO_SCHEME,
             |ctx, request, responder| {
@@ -229,12 +213,6 @@ pub fn run() {
                 let label = ctx.webview_label().to_owned();
                 std::thread::spawn(move || {
                     let response = recording_editor::serve_video(&app, &label, &request);
-                    // WebKit on macOS hands a reply made on another thread
-                    // to the main thread, and raises there if the player
-                    // has cancelled the request meanwhile, as it often does
-                    // on play and seek: an exception nothing catches, which
-                    // quits Grab-it. Replying on the main thread lets wry
-                    // see the cancellation first and drop the reply.
                     #[cfg(target_os = "macos")]
                     {
                         let _ = app.run_on_main_thread(move || responder.respond(response));
@@ -248,8 +226,6 @@ pub fn run() {
         .invoke_handler(invoke_handler())
         .setup(move |app| {
             let mut store = open_settings(app)?;
-            // macOS: a Dock icon that opens the Grab-it window, unless the
-            // user keeps Grab-it in the menu bar only.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(if store.get().show_in_dock {
                 tauri::ActivationPolicy::Regular
@@ -259,8 +235,6 @@ pub fn run() {
 
             let hotkeys = store.get().hotkeys.clone();
             let records_mp4 = store.get().recording.format == settings::RecordingFormat::Mp4;
-            // A tray app shows nothing when it starts, so the very first
-            // launch opens a short welcome with the hotkeys.
             let first_run = store.is_first_run();
             if first_run && let Err(err) = store.finish_first_run() {
                 eprintln!("Grab-it: could not write the settings file: {err}");
@@ -280,37 +254,21 @@ pub fn run() {
                 handle.plugin(hotkeys::plugin())?;
             }
             hotkeys::start(handle, &hotkeys);
-            // Reads captures waiting for OCR with the bundled models. Earlier
-            // versions downloaded them into the app data directory instead.
             ocr::start(handle, ocr::models_dir(&app.path().resource_dir()?));
             ocr::remove_downloaded_models(&data_dir);
-            // Finds faces for the editor's Blur private details, loading the
-            // bundled model the first time it is used.
             app.manage(faces::FaceState::new(faces::models_dir(
                 &app.path().resource_dir()?,
             )));
-            // Separates the person in the webcam bubble from the room, for
-            // its backgrounds, loading the bundled model the first time.
             app.manage(segmentation::SegmentationState::new(
                 segmentation::models_dir(&app.path().resource_dir()?),
             ));
-            // Has ffmpeg ready to record MP4, downloading it the first time.
             ffmpeg::start(handle, data_dir.clone(), records_mp4);
-            // Describes captures with a vision model, once turned on. With
-            // Claude Code or Codex installed, its thread first turns
-            // describing on once for a user who never turned it on.
             ai::start(handle);
-            // Picks up captures added while Grab-it was not running, then
-            // removes items older than their Keep setting, and again daily.
             storage::start(handle, library::current_save_folder(handle));
             pin::clear_stale(handle);
             tray::create(handle)?;
-            // Offers newer releases from GitHub.
             update::start(handle);
-            // Answers the grab-it command line, while Settings allows it.
             control::start(handle);
-            // Has a capture overlay loaded and waiting, so the first
-            // selection appears as fast as any other.
             overlay::prewarm_later(handle);
             if let Some(target) = startup_target(
                 open_target,
@@ -325,16 +283,12 @@ pub fn run() {
         .expect("error while building Grab-it");
 
     app.run(|app, event| {
-        // Only macOS uses the handle, for the Dock icon below.
         #[cfg(not(target_os = "macos"))]
         let _ = app;
         match event {
-            // Closing the last window keeps Grab-it running in the tray.
-            // Only an explicit exit (the tray's Quit) carries an exit code.
             RunEvent::ExitRequested {
                 code: None, api, ..
             } => api.prevent_exit(),
-            // Clicking the Dock icon with no window open shows the Grab-it window.
             #[cfg(target_os = "macos")]
             RunEvent::Reopen {
                 has_visible_windows: false,
@@ -349,8 +303,6 @@ pub fn run() {
     });
 }
 
-/// The states the commands share from the start, before `setup` adds the
-/// ones that need the app's folders. The IPC tests manage the same ones.
 fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
     builder
         .manage(overlay::OverlayState::default())
@@ -370,13 +322,7 @@ fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
         .manage(hub::HubState::default())
 }
 
-/// Every command the app's pages can call. The IPC tests build the same
-/// handler, so a command they call is the one the app ships, routed the
-/// same way: the typed commands through tauri-specta ([`specta_builder`]),
-/// the byte ones through a plain handler ([`byte_commands!`]).
 fn invoke_handler() -> impl Fn(Invoke<Rt>) -> bool + Send + Sync + 'static {
-    // The builder's handler borrows it, so the closure keeps the builder and
-    // asks it for the handler on each call, which only clones an `Arc`.
     let typed = specta_builder();
     let bytes = byte_handler();
     move |invoke| {
@@ -388,18 +334,10 @@ fn invoke_handler() -> impl Fn(Invoke<Rt>) -> bool + Send + Sync + 'static {
     }
 }
 
-/// Declares the byte commands once, as [`BYTE_COMMANDS`] and
-/// [`byte_handler`], so the name list that routes an invoke can never
-/// disagree with the handler that runs it.
 macro_rules! byte_commands {
     ($($module:ident :: $command:ident),* $(,)?) => {
-        /// The commands that send or receive raw bytes (`tauri::ipc::Response`
-        /// or a `tauri::ipc::Request` body). Specta cannot describe them, so
-        /// they skip the generated bindings and their callers type them by
-        /// hand.
         const BYTE_COMMANDS: &[&str] = &[$(stringify!($command)),*];
 
-        /// The handler for [`BYTE_COMMANDS`].
         fn byte_handler() -> impl Fn(Invoke<Rt>) -> bool + Send + Sync + 'static {
             tauri::generate_handler![$($module::$command),*]
         }
@@ -426,10 +364,6 @@ byte_commands![
     webcam::webcam_segment,
 ];
 
-/// Every command except the byte ones, as tauri-specta sees them. The app
-/// registers its handler, and the `export_bindings` test writes
-/// `src/app/bindings.ts` from it, so the page's types follow the Rust
-/// signatures.
 fn specta_builder() -> tauri_specta::Builder<Rt> {
     tauri_specta::Builder::<Rt>::new()
         .commands(tauri_specta::collect_commands![
@@ -604,13 +538,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             steps::guide_export,
             steps::guide_copy,
         ])
-        // serde sends u64 and i64 as JSON numbers, which is what the page
-        // reads; library ids and sizes stay well below 2^53.
         .dangerously_cast_bigints_to_number()
-        // Adds `MockCommandHandlers`, the argument and result types of each
-        // command, which src/test/mockCommands.ts types the tests' fake
-        // backend with. The app never calls the generated mocks, so the
-        // bundler drops them.
         .mocks()
 }
 
@@ -628,9 +556,6 @@ fn startup_target(
     })
 }
 
-/// Runs what a second launch asked for in this, the running, instance.
-/// Without `--open` it shows the Library, so launching Grab-it again from
-/// the applications menu visibly does something.
 fn second_launch(app: &AppHandle, args: Vec<String>) {
     let target = match cli::parse_open_target(args) {
         Ok(target) => target.unwrap_or(cli::OpenTarget::Library),
@@ -640,8 +565,6 @@ fn second_launch(app: &AppHandle, args: Vec<String>) {
         }
     };
     let app = app.clone();
-    // Off the main thread: opening a window from this callback would
-    // deadlock on Windows.
     std::thread::spawn(move || {
         if let Err(err) = windows::open(&app, target) {
             eprintln!("Grab-it: {err}");
@@ -649,9 +572,6 @@ fn second_launch(app: &AppHandle, args: Vec<String>) {
     });
 }
 
-/// macOS: the Welcome window opens on its Permissions page while Screen
-/// Recording is not allowed, and reopens after Allow all's restart to finish
-/// setup. Other systems need no permission.
 fn permissions_need_welcome(app: &AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -664,8 +584,6 @@ fn permissions_need_welcome(app: &AppHandle) -> bool {
     }
 }
 
-/// Wayland binds hotkeys through the GlobalShortcuts portal instead of the
-/// global-shortcut plugin, which only works on X11, Windows and macOS.
 fn uses_hotkey_plugin() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -693,13 +611,10 @@ mod tests {
 
     use super::{BYTE_COMMANDS, cli::OpenTarget, specta_builder, startup_target};
 
-    /// The checked-in TypeScript bindings the page imports.
     fn bindings_path() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/app/bindings.ts")
     }
 
-    /// Writes the bindings from the Rust signatures. `npm run bindings` runs
-    /// it, so it is ignored by a plain `cargo test`.
     fn write_bindings(path: &Path) {
         specta_builder()
             .export(
@@ -709,8 +624,6 @@ mod tests {
                 path,
             )
             .expect("export the TypeScript bindings");
-        // The exporter leaves spaces at the ends of some lines, which `git
-        // diff --check` refuses.
         let text = std::fs::read_to_string(path).expect("read the bindings");
         let mut clean = text
             .lines()
@@ -732,7 +645,6 @@ mod tests {
         let dir = tempfile::tempdir().expect("temporary directory");
         let fresh = dir.path().join("bindings.ts");
         write_bindings(&fresh);
-        // A Windows checkout may turn the file's line endings into CRLF.
         let read = |path: &Path| {
             std::fs::read_to_string(path)
                 .unwrap_or_default()

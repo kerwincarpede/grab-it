@@ -1,12 +1,3 @@
-//! What the `grab-it` command line asks the running app to do, once
-//! `control.rs` has let a request in: list the displays and windows, take
-//! screenshots, record, and make GIFs and contact sheets of videos.
-//!
-//! Agent captures are saved to the Library like any other and tagged
-//! `agent`, but never copied to the clipboard or opened in Quick Access or
-//! the editor: a short notice says an agent took one instead. Settings'
-//! Install skill button writes the skill that teaches agents the commands.
-
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -31,40 +22,22 @@ use crate::{
     settings::RecordingFormat,
 };
 
-/// The tag every agent capture gets in the Library.
 pub const AGENT_TAG: &str = "agent";
-/// The longest `--delay` a shot waits, in milliseconds.
 pub const MAX_DELAY_MS: u64 = 60_000;
-/// What capturing on Wayland fails with: only the desktop may read the
-/// screen there, and it asks the user each time.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const WAYLAND: &str = "Grab-it cannot capture from the command line on Wayland: only the desktop may read the screen there. Sign in to an X11 session to use displays, windows, shot and record.";
-/// The longest `record --for`, in milliseconds: an hour.
 pub const MAX_RECORD_MS: u64 = 60 * 60 * 1000;
-/// How long `stop` and `record --for` wait for a stopped recording to be
-/// saved: an MP4 is rewritten to finish it, and its sound muxed in.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long making a GIF or a contact sheet may take.
 const ENCODE_TIMEOUT: Duration = Duration::from_secs(600);
-/// A GIF's frames a second when `--fps` is not given.
 pub const GIF_FPS: u32 = 10;
-/// The most frames a second a GIF may have.
 pub const MAX_GIF_FPS: u32 = 50;
-/// A GIF wider than this is scaled down when `--width` is not given.
 pub const GIF_MAX_WIDTH: u32 = 1280;
-/// How many frames a contact sheet shows when `--count` is not given.
 pub const FRAMES_COUNT: u32 = 12;
-/// The most frames a contact sheet shows.
 pub const MAX_FRAMES: u32 = 100;
-/// Each frame's width on a contact sheet, in pixels.
 const TILE_WIDTH: u32 = 480;
-/// The space around and between a contact sheet's frames, in pixels.
 const TILE_GAP: u32 = 8;
 
-/// Runs one request. Called on the control connection's own thread, so it
-/// may wait and may show the notice window.
 pub fn run(app: &AppHandle, request: Request) -> Result<Value, String> {
-    // GIFs and contact sheets are made from files, so work on Wayland too.
     if !matches!(request, Request::Gif(_) | Request::Frames(_)) {
         refuse_on_wayland()?;
     }
@@ -106,11 +79,9 @@ fn refuse_on_wayland() -> Result<(), String> {
     Ok(())
 }
 
-/// A monitor as `grab-it displays` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Display {
-    /// What `--display` takes.
     pub id: usize,
     pub name: String,
     pub x: i32,
@@ -136,11 +107,9 @@ impl From<&MonitorInfo> for Display {
     }
 }
 
-/// A window as `grab-it windows` prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowEntry {
-    /// What `--window` takes.
     pub id: u32,
     pub app: String,
     pub title: String,
@@ -164,21 +133,16 @@ impl From<&WindowInfo> for WindowEntry {
     }
 }
 
-/// What `grab-it shot` prints: the saved file and its Library item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedShot {
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
-    /// The Library item's id, when it was added.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,
 }
 
-/// Finds the window `query` names: its id from `grab-it windows`, else the
-/// frontmost window whose app name or title holds the text, ignoring case.
-/// `windows` is front to back.
 pub fn match_window<'a>(windows: &'a [WindowInfo], query: &str) -> Result<&'a WindowInfo, String> {
     let query = query.trim();
     if query.is_empty() {
@@ -199,8 +163,6 @@ pub fn match_window<'a>(windows: &'a [WindowInfo], query: &str) -> Result<&'a Wi
         .ok_or_else(|| format!("no window matches `{query}`; run `grab-it windows` to list them"))
 }
 
-/// Finds the monitor `query` names: its id from `grab-it displays`, else
-/// the first whose name holds the text, ignoring case.
 pub fn match_display<'a>(
     monitors: &'a [MonitorInfo],
     query: &str,
@@ -218,8 +180,6 @@ pub fn match_display<'a>(
         .ok_or_else(|| format!("no display matches `{query}`; run `grab-it displays` to list them"))
 }
 
-/// The monitor holding the most of `rect` (desktop coordinates), or None
-/// when it is on none of them.
 pub fn monitor_for(monitors: &[MonitorInfo], rect: Rect) -> Option<&MonitorInfo> {
     let overlap = |monitor: &MonitorInfo| {
         let left = rect.x.max(monitor.x);
@@ -236,8 +196,6 @@ pub fn monitor_for(monitors: &[MonitorInfo], rect: Rect) -> Option<&MonitorInfo>
         .map(|(_, monitor)| monitor)
 }
 
-/// `rect` (desktop coordinates) in the pixels of `monitor`'s image, which
-/// is `image_width` pixels wide, clipped to it. None when nothing is left.
 pub fn region_in_image(monitor: &MonitorInfo, rect: Rect, image_size: (u32, u32)) -> Option<Rect> {
     if monitor.width == 0 {
         return None;
@@ -263,8 +221,6 @@ pub fn region_in_image(monitor: &MonitorInfo, rect: Rect, image_size: (u32, u32)
     })
 }
 
-/// Scales `image` down to `max_width`, keeping its shape, when it is
-/// wider; the second value is how much it was scaled by.
 pub fn fit_width(image: RgbaImage, max_width: Option<u32>) -> (RgbaImage, f64) {
     match max_width {
         Some(max) if max > 0 && image.width() > max => {
@@ -279,8 +235,6 @@ pub fn fit_width(image: RgbaImage, max_width: Option<u32>) -> (RgbaImage, f64) {
     }
 }
 
-/// Captures what `shot` asks for after its delay, saves it and adds it to
-/// the Library tagged `agent`, and says so in a notice.
 fn take_shot(app: &AppHandle, shot: &ShotRequest) -> Result<SavedShot, String> {
     if !crate::permissions::ensure_screen_capture(app) {
         return Err("Grab-it needs the Screen Recording permission to capture the screen. Turn it on in System Settings › Privacy & Security › Screen Recording, then try again.".into());
@@ -311,8 +265,6 @@ fn take_shot(app: &AppHandle, shot: &ShotRequest) -> Result<SavedShot, String> {
     })
 }
 
-/// The pixels, what kind of capture they are, the app they show and the
-/// monitor's pixels per point.
 fn grab(target: &ShotTarget) -> Result<(RgbaImage, CaptureMode, Foreground, Option<f64>), String> {
     match target {
         ShotTarget::Screen => {
@@ -379,18 +331,14 @@ fn grab(target: &ShotTarget) -> Result<(RgbaImage, CaptureMode, Foreground, Opti
     }
 }
 
-/// What `grab-it record` prints when it returns as the recording starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recording {
-    /// The file it is being written to.
     pub path: PathBuf,
     pub format: RecordingFormat,
     pub recording: bool,
 }
 
-/// The recording's rectangle in the chosen monitor's image and, for a
-/// selected window, the name of its app.
 struct RecordingArea {
     monitor: MonitorInfo,
     image_size: (u32, u32),
@@ -437,7 +385,6 @@ fn recording_area(target: &ShotTarget) -> Result<RecordingArea, String> {
             (monitor, Some(rect), None)
         }
     };
-    // The size of the display's image, which a recording's area is in.
     let size = screen::capture_monitor(monitor.index)?.dimensions();
     let area = match rect {
         None => Rect {
@@ -456,9 +403,6 @@ fn recording_area(target: &ShotTarget) -> Result<RecordingArea, String> {
     })
 }
 
-/// Starts the recording `request` asks for. Without `--for` replies at
-/// once with the file it is written to; with it, stops it after that long
-/// and replies once it is saved.
 fn start_recording(app: &AppHandle, request: &RecordRequest) -> Result<Value, String> {
     if !crate::permissions::ensure_screen_capture(app) {
         return Err("Grab-it needs the Screen Recording permission to record the screen. Turn it on in System Settings › Privacy & Security › Screen Recording, then try again.".into());
@@ -482,7 +426,6 @@ fn start_recording(app: &AppHandle, request: &RecordRequest) -> Result<Value, St
         })
         .map_err(|err| err.to_string());
     };
-    // Stopped sooner from its toolbar, or a GIF's minute ran out.
     if let Some(outcome) = session.wait(Duration::from_millis(for_ms.min(MAX_RECORD_MS))) {
         let finished = outcome?;
         return serde_json::to_value(finished).map_err(|err| err.to_string());
@@ -491,7 +434,6 @@ fn start_recording(app: &AppHandle, request: &RecordRequest) -> Result<Value, St
     finished(&session)
 }
 
-/// Waits for a stopped recording to be saved, and what it was saved as.
 fn finished(session: &record::Session) -> Result<Value, String> {
     let finished = session
         .wait(SAVE_TIMEOUT)
@@ -499,8 +441,6 @@ fn finished(session: &record::Session) -> Result<Value, String> {
     serde_json::to_value(finished).map_err(|err| err.to_string())
 }
 
-/// Adds an agent's recording to the Library tagged `agent`, and says so in
-/// a notice. Returns its id, or None when the Library could not take it.
 pub fn add_recording(app: &AppHandle, video: &Path, duration_ms: u64) -> Option<i64> {
     library::record_recording(app, video, duration_ms);
     let id = tag_agent(app, video);
@@ -508,25 +448,20 @@ pub fn add_recording(app: &AppHandle, video: &Path, duration_ms: u64) -> Option<
     id
 }
 
-/// What `grab-it gif` and `grab-it frames` print: the file made and its
-/// Library item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Made {
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
-    /// How long a GIF runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    /// How many frames a contact sheet shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frames: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,
 }
 
-/// The ffmpeg that makes GIFs and contact sheets, once it is ready.
 fn ffmpeg_for_video(app: &AppHandle) -> Result<PathBuf, String> {
     match crate::ffmpeg::ready(app) {
         Some(ready) => Ok(ready.path),
@@ -537,7 +472,6 @@ fn ffmpeg_for_video(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
-/// The video `video` names, when it is a file.
 fn existing_video(video: &Path) -> Result<(), String> {
     if video.is_file() {
         Ok(())
@@ -546,15 +480,10 @@ fn existing_video(video: &Path) -> Result<(), String> {
     }
 }
 
-/// Seconds, as ffmpeg takes them, from milliseconds.
 fn seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
-/// The ffmpeg arguments that turn `request`'s video into the GIF at
-/// `output`: trimmed to its start and end, at its frame rate and width
-/// (else at most [`GIF_MAX_WIDTH`] wide), with a palette made for it
-/// (palettegen) and used (paletteuse), looping forever.
 pub fn gif_args(request: &GifRequest, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
     let start = request.start_ms.unwrap_or(0);
@@ -587,8 +516,6 @@ pub fn gif_args(request: &GifRequest, output: &Path) -> Vec<OsString> {
     args
 }
 
-/// Makes the GIF `request` asks for in `<save folder>/recordings/`, and
-/// adds it to the Library tagged `agent`.
 fn make_gif(app: &AppHandle, request: &GifRequest) -> Result<Made, String> {
     let ffmpeg = ffmpeg_for_video(app)?;
     existing_video(&request.video)?;
@@ -618,18 +545,12 @@ fn make_gif(app: &AppHandle, request: &GifRequest) -> Result<Made, String> {
     })
 }
 
-/// The columns and rows a contact sheet of `count` frames has: as square
-/// as it can be, wider than tall.
 pub fn sheet_layout(count: u32) -> (u32, u32) {
     let count = count.max(1);
     let columns = (f64::from(count).sqrt().ceil() as u32).max(1);
     (columns, count.div_ceil(columns))
 }
 
-/// The ffmpeg arguments that make a contact sheet at `output` of `count`
-/// frames spread evenly through a video `duration_ms` long: one from the
-/// middle of each equal part, scaled to [`TILE_WIDTH`] and laid out by the
-/// tile filter.
 pub fn frames_args(video: &Path, duration_ms: u64, count: u32, output: &Path) -> Vec<OsString> {
     let count = count.max(1);
     let interval = (duration_ms / u64::from(count)).max(1);
@@ -654,8 +575,6 @@ pub fn frames_args(video: &Path, duration_ms: u64, count: u32, output: &Path) ->
     ]
 }
 
-/// Makes the contact sheet `request` asks for, saves it with the captures
-/// and adds it to the Library tagged `agent`.
 fn make_frames(app: &AppHandle, request: &FramesRequest) -> Result<Made, String> {
     let ffmpeg = ffmpeg_for_video(app)?;
     existing_video(&request.video)?;
@@ -706,15 +625,11 @@ fn make_frames(app: &AppHandle, request: &FramesRequest) -> Result<Made, String>
     })
 }
 
-/// Adds the capture to the Library and tags it `agent`, keeping any tags
-/// it has. Returns its id, or None when the Library could not take it.
 fn add_to_library(app: &AppHandle, png: &Path) -> Option<i64> {
     library::record_capture(app, png);
     tag_agent(app, png)
 }
 
-/// Tags the Library item for `path` `agent`, keeping any tags it has.
-/// Returns its id, or None when it is not in the Library.
 fn tag_agent(app: &AppHandle, png: &Path) -> Option<i64> {
     let state = app.try_state::<LibraryState>()?;
     let mut shots = state.lock();
@@ -730,7 +645,6 @@ fn tag_agent(app: &AppHandle, png: &Path) -> Option<i64> {
     Some(id)
 }
 
-/// `tags` with `agent` added, once.
 pub fn with_agent_tag(mut tags: Vec<String>) -> Vec<String> {
     if !tags.iter().any(|tag| tag.eq_ignore_ascii_case(AGENT_TAG)) {
         tags.push(AGENT_TAG.into());
@@ -738,12 +652,10 @@ pub fn with_agent_tag(mut tags: Vec<String>) -> Vec<String> {
     tags
 }
 
-/// The notice an agent capture shows in place of Quick Access.
 pub fn captured_notice(path: &Path) -> QuickItem {
     notice("Captured by an agent", path)
 }
 
-/// A notice titled `title` saying `path` is in the Library, tagged agent.
 pub fn notice(title: &str, path: &Path) -> QuickItem {
     let file = path
         .file_name()
@@ -755,20 +667,14 @@ pub fn notice(title: &str, path: &Path) -> QuickItem {
     }
 }
 
-/// The skill's text, with `{{GRAB_IT}}` where Grab-it's executable goes.
 const SKILL_TEMPLATE: &str = include_str!("../agent-skill/SKILL.md");
-/// The skill's folder name in each skills folder.
 const SKILL_NAME: &str = "grab-it";
-/// The skills folders, under the home folder, that Install skill writes
-/// to: the shared one Codex and others read, and Claude Code's.
 pub const SKILL_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 
-/// The skill with `exe`, Grab-it's executable, filled in.
 pub fn skill_text(exe: &Path) -> String {
     SKILL_TEMPLATE.replace("{{GRAB_IT}}", &exe.to_string_lossy())
 }
 
-/// Where the skill goes under `home`, one `SKILL.md` per skills folder.
 pub fn skill_paths(home: &Path) -> Vec<PathBuf> {
     SKILL_DIRS
         .iter()
@@ -776,7 +682,6 @@ pub fn skill_paths(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Writes the skill into every skills folder under `home`.
 pub fn install_skill(home: &Path, exe: &Path) -> Result<Vec<PathBuf>, String> {
     let text = skill_text(exe);
     let paths = skill_paths(home);
@@ -791,18 +696,13 @@ pub fn install_skill(home: &Path, exe: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
-/// Whether the skill is installed, and where. Mirrors `AgentSkill` in
-/// src/settings/api.ts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSkill {
-    /// The `SKILL.md` files written, in [`SKILL_DIRS`] order.
     pub installed: Vec<PathBuf>,
-    /// Whether every installed copy names this Grab-it, as it is now.
     pub current: bool,
 }
 
-/// What is installed under `home` for Grab-it at `exe`.
 pub fn skill_status(home: &Path, exe: &Path) -> AgentSkill {
     let text = skill_text(exe);
     let mut current = true;
@@ -832,7 +732,6 @@ fn home_and_exe(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     Ok((home, exe))
 }
 
-/// Settings › AI agents: whether the skill is installed.
 #[tauri::command]
 #[specta::specta]
 pub fn agent_skill_status(app: AppHandle) -> Result<AgentSkill, String> {
@@ -840,8 +739,6 @@ pub fn agent_skill_status(app: AppHandle) -> Result<AgentSkill, String> {
     Ok(skill_status(&home, &exe))
 }
 
-/// Settings › AI agents' Install skill: writes the skill for Claude Code,
-/// Codex and other agents.
 #[tauri::command]
 #[specta::specta]
 pub fn install_agent_skill(app: AppHandle) -> Result<AgentSkill, String> {
@@ -911,7 +808,6 @@ mod tests {
         assert_eq!(match_window(&windows, "firefox").unwrap().id, 1);
         assert_eq!(match_window(&windows, "LIB.RS").unwrap().id, 2);
         assert_eq!(match_window(&windows, "issues").unwrap().id, 3);
-        // A number that is no window's id is looked for as text.
         let windows = [window(5, "Game", "2048")];
         assert_eq!(match_window(&windows, "2048").unwrap().id, 5);
     }
@@ -961,12 +857,10 @@ mod tests {
     #[test]
     fn a_region_is_scaled_into_the_displays_pixels_and_clipped() {
         let right = monitor(1, "Retina", 1920, 1440);
-        // A 2x display: its image is twice as wide as its desktop size.
         assert_eq!(
             region_in_image(&right, rect(2020, 10, 100, 50), (2880, 2160)),
             Some(rect(200, 20, 200, 100))
         );
-        // Running off the display's right edge.
         assert_eq!(
             region_in_image(&right, rect(3300, 0, 200, 100), (1440, 1080)),
             Some(rect(1380, 0, 60, 100))
@@ -1085,7 +979,6 @@ mod tests {
             args.iter()
                 .any(|arg| arg.starts_with("fps=10,scale='min(iw,1280)':-1"))
         );
-        // Only an end: the GIF runs from the start to it.
         let request = GifRequest {
             end_ms: Some(3000),
             ..request
@@ -1106,7 +999,6 @@ mod tests {
 
     #[test]
     fn a_contact_sheet_takes_a_frame_from_the_middle_of_each_part() {
-        // 12 s in 6 parts: a frame every 2 s, the first at 1 s.
         assert_eq!(
             strings(frames_args(
                 Path::new("/v/demo.mp4"),
@@ -1218,7 +1110,6 @@ mod tests {
         let status = skill_status(home.path(), exe);
         assert_eq!(status.installed, written);
         assert!(status.current);
-        // Grab-it moved: the installed skill names the old place.
         assert!(!skill_status(home.path(), Path::new("/elsewhere/grab-it")).current);
     }
 }

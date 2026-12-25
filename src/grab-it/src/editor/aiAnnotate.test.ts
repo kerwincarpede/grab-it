@@ -16,7 +16,6 @@ const SUGGESTIONS: AiSuggestion[] = [
   { kind: "text", x: 100, y: 138, text: "Test connection" },
 ];
 
-/** A horizontal strip cut out between y 300 and 400, joined straight. */
 const CUT: Cut = { axis: "y", start: 300, end: 400, edge: "straight" };
 
 describe("suggestionShapes", () => {
@@ -48,7 +47,6 @@ describe("suggestionShapes", () => {
 
 describe("fitLabel", () => {
   it("keeps a label inside the capture by its estimated size", () => {
-    // 10 characters at 20px: about 120 by 26.
     expect(fitLabel({ x: 1150, y: 990 }, "0123456789", 20, { width: 1200, height: 1000 })).toEqual({ x: 1080, y: 974 });
     expect(fitLabel({ x: 5, y: 5 }, "Hi", 20, { width: 1200, height: 1000 })).toEqual({ x: 5, y: 5 });
     expect(fitLabel({ x: 5, y: 5 }, "Hi", 20, null)).toEqual({ x: 5, y: 5 });
@@ -70,7 +68,6 @@ describe("applySuggestions", () => {
     expect(history.present.shapes).toHaveLength(3);
     expect(undo(history).present.shapes).toHaveLength(0);
 
-    // Accepted suggestions are ordinary shapes: saved and read back unchanged.
     const reopened = parseAnnotations(JSON.parse(JSON.stringify(serializeAnnotations(history.present))));
     expect(reopened.shapes).toEqual(history.present.shapes);
   });

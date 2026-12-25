@@ -6,7 +6,6 @@ type Color = [number, number, number];
 const WHITE: Color = [255, 255, 255];
 const INK: Color = [30, 30, 30];
 
-/** A `width` by `height` capture of `background`, as ImageData would hold it. */
 function capture(width: number, height: number, background: Color = WHITE) {
   const data = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i += 1) data.set([...background, 255], i * 4);
@@ -18,7 +17,6 @@ function capture(width: number, height: number, background: Color = WHITE) {
   return { pixels: { width, height, data }, paint };
 }
 
-/** A line of "text": letters 6 pixels wide with 3 pixel gaps, from `x` along rows `top` to `bottom`. */
 function writeLine(paint: ReturnType<typeof capture>["paint"], x: number, top: number, bottom: number, color: Color = INK) {
   for (let letter = 0; letter < 10; letter += 1) paint(x + letter * 9, top, 6, bottom - top, color);
 }
@@ -28,7 +26,6 @@ describe("bandWindow", () => {
 
   it("spans the drag's columns and reaches above and below its middle", () => {
     expect(bandWindow([20, 100, 120, 104], 30, size)).toEqual({ x: 20, y: 72, width: 100, height: 60 });
-    // Dragged right to left, the same.
     expect(bandWindow([120, 104, 20, 100], 30, size)).toEqual({ x: 20, y: 72, width: 100, height: 60 });
   });
 
@@ -37,7 +34,6 @@ describe("bandWindow", () => {
   });
 
   it("leaves out drags that are steep, short or wander", () => {
-    // 14° holds; 16° does not.
     expect(bandWindow([0, 100, 100, 100 + 100 * Math.tan((14 * Math.PI) / 180)], 30, size)).not.toBeNull();
     expect(bandWindow([0, 100, 100, 100 + 100 * Math.tan((16 * Math.PI) / 180)], 30, size)).toBeNull();
     expect(bandWindow([10, 10, 14, 10], 30, size)).toBeNull();
@@ -62,9 +58,7 @@ describe("textBand", () => {
   it("keeps the dot of an i with its line, but not the line below", () => {
     const { pixels, paint } = capture(200, 140);
     writeLine(paint, 20, 50, 64);
-    // A dot one blank row above the letters.
     paint(110, 46, 3, 3);
-    // The next line, three blank rows below.
     writeLine(paint, 20, 67, 81);
     expect(textBand(pixels, [15, 58, 120, 58], 40)).toEqual({ top: 46, bottom: 64 });
   });
@@ -87,7 +81,6 @@ describe("textBand", () => {
     const { pixels, paint } = capture(200, 140);
     writeLine(paint, 20, 30, 44);
     const area = { x: 15, y: 20, width: 100, height: 100 };
-    // The line is 26 rows above the drag's middle: further than an eighth of the area.
     expect(findTextBand(pixels, area, 70)).toBeNull();
     expect(findTextBand(pixels, area, 70, 30)).toEqual({ top: 30, bottom: 44 });
   });

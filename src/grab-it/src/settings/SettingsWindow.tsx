@@ -80,11 +80,8 @@ interface ScaleSliderProps {
   hint: string;
   value: number;
   disabled: boolean;
-  /** Saves the value; a promise of false means it was not saved, and the slider returns to `value`. */
   onCommit: (percent: number) => void | Promise<boolean>;
-  /** The percent range; text size's by default. */
   range?: { min: number; max: number; step: number };
-  /** Shows a small and a large A at the ends, for text size. */
   letters?: boolean;
 }
 
@@ -101,11 +98,8 @@ const SAVE_LAYOUT_OPTIONS = [
   },
 ] as const;
 
-/** The copy sound's volume slider: every whole percent from 0 to 100. */
 const VOLUME_RANGE = { min: 0, max: 100, step: 1 };
-/** Mirrors `MAX_WEBCAM_BLUR` in src-tauri/src/settings.rs. */
 const WEBCAM_BLUR_RANGE = { min: 1, max: 100, step: 1 };
-/** How long a colour picked rests before it is saved, so dragging in the picker saves once. */
 const COLOR_SAVE_MS = 400;
 
 interface ColorFieldProps {
@@ -115,9 +109,7 @@ interface ColorFieldProps {
   onCommit: (color: string) => void;
 }
 
-/** A colour well that saves what is picked once the picking stops, or the field is left. */
 function ColorField({ id, value, disabled, onCommit }: ColorFieldProps) {
-  // What is being picked, tied to the saved value it started from, as in ScaleSlider.
   const [picking, setPicking] = useState<{ from: string; to: string } | null>(null);
   const draft = picking && picking.from === value ? picking.to : value;
   const timer = useRef<number | null>(null);
@@ -148,11 +140,6 @@ function ColorField({ id, value, disabled, onCommit }: ColorFieldProps) {
   );
 }
 
-/**
- * A percent slider, such as text size. It shows the value while dragging but
- * saves only on release, so the window does not rescale under the pointer
- * mid-drag and a volume change is saved once.
- */
 function ScaleSlider({
   id,
   label,
@@ -163,8 +150,6 @@ function ScaleSlider({
   range = TEXT_SCALE,
   letters = true,
 }: ScaleSliderProps) {
-  // What is being dragged, tied to the saved value it started from: once a
-  // new value is saved (or comes from elsewhere) the slider shows that.
   const [dragging, setDragging] = useState<{ from: number; to: number } | null>(null);
   const draft = dragging && dragging.from === value ? dragging.to : value;
   const setDraft = (to: number) => setDragging({ from: value, to });
@@ -172,7 +157,6 @@ function ScaleSlider({
     if (draft === value) return;
     const attempt = { from: value, to: draft };
     void onCommit(draft)?.then((saved) => {
-      // Shows the saved value again, unless another drag has started since.
       if (saved) return;
       setDragging((current) => (current?.from === attempt.from && current.to === attempt.to ? null : current));
     });
@@ -220,7 +204,6 @@ function ScaleSlider({
   );
 }
 
-/** Whether MP4 can be recorded yet, with Retry when ffmpeg is not installed or getting it failed. */
 function FfmpegRow({ status, onRetry }: { status: FfmpegStatus | null; onRetry: () => void }) {
   let detail: React.ReactNode;
   let failed = false;
@@ -295,7 +278,6 @@ type Status =
   | { kind: "error"; message: string };
 
 interface SettingsWindowProps {
-  /** One page of Settings, as the Grab-it window shows it; all of them without. */
   section?: SettingsSection;
 }
 
@@ -309,21 +291,14 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   const [recordingActive, setRecordingActive] = useState<boolean | null>(null);
   const showsCapture = shows("capture");
   const [switchedToStable, setSwitchedToStable] = useState(false);
-  /** Null until the backend has said; only the Recording page asks. */
   const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
   const showsRecording = shows("recording");
-  /** The microphones to pick from; on Linux ffmpeg lists them, so they come once it is ready. */
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
-  /** Whether system sound can be recorded here; null until the backend has said, which hides it. */
   const [systemSound, setSystemSound] = useState<boolean | null>(null);
   const ffmpegReady = ffmpeg?.state === "ready";
-  /** The cameras to pick from, listed by the webview once Show webcam is on. */
   const [cameras, setCameras] = useState<Camera[]>([]);
   const showsWebcam = showsRecording && settings?.recording?.showWebcam === true;
-  /** Set as Show webcam is turned on: the next listing asks for the camera. */
   const askForCameras = useRef(false);
-  // Null until the system has answered, or when it cannot say: the toggle
-  // is then left out rather than shown in a state that may be wrong.
   const [autostart, setAutostartState] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -333,14 +308,12 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
         if (!cancelled && typeof enabled === "boolean") setAutostartState(enabled);
       })
       .catch(() => {
-        // No start-up support here; Settings works without the toggle.
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // ⌘+, ⌘− and ⌘0 change the text size while Settings is open.
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
@@ -349,7 +322,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     })
       .then((stop) => (cancelled ? stop() : (unlisten = stop)))
       .catch(() => {
-        // Without events the slider shows the size it read.
       });
     return () => {
       cancelled = true;
@@ -387,7 +359,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
         if (!cancelled && !receivedActivity) setRecordingActive(activity?.recording === true);
       })
       .catch(() => {
-        // The preview command checks again before playing.
         if (!cancelled && !receivedActivity) setRecordingActive(false);
       });
     return () => {
@@ -408,14 +379,12 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
         else unlisten = stop;
       })
       .catch(() => {
-        // Without events the page still shows the status it read.
       });
     ffmpegStatus()
       .then((status) => {
         if (!cancelled) setFfmpeg(status);
       })
       .catch(() => {
-        // Settings works without the status line.
       });
     return () => {
       cancelled = true;
@@ -431,7 +400,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
         if (!cancelled && Array.isArray(list)) setMicrophones(list);
       })
       .catch(() => {
-        // System default still works without the list.
       });
     return () => {
       cancelled = true;
@@ -446,7 +414,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
         if (!cancelled && typeof available === "boolean") setSystemSound(available);
       })
       .catch(() => {
-        // Without an answer System and Both stay hidden.
       });
     return () => {
       cancelled = true;
@@ -461,11 +428,9 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     listCameras(ask)
       .then((listing) => {
         if (!cancelled) setCameras(listing.cameras);
-        // Named, they are remembered for the setup toolbar's Camera chip.
         rememberListing(listing).catch(() => undefined);
       })
       .catch(() => {
-        // The default camera still works without the list.
       });
     return () => {
       cancelled = true;
@@ -473,8 +438,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   }, [showsWebcam]);
 
   function changeShowWebcam(enabled: boolean) {
-    // Turning it on is when to ask for the camera, so its names show and
-    // the first recording does not wait on the system's prompt.
     askForCameras.current = enabled;
     return changeRecording({ showWebcam: enabled });
   }
@@ -485,7 +448,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
       const saved = await setRecording({ ...DEFAULT_RECORDING, ...settings?.recording, ...change });
       setSettings(saved);
       setStatus({ kind: "preferences-saved" });
-      // Choosing MP4 starts getting ffmpeg ready.
       if (saved.recording?.format === "mp4") setFfmpeg(await ffmpegStatus());
     } catch (err) {
       setStatus({ kind: "error", message: errorMessage(err) });
@@ -541,7 +503,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     }
   }
 
-  /** Saves one changed preference at once; there is no Save button for these. */
   async function changePreferences(change: Partial<Preferences>): Promise<boolean> {
     if (!settings) return false;
     const next: Preferences = {
@@ -714,8 +675,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   const silent = recording.format === "gif";
   const keystrokesHint = keystrokesHintFor(isMacPlatform());
   const textSizeKeys = isMacPlatform() ? "⌘+, ⌘− and ⌘0" : "Ctrl++, Ctrl+− and Ctrl+0";
-  // System and Both are offered only where system sound can be recorded,
-  // but a saved choice is still shown as it is.
   const audioChoices = RECORDING_AUDIO.filter(
     (choice) => systemSound === true || !recordsSystemSound(choice.value) || choice.value === recording.audio,
   );
@@ -733,7 +692,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   return (
     <main className={section === undefined ? "window settings" : "window settings settings-page"}>
       <h1 className="settings-title">{title}</h1>
-      {/* Scrolls on its own, so the heading and the scrollbar never overlap. */}
       <div className="settings-content">
       <p className="settings-lead">
         {savesAtOnce ? "Changes save as you make them." : section === "hotkeys" ? "Press Save to use new hotkeys." : "AI settings save with Save; agent access saves at once."}
@@ -828,7 +786,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                   </span>
                 )}
               </span>
-              {/* Usable while the sound is off; it plays at the Volume below. */}
               <button
                 type="button"
                 className="btn btn-icon"
@@ -850,7 +807,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 onChange={(event) => void changeCopySound(event.target.checked)}
               />
             </div>
-            {/* Enabled while the sound is off, and never disabled by a save, so a drag is never cut short. */}
             <ScaleSlider
               id="copy-sound-volume"
               label="Volume"

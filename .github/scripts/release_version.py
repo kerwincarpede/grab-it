@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Reserve versions in commit order, even when release builds overlap.
-
-Published tags and draft releases are anchors. Replay first-parent commits
-after the nearest anchor, skipping docs-only changes just as release.yml does.
-The version job is serialised; builds need not be. Failed drafts keep their
-reservation so a retry gets the same version and later versions never move.
-"""
 
 import argparse
 import json
@@ -15,7 +8,6 @@ import sys
 from pathlib import Path
 
 VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-# GitHub can include the original commit subjects as bullets in a squash message.
 CONVENTIONAL_HEADER = re.compile(r"^(?:\* )?([a-z][a-z0-9-]*)(?:\([^\n)]+\))?(!)?:", re.I | re.M)
 BREAKING_FOOTER = re.compile(r"^BREAKING(?: |-)CHANGE:", re.M)
 
@@ -49,7 +41,6 @@ def code_change(paths):
 
 
 def choose(commits, anchors, initial, kind="auto"):
-    """commits is oldest first, with sha/message/paths; anchors maps sha to version."""
     target = commits[-1]["sha"]
     if target in anchors:
         if kind != "auto":
@@ -68,7 +59,7 @@ def choose(commits, anchors, initial, kind="auto"):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Reserve versions in commit order, even when release builds overlap.")
     parser.add_argument("--releases", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--bump", choices=["auto", "major", "minor", "patch"], default="auto")
@@ -86,7 +77,6 @@ def main():
             anchors[release["target_commitish"]] = tuple(map(int, match.groups()))
     if args.sha in published:
         sys.exit("This commit is already released; push new commits to main first.")
-    # An explicit bump cannot invalidate versions already reserved for descendants.
     if args.bump != "auto":
         for sha in anchors:
             if sha != args.sha and subprocess.run(
@@ -97,7 +87,6 @@ def main():
     commits = []
     for entry in git("rev-list", "--first-parent", "--parents", "--reverse", args.sha).splitlines():
         sha, *parents = entry.split()
-        # Include the commits introduced by a merge when choosing its single bump.
         if len(parents) > 1:
             message = git("log", "--format=%B", f"{parents[0]}..{sha}")
         else:
@@ -112,7 +101,6 @@ def main():
         version = choose(commits, anchors, initial, args.bump)
     except ValueError as error:
         sys.exit(str(error))
-    # The version must not collide with a reservation on another commit.
     if any(value == version and sha != args.sha for sha, value in anchors.items()):
         sys.exit("This version is reserved for another commit; inspect the release drafts.")
     print("version=" + ".".join(map(str, version)))

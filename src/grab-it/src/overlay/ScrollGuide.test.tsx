@@ -53,7 +53,6 @@ describe("ScrollGuide", () => {
     expect(list.filter((step) => step.getAttribute("aria-current") === "step")).toEqual([list[0]]);
     expect(list[0]).toHaveTextContent("Click a window or drag over an area");
     expect(list[0]).toHaveTextContent("Pick the part of the screen that scrolls.");
-    // Only the current step explains itself.
     expect(list[1]).not.toHaveTextContent("Fixed headers and sidebars are fine.");
     expect(list[1]).toHaveAttribute("data-state", "next");
     expect(list[2]).toHaveAttribute("data-state", "next");
@@ -120,7 +119,6 @@ describe("ScrollGuide", () => {
     const shown = () => Array.from(cell.querySelectorAll("li"), (item) => item.textContent).sort();
     const automatic = shown();
     rerender(<ScrollGuide {...props({ stage: "adjust", byHand: true })} />);
-    // The same six points fill the cell either way; only which three show changes.
     expect(shown()).toEqual(automatic);
     expect(automatic).toHaveLength(6);
     expect(automatic).toContain("Starts from what's on screen now.");
@@ -163,7 +161,6 @@ describe("ScrollGuide", () => {
     expect(banner).toHaveTextContent(
       "Grab-it needs Accessibility permission to scroll for you. Until you allow it, you scroll.",
     );
-    // The banner is the panel's last part, below the footer.
     expect(banner.parentElement?.lastElementChild).toBe(banner);
     await userEvent.click(within(banner).getByRole("button", { name: "Open Settings" }));
     expect(calls.map(({ cmd }) => cmd)).toContain("accessibility_open_settings");

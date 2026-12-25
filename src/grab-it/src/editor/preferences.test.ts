@@ -48,7 +48,6 @@ describe("editor preferences", () => {
     const shadowed = { ...DEFAULT_CHOICES, style: { color: "#ffffff", textStyle: "shadow" as const, blurMode: "pixelate" as const } };
     expect(toPreferences(shadowed)).toMatchObject({ textBackground: false, textStyle: "shadow" });
     expect(fromPreferences(toPreferences(shadowed))).toEqual(shadowed);
-    // Pill and Plain store no text style.
     expect(toPreferences({ ...DEFAULT_CHOICES, style: { color: "#ffffff", background: true, textStyle: "outline" } })).toMatchObject({
       textBackground: true,
     });
@@ -102,7 +101,6 @@ describe("editor preferences", () => {
     const choices = { ...DEFAULT_CHOICES, backdrop };
     expect(toPreferences(choices).backdrop).toEqual(backdrop);
     expect(fromPreferences(toPreferences(choices)).backdrop).toEqual(backdrop);
-    // Out of range sizes are clamped; a malformed backdrop is dropped on its own.
     expect(fromPreferences({ backdrop: { ...backdrop, radius: 500 } }).backdrop?.radius).toBe(80);
     expect(fromPreferences({ color: "#0090ff", backdrop: { fill: "ocean" } })).toEqual({
       ...DEFAULT_CHOICES,
@@ -133,7 +131,6 @@ describe("editor preferences", () => {
     ];
     expect(parseBackdropPresets(stored)).toEqual(presets);
     expect(fromPreferences({ backdropPresets: stored as never }).backdropPresets).toEqual(presets);
-    // None stored: the choices are today's defaults.
     expect(fromPreferences({ backdropPresets: [] })).toEqual(DEFAULT_CHOICES);
     expect(parseBackdropPresets({ id: "p1" })).toEqual([]);
     expect(toPreferences({ ...DEFAULT_CHOICES, backdropPresets: presets })).not.toHaveProperty("backdropPresets");
@@ -162,7 +159,6 @@ describe("editor preferences", () => {
   it("saves a favourite only when it is new, not built in, and there is room", () => {
     expect(canSaveFavorite([], "#FF8800")).toBe(true);
     expect(canSaveFavorite(["#ff8800"], "#FF8800")).toBe(false);
-    // The built-in red.
     expect(canSaveFavorite([], "#E5484D")).toBe(false);
     const full = Array.from({ length: 8 }, (_, i) => `#0000${i.toString(16).padStart(2, "0")}`);
     expect(canSaveFavorite(full, "#ff8800")).toBe(false);

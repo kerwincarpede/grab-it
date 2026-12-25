@@ -1,4 +1,3 @@
-/** A rectangle in CSS pixels. */
 export interface Box {
   x: number;
   y: number;
@@ -11,10 +10,8 @@ export interface Point {
   y: number;
 }
 
-/** Drags shorter than this are clicks, which pick the window under the cursor. */
 export const DRAG_THRESHOLD = 4;
 
-/** The rectangle between two corners, whichever way the user dragged. */
 export function boxFromPoints(a: Point, b: Point): Box {
   return {
     x: Math.min(a.x, b.x),
@@ -28,10 +25,6 @@ export function isDrag(box: Box): boolean {
   return box.width >= DRAG_THRESHOLD || box.height >= DRAG_THRESHOLD;
 }
 
-/**
- * Scales a box from monitor units (as the backend reports windows) into the
- * overlay's CSS pixels.
- */
 export function monitorToCss(
   box: Box,
   monitor: { width: number; height: number },
@@ -51,14 +44,12 @@ export function contains(box: Box, point: Point): boolean {
   );
 }
 
-/** How far `point` is from the nearest edge of `box`: 0 inside it. */
 export function distanceTo(box: Box, point: Point): number {
   const dx = Math.max(box.x - point.x, 0, point.x - (box.x + box.width));
   const dy = Math.max(box.y - point.y, 0, point.y - (box.y + box.height));
   return Math.hypot(dx, dy);
 }
 
-/** The frontmost item under `point`; items are ordered front to back. */
 export function topmostAt<T extends { box: Box }>(items: T[], point: Point): T | undefined {
   return items.find((item) => contains(item.box, point));
 }
@@ -68,22 +59,14 @@ export interface Size {
   height: number;
 }
 
-/** A drag in progress: where it began and where the moving corner is now. */
 export interface Drag {
   anchor: Point;
   head: Point;
 }
 
-/**
- * The corner that makes `anchor`→`point` a box of `ratio` (width over
- * height): the side that asks for the bigger box wins, so the box grows with
- * the cursor instead of lagging behind it. With `bounds`, it stops growing
- * where it would leave the screen.
- */
 export function ratioHead(anchor: Point, point: Point, ratio: number, bounds?: Size): Point {
   const dx = point.x - anchor.x;
   const dy = point.y - anchor.y;
-  // `|| 1` keeps a straight horizontal or vertical drag growing down-right.
   const signX = Math.sign(dx) || 1;
   const signY = Math.sign(dy) || 1;
   let width = Math.max(Math.abs(dx), Math.abs(dy) * ratio);
@@ -95,25 +78,16 @@ export function ratioHead(anchor: Point, point: Point, ratio: number, bounds?: S
   return { x: anchor.x + width * signX, y: anchor.y + (width / ratio) * signY };
 }
 
-/** The corner that makes `anchor`→`point` a square; see `ratioHead`. */
 export function squareHead(anchor: Point, point: Point, bounds?: Size): Point {
   return ratioHead(anchor, point, 1, bounds);
 }
 
-/**
- * The selection a drag describes; `square` is the Shift constraint, and
- * `ratio` (width over height) a locked aspect ratio, which Shift overrides.
- */
 export function dragBox(drag: Drag, square = false, bounds?: Size, ratio?: number | null): Box {
   const lock = square ? 1 : ratio;
   const head = lock ? ratioHead(drag.anchor, drag.head, lock, bounds) : drag.head;
   return boxFromPoints(drag.anchor, head);
 }
 
-/**
- * Moves a box by `delta`, stopping at the edges of `bounds` so a selection
- * cannot be pushed off the screen. A box larger than the bounds stays put.
- */
 export function clampedDelta(box: Box, delta: Point, bounds: Size): Point {
   const clamp = (value: number, min: number, max: number) =>
     max < min ? 0 : Math.min(Math.max(value, min), max);
@@ -123,11 +97,6 @@ export function clampedDelta(box: Box, delta: Point, bounds: Size): Point {
   };
 }
 
-/**
- * Advances a drag as the cursor goes from `from` to `to`. Normally the moving
- * corner follows the cursor; with `move` (Space held) the whole selection
- * travels with it instead, keeping its size.
- */
 export function advanceDrag(
   drag: Drag,
   from: Point,
@@ -146,15 +115,10 @@ export function advanceDrag(
   };
 }
 
-/** Moves a box by `delta` as it is. */
 export function translate(box: Box, delta: Point): Box {
   return { ...box, x: box.x + delta.x, y: box.y + delta.y };
 }
 
-/**
- * The handles an adjustable selection is resized by: a compass point each,
- * corners first. `n` is the top edge, `se` the bottom-right corner.
- */
 export const HANDLES = ["nw", "ne", "sw", "se", "n", "s", "w", "e"] as const;
 export type Handle = (typeof HANDLES)[number];
 
@@ -173,7 +137,6 @@ const HANDLE_BITS: Record<Handle, number> = {
   e: HANDLE_E,
 };
 
-/** Where each handle sits on `box`: its corners and the middle of its edges. */
 export function handlePoint(box: Box, handle: Handle): Point {
   const bits = HANDLE_BITS[handle];
   const x = bits & HANDLE_W ? box.x : bits & HANDLE_E ? box.x + box.width : box.x + box.width / 2;
@@ -183,14 +146,6 @@ export function handlePoint(box: Box, handle: Handle): Point {
 
 const clampTo = (value: number, max: number) => Math.min(Math.max(value, 0), max);
 
-/**
- * `box` as it is when `handle` has been dragged by `delta`. The edges the
- * handle holds follow the cursor, kept inside `bounds`, and a handle pulled
- * past the opposite edge turns the box over rather than shrinking it below
- * nothing. With `ratio` (width over height) the box keeps its shape: a
- * corner grows from the opposite corner, and an edge from the opposite edge
- * with the box centred on the other axis.
- */
 export function resizeBox(
   box: Box,
   handle: Handle,
@@ -224,7 +179,6 @@ export function resizeBox(
   }
 
   if (west || east) {
-    // The opposite edge stays put; the height follows the width, centred.
     const anchor = west ? right : left;
     const moved = (west ? left : right) + delta.x;
     const sign = Math.sign(moved - anchor) || (west ? -1 : 1);
@@ -241,7 +195,6 @@ export function resizeBox(
     };
   }
 
-  // The top or bottom edge: the width follows the height, centred.
   const anchor = north ? bottom : top;
   const moved = (north ? top : bottom) + delta.y;
   const sign = Math.sign(moved - anchor) || (north ? -1 : 1);
@@ -258,11 +211,6 @@ export function resizeBox(
   };
 }
 
-/**
- * `box` given `size`, keeping its top-left corner where it fits: a box that
- * would run off the screen moves back onto it, and one larger than the
- * screen is cut to it.
- */
 export function withSize(box: Box, size: Size, bounds: Size): Box {
   const width = Math.min(Math.max(size.width, 0), bounds.width);
   const height = Math.min(Math.max(size.height, 0), bounds.height);
@@ -274,10 +222,6 @@ export function withSize(box: Box, size: Size, bounds: Size): Box {
   };
 }
 
-/**
- * `box` reshaped to `ratio` (width over height) around its centre, as large
- * as its width allows, then kept on the screen.
- */
 export function withRatio(box: Box, ratio: number, bounds: Size): Box {
   let width = box.width;
   let height = width / ratio;
@@ -297,19 +241,8 @@ export function withRatio(box: Box, ratio: number, bounds: Size): Box {
   );
 }
 
-/**
- * How far inside each image pixel's edge a box from `fromImagePixels` starts
- * and ends, in image pixels. The backend rounds a selection's edges outwards
- * (src-tauri/src/capture.rs, `css_to_image_rect`), so a box placed exactly on
- * the pixel grid could gain a pixel to rounding error; nudged this little
- * inwards it covers exactly the pixels it was made from.
- */
 const PIXEL_INSET = 1e-3;
 
-/**
- * A box in image pixels as CSS pixels, so that it is captured as exactly
- * those pixels: an exact size typed in, or the last region.
- */
 export function fromImagePixels(pixels: Box, scale: number): Box {
   const s = scale > 0 ? scale : 1;
   const x = (pixels.x + PIXEL_INSET) / s;
@@ -319,7 +252,6 @@ export function fromImagePixels(pixels: Box, scale: number): Box {
   return { x, y, width, height };
 }
 
-/** The part of `box` inside `view`, or null when none of it is. */
 export function clipToView(box: Box, view: Size): Box | null {
   const left = Math.max(box.x, 0);
   const top = Math.max(box.y, 0);
@@ -329,7 +261,6 @@ export function clipToView(box: Box, view: Size): Box | null {
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** A CSS-pixel box moved onto the image's pixel grid, whole pixels each way. */
 export function snapToImage(box: Box, scale: number): Box {
   const s = scale > 0 ? scale : 1;
   const left = Math.round(box.x * s);
@@ -339,12 +270,10 @@ export function snapToImage(box: Box, scale: number): Box {
   return fromImagePixels({ x: left, y: top, width, height }, s);
 }
 
-/** The size of a CSS-pixel box in image pixels, as it will be captured. */
 export function imageSize(box: Box, scale: number): Size {
   return { width: Math.round(box.width * scale), height: Math.round(box.height * scale) };
 }
 
-/** The image pixel under a CSS-pixel point, kept inside the image. */
 export function imagePixelAt(point: Point, scale: number, image: Size): Point {
   const clamp = (value: number, size: number) =>
     Math.min(Math.max(Math.floor(value * scale), 0), Math.max(size - 1, 0));
@@ -352,16 +281,10 @@ export function imagePixelAt(point: Point, scale: number, image: Size): Point {
 }
 
 export interface LabelPlacement {
-  /** `inside` is the fallback when the selection spans the full height. */
   side: "above" | "below" | "inside";
-  /** Which edge of the selection the label lines up with. */
   align: "start" | "end";
 }
 
-/**
- * Where a label of `label` size goes so it stays outside the selection and on
- * screen: above when there is room, else below, else just inside the top.
- */
 export function labelPlacement(box: Box, label: Size, viewport: Size): LabelPlacement {
   const side =
     box.y >= label.height
@@ -372,10 +295,6 @@ export function labelPlacement(box: Box, label: Size, viewport: Size): LabelPlac
   return { side, align: box.x + label.width <= viewport.width ? "start" : "end" };
 }
 
-/**
- * Top-left corner for a floating panel that trails the cursor down-right,
- * flipping to the other side of the cursor near the right and bottom edges.
- */
 export function floatingPosition(point: Point, panel: Size, viewport: Size, offset: number): Point {
   const place = (at: number, size: number, limit: number) => {
     const after = at + offset;
@@ -388,7 +307,6 @@ export function floatingPosition(point: Point, panel: Size, viewport: Size, offs
   };
 }
 
-/** `#RRGGBB` for an 8-bit colour, as design tools write it. */
 export function toHex(red: number, green: number, blue: number): string {
   const channel = (value: number) =>
     Math.min(Math.max(Math.round(value), 0), 255)
@@ -397,19 +315,11 @@ export function toHex(red: number, green: number, blue: number): string {
   return `#${channel(red)}${channel(green)}${channel(blue)}`.toUpperCase();
 }
 
-/** Rounds to two decimal places without intermediate string allocation. */
 function round2(value: number): number {
   const rounded = (value >= 0 ? Math.round(value * 100) : -Math.round(-value * 100)) / 100;
   return rounded === 0 ? 0 : rounded;
 }
 
-/**
- * A CSS `clip-path` covering the whole `viewport` except `box`, cut out with
- * rounded corners of `radius`: the tint around a selection or a hovered
- * window on Windows.
- * The path keeps the same commands for every box, so the browser can
- * animate from one box to the next.
- */
 export function cutoutPath(box: Box, viewport: Size, radius: number): string {
   const r = Math.max(0, Math.min(radius, box.width / 2, box.height / 2));
   const { x, y, width: w, height: h } = box;
@@ -433,27 +343,14 @@ export function cutoutPath(box: Box, viewport: Size, radius: number): string {
   );
 }
 
-/**
- * A CSS transform that stretches a 1 px square at the origin over `box`.
- *
- * The pieces that follow a drag (the tint around the selection and its
- * border) are solid colours placed this way, so moving them is a change of
- * transform alone: no layout, nothing repainted and no layer the size of the
- * selection to draw again on every pointer move.
- */
 export function stretch(box: Box): string {
   return `translate(${round2(box.x)}px, ${round2(box.y)}px) scale(${round2(box.width)}, ${round2(box.height)})`;
 }
 
-/** A CSS transform that moves an element at the origin to `point`. */
 export function moveTo(point: Point): string {
   return `translate(${round2(point.x)}px, ${round2(point.y)}px)`;
 }
 
-/**
- * The four rectangles that cover `viewport` around `hole`: above it, below
- * it, and left and right of it. Without a hole the first covers everything.
- */
 export function surround(hole: Box | null, viewport: Size): [Box, Box, Box, Box] {
   const { width, height } = viewport;
   if (!hole) {
@@ -473,7 +370,6 @@ export function surround(hole: Box | null, viewport: Size): [Box, Box, Box, Box]
   ];
 }
 
-/** Where the piece that rounds off each corner of `hole` goes: its top-left. */
 export function holeCorners(hole: Box, radius: number): [Point, Point, Point, Point] {
   const right = hole.x + hole.width - radius;
   const bottom = hole.y + hole.height - radius;
@@ -485,18 +381,10 @@ export function holeCorners(hole: Box, radius: number): [Point, Point, Point, Po
   ];
 }
 
-/** The border's thickness, just outside the selection. */
 const FRAME_EDGE = 1;
-/** How far the corner ticks reach outside the selection, and their length. */
 const TICK_OUTSET = 3;
 const TICK_LENGTH = 12;
 
-/**
- * The selection's border as rectangles: four edges just outside `box`, so
- * the selected pixels stay untouched, and the squares the corner ticks are
- * drawn in (top left, top right, bottom left, bottom right). A selection
- * shorter than a tick gets shorter ticks.
- */
 export function frameParts(box: Box): { edges: [Box, Box, Box, Box]; ticks: [Box, Box, Box, Box] } {
   const { x, y, width, height } = box;
   const e = FRAME_EDGE;
@@ -528,14 +416,8 @@ export function frameParts(box: Box): { edges: [Box, Box, Box, Box]; ticks: [Box
   };
 }
 
-/** The gap between a selection and its label, in CSS px. */
 const LABEL_GAP = 8;
 
-/**
- * A CSS transform that puts a label at the origin where `placement` says,
- * beside `box`. The label's own size is not known here, so the browser
- * shifts it by its own width or height where it hangs from its far edge.
- */
 export function labelTransform(box: Box, placement: LabelPlacement): string {
   const inside = placement.side === "inside";
   const end = placement.align === "end";
@@ -551,13 +433,8 @@ export function labelTransform(box: Box, placement: LabelPlacement): string {
   return `${moveTo({ x, y })} ${shift}`;
 }
 
-/** The hint's gap below the menu bar (or the top edge), in CSS px. */
 const HINT_GAP = 12;
 
-/**
- * Where the hint's top goes, in CSS px: just below the menu bar or camera
- * notch, given how far down they reach as a share of the screen's height.
- */
 export function hintTop(topInset: number | null | undefined, viewHeight: number): number {
   const share = typeof topInset === "number" && Number.isFinite(topInset) ? Math.min(Math.max(topInset, 0), 0.2) : 0;
   return Math.round(share * viewHeight) + HINT_GAP;

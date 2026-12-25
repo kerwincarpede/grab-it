@@ -1,8 +1,5 @@
 name: CI
 
-# Ordinary PRs link native apps without bundling. Packaging inputs exercise
-# the real installers. Use Run workflow with package enabled to force packaging;
-# release.yml always packages, and docs.yml handles docs-only changes.
 on:
   pull_request:
     paths:
@@ -10,7 +7,6 @@ on:
       - '!src/grab-it-docs/**'
       - '!docs/**'
       - '!**/*.md'
-      # Native resources include licenses and other shipped Markdown.
       - 'src/grab-it/src-tauri/**/*.md'
   workflow_dispatch:
     inputs:
@@ -29,7 +25,6 @@ on:
         type: string
         default: ''
 
-# Releases are never cancelled; a newer push to a PR cancels the older run.
 concurrency:
   group: ${{ github.workflow == 'Release' && format('release-{0}', github.run_id) || format('{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: ${{ github.workflow != 'Release' }}
@@ -39,12 +34,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Silences git's default-branch hint during checkout.
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
-  # libx11-dev, libxtst-dev and libxi-dev: rdev's XRecord input hooks, which
-  # show clicks and keystrokes in recordings (src-tauri/src/input.rs).
   LINUX_DEPS: >-
     libwebkit2gtk-4.1-dev
     libayatana-appindicator3-dev
@@ -60,9 +52,6 @@ env:
     libxtst-dev
     libxi-dev
     libasound2-dev
-  # xcap: X11 (xcb, randr), Wayland (wayland, EGL, GBM) and PipeWire capture.
-  # Its PipeWire bindings (libspa 0.8) need PipeWire 1.0 headers or newer,
-  # which Ubuntu 22.04 does not ship; hence the 24.04 runners below.
   XCAP_DEPS: >-
     pkg-config
     libclang-dev
@@ -113,15 +102,10 @@ jobs:
       - name: Test the release scripts
         working-directory: .
         run: python3 -m unittest discover .github/scripts
-      # Fails below the floors in vitest.config.ts.
       - run: npm run test:coverage
-      # Also produces dist/, which the Rust build embeds.
       - run: npm run build
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      # Runs the Rust tests once, instrumented, then writes the reports from
-      # that run. Branch coverage needs nightly Rust, so only lines count.
-      # The line floor sits 1 point below the 69.95% measured when it was set.
       - name: Test Rust with coverage
         run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --no-report
       - name: Write the Rust coverage reports
@@ -130,7 +114,6 @@ jobs:
           cargo llvm-cov report --manifest-path src-tauri/Cargo.toml --lcov --output-path src-tauri/target/llvm-cov/lcov.info
           cargo llvm-cov report --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 68
 
-      # Uploaded even when a test or a floor fails, to show what dropped.
       - name: Upload coverage reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -141,9 +124,6 @@ jobs:
             src/grab-it/src-tauri/target/llvm-cov/html/
             src/grab-it/src-tauri/target/llvm-cov/lcov.info
 
-  # Runs the Rust tests on Windows and macOS, so code behind #[cfg(windows)]
-  # and #[cfg(target_os = "macos")] is tested as well as built. Checks runs
-  # them on Linux.
   rust-tests:
     name: Rust tests (${{ matrix.platform }})
     strategy:
@@ -172,13 +152,9 @@ jobs:
       - name: Install dependencies
         working-directory: .
         run: npm ci
-      # Produces dist/, which the Rust build embeds.
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml
 
-  # Drives the built app through about ten smoke flows (src/grab-it/e2e/):
-  # an e2e build captures a fixture PNG instead of the screen, under Xvfb.
-  # Pull requests only; release builds on main skip it.
   e2e-linux:
     name: Smoke tests (Linux)
     if: github.event_name == 'pull_request' && github.workflow != 'Release'
@@ -188,15 +164,10 @@ jobs:
       run:
         working-directory: src/grab-it
     env:
-      # The suite's throwaway homes, captures, logs and failure screenshots,
-      # uploaded on failure.
       GRAB_IT_E2E_RUN: ${{ github.workspace }}/e2e-run
     steps:
       - uses: actions/checkout@v7
 
-      # webkit2gtk-driver: WebKitWebDriver, which tauri-driver drives.
-      # xvfb, xauth: the display. xdotool: answers the editor's Save dialog.
-      # dbus: a private session bus for each app session.
       - name: Install Linux build and test dependencies
         working-directory: .
         run: sudo python3 .github/scripts/install_linux_deps.py $LINUX_DEPS $XCAP_DEPS webkit2gtk-driver xvfb xauth xdotool dbus
@@ -223,11 +194,8 @@ jobs:
       - name: Install dependencies
         working-directory: .
         run: npm ci
-      # Produces dist/, which the Rust build embeds.
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features e2e -- -D warnings
-      # Tests that only build with the feature: the fixture loader's, and
-      # the browser arguments e2e builds pass to WebView2.
       - run: cargo test --manifest-path src-tauri/Cargo.toml --features e2e -- screen::tests windows::tests
       - run: xvfb-run npm run e2e
 
@@ -236,15 +204,11 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: smoke-tests-linux
-          # The control sockets cannot go in a zip.
           path: |
             ${{ github.workspace }}/e2e-run
             !${{ github.workspace }}/e2e-run/**/control.sock
           if-no-files-found: ignore
 
-  # The same smoke flows on Windows, through msedgedriver. The e2e build
-  # skips the frozen screen (freeze.rs) so captures read the fixture. The
-  # suite empties Grab-it's real app data, which is why it runs on CI only.
   e2e-windows:
     name: Smoke tests (Windows)
     if: github.event_name == 'pull_request' && github.workflow != 'Release'
@@ -254,7 +218,6 @@ jobs:
       run:
         working-directory: src/grab-it
     env:
-      # The suite's captures and logs, uploaded on failure.
       GRAB_IT_E2E_RUN: ${{ github.workspace }}\e2e-run
     steps:
       - uses: actions/checkout@v7
@@ -278,8 +241,6 @@ jobs:
         working-directory: .
         run: cargo install tauri-driver --locked
 
-      # msedgedriver has to match the WebView2 runtime the runner has, so
-      # it is downloaded for the version installed rather than pinned.
       - name: Install msedgedriver for the installed WebView2
         working-directory: .
         shell: pwsh
@@ -320,14 +281,10 @@ jobs:
       - name: Install dependencies
         working-directory: .
         run: npm ci
-      # Produces dist/, which the Rust build embeds.
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features e2e -- -D warnings
       - run: npm run e2e
 
-      # What was left running, and where WebView2 wrote its DevTools port,
-      # for a session msedgedriver could not attach to. Each session folder
-      # also holds msedgedriver.log and processes.txt from during the run.
       - name: Show WebView2 processes and DevTools ports
         if: failure()
         timeout-minutes: 5
@@ -375,9 +332,6 @@ jobs:
   build:
     needs: build-route
     name: Build (${{ matrix.platform }})
-    # A release build (release.yml, main only) runs in the release
-    # environment, which holds the updater and macOS signing secrets. Other
-    # builds use no environment and get neither.
     environment: ${{ inputs.release_id != '' && 'release' || '' }}
     permissions:
       contents: write
@@ -399,16 +353,10 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      # The universal macOS app joins an Apple silicon and an Intel build.
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
-      # rust-cache does not re-save a cache whose key matched exactly, so a
-      # key that ignores the targets kept restoring the single-architecture
-      # cache from before the universal build, and macOS compiled every crate
-      # for both architectures on each run. Naming the targets in the key
-      # gives the universal build a cache of its own.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/grab-it/src-tauri
@@ -417,9 +365,6 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      # A release also builds signed update packages (the .app.tar.gz on
-      # macOS; the installers themselves elsewhere) for the in-app updater.
-      # Other builds skip them, so they need no signing key.
       - name: Stamp the release version
         if: inputs.version != ''
         shell: bash
@@ -435,13 +380,6 @@ jobs:
             fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
           '
 
-      # macOS keeps privacy permissions (Screen Recording, keychain) by the
-      # app's code signature. An ad-hoc signature changes with every build, so
-      # every update lost them; the self-signed certificate in the
-      # MACOS_CERTIFICATE secret (made by make_macos_signing_cert.sh) keeps
-      # the same identity across releases. Tauri's own APPLE_CERTIFICATE
-      # import accepts only Apple-issued certificates, so it is imported here
-      # and handed to Tauri by name.
       - name: Import the macOS signing certificate
         id: macos-signing
         if: runner.os == 'macOS' && inputs.release_id != ''
@@ -467,7 +405,6 @@ jobs:
             -s -k "$keychain_password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" \
             $(security list-keychains -d user | tr -d '"')
-          # Self-signed, so not "valid" (-v); any identity in this keychain.
           identity=$(security find-identity -p codesigning "$keychain" \
             | sed -n 's/^ *1) [0-9A-F]\{40\} "\(.*\)".*/\1/p')
           if [[ -z "$identity" ]]; then
@@ -478,17 +415,6 @@ jobs:
           echo "Signing with \"$identity\""
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
-      # The macOS app is signed with the APPLE_SIGNING_IDENTITY secret (a paid
-      # certificate already in the keychain) when it is set, then with the
-      # MACOS_CERTIFICATE one, and ad-hoc ("-") otherwise. Without any
-      # signature, Apple silicon reports a downloaded app as "damaged" and
-      # refuses to open it.
-      # With a release id (release.yml only) the installers, and the update
-      # packages with their .sig files, are also uploaded to the draft
-      # release; without one, tauri-action only builds. latest.json is left
-      # to release.yml, which writes it once every platform is in.
-      # On macOS one universal build serves both Apple silicon and Intel, and
-      # lands under target/universal-apple-darwin/ rather than target/.
       - name: Link native app without bundling
         if: needs.build-route.outputs.package == 'false'
         working-directory: src/grab-it
@@ -508,8 +434,6 @@ jobs:
           includeUpdaterJson: false
           args: ${{ runner.os == 'macOS' && '--target universal-apple-darwin' || '' }}
 
-      # A designated requirement naming a cdhash is the per-build identity
-      # that loses permissions on update; a certificate one is stable.
       - name: Check the macOS signature is stable
         if: runner.os == 'macOS' && steps.macos-signing.outputs.identity != ''
         shell: bash
@@ -527,7 +451,6 @@ jobs:
         if: needs.build-route.outputs.package == 'true'
         uses: actions/upload-artifact@v7
         with:
-          # Per runner, so the x86_64 and arm64 Linux builds don't collide.
           name: grab-it-${{ matrix.platform }}
           if-no-files-found: error
           path: |

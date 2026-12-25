@@ -1,0 +1,268 @@
+# Capture
+
+How a capture starts, reads the screen, lets the user select, and is saved: the tray and hub, the overlay and its toolbar, scrolling and step capture, the Quick Access card, pins and the clipboard. Editing a capture is in [image-editor.md](image-editor.md), and recording, which shares the overlay, is in [recording.md](recording.md).
+
+## Files
+
+Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/grab-it/src/`.
+
+| Path | Owns |
+| --- | --- |
+| `lib.rs`, `rt.rs`, `cli.rs` | Start-up order, managed state, command registration, the runtime aliases, `--open` targets and subcommands |
+| `actions.rs` | `Action`, `dispatch`, and what happens after a capture (`finish`, `finish_text`, `finish_colour`, `report_failure`) |
+| `capture.rs`, `media.rs` | Cropping, stitching monitors, PNG and `meta.json`; file names and folders (`SaveDestination`) |
+| `screen.rs` | Monitors, windows, the foreground app, hit tests and still reads of the screen |
+| `screencapturekit.rs`, `x11_shm.rs`, `freeze.rs` | The fast screen readers for macOS, X11 and Windows |
+| `portal.rs` | Wayland: the Screenshot, colour picker and GlobalShortcuts portals |
+| `pointer.rs` | Reading, placing and drawing the mouse pointer |
+| `overlay.rs`, `overlay/RegionOverlay.tsx` | The selection session, its windows and its page |
+| `overlay/chooser.tsx`, `ChooserToolbar.tsx`, `geometry.ts`, `Loupe.tsx` | The toolbar, selection geometry, and the loupe the image editor also uses |
+| `scroll.rs`, `stitch.rs`, `scroll_bar.rs`, `overlay/ScrollGuide.tsx`, `scrollbar/` | Scrolling capture: the session, joining frames, its bar, its guide |
+| `steps.rs`, `guide_export.rs`, `guide/` | Step capture, guide files and export |
+| `steps_bar.rs`, `timer_bar.rs`, `stepsbar/`, `timerbar/` | The step capture and timed capture pills; `open_pill` also makes the scrolling bar |
+| `quick.rs`, `quick/`; `pin.rs`, `pin/` | The Quick Access card; pinned captures |
+| `tray.rs`, `hub.rs`, `hub/` | The tray icon and menu; the small window a tray click opens |
+| `panel.rs`, `windows.rs` | macOS windows that take keys without activating the app; opening the main, editor and guide windows |
+| `file_clipboard.rs`, `clipboard_sound.rs` | Every clipboard write, and the sound that confirms it |
+| `feedback.rs` | The prefilled issue form that Send feedback opens. Its `version` and `os` query keys must match the field ids in `.github/ISSUE_TEMPLATE/` |
+
+`routes.ts` maps the page's hash to a window (`#/overlay`, `#/quick`, `#/pin`).
+
+## Rules for every window
+
+- **Never create a window on the main thread inside a synchronous command or an event callback.** WebView2 needs that thread to finish the window, so Windows deadlocks. Use an `async fn` command, `#[tauri::command(async)]` or a new thread, as `report_failure`, `open_target` and `second_launch` do.
+- Do not hold a state lock across a window call. Many of them wait for the main thread, which may be waiting for the same lock.
+- Call `.e2e_browser_args()` on every `WebviewWindowBuilder`. WebView2 requires the same browser arguments for every webview in a process, and the end-to-end build passes extra ones.
+- See-through pages pin `color-scheme: light`. A dark scheme makes the browser paint a background behind the root.
+- Use the aliases in `rt.rs` (`AppHandle`, `WebviewWindow`) rather than Tauri's own. Tests swap in the mock runtime through them.
+- A command that returns or takes raw bytes goes in `byte_commands!` in `lib.rs`, outside the generated bindings, and the page calls it with `invoke`. Any other command goes in `specta_builder`; run `npm run bindings` afterwards.
+- A new window label must be added to `src-tauri/capabilities/`, or its page cannot listen for events or be dragged.
+- The single-instance plugin is registered first. `cli::run_command` runs before the app is built, so subcommands never reach it. A second launch passes its arguments to the running copy, and without `--open` it shows the Library.
+- Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
+
+## Starting a capture
+
+The tray, hub, shortcuts, `--open` and the Library's New capture all reach `actions::dispatch`. Its checks are in this order for a reason:
+
+1. The windows of a finished capture that still show the tick are released, or they would be in the next capture.
+2. Step capture toggles, and Record or Capture & record… stops a running recording. Neither may need the overlay or a permission.
+3. `overlay::clear_stale` drops an abandoned selection. Without it, every later start is refused until the app restarts.
+4. The Capture & record… shortcut closes its own open toolbar (`start_from_hotkey`).
+5. Scrolling capture is refused on Wayland, and recording while step capture runs.
+6. `permissions::ensure_screen_capture`; see [settings.md](settings.md#macos-permissions).
+7. `overlay::begin` claims the session before the capture thread starts, so that a second press during the freeze cannot open a second overlay.
+
+With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Region but does not restore the last region, while every other way to the toolbar does. `chooser` and `restore_region` are therefore separate facts of a session.
+
+### Tray and hub
+
+- Linux trays report no clicks, so `CLICK_OPENS_HUB` is off there and the icon shows its menu.
+- Clicking the icon while the hub is open takes the hub's focus first, which hides it. `REOPEN_GUARD` (300 ms) stops that same click from opening it again.
+- The hub hides and `HIDE_SETTLE` (180 ms) passes before a capture, so that it is not in the picture. A timed delay covers this wait.
+- On macOS the icon's rectangle arrives in pixels of an unknown display. `icon_display` tries each display's own scale to find the right one, and the hub is then placed in points.
+- `hub_open` hides the hub only after the main window is up. Hiding Grab-it's only focused window first lets another app become active, and the main window opens behind it.
+- A capture started in the Library hides the Library, polls until everything has been quiet for a second, and brings it back with any new editor kept in front. This does not happen on Wayland, nor when the action only stops a recording.
+- Quit runs off the main thread and first lets a running recording finish.
+
+## Reading the screen
+
+| Platform | Reader | Falls back to |
+| --- | --- | --- |
+| macOS 14 and later | `SCScreenshotManager`, for displays (all at once) and windows | xcap, for one display or for all |
+| Windows | GDI into a layered window (`freeze.rs`) for the overlay, xcap for the rest | xcap over the live desktop |
+| X11 | MIT-SHM (`x11_shm.rs`) for monitors, xcap for windows | xcap |
+| Wayland | The Screenshot portal | |
+
+- ScreenCaptureKit is linked weakly in `build.rs`, because it does not exist before macOS 12.3 and the app must still start there. Check `screenshot_available` before calling it.
+- `x11_shm` is not used on Wayland, even though XWayland sets `DISPLAY`. It is also skipped on a server without MIT-SHM and on a display that is not local. `ssh -X` cannot pass the file descriptor, and x11rb aborts on that, so `is_local_display` checks for the Unix socket first.
+- The X11 pool remembers that a display has no MIT-SHM, but reconnects once after any other error. `GRAB_IT_DISABLE_X11_SHM` (any value except empty, `0` or `false`) turns the reader off.
+- macOS lists windows and the foreground app in one pass (`screen::desktop`). xcap fetches the whole window list again for each property, which is too slow while the overlay opens. The list leaves out Grab-it's own windows, other window layers, transparent windows, and helpers that draw borders around windows.
+- `MIN_VISIBLE` (16 points) ignores windows that show less than that. AeroSpace parks hidden windows with one corner on the screen.
+- **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by either kind of position. Captured images are in pixels, so an image is larger than its monitor's size in points.
+- In an `e2e` build, `GRAB_IT_E2E_CAPTURE` names a PNG that stands in for every monitor and window. Windows then skips the frozen screens, which would show the real desktop.
+
+## Files on disk
+
+```
+<save folder>/
+  originals/[YYYY-MM/]<name>.png               never modified
+                      <name>.meta.json
+                      <name>.annotations.json  see image-editor.md
+                      <name>.assets/           see image-editor.md
+  recordings/[YYYY-MM/]…                       see recording.md
+  guides/Grab-it Guide <time>.guide.json
+```
+
+- `SaveDestination::reserve` names every screenshot, step, recording and command line capture. Nothing else may choose a name.
+- A name is `YYYY-MM-DD HH-MM-SS`, in local time, then ` – <app>` when `includeAppName` is on, then ` (2)` and up. The app's name loses characters that some system refuses and is cut to 80 bytes. `byMonth` adds a `YYYY-MM` folder, which must be a real folder inside the media folder; a symlink elsewhere is refused.
+- A name is taken when any of its sidecars exists, even without its media file, or the new capture would take over someone else's edits. An MP4 and a GIF also never share a name, because they would share a thumbnail. **A new kind of sidecar must be added to this list and to `library::extra_files`.**
+- Reserving holds one process-wide lock and creates the file with `create_new`, so that two captures in one second get two names.
+- Changing the layout or the save folder affects later saves only.
+
+`<name>.meta.json` holds `captured_at` (RFC 3339, local time), `mode`, the size, the app, the window title, and:
+
+- `scaleFactor`: image pixels per point, absent when unknown. The editor opens the capture at the size it had on screen from this.
+- `pointer`: absent when there is none; see below.
+
+Compatibility rules are in [saved-data.md](../standards/saved-data.md).
+
+### Joining monitors
+
+`stitched_scale` uses the densest monitor's scale on macOS. On Windows and Linux it uses the scale all monitors share; when they differ, the pixels are kept as they are and the scale is 1. Gaps between monitors stay transparent.
+
+### The pointer
+
+The pointer is never drawn into the original. `pointer::snapshot` reads it as the screen freezes, and `meta.json` keeps `x`, `y` (its hot spot in the saved image), `hotX`, `hotY`, `width`, `height` (of the pointer's own image) and `image` (a base64 PNG).
+
+- On Windows the snapshot must come before the frozen screens are shown. Afterwards the pointer is over one of Grab-it's windows.
+- `CursorImage` is premultiplied ARGB. Windows cannot give the alpha of every pointer, so it is drawn over black and over white and the alpha worked out from the difference (`from_backgrounds`).
+- Its image is resized when the pointer's density and the capture's differ.
+- There is none on Wayland, in scrolling captures, or when the hot spot is outside the captured area.
+- With `showPointer` on, it is drawn into the clipboard's copy as well.
+
+## The overlay
+
+Each monitor has one borderless window showing its own frozen image, so that menus and tooltips can be captured. How opening is timed, and what was tried, is in [capture overlay performance](../analysis/capture-overlay-performance.md).
+
+### Session
+
+- `Phase` is `Idle`, `Opening` or `Open`. Every session has an id, and each asynchronous step checks it again, because the worker of a cancelled capture must not publish into the next one.
+- `clear_stale` gives up an `Opening` older than 10 s, and an `Open` that is older than its time limit with no window on screen. It asks for visibility without holding the lock, because the answer comes from the main thread.
+- A finished session is taken out of the state before its windows are destroyed, so that their `Destroyed` events find nothing to cancel. Closing an overlay by any other means, such as Alt+F4, cancels the selection.
+- `prewarm_later` keeps a hidden overlay for each monitor, made shortly after start-up and after each selection. A page is used once, and labels are never reused, because an old page could answer for the new one.
+- The page listens for `overlay-start` before its first `overlay_info` call, so that a start in between is not missed.
+- `encode_for_page` runs on its own thread. It makes BMP on macOS, where WebKit decodes it natively, and PNG elsewhere, because BMP has not been checked on WebView2 and WebKitGTK.
+- The last region is kept in memory only. It is found again by the monitor's name and size, then by its index and size, and is not offered when it would be clipped.
+
+### Showing the windows
+
+| Platform | How the overlay appears |
+| --- | --- |
+| macOS | See-through and shown at once. The image slots in under the tint. Two frames after it is painted, the page calls `overlay_opaque`, which lets the window server stop blending. Any earlier flashes black. `dismiss` hides the window and makes it see-through again before destroying it. |
+| Windows | `freeze.rs` shows the frozen screens as soon as they are read. The overlays appear together once every page has called `overlay_ready`, each directly above its frozen screen, and `overlay-revealed` then starts the tint. |
+| X11 | Each overlay stays hidden until its own image is painted. |
+
+- `READY_TIMEOUT` is 4 s on Windows and 1.5 s elsewhere. A page that has not answered by then ends the session with an error on macOS and Windows. On X11 the windows are shown instead, so that the user can see and cancel them.
+- **Windows**: frozen screens never activate, or the open menu being captured would close. On dismissal they close before the overlays, or the desktop flashes without its tint. `without_transitions` turns off the system's fade. `fit_windows_overlay` measures the window and applies the place again, up to twice, because moving it to a monitor with another scale makes Windows resize it.
+- **macOS**: windows are placed in points (`logical_frame`), because tao converts pixels with the scale of the display the window is on now. The size goes before the position there, since macOS resizes from the bottom-left corner; on Windows the position goes first. The window level is raised before placing, or the window cannot cover the menu bar.
+- `render_at_display_rate` turns off WebKit's preference for 60 frames a second through private selectors, each checked first.
+- `top_inset` keeps the toolbar clear of the menu bar and the notch.
+
+### Focus
+
+- The overlay under the pointer is shown last, so that it has the keyboard. Windows use `accept_first_mouse`, or macOS spends the first click on activation.
+- WebKit sends mouse moves only to the key window. With more than one display on macOS, `follow_pointer` makes the overlay under the pointer key every 16 ms, except while a button is held.
+- `panel.rs` lets the overlay and hub take keys without activating Grab-it, so that the captured app keeps its look and focus. It marks the window and replaces `_isNonactivatingPanel` and `canBecomeMainWindow` for marked windows. Changing the window's class instead breaks WebKit's observers. The window must be borderless, or AeroSpace manages it, and must be built unfocused, because wry activates the app otherwise. If the private methods are missing, the app activates in the usual way.
+- `give_back_focus` returns to the previous app before the windows go, except when the editor opens next.
+
+### The page
+
+- Pointer moves are rendered with `flushSync` before the event returns. The loupe and colour text are written straight to the DOM, and moving pieces are placed with transforms.
+- **Nothing that follows the pointer may have a CSS transition.** `App.css` answers reduced motion with `transition: none` for the same reason: even a tiny duration makes every property animate.
+- Windows draws the tint as one element with a hole (`cutoutPath`), because a scaled WebView2 clips the stretched pieces other platforms use.
+- `css_to_image_rect` turns a selection into image pixels with the image's width over the page's width, which holds whatever the monitor's scale is, and rounds outwards. `fromImagePixels` insets a typed size by a thousandth of a pixel, so that the rounding does not add one.
+- The sizes in `Loupe.tsx` and `loupe.css` must match.
+- `pointerRest.ts` remembers where the pointer last rested before it reached the toolbar, so that the window it pointed at stays chosen on the way.
+- In a region capture, a click without a drag takes the window under it, or the display (`regionShortcut`). In Capture & record… a click on the bare desktop does nothing.
+- Each display has its own page. `overlay-choice` keeps their toolbars in step. Tauri delivers events to every page whatever the target, so for `overlay-hold` each page asks `overlay_held_elsewhere` whether it is meant.
+- The toolbar's breakpoints in `toolbarLayout` are the widths its row needs with a region held. Measure again after adding a control.
+
+### Taking the capture
+
+- A region is cropped from the frozen image. So is a window, unless part of it is off the monitor, when it is captured again live.
+- `Choice` (tool, mode, delay, scroll by hand) from the page is honoured only in a session with the toolbar. The timer applies only to `Intent::Capture` and is at most 10 s. A timed capture reads the live screen when the time is up.
+- With `toolbarTick` on, the windows stay for `TICK_HOLD` (1.3 s) to show the tick. The next start hides them and waits 50 ms on the capture thread before reading the screen.
+- `finish` copies the capture when `copyToClipboard` is on, then shows Quick Access, opens the editor or does nothing. A failed copy never loses the saved file. The PNG is encoded once, and macOS puts the same bytes on the clipboard unless the pointer is drawn in.
+- Capture text looks for codes first, then text. AI may then replace the copied text only if the clipboard still holds it. See [library.md](library.md#text-recognition) and [ai.md](ai.md).
+
+`GRAB_IT_TRACE_OVERLAY=1` prints how long opening takes. `GRAB_IT_OVERLAY_BENCH` is described in the performance analysis.
+
+## Scrolling capture
+
+The overlay opens with Scroll chosen, then `scroll.rs` reads the area repeatedly and `stitch.rs` joins the frames. The frame sources are in [recording.md](recording.md#grabbing-frames).
+
+- `scroll::start_lock` allows one recording or scrolling capture at a time. `StartError::Busy` is only logged, so that a refused start does not touch the running one's bar.
+- Scrolling for the user needs Accessibility on macOS. `AXIsProcessTrusted` never prompts, so without it the user scrolls. The page checks again every second. This fallback is not saved; only the user's own choice goes into `scrollByHand`.
+- The pointer moves to the middle of the area before the frame source opens. Buffered frames would otherwise report the old position, which looks like the user taking over.
+- Once the user moves the pointer more than 8 points, they scroll from then on. Automatic scrolling does not resume.
+- macOS gets scroll events in pixels that Grab-it posts itself, because rdev's are one point each. Windows moves the pointer with `SetCursorPos`, because rdev loses negative desktop positions. The horizontal direction is reversed on macOS.
+- Buffered and synchronous readers do not give identical pixels, so one capture uses only one of them. `restart_stitch` chooses the buffered one only if it can leave the pointer out and delivers its own frames in time.
+- The bar is placed outside the area where there is room, and is kept out of the picture on Windows and macOS. On X11, when it covers the area, `grab_clean` hides it for every read and waits until it is off the screen.
+- The bar never takes focus, so `Esc` is held as a global shortcut while a capture runs. Every path that unregisters all shortcuts must call `restore_escape`. Closing the bar cancels.
+- The guide appears on one display. It changes edge only when the area is under it, and stays put while the area is being drawn.
+- `SCROLL_DOCS_URL` is written in both `overlay.rs` and `ScrollGuide.tsx`.
+
+### Joining frames
+
+`Stitcher` compares hashes of each row in 48 vertical strips and finds the offset most strips agree on.
+
+- **It refuses rather than guesses.** Too little support, or a second offset nearly as good, gives `Lost`. A lost frame never replaces the reference, so scrolling back joins again.
+- The expected offset decides only between near equals. Without other evidence it counts only when nearly every row matches there, as on a blank stretch.
+- Rows repeated many times, such as lines of a table, are ignored as evidence.
+- Strips that do not move are fixed: a side bar appears once, in the first frame, and is then filled with its commonest colour. Headers and footers that stay put appear once. A row that has only just come into view is not evidence that its strip is fixed.
+- The edge and rounded corners of a captured window are rewritten from the inside of later frames, or they would repeat down the picture.
+- The result stops at 30,000 pixels (`MAX_LENGTH`).
+
+## Step capture
+
+Each click while it runs saves a capture and adds a step to a guide. It shares the rdev listener with recording, so the two cannot run together, and it needs Input Monitoring on macOS.
+
+- The window under the click is captured. A window under 400×300 points, a menu or the desktop gives the whole monitor instead.
+- Frames are grabbed on one thread and saved on another, so that saving does not delay the next click's picture. The save folder is fixed when the session starts.
+- The second click of a double-click adds no step. Nor does a click that repeats the last one: same window, within 24 pixels, and nearly the same picture.
+- **The click that stops the session must not become a step.** Windows and macOS drop a click made up to 2 s before the stop, because the tray and hub are Grab-it's own there. Windows also drops the last clicks on the taskbar and its overflow area, which open the tray. Linux drops the last two clicks, because the tray's menu belongs to another process. These last two rules look back at most 15 s. Stopping from the keyboard or the pill drops none.
+- Steps wait `HOVER_LEAD` (100 ms) before they are saved, because the tray can report that the pointer is over its icon after the click itself.
+- AI descriptions are written on their own thread, and replace a step's text only while it is still the fallback, "Click in <app>".
+
+A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
+
+- `capture` is the path from the save folder, with `/` on every system. `resolve_capture` refuses anything that leaves the folder.
+- The numbered marker is a `step` shape with its own `number` in the capture's annotations. Reordering rewrites the numbers there. Deleting a step keeps its capture.
+- `GUIDE_WRITE` covers every change to the file, because descriptions arrive while the user edits. A guide without steps is deleted.
+- `guide_export.rs` writes the Word and PowerPoint files by hand, without a library. The page renders the images and sends them in.
+
+## Pills and timed capture
+
+- `steps_bar::open_pill` makes the small always-on-top windows. They never take focus, so that open menus stay open, and are kept out of captures where the system allows it. On Linux they are resizable, because GTK holds a fixed window at its first size.
+- A timed capture closes its pill 150 ms before reading the screen on every platform, because X11 cannot leave a window out.
+- `timer_bar` counts generations: a new countdown, Cancel and the end each raise the number, and only the current one may capture. Its label must be free before a new pill opens, so `destroy_and_wait` runs under the `WINDOW` lock.
+
+## Quick Access
+
+- There is one window, hidden and used again, that never takes focus.
+- Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
+- The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.
+- Links in codes open only when the user clicks them.
+- `quick_drag` answers when the native drag ends. GTK asks for the data after the drop, so the provider stays connected until `drag-end`.
+- `CORNER_RADIUS` in `quick.rs` and `hub.rs` (macOS) must match the radius in their CSS.
+
+## Pins
+
+- A locked pin lets clicks through, so it cannot unlock itself. The tray's Unlock pinned captures is the only way back.
+- A pin made in the editor is a copy in `pins/` in the app's cache folder. It is deleted when the pin closes, and `clear_stale` empties the folder at start-up.
+
+## Clipboard
+
+All writes go through `file_clipboard.rs`, so that each plays the sound once.
+
+- `copy_image` and `copy_files` wait for the main thread on macOS, and `copy_files` on Linux too, so call them from another thread.
+- macOS gets PNG and TIFF, because some apps read only one. Files go as file URLs on macOS, `CF_HDROP` on Windows, and `text/uri-list` with GNOME's own format on Linux.
+- Windows opens the clipboard up to 10 times, because another app may be holding it.
+
+### Copy sound
+
+- `copySound` and `copySoundVolume` are mirrored in `clipboard_sound::Preference`, so that a copy never waits for the settings lock.
+- Text that AI tidies after a first copy is silent (`CopySound::tidied`), because the user has already heard one.
+- Grab-it's sound must not be recorded. `record::playback_ticket` gives no ticket during a recording, and one that starts stops the sound.
+- A failure never affects the copy. Only the preview in Settings reports that there is no output. A volume of 0 opens no output.
+- Linux writes the whole clip to ALSA at once. The CPAL callback used on Windows and macOS ran dry there while the overlay was closing.
+- The WAV is embedded and read as a 44-byte header followed by 48 kHz mono 16-bit samples, and a test pins its checksum. Do not edit it to change the loudness. Its source and licence are in `src-tauri/sounds/LICENSE.md`.
+
+## Wayland
+
+Apps cannot read the screen or watch the mouse there, so the desktop's portals do the work.
+
+- The Screenshot portal takes the picture. It opens the desktop's own picker for region, window and monitor captures, but not for the whole screen. Capture & record… opens the picker too. The portal's temporary file is deleted once it has been read.
+- The picker does not report a region, an app, a scale or the pointer. Repeat last region is unavailable, and `meta.json` lacks those fields.
+- Recording, scrolling capture and step capture are refused with a message.
+- Shortcuts go through the GlobalShortcuts portal; see [settings.md](settings.md#hotkeys).

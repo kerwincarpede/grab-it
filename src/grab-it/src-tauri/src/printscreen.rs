@@ -1,15 +1,3 @@
-//! Windows 11's "Use the Print screen key to open screen capture" setting.
-//!
-//! While it is on, Windows opens its own screen capture on a bare
-//! `PrintScreen` too, so a Grab-it hotkey on that key takes turns with it.
-//! The welcome hotkeys page and Settings → Capture hotkeys ask
-//! [`printscreen_conflict`] when they open and show a notice whose buttons
-//! call [`printscreen_fix`] and [`printscreen_open_settings`]. The setting
-//! is the `PrintScreenKeyForSnippingEnabled` value under
-//! `HKCU\Control Panel\Keyboard`: 1 is on and 0 is off, and a missing
-//! value is Windows' default, on from Windows 11 (build 22000) and off on
-//! Windows 10. Other systems never report a conflict.
-
 use std::str::FromStr;
 
 use tauri::{Manager, State};
@@ -19,18 +7,14 @@ use crate::commands::{SettingsState, lock};
 use crate::hotkeys::Hotkeys;
 use crate::rt::AppHandle;
 
-/// The Windows Settings page with the Print screen switch.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const SETTINGS_URI: &str = "ms-settings:easeofaccess-keyboard";
 
-/// True when `accelerator` is `PrintScreen` with no modifier, the one
-/// combination Windows' screen capture also takes.
 pub fn is_bare_print_screen(accelerator: &str) -> bool {
     Shortcut::from_str(accelerator.trim())
         .is_ok_and(|shortcut| shortcut.key == Code::PrintScreen && shortcut.mods.is_empty())
 }
 
-/// True when any of `hotkeys` is a bare `PrintScreen`.
 pub fn uses_bare_print_screen(hotkeys: &Hotkeys) -> bool {
     hotkeys
         .entries()
@@ -38,12 +22,8 @@ pub fn uses_bare_print_screen(hotkeys: &Hotkeys) -> bool {
         .any(|(_, _, accelerator)| is_bare_print_screen(accelerator))
 }
 
-/// The first Windows 11 build, from which a missing value means on.
 const WINDOWS_11_BUILD: u32 = 22000;
 
-/// Whether Windows' Print screen setting is on, from its registry `value`
-/// (None when it is missing) and the Windows `build` number. A written
-/// value is taken as it is; a missing one is the build's default.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn setting_on(value: Option<u32>, build: u32) -> bool {
     match value {
@@ -52,8 +32,6 @@ fn setting_on(value: Option<u32>, build: u32) -> bool {
     }
 }
 
-/// A conflict: Windows' setting is on and a Grab-it hotkey is a bare
-/// `PrintScreen`.
 fn conflicts(windows_setting_on: bool, hotkeys: &Hotkeys) -> bool {
     windows_setting_on && uses_bare_print_screen(hotkeys)
 }
@@ -83,15 +61,11 @@ mod win {
     const VERSION_KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
     const BUILD_VALUE: PCWSTR = w!("CurrentBuildNumber");
 
-    /// How long each window gets to take the settings change, in ms.
     const BROADCAST_TIMEOUT_MS: u32 = 2000;
 
-    /// The setting's value, or None when it is missing or unreadable.
     pub fn setting_value() -> Option<u32> {
         let mut data: u32 = 0;
         let mut size = std::mem::size_of::<u32>() as u32;
-        // SAFETY: `data` and `size` outlive the call, and `size` is the
-        // byte length of `data`, which RRF_RT_REG_DWORD fills.
         let result = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -106,13 +80,9 @@ mod win {
         (result == ERROR_SUCCESS).then_some(data)
     }
 
-    /// The Windows build number, such as 22631, or 0 when it cannot be read.
     pub fn build() -> u32 {
         let mut data = [0u16; 32];
         let mut size = std::mem::size_of_val(&data) as u32;
-        // SAFETY: `data` and `size` outlive the call, and `size` is the
-        // byte length of `data`, which RRF_RT_REG_SZ fills with a
-        // null-terminated string or leaves alone when it is too small.
         let result = unsafe {
             RegGetValueW(
                 HKEY_LOCAL_MACHINE,
@@ -137,11 +107,8 @@ mod win {
             .unwrap_or(0)
     }
 
-    /// Sets the value to 0 and tells running apps the settings changed.
     pub fn turn_off() -> Result<(), String> {
         let data: u32 = 0;
-        // SAFETY: `data` outlives the call and is the 4 bytes a REG_DWORD
-        // holds.
         let result = unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
@@ -158,8 +125,6 @@ mod win {
                 result.0
             ));
         }
-        // SAFETY: a broadcast with no pointers in it; SMTO_ABORTIFHUNG and
-        // the timeout keep a hung window from holding it up.
         let _ = unsafe {
             SendMessageTimeoutW(
                 HWND_BROADCAST,
@@ -175,7 +140,6 @@ mod win {
     }
 }
 
-/// Whether Windows' setting is on, read fresh each time.
 fn windows_setting_on() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -187,18 +151,12 @@ fn windows_setting_on() -> bool {
     }
 }
 
-/// True when Windows' Print screen setting is on and a Grab-it hotkey is a
-/// bare `PrintScreen`, so the two take turns. Always false off Windows.
 #[tauri::command]
 #[specta::specta]
 pub fn printscreen_conflict(state: State<'_, SettingsState>) -> bool {
     conflicts(windows_setting_on(), &saved_hotkeys(&state))
 }
 
-/// Use PrintScreen for Grab-it: turns Windows' setting off, tells running
-/// apps, and returns whether the conflict is still there. Does nothing off
-/// Windows.
-/// Off the main thread, since the broadcast waits on every top-level window.
 #[tauri::command(async)]
 #[specta::specta]
 pub fn printscreen_fix(app: AppHandle) -> Result<bool, String> {
@@ -210,8 +168,6 @@ pub fn printscreen_fix(app: AppHandle) -> Result<bool, String> {
     ))
 }
 
-/// Opens Windows Settings on the page with the Print screen switch. Does
-/// nothing off Windows.
 #[tauri::command]
 #[specta::specta]
 pub fn printscreen_open_settings(app: AppHandle) -> Result<(), String> {
@@ -273,7 +229,6 @@ mod tests {
         assert!(setting_on(None, 26100));
         assert!(!setting_on(None, 21999));
         assert!(!setting_on(None, 19045));
-        // An unreadable build counts as Windows 10.
         assert!(!setting_on(None, 0));
     }
 

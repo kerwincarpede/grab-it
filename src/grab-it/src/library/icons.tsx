@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-/** Inline icons on a 24px grid, drawn in the current text colour. */
 function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
   return (
     <svg
@@ -81,7 +80,6 @@ export const CopyIcon = () => (
   </Icon>
 );
 
-/** A "T" in a frame: the text in an image. */
 export const TextIcon = () => (
   <Icon>
     <path d="M4 7V5.5A1.5 1.5 0 015.5 4H7M17 4h1.5A1.5 1.5 0 0120 5.5V7M20 17v1.5a1.5 1.5 0 01-1.5 1.5H17M7 20H5.5A1.5 1.5 0 014 18.5V17" />
@@ -165,7 +163,6 @@ export const FilmIcon = ({ size }: { size?: number }) => (
   </Icon>
 );
 
-/** Keep forever: outlined, or filled once starred. */
 export const StarIcon = ({ filled = false, size }: { filled?: boolean; size?: number }) => (
   <Icon size={size}>
     <path
@@ -175,7 +172,6 @@ export const StarIcon = ({ filled = false, size }: { filled?: boolean; size?: nu
   </Icon>
 );
 
-/** An open folder, for opening the folder a file is in. */
 export const FolderOpenIcon = () => (
   <Icon>
     <path d="M3.5 17V7a2 2 0 012-2h4l2 2.5h6a2 2 0 012 2v1" />
@@ -183,7 +179,6 @@ export const FolderOpenIcon = () => (
   </Icon>
 );
 
-/** An arrow leaving a box: opens in another app. */
 export const ExternalIcon = () => (
   <Icon>
     <path d="M14 4.5h5.5V10M19.5 4.5L11 13" />
@@ -191,7 +186,6 @@ export const ExternalIcon = () => (
   </Icon>
 );
 
-/** Two chain links: copies where a file lives. */
 export const LinkIcon = () => (
   <Icon>
     <path d="M10 14a4 4 0 005.66 0l3-3a4 4 0 00-5.66-5.66l-1 1" />
@@ -199,7 +193,6 @@ export const LinkIcon = () => (
   </Icon>
 );
 
-/** A circled "i": shows the details pane. */
 export const InfoIcon = () => (
   <Icon>
     <circle cx="12" cy="12" r="8.5" />
@@ -207,7 +200,6 @@ export const InfoIcon = () => (
   </Icon>
 );
 
-/** A text cursor in a field: renames a file. */
 export const RenameIcon = () => (
   <Icon>
     <rect x="3.5" y="7" width="17" height="10" rx="2" />
@@ -215,7 +207,6 @@ export const RenameIcon = () => (
   </Icon>
 );
 
-/** A sheet with a plus behind another: makes a copy beside the file. */
 export const DuplicateIcon = () => (
   <Icon>
     <rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2" />
@@ -223,7 +214,6 @@ export const DuplicateIcon = () => (
   </Icon>
 );
 
-/** Four app tiles: opens in an app picked from a list. */
 export const OpenWithIcon = () => (
   <Icon>
     <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" />
@@ -233,14 +223,12 @@ export const OpenWithIcon = () => (
   </Icon>
 );
 
-/** A bin with a cross: deletes for good, past the Trash. */
 export const DeleteForeverIcon = () => (
   <Icon>
     <path d="M4 7h16M6 7l1 12.5a1.5 1.5 0 001.5 1.5h7a1.5 1.5 0 001.5-1.5L18 7M9 7V4.5h6V7M10 11.5l4 4M14 11.5l-4 4" />
   </Icon>
 );
 
-/** A page with a folded corner: copies the file itself, to paste as an attachment. */
 export const CopyFileIcon = () => (
   <Icon>
     <path d="M14 3.5H7.5a2 2 0 00-2 2v13a2 2 0 002 2h9a2 2 0 002-2V8z" />
@@ -248,7 +236,6 @@ export const CopyFileIcon = () => (
   </Icon>
 );
 
-/** An arrow out of a tray: saves a copy somewhere else. */
 export const ExportIcon = () => (
   <Icon>
     <path d="M12 15V4M8 7.5L12 3.5l4 4" />
@@ -256,14 +243,12 @@ export const ExportIcon = () => (
   </Icon>
 );
 
-/** Points right: a menu entry that opens a submenu. */
 export const ChevronRightIcon = () => (
   <Icon size={14}>
     <path d="M9 6l6 6-6 6" />
   </Icon>
 );
 
-/** A plus: adds something new. */
 export const PlusIcon = () => (
   <Icon>
     <path d="M12 5v14M5 12h14" />

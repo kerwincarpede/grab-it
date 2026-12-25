@@ -1,5 +1,3 @@
-//! Plays the bundled confirmation sound through the desktop's default output.
-
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use tauri::Manager;
@@ -8,10 +6,8 @@ use crate::{record, rt::AppHandle};
 
 const RECORDING_ERROR: &str = "The copy sound is unavailable while recording.";
 
-/// The persisted preference, available to clipboard writers without taking the settings lock.
 pub(crate) struct Preference {
     enabled: AtomicBool,
-    /// The volume as a percent from 0 to 100.
     volume: AtomicU8,
 }
 
@@ -40,12 +36,10 @@ impl Preference {
     }
 }
 
-/// The linear gain for a volume percent: 0.0 at 0%, 1.0 at 100%.
 fn gain(volume: u8) -> f32 {
     f32::from(volume.min(100)) / 100.0
 }
 
-/// Whether a logical copy is user-facing or an automatic update to OCR's copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CopySound {
     Confirm,
@@ -53,7 +47,6 @@ pub(crate) enum CopySound {
 }
 
 impl CopySound {
-    /// AI is the first writer only when OCR supplied no text.
     pub(crate) fn tidied(ocr_text: &str) -> Self {
         if ocr_text.trim().is_empty() {
             Self::Confirm
@@ -62,7 +55,6 @@ impl CopySound {
         }
     }
 
-    /// Runs confirmation once after a successful logical write.
     pub(crate) fn written<E>(self, result: Result<(), E>, confirm: impl FnOnce()) -> Result<(), E> {
         result.inspect(|()| {
             if self == Self::Confirm {
@@ -72,7 +64,6 @@ impl CopySound {
     }
 }
 
-/// Schedules audio separately from the clipboard operation.
 pub(crate) fn confirm(app: &AppHandle) {
     let Some(volume) = app
         .try_state::<Preference>()
@@ -98,8 +89,6 @@ pub(crate) fn confirm(app: &AppHandle) {
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
 const WAV: &[u8] = include_bytes!("../sounds/2-holga-two-part.wav");
 
-/// Previews the sound at the saved volume, whether or not copies play it,
-/// whenever recording is idle.
 #[tauri::command]
 #[specta::specta]
 pub async fn preview_copy_sound(app: AppHandle) -> Result<(), String> {
@@ -112,9 +101,6 @@ pub async fn preview_copy_sound(app: AppHandle) -> Result<(), String> {
     play(app, ticket, volume).await
 }
 
-/// Plays the bundled shutter sound at `volume` percent on a worker thread,
-/// if the recording generation still matches the one from when it was
-/// requested. At 0% it plays nothing and opens no output.
 async fn play(app: AppHandle, ticket: u64, volume: u8) -> Result<(), String> {
     if volume == 0 {
         return Ok(());
@@ -126,19 +112,13 @@ async fn play(app: AppHandle, ticket: u64, volume: u8) -> Result<(), String> {
     settle(played)
 }
 
-/// Why the sound did not play in full.
 #[derive(Debug, PartialEq, Eq)]
 enum Failure {
-    /// A recording started.
     Cancelled,
-    /// There is no output to play it on.
     Unavailable(String),
-    /// The output opened but stopped or stalled part-way.
     Interrupted(String),
 }
 
-/// An output that opened but hiccuped is only logged: the copy, or the
-/// Preview button, did its job, and the next sound opens a fresh output.
 fn settle(played: Result<(), Failure>) -> Result<(), String> {
     match played {
         Ok(()) => Ok(()),
@@ -151,8 +131,6 @@ fn settle(played: Result<(), Failure>) -> Result<(), String> {
     }
 }
 
-// The checksum test pins this WAV's layout: 44-byte RIFF header and
-// 48 kHz mono signed 16-bit little-endian samples.
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
 const PCM: &[u8] = WAV.split_at(44).1;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
@@ -160,8 +138,6 @@ const SOURCE_RATE: u32 = 48_000;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 const UNFINISHED: &str = "The audio output did not finish playing the copy sound.";
 
-/// The clip's sample at `position` (in source frames), linearly
-/// interpolated and scaled by the volume's linear `gain`.
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
 fn sample_at(position: f64, gain: f32) -> f32 {
     let sample = |index: usize| {
@@ -181,8 +157,6 @@ fn source_frames() -> usize {
     PCM.len() / 2
 }
 
-/// Windows and macOS: Core Audio and WASAPI pull the clip through cpal's
-/// callback, which their own real-time threads drive.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod output {
     use std::{sync::mpsc, time::Duration, time::Instant};
@@ -233,8 +207,6 @@ mod output {
         format!("Could not play the copy sound: {err}")
     }
 
-    /// Whether a stream error ends playback. A glitch or a notice does not:
-    /// the stream carries on by itself.
     pub(super) fn ends_playback(kind: ErrorKind) -> bool {
         !matches!(
             kind,
@@ -302,8 +274,6 @@ mod output {
                 Err(_) => return Err(Failure::Interrupted(UNFINISHED.into())),
             }
         };
-        // Dropping the stream cancels queued output when recording starts,
-        // even if there are no more callbacks to see the invalidated ticket.
         if record::wait_for_playback(app, ticket, drain) {
             Ok(())
         } else {
@@ -326,18 +296,6 @@ mod output {
     }
 }
 
-/// Linux: the whole clip is written up front to ALSA's `default` PCM, which
-/// is PulseAudio's or PipeWire's plugin on a desktop, the way aplay and
-/// ffmpeg play, and the thread then waits for the output to drain.
-///
-/// cpal's ALSA stream double-buffers two small periods and refills one each
-/// time a poll wakes its worker. While a capture overlay closes, a late
-/// refill underruns, cpal's recovery prepares the PCM again, the Pulse
-/// plugin rebuilds its stream, and polling it returns `EIO` or stalls, so
-/// the clip was cut short or silent. Here the clip is already queued in a
-/// buffer longer than itself, so nothing depends on this thread waking on
-/// time. cpal's PulseAudio host also opened a native connection for every
-/// sound that PulseAudio refused; ALSA's plugin is the only client now.
 #[cfg(target_os = "linux")]
 mod output {
     use std::{
@@ -353,10 +311,8 @@ mod output {
     use super::{AppHandle, Failure, SOURCE_RATE, UNFINISHED, sample_at};
     use crate::record;
 
-    /// Asked for so the 260 ms clip fits with room to spare.
     const BUFFER_TIME_US: u32 = 500_000;
     const PERIOD_TIME_US: u32 = 50_000;
-    /// The most one sound may take, from opening the output to its end.
     const DEADLINE: Duration = Duration::from_secs(3);
     const CHECK_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -390,7 +346,6 @@ mod output {
                 let _ = pcm.drop();
                 return Err(Failure::Interrupted(UNFINISHED.into()));
             }
-            // A recording start wakes this at once and drops the queued sound.
             if !record::wait_for_playback(app, ticket, CHECK_INTERVAL) {
                 let _ = pcm.drop();
                 return Err(Failure::Cancelled);
@@ -402,8 +357,6 @@ mod output {
         format!("Could not play the copy sound: {err}")
     }
 
-    /// Opens the default output for the clip's format, letting ALSA convert
-    /// the rate and channels where the device needs other ones.
     fn open() -> alsa::Result<PCM> {
         let pcm = PCM::new("default", Direction::Playback, true)?;
         {
@@ -418,16 +371,12 @@ mod output {
             pcm.hw_params(&params)?;
             let (_, period) = pcm.get_params()?;
             let software = pcm.sw_params_current()?;
-            // Start as soon as a period is queued, not when the buffer
-            // (longer than the clip) is full.
             software.set_start_threshold(i64::try_from(period).unwrap_or(1).max(1))?;
             pcm.sw_params(&software)?;
         }
         Ok(pcm)
     }
 
-    /// Writes every frame without blocking, waiting for room where the
-    /// buffer is full and recovering from underruns.
     fn write(
         pcm: &PCM,
         samples: &[i16],
@@ -472,7 +421,6 @@ mod output {
         io::Error::from_raw_os_error(err.errno()).kind() == io::ErrorKind::WouldBlock
     }
 
-    /// The clip at `rate`, interleaved over `channels` and scaled by `gain`.
     pub(super) fn frames(rate: u32, channels: u32, gain: f32) -> Vec<i16> {
         let channels = channels.max(1) as usize;
         let rate = rate.max(1);
@@ -489,10 +437,6 @@ mod output {
         samples
     }
 
-    /// Whether the output has played everything written, `elapsed` after
-    /// the last write. `delay` is the output's queued frames, or `None`
-    /// when it cannot say; a delay of zero counts only once the clip could
-    /// have played, since an output may report none before it starts.
     pub(super) fn drained(
         elapsed: Duration,
         clip: Duration,

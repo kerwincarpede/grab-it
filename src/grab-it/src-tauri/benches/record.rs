@@ -1,14 +1,3 @@
-//! Preparing MP4 recording frames for ffmpeg, before and after frames stayed
-//! in the capture's native BGRA and were converted to the encoder's 4:2:0
-//! YUV in Rust (#387).
-//!
-//! - **frame**: the CPU work Grab-it does per frame. Before, BGRA was swapped
-//!   to RGBA; after, it is scaled and converted straight to `yuv420p`.
-//! - **pipe**: frames written through ffmpeg into an MP4 with the encoder the
-//!   app would choose. Before, full-size RGBA went down the pipe and ffmpeg
-//!   scaled and converted it; after, video-sized `yuv420p` goes down it and
-//!   ffmpeg only encodes. Skipped when no ffmpeg is installed.
-
 use std::{hint::black_box, path::PathBuf};
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
@@ -18,13 +7,10 @@ use grab_it_lib::bench::{
 };
 use tempfile::TempDir;
 
-/// The displays recorded: a 1080p screen, and a 4K one scaled down to 1080p.
 const SIZES: [(&str, (u32, u32)); 2] = [("1080p", (1920, 1080)), ("4k", (3840, 2160))];
 
-/// Frames written per pipe iteration: half a second at 60 fps.
 const PIPE_FRAMES: usize = 30;
 
-/// A screen-like BGRA frame: a gradient behind bands of "text".
 fn screen_bgra((width, height): (u32, u32)) -> NativeFrame {
     let mut data = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height {
@@ -124,7 +110,6 @@ fn pipe(c: &mut Criterion) {
             b.iter(|| {
                 let mut video = Video::start(&ffmpeg, encoder, &spec, &output).expect("ffmpeg");
                 for _ in 0..PIPE_FRAMES {
-                    // Each grab is a fresh frame, as in the old path's clone.
                     let frame = source.clone();
                     converter.convert(&frame, &mut out);
                     video.write_raw(&out).expect("write a frame");

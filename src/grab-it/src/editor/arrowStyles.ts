@@ -54,7 +54,6 @@ export function isElbow(shape: LineShape): boolean {
 
 export function elbowRoute(shape: LineShape): ElbowRoute {
   const [start, end] = endpoints(shape);
-  // Even with level endpoints, the middle handle can pull the route off the baseline.
   const axis = Math.abs(end.y - start.y) >= Math.abs(end.x - start.x) ? "x" : "y";
   return shape.elbow ?? { axis, at: (start[axis] + end[axis]) / 2 };
 }
@@ -115,7 +114,6 @@ function straightShaft(points: Point[]): Shaft {
   };
 }
 
-/** Approximate arc length for fitting details; the path itself stays quadratic. */
 function curvedShaft(start: Point, control: Point, end: Point): Shaft {
   const at = (t: number) => mix(mix(start, control, t), mix(control, end, t), t);
   const tangent = (t: number) => between(mix(start, control, t), mix(control, end, t));
@@ -149,13 +147,11 @@ function curvedShaft(start: Point, control: Point, end: Point): Shaft {
 
 export interface ArrowPart {
   path: string;
-  /** A missing width indicates a filled path. */
   strokeWidth?: number;
 }
 
 export interface ArrowGeometry {
   parts: ArrowPart[];
-  /** The centreline also makes the gaps in dashed arrows easy to grab. */
   centreline: string;
 }
 
@@ -165,7 +161,6 @@ function head(tip: Point, aim: Point, length: number, halfWidth: number): [Point
   return [add(base, side, halfWidth), tip, add(base, side, -halfWidth)];
 }
 
-/** The sides of a wide arrow. Connect them to the head to keep Outline hollow. */
 function silhouette(shaft: Shaft, tip: Sample, headLength: number, halfHead: number, startWidth: number, endWidth: number): string {
   const along = Math.max(0, shaft.length - headLength);
   const [leftHead, point, rightHead] = head(tip.point, tip.tangent, headLength, halfHead);
@@ -173,8 +168,6 @@ function silhouette(shaft: Shaft, tip: Sample, headLength: number, halfHead: num
   const endNormal = normal(tip.tangent);
   const left: Point[] = [];
   const right: Point[] = [];
-  // A cubic or quadratic offset is not itself a quadratic. Sample the
-  // centreline and taper the sides along its length.
   const steps = 24;
   for (let i = 0; i < steps; i++) {
     const t = i / steps;
@@ -189,7 +182,6 @@ function silhouette(shaft: Shaft, tip: Sample, headLength: number, halfHead: num
   ]);
 }
 
-/** Shared path data for SVG picker previews and the Konva canvas and exports. */
 export function arrowGeometry(shape: LineShape): ArrowGeometry {
   const style = arrowStyle(shape.arrowStyle);
   const [start, end] = endpoints(shape);
@@ -232,9 +224,6 @@ export function arrowGeometry(shape: LineShape): ArrowGeometry {
     const twice = style === "double-ended";
     const size = fit(headSize * (needle ? 1.3 : 1), twice ? 0.29 : 0.45);
     const half = Math.min(size * (needle ? 0.24 : 0.5), headSize / 2);
-    // On a tight bend the point at a fixed arc distance can lie outside
-    // the triangle, or even on its opposite side. Draw the curve through
-    // the tip so the shaft stays attached when the end doubles back.
     const trim = shape.control && !isElbow(shape) ? 0 : size * 0.7;
     const from = twice ? trim : 0;
     const to = length - trim;

@@ -2,11 +2,8 @@ import { test } from "vitest";
 import * as flatten from "./flatten";
 import { BACKDROP_FILLS, BACKDROP_MESHES, BACKDROP_PRESETS, DEFAULT_BACKDROP, type Backdrop, type BackdropAspect } from "./model";
 
-// Taken from the module once: calling through the test runner's export
-// getters on every iteration would time the getters as well.
 const { backdropLayout, backdropPaint, blurredGeometry, exportArea, plainBorders } = flatten;
 
-/** A `width`×`height` white capture with a dark window in the middle, as `plainBorders` reads it. */
 function capture(width: number, height: number): ImageData {
   const data = new Uint8ClampedArray(width * height * 4).fill(255);
   for (let y = Math.round(height * 0.2); y < Math.round(height * 0.8); y++) {
@@ -26,7 +23,6 @@ const FILLS = [
   ...BACKDROP_MESHES.map((mesh) => mesh.id),
   ...Object.values(BACKDROP_FILLS),
 ];
-/** Every fill at every aspect, balanced and not. */
 const BACKDROPS: Backdrop[] = FILLS.flatMap((fill) =>
   ASPECTS.flatMap((aspect) => [false, true].map((balance) => ({ ...DEFAULT_BACKDROP, fill, aspect, balance }))),
 );

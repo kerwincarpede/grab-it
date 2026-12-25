@@ -21,7 +21,6 @@ import { getSettings, type Removal, type Retention } from "../settings/api";
 
 const kindColor = (kind: ShotKind) => `var(--kind-${kind})`;
 
-/** "7%": a share of `total`, rounded. */
 function share(part: number, total: number): string {
   return `${total > 0 ? Math.round((part / total) * 100) : 0}%`;
 }
@@ -32,13 +31,10 @@ function plural(count: number, one: string, many: string): string {
 
 interface RingProps {
   storage: LibraryStorage;
-  /** The viewBox's width and height. */
   size: number;
   radius: number;
   width: number;
-  /** The space left between arcs. */
   gap: number;
-  /** Stripe the end of each arc as long as its kind's share due for cleanup. */
   striped?: boolean;
   className?: string;
   onArcEnter?: (kind: ShotKind, event: MouseEvent<SVGCircleElement>) => void;
@@ -47,14 +43,11 @@ interface RingProps {
 
 interface Arc {
   kind: ShotKind;
-  /** Where the arc starts along the ring. */
   start: number;
   length: number;
-  /** How much of its end is due for cleanup. */
   due: number;
 }
 
-/** One arc per kind with any size, each as long as its share of the library. */
 function ringArcs(storage: LibraryStorage, circumference: number, gap: number): Arc[] {
   const total = storageTotal(storage);
   const parts = STORAGE_KINDS.filter(({ kind }) => storage[kind].bytes > 0);
@@ -66,9 +59,7 @@ function ringArcs(storage: LibraryStorage, circumference: number, gap: number): 
   });
 }
 
-/** A ring with one arc per kind, as long as its share of the library. */
 function Ring({ storage, size, radius, width, gap, striped = false, className, onArcEnter, onArcLeave }: RingProps) {
-  // Pattern ids must be unique on the page and plain enough for url(#…).
   const hatch = `storage-hatch-${useId().replace(/[^\w-]/g, "")}`;
   const circumference = 2 * Math.PI * radius;
   const centre = size / 2;
@@ -113,7 +104,6 @@ function Ring({ storage, size, radius, width, gap, striped = false, className, o
   );
 }
 
-/** The donut in the popover, with the total in its middle and a tooltip per arc. */
 function Donut({ storage }: { storage: LibraryStorage }) {
   const [tip, setTip] = useState<{ kind: ShotKind; x: number; y: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -157,7 +147,6 @@ function Donut({ storage }: { storage: LibraryStorage }) {
   );
 }
 
-/** The save folder's disk: the library's kinds, then everything else on it. */
 function DiskMeter({ storage }: { storage: LibraryStorage }) {
   const { disk } = storage;
   if (!disk || disk.total <= 0) return null;
@@ -196,10 +185,6 @@ function DiskMeter({ storage }: { storage: LibraryStorage }) {
   );
 }
 
-/**
- * The running cleanup's progress, automatic or from the Clean up dialog,
- * from its events; null while none runs.
- */
 function useCleanupProgress(): CleanupProgress | null {
   const [progress, setProgress] = useState<CleanupProgress | null>(null);
   useEffect(() => {
@@ -209,7 +194,6 @@ function useCleanupProgress(): CleanupProgress | null {
       listening
         .then((stop) => (cancelled ? stop() : stops.push(stop)))
         .catch(() => {
-          // Without events there is no progress to show.
         });
     void keep(onCleanupProgress(setProgress));
     void keep(onCleanupDone(() => setProgress(null)));
@@ -221,7 +205,6 @@ function useCleanupProgress(): CleanupProgress | null {
   return progress;
 }
 
-/** A thin bar filling as a cleanup goes through its items. */
 function CleanupBar({ progress, label }: { progress: CleanupProgress; label: string }) {
   const filled = progress.total > 0 ? Math.min(progress.done / progress.total, 1) : 0;
   return (
@@ -240,15 +223,9 @@ function CleanupBar({ progress, label }: { progress: CleanupProgress; label: str
 
 function stopRunning() {
   stopCleanUp().catch(() => {
-    // It ends by itself; there is nothing more to do.
   });
 }
 
-/**
- * The popover's footer: an automatic cleanup's progress while one runs,
- * otherwise what Clean up would free. Older backends that do not say what
- * is due leave it out.
- */
 function StorageFoot({ storage, progress, onCleanUp }: { storage: LibraryStorage; progress: CleanupProgress | null; onCleanUp: () => void }) {
   if (progress) {
     return (
@@ -289,21 +266,12 @@ function StorageFoot({ storage, progress, onCleanUp }: { storage: LibraryStorage
 }
 
 interface StoragePillProps {
-  /** How many items the Library lists. */
   count: number;
-  /** Changes whenever the library may have changed, to measure it again. */
   version: number;
-  /** Opens the Clean up dialog, which reads what is due afresh. */
   onCleanUp: () => void;
-  /** Opens Settings on its Storage page. */
   onOpenSettings: () => void;
 }
 
-/**
- * The count of items and their size, with a small ring by kind, that opens
- * the Storage popover. Until the size is known, or when it cannot be read,
- * just the count.
- */
 export function StoragePill({ count, version, onCleanUp, onOpenSettings }: StoragePillProps) {
   const [storage, setStorage] = useState<LibraryStorage | null>(null);
   const [open, setOpen] = useState(false);
@@ -320,20 +288,16 @@ export function StoragePill({ count, version, onCleanUp, onOpenSettings }: Stora
         if (!cancelled) setStorage(found);
       })
       .catch(() => {
-        // Without sizes the pill still says how many items there are.
       });
     return () => {
       cancelled = true;
     };
-    // Measured again on opening too: Keep settings may have changed, or items
-    // aged past them, since the library last changed.
   }, [version, open]);
 
   const countText = count === 1 ? "1 capture" : `${count} captures`;
   if (!storage) return <span className="count-pill">{countText}</span>;
   const total = storageTotal(storage);
 
-  /** Closes the popover, handing focus back to the pill for when what it opens closes. */
   function leave(then: () => void) {
     setOpen(false);
     button.current?.focus();
@@ -408,11 +372,9 @@ const REMOVAL_CHOICES: { value: Removal; title: string; hint: string }[] = [
 
 type Step = "choose" | "confirm" | "running" | "done";
 
-/** How a finished cleanup went. */
 interface Outcome {
   cleaned: Cleaned;
   removal: Removal;
-  /** Due items still in the library because Stop ended the run early. */
   left: number;
 }
 
@@ -424,10 +386,6 @@ function errorMessage(err: unknown): string {
 
 interface CleanUpDialogProps {
   onClose: () => void;
-  /**
-   * Purge now: removes every unprotected item of the kinds the user ticks,
-   * whatever the Keep settings say, instead of only what they say is due.
-   */
   purge?: boolean;
 }
 
@@ -435,7 +393,6 @@ const NOTHING_DUE = { count: 0, bytes: 0 };
 
 type Picks = Record<ShotKind, boolean>;
 
-/** Zero days for each picked kind: every unprotected item of it is due. Unpicked kinds are kept. */
 function purgeRetention(picks: Picks): Retention {
   const days = (kind: ShotKind) => (picks[kind] ? 0 : null);
   return { image: days("image"), gif: days("gif"), video: days("video"), removal: "trash" };
@@ -443,14 +400,7 @@ function purgeRetention(picks: Picks): Retention {
 
 const ALL_KINDS: Picks = { image: true, gif: true, video: true };
 
-/**
- * Clean up: asks whether to move what is due to the Trash or delete it for
- * good (Settings' choice first), asks again before deleting for good, then
- * shows progress with Stop, and what went. With `purge` it offers every
- * unprotected item, by kind, instead of what is due.
- */
 export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
-  /** What is due, read when the dialog opens and again after a failed run; null until read. */
   const [storage, setStorage] = useState<LibraryStorage | null>(null);
   const [picks, setPicks] = useState<Picks>(ALL_KINDS);
   const shown = (kind: ShotKind) => (!purge || picks[kind] ? (storage?.due?.[kind] ?? NOTHING_DUE) : NOTHING_DUE);
@@ -462,7 +412,6 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
           NOTHING_DUE,
         )
       : (dueTotal(storage) ?? NOTHING_DUE);
-  /** What is measured: under the saved Keep settings, or everything for Purge now. */
   const measured = purge ? purgeRetention(ALL_KINDS) : undefined;
   const [saved, setSaved] = useState<Removal | null>(null);
   const [picked, setPicked] = useState<Removal | null>(null);
@@ -482,7 +431,6 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
     if (live) latest.current = live;
   }, [live]);
 
-  /** Reads what is due again, after a run that failed or found more due than shown. */
   async function measure() {
     try {
       const found = await libraryStorage(measured);
@@ -506,14 +454,12 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
         if (alive.current) setSaved(settings?.retention?.removal ?? "trash");
       })
       .catch(() => {
-        // Moving to the Trash is chosen until the user picks.
       });
     return () => {
       alive.current = false;
     };
   }, [purge]);
 
-  // Each step puts focus on its own first action.
   useEffect(() => {
     body.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, [step]);
@@ -526,10 +472,8 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
     stopAsked.current = false;
     latest.current = null;
     try {
-      // The backend removes nothing when more is due than this.
       const cleaned = await cleanUp(how, due, purge ? purgeRetention(picks) : undefined);
       if (!alive.current) return;
-      // Set by progress events while it ran, which TypeScript cannot see.
       const last = latest.current as CleanupProgress | null;
       const total = last?.total ?? due.count;
       setOutcome({ cleaned, removal: how, left: stopAsked.current ? Math.max(0, total - cleaned.count) : 0 });
@@ -538,7 +482,6 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
       if (!alive.current) return;
       setError(errorMessage(err));
       setStep("choose");
-      // Show what is due now before the user confirms again.
       await measure();
     }
   }
@@ -570,7 +513,6 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
     <Dialog
       title={title}
       className={`clean-up-dialog is-${step}`}
-      // A running cleanup finishes or stops first.
       onClose={step === "running" ? () => {} : onClose}
     >
       <div className="clean-up-body" ref={body}>

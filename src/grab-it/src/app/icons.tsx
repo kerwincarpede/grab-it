@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-/** Inline icons on a 24px grid, drawn in the current text colour. */
 function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
   return (
     <svg
@@ -29,7 +28,6 @@ export const RegionIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** A region's corners around four small tiles: every capture mode in one. */
 export const AllInOneIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
@@ -61,7 +59,6 @@ export const RecordIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** Numbered steps: a guide made from clicks. */
 export const StepsIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <circle cx="6" cy="7" r="2.5" />
@@ -132,7 +129,6 @@ export const SparkleIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** A terminal prompt: AI agents, which drive Grab-it from the command line. */
 export const TerminalIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -251,7 +247,6 @@ export const SpeakerIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** A sound wave with a sparkle: Remove background noise, which cleans up the microphone. */
 export const NoiseIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <path d="M3 12h1M7 9v6M11 5v14M15 9v6" />
@@ -266,7 +261,6 @@ export const SpeakerOffIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** A stills camera: Capture & record's Capture mode. */
 export const PhotoIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
@@ -281,7 +275,6 @@ export const CameraIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** The camera, struck through: it could not be shown. */
 export const CameraOffIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <path d="M10 6h4a2 2 0 0 1 2 2v2l5-3v10l-2-1.2M16 16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h1M3 3l18 18" />
@@ -313,7 +306,6 @@ export const RestartIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** A clockwise arrow: check again. */
 export const RefreshIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <path d="M20 12a8 8 0 1 1-2.4-5.7" />
@@ -348,7 +340,6 @@ export const GripIcon = ({ size }: IconProps) => (
   </Icon>
 );
 
-/** Scroll capture: a region extending beyond the viewport. */
 export const ScrollIcon = ({ size }: IconProps) => (
   <Icon size={size}>
     <path d="M8 6l4-4 4 4M12 2v20M8 18l4 4 4-4M4 9v6M20 9v6" />

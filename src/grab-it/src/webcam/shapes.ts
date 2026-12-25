@@ -1,15 +1,5 @@
 import type { WebcamShape } from "../settings/api";
 
-/**
- * Each bubble shape's outline, drawn in a 1 × 1 box that is stretched over
- * the bubble (an SVG clip path in `objectBoundingBox` units). The window
- * already has the shape's proportions (`proportions` in webcam.rs), so
- * the outlines are drawn for them: an arch's top is a half circle once
- * stretched over its 0.88 × 1.10 window.
- *
- * The blob drifts between its outlines and back, so they share one set of
- * commands for the animation to blend.
- */
 export const SHAPE_OUTLINES: Record<WebcamShape, readonly string[]> = {
   squircle: ["M0.3 0H0.7C0.92 0 1 0.08 1 0.3V0.7C1 0.92 0.92 1 0.7 1H0.3C0.08 1 0 0.92 0 0.7V0.3C0 0.08 0.08 0 0.3 0Z"],
   round: ["M0.5 0A0.5 0.5 0 1 1 0.5 1A0.5 0.5 0 1 1 0.5 0Z"],
@@ -25,10 +15,8 @@ export const SHAPE_OUTLINES: Record<WebcamShape, readonly string[]> = {
   ],
 };
 
-/** How long the blob takes to drift through its outlines and back. */
 export const BLOB_SECONDS = 9;
 
-/** `shape`'s outline, and the values to animate it through when it moves. */
 export function shapeOutline(shape: WebcamShape): { path: string; morph: string | null } {
   const outlines = SHAPE_OUTLINES[shape];
   return {

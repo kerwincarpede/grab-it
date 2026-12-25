@@ -1,11 +1,3 @@
-//! Waveforms for the recording editor's timeline: the loudest moment of
-//! every 10 ms of one source of a recording's sound, decoded by the
-//! bundled ffmpeg and cached so a recording is only read once.
-//!
-//! Each peak is one byte, 0 for silence to 255 for full scale, and there
-//! are [`PEAKS_PER_SECOND`] of them for the whole sound file, from its
-//! start. The page lines them up with each clip's kept stretch.
-
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -21,22 +13,13 @@ use crate::ffmpeg;
 use crate::recording_editor::{AudioSource, RecordingEditorState, audio_sources};
 use crate::rt::{AppHandle, WebviewWindow};
 
-/// The rate ffmpeg decodes the sound at for peaks, in samples a second.
 pub const SAMPLE_RATE: u32 = 8_000;
-/// How many peaks one second of sound gives: one every 10 ms.
 pub const PEAKS_PER_SECOND: u32 = 100;
-/// Samples reduced into each peak.
 const SAMPLES_PER_PEAK: usize = (SAMPLE_RATE / PEAKS_PER_SECOND) as usize;
-/// The folder in the app's cache directory that holds computed peaks.
 pub const WAVEFORMS_DIR: &str = "waveforms";
-/// How long decoding one source's sound may take.
 const PEAKS_TIMEOUT: Duration = Duration::from_secs(300);
-/// Starts every cache entry, so a foreign or truncated file is never read
-/// as peaks.
 const CACHE_MAGIC: &[u8; 8] = b"GIWAVE01";
 
-/// ffmpeg's arguments to write audio stream `stream` of `file` to its
-/// stdout as mono 16-bit samples at [`SAMPLE_RATE`].
 pub fn peaks_args(file: &Path, stream: usize) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-nostats", "-loglevel", "error", "-i"]
         .into_iter()
@@ -59,16 +42,11 @@ pub fn peaks_args(file: &Path, stream: usize) -> Vec<OsString> {
     args
 }
 
-/// Reduces little-endian 16-bit samples, fed in pieces of any length,
-/// to one peak for every [`SAMPLES_PER_PEAK`] of them.
 #[derive(Debug, Default)]
 pub struct Peaks {
     peaks: Vec<u8>,
-    /// A sample's first byte, when a piece ended between its two.
     odd: Option<u8>,
-    /// The loudest sample so far in the peak being gathered.
     loudest: u16,
-    /// How many samples the peak being gathered holds.
     counted: usize,
 }
 
@@ -77,7 +55,6 @@ impl Peaks {
         Self::default()
     }
 
-    /// Adds the samples in `bytes`.
     pub fn push(&mut self, mut bytes: &[u8]) {
         if let Some(low) = self.odd.take() {
             let Some((&high, rest)) = bytes.split_first() else {
@@ -108,7 +85,6 @@ impl Peaks {
         self.counted = 0;
     }
 
-    /// The peaks, the last one from however many samples were left.
     pub fn finish(mut self) -> Vec<u8> {
         if self.counted > 0 {
             self.close();
@@ -117,13 +93,10 @@ impl Peaks {
     }
 }
 
-/// A sample's magnitude, 0 to 32768, as a byte, 0 to 255, rounded.
 fn peak_byte(magnitude: u16) -> u8 {
     ((u32::from(magnitude) * 255 + 16_384) / 32_768).min(255) as u8
 }
 
-/// Decodes audio stream `stream` of `file` with `ffmpeg_path` into peaks,
-/// reading the samples as ffmpeg writes them.
 pub fn decode_peaks(ffmpeg_path: &Path, file: &Path, stream: usize) -> Result<Vec<u8>, String> {
     let mut child = ffmpeg::command(ffmpeg_path)
         .args(peaks_args(file, stream))
@@ -168,9 +141,6 @@ pub fn decode_peaks(ffmpeg_path: &Path, file: &Path, stream: usize) -> Result<Ve
     }
 }
 
-/// Computed peaks kept in a folder, one file per source of sound, named
-/// by what the sound file is: its path, length and modified time, and
-/// the stream. A sound file that changes is read again.
 #[derive(Debug, Clone)]
 pub struct PeaksCache {
     dir: PathBuf,
@@ -181,8 +151,6 @@ impl PeaksCache {
         Self { dir }
     }
 
-    /// The entry for stream `stream` of `file` as it is now, or `None`
-    /// when the file cannot be read.
     pub fn entry(&self, file: &Path, stream: usize) -> Option<PathBuf> {
         let meta = fs::metadata(file).ok()?;
         let modified = meta
@@ -204,8 +172,6 @@ impl PeaksCache {
         Some(self.dir.join(format!("{name}.peaks")))
     }
 
-    /// The peaks kept in `entry`, or `None` when there are none or they
-    /// cannot be read.
     pub fn load(&self, entry: &Path) -> Option<Vec<u8>> {
         let bytes = fs::read(entry).ok()?;
         bytes
@@ -213,14 +179,10 @@ impl PeaksCache {
             .map(<[u8]>::to_vec)
     }
 
-    /// Keeps `peaks` in `entry`. Best effort: a cache that cannot be
-    /// written only means reading the sound again.
     pub fn store(&self, entry: &Path, peaks: &[u8]) {
         if fs::create_dir_all(&self.dir).is_err() {
             return;
         }
-        // Written aside and renamed, so a reader never sees half an entry.
-        // Each write has its own name, so two at once never share a file.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let partial = entry.with_extension(format!(
             "partial-{}-{}",
@@ -235,10 +197,6 @@ impl PeaksCache {
     }
 }
 
-/// The peaks of `source`, from `cache` when it holds them, else from
-/// `compute`, which are then kept there. The entry is named for the file
-/// as it was before `compute` read it, so a file that changes meanwhile
-/// is read again next time.
 pub fn cached_peaks(
     cache: Option<&PeaksCache>,
     source: &AudioSource,
@@ -255,17 +213,12 @@ pub fn cached_peaks(
     Ok(peaks)
 }
 
-/// Source `audio` of `sources`, in [`audio_sources`]' order.
 pub fn source_at(sources: &[AudioSource], audio: usize) -> Result<&AudioSource, String> {
     sources
         .get(audio)
         .ok_or_else(|| format!("this recording has no sound source {audio}"))
 }
 
-/// The peaks of source `audio` of recording `file_name`'s sound, in
-/// [`audio_sources`]' order (`RecordingInfo.audio` and
-/// `RecordingSource.audio` list their kinds): [`PEAKS_PER_SECOND`] bytes
-/// a second from the start of the recording.
 #[tauri::command]
 pub async fn recording_waveform(
     file_name: String,
@@ -302,14 +255,12 @@ mod tests {
     use crate::recording_editor::AudioKind;
     use std::cell::Cell;
 
-    /// The peaks of `samples`, little-endian 16-bit, in one piece.
     fn peaks_of(samples: &[u8]) -> Vec<u8> {
         let mut peaks = Peaks::new();
         peaks.push(samples);
         peaks.finish()
     }
 
-    /// What `cache` holds for stream `stream` of `file` as it is now.
     fn cached(cache: &PeaksCache, file: &Path, stream: usize) -> Option<Vec<u8>> {
         cache.load(&cache.entry(file, stream)?)
     }
@@ -344,7 +295,6 @@ mod tests {
         values[3] = -32_000;
         let bytes = samples(&values);
         let mut peaks = Peaks::new();
-        // Split inside a sample, and send an empty piece between halves.
         peaks.push(&bytes[..7]);
         peaks.push(&[]);
         peaks.push(&bytes[7..]);
@@ -397,7 +347,6 @@ mod tests {
             Ok(vec![1, 2, 3])
         );
         assert_eq!(computed.get(), 1);
-        // Another stream of the same file is its own entry.
         let system = AudioSource {
             stream: 1,
             ..source.clone()
@@ -427,7 +376,6 @@ mod tests {
             Ok(vec![1])
         };
         assert_eq!(cached_peaks(Some(&cache), &source, changing), Ok(vec![1]));
-        // Kept for the file as it was, not as it is now.
         assert_eq!(cached(&cache, &source.file, 0), None);
         assert_eq!(
             cached_peaks(Some(&cache), &source, |_, _| Ok(vec![2])),
@@ -441,7 +389,6 @@ mod tests {
         let cache = PeaksCache::new(dir.path().join(WAVEFORMS_DIR));
         let source = sound_in(dir.path());
         let entry = cache.entry(&source.file, 0).unwrap();
-        // A partial another write left behind is neither reused nor read.
         fs::create_dir_all(entry.parent().unwrap()).unwrap();
         let stray = entry.with_extension(format!("partial-{}", std::process::id()));
         fs::write(&stray, b"cut off").unwrap();
@@ -470,7 +417,6 @@ mod tests {
         let fresh = cached_peaks(Some(&cache), &source, |_, _| Ok(vec![7, 8]));
         assert_eq!(fresh, Ok(vec![7, 8]));
         assert_eq!(cached(&cache, &source.file, 0), Some(vec![7, 8]));
-        // An entry that is a folder is no better.
         let other = AudioSource {
             stream: 2,
             ..source.clone()

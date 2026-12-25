@@ -14,7 +14,7 @@ Bug reports, ideas and pull requests are all welcome. Grab-it is made with Rust 
 
 ## Build Grab-it
 
-[Developing Grab-it](https://github.com/kerwincarpede/grab-it/blob/main/docs/development.md) covers building it from source, running the checks, and how releases are made. In short, from the repository root:
+[Developing Grab-it](https://github.com/kerwincarpede/grab-it/blob/main/docs/development.md) covers building it from source and running the checks, and links to how each part works and how releases are made. In short, from the repository root:
 
 ```sh
 npm ci

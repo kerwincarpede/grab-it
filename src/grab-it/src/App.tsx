@@ -17,8 +17,6 @@ import AppWindow from "./app/AppWindow";
 import Hub from "./hub/Hub";
 import { viewFromHash } from "./app/api";
 
-// The editor brings Konva, most of the bundle, so it loads only in the
-// editor window; the overlay and the other windows open without it.
 const EditorWindow = lazy(() => import("./editor/EditorWindow"));
 const RecordingEditor = lazy(() => import("./recording/RecordingEditor"));
 const GuideWindow = lazy(() => import("./guide/GuideWindow"));

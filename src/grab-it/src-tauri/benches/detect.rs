@@ -1,6 +1,3 @@
-//! Reading a capture: OCR, face detection and code detection, each on a
-//! screen-sized capture generated at the start.
-
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -8,14 +5,12 @@ use grab_it_lib::bench::{Faces, Ocr, decode_codes, face_models_dir, fixture, ocr
 use image::{DynamicImage, Rgba, RgbaImage, imageops};
 use rxing::{BarcodeFormat, MultiFormatWriter, Writer};
 
-/// A 1280×800 display, a common laptop size.
 const SCREEN: (u32, u32) = (1280, 800);
 
 fn blank_screen() -> RgbaImage {
     RgbaImage::from_pixel(SCREEN.0, SCREEN.1, Rgba([255, 255, 255, 255]))
 }
 
-/// A screen holding four lines of text: the OCR fixture's line, repeated.
 fn text_capture() -> RgbaImage {
     let line = image::open(fixture("ocr-pineapple.png"))
         .expect("open the OCR fixture")
@@ -27,7 +22,6 @@ fn text_capture() -> RgbaImage {
     capture
 }
 
-/// A screen holding the face fixture in its middle.
 fn face_capture() -> RgbaImage {
     let portrait = image::open(fixture("face-portrait.jpg"))
         .expect("open the face fixture")
@@ -37,7 +31,6 @@ fn face_capture() -> RgbaImage {
     capture
 }
 
-/// A screen holding one QR code.
 fn code_capture() -> RgbaImage {
     let matrix = MultiFormatWriter
         .encode(
@@ -68,7 +61,6 @@ fn detect(c: &mut Criterion) {
     let code = code_capture();
 
     let mut group = c.benchmark_group("detect");
-    // Each OCR read takes a large part of a second.
     group.sample_size(10);
     group.bench_function("ocr", |b| {
         b.iter(|| ocr.read_image(black_box(&text_rgb)).expect("read the text"))
@@ -77,7 +69,6 @@ fn detect(c: &mut Criterion) {
         b.iter(|| faces.detect(black_box(&face)).expect("detect the faces"))
     });
     group.bench_function("codes_qr", |b| b.iter(|| decode_codes(black_box(&code))));
-    // The usual case: a capture with no code in it.
     group.bench_function("codes_none", |b| b.iter(|| decode_codes(black_box(&text))));
     group.finish();
 }

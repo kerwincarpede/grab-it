@@ -1,25 +1,14 @@
-// The hero demo's timeline: when each step happens, where the pointer is at
-// any moment, and where the phone-sized camera looks. Everything here is pure,
-// so the scene can be drawn at any second, in any order. The selection, the
-// arrow and the slab all read the pointer from pointerAt(), which is why the
-// pointer can never drift away from what it is doing.
-
 export const W = 1280;
 export const H = 720;
 
 export type Point = readonly [number, number];
 
-/** The region dragged around the chart card, in the 1280×720 world. */
 export const SEL = { x: 160, y: 282, w: 960, h: 324 } as const;
-/** Where the capture sits in the editor, at 100%. */
 export const IMG = { x: 186, y: 225 } as const;
-/** The editor window's top-left corner. */
 export const ED = { x: 40, y: 28 } as const;
-/** The Quick Access card and its thumbnail. */
 export const QA = { x: 944, y: 484 } as const;
 export const THUMB = { x: QA.x + 14, y: QA.y + 14, s: 284 / 960 } as const;
 
-/** The arrow runs from empty space above the bars to this week's bar. */
 export const ARROW_FROM: Point = [IMG.x + 442, IMG.y + 82];
 export const ARROW_TO: Point = [IMG.x + 812, IMG.y + 130];
 
@@ -30,32 +19,29 @@ const IDLE: Point = [720, 430];
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-/** How far t is through [a, b], from 0 to 1. */
 export const seg = (t: number, a: number, b: number) => clamp((t - a) / (b - a));
 export const inOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 export const out = (t: number) => 1 - Math.pow(1 - t, 3);
-/** 0 at a, 1 halfway, 0 again at b. */
 export const bump = (t: number, a: number, b: number) => Math.sin(Math.PI * seg(t, a, b));
 
-/** The moments of the workflow, in seconds. */
 export interface Timeline {
-	key: number; // PrtSc goes down
-	ov: number; // the screen freezes and dims
-	corner: [number, number]; // pointer moves to the chart's corner
+	key: number;
+	ov: number;
+	corner: [number, number];
 	drag: [number, number];
-	release: number; // let go: captured
-	card: [number, number]; // Quick Access card arrives
+	release: number;
+	card: [number, number];
 	toAnnotate: [number, number];
 	clickAnnotate: number;
-	editor: [number, number]; // the capture flies into the editor
+	editor: [number, number];
 	toTool: [number, number];
 	clickTool: number;
 	toStart: [number, number];
 	draw: [number, number];
-	up: number; // the arrow is let go
+	up: number;
 	toCopy: [number, number];
 	clickCopy: number;
-	end: number; // the loop starts again
+	end: number;
 }
 
 export function buildTimeline(): Timeline {
@@ -89,7 +75,6 @@ export function buildTimeline(): Timeline {
 interface PointerKey {
 	t: number;
 	p: Point;
-	/** How far the path bows to one side, in pixels, like a hand moving a mouse. */
 	arc?: number;
 }
 
@@ -135,7 +120,6 @@ export function pointerAt(keys: PointerKey[], t: number): { x: number; y: number
 	return { x: last[0], y: last[1] };
 }
 
-/** The selection while dragging: from the corner to wherever the pointer is. */
 export function selectionAt(T: Timeline, p: { x: number; y: number }, t: number) {
 	if (t < T.drag[0]) return { x: p.x, y: p.y, w: 0, h: 0 };
 	if (t < T.drag[1]) return { x: Math.min(SEL.x, p.x), y: Math.min(SEL.y, p.y), w: Math.abs(p.x - SEL.x), h: Math.abs(p.y - SEL.y) };
@@ -149,7 +133,6 @@ interface FocusKey {
 	z: number;
 }
 
-/** On a narrow stage the camera follows the action: the point to centre and how far to zoom. */
 export function focusKeys(T: Timeline): FocusKey[] {
 	return [
 		{ t: 0, x: 640, y: 360, z: 1 },
@@ -184,7 +167,6 @@ export function focusAt(keys: FocusKey[], t: number): FocusKey {
 	return keys[keys.length - 1];
 }
 
-/** The steps shown under the stage: when each starts and ends, and the frame it holds when paused. */
 export function steps(T: Timeline, poster: number) {
 	return [
 		{ from: 0, to: T.release, still: T.drag[1] + 0.12 },

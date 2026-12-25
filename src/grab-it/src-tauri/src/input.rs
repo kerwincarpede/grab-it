@@ -1,19 +1,3 @@
-//! Clicks and key presses while a recording with Show clicks or Show
-//! keystrokes runs, for the overlays drawn into its frames
-//! (frame_overlays.rs).
-//!
-//! rdev's `listen` hooks global input: an event tap on macOS, low-level
-//! hooks on Windows and XRecord on X11. Wayland gives no such access, and
-//! recording is not offered there. `listen` never returns once it runs and
-//! can run only once in a process, so its thread is started by the first
-//! recording that wants it and kept; each recording connects to it with a
-//! [`Capture`], and between recordings it hands events to no one.
-//!
-//! Key labels come from Grab-it's own table ([`KeyStyle::label`]), not from
-//! rdev's layout-dependent names: `⌘ ⇧ 4` on macOS, `Ctrl Shift 4` elsewhere.
-//! On macOS no key is kept while secure input is on, as it is while a
-//! password field has the focus. Elsewhere that cannot be told.
-
 use std::{
     sync::{Mutex, MutexGuard, mpsc},
     time::{Duration, Instant},
@@ -21,40 +5,27 @@ use std::{
 
 use rdev::{Button, EventType, Key};
 
-/// How long starting the listener waits to see whether it failed at once,
-/// as it does without permission or without the X RECORD extension.
 const START_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// One click or key press.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputEvent {
     pub at: Instant,
     pub kind: InputKind,
-    /// Where the pointer was for a click, in desktop coordinates: the last
-    /// place rdev reported it moving to, since its button events carry no
-    /// position. None for key presses and before the pointer first moved.
     pub position: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputKind {
-    /// A mouse button went down, wherever the pointer is.
     Click,
-    /// A key went down: the modifiers held and the key, as shown.
     Keys(String),
 }
 
-/// How keys are written: macOS symbols, or words elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyStyle {
     Mac,
-    /// Words, with the name of the logo key: `Win` or `Super`.
-    Words {
-        logo: &'static str,
-    },
+    Words { logo: &'static str },
 }
 
-/// The modifier keys, in the order they are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Modifier {
     Meta,
@@ -63,8 +34,6 @@ enum Modifier {
     Shift,
 }
 
-/// The order modifiers are written in. macOS puts ⌘ first, as in `⌘ ⇧ 4`;
-/// elsewhere the logo key comes last, as in `Ctrl Shift Win`.
 const MAC_ORDER: [Modifier; 4] = [
     Modifier::Meta,
     Modifier::Control,
@@ -89,7 +58,6 @@ fn modifier(key: Key) -> Option<Modifier> {
 }
 
 impl KeyStyle {
-    /// This platform's style.
     pub fn current() -> Self {
         if cfg!(target_os = "macos") {
             Self::Mac
@@ -113,8 +81,6 @@ impl KeyStyle {
         }
     }
 
-    /// How `key` is written, or None for a key that is not shown: a
-    /// modifier on its own, Fn, the media keys, or one rdev cannot name.
     pub fn key_name(self, key: Key) -> Option<&'static str> {
         let mac = self == Self::Mac;
         let pick = |symbol: &'static str, word: &'static str| if mac { symbol } else { word };
@@ -217,8 +183,6 @@ impl KeyStyle {
         })
     }
 
-    /// The label for `key` pressed while `held` modifiers are down, such
-    /// as `⌘ ⇧ 4` or `Ctrl Shift 4`. None for a key that is not shown.
     fn label(self, held: &Held, key: Key) -> Option<String> {
         let name = self.key_name(key)?;
         let order = match self {
@@ -235,7 +199,6 @@ impl KeyStyle {
     }
 }
 
-/// The modifier keys down, counting left and right apart.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Held(Vec<Key>);
 
@@ -255,14 +218,12 @@ impl Held {
     }
 }
 
-/// Turns rdev's events into clicks and labelled key presses.
 #[derive(Debug, Clone)]
 pub struct Collector {
     clicks: bool,
     keys: bool,
     style: KeyStyle,
     held: Held,
-    /// The pointer's last reported place, for the clicks.
     pointer: Option<(f64, f64)>,
     events: Vec<InputEvent>,
 }
@@ -279,10 +240,6 @@ impl Collector {
         }
     }
 
-    /// Takes in one event received at `at`. `secure_input` says whether
-    /// the system is keeping key presses private, as it does while a
-    /// password is typed: then no key is kept, though modifiers are still
-    /// followed so the next label is right.
     pub fn add(&mut self, event: &EventType, at: Instant, secure_input: bool) {
         match *event {
             EventType::ButtonPress(Button::Left | Button::Right | Button::Middle)
@@ -310,33 +267,26 @@ impl Collector {
         }
     }
 
-    /// The events collected since the last call.
     pub fn take(&mut self) -> Vec<InputEvent> {
         std::mem::take(&mut self.events)
     }
 }
 
-/// Whether macOS is keeping key presses private: secure input is on while
-/// a password field has the focus.
 #[cfg(target_os = "macos")]
 pub fn secure_input() -> bool {
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
         fn IsSecureEventInputEnabled() -> u8;
     }
-    // SAFETY: takes nothing and only reports a flag.
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
-/// Other platforms cannot tell when a password is being typed.
 #[cfg(not(target_os = "macos"))]
 pub fn secure_input() -> bool {
     false
 }
 
-/// Where the listener's events go: the recording connected to it, if any.
 static SINK: Mutex<Option<Collector>> = Mutex::new(None);
-/// Whether rdev's listener thread is running.
 static LISTENING: Mutex<bool> = Mutex::new(false);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -345,19 +295,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A recording's connection to the listener. Dropping it disconnects.
 pub struct Capture(());
 
 impl Capture {
-    /// Connects to the listener, starting it the first time, and collects
-    /// clicks when `clicks` and key presses when `keys`.
     pub fn start(clicks: bool, keys: bool) -> Result<Self, String> {
         listen()?;
         *lock(&SINK) = Some(Collector::new(clicks, keys, KeyStyle::current()));
         Ok(Self(()))
     }
 
-    /// The clicks and key presses since the last call.
     pub fn take(&self) -> Vec<InputEvent> {
         lock(&SINK)
             .as_mut()
@@ -365,7 +311,6 @@ impl Capture {
             .unwrap_or_default()
     }
 
-    /// Whether any clicks or key presses are waiting to be taken.
     pub fn has_events(&self) -> bool {
         lock(&SINK)
             .as_ref()
@@ -379,13 +324,11 @@ impl Drop for Capture {
     }
 }
 
-/// Starts rdev's listener on a thread of its own, unless it runs already.
 fn listen() -> Result<(), String> {
     let mut listening = lock(&LISTENING);
     if *listening {
         return Ok(());
     }
-    // macOS: key names are looked up on the main thread, not the tap's.
     #[cfg(target_os = "macos")]
     rdev::set_is_main_thread(false);
     let (failed, failure) = mpsc::channel();
@@ -396,13 +339,11 @@ fn listen() -> Result<(), String> {
                 let at = Instant::now();
                 let mut sink = lock(&SINK);
                 if let Some(collector) = sink.as_mut() {
-                    // Only asked for a key press, which is all it guards.
                     let secure =
                         matches!(event.event_type, EventType::KeyPress(_)) && secure_input();
                     collector.add(&event.event_type, at, secure);
                 }
             });
-            // It stopped (or never started): the next recording tries again.
             *lock(&LISTENING) = false;
             let why = match result {
                 Ok(()) => "the input listener stopped".to_owned(),
@@ -413,7 +354,6 @@ fn listen() -> Result<(), String> {
         .map_err(|err| format!("could not start the input listener: {err}"))?;
     *listening = true;
     drop(listening);
-    // A listener that cannot start fails at once; one that runs blocks.
     match failure.recv_timeout(START_TIMEOUT) {
         Ok(why) => Err(why),
         Err(_) => Ok(()),
@@ -509,11 +449,9 @@ mod tests {
         let mut collector = Collector::new(false, true, WORDS);
         press(&mut collector, &[Key::ControlLeft], false);
         assert!(labels(&mut collector).is_empty());
-        // Ctrl+C, then C on its own: Ctrl was released in between.
         press(&mut collector, &[Key::ControlLeft, Key::KeyC], false);
         press(&mut collector, &[Key::KeyC], false);
         assert_eq!(labels(&mut collector), ["Ctrl C", "C"]);
-        // Left and right Shift are held apart: letting one go keeps Shift.
         let at = Instant::now();
         collector.add(&EventType::KeyPress(Key::ShiftLeft), at, false);
         collector.add(&EventType::KeyPress(Key::ShiftRight), at, false);
@@ -526,13 +464,10 @@ mod tests {
     fn keys_typed_under_secure_input_are_left_out() {
         let mut collector = Collector::new(true, true, KeyStyle::Mac);
         press(&mut collector, &[Key::KeyH, Key::KeyI], false);
-        // A password: secure input is on, so nothing of it is kept, though
-        // the Shift held across it is still followed.
         let at = Instant::now();
         collector.add(&EventType::KeyPress(Key::ShiftLeft), at, true);
         collector.add(&EventType::KeyPress(Key::KeyP), at, true);
         collector.add(&EventType::KeyRelease(Key::KeyP), at, true);
-        // Clicks are not keystrokes: they are still shown.
         collector.add(&EventType::ButtonPress(Button::Left), at, true);
         collector.add(&EventType::KeyPress(Key::KeyW), at, false);
         let events = collector.take();
@@ -554,7 +489,6 @@ mod tests {
         let mut clicks = Collector::new(true, false, WORDS);
         clicks.add(&EventType::KeyPress(Key::KeyA), at, false);
         clicks.add(&EventType::ButtonPress(Button::Right), at, false);
-        // Releases, side buttons, moves and the wheel are not clicks.
         clicks.add(&EventType::ButtonRelease(Button::Right), at, false);
         clicks.add(&EventType::ButtonPress(Button::Unknown(8)), at, false);
         clicks.add(&EventType::MouseMove { x: 1.0, y: 2.0 }, at, false);
@@ -592,7 +526,6 @@ mod tests {
         clicks.add(&EventType::ButtonPress(Button::Left), at, false);
         let positions: Vec<_> = clicks.take().into_iter().map(|e| e.position).collect();
         assert_eq!(positions, [None, Some((15.5, 30.0))]);
-        // Moves are followed even while clicks are not collected.
         let mut keys = Collector::new(false, true, WORDS);
         keys.add(&EventType::MouseMove { x: 1.0, y: 1.0 }, at, false);
         assert_eq!(keys.pointer, Some((1.0, 1.0)));
@@ -605,7 +538,6 @@ mod tests {
             assert_eq!(style, KeyStyle::Mac);
         } else {
             assert!(matches!(style, KeyStyle::Words { .. }));
-            // Elsewhere a password cannot be told from other typing.
             assert!(!secure_input());
         }
     }

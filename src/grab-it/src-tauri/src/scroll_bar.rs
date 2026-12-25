@@ -1,14 +1,3 @@
-//! The scrolling capture bar: a pill window shown while a scrolling capture
-//! runs (see src/scrollbar/), with a progress stripe, the image's length so
-//! far, a live preview of its newest part, a message, Done and Cancel, and
-//! Saving… once Done is chosen.
-//!
-//! Like the step capture pill it is kept out of screen captures where the
-//! system allows (`content_protected`), so it can stay on screen over the
-//! area. X11 has no such thing: there it moves outside the area as the
-//! recording toolbar does (`record_bar::clear_of`), and with no room it is
-//! hidden for each grab.
-
 use std::sync::Mutex;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -24,40 +13,26 @@ use crate::steps_bar::{Pill, open_pill, placement_of};
 use crate::stitch::{Axis, MAX_LENGTH};
 
 pub const LABEL: &str = "scroll-bar";
-/// Sent to the bar with each new [`ScrollBarState`].
 pub const STATE_EVENT: &str = "scroll-bar-state";
-/// The window's size in points: the pill and the room for its shadow
-/// (`.scrollbar` padding in src/scrollbar/scrollbar.css). Wide enough that
-/// the longest message fits in the message's three lines beside the preview
-/// and the buttons.
 const SIZE: (f64, f64) = (660.0, 132.0);
-/// The live preview's largest size, in pixels.
 const PREVIEW: (u32, u32) = (240, 96);
 
-/// What the bar shows. Mirrors `ScrollBarState` in src/scrollbar/api.ts.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScrollBarState {
     pub session_id: u64,
     pub width: u32,
     pub height: u32,
-    /// The image's length along the scroll axis, in pixels.
     pub length: u32,
-    /// How far the image is toward its length limit, from 0 to 1.
     pub progress: f64,
     pub capped: bool,
-    /// Grab-it is the one scrolling, or was when the limit was reached.
     pub auto_scrolling: bool,
-    /// What to do now, or why automatic scrolling stopped.
     pub message: Option<String>,
-    /// Done was chosen and the image is being saved.
     pub saving: bool,
-    /// The newest part of the image as a PNG data URL, up to 240 px wide.
     pub preview: Option<String>,
 }
 
 impl ScrollBarState {
-    /// The state for an image of `size`, growing along `axis`.
     pub fn new(session_id: u64, size: (u32, u32), axis: Option<Axis>) -> Self {
         let length = if axis == Some(Axis::Horizontal) {
             size.0
@@ -79,7 +54,6 @@ impl ScrollBarState {
     }
 }
 
-/// The bar's latest state, for a page that loads after it was sent.
 #[derive(Default)]
 pub struct ScrollBarStore(Mutex<Option<ScrollBarState>>);
 
@@ -88,13 +62,10 @@ fn store(app: &AppHandle) -> Option<std::sync::MutexGuard<'_, Option<ScrollBarSt
         .map(|state| state.inner().0.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
-/// The newest end of `image` along `axis` (the start when `reverse`), cut
-/// to the preview's shape and scaled to fit it.
 pub fn preview_image(image: &RgbaImage, axis: Option<Axis>, reverse: bool) -> RgbaImage {
     let (w, h) = image.dimensions();
     let (pw, ph) = PREVIEW;
     let crop = if axis == Some(Axis::Horizontal) {
-        // As much width as the preview's shape allows for the full height.
         let along = ((u64::from(h) * u64::from(pw)) / u64::from(ph)).min(u64::from(w)) as u32;
         let x = if reverse { 0 } else { w - along };
         imageops::crop_imm(image, x, 0, along.max(1), h).to_image()
@@ -115,7 +86,6 @@ pub fn preview_image(image: &RgbaImage, axis: Option<Axis>, reverse: bool) -> Rg
     imageops::thumbnail(&crop, size.0, size.1)
 }
 
-/// [`preview_image`] as a PNG data URL.
 pub fn preview_url(image: &RgbaImage, axis: Option<Axis>, reverse: bool) -> Option<String> {
     let preview = preview_image(image, axis, reverse);
     let mut png = Vec::new();
@@ -128,8 +98,6 @@ pub fn preview_url(image: &RgbaImage, axis: Option<Axis>, reverse: bool) -> Opti
     ))
 }
 
-/// The capture area in desktop pixels: `rect` is in the monitor's frozen
-/// image pixels, `image_size` that image's size.
 fn area_on(monitor: &tauri::Monitor, rect: Rect, image_size: (u32, u32)) -> Area {
     let origin = monitor.position();
     let size = monitor.size();
@@ -150,27 +118,18 @@ fn overlaps(position: (i32, i32), size: (u32, u32), area: Area) -> bool {
         && area.y < position.1 + size.1 as i32
 }
 
-/// A window's top-left corner and size, in physical pixels.
 pub type Placement = ((i32, i32), (u32, u32));
 
-/// Where the bar opens on `display`: the top centre of its work area, moved
-/// outside `area` when it would cover it. Also says whether it still covers
-/// the area there, which only matters where the system cannot keep it out
-/// of captures.
 pub fn placement(display: &Display, area: Area) -> (Placement, bool) {
     let (position, size) = placement_of(SIZE, display);
     let position = record_bar::clear_of(position, size, area, display.work, display.scale);
     ((position, size), overlaps(position, size, area))
 }
 
-/// Whether the bar must be hidden for each grab: only where the system
-/// cannot leave it out of captures (X11), and only when it covers the area.
 pub fn hides_for_grabs(covers_area: bool) -> bool {
     cfg!(target_os = "linux") && covers_area
 }
 
-/// Opens the bar for a capture of `rect` on `monitor` with `state`. Returns
-/// whether it has to be hidden for each grab. Call this off the main thread.
 pub fn show(
     app: &AppHandle,
     monitor: &MonitorInfo,
@@ -204,12 +163,10 @@ pub fn show(
     Ok(hides_for_grabs(covers))
 }
 
-/// Whether the bar is still open; closing it ends the capture.
 pub fn is_open(app: &AppHandle) -> bool {
     app.get_webview_window(LABEL).is_some()
 }
 
-/// Sends `state` to the bar.
 pub fn update(app: &AppHandle, state: ScrollBarState) {
     if let Some(mut stored) = store(app) {
         *stored = Some(state.clone());
@@ -219,7 +176,6 @@ pub fn update(app: &AppHandle, state: ScrollBarState) {
     }
 }
 
-/// Closes the bar, if it is open.
 pub fn close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL)
         && let Err(err) = window.destroy()
@@ -228,14 +184,12 @@ pub fn close(app: &AppHandle) {
     }
 }
 
-/// Forgets the last state once the session is over.
 pub fn clear(app: &AppHandle) {
     if let Some(mut stored) = store(app) {
         *stored = None;
     }
 }
 
-/// The bar's latest state, for its page as it loads.
 #[tauri::command]
 #[specta::specta]
 pub fn scroll_bar_state(app: AppHandle) -> Option<ScrollBarState> {
@@ -292,14 +246,12 @@ mod tests {
         let ((position, size), covers) = placement(&display(WORK, 1.0), WORK);
         assert!(covers);
         assert!(overlaps(position, size, WORK));
-        // Only X11 hides it for each grab; elsewhere it is kept out of captures.
         assert_eq!(hides_for_grabs(covers), cfg!(target_os = "linux"));
         assert!(!hides_for_grabs(false));
     }
 
     #[test]
     fn the_preview_shows_the_newest_end_up_to_240_px_wide() {
-        // A tall image: red at the top, blue at the bottom.
         let image = RgbaImage::from_fn(1200, 6000, |_, y| {
             if y < 3000 {
                 image::Rgba([255, 0, 0, 255])
@@ -315,7 +267,6 @@ mod tests {
         let wide = RgbaImage::new(6000, 400);
         let (w, h) = preview_image(&wide, Some(Axis::Horizontal), false).dimensions();
         assert!(w <= 240 && h <= 96);
-        // A small image is shown as it is.
         assert_eq!(
             preview_image(&RgbaImage::new(100, 40), None, false).dimensions(),
             (100, 40)

@@ -27,13 +27,11 @@ import type { Point } from "./model";
 const size = { width: 400, height: 300 };
 const right: Orientation = { rotation: 90, flipX: false, flipY: false };
 
-/** Where Konva draws a point through a node's attributes: scale, then rotate, then move. */
 function konva(attrs: { x?: number; y?: number; rotation: number; scaleX: number; scaleY: number }, p: Point): Point {
   const radians = (attrs.rotation * Math.PI) / 180;
   const sx = p.x * attrs.scaleX;
   const sy = p.y * attrs.scaleY;
   return {
-    // `|| 0` turns -0 into 0, as toDisplay does.
     x: Math.round(sx * Math.cos(radians) - sy * Math.sin(radians) + (attrs.x ?? 0)) || 0,
     y: Math.round(sx * Math.sin(radians) + sy * Math.cos(radians) + (attrs.y ?? 0)) || 0,
   };
@@ -63,7 +61,6 @@ describe("orientation", () => {
   });
 
   it("turns the capture clockwise with its top-left at 0, 0", () => {
-    // The top-left corner goes to the top-right; the bottom-left to the top-left.
     expect(toDisplay({ x: 0, y: 0 }, size, right)).toEqual({ x: 300, y: 0 });
     expect(toDisplay({ x: 0, y: 300 }, size, right)).toEqual({ x: 0, y: 0 });
     expect(toDisplay({ x: 400, y: 0 }, size, { rotation: 0, flipX: true, flipY: false })).toEqual({ x: 0, y: 0 });
@@ -106,7 +103,6 @@ describe("orientation", () => {
   });
 
   it("turns a nudge on show back into capture pixels", () => {
-    // Turned right, right on show is up the capture; flipped, left on show is right.
     expect(toCaptureDelta({ x: 1, y: 0 }, right)).toEqual({ x: 0, y: -1 });
     expect(toCaptureDelta({ x: -10, y: 0 }, { rotation: 0, flipX: true, flipY: false })).toEqual({ x: 10, y: 0 });
     for (const o of ALL) {
@@ -124,13 +120,11 @@ describe("orientation", () => {
     expect(rotate(rotate(right, -1), -1)).toEqual({ rotation: 270, flipX: false, flipY: false });
     expect(flip(IDENTITY, "x")).toEqual({ rotation: 0, flipX: true, flipY: false });
     expect(flip(flip(IDENTITY, "y"), "y")).toEqual(IDENTITY);
-    // A mirrored image turned right shows as the mirrored image, turned right.
     for (const o of ALL) {
       const turned = rotate(o, 1);
       const p = { x: 25, y: 40 };
       const shown = toDisplay(p, size, o);
       const shownSize = displaySize(size, o);
-      // A clockwise quarter turn of the display: (x, y) -> (h - y, x).
       expect(toDisplay(p, size, turned)).toEqual({ x: shownSize.height - shown.y, y: shown.x });
     }
   });

@@ -1,4 +1,3 @@
-/* Welcome: one heading, hotkeys and tips side by side, one blue button. */
 .welcome {
   display: flex;
   flex-direction: column;
@@ -32,7 +31,6 @@
   font-size: 13px;
 }
 
-/* Lines up with the header and the columns. */
 .welcome > .printscreen-notice {
   flex: none;
   margin: 0 28px 14px;
@@ -107,12 +105,10 @@
   }
 }
 
-/* Each step fills the window or dialog itself. */
 .welcome-step {
   display: contents;
 }
 
-/* Permissions: one card of rows, each with where it stands. */
 .perm-body {
   min-height: 0;
   padding: 0 28px 16px;
@@ -175,7 +171,6 @@
   }
 }
 
-/* A hotkey row with no hotkey set: says so, and offers to start it. */
 .welcome-none {
   color: var(--text-muted, #8a8d93);
   font-size: 12px;

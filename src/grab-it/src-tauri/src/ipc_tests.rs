@@ -1,14 +1,3 @@
-//! Calls the app's commands through Tauri's IPC, on the mock runtime, the
-//! way a page's `invoke` reaches them: arguments are deserialized from JSON,
-//! states are looked up and the reply is serialized back. They catch a
-//! command whose JSON shape, saved state or error message changes.
-//!
-//! Every test builds the real handler list ([`crate::invoke_handler`]) and
-//! states ([`crate::manage_states`]) over a temporary folder. ffmpeg, OCR
-//! and AI describing are left unmanaged, so none of them ever starts, and
-//! the settings store has an in-memory keychain. Nothing here needs a
-//! display or the network.
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -42,39 +31,27 @@ use crate::{
     settings::{SETTINGS_FILE, Settings, SettingsStore},
 };
 
-/// The mock webview's label: neither `main` nor `hub`, so commands that
-/// resize or zoom those windows find nothing to change.
 const LABEL: &str = "ipc-test";
 
-/// The page's origin, which Tauri checks a request against.
 const APP_URL: &str = if cfg!(windows) {
     "http://tauri.localhost"
 } else {
     "tauri://localhost"
 };
 
-/// The longest a test waits for work a command started in the background.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The app built on the mock runtime with one webview, over a temporary
-/// folder holding the settings file, the Library database and the save
-/// folder.
 struct Harness {
     webview: WebviewWindow,
     app: App<MockRuntime>,
-    /// Dropped last. A background thread's handle keeps the Library open
-    /// after `app` drops, so a test must wait for any background work it
-    /// starts, such as set_save_folder's rescan, before it ends.
     dir: TempDir,
 }
 
 impl Harness {
-    /// A first run: no settings file yet.
     fn new() -> Self {
         Self::with_settings_file(None)
     }
 
-    /// Starts from `stored` as the settings file, as a later run would.
     fn with_stored(stored: Value) -> Self {
         Self::with_settings_file(Some(stored))
     }
@@ -110,7 +87,6 @@ impl Harness {
         Self { webview, app, dir }
     }
 
-    /// The folder new captures go to before any test changes it.
     fn default_save_folder(&self) -> PathBuf {
         Settings::defaults(self.dir.path()).save_folder
     }
@@ -119,14 +95,11 @@ impl Harness {
         settings_file(self.dir.path())
     }
 
-    /// The settings file as written, parsed.
     fn saved(&self) -> Value {
         let text = fs::read_to_string(self.settings_file()).expect("the settings file");
         serde_json::from_str(&text).expect("valid JSON in the settings file")
     }
 
-    /// Puts a file where the settings file's folder should be, so every
-    /// save fails with an I/O error.
     fn break_saving(&self) {
         let folder = self.settings_file().parent().unwrap().to_owned();
         if folder.exists() {
@@ -135,8 +108,6 @@ impl Harness {
         fs::write(&folder, "not a folder").unwrap();
     }
 
-    /// Calls `cmd` with `body` and `headers` as a page would, returning the
-    /// reply as it was sent.
     fn call(
         &self,
         cmd: &str,
@@ -155,21 +126,16 @@ impl Harness {
         get_ipc_response(&self.webview, request)
     }
 
-    /// Calls `cmd` with `args` as a page would.
     fn invoke(&self, cmd: &str, args: Value) -> Result<Value, Value> {
         self.call(cmd, InvokeBody::Json(args), HeaderMap::new())
             .map(|body| body.deserialize::<Value>().expect("a JSON reply"))
     }
 
-    /// Calls `cmd` with raw bytes as its body and `headers`, as a page
-    /// sending an image does.
     fn invoke_raw(&self, cmd: &str, bytes: Vec<u8>, headers: HeaderMap) -> Result<Value, Value> {
         self.call(cmd, InvokeBody::Raw(bytes), headers)
             .map(|body| body.deserialize::<Value>().expect("a JSON reply"))
     }
 
-    /// The bytes a call that must succeed sends back as a
-    /// `tauri::ipc::Response`.
     fn bytes(&self, cmd: &str, args: Value) -> Vec<u8> {
         match self.call(cmd, InvokeBody::Json(args), HeaderMap::new()) {
             Ok(InvokeResponseBody::Raw(bytes)) => bytes,
@@ -180,13 +146,11 @@ impl Harness {
         }
     }
 
-    /// The reply of a call that must succeed.
     fn ok(&self, cmd: &str, args: Value) -> Value {
         self.invoke(cmd, args)
             .unwrap_or_else(|err| panic!("{cmd} failed: {err}"))
     }
 
-    /// The message of a call that must fail.
     fn err(&self, cmd: &str, args: Value) -> String {
         match self.invoke(cmd, args) {
             Ok(reply) => panic!("{cmd} succeeded with {reply}"),
@@ -195,12 +159,10 @@ impl Harness {
         }
     }
 
-    /// The settings as `get_settings` returns them.
     fn settings(&self) -> Value {
         self.ok("get_settings", json!({}))
     }
 
-    /// How many items the Library holds.
     fn library_total(&self) -> u32 {
         self.app
             .state::<LibraryState>()
@@ -215,7 +177,6 @@ fn settings_file(dir: &Path) -> PathBuf {
     dir.join("config").join(SETTINGS_FILE)
 }
 
-/// Waits until `done`, failing the test after [`WAIT`].
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -224,14 +185,12 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Writes a small PNG into `save_folder`'s originals, as a capture would.
 fn seed_capture(save_folder: &Path, name: &str) {
     let originals = save_folder.join(ORIGINALS_DIR);
     fs::create_dir_all(&originals).unwrap();
     RgbaImage::new(8, 6).save(originals.join(name)).unwrap();
 }
 
-/// The keys of a JSON object, sorted.
 fn keys(value: &Value) -> Vec<&str> {
     let mut keys: Vec<&str> = value
         .as_object()
@@ -243,15 +202,12 @@ fn keys(value: &Value) -> Vec<&str> {
     keys
 }
 
-/// A Tauri error for an argument the command could not read.
 fn assert_invalid_arg(message: &str, cmd: &str, arg: &str) {
     assert!(
         message.contains(cmd) && message.contains(arg),
         "expected an invalid `{arg}` for {cmd}, got: {message}"
     );
 }
-
-// get_settings and set_save_folder
 
 #[test]
 fn get_settings_returns_the_settings_shape() {
@@ -309,7 +265,6 @@ fn get_settings_returns_the_settings_shape() {
         json!({ "image": null, "gif": null, "video": null, "removal": "trash" })
     );
     assert_eq!(settings["editor"], json!({}));
-    // Reading writes nothing.
     assert!(!h.settings_file().exists());
 }
 
@@ -444,8 +399,6 @@ fn recording_pauses_takes_a_threshold_within_its_range() {
             "the pause threshold must be from -60 to -20 dB"
         );
     }
-    // Within the range it goes on to listen, which needs ffmpeg; the
-    // harness never prepares it.
     for within in [-60, -40, -20] {
         assert!(
             h.err(
@@ -519,7 +472,6 @@ fn recording_transcript_reads_the_sidecar_of_a_source_in_the_recordings_folder()
     let model = h.ok("recording_transcribe_model", json!({}));
     assert!(model["downloaded"].is_boolean());
     assert_eq!(model["bytes"], crate::transcribe::model_bytes());
-    // Nothing is running: cancelling does nothing.
     assert_eq!(h.ok("recording_transcribe_cancel", json!({})), Value::Null);
 }
 
@@ -560,7 +512,6 @@ fn recording_transcribe_refuses_sources_it_cannot_resolve() {
         "recording_transcribe",
         "source",
     );
-    // A refused source writes no transcript and leaves no run in progress.
     assert!(!crate::transcribe::transcript_path(&outside).exists());
     assert!(
         h.app
@@ -581,7 +532,6 @@ fn recording_save_subtitles_writes_srt_or_webvtt_by_extension_from_an_editor() {
     let out = h.default_save_folder();
     let cues = json!([{ "startMs": 1500, "endMs": 2500, "text": "Hello" }]);
 
-    // Not a recording editor yet.
     assert!(
         !h.err(
             "recording_save_subtitles",
@@ -621,7 +571,6 @@ fn recording_save_subtitles_writes_srt_or_webvtt_by_extension_from_an_editor() {
         .is_empty()
     );
     assert!(!out.join("talk.txt").exists());
-    // A relative path would land wherever the app happens to run from.
     assert!(
         h.err(
             "recording_save_subtitles",
@@ -653,18 +602,12 @@ fn set_save_folder_saves_and_rescans_the_new_folder() {
     assert_eq!(settings["saveFolder"], json!(folder.to_string_lossy()));
     assert_eq!(h.settings()["saveFolder"], settings["saveFolder"]);
     assert_eq!(h.saved()["saveFolder"], settings["saveFolder"]);
-    // The rescan runs in the background; it must finish before the
-    // temporary folder goes.
     wait_for("the rescan to add the capture", || h.library_total() == 1);
 }
 
 #[test]
 fn set_save_folder_creates_a_missing_folder() {
     let h = Harness::new();
-    // A rescan of the new, empty folder would change nothing that could be
-    // waited for. A Library row whose file is gone is dropped by a rescan
-    // of any folder, so the one rescan below always changes the Library,
-    // and the test waits for it before the temporary folder goes.
     let old = h.dir.path().join("old");
     seed_capture(&old, "seed.png");
     h.app
@@ -723,9 +666,6 @@ fn set_save_folder_reports_a_failed_save() {
         json!(h.default_save_folder().to_string_lossy())
     );
 }
-
-// set_preferences, set_appearance, step_text_size, set_recording,
-// set_retention, set_show_in_dock and set_agent_access
 
 #[test]
 fn copy_sound_defaults_on_and_saves_independently() {
@@ -815,7 +755,6 @@ fn copy_sound_volume_is_clamped_saved_and_held_beside_the_flag() {
 #[test]
 fn previewing_at_zero_volume_plays_nothing() {
     let h = Harness::with_stored(json!({ "copySoundVolume": 0 }));
-    // No stream is opened, so this passes even without an audio output.
     assert_eq!(h.ok("preview_copy_sound", json!({})), Value::Null);
     let app = h.app.handle();
     crate::record::mark_test_recording(app, None);
@@ -856,8 +795,6 @@ fn recording_start_cancels_an_output_drain() {
             finish.send(played).unwrap();
         });
         started.recv().unwrap();
-        // Give the waiter time to park in the condvar, so the recording
-        // start has to wake it rather than being seen before it waits.
         std::thread::sleep(Duration::from_millis(200));
         assert!(ended.try_recv().is_err(), "the drain must still be waiting");
         let woken = Instant::now();
@@ -910,7 +847,6 @@ fn set_preferences_saves_ai_settings_left_off() {
 #[test]
 fn set_preferences_refuses_invalid_preferences() {
     let h = Harness::new();
-    // Refused before describing could turn on.
     assert_eq!(
         h.err(
             "set_preferences",
@@ -1010,7 +946,6 @@ fn step_text_size_stops_at_the_largest_size() {
         "set_appearance",
         json!({ "appearance": { "textScale": 130 } }),
     );
-    // Nothing changes, so nothing is saved: a broken save goes unnoticed.
     h.break_saving();
     let settings = h.ok("step_text_size", json!({ "step": "bigger" }));
     assert_eq!(settings["appearance"]["textScale"], 130);
@@ -1162,9 +1097,6 @@ fn set_agent_access_saves_the_switch() {
     );
     assert_eq!(h.settings()["agentAccess"], true);
 }
-
-// get/set_editor_preferences, set_backdrop_presets, set_favorite_colors,
-// set_auto_backdrop, set_show_pointer and dismiss_ai_notice
 
 #[test]
 fn editor_preferences_round_trip() {
@@ -1332,7 +1264,6 @@ fn set_show_pointer_saves_the_switch() {
 
 #[test]
 fn dismiss_ai_notice_clears_the_notice() {
-    // Describing stays off: only the notice is pending.
     let h = Harness::with_stored(json!({ "ai": { "noticePending": true } }));
     assert_eq!(h.settings()["ai"]["noticePending"], true);
     let settings = h.ok("dismiss_ai_notice", json!({}));
@@ -1357,24 +1288,13 @@ fn dismiss_ai_notice_reports_a_failed_save() {
     assert_eq!(h.settings()["ai"]["noticePending"], true);
 }
 
-// The Library: captures and sidecars seeded in the save folder
-
-/// When the seeded invoice was captured, as its `meta.json` says.
 const INVOICE_CAPTURED_AT: &str = "2020-01-02T03:04:05+00:00";
-/// [`INVOICE_CAPTURED_AT`] in milliseconds since the Unix epoch.
 const INVOICE_CAPTURED_MS: i64 = 1_577_934_245_000;
 
-/// The items [`Harness::seed`] put in the Library.
 struct Seeded {
-    /// The save folder, as the Library spells its paths.
     folder: PathBuf,
-    /// `invoice.png`: 8 × 6 with a `meta.json` (Firefox, "Quarterly
-    /// report", captured in 2020 at a scale of 2), OCR text and an AI
-    /// description.
     invoice: i64,
-    /// `plain.png`: 8 × 6, no sidecars, waiting for OCR.
     plain: i64,
-    /// `recordings/clip.gif`: a GIF recording.
     clip: i64,
 }
 
@@ -1392,7 +1312,6 @@ impl Seeded {
     }
 }
 
-/// The OCR lines seeded for the invoice, as `library_words` sends them.
 fn invoice_lines() -> Value {
     json!([{
         "text": "Total 42",
@@ -1405,9 +1324,6 @@ fn invoice_lines() -> Value {
 }
 
 impl Harness {
-    /// Writes two captures, a sidecar and a GIF recording into the save
-    /// folder, indexes them as a rescan does, and stores OCR text and an
-    /// AI description for the invoice as the queues would.
     fn seed(&self) -> Seeded {
         let folder = self.default_save_folder();
         let originals = folder.join(ORIGINALS_DIR);
@@ -1469,7 +1385,6 @@ impl Harness {
         seeded
     }
 
-    /// The shot `id` as `library_list` sends it.
     fn listed(&self, id: i64) -> Value {
         let page = self.ok("library_list", json!({ "offset": 0, "limit": MAX_PAGE }));
         page["shots"]
@@ -1481,7 +1396,6 @@ impl Harness {
             .clone()
     }
 
-    /// Opens the mock webview as the editor of `capture`.
     fn edit(&self, capture: &Path) {
         self.app
             .state::<EditorState>()
@@ -1489,12 +1403,10 @@ impl Harness {
     }
 }
 
-/// Writes a blank `width` × `height` PNG at `path`.
 fn write_png(path: &Path, width: u32, height: u32) {
     RgbaImage::new(width, height).save(path).unwrap();
 }
 
-/// `width` × `height` PNG bytes, as a page sends a drawn image.
 fn png_bytes(width: u32, height: u32) -> Vec<u8> {
     let mut png = std::io::Cursor::new(Vec::new());
     RgbaImage::new(width, height)
@@ -1503,18 +1415,15 @@ fn png_bytes(width: u32, height: u32) -> Vec<u8> {
     png.into_inner()
 }
 
-/// The size of the image in `bytes`.
 fn dimensions(bytes: &[u8]) -> (u32, u32) {
     let image = image::load_from_memory(bytes).expect("an image");
     (image.width(), image.height())
 }
 
-/// A path as the commands send it.
 fn path_json(path: &Path) -> Value {
     json!(path.to_string_lossy())
 }
 
-/// Fails unless `message` starts with `prefix`.
 fn assert_starts_with(message: &str, prefix: &str) {
     assert!(
         message.starts_with(prefix),
@@ -1524,9 +1433,6 @@ fn assert_starts_with(message: &str, prefix: &str) {
 
 const NO_SHOT: &str = "no capture with id 999 in the library";
 const NOT_A_RECORDING: &str = "That works on screenshots, not recordings.";
-
-// library_list, library_set_tags, library_remove_ai_tag, library_set_keep
-// and library_set_notes
 
 #[test]
 fn library_list_returns_the_shot_shape() {
@@ -1538,7 +1444,6 @@ fn library_list_returns_the_shot_shape() {
     assert_eq!(page["total"], 3);
     let shots = page["shots"].as_array().unwrap();
     assert_eq!(shots.len(), 3);
-    // Newest first: the invoice was captured in 2020.
     let invoice = &shots[2];
     assert_eq!(invoice["id"], seeded.invoice);
     assert_eq!(
@@ -1613,7 +1518,6 @@ fn library_list_pages_through_the_shots() {
     assert_eq!(page["total"], 3);
     assert_eq!(page["shots"].as_array().unwrap().len(), 1);
     assert_eq!(page["shots"][0]["id"], seeded.invoice);
-    // A limit of 0 still lists one.
     let page = h.ok("library_list", json!({ "offset": 0, "limit": 0 }));
     assert_eq!(page["shots"].as_array().unwrap().len(), 1);
     let past = h.ok("library_list", json!({ "offset": 10, "limit": 5 }));
@@ -1672,7 +1576,6 @@ fn library_remove_ai_tag_takes_one_ai_tag_off() {
     assert_eq!(shot["aiTags"], json!(["paper"]));
     assert_eq!(shot["aiDescription"], "An invoice in a browser.");
     assert_eq!(h.listed(seeded.invoice)["aiTags"], json!(["paper"]));
-    // A tag it does not have changes nothing.
     let same = h.ok(
         "library_remove_ai_tag",
         json!({ "id": seeded.invoice, "tag": "missing" }),
@@ -1742,8 +1645,6 @@ fn library_set_notes_saves_the_notes() {
     );
 }
 
-// library_rename, library_duplicate, library_delete and library_export
-
 #[test]
 fn library_rename_moves_the_file_and_its_sidecars() {
     let h = Harness::new();
@@ -1766,7 +1667,6 @@ fn library_rename_moves_the_file_and_its_sidecars() {
     assert_eq!(shot["app"], "Firefox");
     assert_eq!(h.listed(seeded.invoice)["path"], shot["path"]);
 
-    // Its own name again changes nothing.
     let same = h.ok(
         "library_rename",
         json!({ "id": seeded.invoice, "name": "March invoice" }),
@@ -1896,7 +1796,6 @@ fn library_export_writes_the_chosen_format() {
     let image = image::open(&jpg).expect("a JPEG");
     assert_eq!((image.width(), image.height()), (8, 6));
 
-    // A folder gets the shot's own name, then a numbered one.
     let first = h.ok(
         "library_export",
         json!({ "id": seeded.invoice, "target": out.to_string_lossy() }),
@@ -1959,9 +1858,6 @@ fn library_export_refuses_bad_targets() {
     assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
 }
 
-// library_image, library_thumbnail, library_save_thumbnail, library_text,
-// library_words, library_shot_id and library_open_with_supported
-
 #[test]
 fn library_image_sends_the_original_bytes() {
     let h = Harness::new();
@@ -1992,7 +1888,6 @@ fn library_thumbnail_sends_the_thumbnail_png() {
         thumb,
         fs::read(seeded.folder.join(THUMBS_DIR).join("invoice.png")).unwrap()
     );
-    // A missing thumbnail is made again.
     let plain_thumb = seeded.folder.join(THUMBS_DIR).join("plain.png");
     fs::remove_file(&plain_thumb).unwrap();
     let made = h.bytes("library_thumbnail", json!({ "id": seeded.plain }));
@@ -2000,8 +1895,6 @@ fn library_thumbnail_sends_the_thumbnail_png() {
     assert!(plain_thumb.is_file());
     assert_eq!(h.err("library_thumbnail", json!({ "id": 999 })), NO_SHOT);
 
-    // An edited capture's thumbnail is drawn by the Library, never made
-    // from the original.
     fs::write(
         capture::annotations_path(&seeded.plain_path()),
         json!({ "version": 1, "shapes": [] }).to_string(),
@@ -2015,7 +1908,6 @@ fn library_thumbnail_sends_the_thumbnail_png() {
     assert!(!plain_thumb.exists());
 }
 
-/// The headers `library_save_thumbnail` reads.
 fn thumbnail_headers(id: Option<i64>, edited_at: Option<i64>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Some(id) = id {
@@ -2031,7 +1923,6 @@ fn thumbnail_headers(id: Option<i64>, edited_at: Option<i64>) -> HeaderMap {
 fn library_save_thumbnail_saves_the_drawn_thumbnail() {
     let h = Harness::new();
     let seeded = h.seed();
-    // Drawn long before the edits, so the thumbnail is surely stale.
     fs::File::options()
         .write(true)
         .open(seeded.folder.join(THUMBS_DIR).join("invoice.png"))
@@ -2094,7 +1985,6 @@ fn library_save_thumbnail_refuses_bad_requests() {
         NOT_A_RECORDING
     );
     assert_eq!(save(thumbnail_headers(Some(999), Some(edited_at))), NO_SHOT);
-    // Drawn from edits that were saved again since.
     assert_eq!(
         save(thumbnail_headers(
             Some(seeded.invoice),
@@ -2132,7 +2022,6 @@ fn library_text_says_how_far_ocr_has_got() {
         h.ok("library_text", json!({ "id": seeded.plain })),
         json!({ "state": "failed" })
     );
-    // A recording is never read: it has no text.
     assert_eq!(
         h.ok("library_text", json!({ "id": seeded.clip })),
         json!({ "state": "read", "text": "" })
@@ -2170,7 +2059,6 @@ fn library_shot_id_finds_a_capture_by_path() {
         ),
         seeded.invoice
     );
-    // Another spelling of the same file.
     let roundabout = seeded
         .originals()
         .join("..")
@@ -2206,9 +2094,6 @@ fn library_open_with_supported_says_whether_a_chooser_exists() {
         cfg!(any(target_os = "linux", target_os = "windows"))
     );
 }
-
-// library_search, library_sidebar, library_filter_options and
-// library_storage
 
 #[test]
 fn library_search_finds_words_with_a_snippet() {
@@ -2379,31 +2264,26 @@ fn library_storage_sizes_each_kind_and_what_is_due() {
     assert_eq!(storage["video"], json!({ "count": 0, "bytes": 0 }));
     assert_eq!(keys(&storage["disk"]), ["free", "total"]);
     assert!(storage["disk"]["total"].as_u64().unwrap() > 0);
-    // Kept forever by default: nothing is due.
     let nothing = json!({ "count": 0, "bytes": 0 });
     assert_eq!(
         storage["due"],
         json!({ "image": nothing, "gif": nothing, "video": nothing })
     );
 
-    // Kept a day: only the invoice, from 2020, is old enough.
     let day = h.ok(
         "library_storage",
         json!({ "candidate": { "image": 1, "gif": 1 } }),
     );
     assert_eq!(day["due"]["image"], json!({ "count": 1, "bytes": invoice }));
     assert_eq!(day["due"]["gif"], nothing);
-    // Starred, it is protected.
     h.ok(
         "library_set_keep",
         json!({ "id": seeded.invoice, "keep": true }),
     );
     let kept = h.ok("library_storage", json!({ "candidate": { "image": 1 } }));
     assert_eq!(kept["due"]["image"], nothing);
-    // Zero days, as Purge now asks, is every unprotected item.
     let purge = h.ok("library_storage", json!({ "candidate": { "image": 0 } }));
     assert_eq!(purge["due"]["image"], json!({ "count": 1, "bytes": plain }));
-    // Tagged, it is protected too.
     h.ok(
         "library_set_tags",
         json!({ "id": seeded.plain, "tags": ["work"] }),
@@ -2420,8 +2300,6 @@ fn library_storage_sizes_each_kind_and_what_is_due() {
         "candidate",
     );
 }
-
-// editor_info, editor_save_annotations and library_annotations
 
 #[test]
 fn editor_info_describes_the_editors_capture() {
@@ -2452,7 +2330,6 @@ fn editor_info_describes_the_editors_capture() {
         (&plain["hasNewer"], &plain["hasOlder"]),
         (&json!(false), &json!(true))
     );
-    // A capture the Library does not know has nothing to step to.
     let outside = h.dir.path().join("outside.png");
     write_png(&outside, 2, 2);
     h.edit(&outside);
@@ -2471,8 +2348,6 @@ fn editor_step_moves_to_the_neighbouring_image_capture() {
         h.err("editor_step", json!({ "direction": "older" })),
         "this window is not an editor"
     );
-    // The plain capture is the newest; the invoice, from 2020, is older.
-    // The GIF recording is never stepped to.
     h.edit(&seeded.plain_path());
     assert_eq!(
         h.ok("editor_step", json!({ "direction": "newer" })),
@@ -2494,8 +2369,6 @@ fn editor_step_moves_to_the_neighbouring_image_capture() {
         "stayed"
     );
 
-    // A neighbour already open in another editor comes to the front, and
-    // this editor keeps its capture.
     let other = WebviewWindowBuilder::new(&h.app, "editor-other", WebviewUrl::default())
         .build()
         .expect("a second mock webview");
@@ -2548,7 +2421,6 @@ fn editor_save_annotations_round_trips_the_sidecar() {
     let edited_at = read["editedAt"].as_i64().expect("when it was saved");
     let shot = h.listed(seeded.invoice);
     assert_eq!(shot["editedAt"], edited_at);
-    // The original is never written.
     assert_eq!(fs::read(&path).unwrap(), original);
 }
 
@@ -2596,8 +2468,6 @@ fn library_annotations_refuses_what_it_cannot_read() {
         NOT_A_RECORDING
     );
     assert_eq!(h.err("library_annotations", json!({ "id": 999 })), NO_SHOT);
-    // A broken sidecar is an error, so the original is never passed off as
-    // edited, and the editor refuses it too.
     let sidecar = capture::annotations_path(&seeded.invoice_path());
     fs::write(&sidecar, "{ not json").unwrap();
     let unparsable = format!("could not parse {}: ", sidecar.display());
@@ -2613,9 +2483,6 @@ fn library_annotations_refuses_what_it_cannot_read() {
         "unsupported annotations version 9"
     );
 }
-
-// editor_image, editor_asset_image, editor_backdrop_image,
-// editor_add_image_file and save_backdrop_preset_image
 
 #[test]
 fn editor_image_sends_the_original_bytes() {
@@ -2755,19 +2622,15 @@ fn editor_backdrop_image_reads_only_images() {
 
 #[test]
 fn save_backdrop_preset_image_refuses_a_missing_file() {
-    // Only the failure is tested: a success would write into the real app
-    // data folder, which the mock runtime does not redirect.
     let h = Harness::new();
     let missing = h.dir.path().join("missing.png");
     let message = h.err(
         "save_backdrop_preset_image",
         json!({ "path": missing.to_string_lossy() }),
     );
-    // Refused when the source is read, before anything is written.
     assert_starts_with(&message, &format!("could not open {}: ", missing.display()));
 }
 
-/// Tauri's reply to a command no handler has.
 fn not_found(cmd: &str) -> String {
     format!("Command {cmd} not found")
 }
@@ -2784,9 +2647,6 @@ fn an_unknown_command_is_not_found() {
 #[test]
 fn byte_commands_reach_their_handler() {
     let h = Harness::new();
-    // Called without the window, capture or arguments they need, each byte
-    // command fails with its own message. Sent to the typed handler instead,
-    // it would come back as not found.
     for cmd in crate::BYTE_COMMANDS {
         let message = h.err(cmd, json!({}));
         assert_ne!(
@@ -2815,8 +2675,6 @@ fn webcam_segment_sends_a_mask_for_the_frame_it_is_sent() {
         segmentation::FRAME_SIZE * segmentation::FRAME_SIZE
     );
 
-    // A frame of the wrong size, or no bytes at all, is refused with a
-    // message.
     match h.invoke_raw("webcam_segment", vec![0; 16], HeaderMap::new()) {
         Err(Value::String(message)) => assert!(message.contains("not 16 bytes"), "{message}"),
         other => panic!("webcam_segment did not refuse a short frame: {other:?}"),
@@ -2849,7 +2707,6 @@ fn recording_waveform_refuses_unknown_sources_and_waits_for_ffmpeg() {
         h.err("recording_waveform", args("../clip.mp4"))
             .contains("is not a recording")
     );
-    // ffmpeg is never managed here, so it is never ready.
     assert!(
         h.err("recording_waveform", args("clip.mp4"))
             .contains("ffmpeg is not ready yet")
@@ -2863,7 +2720,6 @@ fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
 
     assert_eq!(h.err("overlay_opaque", json!({})), "no capture in progress");
 
-    // An open session that owns another display rejects a spare or other window.
     h.app
         .state::<OverlayState>()
         .seed_open_session(&["overlay-other"]);
@@ -2872,9 +2728,6 @@ fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
         "this window is not a capture overlay"
     );
 
-    // An overlay belonging to the active session succeeds and is idempotent.
-    // Not on macOS: there it reaches AppKit, and the mock runtime's window
-    // handle is not a real NSView.
     #[cfg(not(target_os = "macos"))]
     {
         h.app.state::<OverlayState>().seed_open_session(&[LABEL]);

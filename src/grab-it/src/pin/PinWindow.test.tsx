@@ -21,7 +21,6 @@ function mockBackend(editable = true): Backend {
       pin_edit: () => null,
       pin_close: () => null,
     },
-    // The window plugin's commands.
     { otherwise: () => null },
   );
   return { calls };
@@ -88,10 +87,8 @@ describe("PinWindow", () => {
     fireEvent.wheel(window, { deltaY: -120, metaKey: true });
     expect(slider).toHaveValue("60");
     expect(pin.style.getPropertyValue("--pin-opacity")).toBe("0.6");
-    // Fading never resizes.
     expect(commands(backend)).toEqual([]);
 
-    // Never fainter than the minimum.
     for (let i = 0; i < 10; i++) fireEvent.wheel(window, { deltaY: 120, ctrlKey: true });
     expect(slider).toHaveValue(String(MIN_OPACITY * 100));
 

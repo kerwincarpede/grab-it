@@ -27,7 +27,6 @@ import {
   TrashIcon,
 } from "./icons";
 
-/** Everything the right-click menu can do to a shot. */
 export type ShotMenuAction =
   | "open"
   | "play"
@@ -56,15 +55,12 @@ interface Entry {
   label: string;
   icon: ReactNode;
   danger?: boolean;
-  /** Asks again in place before running: the label it shows the second time. */
   confirm?: string;
-  /** Opens a submenu beside it rather than running. */
   submenu?: boolean;
 }
 
 type Row = Entry | "separator";
 
-/** Where the file manager is called on this system, for "Show in …". */
 function fileManager(): string {
   const platform = typeof navigator === "undefined" ? "" : navigator.userAgent;
   if (/Mac/i.test(platform)) return "Finder";
@@ -72,10 +68,8 @@ function fileManager(): string {
   return "file manager";
 }
 
-/** The menu's rows for `shot`, separators between groups. */
 function shotMenuRows(shot: Shot, { aiOff, openWith }: { aiOff: boolean; openWith: boolean }): Row[] {
   const recording = isRecording(shot);
-  // Only where the system has its own app chooser to show.
   const chooser: Entry[] = openWith ? [{ action: "openWith", label: "Open with…", icon: <OpenWithIcon /> }] : [];
   const edit: Row[] = [
     { action: "rename", label: "Rename…", icon: <RenameIcon /> },
@@ -94,7 +88,6 @@ function shotMenuRows(shot: Shot, { aiOff, openWith }: { aiOff: boolean; openWit
     { action: "openFolder", label: "Open containing folder", icon: <FolderOpenIcon /> },
     { action: "copyPath", label: "Copy file path", icon: <LinkIcon /> },
   ];
-  // The Trash first: it can be undone there. Deleting for good asks again.
   const remove: Row[] = [
     { action: "trash", label: "Move to Trash", icon: <TrashIcon /> },
     {
@@ -130,7 +123,6 @@ function shotMenuRows(shot: Shot, { aiOff, openWith }: { aiOff: boolean; openWit
     ...chooser,
     "separator",
     { action: "copy", label: "Copy image", icon: <CopyIcon /> },
-    // Copy image gives the capture with its edits; this gives it as captured.
     ...(typeof shot.editedAt === "number" ? [{ action: "copyOriginal", label: "Copy original image", icon: <CopyIcon /> } as Entry] : []),
     copyFile,
     { action: "copyText", label: "Copy text in image", icon: <TextIcon /> },
@@ -149,7 +141,6 @@ function shotMenuRows(shot: Shot, { aiOff, openWith }: { aiOff: boolean; openWit
   ];
 }
 
-/** The menu's rows for several selected shots: what can be done to all of them at once. */
 function bulkMenuRows(shots: Shot[]): Row[] {
   const kept = shots.every((item) => item.keep === true);
   return [
@@ -168,7 +159,6 @@ function bulkMenuRows(shots: Shot[]): Row[] {
   ];
 }
 
-/** What the bulk menu's header says under the title: how many of each kind. */
 function bulkMeta(shots: Shot[]): string {
   const recordings = shots.filter(isRecording).length;
   const screenshots = shots.length - recordings;
@@ -180,7 +170,6 @@ function bulkMeta(shots: Shot[]): string {
     .join(" · ");
 }
 
-/** What the menu's header says under the title. */
 function headerMeta(shot: Shot): string {
   if (isRecording(shot)) {
     return [
@@ -194,45 +183,29 @@ function headerMeta(shot: Shot): string {
   return ["Screenshot", shot.width > 0 ? `${shot.width} × ${shot.height}` : null, shot.app].filter(Boolean).join(" · ");
 }
 
-/** The gap the menu keeps from the window's edges. */
 const EDGE = 8;
 
-/** How wide the Add tag submenu is, as library.css draws it. */
 const SUBMENU_WIDTH = 210;
 
-/** How many tags the Add tag submenu suggests besides the shot's own. */
 const SUGGESTED_TAGS = 8;
 
 interface ShotMenuProps {
   shot: Shot;
-  /** Where it opened, in viewport pixels. */
   x: number;
   y: number;
   aiOff: boolean;
-  /** Offer Open with…: the system can ask which app to use. */
   openWith?: boolean;
-  /** A small preview for the header. */
   preview: ReactNode;
   onAction: (shot: Shot, action: ShotMenuAction) => void;
-  /** Renames the shot's file to `name` (without its extension); rejects with why it could not. */
   onRename: (shot: Shot, name: string) => Promise<void>;
-  /** Tags the Add tag submenu offers besides the shot's own, most used first. */
   tagOptions?: string[];
-  /** Saves the shot's tags as `tags`; rejects with why it could not. */
   onTags?: (shot: Shot, tags: string[]) => Promise<void>;
-  /**
-   * The selected shots, `shot` among them, when there are several: the
-   * menu then offers what can be done to all of them at once.
-   */
   selection?: Shot[];
-  /** Runs `action` on every selected shot. */
   onBulkAction?: (shots: Shot[], action: ShotMenuAction) => void;
-  /** Adds and removes tags on every selected shot; rejects with why it could not. */
   onBulkTags?: (shots: Shot[], change: { add: string[]; remove: string[] }) => Promise<void>;
   onClose: () => void;
 }
 
-/** What a rejected rename or tag save says, for the line under it. */
 function failure(err: unknown, fallback: string): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
@@ -241,7 +214,6 @@ function failure(err: unknown, fallback: string): string {
 
 const hasTag = (tags: string[], tag: string) => tags.some((item) => item.toLowerCase() === tag.toLowerCase());
 
-/** Every tag on `shots`, those on the most first. */
 function tagsOn(shots: Shot[]): string[] {
   const found = new Map<string, { tag: string; count: number; order: number }>();
   for (const item of shots) {
@@ -254,7 +226,6 @@ function tagsOn(shots: Shot[]): string[] {
   return [...found.values()].sort((a, b) => b.count - a.count || a.order - b.order).map(({ tag }) => tag);
 }
 
-/** The right-click menu for one shot in the Library. */
 export function ShotMenu({
   shot,
   x,
@@ -271,7 +242,6 @@ export function ShotMenu({
   onBulkTags,
   onClose,
 }: ShotMenuProps) {
-  /** Several shots are selected: the menu acts on all of them. */
   const bulk = selection !== undefined && selection.length > 1 ? selection : null;
   const root = useRef<HTMLDivElement>(null);
   const nameField = useRef<HTMLInputElement>(null);
@@ -283,19 +253,15 @@ export function ShotMenu({
   const entries = rows.filter((row): row is Entry => row !== "separator");
   const [active, setActive] = useState(0);
   const [armed, setArmed] = useState<ShotMenuAction | null>(null);
-  /** Rename… turned its row into a name field: what is typed there. */
   const [draft, setDraft] = useState<string | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const renaming = draft !== null;
   const { stem, extension } = splitFileName(shot.fileName);
 
-  /** The tags the submenu has set while its saves are still landing; then the shot's own. */
   const [optimistic, setOptimistic] = useState<string[] | null>(null);
   const tags = optimistic ?? shot.tags;
-  /** In the bulk menu, tags just added to (true) or removed from (false) every shot while the saves land. */
   const [bulkOverrides, setBulkOverrides] = useState<Record<string, boolean> | null>(null);
-  /** Whether every shot has `tag` ("true"), none ("false") or only some ("mixed"). */
   function tagState(tag: string): "true" | "false" | "mixed" {
     if (!bulk) return hasTag(tags, tag) ? "true" : "false";
     const override = bulkOverrides?.[tag.toLowerCase()];
@@ -304,12 +270,9 @@ export function ShotMenu({
     if (count === bulk.length) return "true";
     return count === 0 ? "false" : "mixed";
   }
-  /** The submenu's rows while it is open, so unchecking a tag leaves its row. */
   const [tagRows, setTagRows] = useState<string[] | null>(null);
   const tagsOpen = tagRows !== null;
-  /** The submenu row the keyboard is on; the last is New tag…, and -1 is none. */
   const [tagActive, setTagActive] = useState(-1);
-  /** New tag… turned its row into a field: what is typed there. */
   const [tagDraft, setTagDraft] = useState<string | null>(null);
   const [tagError, setTagError] = useState<string | null>(null);
   const typingTag = tagDraft !== null;
@@ -322,7 +285,6 @@ export function ShotMenu({
     if (typingTag) tagField.current?.focus({ preventScroll: true });
   }, [typingTag]);
 
-  // Beside the Add tag row, on whichever side has room, and kept inside the window.
   useLayoutEffect(() => {
     if (!tagsOpen || !root.current || !tagsItem.current) return;
     const menu = root.current.getBoundingClientRect();
@@ -340,7 +302,6 @@ export function ShotMenu({
     nameField.current?.select();
   }, [renaming]);
 
-  // Kept inside the window: flipped left or up when it would run off an edge.
   useLayoutEffect(() => {
     const menu = root.current;
     if (!menu) return;
@@ -357,7 +318,6 @@ export function ShotMenu({
     root.current?.focus({ preventScroll: true });
   }, []);
 
-  // Closed by a press outside it, scrolling, resizing or leaving the window.
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
       if (root.current && !root.current.contains(event.target as Node)) onClose();
@@ -378,7 +338,6 @@ export function ShotMenu({
   }, [onClose]);
 
   function openTags(active: number) {
-    // In the bulk menu every tag on the selection is listed, those on the most first.
     const own = bulk ? tagsOn(bulk) : tags;
     if (!tagsOpen) setTagRows([...own, ...tagOptions.filter((tag) => !hasTag(own, tag)).slice(0, SUGGESTED_TAGS)]);
     setTagActive(active);
@@ -393,7 +352,6 @@ export function ShotMenu({
     root.current?.focus({ preventScroll: true });
   }
 
-  /** Saves `next` as the shot's tags, one save at a time, in order. */
   function saveTags(next: string[]) {
     if (!onTags) return;
     setOptimistic(next);
@@ -404,12 +362,10 @@ export function ShotMenu({
       .catch((err: unknown) => setTagError(failure(err, "Could not save the tags.")))
       .finally(() => {
         pendingTags.current -= 1;
-        // Once every save has landed the shot says what was saved.
         if (pendingTags.current === 0) setOptimistic(null);
       });
   }
 
-  /** Adds and removes tags on every selected shot, one save at a time, in order. */
   function saveBulkTags(change: { add: string[]; remove: string[] }) {
     if (!bulk || !onBulkTags) return;
     const shots = bulk;
@@ -432,7 +388,6 @@ export function ShotMenu({
 
   function toggleTag(tag: string) {
     if (bulk) {
-      // Checked means every shot has it: unchecking takes it off them all; otherwise it goes on them all.
       if (tagState(tag) === "true") saveBulkTags({ add: [], remove: [tag] });
       else saveBulkTags({ add: [tag], remove: [] });
       return;
@@ -460,7 +415,6 @@ export function ShotMenu({
     setTagDraft(null);
     root.current?.focus({ preventScroll: true });
     if (added.length === 0) return;
-    // A tag offered but not checked yet is checked rather than listed twice.
     const rows = tagRows ?? [];
     const listed = [...rows, ...added.filter((tag) => !hasTag(rows, tag))];
     setTagRows(listed);
@@ -469,7 +423,6 @@ export function ShotMenu({
     else saveTags([...tags, ...added]);
   }
 
-  /** Runs the submenu row at `index`: toggles a tag, or New tag… opens its field. */
   function runTag(index: number) {
     const rows = tagRows ?? [];
     if (index === rows.length) startNewTag();
@@ -502,7 +455,6 @@ export function ShotMenu({
         break;
       case "ArrowLeft":
       case "Escape":
-        // Back to the menu, which stays open.
         event.preventDefault();
         closeTags();
         break;
@@ -583,7 +535,6 @@ export function ShotMenu({
 
   function onKeyDown(event: globalThis.KeyboardEvent) {
     if (renaming) {
-      // The name field types; Enter saves and Escape goes back to the menu.
       if (event.key === "Enter" || event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -593,7 +544,6 @@ export function ShotMenu({
       return;
     }
     if (tagDraft !== null) {
-      // The tag field types; Enter adds the tag and Escape goes back to the submenu.
       if (event.key === "Enter" || event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -602,11 +552,7 @@ export function ShotMenu({
       }
       return;
     }
-    // While open the menu has the keyboard, whatever has focus (a right
-    // click leaves it on the tile in some webviews).
     event.stopPropagation();
-    // The submenu has the keyboard once a row in it is active; opened by
-    // hovering, it waits for the right arrow.
     if (tagsOpen && tagActive >= 0) {
       onTagKeyDown(event);
       return;
@@ -643,7 +589,6 @@ export function ShotMenu({
         if (entries[active]) run(entries[active]);
         break;
       case "Escape":
-        // Marked handled so the Library does not also close the details.
         event.preventDefault();
         event.stopPropagation();
         onClose();
@@ -660,7 +605,6 @@ export function ShotMenu({
       default:
         event.preventDefault();
         if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
-          // Type a letter to jump to the next entry starting with it.
           const letter = event.key.toLowerCase();
           for (let step = 1; step <= entries.length; step++) {
             const index = (active + step) % entries.length;

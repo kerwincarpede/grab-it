@@ -13,7 +13,6 @@ import {
   type PermissionStatus,
 } from "./permissions";
 
-/** How often the page asks where each permission stands while it is shown. */
 export const POLL_MS = 1000;
 
 const ROWS: Record<Permission, { title: string; detail: string; icon: ReactNode; required?: boolean }> = {
@@ -36,17 +35,9 @@ function message(err: unknown): string {
   return typeof err === "string" ? err : "Something went wrong.";
 }
 
-/**
- * The Welcome window's first step on macOS: one Allow all button fires each
- * system prompt, the rows follow the answers, and Restart Grab-it appears
- * when macOS needs one before it lets Grab-it see the screen or the input.
- */
 function PermissionsPage({ initial, inDialog, onDone }: { initial: PermissionStatus; inDialog: boolean; onDone: () => void }) {
   const [status, setStatus] = useState(initial);
   const [asking, setAsking] = useState(false);
-  // Allow all ran, or System Settings was opened for Screen Recording or
-  // Input Monitoring, here: a grant there only shows after a restart.
-  // Seeded from the backend, so closing and reopening the page keeps it.
   const [restartPending, setRestartPending] = useState(initial.askedThisLaunch === true);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,7 +51,6 @@ function PermissionsPage({ initial, inDialog, onDone }: { initial: PermissionSta
           if (next.askedThisLaunch) setRestartPending(true);
         })
         .catch(() => {
-          // The next poll tries again.
         });
     }, POLL_MS);
     return () => {
@@ -92,7 +82,6 @@ function PermissionsPage({ initial, inDialog, onDone }: { initial: PermissionSta
 
   function finish() {
     setError(null);
-    // Done either way: launches only reopen setup a little too often.
     finishPermissions()
       .catch(() => undefined)
       .finally(onDone);

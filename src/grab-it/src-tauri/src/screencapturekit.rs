@@ -1,19 +1,7 @@
-//! macOS ScreenCaptureKit screen capture (`SCScreenshotManager`, macOS 14+) and
-//! video streaming (`SCStream`, macOS 12.3+), plus the cross-platform pixel
-//! decoding and geometry helpers they rely on.
-//!
-//! ScreenCaptureKit is weakly linked (`build.rs`), so Grab-it still launches on
-//! macOS versions older than 12.3; callers check [`screenshot_available`] or
-//! [`stream_available`] and fall back to Core Graphics (`xcap`) or
-//! `AVCaptureScreenInput` when unavailable or if a capture fails.
-
 use image::RgbaImage;
 
 use crate::{capture::Rect, screen::MonitorInfo};
 
-/// ScreenCaptureKit display-region geometry: a `sourceRect` in display-local
-/// logical points (top-left origin) and the target output size in physical
-/// pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RegionConfig {
     pub source_x: f64,
@@ -22,36 +10,25 @@ pub struct RegionConfig {
     pub source_height: f64,
     pub pixel_width: u32,
     pub pixel_height: u32,
-    /// The clipped region in the monitor's image pixels.
     pub clipped: Rect,
 }
 
-/// How an `SCStream` video sample buffer's `SCFrameStatus` should be handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameDecision {
-    /// New complete frame pixels are ready (`SCFrameStatusComplete`).
     Accept,
-    /// No new frame content (`Idle`, `Blank`, `Suspended`, `Started`, or absent).
     Ignore,
-    /// The stream reported `SCFrameStatusStopped`.
     Stopped,
 }
 
-/// Interprets an `SCFrameStatus` raw `NSInteger` value from a sample buffer's
-/// attachments dictionary.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn frame_decision(raw_status: Option<isize>) -> FrameDecision {
     match raw_status {
-        // SCFrameStatusComplete = 0
         Some(0) => FrameDecision::Accept,
-        // SCFrameStatusStopped = 5
         Some(5) => FrameDecision::Stopped,
-        // Idle (1), Blank (2), Suspended (3), Started (4), unknown, or missing.
         _ => FrameDecision::Ignore,
     }
 }
 
-/// Converts a finite, positive scale factor to itself, or `1.0` otherwise.
 pub fn usable_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
         scale
@@ -60,9 +37,6 @@ pub fn usable_scale(scale: f64) -> f64 {
     }
 }
 
-/// Computes the physical pixel dimensions for a display or window whose logical
-/// size is `points_width` × `points_height` points, preferring
-/// `point_pixel_scale` over `fallback_scale` when valid.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn display_pixel_size(
     points_width: f64,
@@ -90,13 +64,6 @@ pub fn display_pixel_size(
     Some((width as u32, height as u32))
 }
 
-/// Converts a capture rectangle in monitor image pixels into a
-/// ScreenCaptureKit display-local `sourceRect` (top-left origin, logical
-/// points) and physical pixel output dimensions.
-///
-/// Unlike `AVCaptureScreenInput.cropRect` (bottom-left origin),
-/// `SCStreamConfiguration.sourceRect` uses a top-left origin in the target
-/// display's logical coordinate space.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn region_config(monitor: &MonitorInfo, rect: Rect) -> Option<RegionConfig> {
     let scale = usable_scale(monitor.scale_factor);
@@ -118,9 +85,6 @@ pub fn region_config(monitor: &MonitorInfo, rect: Rect) -> Option<RegionConfig> 
     })
 }
 
-/// Maps a pointer position in `rect`'s pixel space into a delivered frame whose
-/// actual pixel dimensions may differ slightly from `rect` (for example after
-/// fractional-DPI rounding).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn scale_pointer_to_frame(
     pointer: (i32, i32),
@@ -135,14 +99,6 @@ pub fn scale_pointer_to_frame(
     )
 }
 
-/// Decodes a BGRA pixel buffer (such as an IOSurface-backed `CVPixelBuffer`)
-/// with row stride `pitch` directly into a tightly packed RGBA [`RgbaImage`] in
-/// a single pass, avoiding intermediate full-buffer copies and separate
-/// channel-swap passes.
-///
-/// Preserves the alpha channel (display captures carry 255; window captures
-/// keep transparent rounded corners). Returns `None` if dimensions are zero,
-/// `pitch` is smaller than `width * 4`, or `raw` is too short.
 #[cfg_attr(not(any(target_os = "macos", feature = "bench")), allow(dead_code))]
 pub fn bgra_rows_to_rgba(raw: &[u8], width: u32, height: u32, pitch: usize) -> Option<RgbaImage> {
     let (w, h) = (width as usize, height as usize);
@@ -214,17 +170,12 @@ mod mac {
     };
     use crate::pixel_format::{ColorOrder, NativeFrame};
 
-    /// How long `SCShareableContent` enumeration may take.
     const CONTENT_TIMEOUT: Duration = Duration::from_secs(5);
-    /// How long a single `SCScreenshotManager` capture may take.
     const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
-    /// How long `SCStream` gets to start and deliver its first frame.
     const START_TIMEOUT: Duration = Duration::from_secs(5);
     const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
-    /// How long stopping an `SCStream` may take on drop.
     const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// Whether ScreenCaptureKit's `SCStream` is available (macOS 12.3+).
     pub fn stream_available() -> bool {
         NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
             majorVersion: 12,
@@ -233,7 +184,6 @@ mod mac {
         })
     }
 
-    /// Whether ScreenCaptureKit's `SCScreenshotManager` is available (macOS 14.0+).
     pub fn screenshot_available() -> bool {
         NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
             majorVersion: 14,
@@ -242,28 +192,18 @@ mod mac {
         })
     }
 
-    /// An Objective-C object handed from a completion handler's queue to the
-    /// thread waiting on it.
     struct Handed<T>(T);
 
-    // SAFETY: only the retain count is transferred across threads; the waiting
-    // thread takes exclusive ownership once received.
     unsafe impl<T> Send for Handed<T> {}
 
-    /// Extracts an `NSError`'s description if non-null.
     fn error_text(error: *mut NSError) -> Option<String> {
-        // SAFETY: ScreenCaptureKit passes a valid `NSError` pointer or null.
         unsafe { error.as_ref() }.map(|error| error.localizedDescription().to_string())
     }
 
-    /// Reads an IOSurface-backed BGRA `CMSampleBuffer` directly into an
-    /// [`RgbaImage`] in one pass, avoiding intermediate copies.
     unsafe fn sample_buffer_to_image(sample_buffer: &CMSampleBuffer) -> Option<RgbaImage> {
         unsafe { with_locked_bgra(sample_buffer, bgra_rows_to_rgba) }
     }
 
-    /// Copies a BGRA `CMSampleBuffer` into a tightly packed BGRA
-    /// [`NativeFrame`], with no channel swap, for recording.
     unsafe fn sample_buffer_to_bgra(sample_buffer: &CMSampleBuffer) -> Option<NativeFrame> {
         unsafe {
             with_locked_bgra(sample_buffer, |data, width, height, pitch| {
@@ -277,8 +217,6 @@ mod mac {
         }
     }
 
-    /// Locks the sample's `32BGRA` pixel buffer read-only and hands `read`
-    /// its rows, width, height and row pitch.
     unsafe fn with_locked_bgra<T>(
         sample_buffer: &CMSampleBuffer,
         read: impl FnOnce(&[u8], u32, u32, usize) -> Option<T>,
@@ -294,7 +232,6 @@ mod mac {
         result
     }
 
-    /// Hands a read-only locked `32BGRA` `CVPixelBuffer`'s rows to `read`.
     fn locked_rows<T>(
         pixels: &CVPixelBuffer,
         read: impl FnOnce(&[u8], u32, u32, usize) -> Option<T>,
@@ -310,39 +247,30 @@ mod mac {
             return None;
         }
         let byte_len = pitch.checked_mul(height as usize)?;
-        // SAFETY: `pixels` is locked read-only by the caller, and CoreVideo
-        // guarantees `bytes_per_row * height` readable bytes at `base`.
         let data = unsafe { slice::from_raw_parts(base.cast::<u8>(), byte_len) };
         read(data, width, height, pitch)
     }
 
-    /// Reads the raw `SCFrameStatus` integer from a video `CMSampleBuffer`'s
-    /// sample attachments dictionary.
     unsafe fn raw_frame_status(sample_buffer: &CMSampleBuffer) -> Option<isize> {
         let attachments = unsafe { sample_buffer.sample_attachments_array(false) }?;
         if attachments.count() == 0 {
             return None;
         }
-        // SAFETY: index 0 is within `attachments`, whose items are CFDictionaries.
         let dict = unsafe { attachments.value_at_index(0) } as *const CFDictionary;
         if dict.is_null() {
             return None;
         }
-        // SAFETY: `SCStreamFrameInfoStatus` is a toll-free bridged NSString key
-        // available on macOS 12.3+, and `dict` is owned by `attachments`.
         let key: *const c_void = (unsafe { SCStreamFrameInfoStatus } as *const NSString).cast();
         let value = unsafe { (*dict).value(key) } as *const CFNumber;
         if value.is_null() {
             return None;
         }
         let mut raw: isize = 0;
-        // SAFETY: `SCStreamFrameInfoStatus` stores an NSInteger value.
         let ok =
             unsafe { (*value).value(CFNumberType::NSIntegerType, (&mut raw as *mut isize).cast()) };
         ok.then_some(raw)
     }
 
-    /// Queries `SCShareableContent` synchronously with a timeout.
     fn shareable_content(
         exclude_desktop_windows: bool,
         on_screen_only: bool,
@@ -350,7 +278,6 @@ mod mac {
         let (tx, rx) = mpsc::channel::<Result<Handed<Retained<SCShareableContent>>, String>>();
         let handler = RcBlock::new(
             move |content: *mut SCShareableContent, error: *mut NSError| {
-                // SAFETY: ScreenCaptureKit passes a valid pointer or null.
                 let content = unsafe { Retained::retain(content) };
                 let _ = tx.send(match content {
                     Some(content) => Ok(Handed(content)),
@@ -359,7 +286,6 @@ mod mac {
                 });
             },
         );
-        // SAFETY: the completion block only sends its result over a channel.
         unsafe {
             SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
                 exclude_desktop_windows,
@@ -374,13 +300,10 @@ mod mac {
         }
     }
 
-    /// Finds the `SCDisplay` matching `display_id` in `content`.
     fn find_display(content: &SCShareableContent, display_id: u32) -> Option<Retained<SCDisplay>> {
-        // SAFETY: reading the `displays` property on a live `SCShareableContent`.
         let displays = unsafe { content.displays() };
         for i in 0..displays.count() {
             let display = displays.objectAtIndex(i);
-            // SAFETY: reading `displayID` on a live `SCDisplay`.
             if unsafe { display.displayID() } == display_id {
                 return Some(display);
             }
@@ -388,13 +311,10 @@ mod mac {
         None
     }
 
-    /// Finds the `SCWindow` matching `window_id` in `content`.
     fn find_window(content: &SCShareableContent, window_id: u32) -> Option<Retained<SCWindow>> {
-        // SAFETY: reading the `windows` property on a live `SCShareableContent`.
         let windows = unsafe { content.windows() };
         for i in 0..windows.count() {
             let window = windows.objectAtIndex(i);
-            // SAFETY: reading `windowID` on a live `SCWindow`.
             if unsafe { window.windowID() } == window_id {
                 return Some(window);
             }
@@ -402,8 +322,6 @@ mod mac {
         None
     }
 
-    /// Starts an asynchronous `SCScreenshotManager` capture for `(filter, config)`
-    /// and returns the channel that receives the decoded [`RgbaImage`].
     unsafe fn start_screenshot(
         filter: &SCContentFilter,
         config: &SCStreamConfiguration,
@@ -411,7 +329,6 @@ mod mac {
         let (tx, rx) = mpsc::channel::<Result<RgbaImage, String>>();
         let handler = RcBlock::new(
             move |sample_buffer: *mut CMSampleBuffer, error: *mut NSError| {
-                // SAFETY: ScreenCaptureKit passes a valid `CMSampleBuffer` or null.
                 let result = match unsafe { sample_buffer.as_ref() } {
                     Some(sample_buffer) => unsafe { sample_buffer_to_image(sample_buffer) }
                         .ok_or_else(|| "ScreenCaptureKit returned an unreadable frame".to_owned()),
@@ -431,7 +348,6 @@ mod mac {
         rx
     }
 
-    /// Waits for a screenshot receiver until `deadline`.
     fn wait_screenshot(
         rx: mpsc::Receiver<Result<RgbaImage, String>>,
         deadline: Instant,
@@ -443,8 +359,6 @@ mod mac {
         }
     }
 
-    /// Builds a screenshot configuration for capturing a whole `SCDisplay` at
-    /// its native backing pixel resolution, with the cursor hidden.
     unsafe fn display_screenshot_config(
         filter: &SCContentFilter,
         display: &SCDisplay,
@@ -477,9 +391,6 @@ mod mac {
         Ok(config)
     }
 
-    /// Captures all requested `(display_id, fallback_scale)` displays
-    /// concurrently via `SCScreenshotManager` (macOS 14+), sharing a single
-    /// `SCShareableContent` query.
     pub fn capture_displays(
         displays: &[(u32, f64)],
     ) -> Result<Vec<Result<RgbaImage, String>>, String> {
@@ -497,8 +408,6 @@ mod mac {
                 )));
                 continue;
             };
-            // SAFETY: `sc_display` and `empty_windows` are live ObjC objects,
-            // and we already verified macOS 14.0+ above.
             let started = unsafe {
                 let filter = SCContentFilter::initWithDisplay_excludingWindows(
                     SCContentFilter::alloc(),
@@ -521,7 +430,6 @@ mod mac {
             .collect())
     }
 
-    /// Captures one display via `SCScreenshotManager` (macOS 14+).
     pub fn capture_display(display_id: u32, fallback_scale: f64) -> Result<RgbaImage, String> {
         let mut results = capture_displays(&[(display_id, fallback_scale)])?;
         results
@@ -529,8 +437,6 @@ mod mac {
             .unwrap_or_else(|| Err("no display captured".to_owned()))
     }
 
-    /// Captures only `region` of `display_id` via `SCScreenshotManager`
-    /// (macOS 14+), with the cursor hidden.
     pub fn capture_display_region(
         display_id: u32,
         region: RegionConfig,
@@ -552,8 +458,6 @@ mod mac {
                 height: region.source_height,
             },
         };
-        // SAFETY: macOS 14.0+ verified above; objects live for the duration of
-        // `start_screenshot`.
         let rx = unsafe {
             let filter = SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),
@@ -573,8 +477,6 @@ mod mac {
         wait_screenshot(rx, Instant::now() + CAPTURE_TIMEOUT)
     }
 
-    /// Captures one window by `CGWindowID` via `SCScreenshotManager` (macOS 14+),
-    /// omitting its drop shadow and cursor to match `CGWindowListCreateImage`.
     pub fn capture_window(window_id: u32) -> Result<RgbaImage, String> {
         if !screenshot_available() {
             return Err("SCScreenshotManager requires macOS 14 or later".to_owned());
@@ -582,7 +484,6 @@ mod mac {
         let content = shareable_content(false, true)?;
         let sc_window = find_window(&content, window_id)
             .ok_or_else(|| format!("window {window_id} was not in shareable content"))?;
-        // SAFETY: macOS 14.0+ verified above; `sc_window` is a live `SCWindow`.
         let rx = unsafe {
             let filter = SCContentFilter::initWithDesktopIndependentWindow(
                 SCContentFilter::alloc(),
@@ -606,10 +507,8 @@ mod mac {
         wait_screenshot(rx, Instant::now() + CAPTURE_TIMEOUT)
     }
 
-    /// Shared frame slot and stream-stop notification for a running `SCStream`.
     #[derive(Default)]
     struct StreamState {
-        /// The newest frame and its generation, counting up from 1.
         latest: Option<(u64, Arc<NativeFrame>)>,
         stopped: Option<String>,
     }
@@ -696,13 +595,10 @@ mod mac {
     impl StreamOutput {
         fn new(shared: Arc<StreamShared>) -> Retained<Self> {
             let this = Self::alloc().set_ivars(shared);
-            // SAFETY: standard `NSObject` init after setting ivars.
             unsafe { msg_send![super(this), init] }
         }
     }
 
-    /// A live ScreenCaptureKit video stream for one region of one display,
-    /// stopped cleanly on drop.
     pub struct VideoStream {
         stream: Retained<SCStream>,
         _output: Retained<StreamOutput>,
@@ -712,8 +608,6 @@ mod mac {
     }
 
     impl VideoStream {
-        /// Starts a ScreenCaptureKit video stream of `region` on `display_id`
-        /// at up to `fps` frames per second, waiting for the first frame.
         pub fn start(
             display_id: u32,
             region: RegionConfig,
@@ -741,8 +635,6 @@ mod mac {
             let output = StreamOutput::new(Arc::clone(&shared));
             let queue = DispatchQueue::new("grab-it-sc-video", DispatchQueueAttr::SERIAL);
 
-            // SAFETY: macOS 12.3+ verified above; all properties used before
-            // the macOS 14 check were introduced in macOS 12.3.
             let stream = unsafe {
                 let filter = SCContentFilter::initWithDisplay_excludingWindows(
                     SCContentFilter::alloc(),
@@ -784,8 +676,6 @@ mod mac {
             let handler = RcBlock::new(move |error: *mut NSError| {
                 let _ = started_tx.send(error_text(error));
             });
-            // SAFETY: starts the configured `SCStream`; the handler only sends
-            // on a channel.
             unsafe { stream.startCaptureWithCompletionHandler(Some(&*handler)) };
 
             let mut video = Self {
@@ -811,8 +701,6 @@ mod mac {
             Ok(video)
         }
 
-        /// Waits up to `timeout` until at least one frame has arrived or the
-        /// stream stops with an error.
         pub fn wait_for_frame(&self, timeout: Duration) -> Result<bool, String> {
             let deadline = Instant::now() + timeout;
             let mut state = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -836,8 +724,6 @@ mod mac {
             }
         }
 
-        /// Returns the most recent frame, in native BGRA, with its generation,
-        /// or an error if the stream has stopped.
         pub fn latest(&self) -> Result<(u64, Arc<NativeFrame>), String> {
             let state = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(err) = &state.stopped {
@@ -860,8 +746,6 @@ mod mac {
             let handler = RcBlock::new(move |_error: *mut NSError| {
                 let _ = stopped_tx.send(());
             });
-            // SAFETY: stops the running stream and waits briefly so no
-            // callbacks outlive our output delegate.
             unsafe {
                 self.stream
                     .stopCaptureWithCompletionHandler(Some(&*handler));
@@ -891,10 +775,8 @@ mod tests {
 
     #[test]
     fn bgra_rows_decode_packed_and_preserve_alpha() {
-        // 2x2 packed BGRA (pitch = 8), including semi-transparent alpha for windows.
         let bgra = [
-            10, 20, 30, 255, 40, 50, 60, 128, // row 0
-            70, 80, 90, 0, 100, 110, 120, 200, // row 1
+            10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0, 100, 110, 120, 200,
         ];
         let img = bgra_rows_to_rgba(&bgra, 2, 2, 8).unwrap();
         assert_eq!(img.dimensions(), (2, 2));
@@ -906,7 +788,6 @@ mod tests {
 
     #[test]
     fn bgra_rows_skip_iosurface_stride_padding() {
-        // 3x2 pixels with 64-byte IOSurface row alignment.
         let pitch = 64;
         let mut raw = vec![0xAA; pitch * 2];
         for y in 0..2 {
@@ -920,7 +801,6 @@ mod tests {
         assert_eq!(img.get_pixel(0, 0), &Rgba([250, 0, 0, 255]));
         assert_eq!(img.get_pixel(2, 1), &Rgba([250, 20, 20, 255]));
 
-        // Final row without trailing padding is still accepted.
         let tight_end = pitch + 3 * 4;
         let img_tight = bgra_rows_to_rgba(&raw[..tight_end], 3, 2, pitch).unwrap();
         assert_eq!(img_tight, img);
@@ -931,17 +811,13 @@ mod tests {
         let data = vec![0u8; 64];
         assert!(bgra_rows_to_rgba(&data, 0, 2, 16).is_none());
         assert!(bgra_rows_to_rgba(&data, 2, 0, 16).is_none());
-        // Pitch smaller than width * 4.
         assert!(bgra_rows_to_rgba(&data, 4, 2, 12).is_none());
-        // Buffer shorter than required rows.
         assert!(bgra_rows_to_rgba(&data[..19], 2, 2, 16).is_none());
-        // Overflow in width * 4 or pitch * height.
         assert!(bgra_rows_to_rgba(&data, u32::MAX, 1, 16).is_none());
     }
 
     #[test]
     fn region_config_uses_top_left_display_local_points() {
-        // 5K Retina built-in display: 2056x1329 pts at 2x -> 4112x2658 px.
         let retina = monitor(0, 0, 2056, 1329, 2.0);
         let cfg = region_config(
             &retina,
@@ -959,7 +835,6 @@ mod tests {
         assert_eq!(cfg.source_height, 300.0);
         assert_eq!((cfg.pixel_width, cfg.pixel_height), (800, 600));
 
-        // Odd pixel coordinates map to exact half-point coordinates.
         let odd = region_config(
             &retina,
             Rect {
@@ -979,7 +854,6 @@ mod tests {
 
     #[test]
     fn region_config_handles_secondary_mixed_dpi_and_clipping() {
-        // Secondary 1x monitor placed left of and above the primary.
         let secondary = monitor(-1920, -1080, 1920, 1080, 1.0);
         let cfg = region_config(
             &secondary,
@@ -991,14 +865,12 @@ mod tests {
             },
         )
         .unwrap();
-        // Clipped to 120x80 inside display-local coordinates (not negative).
         assert_eq!(cfg.source_x, 1800.0);
         assert_eq!(cfg.source_y, 1000.0);
         assert_eq!(cfg.source_width, 120.0);
         assert_eq!(cfg.source_height, 80.0);
         assert_eq!((cfg.pixel_width, cfg.pixel_height), (120, 80));
 
-        // Completely outside the display returns None.
         assert!(
             region_config(
                 &secondary,
@@ -1034,10 +906,10 @@ mod tests {
     #[test]
     fn frame_decision_classifies_sc_frame_status_values() {
         assert_eq!(frame_decision(Some(0)), FrameDecision::Accept);
-        assert_eq!(frame_decision(Some(1)), FrameDecision::Ignore); // Idle
-        assert_eq!(frame_decision(Some(2)), FrameDecision::Ignore); // Blank
-        assert_eq!(frame_decision(Some(3)), FrameDecision::Ignore); // Suspended
-        assert_eq!(frame_decision(Some(4)), FrameDecision::Ignore); // Started
+        assert_eq!(frame_decision(Some(1)), FrameDecision::Ignore);
+        assert_eq!(frame_decision(Some(2)), FrameDecision::Ignore);
+        assert_eq!(frame_decision(Some(3)), FrameDecision::Ignore);
+        assert_eq!(frame_decision(Some(4)), FrameDecision::Ignore);
         assert_eq!(frame_decision(Some(5)), FrameDecision::Stopped);
         assert_eq!(frame_decision(Some(99)), FrameDecision::Ignore);
         assert_eq!(frame_decision(None), FrameDecision::Ignore);

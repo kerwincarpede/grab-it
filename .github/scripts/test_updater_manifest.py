@@ -1,5 +1,3 @@
-"""Tests for updater_manifest.py: python3 -m unittest discover .github/scripts"""
-
 import tempfile
 import unittest
 from pathlib import Path

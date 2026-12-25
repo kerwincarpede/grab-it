@@ -5,42 +5,24 @@ import type { ShownCut } from "./suggestions";
 
 interface ClipTrackProps {
   clips: Clip[];
-  /** The whole sequence's length, which the row spans. */
   durationMs: number;
-  /** How long each clip's recording is, for trimming within it. 0 while unknown. */
   sourceDuration: (source: string) => number;
-  /** Sources whose file is gone or cannot be played. */
   missing: ReadonlySet<string>;
   selectedId: string | null;
-  /** Selects clip `id`; `adding` (Shift-click) adds it to the selection for Link. */
   onSelect: (id: string, adding?: boolean) => void;
-  /** Shows trimmed clips while an edge is still moving. */
   onTrimPreview: (clips: Clip[]) => void;
-  /** Keeps a trim: one undo entry. */
   onTrimCommit: (clips: Clip[]) => void;
-  /** Moves clip `id` to index `to`. */
   onMove: (id: string, to: number) => void;
-  /**
-   * Where the sequence begins on the row: a lone clip of the opened
-   * recording sits where its trim starts on the recording's own timeline.
-   */
   offsetMs?: number;
-  /** Suggest edits' proposals, hatched over the clips they cut while its panel is open. */
   cuts?: readonly ShownCut[];
-  /** The proposal Suggest edits has in focus. */
   focusedCutId?: string | null;
-  /** Brings proposal `id` into focus in Suggest edits. */
   onFocusCut?: (id: string) => void;
-  /** False shows the clips without edges to trim or a body to drag. */
   editable?: boolean;
-  /** A locked track's clips cannot be selected or dragged. */
   locked?: boolean;
 }
 
-/** An edge drag keeps the row's width and the sequence's length from when it began. */
 type Drag = { kind: "start" | "end"; id: string; x: number; ms: number; width: number; durationMs: number } | { kind: "move"; id: string; moved: boolean };
 
-/** The edges a clip is trimmed by; a gap has none. */
 const EDGES = ["start", "end"] as const;
 const NO_EDGES: readonly (typeof EDGES)[number][] = [];
 
@@ -48,12 +30,6 @@ const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / du
 
 const NO_CUTS: readonly ShownCut[] = [];
 
-/**
- * The joined sequence: each clip end to end at its kept length, named by
- * its recording. Click to select, drag its body to reorder, or drag an
- * edge to trim or restore it within its recording. A gap shows as an
- * empty block that can be selected and deleted, but not trimmed.
- */
 export default function ClipTrack({
   clips,
   durationMs,
@@ -75,7 +51,6 @@ export default function ClipTrack({
   const [drag, setDrag] = useState<Drag | null>(null);
   const moved = useRef<Clip[] | null>(null);
   const starts = clipStarts(clips).map((start) => start + offsetMs);
-  // Each proposal is hatched over the clip it was proposed on, while that clip still holds it.
   const hatches = cuts.flatMap((cut) => {
     const index = clips.findIndex((clip) => clip.id === cut.clipId && !isGap(clip) && cut.startMs >= clip.startMs && cut.endMs <= clip.endMs);
     if (index < 0) return [];
@@ -111,8 +86,6 @@ export default function ClipTrack({
     if (drag.width <= 0) return;
     const clip = clips.find((each) => each.id === drag.id);
     if (!clip) return;
-    // The edge keeps the sequence's scale from when the drag began: the
-    // live length changes with the very trim being dragged.
     const ms = drag.ms + ((event.clientX - drag.x) / drag.width) * drag.durationMs;
     const next = trimClip(clips, drag.id, drag.kind, ms, sourceDuration(clip.source) || clip.endMs);
     moved.current = next;
@@ -187,7 +160,6 @@ export default function ClipTrack({
             data-chosen={cut.chosen ? "true" : "false"}
             data-focus={cut.id === focusedCutId ? "true" : undefined}
             style={{ left: percent(startMs, durationMs), width: percent(cut.endMs - cut.startMs, durationMs) }}
-            // A click on a proposal neither selects nor drags the clip under it.
             onPointerDown={(event) => event.stopPropagation()}
             onClick={() => onFocusCut?.(cut.id)}
           />

@@ -1,7 +1,3 @@
-//! Wayland: captures and hotkeys go through the XDG desktop portals, since
-//! Wayland lets no app read the screen or grab keys on its own. The Library's
-//! Open with… uses the OpenURI portal's app chooser on any Linux desktop.
-
 use std::{fs, os::fd::AsFd, path::Path};
 
 use ashpd::desktop::{
@@ -18,18 +14,10 @@ use crate::{
     hotkeys::{HotkeyAction, Hotkeys},
 };
 
-/// True when running in a Wayland session.
 pub fn is_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
 }
 
-/// Takes a screenshot through the Screenshot portal. `Ok(None)` when the
-/// user cancelled the desktop's picker, which is not a failure.
-///
-/// Region, window and monitor captures are interactive, so the desktop's
-/// own picker lets the user choose; a full-screen capture is not. The file
-/// the portal writes is read and then removed, since Grab-it saves its own
-/// copy in `originals/`.
 pub async fn screenshot(mode: CaptureMode) -> Result<Option<RgbaImage>, String> {
     let interactive = !matches!(mode, CaptureMode::Screen);
     let response = Screenshot::request()
@@ -59,8 +47,6 @@ pub async fn screenshot(mode: CaptureMode) -> Result<Option<RgbaImage>, String> 
     Ok(Some(image))
 }
 
-/// Asks the desktop's colour picker for a pixel's colour. `Ok(None)` when
-/// the user cancelled.
 pub async fn pick_colour() -> Result<Option<[u8; 3]>, String> {
     let picked = ashpd::desktop::Color::pick()
         .send()
@@ -75,9 +61,6 @@ pub async fn pick_colour() -> Result<Option<[u8; 3]>, String> {
     }
 }
 
-/// Asks the desktop which app to open `path` with, through the OpenURI
-/// portal with `ask` set, so its app chooser shows even when the file's
-/// kind has a default app. Backing out of the chooser is not a failure.
 pub async fn open_with(path: &Path) -> Result<(), String> {
     let file =
         fs::File::open(path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
@@ -93,7 +76,6 @@ pub async fn open_with(path: &Path) -> Result<(), String> {
     }
 }
 
-/// True when a portal request ended because the user backed out of it.
 fn is_cancelled(err: &ashpd::Error) -> bool {
     matches!(
         err,
@@ -101,13 +83,10 @@ fn is_cancelled(err: &ashpd::Error) -> bool {
     )
 }
 
-/// A portal colour channel (0.0 to 1.0) as a byte.
 pub fn channel_to_byte(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Converts an accelerator like `Alt+PrintScreen` into the XDG shortcut
-/// format the GlobalShortcuts portal expects, like `ALT+Print`.
 pub fn portal_trigger(accelerator: &str) -> String {
     accelerator
         .split('+')
@@ -124,10 +103,6 @@ pub fn portal_trigger(accelerator: &str) -> String {
         .join("+")
 }
 
-/// Binds the hotkeys through the GlobalShortcuts portal and calls
-/// `on_activated` with what each press does. Runs until the session ends.
-/// An error means the portal is missing or refused, and only the tray can
-/// start captures.
 pub async fn run_global_shortcuts(
     hotkeys: Hotkeys,
     on_activated: impl Fn(HotkeyAction) + Send + Sync,
@@ -180,7 +155,6 @@ pub async fn run_global_shortcuts(
     Ok(())
 }
 
-/// The id a hotkey is bound under. Monitors have no hotkey.
 fn shortcut_id(action: HotkeyAction) -> Option<&'static str> {
     match action {
         HotkeyAction::Capture(Action::AllInOne) => Some("all-in-one"),
@@ -190,7 +164,6 @@ fn shortcut_id(action: HotkeyAction) -> Option<&'static str> {
         HotkeyAction::Capture(Action::Text) => Some("capture-text"),
         HotkeyAction::Capture(Action::Colour) => Some("pick-colour"),
         HotkeyAction::Capture(Action::Steps) => Some("step-capture"),
-        // Scrolling capture is unavailable on Wayland, so it binds nothing.
         HotkeyAction::Capture(
             Action::Monitor(_) | Action::Repeat | Action::Record | Action::Scroll,
         ) => None,
@@ -198,10 +171,8 @@ fn shortcut_id(action: HotkeyAction) -> Option<&'static str> {
     }
 }
 
-/// What the desktop's shortcut settings call each hotkey.
 fn description(action: HotkeyAction) -> &'static str {
     match action {
-        // The portal picks the area itself, so this captures a region there.
         HotkeyAction::Capture(Action::AllInOne) => "Capture & record…",
         HotkeyAction::Capture(Action::Region | Action::Repeat) => "Capture a region",
         HotkeyAction::Capture(Action::Window) => "Capture a window",

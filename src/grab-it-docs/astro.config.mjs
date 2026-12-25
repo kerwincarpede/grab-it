@@ -3,15 +3,11 @@ import { defineConfig } from 'astro/config';
 import react from '@astrojs/react';
 import starlight from '@astrojs/starlight';
 
-// Served from GitHub Pages at https://kerwincarpede.github.io/grab-it/, so
-// every link inside the site starts with the /grab-it base.
 const section = (label, directory) => ({ label, items: [{ autogenerate: { directory } }] });
 
 export default defineConfig({
 	site: 'https://kerwincarpede.github.io',
 	base: '/grab-it',
-	// three.js, for the landing page's 3D field, is one ~550 kB chunk (~140 kB
-	// gzipped). It loads only after the page is idle, so it never blocks.
 	vite: { build: { chunkSizeWarningLimit: 600 } },
 	integrations: [
 		starlight({
@@ -23,7 +19,6 @@ export default defineConfig({
 			editLink: {
 				baseUrl: 'https://github.com/kerwincarpede/grab-it/edit/main/src/grab-it-docs/',
 			},
-			// The app's fonts and the site's colours, shared with the landing page.
 			customCss: [
 				'@fontsource-variable/instrument-sans',
 				'@fontsource-variable/geist-mono',

@@ -25,20 +25,16 @@ import { formatTime, listShots, openShot, type Shot } from "../library/api";
 import { useThumbnail } from "../library/thumbnails";
 import { IDLE, hideHub, hubActivity, hubMonitors, onHubActivity, quitApp, type HubActivity, type HubMonitor } from "./api";
 
-/** Mirrors `HUB_SHOWN_EVENT` in src-tauri/src/hub.rs. */
 const HUB_SHOWN_EVENT = "hub-shown";
-/** How many recent captures the hub shows. */
 const RECENT = 3;
 
 interface Tool {
   kind: CaptureKind;
   title: string;
   icon: ReactNode;
-  /** What it says while it runs, when choosing it again stops it. */
   stop?: { title: string; running: keyof HubActivity };
 }
 
-/** The captures under Capture region. */
 const TOOLS: Tool[] = [
   { kind: "allInOne", title: "Capture & record…", icon: <AllInOneIcon /> },
   { kind: "window", title: "Window", icon: <WindowIcon /> },
@@ -50,7 +46,6 @@ const TOOLS: Tool[] = [
   { kind: "steps", title: "Step capture", icon: <StepsIcon />, stop: { title: "Stop step capture", running: "steps" } },
 ];
 
-/** `found` as an activity, or nothing running when the backend sent something else. */
 function activityOf(found: HubActivity | null | undefined): HubActivity {
   return { recording: found?.recording === true, steps: found?.steps === true };
 }
@@ -88,7 +83,6 @@ function RecentShot({ shot }: { shot: Shot }) {
 
 type Panel = "timed" | "monitor" | null;
 
-/** The window under the tray icon: capture, see what you just took, open Grab-it. */
 function Hub() {
   const hotkeys = useEffectiveHotkeys();
   const primary = useRef<HTMLButtonElement>(null);
@@ -117,7 +111,6 @@ function Hub() {
     let disposed = false;
     const stops: (() => void)[] = [];
     const keep = (stop: () => void) => (disposed ? stop() : stops.push(stop));
-    // Shown again: start from the top, with fresh captures.
     listen(HUB_SHOWN_EVENT, () => {
       primary.current?.focus();
       setPanel(null);
@@ -126,7 +119,6 @@ function Hub() {
     })
       .then(keep)
       .catch(() => {});
-    // A recording or step capture started or stopped while it is open.
     onHubActivity((found) => setActivity(activityOf(found)))
       .then(keep)
       .catch(() => {});

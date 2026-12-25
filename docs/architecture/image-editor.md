@@ -1,0 +1,204 @@
+# Image editor
+
+The image editor annotates a saved screenshot, keeps the edits in a sidecar beside it, and flattens them into an image only for Copy, Pin and Export. This page covers the editor window, the annotations sidecar, the render pipeline, Blur private details, and the pieces other windows reuse.
+
+## Files
+
+Paths are under `src/grab-it/`.
+
+| Path | What it owns |
+| --- | --- |
+| `src-tauri/src/editor.rs` | `EditorState`, sidecar reads and writes, added images, preset images, copy and export encoding |
+| `src-tauri/src/faces.rs` | Face detection for Blur private details |
+| `src/editor/EditorWindow.tsx` | The window: the Konva stage, pointer and keyboard handling, the live preview, output actions |
+| `src/editor/model.ts` | The document types (`Annotations`, `Shape`, `Backdrop`, `Cut`), presets and `canvasBounds` |
+| `src/editor/sidecar.ts` | Parsing and serializing the sidecar |
+| `src/editor/useAnnotations.ts`, `history.ts` | Loading, undo and redo, autosave |
+| `src/editor/tools.ts` | Pure shape and crop operations: drawing, resizing, restyling, snapping |
+| `src/editor/orient.ts` | Rotation, mirroring, scale, and conversion between capture pixels and display space |
+| `src/editor/cut.ts` | Cut-out strips: the joined image, and moving shapes through cuts |
+| `src/editor/ShapeNode.tsx` | Every annotation as a Konva node, for the editor, `renderCapture` and the guide |
+| `src/editor/flatten.ts` | Export area, backdrop layout and painting, resampling, encoding |
+| `src/editor/render.ts`, `renderCapture.tsx` | Rendering a saved capture with its edits, without an editor window |
+| `src/editor/redact.ts` | Finding private details and words in OCR boxes |
+| `src/editor/preferences.ts`, `useEditorPreferences.ts` | The remembered tool, styles, widths, presets and favourite colours |
+| `src/editor/aiAnnotate.ts`, `AiAnnotatePanel.tsx` | Previewing and applying AI suggestions |
+| `src/editor/arrowStyles.ts`, `stamps.ts`, `callout.ts`, `magnify.ts`, `pointer.ts` | Geometry of the more complex shapes and of the captured pointer |
+| `src/editor/edges.ts`, `textBand.ts` | Finding lines to snap to, and the line of text under a highlighter stroke |
+
+`segmentation.rs` is not part of the editor: it cuts the person out of the webcam picture. See [recording](recording.md).
+
+## Windows
+
+- Each editor window is labelled `editor-<n>` and runs the `#/editor` route. `EditorState` maps the label to the capture it shows, and every command finds its capture from the calling window's label, never from a path the page sends.
+- `windows::show_editor` brings an existing editor to the front rather than opening a second one on the same capture. `EditorState::label_for` compares canonical paths, because the save folder's spelling and the library's canonical path can differ (symlinks, `..`, `\\?\` on Windows).
+- An editor reads its sidecar once and does not reload it. Two editors on one capture, or another writer changing the sidecar of an open capture, would overwrite each other. Deleting or renaming a capture destroys its editor first, for the same reason.
+- **Previous capture** and **Next capture** step through images in Library order (`Library::neighbour_image`), ignoring the Library window's search and filters. The order of a step matters:
+  1. `freeze` stops edits and writes the pending one. If that write fails, the editor stays on the capture with the edit.
+  2. `editor_step` points the window at the neighbour and answers `moved`. If another editor already shows the neighbour, it comes to the front instead and the answer is `focused`.
+  3. After `moved`, `EditorWindow` remounts `CaptureEditor` under a new `key`, so no image, history or request result carries over. After anything else, `thaw` allows edits again.
+
+  Without the freeze, an edit made while the step is under way would be saved to the next capture's sidecar.
+- State that finishes after an `await` (`privateFor`, `aiSuggestions`, `wordsFor`, `storedFor`) is kept with the capture path it belongs to. Work that commits after an `await` reads `docRef`, not the `doc` its closure saw.
+
+## The document
+
+`<name>.annotations.json` holds one `Annotations` object: `version` (1), `shapes`, `crop`, and the optional `cuts`, `backdrop`, `rotation`, `flipX`, `flipY`, `scale` and `pointer`. The original PNG is never written. The compatibility rules are in [saved data](../standards/saved-data.md).
+
+- **Two validators.** Rust (`validate_annotations`) checks only the version and that `shapes` is a list. `parseAnnotations` checks everything else.
+- **An unknown version or unreadable file is an error**, and `useAnnotations` writes nothing until a document has loaded, so such a file is never overwritten.
+- **Bad parts are dropped one by one.** An unknown shape, a stamp this build does not bundle, or a malformed cut or backdrop field is skipped without failing the rest, and an out-of-range backdrop size is clamped. What is skipped is also missing from the next save, so editing a capture in an older build loses the newer build's shapes.
+- **Optional fields are written only when set**, and absent always means the behaviour from before the field existed. Turning an option off deletes its field, so a plain shape matches one saved by an older version.
+- **`doc.shapes` is the drawing order**, back to front. Step badges are numbered by their order in it, except those with their own `number`, which are neither renumbered nor counted. Guides set `number`; see [capture](capture.md).
+- **The presence of the sidecar marks a capture as edited** for the Library's thumbnails, Copy and clean-up, so do not write one without a change.
+- Rust writes the sidecar to a temporary file and renames it, then emits `LIBRARY_CHANGED_EVENT` so the Library and hub redraw the thumbnail.
+
+Shapes whose stored fields are not obvious:
+
+| Shape | Fields |
+| --- | --- |
+| `arrow`, `line` | `points` holds the two ends. `control` is an optional quadratic control point. An arrow's `arrowStyle` names a preset, and absent or unknown means Classic. An Elbow's `elbow` (`axis`, `at`) places its middle segment, which is centred when absent. |
+| `highlighter` | `strokeWidth` is the drawn thickness, not the width picked (`highlighterWidth`). `band` is the height of the text line it was fitted to, kept so restyling keeps the fit. |
+| `text`, `callout` | `x`, `y` is the corner of the text, not of its pill or bubble, so changing the look does not move it. `background` wins over `textStyle`. A callout's `tail` is where its tip points. |
+| `magnify` | A square `width` × `height` box; `spot` is the centre of the enlarged pixels and `zoom` is a whole number from 2 to 6. |
+| `image` | `src` is a plain file name in `<name>.assets/`, never a path. |
+| `stamp` | `x`, `y` is the centre, `size` the longer side, and `rotation` degrees clockwise. Only icons and the keycap have `color`, and only the keycap has `label`. |
+
+### History and saving
+
+- An undo step is a whole document, and `commit` ignores a document identical by reference. Operations therefore return the same object when nothing changed (`restyleShape`, `withPointer`, `reorderShape`); breaking that adds empty undo steps and needless saves.
+- Drags and sliders preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `cropEdit`, `backdropDraft`) and commit once when released.
+- `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
+- Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending for the next flush.
+- Closing a Tauri window destroys the webview without unmounting React, so the close request is held until `flush` finishes. Unmounting alone would lose the last edit.
+
+## Coordinate spaces
+
+- **Original pixels** are the PNG's. OCR words, faces, AI suggestions and the captured pointer from `meta.json` arrive in them. Move them with `rectsThroughCuts`, `pointThroughCuts` or `pointerThroughCuts` before use, and move a click back with `pointBeforeCuts`.
+- **Capture pixels** are the pixels of the joined image, which is the original after its cuts. Shapes, `crop` and an edited pointer are stored in them. Each cut's `start` and `end` are in the image left by the cuts before it, so cuts must be applied in order.
+- **Display space** is the joined image turned clockwise by `rotation`, then mirrored, with the capture's top-left corner at 0, 0. Crops, crop ratios, snapping, strips and text boxes are worked out here, so that a 16:9 crop looks 16:9 however the capture is turned. The results are converted back with `toCapture` and `cropToCapture`.
+- **Screen pixels** are display space times `view.scale`. Distances meant for the hand, such as `CROP_SNAP_PX` and `STRAIGHTEN_SNAP`, are divided by the scale.
+
+The Konva group named `oriented` applies the turn and mirror (`groupTransform`), so its children use capture pixels. Text, badges and stamps undo it about their own centres (`uprightTransform`) and always read upright. `textCorner` and `shownTextCorner` convert between the stored corner of a text and the one on show.
+
+Sizes "in points" use the capture's `scaleFactor` from `meta.json`. Captures too old to have one use the window's `devicePixelRatio` (`fallbackScale`). The zoom label's 100% is the size the capture had on screen, not one image pixel per CSS pixel.
+
+### The canvas
+
+- The canvas is the smallest box around the capture and every `image` shape (`canvasBounds`). It is derived and never saved. Other shapes do not grow it.
+- Display space stays anchored on the capture, so the canvas may start at a negative `x` or `y`. Crop helpers take their `Bounds` from it, and `withCaptureBorders` adds the capture's own edges as snap lines once the canvas has grown.
+- Without a crop, the whole canvas is exported, and what nothing covers stays transparent.
+
+## Rendering
+
+The edits apply in a fixed order: cuts, annotations, crop, rotation and mirroring, backdrop, then `scale`.
+
+- **The stage has three layers**: the backdrop, the content, and the handles with the crop outline. The content layer draws the joined image, the captured pointer, the spotlight shade, then `doc.shapes`.
+- **Copy, Pin and Export render the live content layer** (`flatten` calls `layer.toCanvas` with a pixel ratio of `1 / view.scale`). Whatever is on that layer is exported, so put handles and guides on the third layer. The callout guide line and the faded AI suggestions are on the content layer and are included in a Copy made while they show.
+- `render` first waits for `assetsReady` and `stampsReady`, which resolve only after React has committed the loaded images to the layer. A missing or unreadable image counts as finished and draws nothing.
+- **The preview and the export draw the backdrop separately.** The preview uses Konva nodes and the export uses `composeBackdrop`. They agree because both use `backdropLayout`, `backdropPaint` and `blurredBackdrop`. Change those shared functions rather than one side.
+- `BlurNode` applies its filter by caching the node in an effect, because Konva filters work only on a cached node. Before that effect runs the node shows unblurred pixels, so an off-screen render must wait for a frame and redraw before it flattens, as `renderCapture` does.
+- Blur and Magnify read the joined image, not what is drawn on the stage. A blur draws nothing past the capture's edges, so it cannot hide part of an added image there, and a lens shows its spot unblurred even when a blur covers that spot.
+- `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only.
+
+### Backdrop
+
+- `padding` is in capture pixels. `radius` is in points when `radiusUnit` is `"pt"` and in pixels in older sidecars.
+- `fill` is a gradient or mesh ID, a hex colour, or one of `BACKDROP_FILLS`. An `image` fill stores an absolute path, and a file that has moved leaves the plain underlay showing.
+- **Balance** shares the padding unevenly so the content inside the capture's plain border looks centred. `plainBorders` counts rows first and then measures columns only between them, so a title bar does not hide a side margin. Balance is off when the exported area reaches past the capture.
+- **The shadow has three forms.** An opaque plate casts it for an ordinary capture. With zigzag or torn cuts, the image itself casts it, so the backdrop shows through the gaps. When the area reaches past the capture (`reachesPast`), a black silhouette with the content's own alpha casts it (`shadowPlate`). The silhouette is drawn out of sight with its shadow offset back (`shadowShift`); otherwise it would darken see-through pixels and give clear areas a shadow.
+- The blurred fill samples only the capture's part of the area (`blurArea`). Where the webview has no canvas `filter`, it shrinks the image hard and stretches it back.
+
+### Rendering without an editor
+
+`renderCapture` draws a saved capture on a hidden stage for the Library's and hub's thumbnails, Copy and Pin. `renderPlan` works out what it needs.
+
+- It rejects an unknown sidecar version, so Copy and Pin fail rather than give out the original, which matters when a blur hides something. Thumbnails fall back to the original.
+- It loads stamp images before drawing. A stamp that takes over 5 s to load is left out.
+- It does not draw added images or the captured pointer, and without a crop it puts out the capture rather than the canvas.
+
+### Export formats
+
+- The page encodes JPEG itself and sends PNG for everything else. `editor::encode_export` re-encodes WebP, GIF, TIFF, BMP and PDF by the target's ending. `exportTarget` in `flatten.ts` and `export_encoding` in `editor.rs` must recognise the same endings, and both read the whole name, so a file named only `.pdf` is a PDF.
+- JPEG, GIF, BMP and PDF have no transparency, so `onWhite` fills clear parts with white in the page first.
+- TIFF is written by `tiff_with_alpha`, because the `image` crate leaves out the `ExtraSamples` tag and libtiff-based readers then show clear parts as black.
+- A PDF is one page holding the lossless image at 96 pixels per inch.
+- `check_export_target` refuses the original, its sidecars, and its assets folder.
+- Images travel as raw request bodies, with the export path URI-encoded in the `x-export-path` header. Export dialogs share `chooseExportFile` in `src/app/exportDialog.ts`, which opens in the last export folder.
+
+## Tools
+
+### Pointer and keyboard
+
+- The text box opens on mouse up, because the default action of mouse down would blur it straight away. `Enter` and the blur it causes both commit, so `committedDraft` guards against saving the same text twice.
+- Konva leaves a dragged node under the pointer, and react-konva reapplies `x` and `y` only when they change. Code that snaps a drag must set the node's position itself, as `LineHandles` and `placeCropBox` do. `takeTransform` resets scale, and position for point shapes, for the same reason.
+- The drawing tools can also select and move shapes. Drags with `⌘`/`Ctrl` or `⌥`/`Alt` draw a rectangle or an arrow instead, so `suppressDrag` turns the node's own drag off until mouse up. With Crop and Cut out, `⌥`/`Alt` turns snapping off.
+- A tool key held past `HOLD_MS`, or held while something is drawn, restores the previous tool on release. Losing window focus ends the hold, because the key-up never arrives.
+- Control-click on macOS also reports a context menu, so the tool wheel ignores one with `ctrlKey`.
+- `Alt+Left`, `Alt+Right` and `Ctrl+D` call `preventDefault` even when they have nothing to do, since the webview would otherwise navigate or bookmark. The exception is `⌥` with an arrow while typing on macOS, which moves the cursor by a word.
+- File drops report physical pixels, which are divided by `devicePixelRatio`.
+
+### Snapping, highlighting and cutting out
+
+- `edges.ts` finds lines on a greyscale copy at most 512 px on its long side. `EditorWindow` runs it once per image when Crop or Cut out is first picked, during render rather than in an effect, so the first drag already snaps.
+- A nearly level highlighter stroke is fitted to the line of text under it (`imageTextBand`). A run of rows that reaches the top or bottom of the searched area is a picture or a block of text, and one under `BAND_MIN_HEIGHT` is a rule; neither counts. Without text the stroke is straightened (`straightenPath`).
+- `cutAnnotations` moves shapes past the strip, shortens those that cross it and removes those wholly inside. An added image is not made of capture pixels, so it only moves. `restoreStrips` puts the pixels back but not removed or shortened shapes.
+- A torn edge is drawn from its saved `seed`, so it looks the same in the preview, the export and later sessions.
+- `validCuts` leaves out cuts that do not fit the image. The editor, `renderCapture` and the guide must all use it, or shapes land in different places.
+
+### Added images
+
+- Dropped and pasted images are copied into `<name>.assets/` under a new `<stem>-<millis>.<ext>` name, opened with `create_new`, so they outlive the original and two saves never share a file. Only PNG, JPEG, WebP and GIF files up to 64 MB are read.
+- `read_asset` accepts only a plain name that still resolves inside the folder once links are followed, so the page cannot read any other file.
+- Removing an image from the document keeps its file, as Undo may need it. The folder goes when the capture is deleted.
+
+### Stamps and arrows
+
+- Stamps are stored by `name`: an icon, a `cursor-*` pointer, `keycap`, or `emoji-<codepoint>` after Noto's `emoji_u<codepoint>.svg`. A name must never change once shipped, because a sidecar with a name this build lacks loses the stamp.
+- The emoji SVGs are unchanged files from [Noto Emoji](https://github.com/googlefonts/noto-emoji) under the Apache License 2.0. Keep the `LICENSE` in `src/editor/stamps/` with them. The pointer SVGs are Grab-it's own.
+- `arrowGeometry` gives the same path data to the picker's previews and to `ShapeNode`, so an arrow style is changed in one place.
+
+### The captured pointer
+
+`meta.json` keeps the mouse pointer apart from the pixels; see [capture](capture.md). The sidecar's `pointer` (`shown`, `x`, `y`, `scale`, `look`) is written only once the user changes it. Until then `pointerState` takes the captured place, moves it through the cuts, and shows it when **Show the pointer in new captures** is on. `x`, `y` is the hot spot, so a different `look` points at the same place. A cut that removes the hot spot hides the pointer, and restoring strips does not show an edited pointer again.
+
+## Blur private details
+
+- `findDetails` matches emails, phone numbers, Luhn-checked card numbers and street addresses against the capture's OCR word boxes. `editor_words` returns the boxes the Library stored, or reads them now (see [library](library.md)). Clicking a word with the Blur tool uses the same boxes to blur it everywhere.
+- Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Dates are excluded from phone numbers. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
+- Results become ordinary `blur` shapes in one undo step, each grown by `BLUR_PADDING` so the edges of letters are covered. Turning the button off removes only the blurs it added.
+- Everything runs on the computer. Keep it that way.
+
+Faces come from `faces.rs`, which runs the [UltraFace](https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB) RFB-320 model (MIT) with rten, loaded on first use:
+
+- rten cannot load the published opset 9 file, so the bundled copy in `src-tauri/face-models/` is converted to opset 11 and simplified. The script is in `LICENSE.md` there.
+- rten 0.24 panics on the model's own box decoding, so `faces.rs` reads the raw offsets (node `460`) and decodes them against the model's prior boxes. `priors` must keep the order of the model's outputs.
+- To replace the model, update its SHA-256 in `faces::tests::MODEL_SHA256` and in `LICENSE.md`, and check the node name.
+- `GRAB_IT_FACE_MODELS` loads the model from another directory. The bundled one is listed under `bundle.resources` in `tauri.conf.json`.
+
+## AI suggestions
+
+The request and the provider are covered in [AI](ai.md). In the editor:
+
+- Suggestions stay in original pixels and outside the document. They pass through the current cuts and tool styles on every draw and again on **Apply**, so a cut made or undone during the preview moves them too.
+- **Apply** adds them all in one undo step, and they are ordinary shapes from then on.
+- **Cancel** only increases `aiRequest`, so a late answer is ignored. The call itself runs on.
+
+## Preferences
+
+The editor's choices are the `editor` section of `settings.json`; see [settings](settings.md).
+
+- `fromPreferences` checks each value separately and falls back to the default. It never restores Crop or Cut out as the tool, because both hide the backdrop. Nothing is saved until loading succeeds, so unreadable preferences are not replaced with defaults.
+- Arrow style, lens options, crop ratio and cut style last for the session only.
+- Backdrop presets and favourite colours have their own commands, and `set_editor_preferences` keeps the stored ones. Several editors can be open, so each change is applied again to the list as stored at that moment, one after another (`presetsQueue`, `favoritesQueue`). Do not save a window's own copy.
+- A preset with an image fill keeps its own copy of the file in `backdrop-presets/` in the app data directory. These copies are never deleted, because captures framed with a deleted preset still use them.
+
+## Shared with other windows
+
+Changing these affects more than the image editor:
+
+- The [video editor](video-editor.md) uses `BackdropPanel`, `backdropLayout`, `backdropPaint`, `paintBackdrop`, `parseBackdrop`, the backdrop presets, `history.ts`, the icons and `editor.css`.
+- The Guide window uses `parseAnnotations`, `ShapeNode`, `stepNumbers`, the cut helpers and `flatten`, with only the crop and scale.
+- The Library and hub use `renderCapture`, `copyImage` and `pinImage`. Pinned windows use `nudgeDelta`.
+- The eyedropper borrows `Loupe` and `toHex` from `src/overlay/`.
+- `recording_editor.rs` uses `editor::percent_decode`, `annotate.rs` uses `EditorState` and `capture_lines`, and `steps.rs` writes guide captures' sidecars with `write_annotations`.
