@@ -360,7 +360,7 @@ fn estimate_char_width(lines: &[&MergedLine]) -> Option<f32> {
         .iter()
         .filter_map(|line| {
             let chars = line.text.chars().count();
-            (chars >= 4 && line.rect.width > 0).then(|| line.rect.width as f32 / chars as f32)
+            (chars >= 4 && line.rect.width > 0).then_some(line.rect.width as f32 / chars as f32)
         })
         .collect();
     if widths.is_empty() {
@@ -368,7 +368,7 @@ fn estimate_char_width(lines: &[&MergedLine]) -> Option<f32> {
             .iter()
             .filter_map(|line| {
                 let chars = line.text.chars().count();
-                (chars >= 1 && line.rect.width > 0).then(|| line.rect.width as f32 / chars as f32)
+                (chars >= 1 && line.rect.width > 0).then_some(line.rect.width as f32 / chars as f32)
             })
             .collect();
     }

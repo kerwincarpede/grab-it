@@ -26,7 +26,7 @@ fn x11_shm(c: &mut Criterion) {
     decode_group.finish();
 
     let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-        && !std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty());
     if !has_x11 {
         return;
     }
