@@ -1,6 +1,6 @@
 # Docs site, landing page and animations
 
-The Starlight site in `src/grab-it-docs/`, its landing page, and the generated animations it shares with the README. `docs.yml` publishes it to <https://kerwincarpede.github.io/grab-it/>, so every internal link starts with `/grab-it`.
+The Starlight site in `src/grab-it-docs/`, its landing page, and the generated animations it shares with the README. `docs.yml` publishes it to <https://kerwincarpede.github.io/grab-it/>, so every internal link starts with `/grab-it`. Keep the trailing slash on `base` in `astro.config.mjs`: without it the sitemap also lists `/grab-it`, which only redirects.
 
 ## Files
 
@@ -8,6 +8,7 @@ The Starlight site in `src/grab-it-docs/`, its landing page, and the generated a
 | --- | --- |
 | `docs/assets/animkit.py` | Timeline helpers and drawings shared by the generators |
 | `docs/assets/demo.py`, `demo_gif.py` | `demo.svg`, and the README's `demo.gif` rendered from it |
+| `docs/assets/social.py` | `public/social.png`, the preview shown when a link to the site is shared |
 | `docs/assets/tours.py` | The four tour SVGs in `src/components/landing/tours/` |
 | `src/styles/tokens.css`, `theme.css` | Site colours, and Starlight restyled with them |
 | `src/components/landing/` | The landing page: hero demo, tour, downloads, 3D field |
@@ -21,11 +22,12 @@ Edit the Python, never the SVG or GIF. Run `npm ci` first, because the fonts are
 ```sh
 python3 docs/assets/demo.py docs/assets/demo.svg
 python3 docs/assets/demo_gif.py docs/assets/demo.svg docs/assets/demo.gif
+python3 docs/assets/social.py src/grab-it-docs/public/social.png
 python3 docs/assets/tours.py                  # all four tours
 python3 docs/assets/tours.py capture video    # only these
 ```
 
-`demo_gif.py` needs ffmpeg and Chrome, Chromium or Edge (`CHROME` names the binary), and takes about two minutes.
+`demo_gif.py` and `social.py` need Chrome, Chromium or Edge (`CHROME` names the binary). `demo_gif.py` also needs ffmpeg, and takes about two minutes.
 
 `TourAnimation.tsx` shows a tour as an `<img>`, which keeps the SVG's ids and keyframes out of the page. It pauses by showing the SVG again with its animations held at the current moment.
 

@@ -12,6 +12,7 @@ interface Props {
 const { title, description } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const canonical = new URL(Astro.url.pathname, Astro.site);
+const socialImage = new URL(`${base}/social.png`, Astro.site);
 
 const guide = [
 	['Get started', '/grab-it/get-started/'],
@@ -40,6 +41,10 @@ const guide = [
 		<meta property="og:description" content={description} />
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content={canonical} />
+		<meta property="og:site_name" content="Grab-it" />
+		<meta property="og:image" content={socialImage} />
+		<meta property="og:image:alt" content="Grab-it: Capture it. Mark it. Paste it." />
+		<meta name="twitter:card" content="summary_large_image" />
 		<meta name="color-scheme" content="dark light" />
 		<script is:inline>
 			(() => {
