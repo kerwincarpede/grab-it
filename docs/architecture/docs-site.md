@@ -12,6 +12,7 @@ The Starlight site in `src/grab-it-docs/`, its landing page, and the generated a
 | `src/styles/tokens.css`, `theme.css` | Site colours, and Starlight restyled with them |
 | `src/components/landing/` | The landing page: hero demo, tour, downloads, 3D field |
 | `public/install.sh` | The one-line installer; see [releases](../releases.md#the-manifest) |
+| `public/google8995e554d35e06f2.html` | Proves ownership to Google Search Console; removing it ends the verification |
 
 ## Generated animations
 
