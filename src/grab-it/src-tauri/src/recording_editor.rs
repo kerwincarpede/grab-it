@@ -1172,7 +1172,7 @@ fn decode_args(
     }
     let (width, height) = clip.decode_size();
     push(&format!(
-        "settb=1/{ticks_per_second},setpts=PTS-{first_sample_tick},fps={fps}:start_time=0:round=up,scale={width}:{height}:flags=bicubic,format=rgba"
+        "settb=1/{ticks_per_second},setpts=PTS-{first_sample_tick},tpad=stop=-1:stop_mode=clone,fps={fps}:start_time=0:round=up,scale={width}:{height}:flags=bicubic,format=rgba"
     ));
     for arg in ["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"] {
         push(arg);
@@ -2003,7 +2003,7 @@ fn render(
                 report(done);
                 Ok(())
             };
-            let mut frames = decode_clip(
+            let frames = decode_clip(
                 &ready.path,
                 &source.path,
                 clip,
@@ -2012,20 +2012,6 @@ fn render(
                 count,
                 &mut render,
             )?;
-            let last_sample = first_sample + u128::from(count - 1) * TICKS_PER_FRAME;
-            let earliest_rounded_end = u128::from(clip.end_ms) * ticks_per_ms - ticks_per_ms / 2;
-            if frames == count - 1 && last_sample >= earliest_rounded_end {
-                check_cancelled(cancelled)?;
-                frames += decode_clip(
-                    &ready.path,
-                    &source.path,
-                    clip,
-                    fps,
-                    earliest_rounded_end - 1,
-                    1,
-                    |buffer, _| render(buffer, count - 1),
-                )?;
-            }
             if frames < count {
                 return Err(format!(
                     "the trimmed stretch of {} holds too few frames",
@@ -2849,52 +2835,42 @@ mod tests {
         })
         .unwrap();
         assert_eq!(done, expected);
-        let exported = ExportClip {
-            start_ms: 0,
-            end_ms: 1000,
-            ..cut.clone()
+        let ends_on_last_frame = |expected: u64| {
+            let raw = dir.path().join("edited.rgba");
+            make(
+                &ready.path,
+                &[
+                    "-y",
+                    "-i",
+                    output.to_str().unwrap(),
+                    "-map",
+                    "0:v:0",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                ],
+                &raw,
+            );
+            let frames = fs::read(raw).unwrap();
+            assert_eq!(frames.len() as u64, expected * 32 * 32 * 4);
+            let last = &frames[frames.len() - 4..];
+            assert!(last[1] > 200 && last[0] < 40, "last pixel: {last:?}");
         };
-        let mut last = [0; 4];
-        let count = decode_clip(
-            &ready.path,
-            &output,
-            &exported,
-            output_fps,
-            0,
-            expected + 1,
-            |frame, _| {
-                last.copy_from_slice(&frame[..4]);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(count, expected);
-        assert!(last[1] > 200 && last[0] < 40, "last pixel: {last:?}");
+        ends_on_last_frame(expected);
         fs::remove_file(&output).unwrap();
 
-        let outside = ExportClip {
-            end_ms: end_ms + 50,
-            ..cut.clone()
-        };
-        let result = render(&ready, job(outside, 0), &cancelled, |_| {});
-        assert_eq!(
-            result,
-            Err("the trimmed stretch of clip.mp4 holds too few frames".into())
-        );
-        assert!(!output.exists());
-
         if audio_tail {
-            let off_grid = ExportClip {
-                start_ms: 1970,
-                end_ms: 2020,
-                ..cut
-            };
-            let result = render(&ready, job(off_grid, 1), &cancelled, |_| {});
-            assert_eq!(
-                result,
-                Err("the trimmed stretch of clip.mp4 holds too few frames".into())
-            );
-            assert!(!output.exists());
+            for (start_ms, end_ms) in [(start_ms, 7900), (3000, 4000)] {
+                let tail = ExportClip {
+                    start_ms,
+                    end_ms,
+                    ..cut.clone()
+                };
+                render(&ready, job(tail, 1), &cancelled, |_| {}).unwrap();
+                ends_on_last_frame(frames_until(end_ms - start_ms + 1, output_fps));
+                fs::remove_file(&output).unwrap();
+            }
         }
     }
 
@@ -4074,7 +4050,7 @@ esac
             )),
             "-hide_banner -loglevel error -xerror -copyts -start_at_zero -ss 1.250 -noaccurate_seek \
              -i /rec/clip.mp4 -frames:v 495 -map 0:v:0 -an \
-             -vf settb=1/60000000,setpts=PTS-75000000,fps=60:start_time=0:round=up,scale=960:540:flags=bicubic,format=rgba \
+             -vf settb=1/60000000,setpts=PTS-75000000,tpad=stop=-1:stop_mode=clone,fps=60:start_time=0:round=up,scale=960:540:flags=bicubic,format=rgba \
              -f rawvideo -pix_fmt rgba pipe:1"
         );
     }
