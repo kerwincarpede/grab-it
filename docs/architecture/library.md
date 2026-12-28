@@ -45,9 +45,9 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A rescan runs at startup (on the cleanup thread, before the first cleanup), when the save folder changes and when ffmpeg becomes ready. The last one fills in the lengths of recordings found while ffmpeg was missing.
 - It looks for PNGs in `originals/` and for non-empty MP4s and GIFs in `recordings/`, in each folder and its direct `YYYY-MM` children, whatever the save layout settings say. A symlink named like a month is not followed.
 - It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
-- A capture whose size or modified time differs from the row was changed in another app (`changed_file`). Its thumbnail, pixel size, text and word boxes are made again, because old boxes would put a blur in the wrong place. It is described again only when its size changed, since restoring a backup gives every file a new date and AI requests can cost money. A file that cannot be decoded is left for the next scan, as another app may still be writing it. Recordings are not compared.
+- A capture whose size or modified time differs from the row was changed in another app (`changed_file`). Its thumbnail, pixel size, text and word boxes are made again, because old boxes would put a blur in the wrong place. Its text is cleared, and it is described again, only when its size changed. With a new date alone the old text stays searchable until it is read again, since restoring a backup gives every file a new date and AI requests can cost money. A file that cannot be decoded is left for the next scan, as another app may still be writing it. Recordings are not compared.
 - Rows from before migration 8 have no `modified_at`. The first scan notes it without treating the file as changed.
-- Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`).
+- Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`). Nothing says when the other app is done, and it may save more than once, so a capture is compared for 24 hours after it was last opened that way. Later changes wait for a rescan.
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
 ### Missing files
@@ -61,7 +61,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### Changing files
 
-- Every path that belongs to an item is listed in `extra_files`. Delete, Trash, cleanup, rename and duplicate all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`, `trashed_files`), because it is a folder.
+- Every path that belongs to an item is listed in `companion_files`, which `extra_files` reads. Delete, Trash, cleanup, rename, duplicate and the choice of an export's name all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`, `trashed_files`), because it is a folder.
 - Delete, Trash and rename close the item's editor first, since an open editor would save to the old path. Rename validates the name before closing it, so that a refused name does not cost the user their open editor.
 - A recording is not renamed while a recording it is joined into is open in the video editor, because that window would save the old name again.
 - The main file goes first. If it cannot be removed or renamed, nothing else changes; a sidecar that fails is only logged. When the row cannot be updated after a rename, the files are moved back.

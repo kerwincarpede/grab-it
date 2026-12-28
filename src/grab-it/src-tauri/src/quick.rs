@@ -232,7 +232,7 @@ pub fn show_last(app: &AppHandle) -> bool {
 fn last_item(remembered: Option<QuickItem>, library: Option<&LibraryState>) -> Option<QuickItem> {
     let path = match remembered {
         Some(QuickItem::Capture { path, .. }) if path.is_file() => path,
-        _ => library?.lock().newest_image().unwrap_or_else(|err| {
+        _ => library?.newest_image().unwrap_or_else(|err| {
             eprintln!("Grab-it: could not look up the last capture: {err}");
             None
         })?,
