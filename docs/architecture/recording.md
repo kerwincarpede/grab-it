@@ -260,7 +260,7 @@ ffmpeg is not bundled. `ffmpeg::prepare_in_background` gets it ready at launch w
 - The download is checked against the SHA-256 compiled into `ffmpeg.rs`. It is unpacked beside its target and renamed into place only after the checksum matched, so a damaged download is never taken for ffmpeg.
 - Every network phase gives up after 30 s without progress, so a stalled connection becomes a failure that can be retried.
 - An encoder counts as working only once it has encoded a real frame, with a 10 s limit in case a driver hangs. The probe frame is 256×256, above every hardware encoder's minimum.
-- It must also mix two sounds into that frame with the filters `add_audio` uses. ffmpeg older than 4.4 lacks `amix`'s `normalize` and would save every recording silent, so it is passed over like one without an encoder.
+- It must also mix two sounds into that frame with the filters `add_audio` uses. ffmpeg older than 4.4 lacks `amix`'s `normalize` and would save every recording silent, so it is passed over like one without an encoder. That check is tried twice, because a refused download is deleted and one failure may only mean a busy computer.
 - `candidates` lists hardware encoders first (VideoToolbox; NVENC, Quick Sync, AMF and Media Foundation; NVENC and VA-API), then `libx264`, then `libopenh264`. x264 is GPL, so the LGPL builds that Grab-it downloads leave it out and use OpenH264.
 - The first ffmpeg that passes both is kept until Grab-it quits. The Library is then rescanned, to fill in what it could not read before.
 
