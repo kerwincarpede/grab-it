@@ -102,6 +102,7 @@ Rules for changing it:
 - A sequence always keeps at least one clip that plays a recording, and trims and splits leave at least 500 ms (`MIN_CLIP_MS`), or all of a shorter recording.
 - The opened recording sets the output size, the video box and the frame rate, whatever the order of clips. Other recordings are fitted inside that box with black bars (`fitInside`).
 - Every edit is one undo entry and one save, made through `commitEdits`. Drags work on drafts and commit when the pointer is let go.
+- Closing the window blurs the focused field and closes the Backdrop panel, which commits their drafts, then waits for the save. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
 
 ### Tracks and links
 

@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "editor",
-  "description": "Editor windows hold their close until pending annotations are saved, then destroy themselves; Copy & close asks them to close",
+  "description": "Image and video editor windows hold their close until pending edits are saved, then destroy themselves; Copy & close asks them to close",
   "windows": [
-    "editor-*"
+    "editor-*",
+    "recording-*"
   ],
   "permissions": [
     "core:window:allow-destroy",

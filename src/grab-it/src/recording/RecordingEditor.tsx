@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
 import "./recording.css";
 import { NoiseIcon } from "../app/icons";
@@ -406,6 +408,7 @@ export default function RecordingEditor() {
   const layout = useMemo(() => (videoSize ? recordingLayout(videoSize, backdrop) : null), [videoSize, backdrop]);
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
 
+  const savingRef = useRef<Promise<void>>(Promise.resolve());
   const save = useCallback(
     (next: RecordingEdits) => {
       if (readOnly) return;
@@ -416,7 +419,7 @@ export default function RecordingEditor() {
       } catch (err) {
         saving = Promise.reject(err);
       }
-      saving.then(() => setSaveStatus("saved")).catch(() => setSaveStatus("error"));
+      savingRef.current = saving.then(() => setSaveStatus("saved")).catch(() => setSaveStatus("error"));
     },
     [readOnly],
   );
@@ -816,6 +819,25 @@ export default function RecordingEditor() {
   useEffect(() => {
     closeBackdropRef.current = closeBackdrop;
   });
+
+  useEffect(() => {
+    const saveDrafts = () => {
+      flushSync(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+      flushSync(() => closeBackdropRef.current());
+      return savingRef.current;
+    };
+    const listening = Promise.resolve()
+      .then(() => getCurrentWindow().onCloseRequested(saveDrafts))
+      .catch(() => undefined);
+    const onPageHide = () => void saveDrafts();
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      listening.then((stop) => stop?.()).catch(() => undefined);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, []);
 
   const commitZooms = (next: Zoom[]) => {
     setZoomDraft(null);

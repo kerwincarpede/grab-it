@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordingEditor from "./RecordingEditor";
@@ -406,6 +406,23 @@ describe("RecordingEditor", () => {
     fireEvent.change(screen.getByLabelText("Gradient start colour"), { target: { value: "#654321" } });
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Backdrop" }), { key: "Escape" });
     await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#654321" } } }));
+  });
+
+  it.each([
+    ["the window closes", () => emit("tauri://close-requested")],
+    ["the page is put away", () => Promise.resolve(void fireEvent(window, new Event("pagehide")))],
+  ])("saves a custom backdrop colour still open when %s", async (_, leave) => {
+    mockWindows("recording-1");
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Custom gradient");
+    const colour = screen.getByLabelText("Gradient start colour");
+    act(() => colour.focus());
+    fireEvent.change(colour, { target: { value: "#123456" } });
+    await act(leave);
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#123456" } } }));
   });
 
   it("saves the backdrop as a preset beside those saved meanwhile, and says when it cannot", async () => {
@@ -3464,6 +3481,20 @@ describe("RecordingEditor", () => {
       expect(screen.queryByRole("textbox", { name: "Caption text" })).not.toBeInTheDocument();
       await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ ...HELLO, text: "Hello there" }]));
       expect(saved(backend)).toHaveLength(1);
+    });
+
+    it("saves a caption still being typed before the window closes", async () => {
+      mockWindows("recording-1");
+      const backend = mockBackend({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [HELLO] } });
+      render(<RecordingEditor />);
+      await loadVideo();
+      act(() => screen.getByTestId("caption-cue").focus());
+      await user.type(screen.getByRole("textbox", { name: "Caption text" }), " there");
+      expect(saved(backend)).toEqual([]);
+      await act(() => emit("tauri://close-requested"));
+      const leaving = () => backend.calls.map(({ cmd }) => cmd).filter((cmd) => cmd === "recording_save_edits" || cmd === "plugin:window|destroy");
+      await waitFor(() => expect(leaving()).toEqual(["recording_save_edits", "plugin:window|destroy"]));
+      expect(savedCaptions(backend)?.cues).toEqual([{ ...HELLO, text: "Hello there" }]);
     });
 
     it("says why a caption cannot be added over a gap or in too short a space", async () => {
