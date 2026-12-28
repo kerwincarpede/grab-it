@@ -803,6 +803,16 @@ export function stepStrokeWidth(current: number, direction: -1 | 1, presets: num
   return [...presets].reverse().find((width) => width < current) ?? current;
 }
 
+export function overlaps(rects: Rect[], box: Rect): Rect[] {
+  return rects.flatMap((rect) => {
+    const x = Math.max(rect.x, box.x);
+    const y = Math.max(rect.y, box.y);
+    const width = Math.min(rect.x + rect.width, box.x + box.width) - x;
+    const height = Math.min(rect.y + rect.height, box.y + box.height) - y;
+    return width > 0 && height > 0 ? [{ x, y, width, height }] : [];
+  });
+}
+
 export function spotlightDim(bounds: Rect, holes: Rect[]): Rect[] {
   const right = bounds.x + bounds.width;
   const bottom = bounds.y + bounds.height;

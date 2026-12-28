@@ -1453,6 +1453,15 @@ describe("EditorWindow", () => {
     expect(shapeIds()).toContain("sp");
   });
 
+  it("dims a blur outside the spotlight like the capture around it", async () => {
+    const spotlight: Shape = { id: "l1", type: "spotlight", x: 10, y: 10, width: 60, height: 60 };
+    const blurred = (id: string, x: number): Shape => ({ id, type: "blur", x, y: 20, width: 20, height: 20, pixelSize: 12 });
+    mockEditor({ version: 1, shapes: [spotlight, blurred("lit", 20), blurred("dark", 200)], crop: null });
+    await ready();
+    expect(shapeNode("dark").querySelector('[data-name="spotlight-dim"]')).toBeInTheDocument();
+    expect(shapeNode("lit").querySelector('[data-name="spotlight-dim"]')).not.toBeInTheDocument();
+  });
+
   it("duplicates and nudges the selected shape from the keyboard", async () => {
     const saved = mockEditor();
     await ready();

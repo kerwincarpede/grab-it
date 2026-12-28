@@ -2417,6 +2417,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                         assets={assetImages}
                         stampImages={stampImages}
                         step={steps.get(shape.id)}
+                        dim={dim}
                         editable={editable && shape !== draft}
                         orientation={oriented ? orientation : undefined}
                         onSelect={setSelectedId}

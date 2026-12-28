@@ -10,7 +10,7 @@ import type { CaptureImage } from "./cut";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
 import { isIdentity, textSize, uprightTransform, type Orientation } from "./orient";
 import { KEYCAP_FONT, stampBox, stampDef, type IconPart } from "./stamps";
-import { contrastColor, curvePoints, normalizeRect, textLook, textShadowColor, wholePixels, withAlpha, type NodeTransform } from "./tools";
+import { contrastColor, curvePoints, normalizeRect, overlaps, textLook, textShadowColor, wholePixels, withAlpha, type NodeTransform } from "./tools";
 
 interface ShapeNodeProps {
   shape: Shape;
@@ -24,6 +24,7 @@ interface ShapeNodeProps {
   orientation?: Orientation;
   stampImages?: ReadonlyMap<string, HTMLImageElement>;
   assets?: ReadonlyMap<string, HTMLImageElement>;
+  dim?: Box[];
 }
 
 function takeTransform(node: Konva.Node, shape: Shape): NodeTransform {
@@ -56,7 +57,7 @@ function textLookProps(shape: Pick<TextShape, "color" | "fontSize" | "background
   }
 }
 
-function BlurNode({ shape, image, common }: { shape: BlurShape; image: CaptureImage | null; common: object }) {
+function BlurNode({ shape, image, dim, common }: { shape: BlurShape; image: CaptureImage | null; dim: Box[]; common: object }) {
   const ref = useRef<Konva.Image>(null);
   const rect = normalizeRect(shape);
   const box = image ? wholePixels(rect, image) : null;
@@ -85,6 +86,7 @@ function BlurNode({ shape, image, common }: { shape: BlurShape; image: CaptureIm
           blurRadius={shape.pixelSize}
         />
       )}
+      {box && <SpotlightDim dim={overlaps(dim, box).map((part) => ({ ...part, x: part.x - rect.x, y: part.y - rect.y }))} />}
     </Group>
   );
 }
@@ -240,7 +242,7 @@ function calloutScene(shape: CalloutShape, bubble: Box) {
   };
 }
 
-export default function ShapeNode({ shape, image, step, editable, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages }: ShapeNodeProps) {
+export default function ShapeNode({ shape, image, step, editable, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = [] }: ShapeNodeProps) {
   const upright = orientation && !isIdentity(orientation) ? uprightTransform(orientation) : null;
   const common = {
     id: shape.id,
@@ -359,7 +361,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
       );
     }
     case "blur":
-      return <BlurNode shape={shape} image={image} common={common} />;
+      return <BlurNode shape={shape} image={image} dim={dim} common={common} />;
     case "image": {
       const element = assets?.get(shape.src);
       const box = normalizeRect(shape);

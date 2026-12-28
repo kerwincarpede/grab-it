@@ -81,6 +81,7 @@ import {
   tidyPath,
   transformShape,
   withAlpha,
+  overlaps,
   wholePixels,
   withCaptureBorders,
   withStampRotation,
@@ -1044,6 +1045,13 @@ describe("stamps", () => {
     expect(restyleShape(cap, { stamp: "keycap" })).toBe(cap);
     expect(restyleShape(cap, { stamp: "check" })).not.toHaveProperty("label");
     expect(restyleShape(check, { stamp: "keycap" })).toBe(check);
+  });
+});
+
+describe("overlaps", () => {
+  it("keeps the parts inside the box", () => {
+    const box = { x: 10, y: 10, width: 20, height: 20 };
+    expect(overlaps([{ x: 0, y: 0, width: 15, height: 100 }, { x: 30, y: 0, width: 5, height: 100 }], box)).toEqual([{ x: 10, y: 10, width: 5, height: 20 }]);
   });
 });
 
