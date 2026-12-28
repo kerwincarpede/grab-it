@@ -14,6 +14,7 @@ const BAR_STATUS: CommandResult<"record_bar_status"> = {
   maxSeconds: null,
   format: "mp4",
   microphone: null,
+  microphoneLost: false,
   system: null,
   webcam: false,
 };

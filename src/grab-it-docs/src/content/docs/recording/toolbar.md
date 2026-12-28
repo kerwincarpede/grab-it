@@ -21,7 +21,7 @@ When the toolbar has the focus, `Enter` stops and saves and `Space` pauses or re
 
 ## Mute
 
-Click the microphone to mute it, and again to turn it back on. While it's muted, silence is recorded in its place, so the video and its sound stay in step. The meter before it shows how loud the microphone is, so you can tell it's working.
+Click the microphone to mute it, and again to turn it back on. While it's muted, silence is recorded in its place, so the video and its sound stay in step. The meter before it shows how loud the microphone is, so you can tell it's working. If the microphone is disconnected, the button turns red and can't be pressed; what it recorded until then is kept.
 
 When you record the system sound but no microphone, the button mutes the system sound instead. The [menu](#the-menu) mutes either one.
 

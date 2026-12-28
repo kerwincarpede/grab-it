@@ -299,6 +299,7 @@ export type BarStatus_Deserialize = {
 	maxSeconds?: number | null,
 	format: RecordingFormat,
 	microphone?: boolean | null,
+	microphoneLost: boolean,
 	system?: boolean | null,
 	webcam: boolean,
 };
@@ -312,6 +313,7 @@ export type BarStatus_Serialize = {
 	maxSeconds: number | null,
 	format: RecordingFormat,
 	microphone: boolean | null,
+	microphoneLost: boolean,
 	system: boolean | null,
 	webcam: boolean,
 };

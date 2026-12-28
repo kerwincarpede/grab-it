@@ -25,7 +25,7 @@ use objc2_screen_capture_kit::{
     SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
-use super::{START_TIMEOUT, SharedSink, Sink, interleave_planes, lock};
+use super::{Gaps, START_TIMEOUT, SharedSink, Sink, interleave_planes, lock};
 
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
@@ -150,7 +150,7 @@ impl Stream {
             return Err("recording the system sound needs macOS 13 or later".to_owned());
         }
         let display = main_display()?;
-        let sink = Sink::create(wav, CHANNELS, RATE, true)?;
+        let sink = Sink::create(wav, CHANNELS, RATE, Gaps::Fill)?;
         unsafe {
             let filter = SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),

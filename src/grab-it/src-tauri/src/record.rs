@@ -137,6 +137,7 @@ impl AgentOptions {
             format: self.format,
             fps: self.fps,
             show_cursor: self.show_cursor,
+    pub microphone_lost: bool,
             show_clicks: false,
             show_keystrokes: false,
             audio: crate::settings::RecordingAudio::None,
@@ -392,6 +393,7 @@ pub fn stop(app: &AppHandle) -> bool {
     session.request_stop(app);
     true
 }
+            microphone_lost: false,
 
 pub(crate) fn stop_and_wait(app: &AppHandle) -> bool {
     stop(app);
@@ -892,6 +894,7 @@ fn start_session(
 
     let mp4 = format == RecordingFormat::Mp4;
     let microphone = mp4 && recording.audio.microphone();
+            microphone_lost: false,
     let noise_model = if microphone && recording.remove_noise {
         crate::noise::bundled_model(app)
     } else {
@@ -1036,6 +1039,11 @@ fn start_session(
                 crate::record_bar::close(&handle);
                 crate::record_frame::close(&handle);
             }
+                                    &mut |lost| {
+                                        session.update(&handle, |status| {
+                                            status.microphone_lost = lost;
+                                        });
+                                    },
             let outcome = match result {
                 None => {
                     let _ = fs::remove_file(&path);
@@ -1151,16 +1159,6 @@ fn no_sound(why: &str) -> String {
 
 fn sound_note(kept: bool, failed: &[(&str, String)]) -> Option<String> {
     let (what, why) = failed.first()?;
-const NUMBER_IS_RECORDED: bool = cfg!(target_os = "linux");
-
-fn ends_in(countdown: Duration) -> Option<u64> {
-    Some(now_ms() + countdown.as_millis() as u64)
-}
-
-fn settle_left(since_queued: Duration, since_number_gone: Option<Duration>) -> Duration {
-    SETTLE_DELAY.saturating_sub(since_number_gone.unwrap_or(since_queued))
-}
-
     Some(if kept {
         format!("Saved without {what}: {why}.")
     } else {
@@ -1173,6 +1171,16 @@ fn final_note(failed: &[(&str, String)], kept: bool, muxed: Result<(), String>) 
         Err(err) if kept => Some(no_sound(&err)),
         _ => sound_note(kept, failed),
     }
+const AREA_CHANGED: &str = "the recorded area changed size";
+const SCREEN_LOST: &str = "the screen could no longer be recorded";
+
+fn join_notes(ended_early: Option<String>, note: Option<String>) -> Option<String> {
+    match (ended_early, note) {
+        (Some(ended), Some(note)) => Some(format!("{ended} {note}")),
+        (ended, note) => ended.or(note),
+    }
+}
+
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1214,6 +1222,7 @@ fn record_mp4(
     let mute = |sounds: &[Sound]| {
         for sound in sounds {
             sound.set_muted(controls.muted(sound.input()));
+    on_microphone_lost: &mut dyn FnMut(bool),
         }
     };
     mute(&sounds);
@@ -1295,11 +1304,11 @@ fn record_mp4(
                 last_generation = generation;
             }
             Ok(NativeGrab::Frame { .. }) => {
-                eprintln!("Grab-it: recording ended early: the recorded area changed size");
+                controls.end_early(AREA_CHANGED, AREA_CHANGED);
                 break;
             }
             Err(err) => {
-                eprintln!("Grab-it: recording ended early: {err}");
+                controls.end_early(SCREEN_LOST, &err);
                 break;
             }
         }
@@ -1335,6 +1344,7 @@ fn record_mp4(
                 wav: &sound.wav,
                 offset: *offset,
                 microphone: *source == SoundSource::Microphone,
+            Err(_) if source.interrupted() => last_generation = None,
             })
             .collect();
         let has_mic = sources.contains(&SoundSource::Microphone);
@@ -1432,15 +1442,19 @@ pub fn record_gif_paced(
                 break;
             }
         };
-        if let Some((previous, since)) = pending.as_ref() {
-            if frame.dimensions() != previous.dimensions() {
-                eprintln!("Grab-it: recording ended early: the recorded area changed size");
-                break;
-            }
-            let elapsed = grabbed_at.saturating_duration_since(*since);
-            if frame.as_raw() == previous.as_raw() && elapsed < MAX_COALESCED_DELAY {
-            } else if let Some((previous, _)) = pending.take() {
-                total += write_frame(&mut encoder, previous, elapsed)?;
+        if let Some(frame) = frame {
+            if let Some((previous, since)) = pending.as_ref() {
+                if frame.dimensions() != previous.dimensions() {
+                    controls.end_early(AREA_CHANGED, AREA_CHANGED);
+                    break;
+                }
+                let elapsed = grabbed_at.saturating_duration_since(*since);
+                if frame.as_raw() == previous.as_raw() && elapsed < MAX_COALESCED_DELAY {
+                } else if let Some((previous, _)) = pending.take() {
+                    total += write_frame(&mut encoder, previous, elapsed)?;
+                    pending = Some((frame, grabbed_at));
+                }
+            } else {
                 pending = Some((frame, grabbed_at));
             }
         } else {

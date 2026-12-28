@@ -18,6 +18,7 @@ const RECORDING: BarStatus = {
   maxSeconds: null,
   format: "mp4",
   microphone: false,
+  microphoneLost: false,
   system: null,
   webcam: false,
 };
@@ -150,6 +151,17 @@ describe("RecordBar", () => {
     expect(drags()).toBe(0);
     fireEvent.mouseDown(time, { button: 0 });
     expect(drags()).toBe(1);
+  });
+
+  it("shows when the microphone was disconnected, with nothing left to mute", async () => {
+    mockBackend(RECORDING, { level: 0.5 });
+    render(<RecordBar />);
+    await screen.findByRole("button", { name: "Mute the microphone" });
+    await act(() => emit(RECORD_BAR_EVENT, { ...RECORDING, microphoneLost: true }));
+    expect(await screen.findByRole("button", { name: "Microphone disconnected" })).toBeDisabled();
+    expect(screen.getByTestId("recordbar-meter")).toHaveAttribute("data-off", "true");
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Microphone" })).not.toBeInTheDocument();
   });
 
   it("follows what the backend says, such as a pause", async () => {

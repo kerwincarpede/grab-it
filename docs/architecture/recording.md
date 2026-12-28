@@ -157,13 +157,15 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 - On Linux, PipeWire's Pulse server answers ffmpeg's PulseAudio input too. The microphone list is empty until ffmpeg is ready.
 - The macOS stream has to capture the display as well, so it asks for a 2×2 picture once a second and throws it away. It leaves out Grab-it's own sound.
 - Sound capture starts before the first grab, so it covers the first frame. `audio::offset` is the gap between the first frame and the first sample. A negative one is cut with `-ss`, a positive one becomes silence with `adelay`.
-- WASAPI loopback sends nothing while nothing plays. When system sound arrives more than 100 ms later than the samples account for, the stretch is noted as a hole. `Captured::cut` writes the silence afterwards, after removing the video's gaps, so an hour of sleep is never written to disk. The microphone is never padded.
+- WASAPI loopback sends nothing while nothing plays. When system sound arrives more than 100 ms later than the samples account for, the stretch is noted as a hole. `Captured::cut` writes the silence afterwards, after removing the video's gaps, so an hour of sleep is never written to disk. The microphone sends silence itself, so a late chunk of it is only late, and is not padded. The exception is a jump of more than a second on Windows, whose clock runs on while the computer sleeps: it becomes a hole too, or cutting the sleep out of the video would cut the narration after it.
 - Muting writes silence, so the track keeps its length. The sound also keeps recording to the WAV during a pause, and that stretch is cut out as a gap.
 - A WAV's size field is 32 bits and saturates at 4 GiB, about six hours of 48 kHz stereo.
 
 When the recording stops, `ffmpeg::add_audio` muxes the sound into the MP4 as one AAC track and copies the video as it is. Two sources are brought to 48 kHz stereo and mixed with `normalize=0`, so each keeps its level. The result is padded or cut to the video's length, and written to `<name>.muxing.mp4`, which replaces the MP4 only once it is finished.
 
 Sound never fails a recording. A source that is refused, cannot start or sends nothing is left out, a failed mux leaves the video silent, and the card says which sound is missing and why (`final_note`).
+A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
+
 
 To check the result, `ffprobe -v error -show_entries stream=codec_name,duration <name>.mp4` should list one `aac` stream about as long as the `h264` one. The sound sidecar lists one for each source.
 
