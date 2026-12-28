@@ -136,6 +136,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - The drawing tools can also select and move shapes. Drags with `⌘`/`Ctrl` or `⌥`/`Alt` draw a rectangle or an arrow instead, so `suppressDrag` turns the node's own drag off until mouse up. With Crop and Cut out, `⌥`/`Alt` turns snapping off.
 - A tool key held past `HOLD_MS`, or held while something is drawn, restores the previous tool on release. Losing window focus ends the hold, because the key-up never arrives.
 - Control-click on macOS also reports a context menu, so the tool wheel ignores one with `ctrlKey`.
+- Konva hears the mouse only over the stage. While something is drawn, listeners on `window` follow the pointer and finish the drag when it is let go outside the canvas.
+- Sliders, colour pickers and checkboxes keep the focus after a click, so they do not count as typing (`isControl`). Shortcuts work while one is focused, except the plain arrows, `Space` and `Enter` it uses itself.
 - `Alt+Left`, `Alt+Right` and `Ctrl+D` call `preventDefault` even when they have nothing to do, since the webview would otherwise navigate or bookmark. The exception is `⌥` with an arrow while typing on macOS, which moves the cursor by a word.
 - File drops report physical pixels, which are divided by `devicePixelRatio`.
 

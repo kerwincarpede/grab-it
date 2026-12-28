@@ -946,17 +946,16 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
   };
 
-  const onMouseMove = (event: Konva.KonvaEventObject<MouseEvent>) => {
-    if (eyedropper) followDropper();
+  const followDrag = (event: MouseEvent) => {
     if (!draft && !cropDrag && !calloutDrag && !cutDrag) return;
     const at = pointer();
     if (!at) return;
     if (calloutDrag) setCalloutDrag({ ...calloutDrag, end: shownPointer() ?? at });
-    if (draft) setDraft(dragShape(draft, at, event.evt.shiftKey));
-    if (cropDrag) setCropDrag({ ...cropDrag, end: shownPointer() ?? at, square: event.evt.shiftKey, snap: !event.evt.altKey });
+    if (draft) setDraft(dragShape(draft, at, event.shiftKey));
+    if (cropDrag) setCropDrag({ ...cropDrag, end: shownPointer() ?? at, square: event.shiftKey, snap: !event.altKey });
     if (cutDrag) {
       const shown = shownPointer() ?? at;
-      setCutDrag({ ...cutDrag, end: cutDirection === "horizontal" ? shown.y : shown.x, snap: !event.evt.altKey });
+      setCutDrag({ ...cutDrag, end: cutDirection === "horizontal" ? shown.y : shown.x, snap: !event.altKey });
     }
   };
 
@@ -971,6 +970,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     if (calloutDrag) {
       const end = shownPointer() ?? calloutDrag.end;
+  const onMouseMove = (event: Konva.KonvaEventObject<MouseEvent>) => {
+    if (eyedropper) followDropper();
+    followDrag(event.evt);
+  };
+
       const clicked = Math.hypot(end.x - calloutDrag.start.x, end.y - calloutDrag.start.y) * currentView.scale < CALLOUT_CLICK_PX;
       const offset = defaultTailOffset(widthFor(widths, "callout"));
       const shownTip = { x: end.x + offset.x, y: end.y + offset.y };
@@ -1634,6 +1638,26 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         filters: [
           { name: "PNG image", extensions: ["png"] },
           { name: "JPEG image", extensions: ["jpg", "jpeg"] },
+  const outside = useRef({ move: followDrag, up: onMouseUp });
+  useEffect(() => {
+    outside.current = { move: followDrag, up: onMouseUp };
+  });
+  useEffect(() => {
+    const past = (handle: (event: MouseEvent) => void) => (event: MouseEvent) => {
+      if (event.target instanceof Node && container.current?.contains(event.target)) return;
+      stageRef.current?.setPointersPositions(event);
+      handle(event);
+    };
+    const onMove = past((event) => outside.current.move(event));
+    const onUp = past(() => outside.current.up());
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
           { name: "WebP image", extensions: ["webp"] },
           { name: "GIF image", extensions: ["gif"] },
           { name: "TIFF image", extensions: ["tif", "tiff"] },

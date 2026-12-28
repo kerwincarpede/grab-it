@@ -188,6 +188,7 @@ vi.mock("react-konva", async () => {
         hasName: () => false,
         name: () => "",
         draggable: () => false,
+        setPointersPositions: (event: MouseEvent) => Object.assign(pointerAt, { x: event.clientX, y: event.clientY }),
       };
       return self;
     }, []);
