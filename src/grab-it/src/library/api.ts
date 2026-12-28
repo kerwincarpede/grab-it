@@ -517,6 +517,15 @@ export const DATE_PRESETS: DatePreset[] = [
   },
 ];
 
+type DateRange = { fromDate: string; toDate: string };
+
+const sameRange = (a: DateRange, b: DateRange) => a.fromDate === b.fromDate && a.toDate === b.toDate;
+
+export function presetRangeOn({ fromDate, toDate }: DateRange, before: number, now: number): DateRange {
+  const range = { fromDate, toDate };
+  return DATE_PRESETS.find((preset) => sameRange(preset.range(before), range))?.range(now) ?? range;
+}
+
 export function dateFilterLabel(fromDate: string, toDate: string, now = Date.now()): string | null {
   if (!fromDate && !toDate) return null;
   const preset = DATE_PRESETS.find((item) => {

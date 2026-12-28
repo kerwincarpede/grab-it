@@ -43,6 +43,7 @@ import {
   groupByDay,
   isRecording,
   isSearching,
+  isoDay,
   itemCount,
   listShots,
   ocrStatus,
@@ -54,6 +55,7 @@ import {
   openShot,
   pendingAiNotice,
   playShot,
+  presetRangeOn,
   copyShotText,
   copyShotPath,
   openShotExternally,
@@ -410,6 +412,8 @@ function kindLabel(kind: string): string {
   return kind === "recording" ? "Recordings" : "Screenshots";
 }
 
+const DAY_CHECK_MS = 30_000;
+
 const QUICK_DATES: { id: string; label: string }[] = [
   { id: "today", label: "Today" },
   { id: "week", label: "7 days" },
@@ -543,6 +547,7 @@ function Toolbar(props: ToolbarProps) {
             toDate={filters.toDate}
             idleLabel="Any dates"
             quickPresets={QUICK_DATES.map((preset) => preset.id)}
+            now={now}
             onChange={(range) => set(range)}
           />
         </div>
@@ -1243,6 +1248,15 @@ function LibraryWindow({
     },
     [appFilter, onAppFilter, tagFilter, onTagFilter, kindFilter, onKindFilter],
   );
+  const today = useRef(now);
+  const followToday = useCallback(() => {
+    const before = today.current;
+    const at = Date.now();
+    if (isoDay(before) === isoDay(at)) return;
+    today.current = at;
+    setNow(at);
+    setOwnFilters((current) => ({ ...current, ...presetRangeOn(current, before, at) }));
+  }, []);
   const [options, setOptions] = useState<FilterOptions>({ apps: [], tags: [], categories: [] });
   const [ai, setAi] = useState<AiStatus | null>(null);
   const [aiNotice, setAiNotice] = useState<AiNotice | null>(null);
@@ -1305,7 +1319,7 @@ function LibraryWindow({
         setTotal(page.total);
         setHits(byShot(page.hits));
         setLoaded(true);
-        setNow(Date.now());
+        followToday();
         if (isNew) scroller.current?.scrollTo?.({ top: 0 });
       })
       .catch((err: unknown) => {
@@ -1314,7 +1328,16 @@ function LibraryWindow({
     return () => {
       cancelled = true;
     };
-  }, [reloads, query]);
+  }, [reloads, query, followToday]);
+
+  useEffect(() => {
+    const timer = setInterval(followToday, DAY_CHECK_MS);
+    window.addEventListener("focus", followToday);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", followToday);
+    };
+  }, [followToday]);
 
   useEffect(() => {
     let cancelled = false;

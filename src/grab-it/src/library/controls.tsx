@@ -157,16 +157,16 @@ interface DateChipProps {
   toDate: string;
   idleLabel?: string;
   quickPresets?: string[];
+  now: number;
   onChange: (range: { fromDate: string; toDate: string }) => void;
 }
 
-export function DateChip({ fromDate, toDate, idleLabel = "Any time", quickPresets = [], onChange }: DateChipProps) {
+export function DateChip({ fromDate, toDate, idleLabel = "Any time", quickPresets = [], now, onChange }: DateChipProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const close = useMemo(() => () => setOpen(false), []);
   useOutsideClick(root, open, close);
-  const [now, setNow] = useState(Date.now);
   const quickOn = DATE_PRESETS.some((preset) => {
     if (!quickPresets.includes(preset.id)) return false;
     const range = preset.range(now);
@@ -199,10 +199,7 @@ export function DateChip({ fromDate, toDate, idleLabel = "Any time", quickPreset
         aria-label="Filter by date"
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => {
-          setNow(Date.now());
-          setOpen((value) => !value);
-        }}
+        onClick={() => setOpen((value) => !value)}
       >
         <CalendarIcon />
         <span className="chip-text">{label ?? idleLabel}</span>

@@ -2237,6 +2237,27 @@ describe("LibraryWindow search", () => {
     expect(await findTile("Grab-it 2.png")).toBeInTheDocument();
   });
 
+  it("moves Today and its date filter on when the day changes", async () => {
+    const evening = new Date(2026, 2, 7, 23, 59, 50).getTime();
+    const morning = new Date(2026, 2, 8, 0, 0, 20).getTime();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(evening);
+    onTestFinished(() => clock.mockRestore());
+    const backend = mockBackend([shot(1, { capturedAt: evening }), shot(2, { capturedAt: morning })]);
+    render(<LibraryWindow />);
+    await findTile("Grab-it 1.png");
+    await user.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 1.png"]));
+
+    clock.mockReturnValue(morning);
+    fireEvent.focus(window);
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 2.png"]));
+    expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
+    expect(searchesOf(backend).pop()).toMatchObject({
+      from: new Date(2026, 2, 8).getTime(),
+      to: new Date(2026, 2, 9).getTime(),
+    });
+  });
+
   it("filters by app, tag and date", async () => {
     const backend = mockBackend([
       shot(1, { tags: ["receipts"], capturedAt: new Date(2026, 2, 1, 12).getTime() }),
