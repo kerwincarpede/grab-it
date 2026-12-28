@@ -22,6 +22,7 @@ import {
   type Hotkeys_Serialize,
   type HotkeysUpdate_Serialize,
   type MicrophoneInfo,
+  type PreferencesUpdate_Deserialize,
   type Preferences_Serialize,
   type RecordingSettings_Serialize,
   type Retention_Serialize,
@@ -48,6 +49,8 @@ export type {
 } from "../app/bindings";
 
 export type Preferences = Preferences_Serialize;
+
+export type PreferencesUpdate = PreferencesUpdate_Deserialize;
 
 export type AiPreferences = AiSettings_Serialize;
 
@@ -300,6 +303,10 @@ export const SETTINGS_CHANGED_EVENT = "settings-changed";
 
 export function onSettingsChanged(handler: () => void): Promise<UnlistenFn> {
   return listen(SETTINGS_CHANGED_EVENT, () => handler());
+}
+
+export function reloadApiKey(): Promise<Settings> {
+  return commands.reloadApiKey();
 }
 
 export const APPEARANCE_CHANGED_EVENT = "appearance-changed";
@@ -558,7 +565,7 @@ export function setSaveLayout(layout: SaveLayout): Promise<Settings> {
   return commands.setSaveLayout(layout);
 }
 
-export function setPreferences(preferences: Preferences): Promise<Settings> {
+export function setPreferences(preferences: PreferencesUpdate): Promise<Settings> {
   return commands.setPreferences(preferences);
 }
 

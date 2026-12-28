@@ -49,6 +49,7 @@ import {
   getSettings,
   onAppearanceChanged,
   onSettingsChanged,
+  reloadApiKey,
   hasDock,
   SETTINGS_SECTIONS,
   setAgentAccess,
@@ -69,6 +70,7 @@ import {
   type Hotkeys,
   type HotkeysUpdate,
   type Preferences,
+  type PreferencesUpdate,
   type SaveLayout,
   type Settings,
   type SettingsSection,
@@ -362,6 +364,21 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     };
   }, []);
 
+  const keyMissing = shows("ai") && settings !== null && settings.ai?.apiKeyStorage !== "keychain" && !settings.ai?.apiKey;
+
+  useEffect(() => {
+    if (!keyMissing) return;
+    let cancelled = false;
+    reloadApiKey()
+      .then((loaded) => {
+        if (!cancelled) setSettings(loaded);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [keyMissing]);
+
   useEffect(() => {
     if (!showsCapture) return;
     let cancelled = false;
@@ -524,10 +541,9 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
 
   async function changePreferences(change: Partial<Preferences>): Promise<boolean> {
     if (!settings) return false;
-    const next: Preferences = {
+    const next: PreferencesUpdate = {
       afterCapture: settings.afterCapture,
       copyToClipboard: settings.copyToClipboard,
-      ai: settings.ai ?? DEFAULT_AI_PREFERENCES,
       regionToolbar: settings.regionToolbar ?? false,
       toolbarTick: settings.toolbarTick ?? false,
       ...change,

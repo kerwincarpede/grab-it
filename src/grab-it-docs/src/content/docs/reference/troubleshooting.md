@@ -70,6 +70,10 @@ The AI provider didn't answer.
 
 Describing carries on by itself once the provider works, or straight away when you change a setting. See [AI descriptions](/grab-it/ai/descriptions/#when-it-cant-describe).
 
+## My API key is missing
+
+If your system keychain was locked when Grab-it started, it couldn't read the key. Unlock the keychain, then open **Settings → AI integration** again.
+
 ## Recordings don't show my clicks or keystrokes on macOS
 
 They need **Input Monitoring** permission. Turn on Grab-it under **System Settings → Privacy & Security → Input Monitoring**, then quit and reopen it.

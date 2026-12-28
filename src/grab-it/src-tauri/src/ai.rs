@@ -33,7 +33,8 @@ pub const AI_STATUS_EVENT: &str = "ai-status";
 pub const AI_STALL_TIMEOUT: Duration = Duration::from_secs(300);
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(90);
 pub const MAX_IMAGE_EDGE: u32 = 1568;
-pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+pub const KEY_RETRY_AFTER: Duration = Duration::from_secs(300);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 const MAX_OCR_CHARS: usize = 2000;
 const MAX_TITLE_CHARS: usize = 200;
@@ -910,11 +911,19 @@ fn wait_to_retry(receiver: &Receiver<Wake>) -> bool {
 }
 
 pub(crate) fn current_settings(app: &AppHandle) -> AiSettings {
-    lock(&app.state::<SettingsState>())
-        .get()
-        .preferences
-        .ai
-        .clone()
+    let read = || {
+        lock(&app.state::<SettingsState>())
+            .get()
+            .preferences
+            .ai
+            .clone()
+    };
+    let ai = read();
+    if !ai.enabled || ai.provider() != AiProvider::Endpoint || ai.api_key.is_some() {
+        return ai;
+    }
+    crate::commands::retry_api_key(app, KEY_RETRY_AFTER);
+    read()
 }
 
 fn run(app: &AppHandle, receiver: &Receiver<Wake>) {

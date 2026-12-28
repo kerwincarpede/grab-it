@@ -74,6 +74,7 @@ interface Backend {
   hotkeys: typeof DEFAULT_HOTKEYS;
   hotkeyWarnings: string[];
   hotkeyProblems: string[];
+  unlockedKey?: string;
   printScreenOn?: boolean;
   picked: string | null;
   setError?: string;
@@ -292,6 +293,12 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         return { settings: settings(), warnings: backend.hotkeyWarnings };
       },
       hotkey_problems: () => backend.hotkeyProblems,
+      reload_api_key: () => {
+        if (backend.unlockedKey !== undefined) {
+          backend.ai = { ...backend.ai, apiKey: backend.unlockedKey, apiKeyStorage: "keychain" };
+        }
+        return settings();
+      },
       pause_hotkeys: () => undefined,
       resume_hotkeys: () => undefined,
       printscreen_conflict: () => printScreenConflict(),
@@ -509,7 +516,6 @@ describe("SettingsWindow", () => {
     const preferences = {
       afterCapture: "editor",
       copyToClipboard: true,
-      ai: DEFAULT_AI_PREFERENCES,
       regionToolbar: false,
       toolbarTick: false,
     };
@@ -992,8 +998,30 @@ describe("SettingsWindow AI descriptions", () => {
     expect(backend.ai.apiKey).toBeNull();
   });
 
+  it("reads a key again that a locked keychain kept back, without losing other edits", async () => {
+    const backend = await openPage("ai", { ai: { ...ENDPOINT, apiKeyStorage: "locked" } });
+    const key = screen.getByLabelText("API key");
+    await waitFor(() => expect(commands(backend)).toContain("reload_api_key"));
+    expect(key).toHaveValue("");
+    await user.type(screen.getByLabelText("Model"), "-new");
+
+    backend.ai = { ...backend.ai, apiKey: "sk-1", apiKeyStorage: "keychain" };
+    await emit(SETTINGS_CHANGED_EVENT);
+    await waitFor(() => expect(key).toHaveValue("sk-1"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(backend.ai.model).toBe(`${ENDPOINT.model}-new`));
+    expect(backend.ai.apiKey).toBe("sk-1");
+  });
+
+  it("asks for the key again as the AI page opens", async () => {
+    await openPage("ai", { ai: { ...ENDPOINT, apiKeyStorage: "locked" }, unlockedKey: "sk-2" });
+    await waitFor(() => expect(screen.getByLabelText("API key")).toHaveValue("sk-2"));
+    expect(screen.getByTestId("ai-api-key-hint")).toHaveTextContent("kept in your system keychain");
+  });
+
   it.each([
     ["the system keychain", "keychain", "kept in your system keychain, not in Grab-it's settings file"],
+    ["a locked keychain", "locked", "could not open your system keychain, so a key saved in it is missing here"],
     ["the settings file", "settingsFile", "no keychain Grab-it can use, so it is kept in plain text in Grab-it's settings file"],
   ] as const)("says the key is kept in %s", async (_, apiKeyStorage, text) => {
     await openPage("ai", { ai: { ...DEFAULT_AI_PREFERENCES, apiKeyStorage } });

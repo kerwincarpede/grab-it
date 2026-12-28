@@ -1,7 +1,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::rt::AppHandle;
 use crate::{
@@ -113,6 +113,29 @@ pub fn set_appearance(
 }
 
 pub const SETTINGS_CHANGED_EVENT: &str = "settings-changed";
+
+pub fn retry_api_key(app: &AppHandle, after: std::time::Duration) {
+    let Some(state) = app.try_state::<SettingsState>() else {
+        return;
+    };
+    let Some(unread) = lock(&state).unread_key(after) else {
+        return;
+    };
+    let read = unread.read();
+    if lock(&state).key_read(&unread, read) {
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, ());
+    }
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn reload_api_key(app: AppHandle, state: State<'_, SettingsState>) -> Settings {
+    let before = lock(&state).get().preferences.ai.clone();
+    retry_api_key(&app, std::time::Duration::ZERO);
+    let settings = lock(&state).get().clone();
+    crate::ai::settings_saved(&app, &before, &settings.preferences.ai);
+    settings
+}
 
 pub const APPEARANCE_CHANGED_EVENT: &str = "appearance-changed";
 

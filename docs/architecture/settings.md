@@ -11,6 +11,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `settings.rs` | `Settings`, its defaults, lenient loading, saving, `SettingsStore` and its setters |
 | `commands.rs` | The settings commands, and what each applies at once (zoom, Dock icon, hotkeys, rescans) |
 | `keychain.rs` | The AI endpoint's key in the system's credential store |
+| `autostart.rs` | Start at sign-in: the switch, and repairing an entry whose app has moved |
 | `hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
 | `printscreen.rs`, `app/PrintScreenNotice.tsx` | The clash with Snipping Tool on Windows |
 | `permissions.rs`, `welcome/PermissionsPage.tsx` | The macOS permissions |
@@ -58,6 +59,9 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 - The key is in the system's credential store. It stays in `settings.json` only when no store works, and moves to the store at the next start that finds one. A key in the file wins over one already in the store.
 - The key belongs to its endpoint. The account name holds a hash of the address, so that a new endpoint cannot read the old one's key.
 - A new key goes into the unused one of two slots, and `aiKeySlot` in `settings.json` says which is current. The rename of the file therefore changes the endpoint and the key together, and a failed save leaves the old pair working.
+- A keychain can be locked, or not running yet, when Grab-it starts. `load_api_key` then notes `key_missed_at` rather than taking the key as gone. The AI page reads it again with `reload_api_key`, and so does an AI job for an endpoint, at most once in five minutes so that a refused unlock prompt does not return at once. The read happens outside the settings lock, because the system may show a prompt.
+- Every failure counts as locked on macOS, which always has a keychain. The Linux and Windows stores say so themselves (`NoStorageAccess`).
+- A page sends `ai` to `set_preferences` only when an AI setting changes. Otherwise one that loaded before the key was read would clear it.
 - Clearing the key deletes it from the store first. If the store refuses, the save fails, rather than claim a key is gone that is not.
 - Tests use `MemoryKeyStore`. Never touch the real store in a test.
 
@@ -115,7 +119,7 @@ Welcome also opens on the first run, because a tray app otherwise shows nothing 
 - A dialog over Settings handles Escape and Tab itself, so that Escape closes only the top one.
 - `textScale` (85 to 130, default 110) zooms the whole main window and `hubScale` the hub. The slider saves when it is released, because zooming moves the slider under the pointer. `apply_zoom` animates, and a newer change replaces a running one.
 - `appearance-changed` tells an open Settings page about a size changed with the keyboard.
-- `settings-changed` tells an open Settings page to read everything again. `set_recording` sends it, because the capture toolbar saves the same settings.
+- `settings-changed` tells an open Settings page to read everything again. `set_recording` sends it, because the capture toolbar saves the same settings, and so does a key read late.
 - `popupSeconds` is at most 60, and 0 keeps the Quick Access card until it is closed.
 - `showInDock` switches the activation policy. The policy is also set first at start-up, before any window exists.
 

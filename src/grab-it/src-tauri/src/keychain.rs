@@ -4,17 +4,20 @@ const SERVICE: &str = "com.kerwincarpede.grabit";
 pub(crate) const ACCOUNT: &str = "ai-endpoint-api-key";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyStoreError(pub String);
+pub struct KeyStoreError {
+    pub message: String,
+    pub locked: bool,
+}
 
 impl fmt::Display for KeyStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for KeyStoreError {}
 
-pub trait KeyStore: Send + fmt::Debug {
+pub trait KeyStore: Send + Sync + fmt::Debug {
     fn get(&self, account: &str) -> Result<Option<String>, KeyStoreError>;
     fn set(&self, account: &str, key: &str) -> Result<(), KeyStoreError>;
     fn delete(&self, account: &str) -> Result<(), KeyStoreError>;
@@ -30,7 +33,10 @@ impl OsKeyStore {
 }
 
 fn failed(err: keyring::Error) -> KeyStoreError {
-    KeyStoreError(err.to_string())
+    KeyStoreError {
+        message: err.to_string(),
+        locked: cfg!(target_os = "macos") || matches!(err, keyring::Error::NoStorageAccess(_)),
+    }
 }
 
 impl KeyStore for OsKeyStore {
@@ -60,6 +66,7 @@ pub struct MemoryKeyStore {
     key: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
     broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     undeletable: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    locked: bool,
 }
 
 #[cfg(test)]
@@ -72,6 +79,15 @@ impl MemoryKeyStore {
 
     pub fn unavailable() -> Self {
         let store = Self::default();
+        store.set_broken(true);
+        store
+    }
+
+    pub fn locked_with_key(key: &str) -> Self {
+        let store = Self {
+            locked: true,
+            ..Self::with_key(key)
+        };
         store.set_broken(true);
         store
     }
@@ -91,7 +107,10 @@ impl MemoryKeyStore {
 
     fn check(&self) -> Result<(), KeyStoreError> {
         if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
-            Err(KeyStoreError("no credential store".into()))
+            Err(KeyStoreError {
+                message: "no credential store".into(),
+                locked: self.locked,
+            })
         } else {
             Ok(())
         }
@@ -114,7 +133,10 @@ impl KeyStore for MemoryKeyStore {
     fn delete(&self, account: &str) -> Result<(), KeyStoreError> {
         self.check()?;
         if self.undeletable.lock().unwrap().contains(account) {
-            return Err(KeyStoreError("access denied".into()));
+            return Err(KeyStoreError {
+                message: "access denied".into(),
+                locked: false,
+            });
         }
         self.key.lock().unwrap().remove(account);
         Ok(())

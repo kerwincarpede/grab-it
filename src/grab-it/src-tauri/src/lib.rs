@@ -392,6 +392,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             commands::set_appearance,
             commands::step_text_size,
             commands::set_recording,
+            commands::reload_api_key,
             commands::set_retention,
             commands::set_last_export_folder,
             commands::remember_scroll_by_hand,

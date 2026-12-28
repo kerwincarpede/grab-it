@@ -29,6 +29,7 @@ export const commands = {
 	setAppearance: (appearance: Appearance_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_appearance", { appearance }, options),
 	stepTextSize: (step: TextSizeStep, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("step_text_size", { step }, options),
 	setRecording: (recording: RecordingSettings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_recording", { recording }, options),
+	reloadApiKey: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("reload_api_key", undefined, options),
 	setRetention: (retention: Retention_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_retention", { retention }, options),
 	setLastExportFolder: (folder: string, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_last_export_folder", { folder }, options),
 	rememberScrollByHand: (byHand: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("remember_scroll_by_hand", { byHand }, options),
@@ -260,7 +261,7 @@ export type AiStatus_Serialize = {
 
 export type AnnotateOutcome = { state: "needsProvider" } | { state: "suggested"; suggestions: Suggestion[]; skipped: number; by: string };
 
-export type ApiKeyStorage = "keychain" | "settingsFile";
+export type ApiKeyStorage = "keychain" | "locked" | "settingsFile";
 
 export type Appearance = Appearance_Serialize | Appearance_Deserialize;
 
@@ -1254,6 +1255,7 @@ export type MockCommandHandlers = {
     setAppearance: (args: { appearance: Appearance_Deserialize }) => Settings_Serialize | Promise<Settings_Serialize>,
     stepTextSize: (args: { step: TextSizeStep }) => Settings_Serialize | Promise<Settings_Serialize>,
     setRecording: (args: { recording: RecordingSettings_Deserialize }) => Settings_Serialize | Promise<Settings_Serialize>,
+    reloadApiKey: () => Settings_Serialize | Promise<Settings_Serialize>,
     setRetention: (args: { retention: Retention_Deserialize }) => Settings_Serialize | Promise<Settings_Serialize>,
     setLastExportFolder: (args: { folder: string }) => Settings_Serialize | Promise<Settings_Serialize>,
     rememberScrollByHand: (args: { byHand: boolean }) => null | Promise<null>,
@@ -1452,6 +1454,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "set_appearance": return mockCommandHandler(mockHandlers.setAppearance, "set_appearance", args);
             case "step_text_size": return mockCommandHandler(mockHandlers.stepTextSize, "step_text_size", args);
             case "set_recording": return mockCommandHandler(mockHandlers.setRecording, "set_recording", args);
+            case "reload_api_key": return mockCommandHandler(mockHandlers.reloadApiKey, "reload_api_key", args);
             case "set_retention": return mockCommandHandler(mockHandlers.setRetention, "set_retention", args);
             case "set_last_export_folder": return mockCommandHandler(mockHandlers.setLastExportFolder, "set_last_export_folder", args);
             case "remember_scroll_by_hand": return mockCommandHandler(mockHandlers.rememberScrollByHand, "remember_scroll_by_hand", args);
