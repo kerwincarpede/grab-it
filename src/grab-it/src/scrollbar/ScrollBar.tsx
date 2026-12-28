@@ -63,7 +63,7 @@ function ScrollBar() {
     });
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") end("cancel");
       else if (event.key === "Enter" && isBareKey(event)) end("done");
