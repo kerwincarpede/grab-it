@@ -47,7 +47,7 @@ An agent's recording has no sound, webcam, countdown, clicks or keystrokes. It k
 - The wait has no time limit while the recording's files keep changing. It gives up after five minutes without a change.
 - On macOS, `⌘Q`, the app menu and the Dock send `terminate:`, which Tauri reports only once it is too late to wait. tao's app delegate has no `applicationShouldTerminate:`, so `tray::finish_on_terminate` adds one. While something is unfinished it cancels the request and calls `tray::quit`, which exits once done. macOS therefore cancels a log-out or shutdown asked for in the middle of a recording, and it has to be asked for again.
 - An update stops a running recording when it is chosen. One started while the update downloads is left to end by itself (`finish_before_update`), and only then are new ones refused and the update installed. This comes before the installer runs, because on Windows the installer ends the process. A failed update allows recordings again (`stay_open`).
-- A crash can still leave `.exporting.mp4` and `.muxing.mp4` files. Rescans skip them, and `library::remove_unfinished` deletes them at launch once they have not changed for an hour, as another copy of Grab-it may be writing to the same folder.
+- A crash can still leave `.exporting.mp4` and `.muxing.mp4` files. Rescans skip them, and `library::remove_unfinished` deletes them at launch once they have not changed for an hour, as another copy of Grab-it may be writing to the same folder. A file with a Library row or sidecars of its own is a recording that was given such a name, so it is kept, and renaming refuses those endings.
 
 ## Windows around a recording
 
