@@ -71,6 +71,23 @@ export function useAnnotations() {
   const flush = useCallback((): Promise<boolean> => {
     const doc = pending.current;
     if (!doc) return writing.current;
+  const path = info?.path;
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    const refresh = async () => {
+      const next = await editorInfo().catch(() => null);
+      if (!live || next?.path !== path) return;
+      const { hasNewer, hasOlder } = next;
+      setInfo((now) => (now && (now.hasNewer !== hasNewer || now.hasOlder !== hasOlder) ? { ...now, hasNewer, hasOlder } : now));
+    };
+    const listening = onLibraryChanged(() => void refresh()).catch(() => null);
+    return () => {
+      live = false;
+      listening.then((stop) => stop?.()).catch(() => undefined);
+    };
+  }, [path]);
+
     const before = saved.current;
     pending.current = null;
     saved.current = doc;
