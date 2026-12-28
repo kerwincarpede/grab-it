@@ -1536,7 +1536,8 @@ fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
 fn apply_changed(conn: &Connection, changed: &ChangedFile) -> LibraryResult<usize> {
     Ok(conn.execute(
         "UPDATE shots SET width = ?1, height = ?2, bytes = ?3, modified_at = ?4,
-                ocr_text = NULL, ocr_words = NULL, ocr_state = 0,
+                ocr_text = CASE WHEN ?5 THEN NULL ELSE ocr_text END,
+                ocr_words = NULL, ocr_state = 0,
                 ai_state = CASE WHEN ?5 AND ai_state <> 3 THEN 0 ELSE ai_state END
          WHERE id = ?6 AND path = ?7",
         params![
@@ -4501,9 +4502,28 @@ mod tests {
             modified_at(&shot.path)
         );
 
+        library.set_ocr_text(shot.id, "invoice").unwrap();
+        library
+            .conn
+            .execute("UPDATE shots SET ocr_words = '[]'", [])
+            .unwrap();
         touch(&png, 4_000_000_000);
         assert_eq!(library.rescan(dir.path()).unwrap().refreshed, 1);
         assert!(!library.get(shot.id).unwrap().ai_waiting);
+        let found = |library: &Library| {
+            let query = crate::search::SearchQuery {
+                text: "invoice".into(),
+                ..Default::default()
+            };
+            library.search(&query, 0, 10).unwrap().total
+        };
+        assert_eq!(found(&library), 1);
+        assert_eq!(library.lines(shot.id).unwrap(), None);
+        assert_eq!(library.pending_ocr_count().unwrap(), 1);
+
+        crop_elsewhere(&png, (20, 10), 4_000_000_100);
+        library.rescan(dir.path()).unwrap();
+        assert_eq!(found(&library), 0);
     }
 
     #[test]
