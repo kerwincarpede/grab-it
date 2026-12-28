@@ -641,18 +641,31 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
         push(arg);
     }
     let mut filters = Vec::new();
-    if spec.input != spec.output {
-        filters.push(format!(
-            "scale={}:{}:flags=bicubic",
-            spec.output.0, spec.output.1
-        ));
+    if spec.input != spec.output || !converted {
+        let mut scale = format!("scale={}:{}:flags=bicubic", spec.output.0, spec.output.1);
+        if !converted {
+            scale.push_str(":out_color_matrix=bt709:out_range=tv");
+        }
+        filters.push(scale);
     }
+const COLOUR_TAGS: [&str; 8] = [
+    "-color_range",
+    "tv",
+    "-colorspace",
+    "bt709",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+];
+
     if spec.input_format != encoder.pix_fmt || encoder.vaapi {
         filters.push(format!("format={}", encoder.pix_fmt.ffmpeg_name()));
     }
     if encoder.vaapi {
         filters.push("hwupload".to_owned());
     }
+    let converted = spec.input_format != PixelFormat::Rgba;
     if !filters.is_empty() {
         push("-vf");
         push(&filters.join(","));
@@ -669,6 +682,9 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     push(&(spec.fps * 2).to_string());
     for arg in ["-an", "-movflags", "+faststart"] {
         push(arg);
+    if converted {
+        COLOUR_TAGS.into_iter().for_each(&mut push);
+    }
     }
     args.push(output.as_os_str().to_owned());
     args
@@ -689,6 +705,7 @@ pub(crate) fn command(ffmpeg: &Path) -> Command {
 pub struct Video {
     child: Child,
     stdin: Option<ChildStdin>,
+    COLOUR_TAGS.into_iter().for_each(&mut push);
     stderr: Option<JoinHandle<String>>,
     frame_size: (u32, u32),
     input_format: PixelFormat,
@@ -1850,7 +1867,10 @@ At least one output file must be specified";
             "{joined}"
         );
         assert!(
-            joined.contains("-vf scale=1920:1080:flags=bicubic,format=yuv420p"),
+            joined.contains(
+                "-vf scale=1920:1080:flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p \
+                 -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v"
+            ),
             "{joined}"
         );
         assert!(
@@ -1872,7 +1892,8 @@ At least one output file must be specified";
         for encoder in [X264, OPENH264, VIDEOTOOLBOX, NVENC, AMF, MEDIA_FOUNDATION] {
             let cmd = join(encode_args(encoder, &yuv_spec, Path::new("clip.mp4")));
             assert!(
-                cmd.contains("-f rawvideo -pix_fmt yuv420p -s 1920x1080 -framerate 60 -i pipe:0"),
+                cmd.contains("-f rawvideo -pix_fmt yuv420p -s 1920x1080 -framerate 60 \
+                    -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -i pipe:0"),
                 "{cmd}"
             );
             assert!(
@@ -1888,7 +1909,10 @@ At least one output file must be specified";
         };
         let qsv = join(encode_args(QSV, &nv12_spec, Path::new("clip.mp4")));
         assert!(
-            qsv.contains("-f rawvideo -pix_fmt nv12 -s 1920x1080 -framerate 60 -i pipe:0"),
+            qsv.contains(
+                "-f rawvideo -pix_fmt nv12 -s 1920x1080 -framerate 60 \
+                -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -i pipe:0"
+            ),
             "{qsv}"
         );
         assert!(!qsv.contains("-vf"), "{qsv}");
@@ -1899,7 +1923,7 @@ At least one output file must be specified";
             "{vaapi}"
         );
         assert!(
-            vaapi.contains("-vf format=nv12,hwupload -c:v h264_vaapi"),
+            vaapi.contains("-vf format=nv12,hwupload -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v h264_vaapi"),
             "{vaapi}"
         );
 
@@ -2473,52 +2497,57 @@ At least one output file must be specified";
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let target_rgb = [220u8, 70, 40];
-        let mut bgra_data = Vec::with_capacity(640 * 360 * 4);
-        for _ in 0..640 * 360 {
-            bgra_data.extend_from_slice(&[target_rgb[2], target_rgb[1], target_rgb[0], 255]);
-        }
-        let bgra_frame = crate::pixel_format::NativeFrame::from_raw(
-            640,
-            360,
-            crate::pixel_format::ColorOrder::Bgra,
-            bgra_data,
-        )
-        .unwrap();
+        for target_rgb in [[220u8, 70, 40], [0, 255, 0], [255, 0, 0]] {
+            let [red, green, blue] = target_rgb;
+            let bgra_frame = crate::pixel_format::NativeFrame::from_raw(
+                640,
+                360,
+                crate::pixel_format::ColorOrder::Bgra,
+                [blue, green, red, 255].repeat(640 * 360),
+            )
+            .unwrap();
+            for input_format in [PixelFormat::Yuv420p, PixelFormat::Nv12, PixelFormat::Rgba] {
+                let name = input_format.ffmpeg_name();
+                let output = dir.path().join(format!("{name}.mp4"));
+                let out_size = (320, 180);
+                let mut frame_bytes = Vec::new();
+                if input_format == PixelFormat::Rgba {
+                    frame_bytes = [red, green, blue, 255].repeat(320 * 180);
+                } else {
+                    crate::pixel_format::FrameConverter::new((640, 360), out_size, input_format)
+                        .convert(&bgra_frame, &mut frame_bytes);
+                }
+                let spec = VideoSpec {
+                    input: out_size,
+                    input_format,
+                    output: out_size,
+                    fps: 30,
+                    bits_per_pixel: 0.2,
+                };
+                let mut video = Video::start(&ffmpeg_path, encoder, &spec, &output).unwrap();
+                for _ in 0..6 {
+                    video.write_raw(&frame_bytes).unwrap();
+                }
+                video.finish().unwrap();
 
-        for input_format in [PixelFormat::Yuv420p, PixelFormat::Nv12] {
-            let output = dir
-                .path()
-                .join(format!("{}.mp4", input_format.ffmpeg_name()));
-            let out_size = (320, 180);
-            let mut conv =
-                crate::pixel_format::FrameConverter::new((640, 360), out_size, input_format);
-            let mut frame_bytes = Vec::new();
-            conv.convert(&bgra_frame, &mut frame_bytes);
-            let spec = VideoSpec {
-                input: out_size,
-                input_format,
-                output: out_size,
-                fps: 30,
-                bits_per_pixel: 0.2,
-            };
-            let mut video = Video::start(&ffmpeg_path, encoder, &spec, &output).unwrap();
-            for _ in 0..6 {
-                video.write_raw(&frame_bytes).unwrap();
-            }
-            video.finish().unwrap();
-
-            let decoded = video_frame(&ffmpeg_path, &output, 0, out_size.0)
-                .unwrap()
-                .into_rgba8();
-            assert_eq!(decoded.dimensions(), out_size);
-            let pixel = decoded.get_pixel(160, 90).0;
-            for c in 0..3 {
-                assert!(
-                    pixel[c].abs_diff(target_rgb[c]) <= 12,
-                    "{} decoded {pixel:?} vs expected {target_rgb:?}",
-                    input_format.ffmpeg_name()
-                );
+                let said = command(&ffmpeg_path)
+                    .arg("-i")
+                    .arg(&output)
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&said.stderr).into_owned();
+                assert!(said.contains("(tv, bt709"), "{name}: {said}");
+                let decoded = video_frame(&ffmpeg_path, &output, 0, out_size.0)
+                    .unwrap()
+                    .into_rgba8();
+                assert_eq!(decoded.dimensions(), out_size);
+                let pixel = decoded.get_pixel(160, 90).0;
+                for c in 0..3 {
+                    assert!(
+                        pixel[c].abs_diff(target_rgb[c]) <= 6,
+                        "{name} decoded {pixel:?} vs expected {target_rgb:?}"
+                    );
+                }
             }
         }
     }
