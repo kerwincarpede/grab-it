@@ -22,16 +22,21 @@ function PrintScreenNotice({ recheck, dismissable = false, hotkeysPlace = "in Se
 
   useEffect(() => {
     let cancelled = false;
-    printScreenConflict()
-      .then((found) => {
-        if (cancelled) return;
-        setConflict(found === true);
-        if (found !== true) setStillOn(false);
-      })
-      .catch(() => {
-      });
+    const check = () => {
+      printScreenConflict()
+        .then((found) => {
+          if (cancelled) return;
+          setConflict(found === true);
+          if (found !== true) setStillOn(false);
+        })
+        .catch(() => {
+        });
+    };
+    check();
+    window.addEventListener("focus", check);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", check);
     };
   }, [recheck]);
 
@@ -53,7 +58,6 @@ function PrintScreenNotice({ recheck, dismissable = false, hotkeysPlace = "in Se
     setError(null);
     try {
       await openPrintScreenSettings();
-      setConflict((await printScreenConflict()) === true);
     } catch (err) {
       setError(message(err));
     }

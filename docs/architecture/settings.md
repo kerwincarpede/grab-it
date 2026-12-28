@@ -79,7 +79,7 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 Windows 11 opens Snipping Tool on PrintScreen by default, which takes the key from Grab-it.
 
 - `printscreen_conflict` reads `PrintScreenKeyForSnippingEnabled` under `HKCU\Control Panel\Keyboard`. A missing value means on from build 22000 and off before it. Only a bare PrintScreen clashes; combinations never do.
-- The hotkeys pages ask when they open and after a change. Nothing polls.
+- The hotkeys pages ask when they open, after a change and when the window gets focus again, as it does on coming back from Windows Settings. Nothing polls.
 - **Change the value only when the user clicks the button.** `printscreen_fix` sets it to 0 and broadcasts `WM_SETTINGCHANGE`, waiting at most 2 s for each window, so that a hung app does not hold up the page.
 
 ## Start at sign-in

@@ -729,6 +729,14 @@ describe("SettingsWindow hotkeys", () => {
     expect(payloadsOf(backend, "printscreen_conflict")).toHaveLength(2);
   });
 
+  it("drops the PrintScreen notice when you come back from Windows Settings", async () => {
+    const backend = await openPage("hotkeys", { printScreenOn: true });
+    const notice = await screen.findByRole("region", { name: "PrintScreen also opens Windows' screen capture" });
+    backend.printScreenOn = false;
+    fireEvent.focus(window);
+    await waitFor(() => expect(notice).not.toBeInTheDocument());
+  });
+
   it("pauses the global hotkeys while a hotkey field has focus", async () => {
     const backend = await openPage("hotkeys");
     const pauses = () => commands(backend).filter((cmd) => cmd.endsWith("e_hotkeys"));

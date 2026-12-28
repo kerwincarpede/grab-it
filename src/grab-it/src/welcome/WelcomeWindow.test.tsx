@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { PermissionStatus } from "../app/bindings";
@@ -243,12 +243,15 @@ describe("WelcomeWindow's PrintScreen notice", () => {
     expect(await screen.findByText("Could not change the Windows setting (error 5).")).toBeInTheDocument();
   });
 
-  it("opens Windows settings and checks again", async () => {
+  it("opens Windows settings and checks again on coming back", async () => {
     const calls = mockBackend({ printScreen: { on: true } });
     render(<WelcomeWindow />);
     await userEvent.click(await screen.findByRole("button", { name: "Open Windows settings" }));
     await waitFor(() => expect(commands(calls)).toContain("printscreen_open_settings"));
-    await waitFor(() => expect(calls.filter((call) => call.cmd === "printscreen_conflict")).toHaveLength(2));
+    const checks = () => calls.filter((call) => call.cmd === "printscreen_conflict");
+    expect(checks()).toHaveLength(1);
+    fireEvent.focus(window);
+    await waitFor(() => expect(checks()).toHaveLength(2));
     expect(screen.getByRole("heading", { name: NOTICE })).toBeInTheDocument();
   });
 
