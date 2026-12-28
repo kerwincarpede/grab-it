@@ -508,6 +508,17 @@ fn export_encoding(target: &Path) -> ExportEncoding {
     }
 }
 
+const WEBP_MAX_SIDE: u32 = 16_384;
+
+pub(crate) fn check_webp_size((width, height): (u32, u32)) -> Result<(), String> {
+    if width.max(height) <= WEBP_MAX_SIDE {
+        return Ok(());
+    }
+    Err(format!(
+        "a WebP image can be at most {WEBP_MAX_SIDE} pixels wide or tall, and this one is {width} × {height}. Choose another format, such as PNG."
+    ))
+}
+
 pub fn encode_export(bytes: Vec<u8>, target: &Path) -> Result<Vec<u8>, String> {
     let encoding = export_encoding(target);
     if encoding == ExportEncoding::AsSent {
@@ -521,7 +532,10 @@ pub fn encode_export(bytes: Vec<u8>, target: &Path) -> Result<Vec<u8>, String> {
         ExportEncoding::Image(image::ImageFormat::Tiff) => tiff_with_alpha(&image.into_rgba8()),
         ExportEncoding::Image(format) => {
             let image = match format {
-                image::ImageFormat::WebP => image::DynamicImage::ImageRgba8(image.into_rgba8()),
+                image::ImageFormat::WebP => {
+                    check_webp_size((image.width(), image.height()))?;
+                    image::DynamicImage::ImageRgba8(image.into_rgba8())
+                }
                 _ => image::DynamicImage::ImageRgb8(image.into_rgb8()),
             };
             let mut out = io::Cursor::new(Vec::new());
@@ -852,6 +866,22 @@ mod tests {
                 assert!(decoded.pixels().all(|pixel| pixel[3] == 255), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn a_capture_too_long_for_webp_says_to_pick_another_format() {
+        let png = |height| {
+            let mut out = io::Cursor::new(Vec::new());
+            image::RgbImage::new(1, height)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        assert!(encode_export(png(16_384), Path::new("a.webp")).is_ok());
+        let refused = encode_export(png(16_385), Path::new("a.webp")).unwrap_err();
+        assert!(refused.contains("1 × 16385"), "{refused}");
+        assert!(refused.contains("Choose another format"), "{refused}");
+        assert!(encode_export(png(16_385), Path::new("a.pdf")).is_ok());
     }
 
     #[test]

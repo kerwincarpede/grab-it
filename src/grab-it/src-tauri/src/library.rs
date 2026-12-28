@@ -1981,6 +1981,9 @@ fn write_image(
     path: &Path,
 ) -> Result<(), String> {
     use std::io::Write;
+    if format == image::ImageFormat::WebP {
+        crate::editor::check_webp_size((image.width(), image.height()))?;
+    }
     let fail = |err: image::ImageError| format!("could not export it: {err}");
     let mut writer = io::BufWriter::new(
         fs::File::create(path).map_err(|err| format!("could not export it: {err}"))?,
@@ -4223,6 +4226,18 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.png", "b.jpg", "c.JPEG", "d.webp"]);
+    }
+
+    #[test]
+    fn a_capture_too_long_for_webp_is_refused_with_advice() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (1, 16_385));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        let target = dir.path().join("long.webp");
+        let refused = export_shot(&shot, &target).unwrap_err();
+        assert!(refused.contains("Choose another format"), "{refused}");
+        assert!(!target.exists());
     }
 
     #[test]

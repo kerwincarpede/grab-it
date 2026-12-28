@@ -37,6 +37,8 @@ Pick a format in the dialog, or end the file name with its ending. On a Mac, the
 
 Where a format has no transparency, see-through parts come out white. A name without one of these endings gets the format picked in the dialog, or PNG. If a file with the finished name already exists, Grab-it asks before replacing it.
 
+A WebP image can be at most 16,384 pixels wide or tall. Save a longer scrolling capture in another format, such as PNG.
+
 ## Pin
 
 **Pin** floats the finished image on top of your other windows, as a reference while you work. See [Pin](/grab-it/capture/more-tricks/) for moving, resizing, fading and locking it.
