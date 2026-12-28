@@ -386,6 +386,28 @@ describe("RecordingEditor", () => {
     expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
   });
 
+  it("saves a custom backdrop colour when the panel is closed by a click outside it, and undoes it", async () => {
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Custom gradient");
+    const colour = screen.getByLabelText("Gradient start colour");
+    const before = (colour as HTMLInputElement).value;
+    act(() => colour.focus());
+    fireEvent.change(colour, { target: { value: "#123456" } });
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#123456" } } }));
+    expect(saved(backend)).toHaveLength(2);
+    await press("Undo");
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: before } } }));
+    await press("Backdrop");
+    expect(screen.getByLabelText("Gradient start colour")).toHaveValue(before);
+    fireEvent.change(screen.getByLabelText("Gradient start colour"), { target: { value: "#654321" } });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Backdrop" }), { key: "Escape" });
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#654321" } } }));
+  });
+
   it("saves the backdrop as a preset beside those saved meanwhile, and says when it cannot", async () => {
     const backdrop = { fill: "ocean", padding: 64, radius: 36, shadow: true };
     const names = (backend: Backend) => backend.calls.filter(({ cmd }) => cmd === "set_backdrop_presets").map(({ payload }) => (payload as { presets: { name: string }[] }).presets.map((preset) => preset.name));

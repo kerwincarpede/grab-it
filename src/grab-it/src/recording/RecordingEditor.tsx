@@ -808,6 +808,15 @@ export default function RecordingEditor() {
     commitEdits({ ...edits, backdrop: next });
   };
 
+  const closeBackdrop = () => {
+    if (backdropDraft !== undefined) commitBackdrop(backdropDraft);
+    setBackdropOpen(false);
+  };
+  const closeBackdropRef = useRef(closeBackdrop);
+  useEffect(() => {
+    closeBackdropRef.current = closeBackdrop;
+  });
+
   const commitZooms = (next: Zoom[]) => {
     setZoomDraft(null);
     const before = new Map(shown.list.map((zoom) => [zoom.id, zoom]));
@@ -1216,7 +1225,7 @@ export default function RecordingEditor() {
   useEffect(() => {
     if (!backdropOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !backdropRef.current?.contains(event.target)) setBackdropOpen(false);
+      if (event.target instanceof Node && !backdropRef.current?.contains(event.target)) closeBackdropRef.current();
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
@@ -1587,7 +1596,7 @@ export default function RecordingEditor() {
           className="bar-group backdrop-anchor"
           ref={backdropRef}
           onKeyDown={(event) => {
-            if (event.key === "Escape") setBackdropOpen(false);
+            if (event.key === "Escape") closeBackdrop();
           }}
         >
           <button
@@ -1598,8 +1607,12 @@ export default function RecordingEditor() {
             data-on={backdrop ? "true" : undefined}
             disabled={exporting}
             onClick={() => {
-              if (!backdropOpen) presets.refresh();
-              setBackdropOpen(!backdropOpen);
+              if (backdropOpen) {
+                closeBackdrop();
+                return;
+              }
+              presets.refresh();
+              setBackdropOpen(true);
             }}
           >
             <BackdropIcon />
