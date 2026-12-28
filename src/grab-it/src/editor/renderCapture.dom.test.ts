@@ -8,13 +8,14 @@ interface Drawn {
   images: { name: string; box: { x: number; y: number; width: number; height: number } }[];
   view: unknown;
   canvas: unknown;
+  crop: unknown;
 }
 
 const drawn = vi.hoisted(() => ({ last: null as Drawn | null }));
 
 vi.mock("./flatten", async (original) => ({
   ...(await original<typeof import("./flatten")>()),
-  flatten: vi.fn(async (layer: Konva.Layer, _doc: unknown, _size: unknown, view: unknown, _format: unknown, options: { canvas?: unknown }) => {
+  flatten: vi.fn(async (layer: Konva.Layer, doc: { crop?: unknown }, _size: unknown, view: unknown, _format: unknown, options: { canvas?: unknown }) => {
     drawn.last = {
       images: layer.find<Konva.Image>("Image").map((node) => ({
         name: node.name() || node.id(),
@@ -22,6 +23,7 @@ vi.mock("./flatten", async (original) => ({
       })),
       view,
       canvas: options.canvas,
+      crop: doc.crop,
     };
     return new Uint8Array([1]);
   }),
@@ -87,6 +89,17 @@ describe("renderCapture", () => {
   it("still draws the rest when an added image is missing", async () => {
     const result = await render(withLogo, { asset: () => Promise.reject(new Error("the added image is missing")) });
     expect(names(result)).toEqual(["capture"]);
+  });
+
+  it("holds a crop to the canvas, and drops one left over nothing", async () => {
+    const crop = async (crop: Annotations["crop"]) => {
+      await render({ ...emptyAnnotations(), crop });
+      return drawn.last?.crop;
+    };
+    expect(await crop({ x: 350, y: 0, width: 100, height: 100 })).toEqual({ x: 350, y: 0, width: 50, height: 100 });
+    expect(await crop({ x: 450, y: 0, width: 100, height: 100 })).toBeNull();
+    const overLogo = { x: -40, y: 210, width: 60, height: 30 };
+    expect((await render({ ...withLogo, crop: overLogo })).crop).toEqual(overLogo);
   });
 
   it("draws the pointer where the edits put it", async () => {
