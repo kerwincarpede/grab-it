@@ -1688,6 +1688,22 @@ describe("RegionOverlay", () => {
       expect(rect.height).toBeCloseTo(180, 2);
     });
 
+    it("records at a size just typed when Record is clicked without Enter", async () => {
+      const user = userEvent.setup({ delay: null });
+      const { calls, overlay } = await openOverlay({ intent: "record" });
+      await screen.findByRole("group", { name: "Recording options" });
+      drag(overlay, [100, 50], [300, 250]);
+
+      const height = screen.getByTestId("overlay-size-height");
+      act(() => height.focus());
+      fireEvent.change(height, { target: { value: "360" } });
+      await user.click(screen.getByTestId("overlay-record"));
+
+      await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+      const { rect } = (finishes(calls)[0].payload as { selection: { rect: Box } }).selection;
+      expect(rect.height).toBeCloseTo(360, 2);
+    });
+
     it("ends a handle grab released over the size chip", async () => {
       const { overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });

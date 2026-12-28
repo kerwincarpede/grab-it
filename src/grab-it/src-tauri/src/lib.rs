@@ -25,6 +25,7 @@ mod hotkeys;
 mod hub;
 mod input;
 mod joins;
+mod keyboard_layout;
 mod keychain;
 mod library;
 mod media;
@@ -273,6 +274,8 @@ pub fn run() {
             storage::start(handle, library::current_save_folder(handle));
             pin::clear_stale(handle);
             tray::create(handle)?;
+            #[cfg(target_os = "macos")]
+            tray::finish_on_terminate(handle);
             update::start(handle);
             control::start(handle);
             overlay::prewarm_later(handle);

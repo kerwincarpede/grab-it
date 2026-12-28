@@ -468,36 +468,43 @@ fn install_and_restart(app: &AppHandle, update: &Update, data_dir: &Path, librar
         total,
     };
     set_status(app, installing(0, None), true);
-    crate::record::stop_and_wait(app);
+    let _ = crate::record::stop_and_wait(app);
 
     let downloaded = Cell::new(0u64);
     let total = Cell::new(None::<u64>);
     let mut sent_at: Option<Instant> = None;
-    let installed = install_with_restore(data_dir, &update.version, library_open, || {
-        tauri::async_runtime::block_on(update.download_and_install(
-            |chunk, length| {
-                downloaded.set(downloaded.get() + chunk as u64);
-                total.set(length);
-                let done = length.is_some_and(|length| downloaded.get() >= length);
-                if done || sent_at.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
-                    sent_at = Some(Instant::now());
-                    set_status(app, installing(downloaded.get(), length), true);
-                }
-            },
-            || set_status(app, installing(downloaded.get(), total.get()), true),
-        ))
+    let installed = tauri::async_runtime::block_on(update.download(
+        |chunk, length| {
+            downloaded.set(downloaded.get() + chunk as u64);
+            total.set(length);
+            let done = length.is_some_and(|length| downloaded.get() >= length);
+            if done || sent_at.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+                sent_at = Some(Instant::now());
+                set_status(app, installing(downloaded.get(), length), true);
+            }
+        },
+        || set_status(app, installing(downloaded.get(), total.get()), true),
+    ))
+    .map_err(|err| err.to_string())
+    .and_then(|bytes| {
+        crate::record::finish_before_update(app)?;
+        install_with_restore(data_dir, &update.version, library_open, || {
+            update.install(bytes)
+        })
+        .map_err(|err| err.to_string())
     });
     match installed {
         Ok(()) => app.restart(),
         Err(err) => {
             eprintln!("Grab-it: could not install the update: {err}");
+            crate::record::stay_open(app);
             let state = app.state::<UpdateState>();
             state.installing.store(false, Ordering::SeqCst);
             set_status(
                 app,
                 UpdateStatus::Failed {
                     current: update.current_version.clone(),
-                    message: err.to_string(),
+                    message: err,
                     info: Some(info),
                 },
                 true,

@@ -104,13 +104,13 @@ impl NativeFrame {
 
 #[inline(always)]
 fn rgb_to_y(r: i32, g: i32, b: i32) -> u8 {
-    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
+    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
 }
 
 #[inline(always)]
 fn rgb_to_uv(r: i32, g: i32, b: i32) -> (u8, u8) {
-    let u = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-    let v = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+    let u = (((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128) as u8;
+    let v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
     (u, v)
 }
 
@@ -604,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn bt601_rgb_to_yuv_matches_standard_reference_values() {
+    fn bt709_rgb_to_yuv_matches_standard_reference_values() {
         assert_eq!(rgb_to_y(0, 0, 0), 16);
         assert_eq!(rgb_to_uv(0, 0, 0), (128, 128));
         assert_eq!(rgb_to_y(255, 255, 255), 235);
@@ -612,12 +612,12 @@ mod tests {
         for grey in 0..=255 {
             assert_eq!(rgb_to_uv(grey, grey, grey), (128, 128));
         }
-        assert_eq!(rgb_to_y(255, 0, 0), 82);
-        assert_eq!(rgb_to_uv(255, 0, 0), (90, 240));
-        assert_eq!(rgb_to_y(0, 255, 0), 144);
-        assert_eq!(rgb_to_uv(0, 255, 0), (54, 34));
-        assert_eq!(rgb_to_y(0, 0, 255), 41);
-        assert_eq!(rgb_to_uv(0, 0, 255), (240, 110));
+        assert_eq!(rgb_to_y(255, 0, 0), 63);
+        assert_eq!(rgb_to_uv(255, 0, 0), (102, 240));
+        assert_eq!(rgb_to_y(0, 255, 0), 172);
+        assert_eq!(rgb_to_uv(0, 255, 0), (42, 26));
+        assert_eq!(rgb_to_y(0, 0, 255), 32);
+        assert_eq!(rgb_to_uv(0, 0, 255), (240, 118));
     }
 
     #[test]

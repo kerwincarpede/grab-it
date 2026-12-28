@@ -61,6 +61,8 @@ struct RecordingFile {
     recordings_folder: PathBuf,
 }
 
+pub(crate) const EXPORTING_SUFFIX: &str = ".exporting.mp4";
+
 struct ActiveExport {
     original: PathBuf,
     cancelled: Arc<AtomicBool>,
@@ -146,6 +148,14 @@ impl RecordingEditorState {
         {
             export.cancelled.store(true, Ordering::Relaxed);
         }
+    }
+
+    pub(crate) fn exporting(&self) -> bool {
+        !self
+            .exports
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_empty()
     }
 
     fn finish_export(&self, label: &str) {
@@ -1914,7 +1924,7 @@ fn render(
     if composer.is_none() && (plan.video_width, plan.video_height) != (plan.width, plan.height) {
         return Err("an export without a backdrop must be the video's size".to_owned());
     }
-    let silent = sidecar_path(output, ".exporting.mp4");
+    let silent = sidecar_path(output, EXPORTING_SUFFIX);
     let result = (|| -> Result<(), String> {
         let spec = VideoSpec {
             input: (plan.width, plan.height),
@@ -2095,6 +2105,10 @@ pub async fn recording_export(
     let path = allowed_video(&original.recordings_folder, &original.path)
         .ok_or("the recording is no longer in the recordings folder")?;
     let cancelled = state.begin_export(&label, &path)?;
+    if crate::record::closing(&app) {
+        state.finish_export(&label);
+        return Err(crate::record::CLOSING.to_owned());
+    }
     let result = tauri::async_runtime::spawn_blocking(move || {
         export(&app, &ready, &original, plan, &body, &label, &cancelled)
     })
@@ -3144,6 +3158,7 @@ mod tests {
         let second = state
             .begin_export("second", Path::new("second.mp4"))
             .unwrap();
+        assert!(state.exporting());
         assert!(state.begin_export("first", Path::new("first.mp4")).is_err());
         assert!(
             state
@@ -3162,6 +3177,27 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn quitting_waits_for_a_running_export() {
+        let app = tauri::test::mock_app();
+        app.manage(RecordingEditorState::default());
+        let app = app.handle();
+        let state = app.state::<RecordingEditorState>();
+        state
+            .begin_export("editor", Path::new("first.mp4"))
+            .unwrap();
+        let (quit, quitted) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                crate::record::finish_before_quitting(app);
+                quit.send(()).unwrap();
+            });
+            assert!(quitted.recv_timeout(Duration::from_millis(100)).is_err());
+            state.finish_export("editor");
+            quitted.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
     }
 
     #[test]

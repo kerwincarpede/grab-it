@@ -3,7 +3,15 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./webcam.css";
 import { CameraIcon, CameraOffIcon } from "../app/icons";
 import { listCameras, rememberListing } from "../settings/api";
-import { blurPixels, cameraProblem, openCamera, webcamOptions, type WebcamOptions } from "./api";
+import {
+  CAMERA_DISCONNECTED,
+  blurPixels,
+  cameraProblem,
+  openCamera,
+  reopenCamera,
+  webcamOptions,
+  type WebcamOptions,
+} from "./api";
 import { startSegmenting } from "./background";
 import { BLOB_SECONDS, shapeOutline } from "./shapes";
 
@@ -28,6 +36,8 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
   const [masked, setMasked] = useState(false);
   const [failed, setFailed] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const lostCamera = useRef<string | null>(null);
   const [still] = useState(prefersReducedMotion);
   const { shape, mirror, camera } = options;
   const outline = shapeOutline(shape);
@@ -43,29 +53,50 @@ function WebcamBubble({ options = webcamOptions(window.location.hash) }: WebcamB
   useEffect(() => {
     let cancelled = false;
     let stream: MediaStream | null = null;
-    openCamera(camera)
+    const opening = attempt === 0 ? openCamera(camera) : reopenCamera(lostCamera.current);
+    opening
       .then((opened) => {
         if (cancelled) {
           for (const track of opened.getTracks()) track.stop();
           return;
         }
         stream = opened;
+        for (const track of opened.getTracks()) {
+          track.addEventListener("ended", () => {
+            if (cancelled) return;
+            lostCamera.current = track.getSettings().deviceId ?? camera;
+            setLive(false);
+            setPlaying(false);
+            setSettled(false);
+            setMasked(false);
+            setProblem(CAMERA_DISCONNECTED);
+          });
+        }
         for (const element of [video.current, backing.current]) {
           if (!element) continue;
           element.srcObject = opened;
           const playing = element.play() as Promise<void> | undefined;
           void playing?.catch(() => undefined);
         }
+        setProblem(null);
         setLive(true);
       })
       .catch((err: unknown) => {
-        if (!cancelled) setProblem(cameraProblem(err));
+        if (!cancelled && attempt === 0) setProblem(cameraProblem(err));
       });
     return () => {
       cancelled = true;
       for (const track of stream?.getTracks() ?? []) track.stop();
     };
-  }, [camera]);
+  }, [camera, attempt]);
+
+  useEffect(() => {
+    if (problem !== CAMERA_DISCONNECTED) return;
+    const { mediaDevices } = navigator;
+    const tryAgain = () => setAttempt((tried) => tried + 1);
+    mediaDevices.addEventListener("devicechange", tryAgain);
+    return () => mediaDevices.removeEventListener("devicechange", tryAgain);
+  }, [problem]);
 
   useEffect(() => {
     if (!live) return;

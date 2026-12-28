@@ -248,6 +248,28 @@ describe("WebcamBubble", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Camera unavailable");
   });
 
+  it("says when the camera is unplugged, and shows that same camera again once it is back", async () => {
+    let connected = true;
+    media = fakeMedia({ fail: { name: "OverconstrainedError", when: () => !connected } });
+    render(<WebcamBubble options={SQUIRCLE} />);
+    const bubble = screen.getByTestId("webcam");
+    await waitFor(() => expect(bubble).toHaveAttribute("data-live", "true"));
+
+    connected = false;
+    act(() => media!.disconnect());
+    expect(await screen.findByRole("status")).toHaveTextContent("Camera disconnected");
+    expect(bubble).toHaveAttribute("data-shown", "false");
+    await act(async () => media!.changeDevices());
+    expect(screen.getByRole("status")).toHaveTextContent("Camera disconnected");
+    expect(media.requests).toHaveLength(2);
+
+    connected = true;
+    await act(async () => media!.changeDevices());
+    await waitFor(() => expect(bubble).toHaveAttribute("data-live", "true"));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(media.requests[2].video).toMatchObject({ deviceId: { exact: "opened-camera" } });
+  });
+
   it("never starts a text selection when the bubble is dragged", async () => {
     media = fakeMedia({ fail: { name: "NotFoundError" } });
     render(<WebcamBubble options={SQUIRCLE} />);

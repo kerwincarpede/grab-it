@@ -40,6 +40,10 @@ fn cached_font() -> Option<&'static FontRef<'static>> {
         .as_ref()
 }
 
+pub fn can_draw(character: char) -> bool {
+    cached_font().is_some_and(|font| font.glyph_id(character).0 != 0)
+}
+
 pub fn ring_alpha(age: Duration) -> Option<f32> {
     (age < RING_FADE).then(|| 1.0 - age.as_secs_f32() / RING_FADE.as_secs_f32())
 }
@@ -138,6 +142,12 @@ impl Overlays {
             },
             now,
         )
+    }
+
+    pub fn skip_input(&mut self) {
+        if let Some(input) = &self.input {
+            input.take();
+        }
     }
 
     pub fn may_draw(&self) -> bool {
@@ -562,6 +572,25 @@ mod tests {
     }
 
     #[test]
+    fn keys_and_clicks_from_a_pause_are_not_drawn_after_it() {
+        use rdev::{Button, EventType, Key};
+        let now = Instant::now();
+        let mut overlays = Overlays {
+            input: Some(input::Capture::with_events(&[
+                EventType::KeyPress(Key::KeyA),
+                EventType::ButtonPress(Button::Left),
+            ])),
+            ..Overlays::none()
+        };
+        assert!(overlays.may_draw());
+        overlays.skip_input();
+        assert!(!overlays.may_draw());
+        let mut frame = black(200, 120);
+        overlays.apply(&mut frame, Some((50, 50)), now);
+        assert_eq!(changed(&frame), 0);
+    }
+
+    #[test]
     fn a_click_ring_fades_over_half_a_second() {
         assert_eq!(ring_alpha(Duration::ZERO), Some(1.0));
         assert_eq!(ring_alpha(ms(250)), Some(0.5));
@@ -701,7 +730,8 @@ mod tests {
     #[test]
     fn the_font_has_every_key_symbol() {
         let font = FontRef::try_from_slice(FONT).unwrap();
-        for c in "⌘⌃⌥⇧↩⌫⌦⇥⇪←→↑↓↖↘⇞⇟ AZ09`-=[];'\\,./+*".chars() {
+        for c in "⌘⌃⌥⇧↩⌫⌦⇥⇪←→↑↓↖↘⇞⇟ AZ09`-=[];'\\,./+*ÀÖØÞßöÿĀČŁŞŽſ§€´¨˘˙˝ˇ˛".chars()
+        {
             assert_ne!(font.glyph_id(c).0, 0, "no glyph for {c:?}");
         }
     }

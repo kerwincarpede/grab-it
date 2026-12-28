@@ -15,6 +15,7 @@ const RECORDING: BarStatus = {
   maxSeconds: null,
   format: "mp4",
   microphone: null,
+  microphoneLost: false,
   system: null,
   webcam: false,
 };

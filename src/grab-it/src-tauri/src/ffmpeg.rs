@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{pixel_format::PixelFormat, rt::AppHandle};
@@ -51,7 +51,9 @@ pub const BUILDS: [Build; 4] = [LINUX_X64, LINUX_ARM64, WINDOWS_X64, WINDOWS_ARM
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_SIZE: (u32, u32) = (256, 256);
-const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+const REWRITE_BYTES_PER_SEC: u64 = 4_000_000;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
 pub fn build_for(os: &str, arch: &str) -> Option<Build> {
@@ -214,6 +216,7 @@ pub enum FfmpegError {
     NotInstalled { install: Option<&'static str> },
     Missing(PathBuf),
     NoEncoder,
+    NoSoundFilters(PathBuf),
     Encode(String),
 }
 
@@ -238,6 +241,11 @@ impl fmt::Display for FfmpegError {
                 path.display()
             ),
             Self::NoEncoder => f.write_str("ffmpeg could not encode H.264 with any encoder"),
+            Self::NoSoundFilters(path) => write!(
+                f,
+                "{} cannot add sound to a recording; Grab-it needs ffmpeg 4.4 or later",
+                path.display()
+            ),
             Self::Encode(err) => write!(f, "ffmpeg failed: {err}"),
         }
     }
@@ -505,14 +513,32 @@ pub fn choose_encoder(ffmpeg: &Path) -> Option<Encoder> {
     })
 }
 
-fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
+fn usable_encoder(ffmpeg: &Path) -> FfmpegResult<Encoder> {
+    let encoder = choose_encoder(ffmpeg).ok_or(FfmpegError::NoEncoder)?;
+    probe_sound(ffmpeg, encoder).map_err(|err| {
+        eprintln!("Grab-it: {} cannot add sound: {err}", ffmpeg.display());
+        FfmpegError::NoSoundFilters(ffmpeg.to_path_buf())
+    })?;
+    Ok(encoder)
+}
+
+fn probe_path(name: &str) -> PathBuf {
     static NEXT_PROBE: AtomicU64 = AtomicU64::new(0);
-    let output = std::env::temp_dir().join(format!(
-        "grab-it-probe-{}-{}-{}.mp4",
+    std::env::temp_dir().join(format!(
+        "grab-it-probe-{}-{}-{name}",
         std::process::id(),
         NEXT_PROBE.fetch_add(1, Ordering::Relaxed),
-        encoder.name
-    ));
+    ))
+}
+
+fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
+    let output = probe_path(&format!("{}.mp4", encoder.name));
+    let result = write_probe_video(ffmpeg, encoder, &output);
+    let _ = fs::remove_file(&output);
+    result
+}
+
+fn write_probe_video(ffmpeg: &Path, encoder: Encoder, output: &Path) -> FfmpegResult<()> {
     let input_format = encoder.pixel_format();
     let spec = VideoSpec {
         input: PROBE_SIZE,
@@ -521,18 +547,74 @@ fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
         fps: 30,
         bits_per_pixel: 0.1,
     };
+    let mut video = Video::start(ffmpeg, encoder, &spec, output)?;
+    let probe_frame = vec![0u8; input_format.frame_bytes(PROBE_SIZE.0, PROBE_SIZE.1)];
+    video.write_raw(&probe_frame)?;
+    video.finish_within(PROBE_TIMEOUT)?;
+    match fs::metadata(output) {
+        Ok(meta) if meta.len() > 0 => Ok(()),
+        _ => Err(FfmpegError::Encode("it wrote nothing".to_owned())),
+    }
+}
+
+fn probe_sound(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
+    let video = probe_path("video.mp4");
+    let wav = probe_path("sound.wav");
+    let output = probe_path("mixed.mp4");
     let result = (|| -> FfmpegResult<()> {
-        let mut video = Video::start(ffmpeg, encoder, &spec, &output)?;
-        let probe_frame = vec![0u8; input_format.frame_bytes(PROBE_SIZE.0, PROBE_SIZE.1)];
-        video.write_raw(&probe_frame)?;
-        video.finish_within(PROBE_TIMEOUT)?;
-        match fs::metadata(&output) {
-            Ok(meta) if meta.len() > 0 => Ok(()),
-            _ => Err(FfmpegError::Encode("it wrote nothing".to_owned())),
-        }
+        write_probe_video(ffmpeg, encoder, &video)?;
+        let mut sound = crate::audio::WavWriter::new(fs::File::create(&wav)?, 1, 48_000)?;
+        sound.write_silence(4_800)?;
+        sound.finish()?;
+        let track = |offset| AudioTrack {
+            wav: &wav,
+            offset,
+            microphone: false,
+        };
+        let tracks = [track(0.02), track(0.0)];
+        let duration = Duration::from_millis(100);
+        run(
+            ffmpeg,
+            mux_args(&video, &tracks, None, duration, &output),
+            PROBE_TIMEOUT,
+        )
     })();
-    let _ = fs::remove_file(&output);
+    for path in [&video, &wav, &output] {
+        let _ = fs::remove_file(path);
+    }
     result
+}
+
+const HARDWARE_MIN_SIDE: u32 = 256;
+const MIN_BITRATE: u64 = 64_000;
+
+impl Encoder {
+    fn is_software(self) -> bool {
+        [X264.name, OPENH264.name].contains(&self.name)
+    }
+
+    fn for_size(self, size: (u32, u32), software: impl FnOnce() -> Option<Self>) -> Self {
+        if self.is_software() || size.0.min(size.1) >= HARDWARE_MIN_SIDE {
+            self
+        } else {
+            software().unwrap_or(self)
+        }
+    }
+}
+
+fn software_encoder(ffmpeg: &Path) -> Option<Encoder> {
+    static FOUND: Mutex<Option<(PathBuf, Option<Encoder>)>> = Mutex::new(None);
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match &*found {
+        Some((path, encoder)) if path == ffmpeg => *encoder,
+        _ => {
+            let encoder = choose(&[X264, OPENH264], |encoder| probe(ffmpeg, encoder).is_ok());
+            *found = Some((ffmpeg.to_path_buf(), encoder));
+            encoder
+        }
+    }
 }
 
 pub const MAX_VIDEO_WIDTH: u32 = 1920;
@@ -561,9 +643,20 @@ pub struct VideoSpec {
 impl VideoSpec {
     pub fn bitrate(&self) -> u64 {
         let pixels = f64::from(self.output.0) * f64::from(self.output.1);
-        (pixels * f64::from(self.fps) * self.bits_per_pixel).round() as u64
+        ((pixels * f64::from(self.fps) * self.bits_per_pixel).round() as u64).max(MIN_BITRATE)
     }
 }
+
+const COLOUR_TAGS: [&str; 8] = [
+    "-color_range",
+    "tv",
+    "-colorspace",
+    "bt709",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+];
 
 pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
@@ -571,6 +664,7 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
         .map(OsString::from)
         .collect();
     let mut push = |arg: &str| args.push(OsString::from(arg));
+    let converted = spec.input_format != PixelFormat::Rgba;
     if encoder.vaapi {
         push("-vaapi_device");
         push(VAAPI_DEVICE);
@@ -587,15 +681,19 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     push(&format!("{}x{}", spec.input.0, spec.input.1));
     push("-framerate");
     push(&spec.fps.to_string());
+    if converted {
+        COLOUR_TAGS.into_iter().for_each(&mut push);
+    }
     for arg in ["-i", "pipe:0"] {
         push(arg);
     }
     let mut filters = Vec::new();
-    if spec.input != spec.output {
-        filters.push(format!(
-            "scale={}:{}:flags=bicubic",
-            spec.output.0, spec.output.1
-        ));
+    if spec.input != spec.output || !converted {
+        let mut scale = format!("scale={}:{}:flags=bicubic", spec.output.0, spec.output.1);
+        if !converted {
+            scale.push_str(":out_color_matrix=bt709:out_range=tv");
+        }
+        filters.push(scale);
     }
     if spec.input_format != encoder.pix_fmt || encoder.vaapi {
         filters.push(format!("format={}", encoder.pix_fmt.ffmpeg_name()));
@@ -607,6 +705,7 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
         push("-vf");
         push(&filters.join(","));
     }
+    COLOUR_TAGS.into_iter().for_each(&mut push);
     push("-c:v");
     push(encoder.name);
     if let Some(preset) = encoder.preset {
@@ -643,6 +742,7 @@ pub struct Video {
     frame_size: (u32, u32),
     input_format: PixelFormat,
     frame_bytes: usize,
+    output: PathBuf,
 }
 
 impl Video {
@@ -652,6 +752,7 @@ impl Video {
         spec: &VideoSpec,
         output: &Path,
     ) -> FfmpegResult<Self> {
+        let encoder = encoder.for_size(spec.output, || software_encoder(ffmpeg));
         let mut child = command(ffmpeg)
             .args(encode_args(encoder, spec, output))
             .stdin(Stdio::piped())
@@ -676,6 +777,7 @@ impl Video {
             frame_size: spec.input,
             input_format: spec.input_format,
             frame_bytes: spec.input_format.frame_bytes(spec.input.0, spec.input.1),
+            output: output.to_path_buf(),
         })
     }
 
@@ -711,44 +813,33 @@ impl Video {
             return Err(FfmpegError::Encode("the video is finished".to_owned()));
         };
         if let Err(err) = stdin.write_all(bytes) {
-            let said = self.close(PROBE_TIMEOUT, || false).err();
+            let said = self.close(Limit::Total(PROBE_TIMEOUT), || false).err();
             return Err(said.unwrap_or_else(|| FfmpegError::Encode(err.to_string())));
         }
         Ok(())
     }
 
     pub fn finish(self) -> FfmpegResult<()> {
-        self.finish_within(FINISH_TIMEOUT)
+        self.finish_cancellable(|| false)
     }
 
     pub(crate) fn finish_cancellable(mut self, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
-        self.close(FINISH_TIMEOUT, cancelled)
+        self.close(Limit::Stalled, cancelled)
     }
 
     fn finish_within(mut self, timeout: Duration) -> FfmpegResult<()> {
-        self.close(timeout, || false)
+        self.close(Limit::Total(timeout), || false)
     }
 
-    fn close(&mut self, timeout: Duration, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
+    fn close(&mut self, limit: Limit, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
         drop(self.stdin.take());
-        let status = wait_for_unless(&mut self.child, timeout, &cancelled);
+        let status = limit.wait(&mut self.child, &self.output, &cancelled);
         let said = self
             .stderr
             .take()
             .and_then(|reader| reader.join().ok())
             .unwrap_or_default();
-        match status {
-            Some(status) if status.success() => Ok(()),
-            Some(status) => Err(FfmpegError::Encode(match last_line(&said) {
-                Some(line) => line.to_owned(),
-                None => format!("it exited with {status}"),
-            })),
-            None if cancelled() => Err(FfmpegError::Encode("cancelled".into())),
-            None => Err(FfmpegError::Encode(format!(
-                "it did not finish within {} seconds",
-                timeout.as_secs()
-            ))),
-        }
+        outcome(status, &said, limit, cancelled)
     }
 }
 
@@ -763,7 +854,7 @@ impl Drop for Video {
 }
 
 pub(crate) const AUDIO_BITRATE: &str = "160k";
-const MUXING_SUFFIX: &str = ".muxing.mp4";
+pub(crate) const MUXING_SUFFIX: &str = ".muxing.mp4";
 
 #[derive(Debug, Clone, Copy)]
 pub struct AudioTrack<'a> {
@@ -898,10 +989,10 @@ pub fn add_audio(
     duration: Duration,
 ) -> FfmpegResult<()> {
     let output = crate::capture::sidecar_path(video, MUXING_SUFFIX);
-    let result = run(
+    let result = run_writing(
         ffmpeg,
         mux_args(video, tracks, noise_model, duration, &output),
-        FINISH_TIMEOUT,
+        &output,
     )
     .and_then(|()| fs::rename(&output, video).map_err(FfmpegError::from));
     if result.is_err() {
@@ -945,7 +1036,7 @@ pub fn write_sound(
     duration: Duration,
     output: &Path,
 ) -> FfmpegResult<()> {
-    let result = run(ffmpeg, sound_args(tracks, duration, output), FINISH_TIMEOUT);
+    let result = run_writing(ffmpeg, sound_args(tracks, duration, output), output);
     if result.is_err() {
         let _ = fs::remove_file(output);
     }
@@ -960,6 +1051,26 @@ pub(crate) fn run_cancellable(
     ffmpeg: &Path,
     args: Vec<OsString>,
     timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> FfmpegResult<()> {
+    run_limited(
+        ffmpeg,
+        args,
+        Limit::Total(timeout),
+        Path::new(""),
+        cancelled,
+    )
+}
+
+fn run_writing(ffmpeg: &Path, args: Vec<OsString>, output: &Path) -> FfmpegResult<()> {
+    run_limited(ffmpeg, args, Limit::Stalled, output, || false)
+}
+
+fn run_limited(
+    ffmpeg: &Path,
+    args: Vec<OsString>,
+    limit: Limit,
+    output: &Path,
     cancelled: impl Fn() -> bool,
 ) -> FfmpegResult<()> {
     let mut child = command(ffmpeg)
@@ -978,21 +1089,113 @@ pub(crate) fn run_cancellable(
             text
         })
     });
-    let status = wait_for_unless(&mut child, timeout, &cancelled);
+    let status = limit.wait(&mut child, output, &cancelled);
     let said = stderr
         .and_then(|reader| reader.join().ok())
         .unwrap_or_default();
+    outcome(status, &said, limit, cancelled)
+}
+
+fn outcome(
+    status: Option<ExitStatus>,
+    said: &str,
+    limit: Limit,
+    cancelled: impl Fn() -> bool,
+) -> FfmpegResult<()> {
     match status {
         Some(status) if status.success() => Ok(()),
-        Some(status) => Err(FfmpegError::Encode(match last_line(&said) {
+        Some(status) => Err(FfmpegError::Encode(match last_line(said) {
             Some(line) => line.to_owned(),
             None => format!("it exited with {status}"),
         })),
         None if cancelled() => Err(FfmpegError::Encode("cancelled".into())),
-        None => Err(FfmpegError::Encode(format!(
-            "it did not finish within {} seconds",
-            timeout.as_secs()
-        ))),
+        None => Err(FfmpegError::Encode(limit.exceeded())),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Limit {
+    Total(Duration),
+    Stalled,
+}
+
+impl Limit {
+    fn wait(
+        self,
+        child: &mut Child,
+        output: &Path,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<ExitStatus> {
+        match self {
+            Self::Total(timeout) => wait_for_unless(child, timeout, cancelled),
+            Self::Stalled => {
+                let mut progress = FileProgress::new(Instant::now(), STALL_TIMEOUT);
+                let mut look_at = Instant::now();
+                wait_until(child, || {
+                    if cancelled() {
+                        return true;
+                    }
+                    let now = Instant::now();
+                    if now < look_at {
+                        return false;
+                    }
+                    look_at = now + PROGRESS_INTERVAL;
+                    progress.stalled(FileState::of(&[output]), now)
+                })
+            }
+        }
+    }
+
+    fn exceeded(self) -> String {
+        match self {
+            Self::Total(timeout) => {
+                format!("it did not finish within {} seconds", timeout.as_secs())
+            }
+            Self::Stalled => "it stopped making progress".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FileState {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileState {
+    pub(crate) fn of(paths: &[&Path]) -> Self {
+        paths
+            .iter()
+            .filter_map(|path| fs::metadata(path).ok())
+            .fold(Self::default(), |state, meta| Self {
+                len: state.len + meta.len(),
+                modified: state.modified.max(meta.modified().ok()),
+            })
+    }
+}
+
+pub(crate) struct FileProgress {
+    patience: Duration,
+    last: FileState,
+    changed_at: Instant,
+}
+
+impl FileProgress {
+    pub(crate) fn new(now: Instant, patience: Duration) -> Self {
+        Self {
+            patience,
+            last: FileState::default(),
+            changed_at: now,
+        }
+    }
+
+    pub(crate) fn stalled(&mut self, state: FileState, now: Instant) -> bool {
+        if state != self.last {
+            self.last = state;
+            self.changed_at = now;
+        }
+        let allowed = self.patience + Duration::from_secs(state.len / REWRITE_BYTES_PER_SEC);
+        now.saturating_duration_since(self.changed_at) >= allowed
     }
 }
 
@@ -1010,12 +1213,14 @@ pub(crate) fn wait_for_unless(
     cancelled: impl Fn() -> bool,
 ) -> Option<ExitStatus> {
     let deadline = Instant::now() + timeout;
+    wait_until(child, || cancelled() || Instant::now() >= deadline)
+}
+
+fn wait_until(child: &mut Child, mut give_up: impl FnMut() -> bool) -> Option<ExitStatus> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if !cancelled() && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(20))
-            }
+            Ok(None) if !give_up() => thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1291,7 +1496,7 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
             if !path.is_file() {
                 return Err(FfmpegError::Missing(path));
             }
-            let encoder = choose_encoder(&path).ok_or(FfmpegError::NoEncoder)?;
+            let encoder = usable_encoder(&path)?;
             return Ok(Ready { path, encoder });
         }
         Source::Search {
@@ -1301,24 +1506,24 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
         } => (found, download, install),
     };
     let installed = installed_path(&app.state::<FfmpegState>().app_data);
+    let mut unusable = None;
     for path in &found {
         set_status(app, FfmpegStatus::Checking);
-        if let Some(encoder) = choose_encoder(path) {
-            return Ok(Ready {
-                path: path.clone(),
-                encoder,
-            });
+        match usable_encoder(path) {
+            Ok(encoder) => {
+                return Ok(Ready {
+                    path: path.clone(),
+                    encoder,
+                });
+            }
+            Err(err) => unusable = Some(err),
         }
         if *path == installed {
             let _ = fs::remove_file(path);
         }
     }
     let Some(Download { build, to }) = download_to else {
-        return Err(if found.is_empty() {
-            FfmpegError::NotInstalled { install }
-        } else {
-            FfmpegError::NoEncoder
-        });
+        return Err(unusable.unwrap_or(FfmpegError::NotInstalled { install }));
     };
     set_status(
         app,
@@ -1338,7 +1543,7 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
         }
     })?;
     set_status(app, FfmpegStatus::Checking);
-    let encoder = choose_encoder(&to).ok_or(FfmpegError::NoEncoder)?;
+    let encoder = usable_encoder(&to)?;
     Ok(Ready { path: to, encoder })
 }
 
@@ -1695,7 +1900,10 @@ At least one output file must be specified";
             "{joined}"
         );
         assert!(
-            joined.contains("-vf scale=1920:1080:flags=bicubic,format=yuv420p"),
+            joined.contains(
+                "-vf scale=1920:1080:flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p \
+                 -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v"
+            ),
             "{joined}"
         );
         assert!(
@@ -1717,7 +1925,8 @@ At least one output file must be specified";
         for encoder in [X264, OPENH264, VIDEOTOOLBOX, NVENC, AMF, MEDIA_FOUNDATION] {
             let cmd = join(encode_args(encoder, &yuv_spec, Path::new("clip.mp4")));
             assert!(
-                cmd.contains("-f rawvideo -pix_fmt yuv420p -s 1920x1080 -framerate 60 -i pipe:0"),
+                cmd.contains("-f rawvideo -pix_fmt yuv420p -s 1920x1080 -framerate 60 \
+                    -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -i pipe:0"),
                 "{cmd}"
             );
             assert!(
@@ -1733,7 +1942,10 @@ At least one output file must be specified";
         };
         let qsv = join(encode_args(QSV, &nv12_spec, Path::new("clip.mp4")));
         assert!(
-            qsv.contains("-f rawvideo -pix_fmt nv12 -s 1920x1080 -framerate 60 -i pipe:0"),
+            qsv.contains(
+                "-f rawvideo -pix_fmt nv12 -s 1920x1080 -framerate 60 \
+                -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -i pipe:0"
+            ),
             "{qsv}"
         );
         assert!(!qsv.contains("-vf"), "{qsv}");
@@ -1744,7 +1956,7 @@ At least one output file must be specified";
             "{vaapi}"
         );
         assert!(
-            vaapi.contains("-vf format=nv12,hwupload -c:v h264_vaapi"),
+            vaapi.contains("-vf format=nv12,hwupload -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v h264_vaapi"),
             "{vaapi}"
         );
 
@@ -2014,6 +2226,11 @@ At least one output file must be specified";
         assert_eq!(spec(0.05).bitrate(), 1_382_400);
         assert_eq!(spec(0.1).bitrate(), 2_764_800);
         assert_eq!(spec(0.2).bitrate(), 5_529_600);
+        let tiny = VideoSpec {
+            output: (24, 24),
+            ..spec(0.05)
+        };
+        assert_eq!(tiny.bitrate(), MIN_BITRATE);
     }
 
     #[test]
@@ -2318,54 +2535,179 @@ At least one output file must be specified";
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let target_rgb = [220u8, 70, 40];
-        let mut bgra_data = Vec::with_capacity(640 * 360 * 4);
-        for _ in 0..640 * 360 {
-            bgra_data.extend_from_slice(&[target_rgb[2], target_rgb[1], target_rgb[0], 255]);
+        for target_rgb in [[220u8, 70, 40], [0, 255, 0], [255, 0, 0]] {
+            let [red, green, blue] = target_rgb;
+            let bgra_frame = crate::pixel_format::NativeFrame::from_raw(
+                640,
+                360,
+                crate::pixel_format::ColorOrder::Bgra,
+                [blue, green, red, 255].repeat(640 * 360),
+            )
+            .unwrap();
+            for input_format in [PixelFormat::Yuv420p, PixelFormat::Nv12, PixelFormat::Rgba] {
+                let name = input_format.ffmpeg_name();
+                let output = dir.path().join(format!("{name}.mp4"));
+                let out_size = (320, 180);
+                let mut frame_bytes = Vec::new();
+                if input_format == PixelFormat::Rgba {
+                    frame_bytes = [red, green, blue, 255].repeat(320 * 180);
+                } else {
+                    crate::pixel_format::FrameConverter::new((640, 360), out_size, input_format)
+                        .convert(&bgra_frame, &mut frame_bytes);
+                }
+                let spec = VideoSpec {
+                    input: out_size,
+                    input_format,
+                    output: out_size,
+                    fps: 30,
+                    bits_per_pixel: 0.2,
+                };
+                let mut video = Video::start(&ffmpeg_path, encoder, &spec, &output).unwrap();
+                for _ in 0..6 {
+                    video.write_raw(&frame_bytes).unwrap();
+                }
+                video.finish().unwrap();
+
+                let said = command(&ffmpeg_path)
+                    .arg("-i")
+                    .arg(&output)
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&said.stderr).into_owned();
+                assert!(said.contains("(tv, bt709"), "{name}: {said}");
+                let decoded = video_frame(&ffmpeg_path, &output, 0, out_size.0)
+                    .unwrap()
+                    .into_rgba8();
+                assert_eq!(decoded.dimensions(), out_size);
+                let pixel = decoded.get_pixel(160, 90).0;
+                for c in 0..3 {
+                    assert!(
+                        pixel[c].abs_diff(target_rgb[c]) <= 6,
+                        "{name} decoded {pixel:?} vs expected {target_rgb:?}"
+                    );
+                }
+            }
         }
-        let bgra_frame = crate::pixel_format::NativeFrame::from_raw(
-            640,
-            360,
-            crate::pixel_format::ColorOrder::Bgra,
-            bgra_data,
+    }
+
+    #[test]
+    fn a_small_area_uses_a_software_encoder_because_hardware_refuses_it() {
+        for size in [(120, 800), (800, 120)] {
+            assert_eq!(NVENC.for_size(size, || Some(X264)), X264);
+            assert_eq!(NVENC.for_size(size, || None), NVENC);
+        }
+        assert_eq!(NVENC.for_size((256, 256), || panic!("not needed")), NVENC);
+        assert_eq!(
+            OPENH264.for_size((24, 24), || panic!("not needed")),
+            OPENH264
+        );
+    }
+
+    #[test]
+    fn a_tiny_area_is_recorded_at_low_quality() {
+        let Some((path, encoder)) = find_in(
+            &system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            executable_name(),
         )
-        .unwrap();
-
-        for input_format in [PixelFormat::Yuv420p, PixelFormat::Nv12] {
-            let output = dir
-                .path()
-                .join(format!("{}.mp4", input_format.ffmpeg_name()));
-            let out_size = (320, 180);
-            let mut conv =
-                crate::pixel_format::FrameConverter::new((640, 360), out_size, input_format);
-            let mut frame_bytes = Vec::new();
-            conv.convert(&bgra_frame, &mut frame_bytes);
-            let spec = VideoSpec {
-                input: out_size,
-                input_format,
-                output: out_size,
-                fps: 30,
-                bits_per_pixel: 0.2,
-            };
-            let mut video = Video::start(&ffmpeg_path, encoder, &spec, &output).unwrap();
-            for _ in 0..6 {
-                video.write_raw(&frame_bytes).unwrap();
-            }
-            video.finish().unwrap();
-
-            let decoded = video_frame(&ffmpeg_path, &output, 0, out_size.0)
-                .unwrap()
-                .into_rgba8();
-            assert_eq!(decoded.dimensions(), out_size);
-            let pixel = decoded.get_pixel(160, 90).0;
-            for c in 0..3 {
-                assert!(
-                    pixel[c].abs_diff(target_rgb[c]) <= 12,
-                    "{} decoded {pixel:?} vs expected {target_rgb:?}",
-                    input_format.ffmpeg_name()
-                );
-            }
+        .into_iter()
+        .find_map(|path| software_encoder(&path).map(|encoder| (path, encoder))) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("tiny.mp4");
+        let spec = VideoSpec {
+            input: (24, 24),
+            input_format: PixelFormat::Yuv420p,
+            output: (24, 24),
+            fps: 30,
+            bits_per_pixel: 0.05,
+        };
+        let mut video = Video::start(&path, encoder, &spec, &output).unwrap();
+        for _ in 0..3 {
+            video
+                .write_raw(&vec![128; spec.input_format.frame_bytes(24, 24)])
+                .unwrap();
         }
+        video.finish().unwrap();
+        assert_eq!(probe_file(&path, &output).size, Some((24, 24)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_without_the_sound_filters_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(real) = find_in(
+            &system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            executable_name(),
+        )
+        .into_iter()
+        .find(|path| choose_encoder(path).is_some()) else {
+            return;
+        };
+        assert!(usable_encoder(&real).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        for missing in ["normalize=0", ":all=1"] {
+            let old = dir.path().join("ffmpeg");
+            fs::write(
+                &old,
+                format!(
+                    "#!/bin/sh\ncase \"$*\" in *{missing}*) echo 'Option not found' >&2; exit 1;; esac\nexec '{}' \"$@\"\n",
+                    real.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(choose_encoder(&old).is_some());
+            let refused = usable_encoder(&old).unwrap_err();
+            assert!(refused.to_string().contains("4.4 or later"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_long_save_goes_on_while_its_file_changes_and_ends_once_it_stalls() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let written = |len, secs| FileState {
+            len,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+        };
+        let mut progress = FileProgress::new(start, STALL_TIMEOUT);
+        for step in 1..100 {
+            assert!(!progress.stalled(written(step * 1000, step), at(step * 50)));
+        }
+        assert!(
+            !progress.stalled(written(99_000, 500), at(5_000)),
+            "rewriting a file in place is progress"
+        );
+        assert!(!progress.stalled(written(99_000, 500), at(5_059)));
+        assert!(progress.stalled(written(99_000, 500), at(5_060)));
+    }
+
+    #[test]
+    fn a_big_file_may_take_longer_to_rewrite_without_a_sign_of_progress() {
+        let start = Instant::now();
+        let big = FileState {
+            len: 5_000_000_000,
+            modified: None,
+        };
+        let mut progress = FileProgress::new(start, STALL_TIMEOUT);
+        assert!(!progress.stalled(big, start));
+        assert!(!progress.stalled(big, start + Duration::from_secs(600)));
+        assert!(progress.stalled(big, start + Duration::from_secs(1310)));
+    }
+
+    #[test]
+    fn a_file_that_never_appears_counts_as_stalled() {
+        let start = Instant::now();
+        let mut progress = FileProgress::new(start, STALL_TIMEOUT);
+        let missing = FileState::of(&[Path::new("/no/such/file.mp4")]);
+        assert!(!progress.stalled(missing, start + Duration::from_secs(59)));
+        assert!(progress.stalled(missing, start + Duration::from_secs(60)));
     }
 
     #[test]

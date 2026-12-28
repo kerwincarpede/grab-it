@@ -74,6 +74,12 @@ export async function openCamera(camera: string | null): Promise<MediaStream> {
   }
 }
 
+export function reopenCamera(camera: string | null): Promise<MediaStream> {
+  return navigator.mediaDevices.getUserMedia(cameraConstraints(camera));
+}
+
+export const CAMERA_DISCONNECTED = "Camera disconnected";
+
 export function cameraProblem(err: unknown): string {
   const name = typeof err === "object" && err !== null && "name" in err ? String(err.name) : "";
   switch (name) {

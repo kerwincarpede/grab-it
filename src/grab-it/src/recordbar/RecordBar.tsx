@@ -180,6 +180,7 @@ function Menu({ status, onDone }: MenuProps) {
   return (
     <div className="recordbar-menu" role="menu" aria-label="Recording options">
       {status.microphone !== null &&
+        !status.microphoneLost &&
         toggle("Microphone", !status.microphone, <MicIcon size={15} />, () => muteInput("microphone", !status.microphone))}
       {status.system !== null &&
         toggle("System sound", !status.system, <SpeakerIcon size={15} />, () => muteInput("system", !status.system))}
@@ -223,7 +224,8 @@ function RecordBar({ status: given }: RecordBarProps) {
   const phase = status?.phase ?? null;
   const paused = status?.pausedAt !== null && status?.pausedAt !== undefined;
   const now = useNow(phase === "recording" || phase === "countdown", TICK_MS);
-  const micOn = status?.microphone === false;
+  const micLost = status?.microphoneLost === true;
+  const micOn = status?.microphone === false && !micLost;
   const menuOpen = menuChosen && phase !== "saving";
   const level = useLevel(micOn && phase === "recording" && !paused);
   const left = status?.phase === "countdown" ? countdownLeft(status, now) : 0;
@@ -345,12 +347,13 @@ function RecordBar({ status: given }: RecordBarProps) {
               ))}
             </span>
             <Tool
-              label={status.microphone ? "Turn the microphone on" : "Mute the microphone"}
-              className={status.microphone ? "recordbar-off" : undefined}
-              pressed={status.microphone}
+              label={micLost ? "Microphone disconnected" : status.microphone ? "Turn the microphone on" : "Mute the microphone"}
+              className={micOn ? undefined : "recordbar-off"}
+              pressed={micLost ? undefined : status.microphone}
+              disabled={micLost}
               onClick={() => run(() => muteInput("microphone", !status.microphone))}
             >
-              {status.microphone ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
+              {micOn ? <MicIcon size={16} /> : <MicOffIcon size={16} />}
             </Tool>
           </>
         )}

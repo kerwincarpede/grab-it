@@ -377,6 +377,7 @@ pub fn start(app: &AppHandle, save_folder: PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("grab-it-cleanup".into())
         .spawn(move || {
+            crate::library::remove_unfinished(&save_folder, std::time::SystemTime::now());
             crate::library::rescan_now(&app, &save_folder);
             let mut last = now_ms();
             clean_up_automatically(&app);
