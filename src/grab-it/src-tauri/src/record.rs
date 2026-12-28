@@ -1302,6 +1302,7 @@ fn record_mp4(
         });
         match prepared {
             Ok(track) => captured.push(track),
+            overlays.skip_input();
             Err(err) => {
                 eprintln!("Grab-it: the recording is without {what}: {err}");
                 failed.push((what, err));
@@ -1505,6 +1506,7 @@ fn grab(source: &mut dyn FrameSource, overlays: &mut Overlays) -> Result<RgbaIma
         pointer,
     } = source.grab()?;
     overlays.apply(&mut cropped, pointer, Instant::now());
+            overlays.skip_input();
     let size = frame_size(cropped.dimensions());
     Ok(if size == cropped.dimensions() {
         cropped

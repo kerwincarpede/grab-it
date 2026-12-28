@@ -140,6 +140,12 @@ impl Overlays {
         )
     }
 
+    pub fn skip_input(&mut self) {
+        if let Some(input) = &self.input {
+            input.take();
+        }
+    }
+
     pub fn may_draw(&self) -> bool {
         !self.rings.is_empty()
             || self.label.is_some()
@@ -559,6 +565,25 @@ mod tests {
 
     fn changed(frame: &RgbaImage) -> usize {
         frame.pixels().filter(|pixel| **pixel != BLACK).count()
+    }
+
+    #[test]
+    fn keys_and_clicks_from_a_pause_are_not_drawn_after_it() {
+        use rdev::{Button, EventType, Key};
+        let now = Instant::now();
+        let mut overlays = Overlays {
+            input: Some(input::Capture::with_events(&[
+                EventType::KeyPress(Key::KeyA),
+                EventType::ButtonPress(Button::Left),
+            ])),
+            ..Overlays::none()
+        };
+        assert!(overlays.may_draw());
+        overlays.skip_input();
+        assert!(!overlays.may_draw());
+        let mut frame = black(200, 120);
+        overlays.apply(&mut frame, Some((50, 50)), now);
+        assert_eq!(changed(&frame), 0);
     }
 
     #[test]

@@ -304,6 +304,16 @@ impl Capture {
         Ok(Self(()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_events(events: &[EventType]) -> Self {
+        let mut collector = Collector::new(true, true, KeyStyle::current());
+        for event in events {
+            collector.add(event, Instant::now(), false);
+        }
+        *lock(&SINK) = Some(collector);
+        Self(())
+    }
+
     pub fn take(&self) -> Vec<InputEvent> {
         lock(&SINK)
             .as_mut()
