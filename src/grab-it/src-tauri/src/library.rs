@@ -978,18 +978,15 @@ impl Library {
             .map(PathBuf::from))
     }
 
-    pub fn newest_image(&self) -> LibraryResult<Option<PathBuf>> {
+    fn image_paths(&self) -> LibraryResult<Vec<PathBuf>> {
         let mut stmt = self.conn.prepare(
             "SELECT path FROM shots WHERE missing = 0 AND kind = 'image'
              ORDER BY captured_at DESC, id DESC",
         )?;
-        for path in stmt.query_map([], |row| row.get::<_, String>(0))? {
-            let path = PathBuf::from(path?);
-            if path.is_file() {
-                return Ok(Some(path));
-            }
-        }
-        Ok(None)
+        let paths = stmt
+            .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?
+            .collect::<Result<_, _>>()?;
+        Ok(paths)
     }
 
     pub fn pending_ocr_count(&self) -> LibraryResult<u32> {
@@ -2569,6 +2566,18 @@ impl LibraryState {
     ) -> LibraryResult<Shot> {
         let prepared = prepare_capture_from_image(png, image, meta, bytes)?;
         self.lock().insert(&prepared)
+    }
+
+    pub fn newest_image(&self) -> LibraryResult<Option<PathBuf>> {
+        let paths = self.lock().image_paths()?;
+        let mut folders: HashMap<PathBuf, bool> = HashMap::new();
+        Ok(paths.into_iter().find(|path| {
+            path.parent().is_some_and(|folder| {
+                *folders
+                    .entry(folder.to_owned())
+                    .or_insert_with(|| folder.is_dir())
+            }) && path.is_file()
+        }))
     }
 
     pub fn handed_out(&self, id: i64) {
@@ -4550,6 +4559,18 @@ mod tests {
             }
         );
         assert!(shot.thumb_path.is_file());
+    }
+
+    #[test]
+    fn the_newest_image_is_the_newest_one_still_there() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        assert_eq!(state.newest_image().unwrap(), None);
+        let older = state.add_capture(&shoot(dir.path(), 1, (4, 4))).unwrap();
+        let newer = state.add_capture(&shoot(dir.path(), 2, (4, 4))).unwrap();
+        assert_eq!(state.newest_image().unwrap(), Some(newer.path.clone()));
+        fs::remove_file(&newer.path).unwrap();
+        assert_eq!(state.newest_image().unwrap(), Some(older.path));
     }
 
     #[test]
