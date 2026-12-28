@@ -233,6 +233,55 @@ pub fn crop_rows_raw(
     Some((rect.width, rect.height, out))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+enum Rotation {
+    None,
+    Quarter,
+    Half,
+    ThreeQuarters,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn crop_rotated(
+    raw: &[u8],
+    (width, height): (u32, u32),
+    pitch: usize,
+    rect: Rect,
+    rotation: Rotation,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use rayon::prelude::*;
+
+    let desktop = match rotation {
+        Rotation::None => return crop_rows_raw(raw, width, height, pitch, rect),
+        Rotation::Half => (width, height),
+        Rotation::Quarter | Rotation::ThreeQuarters => (height, width),
+    };
+    let rect = crate::capture::clip_rect(rect, desktop)?;
+    raw.get(..pitch.checked_mul(height as usize)?)?;
+    let (last_x, last_y) = (width as usize - 1, height as usize - 1);
+    let (left, top) = (rect.x as usize, rect.y as usize);
+    let row_bytes = rect.width as usize * 4;
+    let mut out = vec![0u8; row_bytes * rect.height as usize];
+    out.par_chunks_mut(row_bytes)
+        .enumerate()
+        .for_each(|(row, pixels)| {
+            let y = top + row;
+            for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = left + column;
+                let (from_x, from_y) = match rotation {
+                    Rotation::None => (x, y),
+                    Rotation::Quarter => (y, last_y - x),
+                    Rotation::Half => (last_x - x, last_y - y),
+                    Rotation::ThreeQuarters => (last_x - y, x),
+                };
+                let at = from_y * pitch + from_x * 4;
+                pixel.copy_from_slice(&raw[at..at + 4]);
+            }
+        });
+    Some((rect.width, rect.height, out))
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn crop_rows(
     raw: &[u8],
@@ -618,6 +667,8 @@ mod win {
                 Dxgi::{
                     Common::{
                         DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+                        DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
+                        DXGI_MODE_ROTATION_ROTATE270,
                     },
                     CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
                     DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter, IDXGIDevice, IDXGIFactory1,
@@ -629,7 +680,7 @@ mod win {
         core::Interface,
     };
 
-    use super::{FrameSource, Grabbed, NativeGrab, RegionSource, crop_rows_raw};
+    use super::{FrameSource, Grabbed, NativeGrab, RegionSource, Rotation, crop_rotated};
     use crate::{
         capture::Rect,
         pixel_format::{ColorOrder, NativeFrame},
@@ -722,6 +773,7 @@ mod win {
         source_texture: &ID3D11Texture2D,
         staging: &mut Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>,
         rect: Rect,
+        rotation: Rotation,
     ) -> Result<Option<NativeFrame>, String> {
         unsafe {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -768,7 +820,7 @@ mod win {
             let pitch = mapped.RowPitch as usize;
             let raw =
                 slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * desc.Height as usize);
-            let cropped = crop_rows_raw(raw, desc.Width, desc.Height, pitch, rect)
+            let cropped = crop_rotated(raw, (desc.Width, desc.Height), pitch, rect, rotation)
                 .and_then(|(w, h, data)| NativeFrame::from_raw(w, h, ColorOrder::Bgra, data));
             d3d_context.Unmap(Some(&dst_res), 0);
             Ok(cropped)
@@ -818,6 +870,12 @@ mod win {
                         }
                     };
                     let _ = ready.send(Ok(()));
+                    let rotation = match unsafe { duplication.GetDesc() }.Rotation {
+                        DXGI_MODE_ROTATION_ROTATE90 => Rotation::Quarter,
+                        DXGI_MODE_ROTATION_ROTATE180 => Rotation::Half,
+                        DXGI_MODE_ROTATION_ROTATE270 => Rotation::ThreeQuarters,
+                        _ => Rotation::None,
+                    };
 
                     let mut staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)> = None;
                     let mut generation: u64 = 0;
@@ -849,6 +907,7 @@ mod win {
                                                 &tex,
                                                 &mut staging,
                                                 rect,
+                                                rotation,
                                             )
                                         })
                                 } else {
@@ -1340,6 +1399,55 @@ mod tests {
             source: Box::new(Blind),
             reopen,
             interruption: None,
+        }
+    }
+
+    #[test]
+    fn a_rotated_monitor_is_cropped_the_way_it_is_seen() {
+        const WIDTH: usize = 3;
+        const HEIGHT: usize = 4;
+        const PITCH: usize = WIDTH * 4 + 8;
+        let seen = |x: usize, y: usize| [x as u8, y as u8, 9, 255];
+        for (rotation, (tex_w, tex_h)) in [
+            (Rotation::None, (WIDTH, HEIGHT)),
+            (Rotation::Quarter, (HEIGHT, WIDTH)),
+            (Rotation::Half, (WIDTH, HEIGHT)),
+            (Rotation::ThreeQuarters, (HEIGHT, WIDTH)),
+        ] {
+            let pitch = PITCH + 4;
+            let mut raw = vec![0u8; pitch * tex_h];
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let (tex_x, tex_y) = match rotation {
+                        Rotation::None => (x, y),
+                        Rotation::Quarter => (y, WIDTH - 1 - x),
+                        Rotation::Half => (WIDTH - 1 - x, HEIGHT - 1 - y),
+                        Rotation::ThreeQuarters => (HEIGHT - 1 - y, x),
+                    };
+                    let at = tex_y * pitch + tex_x * 4;
+                    raw[at..at + 4].copy_from_slice(&seen(x, y));
+                }
+            }
+            let crop = |x, y, width, height| {
+                let rect = Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                crop_rotated(&raw, (tex_w as u32, tex_h as u32), pitch, rect, rotation).unwrap()
+            };
+            let (width, height, whole) = crop(0, 0, WIDTH as u32, HEIGHT as u32);
+            assert_eq!(
+                (width, height),
+                (WIDTH as u32, HEIGHT as u32),
+                "{rotation:?}"
+            );
+            for (at, pixel) in whole.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!(*pixel, seen(at % WIDTH, at / WIDTH), "{rotation:?}");
+            }
+            let (_, _, part) = crop(1, 2, 2, 1);
+            assert_eq!(part, [seen(1, 2), seen(2, 2)].concat(), "{rotation:?}");
         }
     }
 

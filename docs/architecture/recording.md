@@ -115,6 +115,7 @@ Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the 
 
 - Duplication sends a frame only when the screen changes. The newest frame is reused until then, and GDI stands in until the first arrives.
 - GDI also takes over when duplication is lost (a full-screen app, a UAC prompt, the lock screen) or sends anything but 8-bit BGRA. Over Remote Desktop, duplication may not open at all.
+- Duplication hands over a rotated monitor unrotated, so `crop_rotated` turns the pixels to the way the monitor is seen.
 - A duplication that opens after `OPEN_TIMEOUT` is told to close at once, or it would hold the output until the app quits.
 - The pointer is drawn with `DrawIconEx`, which gets inverting pointers such as the I-beam right.
 
