@@ -355,7 +355,7 @@ describe("SettingsWindow", () => {
     await settle();
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
-      "Grab-it on your Mac",
+      "Grab-it on this computer",
       "When a capture is done",
       "Toolbar",
       "New captures",

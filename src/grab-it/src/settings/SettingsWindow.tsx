@@ -699,7 +699,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
       {showsMac && (
         <section aria-labelledby="mac-heading">
           <h2 className="group-heading" id="mac-heading">
-            Grab-it on your Mac
+            {hasDock() ? "Grab-it on your Mac" : "Grab-it on this computer"}
           </h2>
           <div className="group">
             {hasDock() && (
