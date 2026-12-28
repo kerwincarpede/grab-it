@@ -165,6 +165,11 @@ function HotkeysPage({ onClose }: { onClose?: () => void }) {
     openTarget(target).catch((err: unknown) => setError(typeof err === "string" ? err : "Something went wrong."));
   }
 
+  function captureRegion() {
+    setError(null);
+    startCapture("region").catch((err: unknown) => setError(typeof err === "string" ? err : "Something went wrong."));
+  }
+
   const tips = [...TIPS, claudeDescribes ? CLAUDE_TIP : AI_TIP];
   return (
     <main className={onClose ? "welcome in-dialog" : "window welcome"}>
@@ -248,7 +253,7 @@ function HotkeysPage({ onClose }: { onClose?: () => void }) {
         <button type="button" className="link-button dialog-foot-note" onClick={() => open("settings")}>
           Open Settings
         </button>
-        <button type="button" className="btn" onClick={() => open("region")}>
+        <button type="button" className="btn" onClick={captureRegion}>
           Capture a region now
         </button>
         {onClose ? (

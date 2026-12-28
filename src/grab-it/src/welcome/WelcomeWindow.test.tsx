@@ -189,7 +189,6 @@ describe("WelcomeWindow", () => {
   });
 
   it.each([
-    ["Capture a region now", "region"],
     ["Open Settings", "settings"],
     ["Open the Library", "library"],
   ])("%s opens %s", async (name, target) => {
@@ -197,6 +196,19 @@ describe("WelcomeWindow", () => {
     render(<WelcomeWindow />);
     await userEvent.click(await screen.findByRole("button", { name }));
     await waitFor(() => expect(calls).toContainEqual({ cmd: "open_target", payload: { target } }));
+  });
+
+  it("starts a region capture the way the Library does, so that its window is hidden first", async () => {
+    const calls = mockBackend();
+    render(<WelcomeWindow />);
+    await userEvent.click(await screen.findByRole("button", { name: "Capture a region now" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        cmd: "hub_capture",
+        payload: { kind: "region", delaySeconds: null, monitor: null },
+      }),
+    );
+    expect(commands(calls)).not.toContain("open_target");
   });
 
   it("says so when something cannot be opened", async () => {
