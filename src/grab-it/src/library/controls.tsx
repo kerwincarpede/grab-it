@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { isComposing } from "../app/composing";
 import { DATE_PRESETS, dateFilterLabel, parseTags } from "./api";
 import { CalendarIcon, CheckIcon, ChevronIcon, CloseIcon } from "./icons";
 import { tagStyle } from "./tagColor";
@@ -59,6 +60,7 @@ export function ChipSelect({ label, icon, allLabel, value, options, format = asI
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (isComposing(event.nativeEvent)) return;
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -335,6 +337,7 @@ export function TagEditor({ tags, onChange, aiTags = [], onRemoveAiTag }: TagEdi
           else setDraft(text);
         }}
         onKeyDown={(event) => {
+          if (isComposing(event.nativeEvent)) return;
           if (event.key === "Enter") {
             event.preventDefault();
             commit();

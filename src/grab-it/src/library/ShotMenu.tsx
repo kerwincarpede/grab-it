@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { isComposing } from "../app/composing";
 import { formatBytes, formatElapsed } from "../quick/api";
 import { isRecording, itemCount, parseTags, splitFileName, type Shot } from "./api";
 import {
@@ -534,6 +535,10 @@ export function ShotMenu({
   }
 
   function onKeyDown(event: globalThis.KeyboardEvent) {
+    if (isComposing(event)) {
+      event.stopPropagation();
+      return;
+    }
     if (renaming) {
       if (event.key === "Enter" || event.key === "Escape") {
         event.preventDefault();

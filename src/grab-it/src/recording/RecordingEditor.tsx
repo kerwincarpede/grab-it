@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
 import "./recording.css";
+import { isComposing } from "../app/composing";
 import { NoiseIcon } from "../app/icons";
 import { MAX_BACKDROP_PRESETS } from "../settings/api";
 import { chooseBackdropImage, saveBackdropPresetImage } from "../editor/api";
@@ -1824,6 +1825,7 @@ export default function RecordingEditor() {
               onChange={(event) => setCueTextDraft(event.target.value)}
               onBlur={(event) => commitCueText(selectedShowing, event.target.value)}
               onKeyDown={(event) => {
+                if (isComposing(event.nativeEvent)) return;
                 if (event.key === "Enter") commitCueText(selectedShowing, event.currentTarget.value);
                 if (event.key === "Escape") setCueTextDraft(null);
               }}

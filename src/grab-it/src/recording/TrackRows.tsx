@@ -1,4 +1,5 @@
 import { useRef, useState, type PointerEvent } from "react";
+import { isComposing } from "../app/composing";
 import { clipLength } from "./clips";
 import { formatTime } from "./edits";
 import { END_MARGIN_MS, FIRST_AUDIO_ID, isMain, placedEnd, snapClip, snapTargets, type PlacedClip, type Timeline, type Track } from "./tracks";
@@ -121,6 +122,7 @@ function TrackRow({ track, timeline, durationMs, offsetMs, endMs, currentMs, sel
               cancelled.current = false;
             }}
             onKeyDown={(event) => {
+              if (isComposing(event.nativeEvent)) return;
               if (event.key === "Enter") event.currentTarget.blur();
               if (event.key === "Escape") {
                 event.stopPropagation();

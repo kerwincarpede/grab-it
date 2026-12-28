@@ -3423,6 +3423,12 @@ describe("stamps", () => {
     clickAt(120, 80);
     const box = screen.getByRole("textbox", { name: "Text" });
     fireEvent.change(box, { target: { value: "F5" } });
+    for (const key of ["Enter", "Escape"]) {
+      fireEvent.keyDown(box, { key, isComposing: true, keyCode: 229 });
+      fireEvent.keyDown(box, { key, keyCode: 229 });
+    }
+    expect(box).toHaveValue("F5");
+    expect(box).toBeInTheDocument();
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(stampOf(saved)).toMatchObject({ name: "keycap", label: "F5", x: 120, y: 80, color: "#e5484d" }));
     expect(barButton("Delete")).toBeEnabled();
