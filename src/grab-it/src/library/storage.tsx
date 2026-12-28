@@ -521,7 +521,7 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
             <p className="clean-up-text">
               {purge
                 ? storage
-                  ? `Removes ${items} (${formatSize(due.bytes)}) now, whatever your Keep settings say. Starred, tagged, noted and annotated items stay.`
+                  ? `Removes ${items} (${formatSize(due.bytes)}) now, whatever your Keep settings say. Starred, tagged, noted and annotated items stay, and so do recordings used in another video.`
                   : "Checking what can be removed…"
                 : storage
                   ? `${items} (${formatSize(due.bytes)}) ${due.count === 1 ? "is" : "are"} older than your Keep settings.`

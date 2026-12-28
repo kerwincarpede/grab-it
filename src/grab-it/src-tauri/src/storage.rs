@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
 use crate::commands::{SettingsState, lock};
+use crate::joins::Joined;
 use crate::library::{
     LIBRARY_CHANGED_EVENT, Library, LibraryError, LibraryResult, LibraryState, SHOT_COLUMNS, Shot,
     ShotKind, current_save_folder, remove_if_present, shot_from_row, trashed_files,
@@ -92,6 +93,10 @@ pub fn is_protected(shot: &Shot) -> bool {
     shot.keep || !shot.tags.is_empty() || !shot.notes.trim().is_empty() || has_edits(shot)
 }
 
+fn is_joined(shot: &Shot, joined: &mut Joined) -> bool {
+    shot.kind == ShotKind::Video && joined.holds(&shot.path)
+}
+
 fn has_edits(shot: &Shot) -> bool {
     crate::capture::annotations_path(&shot.path).exists()
         || (shot.kind.is_recording() && crate::recording_editor::edits_path(&shot.path).exists())
@@ -106,6 +111,7 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
          ORDER BY s.captured_at, s.id"
     ))?;
     let mut due = Vec::new();
+    let mut joined = Joined::default();
     for kind in [ShotKind::Image, ShotKind::Gif, ShotKind::Video] {
         let Some(days) = retention.days(kind) else {
             continue;
@@ -118,7 +124,11 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
         let shots = stmt
             .query_map(rusqlite::params![kind.as_str(), cutoff], shot_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
-        due.extend(shots.into_iter().filter(|shot| !has_edits(shot)));
+        due.extend(
+            shots
+                .into_iter()
+                .filter(|shot| !has_edits(shot) && !is_joined(shot, &mut joined)),
+        );
     }
     Ok(due)
 }
@@ -293,6 +303,7 @@ pub fn cleanup(
         }
     }
     let mut cleaned = Cleaned::default();
+    let mut joined = Joined::default();
     for (index, item) in items.into_iter().enumerate() {
         if running.stop_requested() {
             break;
@@ -302,7 +313,8 @@ pub fn cleanup(
             Err(LibraryError::NotFound(_)) => None,
             Err(err) => return Err(err.into()),
         };
-        if let Some(shot) = shot.filter(|shot| !is_protected(shot)) {
+        if let Some(shot) = shot.filter(|shot| !is_protected(shot) && !is_joined(shot, &mut joined))
+        {
             match remove(&trashed_files(&shot), removal) {
                 Ok(()) => {
                     if let Err(err) = remove_if_present(&shot.thumb_path) {
@@ -736,6 +748,52 @@ mod tests {
         assert!(due(&library, &retention, NOW).unwrap().is_empty());
         assert!(!library.set_keep(shot.id, false).unwrap().keep);
         assert_eq!(ids(&due(&library, &retention, NOW).unwrap()), vec![shot.id]);
+    }
+
+    #[test]
+    fn a_recording_joined_into_another_is_never_removed() {
+        use crate::recording_editor::write_edits;
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shown = aged(&mut library, dir.path(), ShotKind::Video, "a.mp4", 90);
+        let used = aged(&mut library, dir.path(), ShotKind::Video, "b.mp4", 80);
+        let first = aged(&mut library, dir.path(), ShotKind::Video, "c.mp4", 70);
+        let late = aged(&mut library, dir.path(), ShotKind::Video, "d.mp4", 60);
+        let join = |name: &str| {
+            let clip = |id: &str, source: &str| serde_json::json!({ "id": id, "source": source, "startMs": 0, "endMs": 900 });
+            let edits = serde_json::json!({
+                "version": 2,
+                "clips": [clip("own", "a.mp4"), clip("other", name)],
+            });
+            write_edits(&shown.path, &edits).unwrap();
+        };
+        join("b.mp4");
+        let retention = keep(None, None, Some(0));
+        assert_eq!(
+            ids(&due(&library, &retention, NOW).unwrap()),
+            vec![first.id, late.id]
+        );
+
+        let state = LibraryState::new(library);
+        let remove = |files: &[PathBuf], removal: Removal| -> io::Result<()> {
+            join("d.mp4");
+            remove_files(files, removal)
+        };
+        let cleaned = cleanup(
+            &CleanupLock::default(),
+            &state,
+            &retention,
+            Removal::Permanent,
+            NOW,
+            &remove,
+            &mut |_| {},
+            None,
+        )
+        .unwrap();
+        assert_eq!(cleaned.count, 1);
+        assert!(!first.path.exists());
+        assert!(late.path.exists(), "it was joined during the run");
+        assert!(used.path.exists());
     }
 
     type RemoveCall = (Vec<PathBuf>, Removal);
