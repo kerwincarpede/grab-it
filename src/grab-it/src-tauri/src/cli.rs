@@ -1,7 +1,7 @@
 use std::{
     fmt,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -27,6 +27,26 @@ pub enum OpenTarget {
     Steps,
     Scroll,
     Guide(PathBuf),
+}
+
+impl OpenTarget {
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Self::Editor(file) | Self::Quick(file) | Self::Pin(file) | Self::Guide(file) => {
+                Some(file)
+            }
+            _ => None,
+        }
+    }
+
+    fn in_dir(mut self, dir: &Path) -> Self {
+        if let Self::Editor(file) | Self::Quick(file) | Self::Pin(file) | Self::Guide(file) =
+            &mut self
+        {
+            *file = dir.join(&*file);
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +129,48 @@ where
         };
     }
     Ok(None)
+}
+
+pub fn requested_target<I, S>(args: I, dir: &Path) -> Result<Option<OpenTarget>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let target = parse_open_target(args)
+        .map_err(|err| err.to_string())?
+        .map(|target| target.in_dir(dir));
+    match target.as_ref().and_then(OpenTarget::file) {
+        Some(file) if !file.is_file() => Err(format!("no capture at {}", file.display())),
+        _ => Ok(target),
+    }
+}
+
+pub fn second_launch_target(args: &[String], dir: &Path) -> Result<Option<OpenTarget>, ArgsError> {
+    let target = parse_open_target(args)?.unwrap_or(OpenTarget::Library);
+    Ok(Some(target.in_dir(dir)))
+}
+
+pub fn caller_dir() -> PathBuf {
+    let current = std::env::current_dir().unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let current = caller_dir_from(|name| std::env::var_os(name).map(PathBuf::from), current);
+    current
+}
+
+#[cfg(target_os = "linux")]
+fn caller_dir_from(env: impl Fn(&str) -> Option<PathBuf>, current: PathBuf) -> PathBuf {
+    let mounted = env("APPDIR")
+        .and_then(|dir| dir.canonicalize().ok())
+        .is_some_and(|dir| current.starts_with(dir));
+    env("OWD")
+        .filter(|dir| mounted && dir.is_absolute())
+        .unwrap_or(current)
+}
+
+pub fn enter_caller_dir(target: Option<&OpenTarget>, dir: &Path) -> Option<PathBuf> {
+    target.and_then(OpenTarget::file)?;
+    let current = std::env::current_dir().ok()?;
+    (current != dir && std::env::set_current_dir(dir).is_ok()).then_some(current)
 }
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -486,7 +548,7 @@ fn parse_frames(args: &[String]) -> Result<FramesRequest, String> {
 
 fn absolute_video(request: Request) -> Result<Request, String> {
     let absolute = |video: PathBuf| {
-        std::path::absolute(&video)
+        std::path::absolute(caller_dir().join(&video))
             .map_err(|err| format!("could not find {}: {err}", video.display()))
     };
     Ok(match request {
@@ -716,6 +778,70 @@ mod tests {
             parse(&["--open=pin", "shot.png"]),
             Ok(Some(OpenTarget::Pin(PathBuf::from("shot.png"))))
         );
+    }
+
+    #[test]
+    fn a_second_launch_opens_files_from_the_folder_it_was_started_in() {
+        let dir = std::env::temp_dir();
+        let second = |args: &[&str]| {
+            let args: Vec<String> = std::iter::once(&"grab-it")
+                .chain(args)
+                .map(|arg| arg.to_string())
+                .collect();
+            second_launch_target(&args, &dir)
+        };
+        let shot = || dir.join("shot.png");
+        for (name, target) in [
+            ("editor", OpenTarget::Editor(shot())),
+            ("quick", OpenTarget::Quick(shot())),
+            ("pin", OpenTarget::Pin(shot())),
+            ("guide", OpenTarget::Guide(shot())),
+        ] {
+            assert_eq!(second(&["--open", name, "shot.png"]), Ok(Some(target)));
+        }
+        let elsewhere = std::path::absolute("elsewhere.png").unwrap();
+        assert_eq!(
+            second(&["--open", "pin", elsewhere.to_str().unwrap()]),
+            Ok(Some(OpenTarget::Pin(elsewhere)))
+        );
+        assert_eq!(second(&[]), Ok(Some(OpenTarget::Library)));
+        assert_eq!(second(&["--open"]), Err(ArgsError::MissingTarget));
+    }
+
+    #[test]
+    fn a_missing_file_is_reported_where_it_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |file: &str| requested_target(["grab-it", "--open", "editor", file], dir.path());
+        let shot = dir.path().join("shot.png");
+        assert_eq!(
+            open("shot.png"),
+            Err(format!("no capture at {}", shot.display()))
+        );
+        std::fs::write(&shot, b"png").unwrap();
+        assert_eq!(open("shot.png"), Ok(Some(OpenTarget::Editor(shot))));
+        assert_eq!(
+            requested_target(["grab-it", "--open", "nope"], dir.path()),
+            Err(ArgsError::UnknownTarget("nope".into()).to_string())
+        );
+        assert_eq!(requested_target(["grab-it"], dir.path()), Ok(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_looks_for_files_where_it_was_started() {
+        let mount = tempfile::tempdir().unwrap();
+        let usr = mount.path().canonicalize().unwrap().join("usr");
+        let env = |name: &str| match name {
+            "APPDIR" => Some(mount.path().to_owned()),
+            "OWD" => Some(PathBuf::from("/home/me")),
+            _ => None,
+        };
+        assert_eq!(caller_dir_from(env, usr.clone()), Path::new("/home/me"));
+        assert_eq!(
+            caller_dir_from(env, "/home/me/shots".into()),
+            Path::new("/home/me/shots")
+        );
+        assert_eq!(caller_dir_from(|_| None, usr.clone()), usr);
     }
 
     #[test]
