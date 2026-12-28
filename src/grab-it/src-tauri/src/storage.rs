@@ -1,5 +1,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -53,6 +54,7 @@ pub struct LibraryStorage {
     pub video: KindUsage,
     pub disk: Option<DiskSpace>,
     pub due: Usage,
+    pub failed: u32,
 }
 
 pub fn usage(library: &Library) -> LibraryResult<Usage> {
@@ -160,6 +162,7 @@ pub fn now_ms() -> i64 {
 pub struct Cleaned {
     pub count: u32,
     pub bytes: u64,
+    pub failed: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -211,7 +214,10 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
 }
 
 #[derive(Debug, Default)]
-pub struct CleanupLock(Mutex<RunState>);
+pub struct CleanupLock {
+    run: Mutex<RunState>,
+    last_failed: AtomicU32,
+}
 
 #[derive(Debug, Default)]
 struct RunState {
@@ -221,7 +227,7 @@ struct RunState {
 
 impl CleanupLock {
     fn state(&self) -> MutexGuard<'_, RunState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.run.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn try_begin(&self) -> Option<CleanupGuard<'_>> {
@@ -346,10 +352,13 @@ pub fn cleanup(
                     cleaned.count += 1;
                     cleaned.bytes += shot.bytes.unwrap_or(0);
                 }
-                Err(err) => eprintln!(
-                    "Grab-it: cleanup could not remove {}: {err}",
-                    shot.path.display()
-                ),
+                Err(err) => {
+                    cleaned.failed += 1;
+                    eprintln!(
+                        "Grab-it: cleanup could not remove {}: {err}",
+                        shot.path.display()
+                    );
+                }
             }
         }
         progress(Progress {
@@ -358,6 +367,7 @@ pub fn cleanup(
             bytes: cleaned.bytes,
         });
     }
+    running.last_failed.store(cleaned.failed, Ordering::SeqCst);
     Ok(cleaned)
 }
 
@@ -389,7 +399,7 @@ pub fn clean_up_automatically(app: &AppHandle) {
         return;
     }
     match clean_up(app, &retention, retention.removal, None) {
-        Ok(cleaned) if cleaned.count > 0 => {
+        Ok(cleaned) if cleaned.count > 0 || cleaned.failed > 0 => {
             let _ = app.emit(LIBRARY_CLEANED_EVENT, cleaned);
         }
         Ok(_) | Err(CleanupError::Busy) => {}
@@ -509,6 +519,9 @@ pub fn library_storage(
         video: usage.video,
         disk,
         due,
+        failed: app
+            .try_state::<CleanupLock>()
+            .map_or(0, |cleanup| cleanup.last_failed.load(Ordering::SeqCst)),
     })
 }
 
@@ -603,6 +616,7 @@ mod tests {
                 },
                 ..Usage::default()
             },
+            failed: 4,
         };
         assert_eq!(
             serde_json::to_value(storage).unwrap(),
@@ -616,6 +630,7 @@ mod tests {
                     "gif": { "count": 1, "bytes": 10 },
                     "video": { "count": 0, "bytes": 0 },
                 },
+                "failed": 4,
             })
         );
     }
@@ -899,6 +914,7 @@ mod tests {
             Cleaned {
                 count: 1,
                 bytes: 100,
+                failed: 0,
             }
         );
         assert_eq!(calls.len(), 1);
@@ -970,8 +986,9 @@ mod tests {
         let state = LibraryState::new(library);
         let refuse =
             |_: &[PathBuf], _: Removal| -> io::Result<()> { Err(io::Error::other("in use")) };
+        let running = CleanupLock::default();
         let cleaned = cleanup(
-            &CleanupLock::default(),
+            &running,
             &state,
             &keep(None, Some(30), None),
             Removal::Trash,
@@ -981,7 +998,14 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(cleaned, Cleaned::default());
+        assert_eq!(
+            cleaned,
+            Cleaned {
+                failed: 1,
+                ..Cleaned::default()
+            }
+        );
+        assert_eq!(running.last_failed.load(Ordering::SeqCst), 1);
         assert!(state.lock().get(old.id).is_ok());
         assert!(old.thumb_path.exists());
     }
@@ -1111,6 +1135,7 @@ mod tests {
             Cleaned {
                 count: 2,
                 bytes: 200,
+                failed: 1,
             }
         );
         assert_eq!(
@@ -1150,9 +1175,10 @@ mod tests {
             serde_json::to_value(Cleaned {
                 count: 1,
                 bytes: 100,
+                failed: 2,
             })
             .unwrap(),
-            serde_json::json!({ "count": 1, "bytes": 100 })
+            serde_json::json!({ "count": 1, "bytes": 100, "failed": 2 })
         );
     }
 

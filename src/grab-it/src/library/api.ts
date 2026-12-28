@@ -64,8 +64,10 @@ export function libraryStorage(candidate?: Retention_Deserialize): Promise<Libra
 export const LIBRARY_CLEANED_EVENT = "library-cleaned";
 
 export function cleanedText(cleaned: Cleaned): string {
-  const items = cleaned.count === 1 ? "1 old item" : `${cleaned.count.toLocaleString()} old items`;
-  return `Cleanup removed ${items} (${formatSize(cleaned.bytes)})`;
+  const items = (count: number) => (count === 1 ? "1 old item" : `${count.toLocaleString()} old items`);
+  if (cleaned.count === 0) return `Cleanup couldn't remove ${items(cleaned.failed)}`;
+  const removed = `Cleanup removed ${items(cleaned.count)} (${formatSize(cleaned.bytes)})`;
+  return cleaned.failed > 0 ? `${removed} but couldn't remove ${cleaned.failed.toLocaleString()}` : removed;
 }
 
 export function onLibraryCleaned(handler: (cleaned: Cleaned) => void): Promise<UnlistenFn> {

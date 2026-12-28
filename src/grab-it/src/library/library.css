@@ -1710,6 +1710,13 @@
   font-weight: 600;
 }
 
+.storage-foot-failed {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  color: var(--danger);
+}
+
 .storage-foot-top {
   display: flex;
   align-items: baseline;

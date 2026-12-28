@@ -190,6 +190,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
           ...backend.usage,
           disk: { free: 100 * GB, total: 500 * GB },
           due: { image: due("image"), gif: due("gif"), video: due("video") },
+          failed: 0,
         };
       },
       library_clean_up: ({ retention }) => {
@@ -198,6 +199,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         return {
           count: kinds.reduce((sum, kind) => sum + removed(kind).count, 0),
           bytes: kinds.reduce((sum, kind) => sum + removed(kind).bytes, 0),
+          failed: 0,
         };
       },
       ffmpeg_status: () => backend.ffmpeg,

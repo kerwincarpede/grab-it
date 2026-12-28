@@ -257,6 +257,11 @@ function StorageFoot({ storage, progress, onCleanUp }: { storage: LibraryStorage
         ) : (
           "Nothing is older than your Keep settings"
         )}
+        {due.count > 0 && storage.failed > 0 && (
+          <em className="storage-foot-failed">
+            The last cleanup couldn't remove {plural(storage.failed, "item", "items")}
+          </em>
+        )}
       </span>
       <button type="button" className="btn btn-primary btn-small" disabled={due.count === 0} onClick={onCleanUp}>
         Clean up
@@ -476,7 +481,7 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
       if (!alive.current) return;
       const last = latest.current as CleanupProgress | null;
       const total = last?.total ?? due.count;
-      setOutcome({ cleaned, removal: how, left: stopAsked.current ? Math.max(0, total - cleaned.count) : 0 });
+      setOutcome({ cleaned, removal: how, left: stopAsked.current ? Math.max(0, total - cleaned.count - cleaned.failed) : 0 });
       setStep("done");
     } catch (err) {
       if (!alive.current) return;
@@ -507,7 +512,11 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
             : "Deleting permanently…"
           : outcome && outcome.left > 0
             ? "Stopped"
-            : "Cleanup done";
+            : outcome && outcome.cleaned.failed > 0
+              ? outcome.cleaned.count > 0
+                ? "Cleanup incomplete"
+                : "Nothing was removed"
+              : "Cleanup done";
 
   return (
     <Dialog
@@ -641,6 +650,14 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
               {outcome.removal === "permanent" && " freed"}
               {outcome.left > 0 && ` · ${outcome.left.toLocaleString()} left`}
             </p>
+            {outcome.cleaned.failed > 0 && (
+              <p role="alert" className="clean-up-error">
+                {plural(outcome.cleaned.failed, "item", "items")}{" "}
+                {outcome.removal === "trash"
+                  ? "couldn't be moved to the Trash. Close any that are open. If their drive has no Trash, delete them permanently instead."
+                  : "couldn't be deleted. Close any that are open, and check that their drive is connected and can be written to."}
+              </p>
+            )}
             <div className="clean-up-actions">
               <button type="button" className="btn btn-primary" data-autofocus onClick={onClose}>
                 Done

@@ -106,6 +106,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Each item is read and checked again just before removal, so starring or editing it during a run spares it.
 - The Clean up dialog sends the count and size it showed as `confirmed`. When more is due by then, nothing is removed and the user is asked again.
 - **Purge now** is the same command with zero days for the chosen kinds. Protected items stay.
+- An item that cannot be removed stays and is counted in `Cleaned::failed`. The dialog and the Library's notice say so, and `CleanupLock` keeps the last run's count for the Storage popover, because an automatic run usually has no window to tell.
 - One cleanup runs at a time. `CleanupLock` keeps `running` and `stop` under one lock, so that a Stop that arrives as a run ends cannot cut the next one short.
 
 ## Text recognition
