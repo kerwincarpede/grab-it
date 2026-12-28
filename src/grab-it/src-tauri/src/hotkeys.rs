@@ -122,7 +122,10 @@ fn works_everywhere(shortcut: &Shortcut) -> bool {
             | Code::F24
     );
     function_key
-        || shortcut.key == Code::PrintScreen
+        || matches!(
+            shortcut.key,
+            Code::PrintScreen | Code::Pause | Code::ScrollLock
+        )
         || shortcut
             .mods
             .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
@@ -695,6 +698,8 @@ mod tests {
             "Backspace",
             "Shift+Delete",
             "Up",
+            "Insert",
+            "Shift+Insert",
         ] {
             let message = with(refused).refuse_new_typing_keys(&saved).unwrap_err();
             assert!(
@@ -705,6 +710,9 @@ mod tests {
         for kept in [
             "PrintScreen",
             "Shift+PrintScreen",
+            "Pause",
+            "ScrollLock",
+            "Shift+Pause",
             "F9",
             "Shift+F24",
             "Ctrl+S",

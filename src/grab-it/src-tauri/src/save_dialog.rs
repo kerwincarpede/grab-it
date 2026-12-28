@@ -149,12 +149,16 @@ fn ask_where(
     options: &SaveDialog,
     suggested: &Path,
 ) -> Result<Option<Picked>, String> {
+    use gtk::prelude::Cast;
+
     let (send, receive) = std::sync::mpsc::channel();
     let options = options.clone();
     let suggested = suggested.to_path_buf();
+    let caller = window.clone();
     window
         .run_on_main_thread(move || {
-            linux::open(&options, &suggested, move |picked| {
+            let parent = caller.gtk_window().ok().map(|parent| parent.upcast());
+            linux::open(parent.as_ref(), &options, &suggested, move |picked| {
                 let _ = send.send(picked);
             });
         })
@@ -180,17 +184,24 @@ mod linux {
     const FORMAT_CHECK: Duration = Duration::from_millis(50);
 
     pub fn open(
+        parent: Option<&gtk::Window>,
         options: &SaveDialog,
         suggested: &Path,
         answered: impl FnOnce(Option<Picked>) + 'static,
     ) {
+        let own_group = parent.filter(|parent| !parent.has_group()).map(|parent| {
+            let group = gtk::WindowGroup::new();
+            group.add_window(parent);
+            (group, parent.clone())
+        });
         let dialog = gtk::FileChooserNative::new(
             Some(options.title.as_deref().unwrap_or("Save File")),
-            None::<&gtk::Window>,
+            parent,
             gtk::FileChooserAction::Save,
             None,
             None,
         );
+        dialog.set_modal(true);
         dialog.set_do_overwrite_confirmation(true);
         let filters: Vec<gtk::FileFilter> = options
             .filters
@@ -259,6 +270,9 @@ mod linux {
             if let Some(dialog) = shown.borrow_mut().take() {
                 dialog.destroy();
             }
+            if let Some((group, parent)) = &own_group {
+                group.remove_window(parent);
+            }
         });
         dialog.show();
     }
@@ -308,10 +322,19 @@ mod linux {
             let main_loop = gtk::glib::MainLoop::new(None, false);
             let picked = Rc::new(RefCell::new(None));
             let (result, done) = (picked.clone(), main_loop.clone());
-            open(&options, &options.default_path, move |answer| {
-                *result.borrow_mut() = answer;
-                done.quit();
-            });
+            let editor = gtk::Window::new(gtk::WindowType::Toplevel);
+            let other = gtk::Window::new(gtk::WindowType::Toplevel);
+            editor.show();
+            other.show();
+            open(
+                Some(&editor),
+                &options,
+                &options.default_path,
+                move |answer| {
+                    *result.borrow_mut() = answer;
+                    done.quit();
+                },
+            );
             let find_combo = || {
                 fn combo(widget: &gtk::Widget) -> Option<gtk::ComboBox> {
                     if let Some(combo) = widget.downcast_ref::<gtk::ComboBox>()
@@ -332,7 +355,27 @@ mod linux {
                 }
                 gtk::Window::list_toplevels().iter().find_map(combo)
             };
+            let find_dialog = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .find_map(|window| window.downcast::<gtk::FileChooserDialog>().ok())
+            };
+            let (parent, seen) = (editor.clone(), Rc::new(Cell::new(None)));
+            let saw = seen.clone();
             gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                let dialog = find_dialog().expect("the save dialog");
+                saw.set(Some((
+                    dialog.transient_for().as_ref() == Some(&parent),
+                    dialog.is_modal(),
+                    parent
+                        .group()
+                        .and_then(|group| group.current_grab())
+                        .is_some(),
+                    other
+                        .group()
+                        .and_then(|group| group.current_grab())
+                        .is_some(),
+                )));
                 find_combo()
                     .expect("the dialog lists the formats")
                     .set_active(Some(1));
@@ -345,6 +388,8 @@ mod linux {
             gtk::glib::timeout_add_local_once(Duration::from_secs(8), move || deadline.quit());
             main_loop.run();
             assert!({ keys }.wait().unwrap().success());
+            assert_eq!(seen.get(), Some((true, true, true, false)));
+            assert!(!editor.has_group());
             assert_eq!(
                 picked.borrow().clone(),
                 Some(Picked {

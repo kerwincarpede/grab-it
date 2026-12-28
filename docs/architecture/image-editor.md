@@ -131,7 +131,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - `check_export_target` refuses the original, its sidecars, and its assets folder.
 - Images travel as raw request bodies, with the export path URI-encoded in the `x-export-path` header. Export dialogs share `chooseExportFile` in `src/app/exportDialog.ts`, which opens in the last export folder.
 - `save_dialog.rs` opens the dialog, not the dialog plugin's own command. A name typed without an ending gets one after the system dialog has closed, so the system never asked about replacing that file; `choose` asks, and **Cancel** goes back to the dialog.
-- On Linux it is Grab-it's own `GtkFileChooserNative`, because the plugin never says which format was picked and GTK leaves the name alone when it changes. The native chooser never signals that change either, so it is checked every 50 ms while the dialog is open. macOS has no format list, so there the ending decides.
+- On Linux it is Grab-it's own `GtkFileChooserNative`, because the plugin never says which format was picked and GTK leaves the name alone when it changes. The native chooser never signals that change either, so it is checked every 50 ms while the dialog is open. The dialog is modal, and GTK blocks a whole window group for that, so the calling window gets a group of its own meanwhile. Other editors, pins and captures keep working. macOS has no format list, so there the ending decides.
 - WebP holds at most 16,384 pixels a side, so `check_webp_size` refuses longer images by name before the encoder fails.
 - `editor_export` is async. On the main thread, a slow format such as GIF froze every window.
 

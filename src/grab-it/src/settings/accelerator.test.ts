@@ -6,6 +6,11 @@ function press(code: string, key: string, mods: Partial<KeyPress> = {}): KeyPres
 }
 
 describe("acceleratorFromEvent", () => {
+  it("names Pause and ScrollLock", () => {
+    expect(acceleratorFromEvent(press("Pause", "Pause"))).toBe("Pause");
+    expect(acceleratorFromEvent(press("ScrollLock", "ScrollLock", { shiftKey: true }))).toBe("Shift+ScrollLock");
+  });
+
   it("names PrintScreen with modifiers", () => {
     expect(acceleratorFromEvent(press("PrintScreen", "PrintScreen"))).toBe("PrintScreen");
     expect(acceleratorFromEvent(press("PrintScreen", "PrintScreen", { altKey: true }))).toBe(
@@ -48,11 +53,11 @@ describe("acceleratorFromEvent", () => {
 });
 
 describe("worksEverywhere", () => {
-  it.each(["S", "Shift+S", "Enter", "Space", "Backspace", "Shift+Up", "Numpad5"])("refuses %s, which people type", (keys) => {
+  it.each(["S", "Shift+S", "Enter", "Space", "Backspace", "Shift+Up", "Numpad5", "Insert", "Shift+Insert"])("refuses %s, which people type", (keys) => {
     expect(worksEverywhere(keys)).toBe(false);
   });
 
-  it.each(["PrintScreen", "Shift+PrintScreen", "F9", "Ctrl+S", "Option+Up", "Super+2", "Cmd+Shift+A"])("takes %s", (keys) => {
+  it.each(["PrintScreen", "Shift+PrintScreen", "Pause", "ScrollLock", "Shift+Pause", "F9", "Ctrl+S", "Option+Up", "Super+2", "Cmd+Shift+A"])("takes %s", (keys) => {
     expect(worksEverywhere(keys)).toBe(true);
   });
 });
