@@ -3,6 +3,7 @@ import {
   DEFAULT_FONT_SIZE,
   DEFAULT_STAMP_SIZE,
   DEFAULT_STEP_RADIUS,
+  DEFAULT_STYLE,
   emptyAnnotations,
   FONT_SIZES,
   nearestPreset,
@@ -13,6 +14,7 @@ import {
   widthKind,
   type ImageShape,
   type LineShape,
+  type MagnifyShape,
   type Shape,
   type StampShape,
   type Style,
@@ -71,7 +73,7 @@ import {
   snapCropDrag,
   snapCropEdges,
   spotlightDim,
-  squareCorner,
+  squareDrag,
   stepNumbers,
   stepStrokeWidth,
   straightenPath,
@@ -144,7 +146,15 @@ describe("constraining with Shift", () => {
     [{ x: -20, y: 50 }, { x: -50, y: 50 }],
     [{ x: -40, y: -10 }, { x: -40, y: -40 }],
   ])("squares a box dragged to %o at %o", (to, expected) => {
-    expect(squareCorner({ x: 0, y: 0 }, to)).toEqual(expected);
+    expect(squareDrag({ x: 0, y: 0 }, to)).toEqual(expected);
+  });
+
+  it("keeps a lens exactly square wherever it starts and ends", () => {
+    for (let i = 0; i < 200; i += 1) {
+      const at = { x: 37 / 0.7 + i * 1.37, y: 91 / 0.7 + i * 0.73 };
+      const lens = finishShape(dragShape(beginShape("magnify", at, DEFAULT_STYLE)!, { x: at.x + 50 / 0.7, y: at.y - i / 0.7 - 5 })) as MagnifyShape;
+      expect(lens.width).toBe(lens.height);
+    }
   });
 
   it.each(["arrow", "line"] as const)("keeps a %s to 45° steps", (tool) => {

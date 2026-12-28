@@ -18,6 +18,8 @@ function isRect(value: Record<string, unknown>): boolean {
   return isNum(value.x) && isNum(value.y) && isNum(value.width) && isNum(value.height);
 }
 
+const isSquare = (width: number, height: number) => Math.abs(width - height) <= width * 1e-6;
+
 const isPoint = (value: unknown): boolean =>
   typeof value === "object" && value !== null && isNum((value as Record<string, unknown>).x) && isNum((value as Record<string, unknown>).y);
 
@@ -54,7 +56,7 @@ export function isShape(value: unknown): value is Shape {
       return stroked && isRect(shape) && isOptional(shape.fill, isBool);
     case "magnify":
       return (
-        stroked && isRect(shape) && (shape.width as number) > 0 && shape.width === shape.height &&
+        stroked && isRect(shape) && (shape.width as number) > 0 && isSquare(shape.width as number, shape.height as number) &&
         isPoints(shape.spot, 2) && shape.spot.length === 2 &&
         isNum(shape.zoom) && Number.isInteger(shape.zoom) && shape.zoom >= 2 && shape.zoom <= 6 &&
         isOptional(shape.lens, (lens) => lens === "square") && isOptional(shape.line, isBool)
@@ -156,6 +158,11 @@ function cutsField(value: unknown): Pick<Annotations, "cuts"> {
   return cuts.length > 0 ? { cuts } : {};
 }
 
+function parseShape(shape: Shape): Shape {
+  if (shape.type === "magnify") return { ...shape, height: shape.width };
+  return parseArrowFields(shape);
+}
+
 function parseArrowFields(shape: Shape): Shape {
   if (shape.type !== "arrow") return shape;
   const { arrowStyle: savedStyle, elbow, ...base } = shape;
@@ -179,7 +186,7 @@ export function parseAnnotations(value: unknown): Annotations {
   const backdrop = parseBackdrop(doc.backdrop);
   return {
     version: 1,
-    shapes: doc.shapes.filter(isShape).map(parseArrowFields),
+    shapes: doc.shapes.filter(isShape).map(parseShape),
     ...cutsField(doc.cuts),
     crop: crop && typeof crop === "object" && isRect(crop) ? (crop as unknown as Rect) : null,
     ...(backdrop ? { backdrop } : {}),

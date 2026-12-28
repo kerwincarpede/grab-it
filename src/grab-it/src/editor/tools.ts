@@ -139,11 +139,11 @@ export function snapAngle(from: Point, to: Point, step = SNAP_ANGLE): Point {
   return { x: tidy(from.x + length * cos), y: tidy(from.y + length * sin) };
 }
 
-export function squareCorner(from: Point, to: Point): Point {
+export function squareDrag(from: Point, to: Point): Point {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const side = Math.max(Math.abs(dx), Math.abs(dy));
-  return { x: from.x + (dx < 0 ? -side : side), y: from.y + (dy < 0 ? -side : side) };
+  return { x: dx < 0 ? -side : side, y: dy < 0 ? -side : side };
 }
 
 export function dragShape(shape: Shape, to: Point, constrain = false): Shape {
@@ -162,9 +162,8 @@ export function dragShape(shape: Shape, to: Point, constrain = false): Shape {
     case "ellipse":
     case "blur":
     case "spotlight": {
-      const end = constrain || shape.type === "magnify" ? squareCorner(shape, to) : to;
-      const width = end.x - shape.x;
-      const height = end.y - shape.y;
+      const { x: width, y: height } =
+        constrain || shape.type === "magnify" ? squareDrag(shape, to) : { x: to.x - shape.x, y: to.y - shape.y };
       return { ...shape, width, height,
         ...(shape.type === "magnify" ? { spot: [shape.x + width / 2, shape.y + height / 2] as [number, number] } : {}) };
     }
