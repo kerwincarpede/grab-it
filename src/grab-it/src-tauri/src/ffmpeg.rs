@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{pixel_format::PixelFormat, rt::AppHandle};
@@ -51,7 +51,9 @@ pub const BUILDS: [Build; 4] = [LINUX_X64, LINUX_ARM64, WINDOWS_X64, WINDOWS_ARM
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_SIZE: (u32, u32) = (256, 256);
-const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+const REWRITE_BYTES_PER_SEC: u64 = 4_000_000;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
 pub fn build_for(os: &str, arch: &str) -> Option<Build> {
@@ -643,6 +645,7 @@ pub struct Video {
     frame_size: (u32, u32),
     input_format: PixelFormat,
     frame_bytes: usize,
+    output: PathBuf,
 }
 
 impl Video {
@@ -676,6 +679,7 @@ impl Video {
             frame_size: spec.input,
             input_format: spec.input_format,
             frame_bytes: spec.input_format.frame_bytes(spec.input.0, spec.input.1),
+            output: output.to_path_buf(),
         })
     }
 
@@ -711,44 +715,33 @@ impl Video {
             return Err(FfmpegError::Encode("the video is finished".to_owned()));
         };
         if let Err(err) = stdin.write_all(bytes) {
-            let said = self.close(PROBE_TIMEOUT, || false).err();
+            let said = self.close(Limit::Total(PROBE_TIMEOUT), || false).err();
             return Err(said.unwrap_or_else(|| FfmpegError::Encode(err.to_string())));
         }
         Ok(())
     }
 
     pub fn finish(self) -> FfmpegResult<()> {
-        self.finish_within(FINISH_TIMEOUT)
+        self.finish_cancellable(|| false)
     }
 
     pub(crate) fn finish_cancellable(mut self, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
-        self.close(FINISH_TIMEOUT, cancelled)
+        self.close(Limit::Stalled, cancelled)
     }
 
     fn finish_within(mut self, timeout: Duration) -> FfmpegResult<()> {
-        self.close(timeout, || false)
+        self.close(Limit::Total(timeout), || false)
     }
 
-    fn close(&mut self, timeout: Duration, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
+    fn close(&mut self, limit: Limit, cancelled: impl Fn() -> bool) -> FfmpegResult<()> {
         drop(self.stdin.take());
-        let status = wait_for_unless(&mut self.child, timeout, &cancelled);
+        let status = limit.wait(&mut self.child, &self.output, &cancelled);
         let said = self
             .stderr
             .take()
             .and_then(|reader| reader.join().ok())
             .unwrap_or_default();
-        match status {
-            Some(status) if status.success() => Ok(()),
-            Some(status) => Err(FfmpegError::Encode(match last_line(&said) {
-                Some(line) => line.to_owned(),
-                None => format!("it exited with {status}"),
-            })),
-            None if cancelled() => Err(FfmpegError::Encode("cancelled".into())),
-            None => Err(FfmpegError::Encode(format!(
-                "it did not finish within {} seconds",
-                timeout.as_secs()
-            ))),
-        }
+        outcome(status, &said, limit, cancelled)
     }
 }
 
@@ -898,10 +891,10 @@ pub fn add_audio(
     duration: Duration,
 ) -> FfmpegResult<()> {
     let output = crate::capture::sidecar_path(video, MUXING_SUFFIX);
-    let result = run(
+    let result = run_writing(
         ffmpeg,
         mux_args(video, tracks, noise_model, duration, &output),
-        FINISH_TIMEOUT,
+        &output,
     )
     .and_then(|()| fs::rename(&output, video).map_err(FfmpegError::from));
     if result.is_err() {
@@ -945,7 +938,7 @@ pub fn write_sound(
     duration: Duration,
     output: &Path,
 ) -> FfmpegResult<()> {
-    let result = run(ffmpeg, sound_args(tracks, duration, output), FINISH_TIMEOUT);
+    let result = run_writing(ffmpeg, sound_args(tracks, duration, output), output);
     if result.is_err() {
         let _ = fs::remove_file(output);
     }
@@ -960,6 +953,26 @@ pub(crate) fn run_cancellable(
     ffmpeg: &Path,
     args: Vec<OsString>,
     timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> FfmpegResult<()> {
+    run_limited(
+        ffmpeg,
+        args,
+        Limit::Total(timeout),
+        Path::new(""),
+        cancelled,
+    )
+}
+
+fn run_writing(ffmpeg: &Path, args: Vec<OsString>, output: &Path) -> FfmpegResult<()> {
+    run_limited(ffmpeg, args, Limit::Stalled, output, || false)
+}
+
+fn run_limited(
+    ffmpeg: &Path,
+    args: Vec<OsString>,
+    limit: Limit,
+    output: &Path,
     cancelled: impl Fn() -> bool,
 ) -> FfmpegResult<()> {
     let mut child = command(ffmpeg)
@@ -978,21 +991,110 @@ pub(crate) fn run_cancellable(
             text
         })
     });
-    let status = wait_for_unless(&mut child, timeout, &cancelled);
+    let status = limit.wait(&mut child, output, &cancelled);
     let said = stderr
         .and_then(|reader| reader.join().ok())
         .unwrap_or_default();
+    outcome(status, &said, limit, cancelled)
+}
+
+fn outcome(
+    status: Option<ExitStatus>,
+    said: &str,
+    limit: Limit,
+    cancelled: impl Fn() -> bool,
+) -> FfmpegResult<()> {
     match status {
         Some(status) if status.success() => Ok(()),
-        Some(status) => Err(FfmpegError::Encode(match last_line(&said) {
+        Some(status) => Err(FfmpegError::Encode(match last_line(said) {
             Some(line) => line.to_owned(),
             None => format!("it exited with {status}"),
         })),
         None if cancelled() => Err(FfmpegError::Encode("cancelled".into())),
-        None => Err(FfmpegError::Encode(format!(
-            "it did not finish within {} seconds",
-            timeout.as_secs()
-        ))),
+        None => Err(FfmpegError::Encode(limit.exceeded())),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Limit {
+    Total(Duration),
+    Stalled,
+}
+
+impl Limit {
+    fn wait(
+        self,
+        child: &mut Child,
+        output: &Path,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<ExitStatus> {
+        match self {
+            Self::Total(timeout) => wait_for_unless(child, timeout, cancelled),
+            Self::Stalled => {
+                let mut progress = FileProgress::new(Instant::now());
+                let mut look_at = Instant::now();
+                wait_until(child, || {
+                    if cancelled() {
+                        return true;
+                    }
+                    let now = Instant::now();
+                    if now < look_at {
+                        return false;
+                    }
+                    look_at = now + PROGRESS_INTERVAL;
+                    progress.stalled(FileState::of(output), now)
+                })
+            }
+        }
+    }
+
+    fn exceeded(self) -> String {
+        match self {
+            Self::Total(timeout) => {
+                format!("it did not finish within {} seconds", timeout.as_secs())
+            }
+            Self::Stalled => "it stopped making progress".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FileState {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileState {
+    pub(crate) fn of(path: &Path) -> Self {
+        fs::metadata(path)
+            .map(|meta| Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+            .unwrap_or_default()
+    }
+}
+
+pub(crate) struct FileProgress {
+    last: FileState,
+    changed_at: Instant,
+}
+
+impl FileProgress {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            last: FileState::default(),
+            changed_at: now,
+        }
+    }
+
+    pub(crate) fn stalled(&mut self, state: FileState, now: Instant) -> bool {
+        if state != self.last {
+            self.last = state;
+            self.changed_at = now;
+        }
+        let allowed = STALL_TIMEOUT + Duration::from_secs(state.len / REWRITE_BYTES_PER_SEC);
+        now.saturating_duration_since(self.changed_at) >= allowed
     }
 }
 
@@ -1010,12 +1112,14 @@ pub(crate) fn wait_for_unless(
     cancelled: impl Fn() -> bool,
 ) -> Option<ExitStatus> {
     let deadline = Instant::now() + timeout;
+    wait_until(child, || cancelled() || Instant::now() >= deadline)
+}
+
+fn wait_until(child: &mut Child, mut give_up: impl FnMut() -> bool) -> Option<ExitStatus> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if !cancelled() && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(20))
-            }
+            Ok(None) if !give_up() => thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -2366,6 +2470,48 @@ At least one output file must be specified";
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_long_save_goes_on_while_its_file_changes_and_ends_once_it_stalls() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let written = |len, secs| FileState {
+            len,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+        };
+        let mut progress = FileProgress::new(start);
+        for step in 1..100 {
+            assert!(!progress.stalled(written(step * 1000, step), at(step * 50)));
+        }
+        assert!(
+            !progress.stalled(written(99_000, 500), at(5_000)),
+            "rewriting a file in place is progress"
+        );
+        assert!(!progress.stalled(written(99_000, 500), at(5_059)));
+        assert!(progress.stalled(written(99_000, 500), at(5_060)));
+    }
+
+    #[test]
+    fn a_big_file_may_take_longer_to_rewrite_without_a_sign_of_progress() {
+        let start = Instant::now();
+        let big = FileState {
+            len: 5_000_000_000,
+            modified: None,
+        };
+        let mut progress = FileProgress::new(start);
+        assert!(!progress.stalled(big, start));
+        assert!(!progress.stalled(big, start + Duration::from_secs(600)));
+        assert!(progress.stalled(big, start + Duration::from_secs(1310)));
+    }
+
+    #[test]
+    fn a_file_that_never_appears_counts_as_stalled() {
+        let start = Instant::now();
+        let mut progress = FileProgress::new(start);
+        let missing = FileState::of(Path::new("/no/such/file.mp4"));
+        assert!(!progress.stalled(missing, start + Duration::from_secs(59)));
+        assert!(progress.stalled(missing, start + Duration::from_secs(60)));
     }
 
     #[test]

@@ -130,6 +130,8 @@ Scrolling capture uses the same sources. It needs `settle` (wait until a source 
 
 There is no time limit.
 
+Finishing has no time limit either, only a stall limit (`Limit::Stalled`), because adding sound to an hour of video takes minutes. ffmpeg is ended once its output file has had no new size or time for 60 seconds. The limit grows with the file, by a second for every 4 MB, because `+faststart` rewrites the file in place without changing its size and some file systems report the new time late.
+
 ## GIF
 
 A GIF is encoded in Grab-it at about ten frames a second, at most 1280 px wide, silent and without sidecars, and stops after 60 seconds. Identical consecutive frames become one frame with a longer delay, so quantising is not repeated for a still screen. A pause does not count towards the limit, or towards how long a frame shows.
