@@ -2668,7 +2668,7 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toEqual([]);
     });
 
-    it("ends a preview on Undo, keeping no unapproved cut", async () => {
+    it("ends a preview on Undo, changing none of the edits made before it", async () => {
       heard = { sound: "microphone", pauses: [PAUSE], canClean: true, pointer: null };
       const backend = mockBackend(null, null, ["microphone"], { separateMicrophone: true });
       render(<RecordingEditor />);
@@ -2678,12 +2678,20 @@ describe("RecordingEditor", () => {
       await press("Suggest edits");
       await user.click(await screen.findByRole("button", { name: "Preview" }));
       await press("Undo");
-      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1 }));
-      expect(saved(backend).some((edits) => "clips" in (edits as object))).toBe(false);
+      expect(saved(backend)).toEqual([{ version: 1, removeNoise: true }]);
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
       expect(button("Preview")).toBeInTheDocument();
       expect(screen.queryByText(/Previewing/)).not.toBeInTheDocument();
+
+      await press("Undo");
+      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1 }));
+      await press("Preview");
+      expect(button("Redo")).toBeDisabled();
+      undoKeys();
+      expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
+      expect(saved(backend)).toHaveLength(2);
+      expect(button("Redo")).toBeEnabled();
     });
 
     it("lets go of an audition when another cut is chosen, even one still being prepared", async () => {

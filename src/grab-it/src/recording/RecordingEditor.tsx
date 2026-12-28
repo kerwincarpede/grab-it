@@ -771,7 +771,6 @@ export default function RecordingEditor() {
 
   const stepHistory = (next: History<RecordingEdits>) => {
     if (next === history || exporting) return;
-    setSuggestPreview(null);
     setMessage(null);
     setTrimDraft(null);
     setBackdropDraft(undefined);
@@ -796,8 +795,8 @@ export default function RecordingEditor() {
     }
   };
 
-  const undoEdit = () => stepHistory(undo(history));
-  const redoEdit = () => stepHistory(redo(history));
+  const undoEdit = () => (suggestPreview ? endSuggestPreview() : stepHistory(undo(history)));
+  const redoEdit = () => (suggestPreview ? setMessage(PREVIEW_BLOCKS_EDITS) : stepHistory(redo(history)));
 
   const toggleRemoveNoise = () => {
     if (exporting || !canRemoveNoise) return;
@@ -1544,10 +1543,10 @@ export default function RecordingEditor() {
     <main className="editor recording-editor">
       <header className="editor-topbar">
         <div className="bar-group">
-          <button type="button" className="icon-button" onClick={undoEdit} disabled={!canUndo(history) || exporting} aria-label="Undo" title="Undo (Ctrl+Z)">
+          <button type="button" className="icon-button" onClick={undoEdit} disabled={(!canUndo(history) && !suggestPreview) || exporting} aria-label="Undo" title="Undo (Ctrl+Z)">
             <UndoIcon />
           </button>
-          <button type="button" className="icon-button" onClick={redoEdit} disabled={!canRedo(history) || exporting} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
+          <button type="button" className="icon-button" onClick={redoEdit} disabled={!canRedo(history) || suggestPreview !== null || exporting} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
             <RedoIcon />
           </button>
         </div>
