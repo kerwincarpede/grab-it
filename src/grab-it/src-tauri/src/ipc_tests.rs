@@ -671,6 +671,25 @@ fn a_guide_is_read_reordered_and_exported() {
 }
 
 #[test]
+fn an_open_editor_cannot_put_back_a_guides_old_numbers() {
+    let h = Harness::new();
+    let capture = h.seed().invoice_path();
+    h.app.state::<EditorState>().insert(LABEL, capture.clone());
+    let badge = |number: usize| crate::steps::step_annotations(4.0, 3.0, 2.0, number);
+    crate::editor::write_annotations(&capture, &badge(1)).unwrap();
+    let mut edited = badge(3);
+    edited["shapes"][0]["x"] = json!(9.0);
+    edited["shapes"].as_array_mut().unwrap().push(
+        json!({ "id": "new", "type": "step", "x": 1, "y": 1, "radius": 9, "color": "#000000" }),
+    );
+    h.ok("editor_save_annotations", json!({ "annotations": edited }));
+    let saved = crate::editor::read_annotations(&capture).unwrap().unwrap();
+    assert_eq!(saved["shapes"][0]["number"], 1);
+    assert_eq!(saved["shapes"][0]["x"], 9.0);
+    assert!(saved["shapes"][1].get("number").is_none());
+}
+
+#[test]
 fn set_save_folder_saves_and_rescans_the_new_folder() {
     let h = Harness::new();
     let folder = h.dir.path().join("elsewhere");

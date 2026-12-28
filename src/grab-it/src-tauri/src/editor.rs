@@ -253,6 +253,24 @@ pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> 
         .map_err(|err| format!("could not save annotations: {err}"))
 }
 
+fn keep_guide_numbers(png: &Path, annotations: &mut Value) {
+    let Ok(Some(saved)) = read_annotations(png) else {
+        return;
+    };
+    let shapes = annotations.get_mut("shapes").and_then(Value::as_array_mut);
+    for shape in shapes.into_iter().flatten() {
+        let number = saved["shapes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|kept| kept["id"].is_string() && kept["id"] == shape["id"])
+            .and_then(|kept| kept.get("number"));
+        if let (Some(current), Some(number)) = (shape.get_mut("number"), number) {
+            current.clone_from(number);
+        }
+    }
+}
+
 pub fn validate_annotations(value: &Value) -> Result<(), String> {
     let version = value.get("version").and_then(Value::as_u64);
     if version != Some(ANNOTATIONS_VERSION) {
@@ -442,11 +460,12 @@ pub fn editor_image(
 #[tauri::command]
 #[specta::specta]
 pub fn editor_save_annotations(
-    annotations: Value,
+    mut annotations: Value,
     window: WebviewWindow,
     state: State<'_, EditorState>,
 ) -> Result<(), String> {
     let path = state.path_for(window.label())?;
+    keep_guide_numbers(&path, &mut annotations);
     write_annotations(&path, &annotations)?;
     let _ = window.emit(crate::library::LIBRARY_CHANGED_EVENT, ());
     Ok(())

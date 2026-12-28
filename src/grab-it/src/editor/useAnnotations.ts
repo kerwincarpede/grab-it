@@ -3,8 +3,9 @@ import { beforeClose } from "../app/closing";
 import { onLibraryChanged } from "../library/api";
 import { editorInfo, saveAnnotations, type EditorInfo } from "./api";
 import { amend, canRedo, canUndo, commit, initHistory, redo, undo, type History } from "./history";
-import { emptyAnnotations, type Annotations } from "./model";
+import { emptyAnnotations, type Annotations, type Shape } from "./model";
 import { parseAnnotations, serializeAnnotations } from "./sidecar";
+import { withBadgeNumbers } from "./tools";
 
 export const AUTOSAVE_DELAY_MS = 400;
 export const SAVE_RETRY_MS = 5000;
@@ -16,8 +17,17 @@ type Action =
   | { type: "commit"; doc: Annotations }
   | { type: "preview"; doc: Annotations }
   | { type: "settle" }
+  | { type: "number"; saved: Shape[] }
   | { type: "undo" }
   | { type: "redo" };
+
+function savedShapes(annotations: unknown): Shape[] {
+  try {
+    return parseAnnotations(annotations).shapes;
+  } catch {
+    return [];
+  }
+}
 
 interface Edits {
   history: History;
@@ -34,6 +44,10 @@ function reducer({ history, previewing }: Edits, action: Action): Edits {
       return { history: previewing ? amend(history, action.doc) : commit(history, action.doc), previewing: true };
     case "settle":
       return { history, previewing: false };
+    case "number": {
+      const number = (doc: Annotations) => withBadgeNumbers(doc, action.saved);
+      return { history: { past: history.past.map(number), present: number(history.present), future: history.future.map(number) }, previewing };
+    }
     case "undo":
       return { history: undo(history), previewing: false };
     case "redo":
@@ -79,6 +93,7 @@ export function useAnnotations() {
       const next = await editorInfo().catch(() => null);
       if (!live || next?.path !== path) return;
       const { hasNewer, hasOlder } = next;
+      if (!frozen.current) dispatch({ type: "number", saved: savedShapes(next.annotations) });
       setInfo((now) => (now && (now.hasNewer !== hasNewer || now.hasOlder !== hasOlder) ? { ...now, hasNewer, hasOlder } : now));
     };
     const listening = onLibraryChanged(() => void refresh()).catch(() => null);

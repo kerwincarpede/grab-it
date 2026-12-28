@@ -14,12 +14,12 @@ fakeTimersInEachTest();
 const step: Shape = { id: "s1", type: "step", color: "#e5484d", x: 10, y: 10, radius: 16 };
 const rect: Shape = { id: "r1", type: "rect", color: "#0090ff", strokeWidth: 4, x: 1, y: 2, width: 30, height: 40 };
 
-function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = [], disk = { full: false }, around = { hasNewer: false, hasOlder: false }): Annotations[] {
+function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = [], disk = { full: false }, around: { hasNewer: boolean; hasOlder: boolean; annotations?: Value } = { hasNewer: false, hasOlder: false }): Annotations[] {
   const saved: Annotations[] = [];
   mockWindows("editor-1");
   mockCommands(
     {
-      editor_info: () => ({ path: "/p/originals/shot.png", fileName: "shot.png", annotations: annotations as Value, scaleFactor: null, pointer: null, ...around }),
+      editor_info: () => ({ path: "/p/originals/shot.png", fileName: "shot.png", annotations: (around.annotations ?? annotations) as Value, scaleFactor: null, pointer: null, hasNewer: around.hasNewer, hasOlder: around.hasOlder }),
       editor_save_annotations: (payload) => {
         if (disk.full) throw "the disk is full";
         saved.push(JSON.parse(JSON.stringify(payload.annotations)));
@@ -245,6 +245,21 @@ describe("useAnnotations", () => {
     await act(() => emit("library-changed"));
     await waitFor(() => expect(result.current.info?.hasNewer).toBe(true));
     expect(result.current.doc.shapes).toEqual([step, rect]);
+  });
+
+  it("takes on the number a guide gave a badge, in every undo step", async () => {
+    const badge = (number: number): Shape => ({ ...step, number });
+    const around: { hasNewer: boolean; hasOlder: boolean; annotations?: Value } = { hasNewer: false, hasOlder: false };
+    const saved = mockEditor({ version: 1, shapes: [badge(3)] }, [], undefined, around);
+    const { result } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    around.annotations = { version: 1, shapes: [badge(1)] } as unknown as Value;
+    await act(() => emit("library-changed"));
+    await waitFor(() => expect(result.current.doc.shapes).toEqual([badge(1), rect]));
+    act(() => result.current.undo());
+    expect(result.current.doc.shapes).toEqual([badge(1)]);
+    expect(result.current.canRedo).toBe(true);
   });
 
   it("reports a sidecar from a newer version instead of editing it", async () => {
