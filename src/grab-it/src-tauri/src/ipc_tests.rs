@@ -733,6 +733,34 @@ fn a_guide_keeps_its_pictures_through_a_rename_and_a_new_save_folder() {
     h.bytes("guide_image", json!({ "capture": renamed }));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_open_guide_follows_a_rename_when_its_folder_is_a_link() {
+    let _alone = crate::steps::alone_with_no_open_guide();
+    let h = Harness::new();
+    let seeded = h.seed();
+    let link = h.dir.path().join("link");
+    std::os::unix::fs::symlink(&seeded.folder, &link).unwrap();
+    let capture = format!("{ORIGINALS_DIR}/invoice.png");
+    let guide = link.join("guides").join("Setup.guide.json");
+    fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let steps = json!([{ "capture": capture, "description": "Open the menu" }]);
+    fs::write(&guide, json!({ "version": 1, "steps": steps }).to_string()).unwrap();
+    h.ok("set_save_folder", json!({ "path": link }));
+    crate::steps::show_guide(h.app.handle(), &guide).unwrap();
+
+    h.ok(
+        "library_rename",
+        json!({ "id": seeded.invoice, "name": "b" }),
+    );
+    h.bytes("guide_image", json!({ "capture": capture }));
+    h.ok("guide_save", json!({ "steps": steps }));
+    assert_eq!(
+        h.ok("guide_info", json!({}))["steps"][0]["capture"],
+        format!("{ORIGINALS_DIR}/b.png")
+    );
+}
+
 #[test]
 fn an_open_editor_cannot_put_back_a_guides_old_numbers() {
     let h = Harness::new();

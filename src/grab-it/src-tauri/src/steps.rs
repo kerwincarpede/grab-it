@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
+    ffi::OsString,
     fs,
     path::{Component, Path, PathBuf},
     sync::{
@@ -181,14 +182,25 @@ fn step_file(guide: &Path, save_folder: &Path, capture: &str) -> Result<PathBuf,
     })
 }
 
-static RENAMED: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
+static RENAMED: LazyLock<Mutex<HashMap<PathBuf, OsString>>> = LazyLock::new(Mutex::default);
+
+fn in_real_folder(path: &Path) -> Option<PathBuf> {
+    Some(
+        fs::canonicalize(path.parent()?)
+            .ok()?
+            .join(path.file_name()?),
+    )
+}
 
 fn current_path(mut path: PathBuf) -> PathBuf {
     let renamed = lock(&RENAMED);
-    for _ in 0..=renamed.len() {
-        match renamed.get(&path) {
-            Some(next) if !path.is_file() => path.clone_from(next),
-            _ => break,
+    for _ in 0..renamed.len() {
+        if path.is_file() {
+            break;
+        }
+        match in_real_folder(&path).and_then(|real| renamed.get(&real)) {
+            Some(name) => path.set_file_name(name),
+            None => break,
         }
     }
     path
@@ -198,7 +210,9 @@ pub fn follow_rename(from: &Path, to: &Path) {
     if from == to {
         return;
     }
-    lock(&RENAMED).insert(from.to_path_buf(), to.to_path_buf());
+    if let (Some(real), Some(name)) = (in_real_folder(from), to.file_name()) {
+        lock(&RENAMED).insert(real, name.to_owned());
+    }
     let _writing = lock(&GUIDE_WRITE);
     for folder in from.ancestors().skip(1) {
         let Ok(entries) = fs::read_dir(folder.join(GUIDES_DIR)) else {
