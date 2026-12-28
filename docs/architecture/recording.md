@@ -35,7 +35,8 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 - The order before the first frame matters. Permissions are asked first, then the toolbar, outline and webcam open, then the countdown runs, then at least `SETTLE_DELAY` (200 ms) has passed so that the desktop has repainted without the overlay. The countdown's end is published again once the windows are open, because opening them takes time and the number would otherwise run out before the recording starts. On Linux, where the number is on the recorded screen, the delay counts from when the number was taken away, so it also applies after Start now. The webcam opens before the countdown so that the camera is running by the first frame. The click and key listener connects after the delay, so the click that chose the area is not drawn. What it hears during a pause, including the click on Resume, is dropped (`Overlays::skip_input`).
 - Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and delete it with its sidecars; Restart then starts again on the same area with the same `Choices` (what is muted, and whether the webcam shows), leaving the toolbar and outline open. Everything else is read from the settings again.
 - A recording also stops from the tray, and from the Record or Capture & record… shortcut (`Action::stops_recording`). Every way of closing Grab-it finishes the recording first; see [Closing](#closing-while-something-is-unfinished).
-- If the screen goes away or the area changes size mid-recording, what was recorded is kept. If ffmpeg fails while encoding or finishing, the recording is deleted and the failure reported.
+- A failed screen read does not end a recording, because a UAC prompt, the lock screen and a display change all stop reads for a while. The last frame is repeated, and `frames::Lasting` opens the screen again every 2 seconds, falling back like a first open. It opens only a monitor with the same name, size and place, so that another screen is never recorded by mistake. It gives up after 60 seconds, or 10 once that monitor is gone. A recording that ends this way, or because the area changed size, is kept, and its card says it ended early (`Controls::end_early`).
+- If ffmpeg fails while encoding or finishing, the recording is deleted and the failure reported.
 - Every start raises `RecordState::generation`. The clipboard sound takes a `playback_ticket` and stops when the generation changes, and gets no ticket while a session exists, so that Grab-it's own sounds are not recorded, even while paused. Any new sound the app plays needs the same check.
 
 An agent's recording has no sound, webcam, countdown, clicks or keystrokes. It keeps the user's other settings, and announces itself with a notice rather than the Quick Access card.
@@ -108,12 +109,12 @@ Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the 
 - MIT-SHM needs a local display, and `GRAB_IT_DISABLE_X11_SHM` turns it off to test the fallbacks. [Capture](capture.md) explains both.
 - `prepare_for` attaches the segment before recording starts, so that a refusal falls back in time.
 - Segments prefer the file descriptor passing of MIT-SHM 1.2, with SysV shared memory as the fallback. A SysV segment is marked `IPC_RMID` only after the server has attached (`.check()`), so the kernel frees it even if the app crashes.
-- `ShmSource` watches RandR events. A monitor that moved is followed, a monitor that shrank or was unplugged ends the recording, and any other error switches to xcap for the rest.
+- `ShmSource` watches RandR events. A monitor that moved is followed. One that shrank or was unplugged is not read again until its bounds are known, or a neighbour could be recorded in its place. Any other error switches to xcap for the rest.
 
 **Windows**
 
 - Duplication sends a frame only when the screen changes. The newest frame is reused until then, and GDI stands in until the first arrives.
-- GDI also takes over for the rest of the recording when duplication is lost (a full-screen app, a UAC prompt, the lock screen) or sends anything but 8-bit BGRA. Over Remote Desktop, duplication may not open at all.
+- GDI also takes over when duplication is lost (a full-screen app, a UAC prompt, the lock screen) or sends anything but 8-bit BGRA. Over Remote Desktop, duplication may not open at all.
 - A duplication that opens after `OPEN_TIMEOUT` is told to close at once, or it would hold the output until the app quits.
 - The pointer is drawn with `DrawIconEx`, which gets inverting pointers such as the I-beam right.
 
@@ -163,9 +164,9 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 
 When the recording stops, `ffmpeg::add_audio` muxes the sound into the MP4 as one AAC track and copies the video as it is. Two sources are brought to 48 kHz stereo and mixed with `normalize=0`, so each keeps its level. The result is padded or cut to the video's length, and written to `<name>.muxing.mp4`, which replaces the MP4 only once it is finished.
 
-Sound never fails a recording. A source that is refused, cannot start or sends nothing is left out, a failed mux leaves the video silent, and the card says which sound is missing and why (`final_note`).
 A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
 
+Sound never fails a recording. A source that is refused, cannot start or sends nothing is left out, a failed mux leaves the video silent, and the card says which sound is missing and why (`final_note`).
 
 To check the result, `ffprobe -v error -show_entries stream=codec_name,duration <name>.mp4` should list one `aac` stream about as long as the `h264` one. The sound sidecar lists one for each source.
 

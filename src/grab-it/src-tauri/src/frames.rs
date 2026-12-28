@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use image::RgbaImage;
 
 use crate::{
@@ -35,12 +37,125 @@ pub trait FrameSource {
             generation: None,
         })
     }
-    fn settle(&mut self, _timeout: std::time::Duration) -> bool {
+    fn settle(&mut self, _timeout: Duration) -> bool {
         true
     }
     fn hides_pointer(&self) -> bool {
         true
     }
+    fn interrupted(&mut self) -> bool {
+        false
+    }
+}
+
+const RETRY_FOR: Duration = Duration::from_secs(60);
+const REOPEN_EVERY: Duration = Duration::from_secs(2);
+const GONE_FOR: Duration = Duration::from_secs(10);
+
+enum Reopened {
+    Source(Box<dyn FrameSource>),
+    NotYet,
+    MonitorGone,
+}
+
+struct Interruption {
+    since: Instant,
+    tried_at: Instant,
+    gone_since: Option<Instant>,
+}
+
+struct Lasting<R> {
+    source: Box<dyn FrameSource>,
+    reopen: R,
+    interruption: Option<Interruption>,
+}
+
+impl<R: FnMut() -> Reopened> Lasting<R> {
+    fn interrupted_at(&mut self, now: Instant) -> bool {
+        let interruption = self.interruption.get_or_insert(Interruption {
+            since: now,
+            tried_at: now,
+            gone_since: None,
+        });
+        if now.duration_since(interruption.since) >= RETRY_FOR {
+            return false;
+        }
+        if now.duration_since(interruption.tried_at) < REOPEN_EVERY {
+            return true;
+        }
+        interruption.tried_at = now;
+        match (self.reopen)() {
+            Reopened::Source(source) => {
+                self.source = source;
+                interruption.gone_since = None;
+            }
+            Reopened::NotYet => interruption.gone_since = None,
+            Reopened::MonitorGone => {
+                let gone_since = *interruption.gone_since.get_or_insert(now);
+                return now.duration_since(gone_since) < GONE_FOR;
+            }
+        }
+        true
+    }
+}
+
+impl<R: FnMut() -> Reopened> FrameSource for Lasting<R> {
+    fn grab(&mut self) -> Result<Grabbed, String> {
+        let grabbed = self.source.grab()?;
+        self.interruption = None;
+        Ok(grabbed)
+    }
+
+    fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+        let grabbed = self.source.grab_native(reuse_generation)?;
+        self.interruption = None;
+        Ok(grabbed)
+    }
+
+    fn interrupted(&mut self) -> bool {
+        self.interrupted_at(Instant::now())
+    }
+}
+
+fn same_monitor(monitors: &[MonitorInfo], wanted: &MonitorInfo) -> Option<MonitorInfo> {
+    monitors
+        .iter()
+        .find(|monitor| {
+            **monitor
+                == MonitorInfo {
+                    index: monitor.index,
+                    is_primary: monitor.is_primary,
+                    ..wanted.clone()
+                }
+        })
+        .cloned()
+}
+
+pub fn open_lasting(
+    monitor: &MonitorInfo,
+    rect: Rect,
+    fps: u32,
+    show_cursor: bool,
+) -> Result<Box<dyn FrameSource>, String> {
+    let source = open(monitor, rect, fps, show_cursor)?;
+    let wanted = monitor.clone();
+    Ok(Box::new(Lasting {
+        source,
+        reopen: move || match crate::screen::monitors() {
+            Ok(monitors) => match same_monitor(&monitors, &wanted) {
+                Some(monitor) => open(&monitor, rect, fps, show_cursor).map_or_else(
+                    |err| {
+                        eprintln!("Grab-it: could not reopen the screen: {err}");
+                        Reopened::NotYet
+                    },
+                    Reopened::Source,
+                ),
+                None => Reopened::MonitorGone,
+            },
+            Err(_) => Reopened::NotYet,
+        },
+        interruption: None,
+    }))
 }
 
 pub fn open(
@@ -341,6 +456,7 @@ mod x11 {
         pointer: Option<Pointer>,
         fallback_monitor: xcap::Monitor,
         use_fallback: bool,
+        moved: bool,
     }
 
     impl ShmSource {
@@ -376,6 +492,7 @@ mod x11 {
                 pointer: Pointer::open(),
                 fallback_monitor,
                 use_fallback: false,
+                moved: false,
             })
         }
 
@@ -395,8 +512,10 @@ mod x11 {
             if self.use_fallback {
                 return self.grab_fallback();
             }
-            if self.capturer.take_randr_change() {
+            self.moved |= self.capturer.take_randr_change();
+            if self.moved {
                 self.refresh_bounds()?;
+                self.moved = false;
             }
             match self.capturer.capture_root_rect_native(self.root_rect) {
                 Ok(frame) => Ok(frame),
@@ -1196,6 +1315,105 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Blind;
+
+    impl FrameSource for Blind {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            Err("the screen is locked".into())
+        }
+    }
+
+    struct Sighted;
+
+    impl FrameSource for Sighted {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            Ok(Grabbed {
+                image: RgbaImage::new(1, 1),
+                pointer: None,
+            })
+        }
+    }
+
+    fn blind<R: FnMut() -> Reopened>(reopen: R) -> Lasting<R> {
+        Lasting {
+            source: Box::new(Blind),
+            reopen,
+            interruption: None,
+        }
+    }
+
+    #[test]
+    fn a_lost_screen_is_reopened_after_a_moment() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut tries = 0;
+        let mut source = blind(|| {
+            tries += 1;
+            if tries < 3 {
+                Reopened::NotYet
+            } else {
+                Reopened::Source(Box::new(Sighted))
+            }
+        });
+        for secs in 0..6 {
+            assert!(source.grab().is_err());
+            assert!(source.interrupted_at(at(secs)));
+        }
+        assert!(source.grab().is_err());
+        assert!(source.interrupted_at(at(6)));
+        assert!(source.grab().is_ok());
+        assert!(source.interruption.is_none());
+        assert_eq!(tries, 3);
+    }
+
+    #[test]
+    fn a_screen_that_stays_locked_or_a_monitor_that_is_gone_ends_the_recording() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut locked = blind(|| Reopened::NotYet);
+        assert!((0..60).all(|secs| locked.interrupted_at(at(secs))));
+        assert!(!locked.interrupted_at(at(60)));
+
+        let mut unplugged = blind(|| Reopened::MonitorGone);
+        let ended = (0..60).find(|secs| !unplugged.interrupted_at(at(*secs)));
+        assert_eq!(ended, Some(12));
+    }
+
+    #[test]
+    fn only_the_same_monitor_in_the_same_place_is_reopened() {
+        let monitor = MonitorInfo {
+            index: 1,
+            name: "Display".into(),
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_factor: 1.0,
+            is_primary: false,
+        };
+        let first = MonitorInfo {
+            index: 0,
+            x: 0,
+            is_primary: true,
+            ..monitor.clone()
+        };
+        let alone = MonitorInfo {
+            index: 0,
+            ..monitor.clone()
+        };
+        assert_eq!(
+            same_monitor(&[first.clone(), monitor.clone()], &monitor),
+            Some(monitor.clone())
+        );
+        assert_eq!(
+            same_monitor(std::slice::from_ref(&alone), &monitor),
+            Some(alone)
+        );
+        assert_eq!(same_monitor(&[first], &monitor), None);
+        assert_eq!(same_monitor(&[], &monitor), None);
+    }
+
     use image::Rgba;
 
     #[test]
