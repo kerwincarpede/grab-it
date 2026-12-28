@@ -60,6 +60,47 @@ describe("findDetails", () => {
     expect(found[0].rects).toEqual([{ x: 45, y: 0, width: 175, height: WORD_HEIGHT }]);
   });
 
+  it.each([
+    ["4111 1111 1111 1111 12/26", "4111 1111 1111 1111"],
+    ["4111 1111 1111 1111 123", "4111 1111 1111 1111"],
+    ["Qty 2 4111 1111 1111 1111", "4111 1111 1111 1111"],
+    ["Qty 2 4111111111111111 x", "4111111111111111"],
+    ["2 5500-0000-0000-0004 12-26 123", "5500-0000-0000-0004"],
+    ["Amex 3782 822463 10005 1234", "3782 822463 10005"],
+    ["4111 1111 1111 1111-", "4111 1111 1111 1111"],
+    ["2026-12-26 14:05 4111 1111 1111 1111", "4111 1111 1111 1111"],
+  ])("finds the card number in %s", (text, card) => {
+    expect(findDetails(lines(text)).filter((detail) => detail.kind === "card").map((detail) => detail.text)).toEqual([card]);
+  });
+
+  it("finds two card numbers on one line, and a phone number after a card", () => {
+    const found = findDetails(lines("4111 1111 1111 1111 5500 0000 0000 0004", "4111 1111 1111 1111 082 555 0100"));
+    expect(found.map((detail) => detail.text).join(" ")).toBe("4111 1111 1111 1111 5500 0000 0000 0004 4111 1111 1111 1111 082 555 0100");
+  });
+
+  it("does not take a row of small numbers for a card", () => {
+    expect(findDetails(lines("12 34 56 78 90 12 34 56 78 90 12 34 56")).filter((detail) => detail.kind === "card")).toEqual([]);
+  });
+
+  it.each([
+    ["2026-12-26 14:05"],
+    ["2026-12-26 14:05:33.120 INFO started"],
+    ["26.12.2026 14:05 48213 report.txt"],
+    ["2026-12-26 1024 notes.txt"],
+    ["26-12-2026 09:15"],
+  ])("leaves the date and time in %s alone", (text) => {
+    expect(findDetails(lines(text))).toEqual([]);
+  });
+
+  it.each([
+    ["2026-12-26 14:05 082 555 0100", "082 555 0100"],
+    ["01.23.45.67.89", "01.23.45.67.89"],
+    ["12-34-5678 90", "12-34-5678 90"],
+    ["082-12-12345", "082-12-12345"],
+  ])("still finds the phone number in %s", (text, phone) => {
+    expect(findDetails(lines(text)).map((detail) => [detail.kind, detail.text])).toEqual([["phone", phone]]);
+  });
+
   it("finds street addresses with a number, a name and a suffix", () => {
     const found = findDetails(lines("Ship to 221B Baker Street, London", "1600 Pennsylvania Ave NW", "the 3 little pigs"));
     expect(found.map((detail) => [detail.kind, detail.text])).toEqual([

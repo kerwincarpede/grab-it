@@ -229,6 +229,7 @@ export default function BackdropPanel({
             title="Start colour"
             value={gradient.from}
             onChange={(event) => onPreview({ ...current, gradient: { ...gradient, from: event.target.value } })}
+            onClick={settle}
             onBlur={settle}
           />
           <input
@@ -238,6 +239,7 @@ export default function BackdropPanel({
             title="End colour"
             value={gradient.to}
             onChange={(event) => onPreview({ ...current, gradient: { ...gradient, to: event.target.value } })}
+            onClick={settle}
             onBlur={settle}
           />
           {slider("Angle", gradient.angle, 359, "°", (angle) => ({ ...current, gradient: { ...gradient, angle } }))}
@@ -257,6 +259,7 @@ export default function BackdropPanel({
           title="Custom colour"
           value={isHex(current.fill) ? current.fill : "#4c8dff"}
           onChange={(event) => onPreview({ ...current, fill: event.target.value })}
+          onClick={settle}
           onBlur={settle}
         />
         {swatch(BACKDROP_FILLS.transparent, "Transparent", "", {}, "transparent")}

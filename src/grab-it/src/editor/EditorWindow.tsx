@@ -22,6 +22,7 @@ import {
   saveBackdropPresetImage,
   type Neighbour,
 } from "./api";
+import { settleFocus } from "../app/closing";
 import BackdropPanel from "./BackdropPanel";
 import AiAnnotatePanel from "./AiAnnotatePanel";
 import { applySuggestions, pendingSuggestions, requestAnnotations, suggestedMessage, suggestionShapes, type PendingSuggestion } from "./aiAnnotate";
@@ -38,6 +39,7 @@ import {
   cutFromStrip,
   hasCutGaps,
   joinedImage,
+  joinedSize,
   pointBeforeCuts,
   rectsThroughCuts,
   restoreStrips,
@@ -103,6 +105,7 @@ import {
   TOOLS,
   widthFor,
   widthKind,
+  type Annotations,
   type Backdrop,
   type BlurMode,
   type CalloutShape,
@@ -116,9 +119,11 @@ import {
   type Shape,
   type Style,
   type TextLook,
+  type TextShape,
   type Tool,
   type Widths,
   canvasBounds,
+  cropInside,
   isGrown,
 } from "./model";
 import {
@@ -187,6 +192,7 @@ import {
   CROP_SNAP_PX,
   deleteShape,
   dragShape,
+  DUPLICATE_OFFSET,
   duplicateShape,
   imageAt,
   imageBeside,
@@ -226,6 +232,7 @@ import {
   transformShape,
   withCaptureBorders,
   type NodeTransform,
+  type Placing,
 } from "./tools";
 import { useAnnotations } from "./useAnnotations";
 import { useEditorPreferences } from "./useEditorPreferences";
@@ -401,8 +408,11 @@ function fitView(bounds: Rect, size: { width: number; height: number }, captureS
   };
 }
 
+const CONTROL_INPUTS = new Set(["range", "color", "checkbox", "radio", "button"]);
+const isControl = (target: EventTarget | null) => target instanceof HTMLInputElement && CONTROL_INPUTS.has(target.type);
 const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+  target instanceof HTMLElement &&
+  ((target.tagName === "INPUT" && !isControl(target)) || target.tagName === "TEXTAREA" || target.isContentEditable);
 
 const IS_MAC = isMacPlatform();
 const STEP_MODIFIER = IS_MAC ? "⌥ " : "Alt+";
@@ -494,12 +504,14 @@ export default function EditorWindow() {
 
 function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const annotations = useAnnotations();
-  const { doc: storedDoc, commit, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
+  const { doc: storedDoc, commit: commitDoc, preview: previewDoc, settle, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
   const { image: capture, error: imageError } = useCaptureImage(info !== null);
   const doc = useMemo(() => {
-    if (!capture || !storedDoc.cuts) return storedDoc;
+    if (!capture) return storedDoc;
     const cuts = validCuts(capture, storedDoc.cuts);
-    return cuts.length === storedDoc.cuts.length ? storedDoc : { ...storedDoc, cuts };
+    const crop = storedDoc.crop ? cropInside(storedDoc.crop, canvasBounds(joinedSize(capture, cuts), storedDoc.shapes)) : storedDoc.crop;
+    const cutsFit = cuts.length === (storedDoc.cuts?.length ?? 0);
+    return cutsFit && crop === storedDoc.crop ? storedDoc : { ...storedDoc, ...(cutsFit ? {} : { cuts }), crop };
   }, [capture, storedDoc]);
   const image = useMemo<CaptureImage | null>(() => (capture ? joinedImage(capture, doc.cuts) : null), [capture, doc.cuts]);
   const seeThrough = hasCutGaps(doc.cuts);
@@ -520,7 +532,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const [highlighterColor, setHighlighterColor] = useState<string | undefined>(DEFAULT_CHOICES.highlighterColor);
   const [nextArrowStyle, setNextArrowStyle] = useState<ArrowStyle>("classic");
   const [widths, setWidths] = useState<Widths>(DEFAULT_CHOICES.widths);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pickedId, setSelectedId] = useState<string | null>(null);
+  const selectedId = pickedId === POINTER_ID || doc.shapes.some((shape) => shape.id === pickedId) ? pickedId : null;
   const [draft, setDraft] = useState<Shape | null>(null);
   const [bending, setBending] = useState<LineShape | null>(null);
   const [spotting, setSpotting] = useState<MagnifyShape | null>(null);
@@ -552,7 +565,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const [backdropOpen, setBackdropOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
   const [lookOpen, setLookOpen] = useState(false);
-  const [backdropDraft, setBackdropDraft] = useState<Backdrop | null>(null);
   const [lastBackdrop, setLastBackdrop] = useState<Backdrop | null>(DEFAULT_CHOICES.backdrop);
   const [autoBackdrop, setAutoBackdrop] = useState<Backdrop | null>(null);
   const [presets, setPresets] = useState<SavedBackdrop[] | null>(null);
@@ -602,6 +614,18 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   useEffect(() => {
     docRef.current = doc;
   }, [doc]);
+  const commit = useCallback(
+    (next: Annotations) => {
+      if (next !== docRef.current) commitDoc(next);
+    },
+    [commitDoc],
+  );
+  const preview = useCallback(
+    (next: Annotations) => {
+      if (next !== docRef.current) previewDoc(next);
+    },
+    [previewDoc],
+  );
 
   const drawStyle = (drawWith: Tool): Style => ({
     ...style,
@@ -649,7 +673,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const lines = orientEdges(captureEdges, imageSize, { rotation, flipX, flipY });
     return grown ? withCaptureBorders(lines, shownSize) : lines;
   }, [captureEdges, imageSize, shownSize, grown, rotation, flipX, flipY]);
-  const backdrop = backdropDraft ?? doc.backdrop ?? null;
+  const backdrop = doc.backdrop ?? null;
   const captureScale = info?.scaleFactor && info.scaleFactor > 0 ? info.scaleFactor : fallbackScale();
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
   const balance = backdrop?.balance === true;
@@ -756,7 +780,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   useEffect(() => {
     if (!resizeOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !resizeRef.current?.contains(event.target)) setResizeOpen(false);
+      if (!(event.target instanceof Node) || resizeRef.current?.contains(event.target)) return;
+      if (resizeRef.current?.contains(document.activeElement)) settleFocus();
+      setResizeOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
@@ -822,6 +848,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const corner = (fontSize: number) =>
       imageSize ? textCorner(textDraft.at, value, fontSize, imageSize, orientation) : textDraft.at;
     if (existing && (existing.type === "text" || existing.type === "callout")) {
+      if (value === existing.text) {
+        setTextDraft(null);
+        return;
+      }
       const edited = isIdentity(orientation) ? { ...existing, text: value } : { ...existing, text: value, ...corner(existing.fontSize) };
       commit(value ? replaceShape(doc, edited) : deleteShape(doc, existing.id));
     } else if (value && textDraft.tail) {
@@ -842,18 +872,18 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       setSelectedId(callout.id);
     } else if (value) {
       const at = corner(widthFor(widths, "text"));
-      commit(
-        addShape(doc, {
-          id: newId(),
-          type: "text",
-          color: style.color,
-          x: at.x,
-          y: at.y,
-          text: value,
-          fontSize: widthFor(widths, "text"),
-          ...textLookFields(textLook(style)),
-        }),
-      );
+      const text: TextShape = {
+        id: newId(),
+        type: "text",
+        color: style.color,
+        x: at.x,
+        y: at.y,
+        text: value,
+        fontSize: widthFor(widths, "text"),
+        ...textLookFields(textLook(style)),
+      };
+      commit(addShape(doc, text));
+      setSelectedId(text.id);
     }
     setTextDraft(null);
   }, [textDraft, doc, commit, style, widths, imageSize, orientation]);
@@ -927,18 +957,22 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
   };
 
-  const onMouseMove = (event: Konva.KonvaEventObject<MouseEvent>) => {
-    if (eyedropper) followDropper();
+  const followDrag = (event: MouseEvent) => {
     if (!draft && !cropDrag && !calloutDrag && !cutDrag) return;
     const at = pointer();
     if (!at) return;
     if (calloutDrag) setCalloutDrag({ ...calloutDrag, end: shownPointer() ?? at });
-    if (draft) setDraft(dragShape(draft, at, event.evt.shiftKey));
-    if (cropDrag) setCropDrag({ ...cropDrag, end: shownPointer() ?? at, square: event.evt.shiftKey, snap: !event.evt.altKey });
+    if (draft) setDraft(dragShape(draft, at, event.shiftKey));
+    if (cropDrag) setCropDrag({ ...cropDrag, end: shownPointer() ?? at, square: event.shiftKey, snap: !event.altKey });
     if (cutDrag) {
       const shown = shownPointer() ?? at;
-      setCutDrag({ ...cutDrag, end: cutDirection === "horizontal" ? shown.y : shown.x, snap: !event.evt.altKey });
+      setCutDrag({ ...cutDrag, end: cutDirection === "horizontal" ? shown.y : shown.x, snap: !event.altKey });
     }
+  };
+
+  const onMouseMove = (event: Konva.KonvaEventObject<MouseEvent>) => {
+    if (eyedropper) followDropper();
+    followDrag(event.evt);
   };
 
   const onMouseUp = () => {
@@ -1104,10 +1138,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   };
 
   const restyleSelected = useCallback(
-    (next: Partial<Style>) => {
+    (next: Partial<Style>, put = commit) => {
       if (!selected) return;
       const restyled = restyleShape(selected, next);
-      if (restyled !== selected) commit(replaceShape(doc, restyled));
+      if (restyled !== selected) put(replaceShape(doc, restyled));
     },
     [selected, doc, commit],
   );
@@ -1122,9 +1156,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         : style.color;
 
   const changeStyle = useCallback(
-    (next: Partial<Pick<Style, "color" | "fill" | "background" | "textStyle" | "blurMode" | "zoom" | "lens" | "lensLine">>) => {
+    (next: Partial<Pick<Style, "color" | "fill" | "background" | "textStyle" | "blurMode" | "zoom" | "lens" | "lensLine">>, put = commit) => {
       if (editingHighlight) {
-        restyleSelected(next);
+        restyleSelected(next, put);
         return;
       }
       if (next.color !== undefined && optionsFor === "highlighter") {
@@ -1132,13 +1166,13 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         const rest = { ...next };
         delete rest.color;
         if (Object.keys(rest).length > 0) setStyle((now) => ({ ...now, ...rest }));
-        restyleSelected(next);
+        restyleSelected(next, put);
         return;
       }
       setStyle((now) => ({ ...now, ...next }));
-      restyleSelected(next);
+      restyleSelected(next, put);
     },
-    [editingHighlight, optionsFor, restyleSelected],
+    [editingHighlight, optionsFor, restyleSelected, commit],
   );
 
   const stopEyedropper = useCallback(() => {
@@ -1287,10 +1321,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const duplicateSelected = useCallback(() => {
     if (!selected) return;
-    const copy = duplicateShape(selected);
+    const copy = duplicateShape(selected, newId(), toCaptureDelta({ x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET }, orientation));
     commit(addShape(doc, copy));
     setSelectedId(copy.id);
-  }, [selected, doc, commit]);
+  }, [selected, doc, commit, orientation]);
 
   const reorderSelected = useCallback(
     (direction: 1 | -1) => {
@@ -1302,11 +1336,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   );
   const selectedIndex = selectedId ? doc.shapes.findIndex((shape) => shape.id === selectedId) : -1;
 
+  const placing = useRef({ view: currentView, imageSize, orientation });
+  useEffect(() => {
+    placing.current = { view: currentView, imageSize, orientation };
+  }, [currentView, imageSize, orientation]);
   const addImage = useCallback(
-    async (src: string, place: (size: { width: number; height: number }) => Shape) => {
+    async (src: string, place: (size: { width: number; height: number }, on: Placing) => Shape) => {
       const element = await loadAssetImage(src);
       seedAssetImage(src, element);
-      const shape = place({ width: element.naturalWidth || element.width, height: element.naturalHeight || element.height });
+      const { imageSize: capture, orientation } = placing.current;
+      if (!capture) return;
+      const shape = place({ width: element.naturalWidth || element.width, height: element.naturalHeight || element.height }, { capture, orientation });
       commit(addShape(docRef.current, shape));
       setSelectedId(shape.id);
     },
@@ -1316,7 +1356,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const pasteImage = useCallback(async () => {
     try {
       const src = await addClipboardImage();
-      await addImage(src, (shown) => imageBeside(src, shown, canvasRef.current ?? { x: 0, y: 0, width: 0, height: 0 }));
+      await addImage(src, (size, on) => imageBeside(src, size, canvasRef.current ?? { x: 0, y: 0, ...on.capture }, on));
     } catch (err) {
       setMessage(`Could not paste: ${errorText(err)}`);
     }
@@ -1346,9 +1386,14 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   };
 
   const commitBackdrop = (next: Backdrop | null) => {
-    setBackdropDraft(null);
     if (next) setLastBackdrop(next);
-    if (!sameBackdrop(doc.backdrop, next)) commit({ ...doc, backdrop: next });
+    if (sameBackdrop(doc.backdrop, next)) settle();
+    else commit({ ...doc, backdrop: next });
+  };
+
+  const previewBackdrop = (next: Backdrop) => {
+    setLastBackdrop(next);
+    preview({ ...doc, backdrop: next });
   };
 
   const showPresets = (next: SavedBackdrop[]) => {
@@ -1493,7 +1538,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     return wordsFor.current.lines;
   };
-  const privateBlurs = privateFor !== null && privateFor.path === capturePath ? privateFor.ids : null;
+  const privateIds = privateFor !== null && privateFor.path === capturePath ? privateFor.ids : [];
+  const privateBlurs = privateIds.some((id) => doc.shapes.some((shape) => shape.id === id)) ? privateIds : null;
 
   const addBlurs = (rects: Rect[]): string[] => {
     const shapes = blursFor(rects, drawStyle("blur"), imageSize ?? undefined);
@@ -1512,7 +1558,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const kept = latest.shapes.filter((shape) => !added.has(shape.id));
       if (kept.length !== latest.shapes.length) commit({ ...latest, shapes: kept });
       if (selectedId && added.has(selectedId)) setSelectedId(null);
-      setPrivateFor(null);
       return;
     }
     setFindingPrivate(true);
@@ -1521,7 +1566,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const rects = rectsThroughCuts([...findDetails(lines).flatMap((detail) => detail.rects), ...faces], docRef.current.cuts);
       const ids = addBlurs(rects);
       if (ids.length === 0) setMessage("No private details found");
-      else setPrivateFor({ path: capturePath, ids });
+      else setPrivateFor({ path: capturePath, ids: [...privateIds, ...ids] });
     } catch (err) {
       setMessage(`Blur private details failed: ${errorText(err)}`);
     } finally {
@@ -1593,6 +1638,26 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
   };
 
+  const outside = useRef({ move: followDrag, up: onMouseUp });
+  useEffect(() => {
+    outside.current = { move: followDrag, up: onMouseUp };
+  });
+  useEffect(() => {
+    const past = (handle: (event: MouseEvent) => void) => (event: MouseEvent) => {
+      if (event.target instanceof Node && container.current?.contains(event.target)) return;
+      stageRef.current?.setPointersPositions(event);
+      handle(event);
+    };
+    const onMove = past((event) => outside.current.move(event));
+    const onUp = past(() => outside.current.up());
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
   const pin = async () => {
     try {
       await pinImage(await render("png"));
@@ -1637,14 +1702,14 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const typing = isTyping(event.target);
       if (!event.defaultPrevented && !mod && !event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         const target = event.target;
-        const inControl = target instanceof Element && target.closest("select, [role='dialog'], [role='menu']");
+        const inControl = target instanceof Element && (isControl(target) || target.closest("select, [role='dialog'], [role='menu']"));
         if (event.altKey || (!typing && !selectedId && !inControl)) {
           if (!typing || !IS_MAC) event.preventDefault();
           if (!typing) void stepCapture(event.key === "ArrowLeft" ? "newer" : "older");
           return;
         }
       }
-      if (typing) return;
+      if (typing || (isControl(event.target) && !mod && !event.altKey && (nudgeDelta(event.key, false) || event.key === " " || event.key === "Enter"))) return;
       const key = event.key.toLowerCase();
       const nudge = mod || event.altKey ? null : nudgeDelta(event.key, event.shiftKey);
       const swatch = mod || event.altKey ? null : colorForKey(event.key);
@@ -1718,6 +1783,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const onBlur = () => {
       endHold();
       setShiftHeld(false);
+      setSpaceHeld(false);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -1729,15 +1795,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     };
   }, [undoDoc, redoDoc, copy, copyAndClose, stepCapture, removeSelected, duplicateSelected, nudgeSelected, reorderSelected, pasteImage, selectedId, changeStyle, stepWidth, pickTool, restoreTool, tool, image, rotateBy, eyedropper, stopEyedropper, toggleEyedropper]);
 
-  const dropView = useRef({ view: currentView, imageSize, orientation });
-  useEffect(() => {
-    dropView.current = { view: currentView, imageSize, orientation };
-  }, [currentView, imageSize, orientation]);
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let gone = false;
     const onDrop = async (paths: string[], at: { x: number; y: number }) => {
-      const { view: shownView, imageSize: captureSize, orientation: turned } = dropView.current;
+      const { view: shownView, imageSize: captureSize } = placing.current;
       if (!captureSize) return;
       const box = container.current?.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
@@ -1745,14 +1807,13 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         x: (at.x / ratio - (box?.left ?? 0) - shownView.x) / shownView.scale,
         y: (at.y / ratio - (box?.top ?? 0) - shownView.y) / shownView.scale,
       };
-      const centre = toCapture(shown, captureSize, turned);
       let offset = 0;
       for (const path of paths) {
         try {
           const src = await addImageFile(path);
           const by = offset;
           offset += DROP_FAN;
-          await addImage(src, (size) => imageAt(src, size, { x: centre.x + by, y: centre.y + by }));
+          await addImage(src, (size, on) => imageAt(src, size, { x: shown.x + by, y: shown.y + by }, on));
         } catch (err) {
           setMessage(`Could not add ${fileNameOf(path)}: ${errorText(err)}`);
         }
@@ -1901,7 +1962,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               title="Custom colour"
               type="color"
               value={barColor.toLowerCase()}
-              onChange={(event) => changeStyle({ color: event.target.value })}
+              onChange={(event) => changeStyle({ color: event.target.value }, preview)}
+              onClick={settle}
+              onBlur={settle}
             />
             <button
               type="button"
@@ -2185,7 +2248,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
             <BackdropPanel
               backdrop={backdrop}
               start={lastBackdrop}
-              onPreview={setBackdropDraft}
+              onPreview={previewBackdrop}
               onCommit={commitBackdrop}
               onPickImage={chooseBackdropImage}
               presets={presets}
@@ -2417,6 +2480,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                         assets={assetImages}
                         stampImages={stampImages}
                         step={steps.get(shape.id)}
+                        dim={dim}
                         editable={editable && shape !== draft}
                         orientation={oriented ? orientation : undefined}
                         onSelect={setSelectedId}
@@ -2627,7 +2691,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
           </span>
         )}
         <span className="status-message" role="status">
-          {message ?? statusText(annotations.status)}
+          {annotations.closeHeld ? "Could not save your edits. Close again to discard them." : message ?? statusText(annotations.status)}
         </span>
         <div className="status-zoom" role="group" aria-label="Zoom controls">
           <button type="button" className="icon-button" onClick={() => zoomBy(1 / ZOOM_STEP)} aria-label="Zoom out" title="Zoom out">

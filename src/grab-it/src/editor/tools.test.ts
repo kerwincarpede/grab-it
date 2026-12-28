@@ -3,6 +3,7 @@ import {
   DEFAULT_FONT_SIZE,
   DEFAULT_STAMP_SIZE,
   DEFAULT_STEP_RADIUS,
+  DEFAULT_STYLE,
   emptyAnnotations,
   FONT_SIZES,
   nearestPreset,
@@ -13,6 +14,7 @@ import {
   widthKind,
   type ImageShape,
   type LineShape,
+  type MagnifyShape,
   type Shape,
   type StampShape,
   type Style,
@@ -71,7 +73,7 @@ import {
   snapCropDrag,
   snapCropEdges,
   spotlightDim,
-  squareCorner,
+  squareDrag,
   stepNumbers,
   stepStrokeWidth,
   straightenPath,
@@ -81,10 +83,12 @@ import {
   tidyPath,
   transformShape,
   withAlpha,
+  overlaps,
+  wholePixels,
   withCaptureBorders,
   withStampRotation,
 } from "./tools";
-import { IDENTITY, orientRect } from "./orient";
+import { displaySize, IDENTITY, orientRect } from "./orient";
 
 const style: Style = { color: "#e5484d", strokeWidth: 4 };
 
@@ -142,7 +146,15 @@ describe("constraining with Shift", () => {
     [{ x: -20, y: 50 }, { x: -50, y: 50 }],
     [{ x: -40, y: -10 }, { x: -40, y: -40 }],
   ])("squares a box dragged to %o at %o", (to, expected) => {
-    expect(squareCorner({ x: 0, y: 0 }, to)).toEqual(expected);
+    expect(squareDrag({ x: 0, y: 0 }, to)).toEqual(expected);
+  });
+
+  it("keeps a lens exactly square wherever it starts and ends", () => {
+    for (let i = 0; i < 200; i += 1) {
+      const at = { x: 37 / 0.7 + i * 1.37, y: 91 / 0.7 + i * 0.73 };
+      const lens = finishShape(dragShape(beginShape("magnify", at, DEFAULT_STYLE)!, { x: at.x + 50 / 0.7, y: at.y - i / 0.7 - 5 })) as MagnifyShape;
+      expect(lens.width).toBe(lens.height);
+    }
   });
 
   it.each(["arrow", "line"] as const)("keeps a %s to 45° steps", (tool) => {
@@ -886,7 +898,7 @@ describe("magnify lenses", () => {
   });
   it("nudges and duplicates both lens and spot together", () => {
     expect(moveShape(lens, 1, -10)).toMatchObject({ x: 101, y: 110, spot: [41, 40] });
-    expect(duplicateShape(lens, "copy", 12)).toMatchObject({ id: "copy", x: 112, y: 132, spot: [52, 62] });
+    expect(duplicateShape(lens, "copy", { x: 12, y: 12 })).toMatchObject({ id: "copy", x: 112, y: 132, spot: [52, 62] });
     expect(lens.spot).toEqual([40, 50]);
   });
   it("restyles border, zoom, outline and the line, including turning options off", () => {
@@ -949,12 +961,26 @@ describe("added images", () => {
   });
 
   it("is placed centred on a drop, or just right of the canvas on paste", () => {
-    expect(imageAt("a.png", { width: 100, height: 50 }, { x: 300, y: 200 }, "a")).toEqual({
+    const plain = { capture: { width: 400, height: 300 }, orientation: IDENTITY };
+    expect(imageAt("a.png", { width: 100, height: 50 }, { x: 300, y: 200 }, plain, "a")).toEqual({
       id: "a", type: "image", src: "a.png", x: 250, y: 175, width: 100, height: 50,
     });
-    expect(imageBeside("b.png", { width: 80, height: 60 }, { x: -20, y: -10, width: 420, height: 310 }, "b")).toEqual({
+    expect(imageBeside("b.png", { width: 80, height: 60 }, { x: -20, y: -10, width: 420, height: 310 }, plain, "b")).toEqual({
       id: "b", type: "image", src: "b.png", x: 400, y: 0, width: 80, height: 60,
     });
+  });
+
+  it.each([
+    [{ rotation: 90, flipX: false, flipY: false }, { x: 0, y: -80, width: 60, height: 80, rotation: 270 }],
+    [{ rotation: 270, flipX: false, flipY: false }, { x: 340, y: 300, width: 60, height: 80, rotation: 90 }],
+    [{ rotation: 0, flipX: true, flipY: false }, { x: -80, y: 0, width: 80, height: 60, flipX: true }],
+    [{ rotation: 90, flipX: true, flipY: false }, { x: 0, y: 300, width: 60, height: 80, rotation: 90, flipX: true }],
+  ] as const)("comes in upright beside a capture turned %o", (orientation, expected) => {
+    const capture = { width: 400, height: 300 };
+    const pasted = imageBeside("b.png", { width: 80, height: 60 }, { x: 0, y: 0, ...capture }, { capture, orientation }, "b");
+    expect(pasted).toEqual({ id: "b", type: "image", src: "b.png", ...expected });
+    const shown = displaySize(capture, orientation);
+    expect(orientRect(pasted, capture, orientation)).toEqual({ x: shown.width, y: 0, width: 80, height: 60 });
   });
 });
 
@@ -968,6 +994,28 @@ describe("drawing order", () => {
   it("brings a shape forward and sends it backward one place", () => {
     expect(ids(reorderShape(doc, "a", 1).shapes)).toEqual(["b", "a", "c"]);
     expect(ids(reorderShape(doc, "c", -1).shapes)).toEqual(["a", "c", "b"]);
+  });
+
+  it("keeps each step badge's number, however often they are reordered, duplicated or deleted", () => {
+    const step = (id: string): Shape => ({ id, type: "step", color: "red", x: 0, y: 0, radius: 10 });
+    const numbers = (of: { shapes: Shape[] }) => Object.fromEntries(stepNumbers(of.shapes));
+    let steps = { ...emptyAnnotations(), shapes: [step("a"), step("b"), step("c")] };
+    steps = reorderShape(steps, "a", 1);
+    expect(ids(steps.shapes)).toEqual(["b", "a", "c"]);
+    expect(numbers(steps)).toEqual({ a: 1, b: 2, c: 3 });
+    steps = addShape(reorderShape(steps, "a", 1), step("d"));
+    expect(numbers(steps)).toEqual({ a: 1, b: 2, c: 3, d: 4 });
+    steps = reorderShape(steps, "d", -1);
+    expect(numbers(steps)).toEqual({ a: 1, b: 2, c: 3, d: 4 });
+    expect(numbers(addShape(steps, duplicateShape(steps.shapes[0], "e")))).toEqual({ a: 1, b: 2, c: 3, d: 4, e: 5 });
+    expect(numbers(deleteShape(steps, "a"))).toEqual({ b: 1, c: 2, d: 3 });
+  });
+
+  it("leaves the document as it is when nothing is deleted, replaced or restyled", () => {
+    expect(deleteShape(doc, "gone")).toBe(doc);
+    expect(replaceShape(doc, doc.shapes[1])).toBe(doc);
+    const box: Shape = { id: "x", type: "rect", color: "#ffffff", strokeWidth: 4, x: 0, y: 0, width: 10, height: 10, fill: true };
+    expect(restyleShape(box, { color: "#ffffff", fill: true, strokeWidth: 4 })).toBe(box);
   });
 
   it("leaves the document as it is at either end or for an unknown shape", () => {
@@ -1043,5 +1091,26 @@ describe("stamps", () => {
     expect(restyleShape(cap, { stamp: "keycap" })).toBe(cap);
     expect(restyleShape(cap, { stamp: "check" })).not.toHaveProperty("label");
     expect(restyleShape(check, { stamp: "keycap" })).toBe(check);
+  });
+});
+
+describe("overlaps", () => {
+  it("keeps the parts inside the box", () => {
+    const box = { x: 10, y: 10, width: 20, height: 20 };
+    expect(overlaps([{ x: 0, y: 0, width: 15, height: 100 }, { x: 30, y: 0, width: 5, height: 100 }], box)).toEqual([{ x: 10, y: 10, width: 5, height: 20 }]);
+  });
+});
+
+describe("wholePixels", () => {
+  const capture = { width: 400, height: 300 };
+
+  it("grows a box out to whole pixels and holds it inside the capture", () => {
+    expect(wholePixels({ x: 10.4, y: 20.6, width: 30.2, height: 10.1 }, capture)).toEqual({ x: 10, y: 20, width: 31, height: 11 });
+    expect(wholePixels({ x: 380, y: 290, width: 60, height: 40 }, capture)).toEqual({ x: 380, y: 290, width: 20, height: 10 });
+    expect(wholePixels({ x: 20, y: 20, width: -50, height: -50 }, capture)).toEqual({ x: 0, y: 0, width: 20, height: 20 });
+  });
+
+  it("has nothing for a box past the capture", () => {
+    expect(wholePixels({ x: 410, y: 20, width: 50, height: 50 }, capture)).toBeNull();
   });
 });

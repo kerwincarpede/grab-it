@@ -334,12 +334,12 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "," && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
-        setOpen({ kind: "settings", section: "general" });
+        setOpen((was) => (was?.kind === "settings" ? was : { kind: "settings", section: "general" }));
         return;
       }
-      if (event.defaultPrevented) return;
       const step = textSizeStep(event);
       if (step) {
         event.preventDefault();

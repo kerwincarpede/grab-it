@@ -50,7 +50,7 @@ Paths are under `src/grab-it/`.
 - **An unknown version or unreadable file is an error**, and `useAnnotations` writes nothing until a document has loaded, so such a file is never overwritten.
 - **Bad parts are dropped one by one.** An unknown shape, a stamp this build does not bundle, or a malformed cut or backdrop field is skipped without failing the rest, and an out-of-range backdrop size is clamped. What is skipped is also missing from the next save, so editing a capture in an older build loses the newer build's shapes.
 - **Optional fields are written only when set**, and absent always means the behaviour from before the field existed. Turning an option off deletes its field, so a plain shape matches one saved by an older version.
-- **`doc.shapes` is the drawing order**, back to front. Step badges are numbered by their order in it, except those with their own `number`, which are neither renumbered nor counted. Guides set `number`; see [capture](capture.md).
+- **`doc.shapes` is the drawing order**, back to front. Step badges are numbered by their order in it, except those with their own `number`, which are neither renumbered nor counted. When reordering swaps two counted badges, `reorderShape` stamps an `order` on the badges so each keeps its number. Guides set `number`; see [capture](capture.md).
 - **The presence of the sidecar marks a capture as edited** for the Library's thumbnails, Copy and clean-up, so do not write one without a change.
 - Rust writes the sidecar to a temporary file and renames it, then emits `LIBRARY_CHANGED_EVENT` so the Library and hub redraw the thumbnail.
 
@@ -68,10 +68,12 @@ Shapes whose stored fields are not obvious:
 ### History and saving
 
 - An undo step is a whole document, and `commit` ignores a document identical by reference. Operations therefore return the same object when nothing changed (`restyleShape`, `withPointer`, `reorderShape`); breaking that adds empty undo steps and needless saves.
-- Drags and sliders preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `cropEdit`, `backdropDraft`) and commit once when released.
+- Drags on the canvas preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `cropEdit`) and commit once when released.
+- The colour pickers and the Backdrop panel's sliders change the document as they go, through `preview`. The first preview adds an undo step and the next ones replace it, until `settle` or any other edit ends the run. A colour picker does not say when it closes, and its panel can go before it loses focus, so an unsaved preview could be lost.
+- A crop is held to the canvas when the document is read (`cropInside`), not when a shape is deleted. Undo of a deleted image therefore gives the whole crop back.
 - `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
-- Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending for the next flush.
-- Closing a Tauri window destroys the webview without unmounting React, so the close request is held until `flush` finishes. Unmounting alone would lose the last edit.
+- Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending: it is tried again every 5 s (`SAVE_RETRY_MS`) and with the next edit.
+- Closing a Tauri window destroys the webview without unmounting React, so the close request is held until `flush` finishes. Unmounting alone would lose the last edit. `beforeClose` (`src/app/closing.ts`) first takes the focus from the field being typed in, since fields commit when they lose it. If the save fails, the first close is refused and the status bar says so; closing again before a save succeeds discards the edits, so a full disk cannot trap anyone in the window.
 
 ## Coordinate spaces
 
@@ -100,7 +102,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - **The preview and the export draw the backdrop separately.** The preview uses Konva nodes and the export uses `composeBackdrop`. They agree because both use `backdropLayout`, `backdropPaint` and `blurredBackdrop`. Change those shared functions rather than one side.
 - `BlurNode` applies its filter by caching the node in an effect, because Konva filters work only on a cached node. Before that effect runs the node shows unblurred pixels, so an off-screen render must wait for a frame and redraw before it flattens, as `renderCapture` does.
 - Blur and Magnify read the joined image, not what is drawn on the stage. A blur draws nothing past the capture's edges, so it cannot hide part of an added image there, and a lens shows its spot unblurred even when a blur covers that spot.
-- `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only.
+- A blur must be as solid as the capture under it, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` puts back each pixel's own alpha after the filter, which would otherwise spread the clear pixels of a jagged join or a rounded window corner.
+- `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only. A blur is drawn above the shade, so `BlurNode` shades its own part again (`dim`).
 
 ### Backdrop
 
@@ -138,6 +141,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - The text box opens on mouse up, because the default action of mouse down would blur it straight away. `Enter` and the blur it causes both commit, so `committedDraft` guards against saving the same text twice.
 - Konva leaves a dragged node under the pointer, and react-konva reapplies `x` and `y` only when they change. Code that snaps a drag must set the node's position itself, as `LineHandles` and `placeCropBox` do. `takeTransform` resets scale, and position for point shapes, for the same reason.
 - The drawing tools can also select and move shapes. Drags with `⌘`/`Ctrl` or `⌥`/`Alt` draw a rectangle or an arrow instead, so `suppressDrag` turns the node's own drag off until mouse up. With Crop and Cut out, `⌥`/`Alt` turns snapping off.
+- Konva hears the mouse only over the stage. While something is drawn, listeners on `window` follow the pointer and finish the drag when it is let go outside the canvas.
+- Sliders, colour pickers and checkboxes keep the focus after a click, so they do not count as typing (`isControl`). Shortcuts work while one is focused, except the plain arrows, `Space` and `Enter` it uses itself.
 - A tool key held past `HOLD_MS`, or held while something is drawn, restores the previous tool on release. Losing window focus ends the hold, because the key-up never arrives.
 - Control-click on macOS also reports a context menu, so the tool wheel ignores one with `ctrlKey`.
 - `Alt+Left`, `Alt+Right` and `Ctrl+D` call `preventDefault` even when they have nothing to do, since the webview would otherwise navigate or bookmark. The exception is `⌥` with an arrow while typing on macOS, which moves the cursor by a word.
@@ -147,7 +152,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 - `edges.ts` finds lines on a greyscale copy at most 512 px on its long side. `EditorWindow` runs it once per image when Crop or Cut out is first picked, during render rather than in an effect, so the first drag already snaps.
 - A nearly level highlighter stroke is fitted to the line of text under it (`imageTextBand`). A run of rows that reaches the top or bottom of the searched area is a picture or a block of text, and one under `BAND_MIN_HEIGHT` is a rule; neither counts. Without text the stroke is straightened (`straightenPath`).
-- `cutAnnotations` moves shapes past the strip, shortens those that cross it and removes those wholly inside. An added image is not made of capture pixels, so it only moves. `restoreStrips` puts the pixels back but not removed or shortened shapes.
+- `cutAnnotations` moves shapes past the strip, shortens those that cross it and removes those wholly inside. Text, callouts and stamps stand upright on a turned capture, so their boxes are measured as they show. An added image is not made of capture pixels, so it only moves. `restoreStrips` puts the pixels back but not removed or shortened shapes.
+- Zigzag and torn teeth are cut out of the parts that are kept, never out of the strip: `cutAnnotations` has already dropped any blur that hid it. `cutShift` stays the same, since saved shapes depend on it, so the gap drawn is `CUT_GAP` plus `CUT_DEPTH`.
 - A torn edge is drawn from its saved `seed`, so it looks the same in the preview, the export and later sessions.
 - `validCuts` leaves out cuts that do not fit the image. The editor, `renderCapture` and the guide must all use it, or shapes land in different places.
 
@@ -155,6 +161,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 - Dropped and pasted images are copied into `<name>.assets/` under a new `<stem>-<millis>.<ext>` name, opened with `create_new`, so they outlive the original and two saves never share a file. Only PNG, JPEG, WebP and GIF files up to 64 MB are read.
 - `read_asset` accepts only a plain name that still resolves inside the folder once links are followed, so the page cannot read any other file.
+- An image added to a turned or mirrored capture carries the opposite `rotation`, `flipX` and `flipY`, so it comes in upright. It is placed in display space, so "beside" means as the capture shows.
 - Removing an image from the document keeps its file, as Undo may need it. The folder goes when the capture is deleted.
 
 ### Stamps and arrows
@@ -170,7 +177,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 ## Blur private details
 
 - `findDetails` matches emails, phone numbers, Luhn-checked card numbers and street addresses against the capture's OCR word boxes. `editor_words` returns the boxes the Library stored, or reads them now (see [library](library.md)). Clicking a word with the Blur tool uses the same boxes to blur it everywhere.
-- Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Dates are excluded from phone numbers. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
+- Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Each kind is looked for in what the ones before it left: emails, then dates and times, which are nothing private, then cards, then phone numbers. A card is tried at every group of digits in a run, since a quantity, expiry date or security code often stands beside it; inside a longer run its groups must have at least 4 digits, except the last, so that a row of small numbers rarely passes for one. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
 - Results become ordinary `blur` shapes in one undo step, each grown by `BLUR_PADDING` so the edges of letters are covered. Turning the button off removes only the blurs it added.
 - Everything runs on the computer. Keep it that way.
 

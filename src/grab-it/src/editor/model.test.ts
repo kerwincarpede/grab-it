@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasBounds, isGrown, type Shape } from "./model";
+import { canvasBounds, cropInside, isGrown, type Shape } from "./model";
 
 const capture = { width: 400, height: 300 };
 const image = (x: number, y: number, width: number, height: number): Shape => ({ id: `${x},${y}`, type: "image", src: "a.png", x, y, width, height });
@@ -24,6 +24,17 @@ describe("canvasBounds", () => {
       width: 512,
       height: 341,
     });
+  });
+});
+
+describe("cropInside", () => {
+  const canvas = { x: 0, y: 0, width: 400, height: 300 };
+
+  it("holds a crop to the canvas, and drops one over nothing", () => {
+    const inside = { x: 10, y: 10, width: 50, height: 50 };
+    expect(cropInside(inside, canvas)).toBe(inside);
+    expect(cropInside({ x: 300, y: -20, width: 300, height: 100 }, canvas)).toEqual({ x: 300, y: 0, width: 100, height: 80 });
+    expect(cropInside({ x: 450, y: 0, width: 100, height: 100 }, canvas)).toBeNull();
   });
 });
 

@@ -683,6 +683,14 @@ describe("LibraryWindow", () => {
     showing("Grab-it 3.png");
   });
 
+  it("saves the note being typed when Escape closes the details", async () => {
+    const backend = mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails()).getByLabelText("Notes"), "for the report{Escape}");
+    expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
+    await waitFor(() => expect(backend.shots[0].notes).toBe("for the report"));
+  });
+
   it("saves notes when the field loses focus, keeping them there when that fails", async () => {
     const backend = mockBackend([shot(1)]);
     backend.failIds = { library_set_notes: [1] };

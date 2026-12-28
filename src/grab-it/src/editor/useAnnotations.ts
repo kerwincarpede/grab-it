@@ -1,38 +1,54 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { beforeClose } from "../app/closing";
+import { onLibraryChanged } from "../library/api";
 import { editorInfo, saveAnnotations, type EditorInfo } from "./api";
-import { canRedo, canUndo, commit, initHistory, redo, undo, type History } from "./history";
+import { amend, canRedo, canUndo, commit, initHistory, redo, undo, type History } from "./history";
 import { emptyAnnotations, type Annotations } from "./model";
 import { parseAnnotations, serializeAnnotations } from "./sidecar";
 
 export const AUTOSAVE_DELAY_MS = 400;
+export const SAVE_RETRY_MS = 5000;
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 type Action =
   | { type: "load"; doc: Annotations }
   | { type: "commit"; doc: Annotations }
+  | { type: "preview"; doc: Annotations }
+  | { type: "settle" }
   | { type: "undo" }
   | { type: "redo" };
 
-function reducer(history: History, action: Action): History {
+interface Edits {
+  history: History;
+  previewing: boolean;
+}
+
+function reducer({ history, previewing }: Edits, action: Action): Edits {
   switch (action.type) {
     case "load":
-      return initHistory(action.doc);
+      return { history: initHistory(action.doc), previewing: false };
     case "commit":
-      return commit(history, action.doc);
+      return { history: commit(history, action.doc), previewing: false };
+    case "preview":
+      return { history: previewing ? amend(history, action.doc) : commit(history, action.doc), previewing: true };
+    case "settle":
+      return { history, previewing: false };
     case "undo":
-      return undo(history);
+      return { history: undo(history), previewing: false };
     case "redo":
-      return redo(history);
+      return { history: redo(history), previewing: false };
   }
 }
 
 export function useAnnotations() {
-  const [history, dispatch] = useReducer(reducer, undefined, () => initHistory(emptyAnnotations()));
+  const [{ history }, dispatch] = useReducer(reducer, undefined, () => ({ history: initHistory(emptyAnnotations()), previewing: false }));
   const [info, setInfo] = useState<EditorInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<SaveStatus>("idle");
+  const [failures, setFailures] = useState(0);
+  const [closeHeld, setCloseHeld] = useState(false);
+  const warned = useRef(false);
   const saved = useRef<Annotations | null>(null);
   const pending = useRef<Annotations | null>(null);
   const frozen = useRef(false);
@@ -55,11 +71,38 @@ export function useAnnotations() {
     };
   }, []);
 
+  const path = info?.path;
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    const refresh = async () => {
+      const next = await editorInfo().catch(() => null);
+      if (!live || next?.path !== path) return;
+      const { hasNewer, hasOlder } = next;
+      setInfo((now) => (now && (now.hasNewer !== hasNewer || now.hasOlder !== hasOlder) ? { ...now, hasNewer, hasOlder } : now));
+    };
+    const listening = onLibraryChanged(() => void refresh()).catch(() => null);
+    return () => {
+      live = false;
+      listening.then((stop) => stop?.()).catch(() => undefined);
+    };
+  }, [path]);
+
   const writing = useRef<Promise<boolean>>(Promise.resolve(true));
 
   const flush = useCallback((): Promise<boolean> => {
     const doc = pending.current;
-    if (!doc) return writing.current;
+    if (!doc) {
+      return writing.current.then((written) => {
+        const kept = written || pending.current === null;
+        if (kept) {
+          warned.current = false;
+          setCloseHeld(false);
+          setStatus((now) => (now === "error" ? "saved" : now));
+        }
+        return kept;
+      });
+    }
     const before = saved.current;
     pending.current = null;
     saved.current = doc;
@@ -68,6 +111,8 @@ export function useAnnotations() {
       .then(() => saveAnnotations(serializeAnnotations(doc)))
       .then(
         () => {
+          warned.current = false;
+          setCloseHeld(false);
           setStatus((now) => (now === "saving" ? "saved" : now));
           return true;
         },
@@ -75,6 +120,7 @@ export function useAnnotations() {
           if (saved.current === doc) saved.current = before;
           pending.current ??= doc;
           setStatus("error");
+          setFailures((count) => count + 1);
           return false;
         },
       );
@@ -94,27 +140,22 @@ export function useAnnotations() {
   }, [history.present, flush]);
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    let disposed = false;
-    let listening: Promise<() => void>;
-    try {
-      listening = getCurrentWindow().onCloseRequested(async () => {
-        await flush();
-      });
-    } catch (err) {
-      listening = Promise.reject(err);
-    }
-    listening
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => undefined);
+    if (status !== "error") return;
+    const timer = window.setTimeout(flush, SAVE_RETRY_MS);
+    return () => window.clearTimeout(timer);
+  }, [status, failures, flush]);
+
+  useEffect(() => {
+    const stop = beforeClose(async () => {
+      if ((await flush()) || warned.current) return true;
+      warned.current = true;
+      setCloseHeld(true);
+      return false;
+    });
     const onPageHide = () => void flush();
     window.addEventListener("pagehide", onPageHide);
     return () => {
-      disposed = true;
-      Promise.resolve(unlisten?.()).catch(() => undefined);
+      stop();
       window.removeEventListener("pagehide", onPageHide);
       void flush();
     };
@@ -124,6 +165,8 @@ export function useAnnotations() {
     if (!frozen.current) dispatch(action);
   }, []);
   const commitDoc = useCallback((doc: Annotations) => edit({ type: "commit", doc }), [edit]);
+  const previewDoc = useCallback((doc: Annotations) => edit({ type: "preview", doc }), [edit]);
+  const settleDoc = useCallback(() => edit({ type: "settle" }), [edit]);
   const adoptDoc = useCallback((doc: Annotations) => edit({ type: "load", doc }), [edit]);
   const undoDoc = useCallback(() => edit({ type: "undo" }), [edit]);
   const redoDoc = useCallback(() => edit({ type: "redo" }), [edit]);
@@ -139,10 +182,13 @@ export function useAnnotations() {
     info,
     error,
     status,
+    closeHeld,
     doc: history.present,
     canUndo: canUndo(history),
     canRedo: canRedo(history),
     commit: commitDoc,
+    preview: previewDoc,
+    settle: settleDoc,
     adopt: adoptDoc,
     undo: undoDoc,
     redo: redoDoc,

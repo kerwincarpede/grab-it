@@ -199,6 +199,22 @@ describe("AppWindow", () => {
     expect(within(dialog).getByRole("heading", { level: 1, name: "Storage" })).toBeInTheDocument();
   });
 
+  it("leaves Ctrl+comma to a hotkey field recording it, and keeps the open Settings page", async () => {
+    backend();
+    render(<AppWindow />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    await user.click(dialog.getByRole("button", { name: "Hotkeys" }));
+    const field = await dialog.findByLabelText("Window");
+    field.focus();
+    fireEvent.keyDown(field, { key: ",", code: "Comma", ctrlKey: true, shiftKey: true });
+    const recorded = (field as HTMLInputElement).value;
+    expect(recorded).toMatch(/,|Comma/);
+    fireEvent.keyDown(dialog.getByRole("button", { name: "Hotkeys" }), { key: ",", ctrlKey: true });
+    expect(dialog.getByRole("button", { name: "Hotkeys" })).toHaveAttribute("aria-current", "page");
+    expect(dialog.getByLabelText("Window")).toHaveValue(recorded);
+  });
+
   it("opens Settings with Cmd+comma and closes it with Escape", async () => {
     backend();
     render(<AppWindow />);

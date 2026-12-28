@@ -40,6 +40,11 @@ export function exportMime(format: ExportFormat): "image/jpeg" | "image/png" {
   return format === "jpg" ? "image/jpeg" : "image/png";
 }
 
+function wholeSpan(pixels: number, scale: number): number {
+  const span = pixels * scale;
+  return Math.floor(span * (1 / scale)) < Math.floor(pixels) ? span * (1 + 1e-9) : span;
+}
+
 export function exportArea(
   crop: Rect | null | undefined,
   image: { width: number; height: number },
@@ -51,8 +56,8 @@ export function exportArea(
   return {
     x: view.x + area.x * view.scale,
     y: view.y + area.y * view.scale,
-    width: area.width * view.scale,
-    height: area.height * view.scale,
+    width: wholeSpan(area.width, view.scale),
+    height: wholeSpan(area.height, view.scale),
     pixelRatio: 1 / view.scale,
   };
 }

@@ -4,7 +4,7 @@ import { mockWindows } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
 import type { Annotations, Shape } from "./model";
 import { addShape } from "./tools";
-import { AUTOSAVE_DELAY_MS, useAnnotations } from "./useAnnotations";
+import { AUTOSAVE_DELAY_MS, SAVE_RETRY_MS, useAnnotations } from "./useAnnotations";
 import type { Value } from "../app/bindings";
 import { mockCommands } from "../test/mockCommands";
 import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
@@ -14,12 +14,12 @@ fakeTimersInEachTest();
 const step: Shape = { id: "s1", type: "step", color: "#e5484d", x: 10, y: 10, radius: 16 };
 const rect: Shape = { id: "r1", type: "rect", color: "#0090ff", strokeWidth: 4, x: 1, y: 2, width: 30, height: 40 };
 
-function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = [], disk = { full: false }): Annotations[] {
+function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = [], disk = { full: false }, around = { hasNewer: false, hasOlder: false }): Annotations[] {
   const saved: Annotations[] = [];
   mockWindows("editor-1");
   mockCommands(
     {
-      editor_info: () => ({ path: "/p/originals/shot.png", fileName: "shot.png", annotations: annotations as Value, scaleFactor: null, pointer: null, hasNewer: false, hasOlder: false }),
+      editor_info: () => ({ path: "/p/originals/shot.png", fileName: "shot.png", annotations: annotations as Value, scaleFactor: null, pointer: null, ...around }),
       editor_save_annotations: (payload) => {
         if (disk.full) throw "the disk is full";
         saved.push(JSON.parse(JSON.stringify(payload.annotations)));
@@ -170,6 +170,81 @@ describe("useAnnotations", () => {
     await loaded();
     await act(() => emit("tauri://close-requested"));
     await waitFor(() => expect(calls).toEqual(["destroy"]));
+  });
+
+  it("holds the first close when the edits could not be saved, and lets a second one through", async () => {
+    const calls: string[] = [];
+    const disk = { full: true };
+    const saved = mockEditor(undefined, calls, disk);
+    const { result } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(result.current.closeHeld).toBe(true));
+    expect(calls).toEqual([]);
+
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(calls).toEqual(["destroy"]));
+    expect(saved).toEqual([]);
+  });
+
+  it("tries a failed save again by itself, and then closes as usual", async () => {
+    const calls: string[] = [];
+    const disk = { full: true };
+    const saved = mockEditor(undefined, calls, disk);
+    const { result } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(result.current.closeHeld).toBe(true));
+    await pass(SAVE_RETRY_MS);
+    expect(result.current.closeHeld).toBe(true);
+
+    disk.full = false;
+    await pass(SAVE_RETRY_MS);
+    await waitFor(() => expect(result.current).toMatchObject({ status: "saved", closeHeld: false }));
+    expect(last(saved)?.shapes).toEqual([step, rect]);
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(calls).toEqual(["save", "destroy"]));
+  });
+
+  it("closes at once when the edit that could not be saved was undone", async () => {
+    const calls: string[] = [];
+    mockEditor(undefined, calls, { full: true });
+    const { result } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    await waitFor(() => expect(result.current.status).toBe("error"));
+    act(() => result.current.undo());
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(calls).toEqual(["destroy"]));
+  });
+
+  it("undoes a run of previews in one step, and starts another once settled", async () => {
+    mockEditor();
+    const { result } = await loaded();
+    const start = result.current.doc;
+    const crop = (width: number) => ({ ...start, crop: { x: 0, y: 0, width, height: 20 } });
+    act(() => result.current.preview(crop(1)));
+    act(() => result.current.preview(crop(2)));
+    act(() => result.current.settle());
+    act(() => result.current.preview(crop(3)));
+    act(() => result.current.preview(crop(4)));
+    expect(result.current.doc).toEqual(crop(4));
+    act(() => result.current.undo());
+    expect(result.current.doc).toEqual(crop(2));
+    act(() => result.current.preview(crop(5)));
+    act(() => result.current.undo());
+    act(() => result.current.undo());
+    expect(result.current.doc).toBe(start);
+  });
+
+  it("offers a neighbouring capture as soon as there is one, keeping the edits", async () => {
+    const around = { hasNewer: false, hasOlder: false };
+    mockEditor(undefined, [], undefined, around);
+    const { result } = await loaded();
+    act(() => result.current.commit(addShape(result.current.doc, rect)));
+    around.hasNewer = true;
+    await act(() => emit("library-changed"));
+    await waitFor(() => expect(result.current.info?.hasNewer).toBe(true));
+    expect(result.current.doc.shapes).toEqual([step, rect]);
   });
 
   it("reports a sidecar from a newer version instead of editing it", async () => {
