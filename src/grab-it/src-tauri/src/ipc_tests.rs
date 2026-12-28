@@ -603,6 +603,7 @@ fn recording_save_edits_keeps_the_edits_beside_the_video() {
 
 #[test]
 fn a_guide_is_read_reordered_and_exported() {
+    let _alone = crate::steps::alone_with_no_open_guide();
     use base64::prelude::{BASE64_STANDARD, Engine};
     let h = Harness::new();
     assert_eq!(h.err("guide_info", json!({})), "no guide is open");
@@ -701,6 +702,7 @@ fn a_guide_is_read_reordered_and_exported() {
 
 #[test]
 fn a_guide_keeps_its_pictures_through_a_rename_and_a_new_save_folder() {
+    let _alone = crate::steps::alone_with_no_open_guide();
     let h = Harness::new();
     let seeded = h.seed();
     let folder = seeded.folder.clone();

@@ -999,6 +999,14 @@ fn describe_steps(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn alone_with_no_open_guide() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let alone = lock(&ALONE);
+    *lock(&OPEN_GUIDE) = None;
+    alone
+}
+
 pub fn show_guide(app: &AppHandle, guide: &Path) -> tauri::Result<()> {
     *lock(&OPEN_GUIDE) = Some(guide.to_path_buf());
     windows::show_guide(app, &guide_title(guide))
