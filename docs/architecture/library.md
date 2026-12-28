@@ -23,9 +23,9 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Database
 
 - `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
-- The files are the source of truth for what exists. A rescan adds rows for new files, and a row goes only when its file is gone. Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
+- The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
-- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`.
+- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`.
 - When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
@@ -47,6 +47,15 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
+### Missing files
+
+- A row whose file cannot be found is hidden with `missing = 1`, not deleted, so that its star, tags and notes are there when the file is back. **Every query that lists, counts, queues or changes shots must leave out `missing` rows.** To the rest of the app they do not exist.
+- A file is gone only when its `originals` or `recordings` folder can be reached and the file is not in it (`is_gone`). Otherwise its drive may be away, and the row keeps everything.
+- A row whose file is gone, or was moved to the Trash, loses its text and AI description, so that nothing read from a deleted picture stays in the database. A rescan then deletes the row unless it has a star, tag or note.
+- Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
+- Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
+- A new capture, a rename or a duplicate that takes a hidden row's path deletes that row, so that it never inherits another capture's marks.
+
 ### Changing files
 
 - Every path that belongs to an item is listed in `extra_files`. Delete, Trash, cleanup, rename and duplicate all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`), because it is a folder.
@@ -63,6 +72,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Thumbnails
 
 - Thumbnails are PNGs that fit in 400 px. Captures use `<save folder>/thumbs/` and recordings use `recordings/thumbs/`. Each has a matching `YYYY-MM` child for monthly files, so that files with the same name in different months do not share one.
+- One made from the original is given the original's modified time. Edits put back from the Trash after their capture are older than the new thumbnail, and would not make it stale otherwise.
 - They are written to a uniquely named temporary file and renamed, because a rescan and the window can make the same one at once.
 - **An edited capture's thumbnail is never made from the original**, which would show what the user blurred. `is_edited` means that an annotations sidecar exists. With no thumbnail yet, the backend answers `NoThumbnail`.
 - The window draws edited thumbnails itself (`loadThumbnail`, `renderCapture`) when `thumbStale` is set, then saves them with `library_save_thumbnail`. The saved file's modified time is set to when those edits were saved, not to the current time. Edits saved while it was being drawn therefore still leave it stale, and a drawing older than the sidecar is refused (`OutOfDate`). `shot_annotations` reads the sidecar's time before its contents for the same reason.

@@ -10,7 +10,8 @@ use crate::commands::{SettingsState, lock};
 use crate::joins::Joined;
 use crate::library::{
     LIBRARY_CHANGED_EVENT, Library, LibraryError, LibraryResult, LibraryState, SHOT_COLUMNS, Shot,
-    ShotKind, current_save_folder, remove_if_present, shot_from_row, trashed_files,
+    ShotKind, current_save_folder, remove_if_present, remove_original, require_reachable,
+    shot_from_row, trashed_files,
 };
 use crate::rt::AppHandle;
 use crate::settings::{Removal, Retention};
@@ -57,7 +58,7 @@ pub struct LibraryStorage {
 pub fn usage(library: &Library) -> LibraryResult<Usage> {
     let mut stmt = library.connection().prepare(
         "SELECT kind, COUNT(*), coalesce(SUM(bytes), 0)
-         FROM shots GROUP BY kind",
+         FROM shots WHERE missing = 0 GROUP BY kind",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -105,7 +106,7 @@ fn has_edits(shot: &Shot) -> bool {
 pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Vec<Shot>> {
     let mut stmt = library.connection().prepare(&format!(
         "SELECT {SHOT_COLUMNS} FROM shots s
-         WHERE s.kind = ?1 AND s.captured_at < ?2 AND s.keep = 0
+         WHERE s.missing = 0 AND s.kind = ?1 AND s.captured_at < ?2 AND s.keep = 0
            AND trim(s.notes) = ''
            AND NOT EXISTS (SELECT 1 FROM shot_tags t WHERE t.shot_id = s.id)
          ORDER BY s.captured_at, s.id"
@@ -179,6 +180,8 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
         Removal::Trash => {
             if main.exists() {
                 trash::delete(main).map_err(io::Error::other)?;
+            } else {
+                require_reachable(main)?;
             }
             for sidecar in sidecars.iter().filter(|path| path.exists()) {
                 if let Err(err) = trash::delete(sidecar) {
@@ -190,7 +193,7 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
             }
         }
         Removal::Permanent => {
-            remove_if_present(main)?;
+            remove_original(main)?;
             for sidecar in sidecars {
                 if let Err(err) = remove_if_present(sidecar) {
                     eprintln!("Grab-it: could not delete {}: {err}", sidecar.display());
@@ -330,7 +333,10 @@ pub fn cleanup(
                             shot.thumb_path.display()
                         );
                     }
-                    library.lock().forget(shot.id)?;
+                    match removal {
+                        Removal::Trash => library.lock().trashed(shot.id)?,
+                        Removal::Permanent => library.lock().forget(shot.id)?,
+                    }
                     cleaned.count += 1;
                     cleaned.bytes += shot.bytes.unwrap_or(0);
                 }
