@@ -1085,6 +1085,9 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
               placeholder="Add a note…"
               onChange={(event) => setNotes(event.target.value)}
               onBlur={() => void saveNotes()}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") void saveNotes();
+              }}
             />
           </div>
 
