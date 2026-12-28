@@ -20,6 +20,10 @@ On Windows 11, the **Use the Print screen key to open screen capture** setting o
 
 The notice goes away once nothing clashes. To keep Windows' tool on `PrintScreen`, give Grab-it's region capture another hotkey in Settings instead. Combinations such as `Alt PrintScreen` don't clash.
 
+## Grab-it says a capture could not be saved
+
+The save folder is full, read-only or on a drive that isn't connected. The capture is on your clipboard instead, even if you turned copying off, so paste it somewhere to keep it. Then pick another folder in [Settings → General](/grab-it/reference/settings/#general).
+
 ## macOS captures only show my wallpaper, or nothing
 
 Grab-it needs **Screen Recording** permission. Grab-it asks for it, with every other permission, the first time you open it; if you skipped that, it opens **Set up Grab-it** again when you next open it. Or open **System Settings → Privacy & Security → Screen Recording**, turn on Grab-it, then quit and reopen it.
