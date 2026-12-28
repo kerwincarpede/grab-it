@@ -87,7 +87,7 @@ The **Show clicks** switch draws a ring wherever you click, which grows and fade
 
 ## Keys
 
-The **Show keystrokes** switch shows the keys you press as a label at the bottom centre of the recording, like `⌘ ⇧ 4` on macOS or `Ctrl Shift 4` on Windows and Linux. A modifier pressed on its own shows nothing. The label stays for a moment after the last key, then fades.
+The **Show keystrokes** switch shows the keys you press as a label at the bottom centre of the recording, like `⌘ ⇧ 4` on macOS or `Ctrl Shift 4` on Windows and Linux. Letters and punctuation follow your keyboard layout. A modifier pressed on its own shows nothing. The label stays for a moment after the last key, then fades.
 
 :::caution
 On macOS, keys typed into a password field are left out. Windows and Linux can't tell when you're typing a password, so turn **Show keystrokes** off before you type one.

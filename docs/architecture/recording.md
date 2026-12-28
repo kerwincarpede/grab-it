@@ -206,7 +206,10 @@ These are drawn into each frame after the pointer and before encoding, so they n
 
 - `rdev::listen` never returns and can run only once in a process. The first recording that wants it starts its thread, and the thread lives as long as the app. A recording connects with `input::Capture` and disconnects by dropping it; in between, events go nowhere.
 - rdev is pinned to a commit on its main branch. Its last release looks up key names on the event tap's own thread, which macOS 14 aborts.
-- Key labels come from the table in `KeyStyle`, not from rdev's names, which depend on the keyboard layout. The font in `src-tauri/fonts/` is cut down to printable ASCII, the arrows and the macOS key symbols, so a new label must use only those.
+- rdev reports where a key is, not what is printed on it, except on Windows. `keyboard_layout` therefore asks the layout in use for the character the key gives without modifiers: XKB on X11, `UCKeyTranslate` on macOS, and `MapVirtualKeyExW` for the punctuation keys on Windows. macOS allows the layout to be read only on the main thread, so it is read there when a recording starts and after each key is let go, without waiting for it.
+- The number row keeps its digits, as shortcuts are written with them. The table in `KeyStyle` names every other key, and the letters too when the layout's character is not in the font, as with Cyrillic.
+- Windows sends a left Ctrl just before AltGr. A Ctrl pressed that close to it is dropped and the label says `AltGr`. On X11 the right Alt key is AltGr only when the layout says so.
+- The font in `src-tauri/fonts/` is cut down to printable ASCII, Latin-1, Latin Extended-A, accents, the euro, the arrows and the macOS key symbols, so a new label must use only those.
 - **Passwords**: on macOS no key is kept while secure input is on, as it is in a password field. Modifiers are still followed, so that the next label is right. Windows and X11 cannot tell, and the setting's hint says so.
 - A ring is drawn where the pointer was in the first frame after the click, not where rdev says, so it is in the frame's own pixels on every platform.
 - The label is rasterised once and reused until its text changes, rather than 60 times a second.

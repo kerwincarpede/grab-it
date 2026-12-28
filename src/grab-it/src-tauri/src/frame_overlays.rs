@@ -40,6 +40,10 @@ fn cached_font() -> Option<&'static FontRef<'static>> {
         .as_ref()
 }
 
+pub fn can_draw(character: char) -> bool {
+    cached_font().is_some_and(|font| font.glyph_id(character).0 != 0)
+}
+
 pub fn ring_alpha(age: Duration) -> Option<f32> {
     (age < RING_FADE).then(|| 1.0 - age.as_secs_f32() / RING_FADE.as_secs_f32())
 }
@@ -726,7 +730,8 @@ mod tests {
     #[test]
     fn the_font_has_every_key_symbol() {
         let font = FontRef::try_from_slice(FONT).unwrap();
-        for c in "⌘⌃⌥⇧↩⌫⌦⇥⇪←→↑↓↖↘⇞⇟ AZ09`-=[];'\\,./+*".chars() {
+        for c in "⌘⌃⌥⇧↩⌫⌦⇥⇪←→↑↓↖↘⇞⇟ AZ09`-=[];'\\,./+*ÀÖØÞßöÿĀČŁŞŽſ§€´¨˘˙˝ˇ˛".chars()
+        {
             assert_ne!(font.glyph_id(c).0, 0, "no glyph for {c:?}");
         }
     }

@@ -23,6 +23,7 @@ mod guide_export;
 mod hotkeys;
 mod hub;
 mod input;
+mod keyboard_layout;
 mod keychain;
 mod library;
 mod media;

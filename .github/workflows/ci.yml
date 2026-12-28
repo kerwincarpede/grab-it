@@ -115,6 +115,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" $ignored live_x11_shm_matches
           xvfb-run -a -s "-screen 0 800x600x16" $ignored live_x11_16bpp
           xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM" $ignored live_x11_falls_back
+          xvfb-run -a -s "-screen 0 1280x800x24" $ignored live_x11_key_names
           xvfb-run -a -s "-screen 0 1280x800x24" $ignored gtk_drag
       - name: Write the Rust coverage reports
         run: |
