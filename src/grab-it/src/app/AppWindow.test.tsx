@@ -5,8 +5,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import AppWindow from "./AppWindow";
 import { viewFromHash } from "./api";
 import { routeFromHash } from "../routes";
-import type { LibraryStorage_Serialize, UpdateChannel, UpdateInfo_Serialize, UpdateStatus_Serialize } from "./bindings";
-import { mockCommands } from "../test/mockCommands";
+import type { LibraryStorage_Serialize, Shot_Serialize, UpdateChannel, UpdateInfo_Serialize, UpdateStatus_Serialize } from "./bindings";
+import { mockCommands, type CommandHandlers } from "../test/mockCommands";
 import { testSettings } from "../test/settingsFixture";
 
 const SETTINGS = testSettings({
@@ -34,10 +34,15 @@ const UPDATE: UpdateInfo_Serialize = {
 };
 
 function backend({
-  update = { state: "idle", current: "0.2.1" } as UpdateStatus_Serialize,
-  storage = null as LibraryStorage_Serialize | null,
+  update = { state: "idle", current: "0.2.1" },
+  storage = null,
   capture = (): null => null,
-} = {}) {
+  ...handlers
+}: {
+  update?: UpdateStatus_Serialize;
+  storage?: LibraryStorage_Serialize | null;
+  capture?: () => null;
+} & CommandHandlers = {}) {
   let channel: UpdateChannel = "stable";
   const settings = () => ({ ...SETTINGS, updateChannel: channel });
   return mockCommands(
@@ -68,6 +73,7 @@ function backend({
       library_search: () => ({ hits: [], offset: 0, total: 0 }),
       ocr_status: () => ({ state: "idle" }),
       ai_status: () => ({ state: "idle", done: 0, total: 0, error: null, provider: "endpoint", current: null }),
+      ...handlers,
     },
     { shouldMockEvents: true, otherwise: () => null },
   );
@@ -105,6 +111,43 @@ describe("AppWindow", () => {
     );
     await user.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.queryByRole("button", { name: /Filter by app/ })).not.toBeInTheDocument();
+  });
+
+  it("offers the app and type filters until the sidebar picks one", async () => {
+    const calls = backend();
+    render(<AppWindow />);
+    await screen.findByRole("button", { name: "Chrome" });
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    expect(screen.getByRole("button", { name: "Filter by app" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Filter by type" }));
+    await user.click(screen.getByRole("option", { name: "Screenshots" }));
+    await waitFor(() =>
+      expect(calls.some(({ cmd, payload }) => cmd === "library_search" && JSON.stringify(payload).includes('"kind":"image"'))).toBe(true),
+    );
+    expect(screen.getByRole("button", { name: "Filter by type" })).toHaveTextContent("Screenshots");
+  });
+
+  it("shows a tag in the sidebar as soon as it is added", async () => {
+    let tags: string[] = [];
+    const shot = (): Shot_Serialize => ({
+      id: 1, path: "/shots/one.png", fileName: "one.png", thumbPath: "/thumbs/one.png", capturedAt: 0, mode: "region", app: "Chrome",
+      windowTitle: null, width: 8, height: 6, tags, notes: "", aiDescription: null, aiCategory: null, aiTags: [], aiWaiting: false,
+      kind: "image", durationMs: null, bytes: 10, keep: false, editedAt: null, thumbStale: false,
+    });
+    backend({
+      library_sidebar: () => ({ total: 1, apps: [], tags: tags.map((name) => ({ name, count: 1 })), recordings: 0 }),
+      library_list: () => ({ shots: [shot()], offset: 0, total: 1 }),
+      library_text: () => ({ state: "read", text: "" }),
+      library_set_tags: (args) => {
+        tags = args.tags;
+        return shot();
+      },
+    });
+    render(<AppWindow />);
+    await user.click(await screen.findByRole("button", { name: "one.png" }));
+    await user.type(screen.getByLabelText("Tags"), "urgent{Enter}");
+    const sidebar = screen.getByRole("button", { name: "All captures" }).closest("nav, aside") as HTMLElement;
+    expect(await within(sidebar).findByRole("button", { name: "urgent" })).toBeInTheDocument();
   });
 
   it("filters by a tag from the sidebar", async () => {

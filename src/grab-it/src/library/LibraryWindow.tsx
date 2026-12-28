@@ -1190,6 +1190,7 @@ interface LibraryWindowProps {
   onKindFilter?: (kind: KindFilter | "") => void;
   toolbarEnd?: ReactNode;
   onOpenSettings?: (section: SettingsSection) => void;
+  onShotChanged?: () => void;
 }
 
 function LibraryWindow({
@@ -1202,6 +1203,7 @@ function LibraryWindow({
   onKindFilter,
   toolbarEnd,
   onOpenSettings,
+  onShotChanged,
 }: LibraryWindowProps = {}) {
   const [shots, setShots] = useState<Shot[]>([]);
   const [cleaning, setCleaning] = useState(false);
@@ -1503,6 +1505,7 @@ function LibraryWindow({
     setError(null);
     setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
     setOptionReloads((count) => count + 1);
+    onShotChanged?.();
   }
 
   function dismissNotice() {
