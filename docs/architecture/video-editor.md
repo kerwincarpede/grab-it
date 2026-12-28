@@ -163,7 +163,7 @@ The page sends an `ExportPlan` as URI-encoded JSON in the `x-recording-export` h
 1. The page lays the video out (`recordingLayout`: at most 1920 px on the longer side, and even both ways as H.264 needs) and paints the backdrop and the rounded-corner mask at that size. A transparent fill exports as black, because the video has no transparency.
 2. Rust resolves and probes every recording, then settles each clip's sound, before the minutes of encoding begin.
 3. ffmpeg decodes each clip in turn to raw RGBA. Each frame is cut to its zoom, placed in the video box, laid over the backdrop through the mask (`Composer`), covered by the overlays, and piped into one encoder at the quality set for recordings.
-4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. It joins the Library and shows in Quick Access.
+4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. A name is skipped while a GIF, sidecar or thumbnail from an earlier export still uses it (`unused`), or the new video would take over those edits. It joins the Library and shows in Quick Access.
 
 Points to preserve:
 

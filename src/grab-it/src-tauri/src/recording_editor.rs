@@ -393,11 +393,25 @@ pub fn edited_path(original: &Path) -> PathBuf {
             n => format!("{stem} (edited {n}).mp4"),
         };
         let path = original.with_file_name(name);
-        if !path.exists() {
+        if unused(&path) {
             return path;
         }
         counter += 1;
     }
+}
+
+fn unused(video: &Path) -> bool {
+    [
+        video.to_path_buf(),
+        video.with_extension("gif"),
+        edits_path(video),
+        crate::record::cursor_path(video),
+        crate::record::sound_path(video),
+        crate::transcribe::transcript_path(video),
+        crate::library::thumb_path(video),
+    ]
+    .iter()
+    .all(|file| !file.exists())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -3435,6 +3449,30 @@ esac
             dir.path()
                 .join("Grab-it 2026-03-07 09-05-01 (edited 2).mp4")
         );
+    }
+
+    #[test]
+    fn exports_take_no_name_whose_edits_or_thumbnail_are_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let recordings = dir.path().join("recordings");
+        fs::create_dir_all(&recordings).unwrap();
+        let video = recordings.join("clip.mp4");
+        let first = recordings.join("clip (edited).mp4");
+        let next = recordings.join("clip (edited 2).mp4");
+        for left in [
+            edits_path(&first),
+            crate::record::cursor_path(&first),
+            crate::record::sound_path(&first),
+            crate::transcribe::transcript_path(&first),
+            crate::library::thumb_path(&first),
+            first.with_extension("gif"),
+        ] {
+            assert_eq!(edited_path(&video), first);
+            fs::create_dir_all(left.parent().unwrap()).unwrap();
+            fs::write(&left, b"old").unwrap();
+            assert_eq!(edited_path(&video), next, "{}", left.display());
+            fs::remove_file(&left).unwrap();
+        }
     }
 
     #[test]
