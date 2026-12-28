@@ -1493,7 +1493,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     return wordsFor.current.lines;
   };
-  const privateBlurs = privateFor !== null && privateFor.path === capturePath ? privateFor.ids : null;
+  const privateIds = privateFor !== null && privateFor.path === capturePath ? privateFor.ids : [];
+  const privateBlurs = privateIds.some((id) => doc.shapes.some((shape) => shape.id === id)) ? privateIds : null;
 
   const addBlurs = (rects: Rect[]): string[] => {
     const shapes = blursFor(rects, drawStyle("blur"), imageSize ?? undefined);
@@ -1521,7 +1522,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const rects = rectsThroughCuts([...findDetails(lines).flatMap((detail) => detail.rects), ...faces], docRef.current.cuts);
       const ids = addBlurs(rects);
       if (ids.length === 0) setMessage("No private details found");
-      else setPrivateFor({ path: capturePath, ids });
+      else setPrivateFor({ path: capturePath, ids: [...privateIds, ...ids] });
     } catch (err) {
       setMessage(`Blur private details failed: ${errorText(err)}`);
     } finally {

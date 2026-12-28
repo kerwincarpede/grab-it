@@ -2525,6 +2525,22 @@ describe("EditorWindow", () => {
           ],
         },
       ],
+  it("shows Blur private details as off once Undo took its blurs away, and finds them again on the next click", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { faces: [{ x: 20, y: 20, width: 40, height: 40 }] });
+    await ready();
+    const toggle = barButton("Blur private details");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(last(saved)?.shapes).toEqual([expect.objectContaining({ type: "blur" })]));
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
+
     });
     await ready();
     suggest();
