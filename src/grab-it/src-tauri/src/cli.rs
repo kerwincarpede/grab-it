@@ -146,6 +146,9 @@ where
 }
 
 pub fn second_launch_target(args: &[String], dir: &Path) -> Result<Option<OpenTarget>, ArgsError> {
+    if args.iter().skip(1).any(|arg| arg == IN_BACKGROUND) {
+        return Ok(None);
+    }
     let target = parse_open_target(args)?.unwrap_or(OpenTarget::Library);
     Ok(Some(target.in_dir(dir)))
 }
@@ -173,6 +176,7 @@ pub fn enter_caller_dir(target: Option<&OpenTarget>, dir: &Path) -> Option<PathB
     (current != dir && std::env::set_current_dir(dir).is_ok()).then_some(current)
 }
 
+const IN_BACKGROUND: &str = "--background";
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const START_POLL: Duration = Duration::from_millis(200);
 
@@ -627,6 +631,7 @@ fn start_and_connect() -> Result<interprocess::local_socket::Stream, String> {
     let exe = control::executable()
         .map_err(|err| format!("could not find Grab-it to start it: {err}"))?;
     std::process::Command::new(&exe)
+        .arg(IN_BACKGROUND)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -867,6 +872,14 @@ mod tests {
             Path::new("/home/me/shots")
         );
         assert_eq!(caller_dir_from(|_| None, usr.clone()), usr);
+    }
+
+    #[test]
+    fn a_copy_started_by_a_command_opens_nothing() {
+        let args = ["grab-it", IN_BACKGROUND].map(str::to_owned);
+        assert_eq!(second_launch_target(&args, Path::new("/")), Ok(None));
+        assert_eq!(parse(&[IN_BACKGROUND]), Ok(None));
+        assert_eq!(command(&[IN_BACKGROUND]), Ok(None));
     }
 
     #[test]
