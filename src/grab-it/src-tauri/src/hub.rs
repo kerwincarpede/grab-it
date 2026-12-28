@@ -169,9 +169,11 @@ fn place_under(app: &AppHandle, window: &WebviewWindow, icon: Bounds, zoom: f64)
         width: icon.width / scale,
         height: icon.height / scale,
     };
+    let size = hub_size((WIDTH * zoom, HEIGHT * zoom), GAP, area);
+    let _ = window.set_size(tauri::LogicalSize::new(size.0, size.1));
     let (x, y) = hub_position(
         icon,
-        (WIDTH * zoom, HEIGHT * zoom),
+        size,
         GAP,
         area,
         display.bounds.y + display.bounds.height / 2.0,
@@ -194,16 +196,23 @@ fn place_under(app: &AppHandle, window: &WebviewWindow, icon: Bounds, zoom: f64)
     let area = monitor.work_area();
     let screen = monitor.size();
     let origin = monitor.position();
+    let area = Bounds {
+        x: f64::from(area.position.x),
+        y: f64::from(area.position.y),
+        width: f64::from(area.size.width),
+        height: f64::from(area.size.height),
+    };
+    let gap = GAP * scale;
+    let size = hub_size((WIDTH * zoom * scale, HEIGHT * zoom * scale), gap, area);
+    let _ = window.set_size(tauri::PhysicalSize::new(
+        size.0.round() as u32,
+        size.1.round() as u32,
+    ));
     let (x, y) = hub_position(
         icon,
-        (WIDTH * zoom * scale, HEIGHT * zoom * scale),
-        GAP * scale,
-        Bounds {
-            x: f64::from(area.position.x),
-            y: f64::from(area.position.y),
-            width: f64::from(area.size.width),
-            height: f64::from(area.size.height),
-        },
+        size,
+        gap,
+        area,
         f64::from(origin.y) + f64::from(screen.height) / 2.0,
     );
     let _ = window.set_position(tauri::PhysicalPosition::new(
@@ -259,6 +268,11 @@ struct Bounds {
     height: f64,
 }
 
+fn hub_size((width, height): (f64, f64), gap: f64, area: Bounds) -> (f64, f64) {
+    let room = area.height - gap * 2.0;
+    (width, if room > 0.0 { height.min(room) } else { height })
+}
+
 fn hub_position(
     icon: Bounds,
     (width, height): (f64, f64),
@@ -273,7 +287,9 @@ fn hub_position(
     let y = if below {
         (icon.y + icon.height + gap).max(area.y + gap)
     } else {
-        (icon.y - height - gap).min(area.y + area.height - height - gap)
+        (icon.y - height - gap)
+            .min(area.y + area.height - height - gap)
+            .max(area.y)
     };
     (x, y)
 }
@@ -562,6 +578,29 @@ mod tests {
         };
         let (_, y) = hub_position(icon(1700.0, 1046.0), (360.0, 492.0), 6.0, area, 540.0);
         assert_eq!(y, 1040.0 - 492.0 - 6.0);
+    }
+
+    #[test]
+    fn hub_fits_a_small_or_highly_scaled_display() {
+        let area = Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 996.0,
+        };
+        let (scale, zoom) = (1.75, 1.2);
+        let gap = GAP * scale;
+        let size = hub_size((WIDTH * zoom * scale, HEIGHT * zoom * scale), gap, area);
+        assert!(HEIGHT * zoom * scale > area.height);
+        let (_, y) = hub_position(icon(1700.0, 1010.0), size, gap, area, 540.0);
+        assert!(y >= 0.0, "the top is at {y}");
+        assert!(y + size.1 <= area.height);
+
+        let roomy = Bounds {
+            height: 2000.0,
+            ..area
+        };
+        assert_eq!(hub_size((320.0, 540.0), GAP, roomy), (320.0, 540.0));
     }
 
     fn displays_206() -> Vec<Display> {

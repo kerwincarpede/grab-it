@@ -63,6 +63,8 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - On macOS the icon's rectangle arrives in pixels of an unknown display. `icon_display` tries each display's own scale to find the right one, and the hub is then placed in points.
 - `hub_open` hides the hub only after the main window is up. Hiding Grab-it's only focused window first lets another app become active, and the main window opens behind it.
 - A capture started in the Library hides the Library, polls until everything has been quiet for a second, and brings it back with any new editor kept in front. This does not happen on Wayland, nor when the action only stops a recording.
+- `hub_size` makes the hub shorter where it would not fit the work area, and its list scrolls.
+- The Monitor submenu is listed again when the pointer reaches the icon, and on Linux, which has no such event, when GDK reports a change of monitors. Each entry is matched to the display it named (`monitor_named`), not to its index alone. The work runs on its own thread, because changing the menu waits for the main one.
 - Quit runs off the main thread and first lets a running recording finish.
 
 ## Reading the screen
