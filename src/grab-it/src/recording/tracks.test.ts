@@ -198,6 +198,13 @@ describe("tracks", () => {
     expect(audio(linked)[0]).not.toHaveProperty("hiddenMs");
   });
 
+  it("puts a joined recording's sound on a new track when Audio 1 is locked", () => {
+    const timeline = lockTrack(defaultTimeline([a], sound), FIRST_AUDIO_ID, true);
+    const joined = expectTimeline(reconcile(timeline, [...timeline.main, b], sound));
+    expect(audio(joined)).toEqual(audio(timeline));
+    expect(joined.tracks[2]).toMatchObject({ name: "Audio 2", kind: "audio", clips: [{ source: "b.mp4", atMs: 4000, link: joined.main[1].link }] });
+  });
+
   it("splits every track at the playhead, or a clip and its links", () => {
     ids = 0;
     const timeline = defaultTimeline([a], sound);

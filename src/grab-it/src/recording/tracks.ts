@@ -548,7 +548,7 @@ export function reconcile(
     const withLink: Clip[] = result.main.map((each) => (each.id === clip.id ? { ...each, link } : each));
     const at = clipStarts(withLink)[withLink.findIndex((each) => each.id === clip.id)];
     const sound: PlacedClip = { id: makeId(), source: clip.source, startMs: clip.startMs, endMs: clip.endMs, atMs: at, link };
-    const free: Track | undefined = result.tracks.find((track) => track.kind === "audio" && !track.clips.some((each) => overlaps(each, sound)));
+    const free: Track | undefined = result.tracks.find((track) => track.kind === "audio" && !track.locked && !track.clips.some((each) => overlaps(each, sound)));
     const audioTracks = result.tracks.filter((track) => track.kind === "audio");
     const target: Track = free ?? { id: `audio-${makeId()}`, name: `Audio ${audioTracks.length + 1}`, kind: "audio", clips: [] };
     const placed = { ...target, clips: [...target.clips, sound].sort((a, b) => a.atMs - b.atMs) };
