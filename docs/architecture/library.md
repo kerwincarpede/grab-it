@@ -114,7 +114,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 `ocr_words` holds the lines as JSON (`ocr::OcrLine`): `[{text, x, y, width, height, words: [{text, x, y, width, height}]}]`. Boxes are axis-aligned, in the pixels of the original PNG and clipped to it. It is `NULL` for recordings, for captures not read and for captures read before migration 6, which are not read again. Codes have no boxes. Search uses `ocr_text` only.
 
-`lines_text` builds the plain text from the boxes: it rejoins split fragments of one baseline, keeps spaced toolbar labels apart, adds a blank line at paragraph gaps and column changes, and restores indentation. Lines without a box are joined with newlines.
+`lines_text` builds the plain text from the boxes: it rejoins split fragments of one baseline, keeps spaced toolbar labels apart, adds a blank line at paragraph gaps and column changes, and restores indentation. An offset is indentation only in code, or in an outline such as YAML or nested bullets whose lines do not share a centre or a right edge (`is_indented`), so a centred dialog is not pasted with spaces in front. Lines without a box are joined with newlines.
 
 ### Vision (macOS)
 

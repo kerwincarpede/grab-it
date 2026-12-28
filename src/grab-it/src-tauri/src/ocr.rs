@@ -280,7 +280,7 @@ pub fn lines_text(lines: &[OcrLine]) -> String {
             .iter()
             .filter(|l| l.boxed && !l.on_multi_item_row)
             .collect();
-        let (base_x, char_w) = if indent_candidates.len() >= 2 {
+        let (base_x, char_w) = if indent_candidates.len() >= 2 && is_indented(&indent_candidates) {
             let min_x = indent_candidates
                 .iter()
                 .map(|l| l.rect.x)
@@ -355,6 +355,66 @@ fn union_rect(a: Rect, b: Rect) -> Rect {
         width: (right - i64::from(left)).max(0) as u32,
         height: (bottom - i64::from(top)).max(0) as u32,
     }
+}
+
+fn is_indented(lines: &[&MergedLine]) -> bool {
+    let count = |matches: fn(&str) -> bool| {
+        lines
+            .iter()
+            .filter(|line| matches(line.text.trim()))
+            .count()
+    };
+    3 * count(is_code_line) >= lines.len()
+        || (2 * count(is_outline_line) >= lines.len() && !is_aligned(lines))
+}
+
+fn is_code_line(text: &str) -> bool {
+    const ANYWHERE: [&str; 14] = [
+        " = ", " == ", " != ", " += ", " -= ", " := ", " => ", "->", "::", " && ", " || ", "</",
+        "/>", "\":",
+    ];
+    const BLOCKS: [&str; 16] = [
+        "def ", "class ", "if ", "elif ", "else", "for ", "while ", "with ", "try", "except",
+        "finally", "match ", "case ", "async ", "switch ", "default",
+    ];
+    text.ends_with(['{', '}', ';', '[', '('])
+        || text.starts_with(['{', '}', ']', ')'])
+        || text.starts_with("//")
+        || text.starts_with("/*")
+        || (text.starts_with('<') && text.ends_with('>'))
+        || ANYWHERE.iter().any(|token| text.contains(token))
+        || (text.ends_with(':') && BLOCKS.iter().any(|word| text.starts_with(word)))
+        || has_call(text)
+}
+
+fn has_call(text: &str) -> bool {
+    text.match_indices('(').any(|(at, _)| {
+        text[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && !text[at..].starts_with("(s)")
+            && !text[at..].starts_with("(es)")
+    })
+}
+
+fn is_outline_line(text: &str) -> bool {
+    let is_key = |key: &str| !key.is_empty() && !key.contains(char::is_whitespace);
+    ["- ", "* ", "+ ", "• ", "◦ ", "▪ ", "– "]
+        .iter()
+        .any(|bullet| text.starts_with(bullet))
+        || text.strip_suffix(':').is_some_and(is_key)
+        || text.split_once(": ").is_some_and(|(key, _)| is_key(key))
+}
+
+fn is_aligned(lines: &[&MergedLine]) -> bool {
+    let Some(slack) = estimate_char_width(lines).map(f64::from) else {
+        return false;
+    };
+    let spread = |edge: fn(&Rect) -> f64| {
+        let edges = lines.iter().map(|line| edge(&line.rect));
+        edges.clone().fold(f64::MIN, f64::max) - edges.fold(f64::MAX, f64::min)
+    };
+    let right = |rect: &Rect| f64::from(rect.x) + f64::from(rect.width);
+    let centre = |rect: &Rect| f64::from(rect.x) + f64::from(rect.width) / 2.0;
+    spread(right) <= slack || spread(centre) <= slack
 }
 
 fn estimate_char_width(lines: &[&MergedLine]) -> Option<f32> {
@@ -909,6 +969,85 @@ pub(crate) mod tests {
             lines_text(&lines),
             "fn demo() {\n  let items = vec![1];\n    if !items.is_empty() {\n        return items;\n    }\n}"
         );
+    }
+
+    fn placed(lines: &[(&str, i32)]) -> Vec<OcrLine> {
+        lines
+            .iter()
+            .zip(0..)
+            .map(|(&(text, column), row)| {
+                let width = 10 * text.chars().count() as u32;
+                boxed_line(text, 50 + 10 * column, 40 * row, width, 30)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_text_puts_no_spaces_before_centred_or_right_aligned_lines() {
+        for lines in [
+            placed(&[
+                ("Delete 3 files?", 18),
+                (
+                    "They move to the Trash, where you can still get them back.",
+                    0,
+                ),
+            ]),
+            placed(&[
+                ("Name:", 9),
+                ("Email address:", 0),
+                ("Phone:", 8),
+                ("Company:", 6),
+            ]),
+            placed(&[
+                ("Are you coming tonight?", 0),
+                ("Yes, about eight", 30),
+                ("Great", 0),
+                ("See you", 39),
+            ]),
+            placed(&[("Remove file(s)", 5), ("You cannot undo this step.", 0)]),
+        ] {
+            let text: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+            assert_eq!(lines_text(&lines), text.join("\n"));
+        }
+    }
+
+    #[test]
+    fn lines_text_keeps_the_indentation_of_code_and_outlines() {
+        for lines in [
+            &[
+                ("def total(items):", 0),
+                ("result = 0", 4),
+                ("for item in items:", 4),
+                ("result += item", 8),
+                ("return result", 4),
+            ][..],
+            &[("if ready:", 0), ("start()", 4)],
+            &[
+                ("jobs:", 0),
+                ("build:", 2),
+                ("runs-on: ubuntu-latest", 4),
+                ("steps:", 4),
+                ("- uses: actions/checkout@v4", 6),
+            ],
+            &[
+                ("{", 0),
+                ("\"name\": \"grab-it\",", 2),
+                ("\"private\": true", 2),
+                ("}", 0),
+            ],
+            &[("<ul>", 0), ("<li>One</li>", 2), ("</ul>", 0)],
+            &[
+                ("• Fruit", 0),
+                ("• Apples and pears", 4),
+                ("• Vegetables", 0),
+            ],
+        ] {
+            let expected: Vec<String> = lines
+                .iter()
+                .map(|(text, column)| format!("{}{text}", " ".repeat(*column as usize)))
+                .collect();
+            assert_eq!(lines_text(&placed(lines)), expected.join("\n"));
+        }
     }
 
     #[test]
