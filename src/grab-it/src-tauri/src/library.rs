@@ -1896,7 +1896,7 @@ fn sidecar_moves(shot: &Shot, target: &Shot) -> Vec<(PathBuf, PathBuf)> {
 }
 
 pub(crate) fn trashed_files(shot: &Shot) -> Vec<PathBuf> {
-    let mut files = vec![shot.path.clone()];
+    let mut files = vec![shot.path.clone(), capture::assets_dir(&shot.path)];
     files.extend(
         own_files(shot)
             .into_iter()
@@ -3491,7 +3491,7 @@ mod tests {
     fn removing_or_renaming_a_gif_leaves_a_video_of_the_same_name_its_sidecars() {
         let dir = TempDir::new().unwrap();
         let (mut library, gif, mp4) = recordings_named_demo(dir.path());
-        assert_eq!(trashed_files(&gif), vec![gif.path.clone()]);
+        assert!(!trashed_files(&gif).contains(&crate::recording_editor::edits_path(&mp4.path)));
         let moved = library.rename(gif.id, "Other").unwrap();
         assert!(moved.path.is_file());
         assert_has_sidecars(&mp4.path);
@@ -4757,6 +4757,7 @@ mod tests {
         assert_eq!(files[0], png, "the main file goes first");
         assert!(files.contains(&capture::meta_path(&png)));
         assert!(files.contains(&capture::annotations_path(&png)));
+        assert!(files.contains(&capture::assets_dir(&png)));
         assert!(
             !files.contains(&shot.thumb_path),
             "the thumbnail is not put in the Trash"

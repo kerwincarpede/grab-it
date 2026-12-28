@@ -195,7 +195,13 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
         Removal::Permanent => {
             remove_original(main)?;
             for sidecar in sidecars {
-                if let Err(err) = remove_if_present(sidecar) {
+                let is_folder = sidecar.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+                let removed = if is_folder {
+                    std::fs::remove_dir_all(sidecar)
+                } else {
+                    remove_if_present(sidecar)
+                };
+                if let Err(err) = removed {
                     eprintln!("Grab-it: could not delete {}: {err}", sidecar.display());
                 }
             }
@@ -947,8 +953,12 @@ mod tests {
         let main = dir.path().join("a.png");
         std::fs::write(&main, b"x").unwrap();
         let missing = dir.path().join("a.meta.json");
-        remove_files(&[main.clone(), missing], Removal::Permanent).unwrap();
+        let assets = crate::capture::assets_dir(&main);
+        std::fs::create_dir(&assets).unwrap();
+        std::fs::write(assets.join("added.png"), b"x").unwrap();
+        remove_files(&[main.clone(), missing, assets.clone()], Removal::Permanent).unwrap();
         assert!(!main.exists());
+        assert!(!assets.exists());
         remove_files(&[dir.path().join("gone.png")], Removal::Trash).unwrap();
     }
 
