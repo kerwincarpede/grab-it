@@ -31,6 +31,7 @@ import {
   withMicrophone,
   withSystemSound,
 } from "./recordOptions";
+import { pressWithoutFocus } from "./pressButton";
 import { SOURCES, type RecordingOptions } from "./recordSources";
 import { Tipped, type TipText } from "./Tipped";
 
@@ -565,7 +566,7 @@ function RecordSetup({ options, level = null, source, canRecord, up, transform, 
       aria-label="Record"
       style={{ transform }}
       onMouseDown={(event) => {
-        if ((event.target as HTMLElement).closest("button")) event.preventDefault();
+        if ((event.target as HTMLElement).closest("button")) pressWithoutFocus(event);
       }}
     >
       <Tipped tip={{ name: "Move", use: "Drag to move this toolbar. The recording toolbar opens where you leave it." }}>

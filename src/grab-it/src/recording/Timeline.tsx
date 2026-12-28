@@ -71,6 +71,8 @@ export default function Timeline({
   });
 
   const press = (event: PointerEvent<HTMLElement>) => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && !focused.contains(event.target as Node)) focused.blur();
     pressed.current?.release();
     const id = event.nativeEvent.pointerId;
     const up = (each: Event) => {

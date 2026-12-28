@@ -4,6 +4,7 @@ import { Image as KonvaImage, Layer, Stage } from "react-konva";
 import "../app/app.css";
 import "./guide.css";
 import Dialog from "../app/Dialog";
+import { beforeClose } from "../app/closing";
 import ShapeNode from "../editor/ShapeNode";
 import { joinedImage, joinedSize, validCuts } from "../editor/cut";
 import { flatten } from "../editor/flatten";
@@ -224,10 +225,39 @@ export default function GuideWindow() {
     flattened.current.set(capture, png);
   }, []);
 
-  const persist = useCallback((next: GuideStep[]) => {
-    setSteps(next);
-    saveGuide(savedSteps(next)).catch((err: unknown) => setError(String(err)));
+  const unsaved = useRef<GuideStep[] | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  const save = useCallback((next: GuideStep[]) => {
+    unsaved.current = next;
+    saving.current = saveGuide(savedSteps(next)).then(
+      () => {
+        if (unsaved.current === next) unsaved.current = null;
+      },
+      (err: unknown) => setError(String(err)),
+    );
+    return saving.current;
   }, []);
+  const persist = useCallback(
+    (next: GuideStep[]) => {
+      setSteps(next);
+      void save(next);
+    },
+    [save],
+  );
+
+  useEffect(() => {
+    let warnedFor: GuideStep[] | null = null;
+    return beforeClose(async () => {
+      await saving.current;
+      const kept = unsaved.current;
+      if (!kept) return true;
+      await save(kept);
+      if (!unsaved.current || warnedFor === kept) return true;
+      warnedFor = kept;
+      setError("Could not save the guide. Close again to discard your changes.");
+      return false;
+    });
+  }, [save]);
 
   const remove = (index: number) => {
     if (!steps) return;

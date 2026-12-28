@@ -65,7 +65,7 @@ The camera button, beside the microphone button, shows your webcam in a bubble o
 - under **Cameras**, each camera by name,
 - or **Off**.
 
-Picking a camera turns the webcam on with it; **Off** turns it off and keeps the camera chosen for next time. A camera chosen before that is no longer connected shows as **Saved camera**, and the bubble uses the default camera instead.
+Picking a camera turns the webcam on with it; **Off** turns it off and keeps the camera chosen for next time. A camera chosen before that is no longer connected shows as **Saved camera**, and the bubble uses the default camera instead. If the camera is unplugged while you record, the bubble says so, and shows it again when you plug it back in.
 
 The names come from a list Grab-it remembers, so opening the toolbar never turns your camera on. The list is updated whenever Settings or the webcam bubble sees your cameras. To update it yourself, say after plugging a camera in, choose **Refresh camera list**: it turns the camera on for a moment to read the names, and may ask for permission to use it.
 
@@ -87,7 +87,7 @@ The **Show clicks** switch draws a ring wherever you click, which grows and fade
 
 ## Keys
 
-The **Show keystrokes** switch shows the keys you press as a label at the bottom centre of the recording, like `⌘ ⇧ 4` on macOS or `Ctrl Shift 4` on Windows and Linux. A modifier pressed on its own shows nothing. The label stays for a moment after the last key, then fades.
+The **Show keystrokes** switch shows the keys you press as a label at the bottom centre of the recording, like `⌘ ⇧ 4` on macOS or `Ctrl Shift 4` on Windows and Linux. Letters and punctuation follow your keyboard layout. A modifier pressed on its own shows nothing. The label stays for a moment after the last key, then fades.
 
 :::caution
 On macOS, keys typed into a password field are left out. Windows and Linux can't tell when you're typing a password, so turn **Show keystrokes** off before you type one.

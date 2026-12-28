@@ -32,6 +32,10 @@ Type anything in **Notes**: why you took it, the ticket it belongs to, what to d
 
 **Delete…** at the bottom asks *Delete this capture and its annotations?* (or *Delete this recording and its edits?*). **Delete permanently** removes the file from your disk along with its edits, tags and notes. It can't be undone.
 
+To keep a way back, right-click a tile and choose **Move to Trash**. When you put the file back from the Trash, it returns to the Library with its star, tags and notes the next time you switch to the Grab-it window. Edits are separate files next to it in the Trash, so put those back too.
+
 ## Where captures live
 
 Captures are files in your [save folder](/grab-it/reference/settings/#general), `Pictures/Grab-it` by default, so you can open them in any app. The Library scans `originals` and `recordings`, including their month folders, and shows the files together by date. Changing the save folder leaves earlier captures where they are, and they stay in your Library.
+
+If they are on a drive that isn't connected, they are hidden until it is, and keep their stars, tags and notes.

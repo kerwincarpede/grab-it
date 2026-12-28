@@ -4,6 +4,7 @@ import {
   displaySize,
   flip,
   groupTransform,
+  inverse,
   IDENTITY,
   isIdentity,
   normalizeRotation,
@@ -157,6 +158,16 @@ describe("resize", () => {
     expect(scaleFrom(output, { width: 0 })).toBeNull();
     expect(scaleFrom(output, { percent: Number.NaN })).toBeNull();
     expect(clampScale(0.5)).toBe(0.5);
+  });
+});
+
+describe("inverse", () => {
+  it("puts back every turn and flip", () => {
+    for (const o of ALL) {
+      const back = displaySize(size, o);
+      const there = toDisplay({ x: 7, y: 11 }, size, o);
+      expect(toDisplay(there, back, inverse(o))).toEqual({ x: 7, y: 11 });
+    }
   });
 });
 

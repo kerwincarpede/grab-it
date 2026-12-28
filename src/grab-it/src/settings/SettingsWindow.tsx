@@ -48,6 +48,8 @@ import {
   getAutostart,
   getSettings,
   onAppearanceChanged,
+  onSettingsChanged,
+  reloadApiKey,
   hasDock,
   SETTINGS_SECTIONS,
   setAgentAccess,
@@ -68,6 +70,7 @@ import {
   type Hotkeys,
   type HotkeysUpdate,
   type Preferences,
+  type PreferencesUpdate,
   type SaveLayout,
   type Settings,
   type SettingsSection,
@@ -80,7 +83,7 @@ interface ScaleSliderProps {
   hint: string;
   value: number;
   disabled: boolean;
-  onCommit: (percent: number) => void | Promise<boolean>;
+  onCommit: (percent: number) => Promise<unknown>;
   range?: { min: number; max: number; step: number };
   letters?: boolean;
 }
@@ -156,8 +159,7 @@ function ScaleSlider({
   const commit = () => {
     if (draft === value) return;
     const attempt = { from: value, to: draft };
-    void onCommit(draft)?.then((saved) => {
-      if (saved) return;
+    void onCommit(draft).finally(() => {
       setDragging((current) => (current?.from === attempt.from && current.to === attempt.to ? null : current));
     });
   };
@@ -344,6 +346,40 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    onSettingsChanged(() => {
+      getSettings()
+        .then((loaded) => {
+          if (!cancelled) setSettings(loaded);
+        })
+        .catch(() => undefined);
+    })
+      .then((stop) => (cancelled ? stop() : (unlisten = stop)))
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const keyMissing = shows("ai") && settings !== null && settings.ai?.apiKeyStorage !== "keychain" && !settings.ai?.apiKey;
+
+  useEffect(() => {
+    if (!keyMissing) return;
+    let cancelled = false;
+    reloadApiKey()
+      .then((loaded) => {
+        if (!cancelled) setSettings(loaded);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [keyMissing]);
+
+  useEffect(() => {
     if (!showsCapture) return;
     let cancelled = false;
     let receivedActivity = false;
@@ -505,10 +541,9 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
 
   async function changePreferences(change: Partial<Preferences>): Promise<boolean> {
     if (!settings) return false;
-    const next: Preferences = {
+    const next: PreferencesUpdate = {
       afterCapture: settings.afterCapture,
       copyToClipboard: settings.copyToClipboard,
-      ai: settings.ai ?? DEFAULT_AI_PREFERENCES,
       regionToolbar: settings.regionToolbar ?? false,
       toolbarTick: settings.toolbarTick ?? false,
       ...change,
@@ -699,7 +734,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
       {showsMac && (
         <section aria-labelledby="mac-heading">
           <h2 className="group-heading" id="mac-heading">
-            Grab-it on your Mac
+            {hasDock() ? "Grab-it on your Mac" : "Grab-it on this computer"}
           </h2>
           <div className="group">
             {hasDock() && (
@@ -1176,7 +1211,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                     disabled={recordingOff}
                     range={WEBCAM_BLUR_RANGE}
                     letters={false}
-                    onCommit={(webcamBlur) => void changeRecording({ webcamBlur })}
+                    onCommit={(webcamBlur) => changeRecording({ webcamBlur })}
                   />
                 )}
                 {recording.webcamBackground === "color" && (
@@ -1247,7 +1282,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
               hint={`Scales the library, Settings and every dialog: text, buttons and thumbnails. ${textSizeKeys} change it too.`}
               value={appearance.textScale}
               disabled={appearanceOff}
-              onCommit={(textScale) => void changeAppearance({ textScale })}
+              onCommit={(textScale) => changeAppearance({ textScale })}
             />
             <ScaleSlider
               id="hub-scale"
@@ -1255,7 +1290,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
               hint="The menu under the Grab-it icon grows with it."
               value={appearance.hubScale}
               disabled={appearanceOff}
-              onCommit={(hubScale) => void changeAppearance({ hubScale })}
+              onCommit={(hubScale) => changeAppearance({ hubScale })}
             />
           </div>
 

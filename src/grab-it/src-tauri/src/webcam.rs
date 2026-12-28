@@ -163,8 +163,7 @@ fn try_open(
     let window = allow_camera(builder).build()?;
     enable_media_streams(&window)?;
     crate::overlay::place_window(&window, position, size, monitor.scale_factor)?;
-    window.show()?;
-    Ok(())
+    crate::windows::show_without_focus(&window)
 }
 
 fn logical(length: u32, scale: f64) -> f64 {

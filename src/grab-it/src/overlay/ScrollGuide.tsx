@@ -70,7 +70,10 @@ export default function ScrollGuide({
       aria-label="Scrolling capture"
       data-edge={edge}
       style={edge === "top" ? { top } : bottom === undefined ? undefined : { bottom }}
-      onMouseDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => {
+        event.stopPropagation();
+        if ((event.target as HTMLElement).closest("button")) event.preventDefault();
+      }}
     >
       <header className="scroll-guide-head">
         <h2>Scrolling capture</h2>

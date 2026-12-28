@@ -41,6 +41,7 @@ import {
 import { onLibraryChanged, sidebarSummary, type KindFilter, type SidebarSummary } from "../library/api";
 import { tagStyle } from "../library/tagColor";
 import { useEffectiveHotkeys } from "./useEffectiveHotkeys";
+import { isMacPlatform } from "../settings/accelerator";
 
 const MORE_CAPTURES: { kind: CaptureKind; title: string; icon: ReactNode }[] = [
   { kind: "allInOne", title: "Capture & record…", icon: <AllInOneIcon /> },
@@ -333,12 +334,12 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "," && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
-        setOpen({ kind: "settings", section: "general" });
+        setOpen((was) => (was?.kind === "settings" ? was : { kind: "settings", section: "general" }));
         return;
       }
-      if (event.defaultPrevented) return;
       const step = textSizeStep(event);
       if (step) {
         event.preventDefault();
@@ -417,7 +418,7 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
           <NavItem icon={<KeyboardIcon size={15} />} onClick={() => setOpen({ kind: "welcome" })}>
             Shortcuts and tips
           </NavItem>
-          <NavItem icon={<SlidersIcon size={15} />} hint="⌘," onClick={() => setOpen({ kind: "settings", section: "general" })}>
+          <NavItem icon={<SlidersIcon size={15} />} hint={isMacPlatform() ? "⌘," : "Ctrl+,"} onClick={() => setOpen({ kind: "settings", section: "general" })}>
             Settings
           </NavItem>
           <UpdateSlot

@@ -13,7 +13,7 @@ With more than one monitor, the monitors are joined into one image laid out the 
 
 ## One monitor
 
-The tray menu's **Monitor** submenu lists each monitor by number, name and size, such as *1. DELL U2720Q (3840×2160, primary)*. Pick one to capture just that monitor, straight away.
+The tray menu's **Monitor** submenu lists each monitor by number, name and size, such as *1. DELL U2720Q (3840×2160, primary)*. Pick one to capture just that monitor, straight away. The list follows the monitors you connect and unplug.
 
 On Wayland, where Grab-it may not be able to list your monitors, the submenu shows **Choose a monitor…** instead, and your desktop asks which one to capture.
 

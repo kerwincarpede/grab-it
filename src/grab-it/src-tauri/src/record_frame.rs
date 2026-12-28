@@ -77,7 +77,7 @@ pub fn show(
     shape: Shape,
 ) {
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.show();
+        let _ = crate::windows::show_without_focus(&window);
         return;
     }
     if let Err(err) = create(app, monitor, image_size, rect, shape) {
@@ -129,7 +129,10 @@ fn create(
         PhysicalSize::new(frame_size.0, frame_size.1),
         scale,
     )?;
-    window.show()?;
+    #[cfg(target_os = "windows")]
+    window.set_ignore_cursor_events(true)?;
+    crate::windows::show_without_focus(&window)?;
+    #[cfg(not(target_os = "windows"))]
     window.set_ignore_cursor_events(true)?;
     Ok(())
 }

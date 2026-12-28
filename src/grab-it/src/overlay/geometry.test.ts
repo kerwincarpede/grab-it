@@ -17,6 +17,7 @@ import {
   imagePixelAt,
   imageSize,
   isDrag,
+  isFlatDrag,
   labelPlacement,
   labelTransform,
   monitorToCss,
@@ -47,7 +48,15 @@ describe("boxFromPoints", () => {
 
   it("treats tiny drags as clicks", () => {
     expect(isDrag(boxFromPoints({ x: 5, y: 5 }, { x: 7, y: 6 }))).toBe(false);
-    expect(isDrag(boxFromPoints({ x: 5, y: 5 }, { x: 5, y: 15 }))).toBe(true);
+    expect(isDrag(boxFromPoints({ x: 5, y: 5 }, { x: 6, y: 15 }))).toBe(true);
+  });
+
+  it("tells a perfectly flat drag from a click and from an area", () => {
+    const flat = boxFromPoints({ x: 5, y: 5 }, { x: 5, y: 15 });
+    expect(isDrag(flat)).toBe(false);
+    expect(isFlatDrag(flat)).toBe(true);
+    expect(isFlatDrag(boxFromPoints({ x: 5, y: 5 }, { x: 7, y: 5 }))).toBe(false);
+    expect(isFlatDrag(boxFromPoints({ x: 5, y: 5 }, { x: 15, y: 15 }))).toBe(false);
   });
 });
 
@@ -257,7 +266,7 @@ describe("fromImagePixels", () => {
       expect(Math.floor(box.y * scale)).toBe(11);
       expect(Math.ceil((box.x + box.width) * scale)).toBe(37 + 1280);
       expect(Math.ceil((box.y + box.height) * scale)).toBe(11 + 720);
-      expect(imageSize(box, scale)).toEqual({ width: 1280, height: 720 });
+      expect(imageSize(box, scale, { width: 4000, height: 3000 })).toEqual({ width: 1280, height: 720 });
     }
   });
 });
@@ -265,7 +274,7 @@ describe("fromImagePixels", () => {
 describe("snapToImage", () => {
   it("rounds a box onto whole image pixels, and leaves a snapped one be", () => {
     const snapped = snapToImage({ x: 10.3, y: 20.6, width: 100.4, height: 50.2 }, 2);
-    expect(imageSize(snapped, 2)).toEqual({ width: 200, height: 101 });
+    expect(imageSize(snapped, 2, { width: 2000, height: 1600 })).toEqual({ width: 200, height: 101 });
     expect(Math.floor(snapped.x * 2)).toBe(21);
     expect(snapToImage(snapped, 2)).toEqual(snapped);
   });
@@ -302,6 +311,13 @@ describe("advanceDrag", () => {
     expect(resized).toEqual({ anchor: { x: 100, y: 100 }, head: { x: 260, y: 90 } });
   });
 
+  it("stops at the edges of the display when the cursor goes past them", () => {
+    const past = (x: number, y: number) =>
+      dragBox(advanceDrag(drag, { x: 200, y: 150 }, { x, y }, { move: false, square: false, bounds }));
+    expect(past(1500, 900)).toEqual({ x: 100, y: 100, width: 900, height: 700 });
+    expect(past(-300, -20)).toEqual({ x: 0, y: 0, width: 100, height: 100 });
+  });
+
   it("moves the whole selection while Space is held", () => {
     const moved = advanceDrag(
       drag,
@@ -336,10 +352,14 @@ describe("advanceDrag", () => {
 
 describe("image pixels", () => {
   it("sizes a selection in image pixels", () => {
-    expect(imageSize({ x: 0, y: 0, width: 200, height: 100.4 }, 2)).toEqual({
-      width: 400,
-      height: 201,
-    });
+    const image = { width: 2000, height: 1600 };
+    expect(imageSize({ x: 0, y: 0, width: 200, height: 100.4 }, 2, image)).toEqual({ width: 400, height: 201 });
+  });
+
+  it("counts every pixel the capture takes in, as the crop does", () => {
+    const image = { width: 1920, height: 1080 };
+    expect(imageSize({ x: 101, y: 51, width: 200, height: 100 }, 1.5, image)).toEqual({ width: 301, height: 151 });
+    expect(imageSize({ x: 0, y: 0, width: 1097, height: 617 }, 1920 / 1097, image)).toEqual(image);
   });
 
   it("finds the image pixel under a point", () => {

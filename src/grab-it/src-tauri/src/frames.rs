@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use image::RgbaImage;
 
 use crate::{
@@ -35,12 +37,125 @@ pub trait FrameSource {
             generation: None,
         })
     }
-    fn settle(&mut self, _timeout: std::time::Duration) -> bool {
+    fn settle(&mut self, _timeout: Duration) -> bool {
         true
     }
     fn hides_pointer(&self) -> bool {
         true
     }
+    fn interrupted(&mut self) -> bool {
+        false
+    }
+}
+
+const RETRY_FOR: Duration = Duration::from_secs(60);
+const REOPEN_EVERY: Duration = Duration::from_secs(2);
+const GONE_FOR: Duration = Duration::from_secs(10);
+
+enum Reopened {
+    Source(Box<dyn FrameSource>),
+    NotYet,
+    MonitorGone,
+}
+
+struct Interruption {
+    since: Instant,
+    tried_at: Instant,
+    gone_since: Option<Instant>,
+}
+
+struct Lasting<R> {
+    source: Box<dyn FrameSource>,
+    reopen: R,
+    interruption: Option<Interruption>,
+}
+
+impl<R: FnMut() -> Reopened> Lasting<R> {
+    fn interrupted_at(&mut self, now: Instant) -> bool {
+        let interruption = self.interruption.get_or_insert(Interruption {
+            since: now,
+            tried_at: now,
+            gone_since: None,
+        });
+        if now.duration_since(interruption.since) >= RETRY_FOR {
+            return false;
+        }
+        if now.duration_since(interruption.tried_at) < REOPEN_EVERY {
+            return true;
+        }
+        interruption.tried_at = now;
+        match (self.reopen)() {
+            Reopened::Source(source) => {
+                self.source = source;
+                interruption.gone_since = None;
+            }
+            Reopened::NotYet => interruption.gone_since = None,
+            Reopened::MonitorGone => {
+                let gone_since = *interruption.gone_since.get_or_insert(now);
+                return now.duration_since(gone_since) < GONE_FOR;
+            }
+        }
+        true
+    }
+}
+
+impl<R: FnMut() -> Reopened> FrameSource for Lasting<R> {
+    fn grab(&mut self) -> Result<Grabbed, String> {
+        let grabbed = self.source.grab()?;
+        self.interruption = None;
+        Ok(grabbed)
+    }
+
+    fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+        let grabbed = self.source.grab_native(reuse_generation)?;
+        self.interruption = None;
+        Ok(grabbed)
+    }
+
+    fn interrupted(&mut self) -> bool {
+        self.interrupted_at(Instant::now())
+    }
+}
+
+fn same_monitor(monitors: &[MonitorInfo], wanted: &MonitorInfo) -> Option<MonitorInfo> {
+    monitors
+        .iter()
+        .find(|monitor| {
+            **monitor
+                == MonitorInfo {
+                    index: monitor.index,
+                    is_primary: monitor.is_primary,
+                    ..wanted.clone()
+                }
+        })
+        .cloned()
+}
+
+pub fn open_lasting(
+    monitor: &MonitorInfo,
+    rect: Rect,
+    fps: u32,
+    show_cursor: bool,
+) -> Result<Box<dyn FrameSource>, String> {
+    let source = open(monitor, rect, fps, show_cursor)?;
+    let wanted = monitor.clone();
+    Ok(Box::new(Lasting {
+        source,
+        reopen: move || match crate::screen::monitors() {
+            Ok(monitors) => match same_monitor(&monitors, &wanted) {
+                Some(monitor) => open(&monitor, rect, fps, show_cursor).map_or_else(
+                    |err| {
+                        eprintln!("Grab-it: could not reopen the screen: {err}");
+                        Reopened::NotYet
+                    },
+                    Reopened::Source,
+                ),
+                None => Reopened::MonitorGone,
+            },
+            Err(_) => Reopened::NotYet,
+        },
+        interruption: None,
+    }))
 }
 
 pub fn open(
@@ -115,6 +230,55 @@ pub fn crop_rows_raw(
         let start = (rect.y as usize + row) * pitch + rect.x as usize * 4;
         out.extend_from_slice(raw.get(start..start + row_bytes)?);
     }
+    Some((rect.width, rect.height, out))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+enum Rotation {
+    None,
+    Quarter,
+    Half,
+    ThreeQuarters,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn crop_rotated(
+    raw: &[u8],
+    (width, height): (u32, u32),
+    pitch: usize,
+    rect: Rect,
+    rotation: Rotation,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use rayon::prelude::*;
+
+    let desktop = match rotation {
+        Rotation::None => return crop_rows_raw(raw, width, height, pitch, rect),
+        Rotation::Half => (width, height),
+        Rotation::Quarter | Rotation::ThreeQuarters => (height, width),
+    };
+    let rect = crate::capture::clip_rect(rect, desktop)?;
+    raw.get(..pitch.checked_mul(height as usize)?)?;
+    let (last_x, last_y) = (width as usize - 1, height as usize - 1);
+    let (left, top) = (rect.x as usize, rect.y as usize);
+    let row_bytes = rect.width as usize * 4;
+    let mut out = vec![0u8; row_bytes * rect.height as usize];
+    out.par_chunks_mut(row_bytes)
+        .enumerate()
+        .for_each(|(row, pixels)| {
+            let y = top + row;
+            for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = left + column;
+                let (from_x, from_y) = match rotation {
+                    Rotation::None => (x, y),
+                    Rotation::Quarter => (y, last_y - x),
+                    Rotation::Half => (last_x - x, last_y - y),
+                    Rotation::ThreeQuarters => (last_x - y, x),
+                };
+                let at = from_y * pitch + from_x * 4;
+                pixel.copy_from_slice(&raw[at..at + 4]);
+            }
+        });
     Some((rect.width, rect.height, out))
 }
 
@@ -341,6 +505,7 @@ mod x11 {
         pointer: Option<Pointer>,
         fallback_monitor: xcap::Monitor,
         use_fallback: bool,
+        moved: bool,
     }
 
     impl ShmSource {
@@ -376,6 +541,7 @@ mod x11 {
                 pointer: Pointer::open(),
                 fallback_monitor,
                 use_fallback: false,
+                moved: false,
             })
         }
 
@@ -395,8 +561,10 @@ mod x11 {
             if self.use_fallback {
                 return self.grab_fallback();
             }
-            if self.capturer.take_randr_change() {
+            self.moved |= self.capturer.take_randr_change();
+            if self.moved {
                 self.refresh_bounds()?;
+                self.moved = false;
             }
             match self.capturer.capture_root_rect_native(self.root_rect) {
                 Ok(frame) => Ok(frame),
@@ -499,6 +667,8 @@ mod win {
                 Dxgi::{
                     Common::{
                         DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+                        DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
+                        DXGI_MODE_ROTATION_ROTATE270,
                     },
                     CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
                     DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter, IDXGIDevice, IDXGIFactory1,
@@ -510,7 +680,7 @@ mod win {
         core::Interface,
     };
 
-    use super::{FrameSource, Grabbed, NativeGrab, RegionSource, crop_rows_raw};
+    use super::{FrameSource, Grabbed, NativeGrab, RegionSource, Rotation, crop_rotated};
     use crate::{
         capture::Rect,
         pixel_format::{ColorOrder, NativeFrame},
@@ -603,6 +773,7 @@ mod win {
         source_texture: &ID3D11Texture2D,
         staging: &mut Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>,
         rect: Rect,
+        rotation: Rotation,
     ) -> Result<Option<NativeFrame>, String> {
         unsafe {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -649,7 +820,7 @@ mod win {
             let pitch = mapped.RowPitch as usize;
             let raw =
                 slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * desc.Height as usize);
-            let cropped = crop_rows_raw(raw, desc.Width, desc.Height, pitch, rect)
+            let cropped = crop_rotated(raw, (desc.Width, desc.Height), pitch, rect, rotation)
                 .and_then(|(w, h, data)| NativeFrame::from_raw(w, h, ColorOrder::Bgra, data));
             d3d_context.Unmap(Some(&dst_res), 0);
             Ok(cropped)
@@ -699,6 +870,12 @@ mod win {
                         }
                     };
                     let _ = ready.send(Ok(()));
+                    let rotation = match unsafe { duplication.GetDesc() }.Rotation {
+                        DXGI_MODE_ROTATION_ROTATE90 => Rotation::Quarter,
+                        DXGI_MODE_ROTATION_ROTATE180 => Rotation::Half,
+                        DXGI_MODE_ROTATION_ROTATE270 => Rotation::ThreeQuarters,
+                        _ => Rotation::None,
+                    };
 
                     let mut staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)> = None;
                     let mut generation: u64 = 0;
@@ -730,6 +907,7 @@ mod win {
                                                 &tex,
                                                 &mut staging,
                                                 rect,
+                                                rotation,
                                             )
                                         })
                                 } else {
@@ -1196,6 +1374,154 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Blind;
+
+    impl FrameSource for Blind {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            Err("the screen is locked".into())
+        }
+    }
+
+    struct Sighted;
+
+    impl FrameSource for Sighted {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            Ok(Grabbed {
+                image: RgbaImage::new(1, 1),
+                pointer: None,
+            })
+        }
+    }
+
+    fn blind<R: FnMut() -> Reopened>(reopen: R) -> Lasting<R> {
+        Lasting {
+            source: Box::new(Blind),
+            reopen,
+            interruption: None,
+        }
+    }
+
+    #[test]
+    fn a_rotated_monitor_is_cropped_the_way_it_is_seen() {
+        const WIDTH: usize = 3;
+        const HEIGHT: usize = 4;
+        const PITCH: usize = WIDTH * 4 + 8;
+        let seen = |x: usize, y: usize| [x as u8, y as u8, 9, 255];
+        for (rotation, (tex_w, tex_h)) in [
+            (Rotation::None, (WIDTH, HEIGHT)),
+            (Rotation::Quarter, (HEIGHT, WIDTH)),
+            (Rotation::Half, (WIDTH, HEIGHT)),
+            (Rotation::ThreeQuarters, (HEIGHT, WIDTH)),
+        ] {
+            let pitch = PITCH + 4;
+            let mut raw = vec![0u8; pitch * tex_h];
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let (tex_x, tex_y) = match rotation {
+                        Rotation::None => (x, y),
+                        Rotation::Quarter => (y, WIDTH - 1 - x),
+                        Rotation::Half => (WIDTH - 1 - x, HEIGHT - 1 - y),
+                        Rotation::ThreeQuarters => (HEIGHT - 1 - y, x),
+                    };
+                    let at = tex_y * pitch + tex_x * 4;
+                    raw[at..at + 4].copy_from_slice(&seen(x, y));
+                }
+            }
+            let crop = |x, y, width, height| {
+                let rect = Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                crop_rotated(&raw, (tex_w as u32, tex_h as u32), pitch, rect, rotation).unwrap()
+            };
+            let (width, height, whole) = crop(0, 0, WIDTH as u32, HEIGHT as u32);
+            assert_eq!(
+                (width, height),
+                (WIDTH as u32, HEIGHT as u32),
+                "{rotation:?}"
+            );
+            for (at, pixel) in whole.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!(*pixel, seen(at % WIDTH, at / WIDTH), "{rotation:?}");
+            }
+            let (_, _, part) = crop(1, 2, 2, 1);
+            assert_eq!(part, [seen(1, 2), seen(2, 2)].concat(), "{rotation:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_screen_is_reopened_after_a_moment() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut tries = 0;
+        let mut source = blind(|| {
+            tries += 1;
+            if tries < 3 {
+                Reopened::NotYet
+            } else {
+                Reopened::Source(Box::new(Sighted))
+            }
+        });
+        for secs in 0..6 {
+            assert!(source.grab().is_err());
+            assert!(source.interrupted_at(at(secs)));
+        }
+        assert!(source.grab().is_err());
+        assert!(source.interrupted_at(at(6)));
+        assert!(source.grab().is_ok());
+        assert!(source.interruption.is_none());
+        assert_eq!(tries, 3);
+    }
+
+    #[test]
+    fn a_screen_that_stays_locked_or_a_monitor_that_is_gone_ends_the_recording() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut locked = blind(|| Reopened::NotYet);
+        assert!((0..60).all(|secs| locked.interrupted_at(at(secs))));
+        assert!(!locked.interrupted_at(at(60)));
+
+        let mut unplugged = blind(|| Reopened::MonitorGone);
+        let ended = (0..60).find(|secs| !unplugged.interrupted_at(at(*secs)));
+        assert_eq!(ended, Some(12));
+    }
+
+    #[test]
+    fn only_the_same_monitor_in_the_same_place_is_reopened() {
+        let monitor = MonitorInfo {
+            index: 1,
+            name: "Display".into(),
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_factor: 1.0,
+            is_primary: false,
+        };
+        let first = MonitorInfo {
+            index: 0,
+            x: 0,
+            is_primary: true,
+            ..monitor.clone()
+        };
+        let alone = MonitorInfo {
+            index: 0,
+            ..monitor.clone()
+        };
+        assert_eq!(
+            same_monitor(&[first.clone(), monitor.clone()], &monitor),
+            Some(monitor.clone())
+        );
+        assert_eq!(
+            same_monitor(std::slice::from_ref(&alone), &monitor),
+            Some(alone)
+        );
+        assert_eq!(same_monitor(&[first], &monitor), None);
+        assert_eq!(same_monitor(&[], &monitor), None);
+    }
+
     use image::Rgba;
 
     #[test]

@@ -67,6 +67,7 @@ describe("annotations sidecar", () => {
       version: 1,
       shapes: [
         image,
+        { ...image, id: "tilted", rotation: 45 },
         { ...image, id: "up", src: "../shot.png" },
         { ...image, id: "abs", src: "/home/me/secret.png" },
         { ...image, id: "win", src: "C:\\x\\y.png" },
@@ -297,6 +298,10 @@ describe("annotations sidecar", () => {
 describe("magnify sidecars", () => {
   const lens = { id: "m", type: "magnify", x: 10, y: 20, width: 100, height: 100,
     color: "#0090ff", strokeWidth: 4, spot: [60, 70], zoom: 3 };
+  it("keeps a lens an earlier version saved a rounding error off square", () => {
+    const saved = { ...lens, width: 71.42857142857143, height: 71.42857142857142 };
+    expect(parseAnnotations({ version: 1, shapes: [saved] }).shapes).toEqual([{ ...saved, height: saved.width }]);
+  });
   it("round-trips round and square lenses with their spot and line", () => {
     const value = { version: 1, shapes: [lens, { ...lens, id: "square", lens: "square", line: true }], crop: null };
     expect(parseAnnotations(JSON.parse(JSON.stringify(value)))).toEqual(value);
@@ -304,6 +309,7 @@ describe("magnify sidecars", () => {
   it.each([
     { zoom: 1 }, { zoom: 7 }, { zoom: 2.5 }, { spot: [1] }, { spot: [NaN, 2] },
     { lens: "triangle" }, { line: "yes" }, { height: 50 }, { width: -100, height: -100 },
+    { height: 100.1 },
   ])("skips malformed magnify fields %j", (invalid) => {
     expect(parseAnnotations({ version: 1, shapes: [{ ...lens, ...invalid }] }).shapes).toEqual([]);
   });

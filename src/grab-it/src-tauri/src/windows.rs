@@ -335,12 +335,46 @@ pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
         .unwrap_or_else(|| crate::settings::Appearance::default().zoom());
     set_zoom_now(&window, zoom);
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            hotkeys::resume(&handle);
-        }
+    window.on_window_event(move |event| match event {
+        WindowEvent::Destroyed => hotkeys::resume(&handle),
+        WindowEvent::Focused(true) => crate::library::find_returned_in_background(&handle),
+        _ => {}
     });
     bring_to_front(&window)
+}
+
+pub fn show_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(all(target_os = "windows", not(test)))]
+    return show_window(
+        window,
+        ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+    );
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    window.show()
+}
+
+pub fn hide_unfocused(window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(all(target_os = "windows", not(test)))]
+    return show_window(window, ::windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+    #[cfg(not(all(target_os = "windows", not(test))))]
+    window.hide()
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn show_window(
+    window: &WebviewWindow,
+    how: ::windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD,
+) -> tauri::Result<()> {
+    use ::windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::ShowWindow};
+
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        if let Ok(hwnd) = target.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(hwnd.0), how);
+            }
+        }
+    })
 }
 
 pub fn bring_to_front(window: &WebviewWindow) -> tauri::Result<()> {

@@ -34,7 +34,6 @@ import {
   dismissAiNotice,
   duplicateShot,
   exportFilters,
-  exportPath,
   exportShot,
   filterOptions,
   formatCapturedAt,
@@ -1085,6 +1084,9 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
               placeholder="Add a note…"
               onChange={(event) => setNotes(event.target.value)}
               onBlur={() => void saveNotes()}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") void saveNotes();
+              }}
             />
           </div>
 
@@ -1639,7 +1641,7 @@ function LibraryWindow({
     const { stem } = splitFileName(shot.fileName);
     const chosen = await chooseExportFile(`${stem}.${filters[0].extensions[0]}`, { filters });
     if (!chosen) return null;
-    const written = await exportShot(shot.id, exportPath(chosen, filters));
+    const written = await exportShot(shot.id, chosen);
     setError(null);
     return written;
   }

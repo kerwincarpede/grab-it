@@ -1,0 +1,300 @@
+use image::RgbaImage;
+use x11rb::{
+    connection::Connection as _,
+    protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, MapState, Window},
+    rust_connection::RustConnection,
+};
+
+use crate::capture::Rect;
+
+const EVERY_DESKTOP: u32 = u32::MAX;
+const WIDEST_FRAME: u32 = 1000;
+const DEEPEST_FRAME: usize = 16;
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        _NET_CURRENT_DESKTOP,
+        _NET_FRAME_EXTENTS,
+        _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_DESKTOP,
+        _NET_WM_NAME,
+        UTF8_STRING,
+    }
+}
+
+pub struct Windows {
+    conn: RustConnection,
+    screen: usize,
+    root: Window,
+    atoms: Atoms,
+    hidden_by_desktop: Option<u32>,
+}
+
+impl Windows {
+    pub fn open() -> Option<Self> {
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
+        let mut windows = Self {
+            conn,
+            screen,
+            root,
+            atoms,
+            hidden_by_desktop: None,
+        };
+        if keeps_other_desktops_mapped(&windows.manager_name().unwrap_or_default()) {
+            windows.hidden_by_desktop = windows.number(root, atoms._NET_CURRENT_DESKTOP);
+        }
+        Some(windows)
+    }
+
+    fn numbers(&self, window: Window, atom: Atom, kind: AtomEnum, length: u32) -> Vec<u32> {
+        self.conn
+            .get_property(false, window, atom, kind, 0, length)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32().map(Iterator::collect))
+            .unwrap_or_default()
+    }
+
+    fn number(&self, window: Window, atom: Atom) -> Option<u32> {
+        self.numbers(window, atom, AtomEnum::CARDINAL, 1)
+            .first()
+            .copied()
+    }
+
+    fn manager_name(&self) -> Option<String> {
+        let check = self.atoms._NET_SUPPORTING_WM_CHECK;
+        let manager = *self
+            .numbers(self.root, check, AtomEnum::WINDOW, 1)
+            .first()?;
+        let name = self
+            .conn
+            .get_property(
+                false,
+                manager,
+                self.atoms._NET_WM_NAME,
+                self.atoms.UTF8_STRING,
+                0,
+                64,
+            )
+            .ok()?
+            .reply()
+            .ok()?;
+        String::from_utf8(name.value).ok()
+    }
+
+    pub fn shown(&self, window: Window) -> bool {
+        let state = self
+            .conn
+            .get_window_attributes(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|attributes| attributes.map_state);
+        if state.is_some_and(|state| state != MapState::VIEWABLE) {
+            return false;
+        }
+        self.hidden_by_desktop.is_none_or(|current| {
+            on_desktop(self.number(window, self.atoms._NET_WM_DESKTOP), current)
+        })
+    }
+
+    pub fn rect(&self, window: Window) -> Option<Rect> {
+        let geometry = self.conn.get_geometry(window).ok()?;
+        let corner = self
+            .conn
+            .translate_coordinates(window, self.root, 0, 0)
+            .ok()?;
+        let (geometry, corner) = (geometry.reply().ok()?, corner.reply().ok()?);
+        let inside = Rect {
+            x: i32::from(corner.dst_x),
+            y: i32::from(corner.dst_y),
+            width: u32::from(geometry.width),
+            height: u32::from(geometry.height),
+        };
+        let extents = self.numbers(window, self.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, 4);
+        Some(with_frame(inside, &extents))
+    }
+
+    pub fn image(&self, window: Window) -> Result<RgbaImage, String> {
+        let rect = self.rect(window).ok_or("the window was closed")?;
+        let outer = self.outermost(window).ok_or("the window was closed")?;
+        let corner = self
+            .conn
+            .translate_coordinates(outer, self.root, 0, 0)
+            .map_err(|err| err.to_string())?
+            .reply()
+            .map_err(|err| err.to_string())?;
+        let short = |value: i32| i16::try_from(value).map_err(|err| err.to_string());
+        let long = |value: u32| u16::try_from(value).map_err(|err| err.to_string());
+        let reply = self
+            .conn
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                outer,
+                short(rect.x - i32::from(corner.dst_x))?,
+                short(rect.y - i32::from(corner.dst_y))?,
+                long(rect.width)?,
+                long(rect.height)?,
+                !0,
+            )
+            .map_err(|err| err.to_string())?
+            .reply()
+            .map_err(|err| err.to_string())?;
+        let layout = crate::x11_shm::layout_of(&self.conn, self.screen, reply.depth, reply.visual)?;
+        crate::x11_shm::decode_zpixmap(&reply.data, rect.width, rect.height, layout)
+    }
+
+    fn outermost(&self, window: Window) -> Option<Window> {
+        let mut outer = window;
+        for _ in 0..DEEPEST_FRAME {
+            let parent = self.conn.query_tree(outer).ok()?.reply().ok()?.parent;
+            if parent == self.root || parent == x11rb::NONE {
+                return Some(outer);
+            }
+            outer = parent;
+        }
+        None
+    }
+}
+
+fn keeps_other_desktops_mapped(manager: &str) -> bool {
+    ["GNOME Shell", "Mutter", "KWin"]
+        .iter()
+        .any(|name| manager.contains(name))
+}
+
+fn on_desktop(desktop: Option<u32>, current: u32) -> bool {
+    desktop.is_none_or(|desktop| desktop == current || desktop == EVERY_DESKTOP)
+}
+
+fn with_frame(inside: Rect, extents: &[u32]) -> Rect {
+    let &[left, right, top, bottom] = extents else {
+        return inside;
+    };
+    if extents.iter().any(|side| *side > WIDEST_FRAME) {
+        return inside;
+    }
+    Rect {
+        x: inside.x - left as i32,
+        y: inside.y - top as i32,
+        width: inside.width + left + right,
+        height: inside.height + top + bottom,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use x11rb::{
+        COPY_DEPTH_FROM_PARENT,
+        protocol::xproto::{CreateWindowAux, PropMode, WindowClass},
+        wrapper::ConnectionExt as _,
+    };
+
+    use super::*;
+
+    const INSIDE: Rect = Rect {
+        x: 105,
+        y: 130,
+        width: 400,
+        height: 300,
+    };
+
+    #[test]
+    fn a_window_reaches_as_far_as_its_frame() {
+        assert_eq!(
+            with_frame(INSIDE, &[5, 6, 30, 7]),
+            Rect {
+                x: 100,
+                y: 100,
+                width: 411,
+                height: 337,
+            }
+        );
+        assert_eq!(with_frame(INSIDE, &[]), INSIDE);
+        assert_eq!(with_frame(INSIDE, &[0, 0, u32::MAX, 0]), INSIDE);
+    }
+
+    #[test]
+    fn a_window_on_another_desktop_is_hidden_unless_it_is_on_all_of_them() {
+        assert!(on_desktop(Some(1), 1));
+        assert!(!on_desktop(Some(0), 1));
+        assert!(on_desktop(Some(EVERY_DESKTOP), 1));
+        assert!(on_desktop(None, 1));
+    }
+
+    #[test]
+    fn only_managers_that_keep_hidden_windows_mapped_are_asked_for_the_desktop() {
+        assert!(keeps_other_desktops_mapped("GNOME Shell"));
+        assert!(keeps_other_desktops_mapped("Mutter (Muffin)"));
+        assert!(keeps_other_desktops_mapped("KWin"));
+        assert!(!keeps_other_desktops_mapped("i3"));
+        assert!(!keeps_other_desktops_mapped("Xfwm4"));
+    }
+
+    fn painted(
+        conn: &RustConnection,
+        parent: Window,
+        at: (i16, i16),
+        size: (u16, u16),
+        colour: u32,
+    ) -> Window {
+        let id = conn.generate_id().unwrap();
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            id,
+            parent,
+            at.0,
+            at.1,
+            size.0,
+            size.1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new()
+                .background_pixel(colour)
+                .override_redirect(1),
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    #[ignore = "requires a live X11 display (run under Xvfb)"]
+    fn live_x11_windows_include_their_frame_and_leave_out_hidden_ones() {
+        let windows = Windows::open().expect("connect to X11");
+        let conn = &windows.conn;
+        let frame = painted(conn, windows.root, (100, 60), (220, 150), 0x00ff_0000);
+        let client = painted(conn, frame, (10, 30), (200, 110), 0x0000_00ff);
+        conn.change_property32(
+            PropMode::REPLACE,
+            client,
+            windows.atoms._NET_FRAME_EXTENTS,
+            AtomEnum::CARDINAL,
+            &[10, 10, 30, 10],
+        )
+        .unwrap();
+        conn.map_window(client).unwrap();
+        conn.sync().unwrap();
+        assert!(!windows.shown(client), "its frame is not on screen yet");
+
+        conn.map_window(frame).unwrap();
+        conn.sync().unwrap();
+        assert!(windows.shown(client));
+        let whole = Rect {
+            x: 100,
+            y: 60,
+            width: 220,
+            height: 150,
+        };
+        assert_eq!(windows.rect(client), Some(whole));
+        let image = windows.image(client).unwrap();
+        assert_eq!(image.dimensions(), (220, 150));
+        assert_eq!(image.get_pixel(110, 10).0, [255, 0, 0, 255]);
+        assert_eq!(image.get_pixel(110, 80).0, [0, 0, 255, 255]);
+
+        conn.unmap_window(frame).unwrap();
+        conn.sync().unwrap();
+        assert!(!windows.shown(client));
+    }
+}

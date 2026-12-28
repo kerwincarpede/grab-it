@@ -488,7 +488,7 @@ pub fn show(
 ) {
     if let Some(window) = app.get_webview_window(LABEL) {
         changed(app, status);
-        let _ = window.show();
+        let _ = crate::windows::show_without_focus(&window);
         return;
     }
     {
@@ -563,8 +563,7 @@ fn create(
             moved(&handle, *position);
         }
     });
-    window.show()?;
-    Ok(())
+    crate::windows::show_without_focus(&window)
 }
 
 fn moved(app: &AppHandle, position: PhysicalPosition<i32>) {

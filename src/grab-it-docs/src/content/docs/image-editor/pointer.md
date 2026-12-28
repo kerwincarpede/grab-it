@@ -36,7 +36,7 @@ Undo covers every change to the pointer.
 
 Copy, Export and Pin use the pointer as you left it: shown or hidden, where you put it, at the size you chose and in the look you picked. Your changes are saved with your other edits, so they're still there when you open the capture again.
 
-The original screenshot never has the pointer drawn in, and nor do Library thumbnails, Quick Access cards or pins of the saved file, just as they don't show your annotations. With **Show the pointer in new captures** on, the copy that goes to the clipboard when you capture has the pointer drawn in.
+The original screenshot never has the pointer drawn in, and nor do Library thumbnails, Quick Access cards or pins of the saved file, just as they don't show your annotations. With **Show the pointer in new captures** on, the copy that goes to the clipboard when you capture has the pointer drawn in, and so does **Copy** on the Quick Access card.
 
 ## Where it works
 

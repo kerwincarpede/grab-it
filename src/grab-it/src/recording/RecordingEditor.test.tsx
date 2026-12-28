@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordingEditor from "./RecordingEditor";
@@ -9,7 +9,7 @@ import { probeVideo } from "./sources";
 import { CAPTIONS_VERSION, TRACKS_VERSION } from "./edits";
 import type { AudioKind, BackdropPreset, Value } from "../app/bindings";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
-import type { CursorPath } from "./zooms";
+import { viewAt, viewTransform, type CursorPath, type Zoom } from "./zooms";
 import type { RecordingPauses } from "./api";
 import type { Transcript } from "./captions";
 
@@ -384,6 +384,45 @@ describe("RecordingEditor", () => {
     expect(screen.getByRole("dialog", { name })).toBeInTheDocument();
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
+  });
+
+  it("saves a custom backdrop colour when the panel is closed by a click outside it, and undoes it", async () => {
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Custom gradient");
+    const colour = screen.getByLabelText("Gradient start colour");
+    const before = (colour as HTMLInputElement).value;
+    act(() => colour.focus());
+    fireEvent.change(colour, { target: { value: "#123456" } });
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#123456" } } }));
+    expect(saved(backend)).toHaveLength(2);
+    await press("Undo");
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: before } } }));
+    await press("Backdrop");
+    expect(screen.getByLabelText("Gradient start colour")).toHaveValue(before);
+    fireEvent.change(screen.getByLabelText("Gradient start colour"), { target: { value: "#654321" } });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Backdrop" }), { key: "Escape" });
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#654321" } } }));
+  });
+
+  it.each([
+    ["the window closes", () => emit("tauri://close-requested")],
+    ["the page is put away", () => Promise.resolve(void fireEvent(window, new Event("pagehide")))],
+  ])("saves a custom backdrop colour still open when %s", async (_, leave) => {
+    mockWindows("recording-1");
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Custom gradient");
+    const colour = screen.getByLabelText("Gradient start colour");
+    act(() => colour.focus());
+    fireEvent.change(colour, { target: { value: "#123456" } });
+    await act(leave);
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#123456" } } }));
   });
 
   it("saves the backdrop as a preset beside those saved meanwhile, and says when it cannot", async () => {
@@ -803,6 +842,33 @@ describe("RecordingEditor", () => {
       fireEvent.keyDown(field, { key: "z", ctrlKey: true });
       expect(play).not.toHaveBeenCalled();
       expect(saved(backend)).toHaveLength(1);
+    });
+
+    it("plays with Space after a click on the timeline, and deletes the chosen clip, whichever button was clicked last", async () => {
+      const { play } = fakePlayback();
+      const backend = mockBackend(JOINED);
+      render(<RecordingEditor />);
+      await loadSequence();
+      await press("Lock Audio 1");
+      await press("Unlock Audio 1");
+      await press("Lock Audio 1");
+      const undoButton = button("Undo");
+      await user.click(undoButton);
+      expect(undoButton).toHaveFocus();
+      space(undoButton);
+      expect(play).not.toHaveBeenCalled();
+      const count = saved(backend).length;
+      const track = screen.getByTestId("timeline-track");
+      placeAt(track, 1000, 26);
+      await user.pointer([{ keys: "[MouseLeft]", target: track, coords: { clientX: 100 } }]);
+      await user.keyboard(" ");
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(saved(backend)).toHaveLength(count);
+
+      await user.pointer([{ keys: "[MouseLeft]", target: clipOptions()[1] }]);
+      await press("Play");
+      await user.keyboard("{Delete}");
+      await waitFor(() => expect(clipOptions()).toHaveLength(0));
     });
 
     it("shows Play again when the player refuses to start", async () => {
@@ -1518,6 +1584,70 @@ describe("RecordingEditor", () => {
       expect((plan as { clips: { zooms: unknown[] }[] }).clips.map((clip) => clip.zooms)).toEqual([[zoom], []]);
     });
 
+    it("keeps a dragged zoom inside its clip, and clear of another zoom that a cut hides part of", async () => {
+      const zoom = { ...AREA_ZOOM, startMs: 1000, endMs: 3000 };
+      const crossing = { ...AREA_ZOOM, id: "z2", startMs: 4000, endMs: 7000 };
+      const later = { ...AREA_ZOOM, id: "z3", startMs: 8000, endMs: 9000 };
+      const backend = mockBackend({
+        version: 2,
+        clips: [
+          { id: "a", source: OWN, startMs: 0, endMs: 3500 },
+          { id: "b", source: OWN, startMs: 3500, endMs: 5000 },
+          { id: "c", source: OWN, startMs: 5000, endMs: 12_000 },
+        ],
+        zooms: [zoom, crossing, later],
+      });
+      render(<RecordingEditor />);
+      await loadSequence(3);
+      const track = screen.getByTestId("zoom-track");
+      placeAt(track, 1200, 26);
+      const segments = screen.getAllByTestId("zoom-segment");
+      drag(segments[0], 200, 330);
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ ...zoom, startMs: 1500, endMs: 3500 }, crossing, later] }));
+      drag(segments[2], 850, 650);
+      expect(saved(backend)).toHaveLength(1);
+      drag(segments[2], 850, 800);
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ id: "z1" }, crossing, { ...later, startMs: 7500, endMs: 8500 }] }));
+    });
+
+    it("adds a zoom in the last half second before a cut, but not on a copy whose zoom would show on the first", async () => {
+      const backend = mockBackend({
+        version: 2,
+        clips: [
+          { id: "a", source: OWN, startMs: 0, endMs: 5000 },
+          { id: "copy", source: OWN, startMs: 0, endMs: 5000 },
+        ],
+      });
+      render(<RecordingEditor />);
+      await loadSequence();
+      await waitFor(() => expect(button("Zoom")).toBeEnabled());
+      seekTo(700, 1000);
+      expect(button("Zoom")).toBeDisabled();
+      const track = screen.getByTestId("zoom-track");
+      placeAt(track, 1000, 26);
+      fireEvent.doubleClick(track, { clientX: 700 });
+      expect(screen.getByText("There is no room for a zoom there.")).toBeInTheDocument();
+      expect(saved(backend)).toEqual([]);
+      seekTo(480, 1000);
+      await press("Zoom");
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ startMs: 4500, endMs: 5000 }] }));
+    });
+
+    it("eases a zoom that crosses a cut out at the cut, in the preview and the export alike", async () => {
+      const crossing = { ...AREA_ZOOM, startMs: 3000, endMs: 7000 };
+      const backend = mockBackend({ version: 2, clips: [{ id: "a", source: OWN, startMs: 1000, endMs: 5000 }, { id: "b", source: OWN, startMs: 6000, endMs: 10_000 }], zooms: [crossing] });
+      render(<RecordingEditor />);
+      const video = await loadSequence();
+      seekTo(385, 800);
+      expect(video.style.transform).toBe(viewTransform(viewAt([{ ...crossing, endMs: 5000 } as Zoom], 4850, null)));
+      expect(video.style.transform).not.toContain("scale(2)");
+      await press("Export");
+      const { plan } = await exportCall(backend);
+      expect(plan.clips[0].zooms).toEqual([{ ...crossing, endMs: 5000 }]);
+      expect(plan.clips[1].zooms).toEqual([]);
+      expect(saved(backend)).toEqual([]);
+    });
+
     it("on Linux reuses both loaded players across repeated seeks and releases each URL when its source leaves", async () => {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)");
       const fetcher = vi.fn(async () => new Response(new Uint8Array(4), { status: 200 }));
@@ -1990,7 +2120,7 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(second).toBeVisible());
       expect(first).not.toBeVisible();
       expect(second.style.transform).toBe("none");
-      seekTo(32, 100);
+      seekTo(32.5, 100);
       await waitFor(() => expect(first).toBeVisible());
       expect(second).not.toBeVisible();
       expect(first.style.transform).toContain("scale(2)");
@@ -2127,6 +2257,9 @@ describe("RecordingEditor", () => {
       const tracks = savedTracks(backend);
       expect(tracks[0].clips[0]).toMatchObject({ startMs: 1000, endMs: 12_000 });
       expect(tracks[1].clips[0]).toMatchObject({ startMs: 500, endMs: 12_000, atMs: 0 });
+      fireEvent.keyDown(start, { key: "ArrowLeft", shiftKey: true });
+      fireEvent.keyUp(start, { key: "ArrowLeft", shiftKey: true });
+      await waitFor(() => expect(savedTracks(backend)[1].clips[0]).toEqual({ id: expect.any(String), source: OWN, startMs: 0, endMs: 12_000, atMs: 500 }));
     });
 
     it("draws sound running past the last picture no wider than the timeline", async () => {
@@ -2601,7 +2734,7 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toEqual([]);
     });
 
-    it("ends a preview on Undo, keeping no unapproved cut", async () => {
+    it("ends a preview on Undo, changing none of the edits made before it", async () => {
       heard = { sound: "microphone", pauses: [PAUSE], canClean: true, pointer: null };
       const backend = mockBackend(null, null, ["microphone"], { separateMicrophone: true });
       render(<RecordingEditor />);
@@ -2611,12 +2744,20 @@ describe("RecordingEditor", () => {
       await press("Suggest edits");
       await user.click(await screen.findByRole("button", { name: "Preview" }));
       await press("Undo");
-      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1 }));
-      expect(saved(backend).some((edits) => "clips" in (edits as object))).toBe(false);
+      expect(saved(backend)).toEqual([{ version: 1, removeNoise: true }]);
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
       expect(button("Preview")).toBeInTheDocument();
       expect(screen.queryByText(/Previewing/)).not.toBeInTheDocument();
+
+      await press("Undo");
+      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1 }));
+      await press("Preview");
+      expect(button("Redo")).toBeDisabled();
+      undoKeys();
+      expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
+      expect(saved(backend)).toHaveLength(2);
+      expect(button("Redo")).toBeEnabled();
     });
 
     it("lets go of an audition when another cut is chosen, even one still being prepared", async () => {
@@ -3160,6 +3301,46 @@ describe("RecordingEditor", () => {
       expect(savedCaptions(backend)).toEqual({ burnIn: true, cues: [{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there" }] });
     });
 
+    it("asks before replacing captions added while it transcribed, and keeps them when it is cancelled", async () => {
+      holdTranscribe = [OWN, OTHER];
+      const backend = mockBackend({ version: 2, clips: JOINED.clips });
+      render(<RecordingEditor />);
+      await loadSequence();
+      const transcribeFirst = async () => {
+        await press("Transcribe");
+        await waitFor(() => expect(heldTranscribe[OWN]).toBeDefined());
+      };
+      const finish = async (source: string, text: string) => {
+        await waitFor(() => expect(heldTranscribe[source]).toBeDefined());
+        await act(async () => heldTranscribe[source].resolve(said(text, 1500, 3000)));
+      };
+      await press("Captions");
+      await transcribeFirst();
+      const track = screen.getByTestId("caption-track");
+      placeAt(track, 1000, 26);
+      fireEvent.pointerDown(document.body);
+      fireEvent.doubleClick(track, { clientX: 100 });
+      const field = screen.getByRole("textbox", { name: "Caption text" });
+      fireEvent.change(field, { target: { value: "Mine" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      const mine = [{ id: expect.any(String), startMs: 2000, endMs: 4000, text: "Mine" }];
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual(mine));
+      await finish(OWN, "Hello there");
+      await finish(OTHER, "Second take");
+      expect(await screen.findByRole("dialog", { name: "Captions" })).toHaveTextContent("Replace the 1 caption with new ones?");
+      expect(savedCaptions(backend)?.cues).toEqual(mine);
+
+      heldTranscribe = {};
+      await press("Replace captions");
+      fireEvent.change(field, { target: { value: "Mine too" } });
+      await finish(OWN, "Hello there");
+      await waitFor(() => expect(heldTranscribe[OTHER]).toBeDefined());
+      await act(async () => heldTranscribe[OTHER].reject("Transcribing cancelled"));
+      expect(await screen.findByText("Transcribing cancelled. The captions you changed meanwhile were kept.")).toBeInTheDocument();
+      expect(savedCaptions(backend)?.cues).toEqual(mine);
+      expect(field).toHaveValue("Mine too");
+    });
+
     it("says why transcribing failed, replacing only the captions of the recordings it got through", async () => {
       spoken = { [OWN]: said("Hello there", 1500, 3000) };
       holdTranscribe = [OTHER];
@@ -3283,6 +3464,37 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ id: expect.any(String), startMs: 3000, endMs: 5000, text: "New" }]));
       await press("Delete caption");
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1 }));
+    });
+
+    it.each([
+      ["empty timeline", () => screen.getByTestId("caption-track")],
+      ["a clip", () => clipOptions()[1]],
+      ["a sound clip", () => screen.getByRole("option", { name: /at 0:04.0, linked$/ })],
+    ])("keeps a caption correction when %s is clicked", async (_, target) => {
+      const backend = mockBackend({ version: CAPTIONS_VERSION, clips: JOINED.clips, captions: { burnIn: true, cues: [HELLO] } });
+      render(<RecordingEditor />);
+      await loadSequence();
+      act(() => screen.getByTestId("caption-cue").focus());
+      const field = screen.getByRole("textbox", { name: "Caption text" });
+      await user.type(field, " there");
+      await user.pointer([{ keys: "[MouseLeft]", target: target() }]);
+      expect(screen.queryByRole("textbox", { name: "Caption text" })).not.toBeInTheDocument();
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ ...HELLO, text: "Hello there" }]));
+      expect(saved(backend)).toHaveLength(1);
+    });
+
+    it("saves a caption still being typed before the window closes", async () => {
+      mockWindows("recording-1");
+      const backend = mockBackend({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [HELLO] } });
+      render(<RecordingEditor />);
+      await loadVideo();
+      act(() => screen.getByTestId("caption-cue").focus());
+      await user.type(screen.getByRole("textbox", { name: "Caption text" }), " there");
+      expect(saved(backend)).toEqual([]);
+      await act(() => emit("tauri://close-requested"));
+      const leaving = () => backend.calls.map(({ cmd }) => cmd).filter((cmd) => cmd === "recording_save_edits" || cmd === "plugin:window|destroy");
+      await waitFor(() => expect(leaving()).toEqual(["recording_save_edits", "plugin:window|destroy"]));
+      expect(savedCaptions(backend)?.cues).toEqual([{ ...HELLO, text: "Hello there" }]);
     });
 
     it("says why a caption cannot be added over a gap or in too short a space", async () => {

@@ -5,14 +5,15 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
-use image::imageops::FilterType;
+use image::{RgbaImage, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::rt::AppHandle;
+use crate::rt::{AppHandle, WebviewWindow};
 use crate::windows::E2eBrowserArgs;
 use crate::{
     codes::{self, Code},
@@ -31,6 +32,7 @@ const MARGIN: f64 = 20.0;
 #[cfg(target_os = "macos")]
 const CORNER_RADIUS: f64 = 12.0;
 const THUMB_MAX: u32 = 672;
+const HIDE_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -185,11 +187,9 @@ pub fn show(app: &AppHandle, item: QuickItem) -> u64 {
     *lock(&state.current) = Some(shown.clone());
 
     if let Some(window) = app.get_webview_window(LABEL) {
-        if let Some(position) = corner_position(app, corner) {
-            let _ = window.set_position(position);
-        }
+        let _ = place(app, &window, corner);
         let _ = window.emit(QUICK_CHANGED_EVENT, &shown);
-        let _ = window.show();
+        let _ = windows::show_without_focus(&window);
         return shown.generation;
     }
     if let Err(err) = create_window(app, corner) {
@@ -244,8 +244,23 @@ pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
         }
     }
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.hide();
+        let _ = windows::hide_unfocused(&window);
     }
+}
+
+pub fn hide_for_capture(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let visible = || window.is_visible().unwrap_or(false);
+    if !visible() || windows::hide_unfocused(&window).is_err() {
+        return;
+    }
+    let deadline = Instant::now() + HIDE_LIMIT;
+    while visible() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(crate::overlay::OFF_SCREEN_WAIT);
 }
 
 fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
@@ -265,26 +280,24 @@ fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
         .build()?;
     #[cfg(target_os = "macos")]
     windows::round_corners(&window, CORNER_RADIUS)?;
-    if let Some(position) = corner_position(app, corner) {
-        window.set_position(position)?;
-    }
-    window.show()?;
-    Ok(())
+    place(app, &window, corner)?;
+    windows::show_without_focus(&window)
 }
 
-fn corner_position(app: &AppHandle, corner: Corner) -> Option<PhysicalPosition<i32>> {
-    let under_pointer = app
-        .cursor_position()
-        .ok()
-        .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten());
-    let monitor = under_pointer.or_else(|| app.primary_monitor().ok().flatten())?;
-    let area = monitor.work_area();
-    Some(place_in_corner(
-        (area.position.x, area.position.y),
-        (area.size.width, area.size.height),
-        monitor.scale_factor(),
+fn place(app: &AppHandle, window: &WebviewWindow, corner: Corner) -> tauri::Result<()> {
+    let Some(display) = crate::steps_bar::pointer_display(app) else {
+        return Ok(());
+    };
+    let position = place_in_corner(
+        (display.work.x, display.work.y),
+        (display.work.width, display.work.height),
+        display.scale,
         corner,
-    ))
+    );
+    #[cfg(target_os = "macos")]
+    let (position, _) =
+        crate::overlay::logical_frame(position, tauri::PhysicalSize::default(), display.scale);
+    window.set_position(position)
 }
 
 pub fn place_in_corner(
@@ -573,7 +586,7 @@ pub async fn quick_action(
             *lock(&state.last_capture) = None;
             dismiss(&app, generation);
         }
-        (QuickAction::Copy, QuickItem::Capture { path, .. }) => copy_file(&app, path)?,
+        (QuickAction::Copy, QuickItem::Capture { path, .. }) => copy_capture(&app, path)?,
         (QuickAction::Copy, QuickItem::Text { text, .. })
         | (
             QuickAction::CopyOriginal,
@@ -620,11 +633,34 @@ fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
         .map_err(|err| format!("could not copy the text: {err}"))
 }
 
-pub fn copy_file(app: &AppHandle, path: &Path) -> Result<(), String> {
-    let image = image::open(path)
+fn open_image(path: &Path) -> Result<RgbaImage, String> {
+    Ok(image::open(path)
         .map_err(|err| format!("could not open {}: {err}", path.display()))?
-        .into_rgba8();
-    crate::file_clipboard::copy_image(app, &image)
+        .into_rgba8())
+}
+
+pub fn copy_file(app: &AppHandle, path: &Path) -> Result<(), String> {
+    crate::file_clipboard::copy_image(app, &open_image(path)?)
+}
+
+fn copy_capture(app: &AppHandle, path: &Path) -> Result<(), String> {
+    let show_pointer = crate::commands::lock(&app.state::<crate::commands::SettingsState>())
+        .get()
+        .editor
+        .show_pointer
+        .unwrap_or(false);
+    crate::file_clipboard::copy_image(app, &capture_to_copy(path, show_pointer)?)
+}
+
+fn capture_to_copy(path: &Path, show_pointer: bool) -> Result<RgbaImage, String> {
+    let image = open_image(path)?;
+    let pointer = crate::capture::read_meta(path)
+        .and_then(|meta| meta.pointer)
+        .filter(|_| show_pointer);
+    Ok(match pointer {
+        Some(pointer) => crate::pointer::with_pointer(&image, &pointer),
+        None => image,
+    })
 }
 
 fn delete_recording(app: &AppHandle, path: &Path) -> Result<(), String> {
@@ -691,6 +727,40 @@ fn delete_loose_capture(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_a_capture_draws_the_pointer_only_when_captures_show_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = RgbaImage::from_pixel(32, 32, image::Rgba([10, 20, 30, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .unwrap();
+        let pointer = crate::capture::CapturedPointer {
+            x: 8,
+            y: 8,
+            hot_x: 0,
+            hot_y: 0,
+            width: 4,
+            height: 4,
+            image: base64::Engine::encode(&base64::prelude::BASE64_STANDARD, cursor.into_inner()),
+        };
+        let saved = crate::capture::save_capture_with_pointer(
+            &crate::media::SaveDestination::flat(dir.path()),
+            &image,
+            crate::capture::CaptureMode::Region,
+            &crate::capture::Foreground::default(),
+            None,
+            Some(pointer),
+            chrono::Local::now(),
+        )
+        .unwrap();
+        assert_eq!(capture_to_copy(&saved.path, false).unwrap(), image);
+        let drawn = capture_to_copy(&saved.path, true).unwrap();
+        assert_eq!(drawn.get_pixel(9, 9).0, [255, 0, 0, 255]);
+        assert_eq!(drawn.get_pixel(20, 20).0, [10, 20, 30, 255]);
+        assert_eq!(open_image(&saved.path).unwrap(), image);
+    }
 
     #[test]
     fn a_loose_recording_goes_with_its_sidecars_and_transcript() {

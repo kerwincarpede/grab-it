@@ -29,6 +29,7 @@ import {
   PAGE_SIZE,
   SEARCH_DEBOUNCE_MS,
   type AiStatus,
+  type Cleaned,
   type LibraryStorage,
   type MatchField,
   type OcrStatus,
@@ -117,7 +118,8 @@ interface Backend {
   saveAs?: string | null;
   openFolder?: string | null;
   failIds?: Record<string, number[]>;
-  cleanUp?: (removal: Removal) => Promise<{ count: number; bytes: number }> | { count: number; bytes: number };
+  failed?: number;
+  cleanUp?: (removal: Removal) => Promise<Cleaned> | Cleaned;
 }
 
 function search(backend: Backend, query: SearchQuery_Deserialize): SearchHit[] {
@@ -210,6 +212,7 @@ function mockBackend(shots: Shot[]): Backend {
         gif: usage("gif"),
         video: usage("video"),
         disk: backend.disk ?? null,
+        failed: backend.failed ?? 0,
         ...(due ? { due } : {}),
       } as LibraryStorage;
     },
@@ -220,7 +223,7 @@ function mockBackend(shots: Shot[]): Backend {
       if (count > confirmed.count || bytes > confirmed.bytes) {
         throw `More is due now than when you confirmed: ${count} items. Check what Clean up removes and confirm again.`;
       }
-      return backend.cleanUp ? backend.cleanUp(removal) : { count: 0, bytes: 0 };
+      return backend.cleanUp ? backend.cleanUp(removal) : { count: 0, bytes: 0, failed: 0 };
     },
     library_stop_clean_up: () => undefined,
     library_set_tags: ({ id, tags }) => update({ ...find(id), tags }),
@@ -349,7 +352,7 @@ function mockBackend(shots: Shot[]): Backend {
     otherwise: (cmd, payload) => {
       check(cmd, payload);
       switch (cmd) {
-        case "plugin:dialog|save":
+        case "choose_export_file":
           return backend.saveAs ?? null;
         case "plugin:dialog|open":
           return backend.openFolder ?? null;
@@ -680,6 +683,14 @@ describe("LibraryWindow", () => {
     showing("Grab-it 3.png");
   });
 
+  it("saves the note being typed when Escape closes the details", async () => {
+    const backend = mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails()).getByLabelText("Notes"), "for the report{Escape}");
+    expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
+    await waitFor(() => expect(backend.shots[0].notes).toBe("for the report"));
+  });
+
   it("saves notes when the field loses focus, keeping them there when that fails", async () => {
     const backend = mockBackend([shot(1)]);
     backend.failIds = { library_set_notes: [1] };
@@ -935,6 +946,11 @@ describe("LibraryWindow", () => {
       expect(screen.getByText(/Cleanup removed/)).toBeInTheDocument();
       await pass(500);
       expect(screen.queryByText(/Cleanup removed/)).not.toBeInTheDocument();
+
+      await send(LIBRARY_CLEANED_EVENT, { count: 1, bytes: 1024 * 1024, failed: 2 });
+      expect(screen.getByText("Cleanup removed 1 old item (1.0 MB) but couldn't remove 2")).toBeInTheDocument();
+      await send(LIBRARY_CLEANED_EVENT, { count: 0, bytes: 0, failed: 1 });
+      expect(screen.getByText("Cleanup couldn't remove 1 old item")).toBeInTheDocument();
     });
   });
 });
@@ -1120,7 +1136,7 @@ describe("LibraryWindow cleanup", () => {
 
   it("closes the popover and asks how to remove items, Move to Trash first by default", async () => {
     const backend = dueBackend();
-    backend.cleanUp = () => ({ count: 2, bytes: 12 * MB });
+    backend.cleanUp = () => ({ count: 2, bytes: 12 * MB, failed: 0 });
     render(<LibraryWindow />);
     const dialog = await openCleanUp();
 
@@ -1141,6 +1157,33 @@ describe("LibraryWindow cleanup", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("says which items a cleanup could not remove, and does not call it done", async () => {
+    const backend = dueBackend();
+    backend.cleanUp = () => ({ count: 0, bytes: 0, failed: 2 });
+    render(<LibraryWindow />);
+    let dialog = await openCleanUp();
+    await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    dialog = await screen.findByRole("dialog", { name: "Nothing was removed" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("2 items couldn't be moved to the Trash.");
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+
+    backend.cleanUp = () => ({ count: 1, bytes: 2 * MB, failed: 1 });
+    dialog = await openCleanUp();
+    await user.click(within(dialog).getByRole("radio", { name: /Delete permanently/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Continue…" }));
+    await user.click(await screen.findByRole("button", { name: "Delete permanently" }));
+    dialog = await screen.findByRole("dialog", { name: "Cleanup incomplete" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("1 item couldn't be deleted.");
+  });
+
+  it("shows in the Storage popover that the last cleanup could not remove items", async () => {
+    const backend = dueBackend();
+    backend.failed = 3;
+    render(<LibraryWindow />);
+    const popover = await openStorage();
+    expect(within(popover).getByText("The last cleanup couldn't remove 3 items")).toBeInTheDocument();
+  });
+
   it("can switch how to remove items, or cancel without cleaning up", async () => {
     const backend = dueBackend();
     render(<LibraryWindow />);
@@ -1158,7 +1201,7 @@ describe("LibraryWindow cleanup", () => {
   it("pre-selects deleting permanently from Settings and asks again before it", async () => {
     const backend = dueBackend();
     backend.removal = "permanent";
-    backend.cleanUp = () => ({ count: 2, bytes: 12 * MB });
+    backend.cleanUp = () => ({ count: 2, bytes: 12 * MB, failed: 0 });
     render(<LibraryWindow />);
     const dialog = await openCleanUp();
     await waitFor(() => expect(within(dialog).getByRole("radio", { name: /Delete permanently/ })).toBeChecked());
@@ -1185,7 +1228,7 @@ describe("LibraryWindow cleanup", () => {
 
   it("shows progress while it runs, and stops when asked", async () => {
     const backend = dueBackend();
-    let finish: (cleaned: { count: number; bytes: number }) => void = () => {};
+    let finish: (cleaned: Cleaned) => void = () => {};
     backend.cleanUp = () => new Promise((resolve) => (finish = resolve));
     render(<LibraryWindow />);
     const dialog = await openCleanUp();
@@ -1206,7 +1249,7 @@ describe("LibraryWindow cleanup", () => {
     expect(within(running).getByRole("button", { name: "Stopping…" })).toBeDisabled();
 
     await act(async () => {
-      finish({ count: 1, bytes: 2 * MB });
+      finish({ count: 1, bytes: 2 * MB, failed: 0 });
       await emit(CLEANUP_DONE_EVENT, { count: 1, bytes: 2 * MB });
     });
     const stopped = await screen.findByRole("dialog", { name: "Stopped" });
@@ -1252,7 +1295,7 @@ describe("LibraryWindow cleanup", () => {
 
   it("deletes nothing, and asks again, when more became due after confirming", async () => {
     const backend = dueBackend();
-    backend.cleanUp = vi.fn(() => ({ count: 2, bytes: 12 * MB }));
+    backend.cleanUp = vi.fn(() => ({ count: 2, bytes: 12 * MB, failed: 0 }));
     render(<LibraryWindow />);
     const dialog = await openCleanUp();
     await within(dialog).findByText("2 items (12 MB) are older than your Keep settings.");
@@ -1803,7 +1846,7 @@ describe("LibraryWindow right-click menu", () => {
     await chooseFromMenu("Grab-it 1.png", "Export…");
 
     expect(await screen.findByText("Exported to Login bug.webp")).toBeInTheDocument();
-    expect(callsTo(backend, "plugin:dialog|save")[0].payload).toMatchObject({
+    expect(callsTo(backend, "choose_export_file")[0].payload).toMatchObject({
       options: {
         defaultPath: "/home/me/Pictures/Grab-it/Grab-it 1.png",
         filters: [
@@ -1819,19 +1862,19 @@ describe("LibraryWindow right-click menu", () => {
 
   it("exports a recording as a copy of its own kind", async () => {
     const backend = mockBackend([recording(2), recording(3, { kind: "gif" })]);
-    backend.saveAs = "/home/me/Desktop/Demo";
+    backend.saveAs = "/home/me/Desktop/Demo.mp4";
     render(<LibraryWindow />);
     await chooseFromMenu("Grab-it 2.mp4", "Export…");
     await waitFor(() =>
       expect(callsTo(backend, "library_export")[0].payload).toEqual({ id: 2, target: "/home/me/Desktop/Demo.mp4" }),
     );
-    expect(callsTo(backend, "plugin:dialog|save")[0].payload).toMatchObject({
+    expect(callsTo(backend, "choose_export_file")[0].payload).toMatchObject({
       options: { defaultPath: "/home/me/Pictures/Grab-it/Grab-it 2.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] },
     });
 
     await chooseFromMenu("Grab-it 3.gif", "Export…");
-    await waitFor(() => expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(2));
-    expect(callsTo(backend, "plugin:dialog|save")[1].payload).toMatchObject({
+    await waitFor(() => expect(callsTo(backend, "choose_export_file")).toHaveLength(2));
+    expect(callsTo(backend, "choose_export_file")[1].payload).toMatchObject({
       options: { defaultPath: "/home/me/Desktop/Grab-it 3.gif", filters: [{ name: "GIF animation", extensions: ["gif"] }] },
     });
   });
@@ -1840,7 +1883,7 @@ describe("LibraryWindow right-click menu", () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
     await chooseFromMenu("Grab-it 1.png", "Export…");
-    await waitFor(() => expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(1));
+    await waitFor(() => expect(callsTo(backend, "choose_export_file")).toHaveLength(1));
     expect(callsTo(backend, "library_export")).toHaveLength(0);
     expect(screen.queryByText(/Exported to/)).not.toBeInTheDocument();
   });
@@ -1983,7 +2026,7 @@ describe("LibraryWindow multi-select", () => {
       { id: 2, target: "/home/me/Desktop/Shots" },
       { id: 1, target: "/home/me/Desktop/Shots" },
     ]);
-    expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(0);
+    expect(callsTo(backend, "choose_export_file")).toHaveLength(0);
   });
 
   it("exports nothing when the folder picker is cancelled", async () => {

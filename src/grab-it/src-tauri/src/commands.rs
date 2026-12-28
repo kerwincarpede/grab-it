@@ -1,7 +1,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::rt::AppHandle;
 use crate::{
@@ -112,6 +112,31 @@ pub fn set_appearance(
     Ok(settings)
 }
 
+pub const SETTINGS_CHANGED_EVENT: &str = "settings-changed";
+
+pub fn retry_api_key(app: &AppHandle, after: std::time::Duration) {
+    let Some(state) = app.try_state::<SettingsState>() else {
+        return;
+    };
+    let Some(unread) = lock(&state).unread_key(after) else {
+        return;
+    };
+    let read = unread.read();
+    if lock(&state).key_read(&unread, read) {
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, ());
+    }
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn reload_api_key(app: AppHandle, state: State<'_, SettingsState>) -> Settings {
+    let before = lock(&state).get().preferences.ai.clone();
+    retry_api_key(&app, std::time::Duration::ZERO);
+    let settings = lock(&state).get().clone();
+    crate::ai::settings_saved(&app, &before, &settings.preferences.ai);
+    settings
+}
+
 pub const APPEARANCE_CHANGED_EVENT: &str = "appearance-changed";
 
 #[tauri::command]
@@ -148,6 +173,7 @@ pub fn set_recording(
     if settings.recording.format == crate::settings::RecordingFormat::Mp4 {
         crate::ffmpeg::prepare_in_background(&app);
     }
+    let _ = app.emit(SETTINGS_CHANGED_EVENT, ());
     Ok(settings)
 }
 
@@ -321,26 +347,14 @@ pub fn open_target(target: String, app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
-    use tauri_plugin_autostart::ManagerExt;
-    app.autolaunch()
-        .is_enabled()
-        .map_err(|err| format!("could not read the start-up setting: {err}"))
+    crate::autostart::is_enabled(&app)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_autostart(enabled: bool, app: AppHandle) -> Result<bool, String> {
-    use tauri_plugin_autostart::ManagerExt;
-    let launcher = app.autolaunch();
-    let changed = if enabled {
-        launcher.enable()
-    } else {
-        launcher.disable()
-    };
-    changed.map_err(|err| format!("could not change the start-up setting: {err}"))?;
-    launcher
-        .is_enabled()
-        .map_err(|err| format!("could not read the start-up setting: {err}"))
+    crate::autostart::set(&app, enabled)?;
+    crate::autostart::is_enabled(&app)
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]

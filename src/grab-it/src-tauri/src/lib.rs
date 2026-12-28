@@ -4,6 +4,7 @@ mod ai;
 mod ai_cli;
 mod annotate;
 mod audio;
+mod autostart;
 mod capture;
 mod cli;
 mod clipboard_sound;
@@ -23,6 +24,8 @@ mod guide_export;
 mod hotkeys;
 mod hub;
 mod input;
+mod joins;
+mod keyboard_layout;
 mod keychain;
 mod library;
 mod media;
@@ -48,6 +51,7 @@ mod record_frame;
 mod recording_editor;
 mod recording_suggest;
 mod rt;
+mod save_dialog;
 mod screen;
 mod screencapturekit;
 mod scroll;
@@ -69,6 +73,8 @@ mod webcam;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11_shm;
+#[cfg(target_os = "linux")]
+mod x11_windows;
 mod zoom;
 
 #[cfg(test)]
@@ -254,6 +260,7 @@ pub fn run() {
                 handle.plugin(hotkeys::plugin())?;
             }
             hotkeys::start(handle, &hotkeys);
+            autostart::repair(handle);
             ocr::start(handle, ocr::models_dir(&app.path().resource_dir()?));
             ocr::remove_downloaded_models(&data_dir);
             app.manage(faces::FaceState::new(faces::models_dir(
@@ -267,6 +274,8 @@ pub fn run() {
             storage::start(handle, library::current_save_folder(handle));
             pin::clear_stale(handle);
             tray::create(handle)?;
+            #[cfg(target_os = "macos")]
+            tray::finish_on_terminate(handle);
             update::start(handle);
             control::start(handle);
             overlay::prewarm_later(handle);
@@ -389,6 +398,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             commands::set_appearance,
             commands::step_text_size,
             commands::set_recording,
+            commands::reload_api_key,
             commands::set_retention,
             commands::set_last_export_folder,
             commands::remember_scroll_by_hand,
@@ -398,12 +408,14 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             agent::install_agent_skill,
             hub::hub_capture,
             hotkeys::effective_hotkeys,
+            hotkeys::hotkey_problems,
             hub::hub_monitors,
             hub::hub_open,
             hub::hub_check_updates,
             hub::hub_quit,
             hub::hub_hide,
             hub::hub_activity,
+            save_dialog::choose_export_file,
             quick::quick_info,
             quick::quick_action,
             quick::quick_drag,
@@ -453,6 +465,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             overlay::overlay_choose,
             overlay::overlay_hold,
             overlay::overlay_held_elsewhere,
+            overlay::overlay_confirm_elsewhere,
             overlay::overlay_cancel,
             overlay::overlay_scroll_docs,
             editor::editor_info,

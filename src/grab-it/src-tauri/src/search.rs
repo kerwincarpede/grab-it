@@ -183,13 +183,13 @@ impl Library {
                     })
                     .collect();
                 (
-                    "shots_fts JOIN shots s ON s.id = shots_fts.rowid WHERE shots_fts MATCH ?",
+                    "shots_fts JOIN shots s ON s.id = shots_fts.rowid WHERE s.missing = 0 AND shots_fts MATCH ?",
                     "shots_fts.rank, s.captured_at DESC, s.id DESC",
                     snippets,
                 )
             }
             None => (
-                "shots s WHERE 1",
+                "shots s WHERE s.missing = 0",
                 "s.captured_at DESC, s.id DESC",
                 String::new(),
             ),
@@ -251,15 +251,16 @@ impl Library {
         };
         Ok(FilterOptions {
             apps: column(
-                "SELECT app FROM shots WHERE app IS NOT NULL AND app <> ''
+                "SELECT app FROM shots WHERE missing = 0 AND app IS NOT NULL AND app <> ''
                  GROUP BY app ORDER BY app COLLATE NOCASE",
             )?,
             tags: column(
-                "SELECT tag FROM (SELECT tag FROM shot_tags UNION ALL SELECT tag FROM shot_ai_tags)
+                "SELECT tag FROM (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
+                 WHERE shot_id IN (SELECT id FROM shots WHERE missing = 0)
                  GROUP BY tag COLLATE NOCASE ORDER BY tag COLLATE NOCASE",
             )?,
             categories: column(
-                "SELECT ai_category FROM shots WHERE ai_category IS NOT NULL AND ai_category <> ''
+                "SELECT ai_category FROM shots WHERE missing = 0 AND ai_category IS NOT NULL AND ai_category <> ''
                  GROUP BY ai_category ORDER BY ai_category",
             )?,
         })
@@ -281,9 +282,12 @@ impl Library {
                 .collect::<Result<_, _>>()?;
             Ok(rows)
         };
-        let total: u32 = conn.query_row("SELECT COUNT(*) FROM shots", [], |row| row.get(0))?;
+        let total: u32 =
+            conn.query_row("SELECT COUNT(*) FROM shots WHERE missing = 0", [], |row| {
+                row.get(0)
+            })?;
         let recordings: u32 = conn.query_row(
-            "SELECT COUNT(*) FROM shots WHERE kind <> 'image'",
+            "SELECT COUNT(*) FROM shots WHERE missing = 0 AND kind <> 'image'",
             [],
             |row| row.get(0),
         )?;
@@ -291,12 +295,13 @@ impl Library {
             total,
             recordings,
             apps: counts(
-                "SELECT app, COUNT(*) FROM shots WHERE app IS NOT NULL AND app <> ''
+                "SELECT app, COUNT(*) FROM shots WHERE missing = 0 AND app IS NOT NULL AND app <> ''
                  GROUP BY app ORDER BY app COLLATE NOCASE",
             )?,
             tags: counts(&format!(
                 "SELECT min(tag), COUNT(DISTINCT shot_id) AS n FROM
                    (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
+                 WHERE shot_id IN (SELECT id FROM shots WHERE missing = 0)
                  GROUP BY tag COLLATE NOCASE ORDER BY n DESC, min(tag) COLLATE NOCASE LIMIT {SIDEBAR_TAGS}"
             ))?,
         })

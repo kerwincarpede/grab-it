@@ -15,12 +15,13 @@ import {
   type Rect,
   type Shape,
   type StampShape,
+  type StepShape,
   type Style,
   type TextLook,
   type TextShape,
   type Tool,
 } from "./model";
-import { boundsEdges, toCapture, type Bounds, type Orientation } from "./orient";
+import { boundsEdges, inverse, orientRect, toCapture, withOrientation, type Bounds, type Orientation } from "./orient";
 import { DEFAULT_STAMP, KEYCAP, stampPick, takesColor, type StampPick } from "./stamps";
 import { BAND_MAX_ANGLE } from "./textBand";
 
@@ -49,6 +50,15 @@ export function normalizeRect(rect: Rect): Rect {
     width: Math.abs(rect.width),
     height: Math.abs(rect.height),
   };
+}
+
+export function wholePixels(rect: Rect, bounds: { width: number; height: number }): Rect | null {
+  const { x, y, width, height } = normalizeRect(rect);
+  const left = Math.max(0, Math.floor(x));
+  const top = Math.max(0, Math.floor(y));
+  const right = Math.min(bounds.width, Math.ceil(x + width));
+  const bottom = Math.min(bounds.height, Math.ceil(y + height));
+  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }
 
 export function beginShape(tool: Tool, at: Point, style: Style, id = newId()): Shape | null {
@@ -130,11 +140,11 @@ export function snapAngle(from: Point, to: Point, step = SNAP_ANGLE): Point {
   return { x: tidy(from.x + length * cos), y: tidy(from.y + length * sin) };
 }
 
-export function squareCorner(from: Point, to: Point): Point {
+export function squareDrag(from: Point, to: Point): Point {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const side = Math.max(Math.abs(dx), Math.abs(dy));
-  return { x: from.x + (dx < 0 ? -side : side), y: from.y + (dy < 0 ? -side : side) };
+  return { x: dx < 0 ? -side : side, y: dy < 0 ? -side : side };
 }
 
 export function dragShape(shape: Shape, to: Point, constrain = false): Shape {
@@ -153,9 +163,8 @@ export function dragShape(shape: Shape, to: Point, constrain = false): Shape {
     case "ellipse":
     case "blur":
     case "spotlight": {
-      const end = constrain || shape.type === "magnify" ? squareCorner(shape, to) : to;
-      const width = end.x - shape.x;
-      const height = end.y - shape.y;
+      const { x: width, y: height } =
+        constrain || shape.type === "magnify" ? squareDrag(shape, to) : { x: to.x - shape.x, y: to.y - shape.y };
       return { ...shape, width, height,
         ...(shape.type === "magnify" ? { spot: [shape.x + width / 2, shape.y + height / 2] as [number, number] } : {}) };
     }
@@ -659,17 +668,22 @@ export function moveShape(shape: Shape, dx: number, dy: number): Shape {
 }
 
 export function stepNumbers(shapes: Shape[]): Map<string, number> {
-  const numbers = new Map<string, number>();
-  let counted = 0;
-  for (const shape of shapes) {
-    if (shape.type !== "step") continue;
-    if (shape.number !== undefined) numbers.set(shape.id, shape.number);
-    else numbers.set(shape.id, ++counted);
-  }
-  return numbers;
+  const steps = shapes.filter((shape) => shape.type === "step");
+  const counted = steps.filter(isCounted).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || 0);
+  const places = new Map(counted.map((step, i) => [step.id, i + 1]));
+  return new Map(steps.map((step) => [step.id, step.number ?? places.get(step.id) ?? 0]));
+}
+
+function isCounted(shape: Shape): shape is StepShape {
+  return shape.type === "step" && shape.number === undefined;
 }
 
 export function restyleShape(shape: Shape, style: Partial<Style>): Shape {
+  const next = restyled(shape, style);
+  return JSON.stringify(next) === JSON.stringify(shape) ? shape : next;
+}
+
+function restyled(shape: Shape, style: Partial<Style>): Shape {
   if (shape.type === "spotlight" || shape.type === "image") return shape;
   if (shape.type === "stamp") return restyleStamp(shape, style);
   if (shape.type === "blur") {
@@ -752,8 +766,10 @@ export function restyleStamp(shape: StampShape, style: Partial<Style>): StampSha
   return next;
 }
 
-export function duplicateShape(shape: Shape, id = newId(), offset = DUPLICATE_OFFSET): Shape {
-  return { ...moveShape(shape, offset, offset), id };
+export function duplicateShape(shape: Shape, id = newId(), offset: Point = { x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET }): Shape {
+  const copy = { ...moveShape(shape, offset.x, offset.y), id };
+  if (copy.type === "step") delete copy.order;
+  return copy;
 }
 
 export function nudgeDelta(key: string, shift: boolean): Point | null {
@@ -792,6 +808,16 @@ export function colorForKey(key: string): string | null {
 export function stepStrokeWidth(current: number, direction: -1 | 1, presets: number[] = STROKE_WIDTHS): number {
   if (direction > 0) return presets.find((width) => width > current) ?? current;
   return [...presets].reverse().find((width) => width < current) ?? current;
+}
+
+export function overlaps(rects: Rect[], box: Rect): Rect[] {
+  return rects.flatMap((rect) => {
+    const x = Math.max(rect.x, box.x);
+    const y = Math.max(rect.y, box.y);
+    const width = Math.min(rect.x + rect.width, box.x + box.width) - x;
+    const height = Math.min(rect.y + rect.height, box.y + box.height) - y;
+    return width > 0 && height > 0 ? [{ x, y, width, height }] : [];
+  });
 }
 
 export function spotlightDim(bounds: Rect, holes: Rect[]): Rect[] {
@@ -859,28 +885,42 @@ export function addShape(doc: Annotations, shape: Shape): Annotations {
 }
 
 export function replaceShape(doc: Annotations, shape: Shape): Annotations {
+  if (doc.shapes.includes(shape)) return doc;
   return { ...doc, shapes: doc.shapes.map((old) => (old.id === shape.id ? shape : old)) };
 }
 
 export function deleteShape(doc: Annotations, id: string): Annotations {
-  return { ...doc, shapes: doc.shapes.filter((shape) => shape.id !== id) };
+  const shapes = doc.shapes.filter((shape) => shape.id !== id);
+  return shapes.length === doc.shapes.length ? doc : { ...doc, shapes };
 }
 
 export function reorderShape(doc: Annotations, id: string, direction: 1 | -1): Annotations {
   const from = doc.shapes.findIndex((shape) => shape.id === id);
   const to = from + direction;
   if (from < 0 || to < 0 || to >= doc.shapes.length) return doc;
-  const shapes = [...doc.shapes];
+  const passesStep = isCounted(doc.shapes[from]) && isCounted(doc.shapes[to]);
+  const numbers = passesStep ? stepNumbers(doc.shapes) : null;
+  const shapes = doc.shapes.map((shape) => (numbers && isCounted(shape) ? { ...shape, order: numbers.get(shape.id) } : shape));
   [shapes[from], shapes[to]] = [shapes[to], shapes[from]];
   return { ...doc, shapes };
 }
 
-export function imageAt(src: string, size: { width: number; height: number }, at: Point, id = newId()): ImageShape {
-  return { id, type: "image", src, x: Math.round(at.x - size.width / 2), y: Math.round(at.y - size.height / 2), ...size };
+export interface Placing {
+  capture: Size;
+  orientation: Orientation;
 }
 
-export function imageBeside(src: string, size: { width: number; height: number }, canvas: Rect, id = newId()): ImageShape {
-  return { id, type: "image", src, x: canvas.x + canvas.width, y: 0, ...size };
+function uprightImage(src: string, shown: Rect, { capture, orientation }: Placing, id: string): ImageShape {
+  return withOrientation<ImageShape>({ id, type: "image", src, ...cropToCapture(shown, capture, orientation) }, inverse(orientation));
+}
+
+export function imageAt(src: string, size: Size, shown: Point, on: Placing, id = newId()): ImageShape {
+  return uprightImage(src, { x: Math.round(shown.x - size.width / 2), y: Math.round(shown.y - size.height / 2), ...size }, on, id);
+}
+
+export function imageBeside(src: string, size: Size, canvas: Rect, on: Placing, id = newId()): ImageShape {
+  const shown = orientRect(canvas, on.capture, on.orientation);
+  return uprightImage(src, { x: shown.x + shown.width, y: 0, ...size }, on, id);
 }
 
 export const WHEEL_RADIUS = 88;

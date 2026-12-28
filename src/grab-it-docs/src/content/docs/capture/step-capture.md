@@ -45,7 +45,7 @@ Stopping a step capture opens its guide. Each step shows its capture, with its b
 | To | Do this |
 | --- | --- |
 | Reorder the steps | **Move up** and **Move down**. The badges are renumbered to match. |
-| Change a description | Edit it in place. It's saved when you leave the field. |
+| Change a description | Edit it in place. It's saved when you leave the field or close the window. |
 | See a step's image large | Click the image. Press `Esc` or click outside it to close it. |
 | Remove a step | **Delete**. The step leaves the guide only; its capture stays in the Library. |
 | Bring a deleted step back | **Undo** in the notice that appears, or press `⌘ Z` (`Ctrl Z` on Windows and Linux). Each press brings back the last step you deleted, in its old place, while the Guide window is open. |

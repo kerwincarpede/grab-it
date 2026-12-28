@@ -1,5 +1,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -7,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
 use crate::commands::{SettingsState, lock};
+use crate::joins::Joined;
 use crate::library::{
     LIBRARY_CHANGED_EVENT, Library, LibraryError, LibraryResult, LibraryState, SHOT_COLUMNS, Shot,
-    ShotKind, current_save_folder, remove_if_present, shot_from_row, trashed_files,
+    ShotKind, current_save_folder, remove_if_present, remove_original, require_reachable,
+    shot_from_row, trashed_files,
 };
 use crate::rt::AppHandle;
 use crate::settings::{Removal, Retention};
@@ -51,12 +54,13 @@ pub struct LibraryStorage {
     pub video: KindUsage,
     pub disk: Option<DiskSpace>,
     pub due: Usage,
+    pub failed: u32,
 }
 
 pub fn usage(library: &Library) -> LibraryResult<Usage> {
     let mut stmt = library.connection().prepare(
         "SELECT kind, COUNT(*), coalesce(SUM(bytes), 0)
-         FROM shots GROUP BY kind",
+         FROM shots WHERE missing = 0 GROUP BY kind",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -92,6 +96,10 @@ pub fn is_protected(shot: &Shot) -> bool {
     shot.keep || !shot.tags.is_empty() || !shot.notes.trim().is_empty() || has_edits(shot)
 }
 
+fn is_joined(shot: &Shot, joined: &mut Joined) -> bool {
+    shot.kind == ShotKind::Video && joined.holds(&shot.path)
+}
+
 fn has_edits(shot: &Shot) -> bool {
     crate::capture::annotations_path(&shot.path).exists()
         || (shot.kind.is_recording() && crate::recording_editor::edits_path(&shot.path).exists())
@@ -100,12 +108,13 @@ fn has_edits(shot: &Shot) -> bool {
 pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Vec<Shot>> {
     let mut stmt = library.connection().prepare(&format!(
         "SELECT {SHOT_COLUMNS} FROM shots s
-         WHERE s.kind = ?1 AND s.captured_at < ?2 AND s.keep = 0
+         WHERE s.missing = 0 AND s.kind = ?1 AND s.captured_at < ?2 AND s.keep = 0
            AND trim(s.notes) = ''
            AND NOT EXISTS (SELECT 1 FROM shot_tags t WHERE t.shot_id = s.id)
          ORDER BY s.captured_at, s.id"
     ))?;
     let mut due = Vec::new();
+    let mut joined = Joined::default();
     for kind in [ShotKind::Image, ShotKind::Gif, ShotKind::Video] {
         let Some(days) = retention.days(kind) else {
             continue;
@@ -118,7 +127,11 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
         let shots = stmt
             .query_map(rusqlite::params![kind.as_str(), cutoff], shot_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
-        due.extend(shots.into_iter().filter(|shot| !has_edits(shot)));
+        due.extend(
+            shots
+                .into_iter()
+                .filter(|shot| !has_edits(shot) && !is_joined(shot, &mut joined)),
+        );
     }
     Ok(due)
 }
@@ -149,6 +162,7 @@ pub fn now_ms() -> i64 {
 pub struct Cleaned {
     pub count: u32,
     pub bytes: u64,
+    pub failed: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -169,6 +183,8 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
         Removal::Trash => {
             if main.exists() {
                 trash::delete(main).map_err(io::Error::other)?;
+            } else {
+                require_reachable(main)?;
             }
             for sidecar in sidecars.iter().filter(|path| path.exists()) {
                 if let Err(err) = trash::delete(sidecar) {
@@ -180,9 +196,15 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
             }
         }
         Removal::Permanent => {
-            remove_if_present(main)?;
+            remove_original(main)?;
             for sidecar in sidecars {
-                if let Err(err) = remove_if_present(sidecar) {
+                let is_folder = sidecar.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+                let removed = if is_folder {
+                    std::fs::remove_dir_all(sidecar)
+                } else {
+                    remove_if_present(sidecar)
+                };
+                if let Err(err) = removed {
                     eprintln!("Grab-it: could not delete {}: {err}", sidecar.display());
                 }
             }
@@ -192,7 +214,10 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
 }
 
 #[derive(Debug, Default)]
-pub struct CleanupLock(Mutex<RunState>);
+pub struct CleanupLock {
+    run: Mutex<RunState>,
+    last_failed: AtomicU32,
+}
 
 #[derive(Debug, Default)]
 struct RunState {
@@ -202,7 +227,7 @@ struct RunState {
 
 impl CleanupLock {
     fn state(&self) -> MutexGuard<'_, RunState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.run.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn try_begin(&self) -> Option<CleanupGuard<'_>> {
@@ -245,6 +270,7 @@ impl Drop for CleanupGuard<'_> {
 pub enum CleanupError {
     Busy,
     MoreDue(KindUsage),
+    Unopened,
     Library(LibraryError),
 }
 
@@ -257,6 +283,9 @@ impl std::fmt::Display for CleanupError {
                 "More is due now than when you confirmed: {} {}. Check what Clean up removes and confirm again.",
                 due.count,
                 if due.count == 1 { "item" } else { "items" }
+            ),
+            Self::Unopened => f.write_str(
+                "The Library's database could not be opened, so Grab-it cannot tell which items are starred, tagged or noted. Nothing was removed.",
             ),
             Self::Library(err) => write!(f, "{err}"),
         }
@@ -280,6 +309,9 @@ pub fn cleanup(
     progress: &mut dyn FnMut(Progress),
     confirmed: Option<KindUsage>,
 ) -> Result<Cleaned, CleanupError> {
+    if library.is_temporary() {
+        return Err(CleanupError::Unopened);
+    }
     let _guard = running.try_begin().ok_or(CleanupError::Busy)?;
     let items = due(&library.lock(), retention, now_ms)?;
     let total = items.len() as u32;
@@ -293,6 +325,7 @@ pub fn cleanup(
         }
     }
     let mut cleaned = Cleaned::default();
+    let mut joined = Joined::default();
     for (index, item) in items.into_iter().enumerate() {
         if running.stop_requested() {
             break;
@@ -302,7 +335,8 @@ pub fn cleanup(
             Err(LibraryError::NotFound(_)) => None,
             Err(err) => return Err(err.into()),
         };
-        if let Some(shot) = shot.filter(|shot| !is_protected(shot)) {
+        if let Some(shot) = shot.filter(|shot| !is_protected(shot) && !is_joined(shot, &mut joined))
+        {
             match remove(&trashed_files(&shot), removal) {
                 Ok(()) => {
                     if let Err(err) = remove_if_present(&shot.thumb_path) {
@@ -311,14 +345,20 @@ pub fn cleanup(
                             shot.thumb_path.display()
                         );
                     }
-                    library.lock().forget(shot.id)?;
+                    match removal {
+                        Removal::Trash => library.lock().trashed(shot.id)?,
+                        Removal::Permanent => library.lock().forget(shot.id)?,
+                    }
                     cleaned.count += 1;
                     cleaned.bytes += shot.bytes.unwrap_or(0);
                 }
-                Err(err) => eprintln!(
-                    "Grab-it: cleanup could not remove {}: {err}",
-                    shot.path.display()
-                ),
+                Err(err) => {
+                    cleaned.failed += 1;
+                    eprintln!(
+                        "Grab-it: cleanup could not remove {}: {err}",
+                        shot.path.display()
+                    );
+                }
             }
         }
         progress(Progress {
@@ -327,6 +367,7 @@ pub fn cleanup(
             bytes: cleaned.bytes,
         });
     }
+    running.last_failed.store(cleaned.failed, Ordering::SeqCst);
     Ok(cleaned)
 }
 
@@ -336,6 +377,7 @@ pub fn start(app: &AppHandle, save_folder: PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("grab-it-cleanup".into())
         .spawn(move || {
+            crate::library::remove_unfinished(&save_folder, std::time::SystemTime::now());
             crate::library::rescan_now(&app, &save_folder);
             let mut last = now_ms();
             clean_up_automatically(&app);
@@ -358,7 +400,7 @@ pub fn clean_up_automatically(app: &AppHandle) {
         return;
     }
     match clean_up(app, &retention, retention.removal, None) {
-        Ok(cleaned) if cleaned.count > 0 => {
+        Ok(cleaned) if cleaned.count > 0 || cleaned.failed > 0 => {
             let _ = app.emit(LIBRARY_CLEANED_EVENT, cleaned);
         }
         Ok(_) | Err(CleanupError::Busy) => {}
@@ -400,7 +442,7 @@ fn clean_up(
     );
     match &result {
         Err(CleanupError::Busy) => {}
-        Err(CleanupError::MoreDue(_)) => {
+        Err(CleanupError::MoreDue(_) | CleanupError::Unopened) => {
             let _ = app.emit(CLEANUP_DONE_EVENT, Cleaned::default());
         }
         Ok(cleaned) => {
@@ -461,9 +503,14 @@ pub fn library_storage(
 ) -> Result<LibraryStorage, String> {
     let retention = candidate.unwrap_or_else(|| lock(&settings).get().retention);
     let (usage, due) = {
+        let temporary = state.is_temporary();
         let library = state.lock();
         let usage = usage(&library).map_err(|err| err.to_string())?;
-        let due = due_usage(&library, &retention, now_ms()).map_err(|err| err.to_string())?;
+        let due = if temporary {
+            Usage::default()
+        } else {
+            due_usage(&library, &retention, now_ms()).map_err(|err| err.to_string())?
+        };
         (usage, due)
     };
     let disk = disk_space(&current_save_folder(&app));
@@ -473,6 +520,9 @@ pub fn library_storage(
         video: usage.video,
         disk,
         due,
+        failed: app
+            .try_state::<CleanupLock>()
+            .map_or(0, |cleanup| cleanup.last_failed.load(Ordering::SeqCst)),
     })
 }
 
@@ -567,6 +617,7 @@ mod tests {
                 },
                 ..Usage::default()
             },
+            failed: 4,
         };
         assert_eq!(
             serde_json::to_value(storage).unwrap(),
@@ -580,6 +631,7 @@ mod tests {
                     "gif": { "count": 1, "bytes": 10 },
                     "video": { "count": 0, "bytes": 0 },
                 },
+                "failed": 4,
             })
         );
     }
@@ -738,6 +790,85 @@ mod tests {
         assert_eq!(ids(&due(&library, &retention, NOW).unwrap()), vec![shot.id]);
     }
 
+    #[test]
+    fn nothing_is_cleaned_up_when_the_database_cannot_be_opened() {
+        for contents in [&b"this is not a database, or is a damaged one"[..], b""] {
+            let dir = TempDir::new().unwrap();
+            let db = dir.path().join(crate::library::LIBRARY_FILE);
+            std::fs::write(&db, contents).unwrap();
+            if contents.is_empty() {
+                let conn = rusqlite::Connection::open(&db).unwrap();
+                conn.pragma_update(None, "user_version", 99).unwrap();
+            }
+            let recordings = dir.path().join(crate::record::RECORDINGS_DIR);
+            std::fs::create_dir(&recordings).unwrap();
+            let starred = recordings.join("starred.mp4");
+            std::fs::write(&starred, b"video").unwrap();
+
+            let state = crate::library::open_for_app(dir.path());
+            state.rescan(dir.path(), None).unwrap();
+            assert_eq!(state.lock().count().unwrap(), 1);
+            let result = cleanup(
+                &CleanupLock::default(),
+                &state,
+                &keep(None, None, Some(0)),
+                Removal::Permanent,
+                NOW,
+                &remove_files,
+                &mut |_| {},
+                None,
+            );
+            assert!(matches!(result, Err(CleanupError::Unopened)));
+            assert!(starred.exists());
+        }
+    }
+
+    #[test]
+    fn a_recording_joined_into_another_is_never_removed() {
+        use crate::recording_editor::write_edits;
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shown = aged(&mut library, dir.path(), ShotKind::Video, "a.mp4", 90);
+        let used = aged(&mut library, dir.path(), ShotKind::Video, "b.mp4", 80);
+        let first = aged(&mut library, dir.path(), ShotKind::Video, "c.mp4", 70);
+        let late = aged(&mut library, dir.path(), ShotKind::Video, "d.mp4", 60);
+        let join = |name: &str| {
+            let clip = |id: &str, source: &str| serde_json::json!({ "id": id, "source": source, "startMs": 0, "endMs": 900 });
+            let edits = serde_json::json!({
+                "version": 2,
+                "clips": [clip("own", "a.mp4"), clip("other", name)],
+            });
+            write_edits(&shown.path, &edits).unwrap();
+        };
+        join("b.mp4");
+        let retention = keep(None, None, Some(0));
+        assert_eq!(
+            ids(&due(&library, &retention, NOW).unwrap()),
+            vec![first.id, late.id]
+        );
+
+        let state = LibraryState::new(library);
+        let remove = |files: &[PathBuf], removal: Removal| -> io::Result<()> {
+            join("d.mp4");
+            remove_files(files, removal)
+        };
+        let cleaned = cleanup(
+            &CleanupLock::default(),
+            &state,
+            &retention,
+            Removal::Permanent,
+            NOW,
+            &remove,
+            &mut |_| {},
+            None,
+        )
+        .unwrap();
+        assert_eq!(cleaned.count, 1);
+        assert!(!first.path.exists());
+        assert!(late.path.exists(), "it was joined during the run");
+        assert!(used.path.exists());
+    }
+
     type RemoveCall = (Vec<PathBuf>, Removal);
 
     fn clean(
@@ -784,6 +915,7 @@ mod tests {
             Cleaned {
                 count: 1,
                 bytes: 100,
+                failed: 0,
             }
         );
         assert_eq!(calls.len(), 1);
@@ -838,8 +970,12 @@ mod tests {
         let main = dir.path().join("a.png");
         std::fs::write(&main, b"x").unwrap();
         let missing = dir.path().join("a.meta.json");
-        remove_files(&[main.clone(), missing], Removal::Permanent).unwrap();
+        let assets = crate::capture::assets_dir(&main);
+        std::fs::create_dir(&assets).unwrap();
+        std::fs::write(assets.join("added.png"), b"x").unwrap();
+        remove_files(&[main.clone(), missing, assets.clone()], Removal::Permanent).unwrap();
         assert!(!main.exists());
+        assert!(!assets.exists());
         remove_files(&[dir.path().join("gone.png")], Removal::Trash).unwrap();
     }
 
@@ -851,8 +987,9 @@ mod tests {
         let state = LibraryState::new(library);
         let refuse =
             |_: &[PathBuf], _: Removal| -> io::Result<()> { Err(io::Error::other("in use")) };
+        let running = CleanupLock::default();
         let cleaned = cleanup(
-            &CleanupLock::default(),
+            &running,
             &state,
             &keep(None, Some(30), None),
             Removal::Trash,
@@ -862,7 +999,14 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(cleaned, Cleaned::default());
+        assert_eq!(
+            cleaned,
+            Cleaned {
+                failed: 1,
+                ..Cleaned::default()
+            }
+        );
+        assert_eq!(running.last_failed.load(Ordering::SeqCst), 1);
         assert!(state.lock().get(old.id).is_ok());
         assert!(old.thumb_path.exists());
     }
@@ -992,6 +1136,7 @@ mod tests {
             Cleaned {
                 count: 2,
                 bytes: 200,
+                failed: 1,
             }
         );
         assert_eq!(
@@ -1031,9 +1176,10 @@ mod tests {
             serde_json::to_value(Cleaned {
                 count: 1,
                 bytes: 100,
+                failed: 2,
             })
             .unwrap(),
-            serde_json::json!({ "count": 1, "bytes": 100 })
+            serde_json::json!({ "count": 1, "bytes": 100, "failed": 2 })
         );
     }
 

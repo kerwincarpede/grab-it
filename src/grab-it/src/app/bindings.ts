@@ -29,6 +29,7 @@ export const commands = {
 	setAppearance: (appearance: Appearance_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_appearance", { appearance }, options),
 	stepTextSize: (step: TextSizeStep, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("step_text_size", { step }, options),
 	setRecording: (recording: RecordingSettings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_recording", { recording }, options),
+	reloadApiKey: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("reload_api_key", undefined, options),
 	setRetention: (retention: Retention_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_retention", { retention }, options),
 	setLastExportFolder: (folder: string, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_last_export_folder", { folder }, options),
 	rememberScrollByHand: (byHand: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("remember_scroll_by_hand", { byHand }, options),
@@ -38,12 +39,14 @@ export const commands = {
 	installAgentSkill: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("install_agent_skill", undefined, options),
 	hubCapture: (kind: string, delaySeconds: number | null, monitor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_capture", { kind, delaySeconds, monitor }, options),
 	effectiveHotkeys: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("effective_hotkeys", undefined, options),
+	hotkeyProblems: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("hotkey_problems", undefined, options),
 	hubMonitors: (options?: InvokeOptions) => __TAURI_INVOKE<HubMonitor[]>("hub_monitors", undefined, options),
 	hubOpen: (view: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_open", { view }, options),
 	hubCheckUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_check_updates", undefined, options),
 	hubQuit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_quit", undefined, options),
 	hubHide: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_hide", undefined, options),
 	hubActivity: (options?: InvokeOptions) => __TAURI_INVOKE<HubActivity>("hub_activity", undefined, options),
+	chooseExportFile: (options: SaveDialog_Deserialize, _options?: InvokeOptions) => __TAURI_INVOKE<string | null>("choose_export_file", { options }, _options),
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
@@ -93,6 +96,7 @@ export const commands = {
 	overlayChoose: (choice: Choice_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_choose", { choice }, options),
 	overlayHold: (held: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_hold", { held }, options),
 	overlayHeldElsewhere: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("overlay_held_elsewhere", undefined, options),
+	overlayConfirmElsewhere: (options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_confirm_elsewhere", undefined, options),
 	overlayCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_cancel", undefined, options),
 	overlayScrollDocs: (options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_scroll_docs", undefined, options),
 	editorInfo: (options?: InvokeOptions) => __TAURI_INVOKE<EditorInfo_Serialize>("editor_info", undefined, options),
@@ -258,7 +262,7 @@ export type AiStatus_Serialize = {
 
 export type AnnotateOutcome = { state: "needsProvider" } | { state: "suggested"; suggestions: Suggestion[]; skipped: number; by: string };
 
-export type ApiKeyStorage = "keychain" | "settingsFile";
+export type ApiKeyStorage = "keychain" | "locked" | "settingsFile";
 
 export type Appearance = Appearance_Serialize | Appearance_Deserialize;
 
@@ -299,6 +303,7 @@ export type BarStatus_Deserialize = {
 	maxSeconds?: number | null,
 	format: RecordingFormat,
 	microphone?: boolean | null,
+	microphoneLost: boolean,
 	system?: boolean | null,
 	webcam: boolean,
 };
@@ -312,6 +317,7 @@ export type BarStatus_Serialize = {
 	maxSeconds: number | null,
 	format: RecordingFormat,
 	microphone: boolean | null,
+	microphoneLost: boolean,
 	system: boolean | null,
 	webcam: boolean,
 };
@@ -364,6 +370,7 @@ export type Choice_Serialize = {
 export type Cleaned = {
 	count: number,
 	bytes: number,
+	failed: number,
 };
 
 export type Code = {
@@ -552,6 +559,7 @@ export type LibraryStorage_Deserialize = {
 	video: KindUsage,
 	disk?: DiskSpace | null,
 	due: Usage,
+	failed: number,
 };
 
 export type LibraryStorage_Serialize = {
@@ -560,6 +568,7 @@ export type LibraryStorage_Serialize = {
 	video: KindUsage,
 	disk: DiskSpace | null,
 	due: Usage,
+	failed: number,
 };
 
 export type MatchField = "text" | "tags" | "notes" | "app" | "windowTitle" | "description";
@@ -873,6 +882,25 @@ export type Retention_Serialize = {
 	gif: number | null,
 	video: number | null,
 	removal: Removal,
+};
+
+export type SaveDialog = SaveDialog_Serialize | SaveDialog_Deserialize;
+
+export type SaveDialog_Deserialize = {
+	title?: string | null,
+	defaultPath: string,
+	filters: SaveFormat[],
+};
+
+export type SaveDialog_Serialize = {
+	title: string | null,
+	defaultPath: string,
+	filters: SaveFormat[],
+};
+
+export type SaveFormat = {
+	name: string,
+	extensions: string[],
 };
 
 export type SaveLayout = SaveLayout_Serialize | SaveLayout_Deserialize;
@@ -1233,6 +1261,7 @@ export type MockCommandHandlers = {
     setAppearance: (args: { appearance: Appearance_Deserialize }) => Settings_Serialize | Promise<Settings_Serialize>,
     stepTextSize: (args: { step: TextSizeStep }) => Settings_Serialize | Promise<Settings_Serialize>,
     setRecording: (args: { recording: RecordingSettings_Deserialize }) => Settings_Serialize | Promise<Settings_Serialize>,
+    reloadApiKey: () => Settings_Serialize | Promise<Settings_Serialize>,
     setRetention: (args: { retention: Retention_Deserialize }) => Settings_Serialize | Promise<Settings_Serialize>,
     setLastExportFolder: (args: { folder: string }) => Settings_Serialize | Promise<Settings_Serialize>,
     rememberScrollByHand: (args: { byHand: boolean }) => null | Promise<null>,
@@ -1242,12 +1271,14 @@ export type MockCommandHandlers = {
     installAgentSkill: () => AgentSkill | Promise<AgentSkill>,
     hubCapture: (args: { kind: string; delaySeconds: number | null; monitor: number | null }) => null | Promise<null>,
     effectiveHotkeys: () => { [key in string]: string } | Promise<{ [key in string]: string }>,
+    hotkeyProblems: () => string[] | Promise<string[]>,
     hubMonitors: () => HubMonitor[] | Promise<HubMonitor[]>,
     hubOpen: (args: { view: string }) => null | Promise<null>,
     hubCheckUpdates: () => void | Promise<void>,
     hubQuit: () => void | Promise<void>,
     hubHide: () => void | Promise<void>,
     hubActivity: () => HubActivity | Promise<HubActivity>,
+    chooseExportFile: (args: { options: SaveDialog_Deserialize }) => string | null | Promise<string | null>,
     quickInfo: () => Shown_Serialize | null | Promise<Shown_Serialize | null>,
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
@@ -1297,6 +1328,7 @@ export type MockCommandHandlers = {
     overlayChoose: (args: { choice: Choice_Deserialize }) => null | Promise<null>,
     overlayHold: (args: { held: boolean }) => null | Promise<null>,
     overlayHeldElsewhere: () => boolean | Promise<boolean>,
+    overlayConfirmElsewhere: () => null | Promise<null>,
     overlayCancel: () => void | Promise<void>,
     overlayScrollDocs: () => void | Promise<void>,
     editorInfo: () => EditorInfo_Serialize | Promise<EditorInfo_Serialize>,
@@ -1429,6 +1461,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "set_appearance": return mockCommandHandler(mockHandlers.setAppearance, "set_appearance", args);
             case "step_text_size": return mockCommandHandler(mockHandlers.stepTextSize, "step_text_size", args);
             case "set_recording": return mockCommandHandler(mockHandlers.setRecording, "set_recording", args);
+            case "reload_api_key": return mockCommandHandler(mockHandlers.reloadApiKey, "reload_api_key", args);
             case "set_retention": return mockCommandHandler(mockHandlers.setRetention, "set_retention", args);
             case "set_last_export_folder": return mockCommandHandler(mockHandlers.setLastExportFolder, "set_last_export_folder", args);
             case "remember_scroll_by_hand": return mockCommandHandler(mockHandlers.rememberScrollByHand, "remember_scroll_by_hand", args);
@@ -1438,12 +1471,14 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "install_agent_skill": return mockCommandHandler(mockHandlers.installAgentSkill, "install_agent_skill", args);
             case "hub_capture": return mockCommandHandler(mockHandlers.hubCapture, "hub_capture", args);
             case "effective_hotkeys": return mockCommandHandler(mockHandlers.effectiveHotkeys, "effective_hotkeys", args);
+            case "hotkey_problems": return mockCommandHandler(mockHandlers.hotkeyProblems, "hotkey_problems", args);
             case "hub_monitors": return mockCommandHandler(mockHandlers.hubMonitors, "hub_monitors", args);
             case "hub_open": return mockCommandHandler(mockHandlers.hubOpen, "hub_open", args);
             case "hub_check_updates": return mockCommandHandler(mockHandlers.hubCheckUpdates, "hub_check_updates", args);
             case "hub_quit": return mockCommandHandler(mockHandlers.hubQuit, "hub_quit", args);
             case "hub_hide": return mockCommandHandler(mockHandlers.hubHide, "hub_hide", args);
             case "hub_activity": return mockCommandHandler(mockHandlers.hubActivity, "hub_activity", args);
+            case "choose_export_file": return mockCommandHandler(mockHandlers.chooseExportFile, "choose_export_file", args);
             case "quick_info": return mockCommandHandler(mockHandlers.quickInfo, "quick_info", args);
             case "quick_action": return mockCommandHandler(mockHandlers.quickAction, "quick_action", args);
             case "quick_drag": return mockCommandHandler(mockHandlers.quickDrag, "quick_drag", args);
@@ -1493,6 +1528,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "overlay_choose": return mockCommandHandler(mockHandlers.overlayChoose, "overlay_choose", args);
             case "overlay_hold": return mockCommandHandler(mockHandlers.overlayHold, "overlay_hold", args);
             case "overlay_held_elsewhere": return mockCommandHandler(mockHandlers.overlayHeldElsewhere, "overlay_held_elsewhere", args);
+            case "overlay_confirm_elsewhere": return mockCommandHandler(mockHandlers.overlayConfirmElsewhere, "overlay_confirm_elsewhere", args);
             case "overlay_cancel": return mockCommandHandler(mockHandlers.overlayCancel, "overlay_cancel", args);
             case "overlay_scroll_docs": return mockCommandHandler(mockHandlers.overlayScrollDocs, "overlay_scroll_docs", args);
             case "editor_info": return mockCommandHandler(mockHandlers.editorInfo, "editor_info", args);

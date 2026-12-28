@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
 import "./recording.css";
 import { NoiseIcon } from "../app/icons";
@@ -56,6 +58,7 @@ import {
   zoomOnSource,
   zoomOwners,
   zoomsIn,
+  zoomsWithin,
   type Clip,
   type ClipAt,
 } from "./clips";
@@ -168,7 +171,7 @@ const PauseIcon = () => (
 
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  return target.matches("input, textarea, select, button, [role='slider']") || target.isContentEditable;
+  return target.matches("input, textarea, select, [role='slider']") || target.closest('[role="dialog"]') !== null || target.isContentEditable;
 }
 
 function isEditingText(target: EventTarget | null): boolean {
@@ -379,14 +382,12 @@ export default function RecordingEditor() {
     const list: Zoom[] = [];
     const owner = new Map<string, number>();
     picture.forEach((clip, index) => {
-      const { offset, low, high } = spanOf(picture, own, index, durationMs, overlay);
-      const mine = joined ? zoomsIn(allZooms, clip, own) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own));
+      const { offset } = spanOf(picture, own, index, durationMs, overlay);
+      const mine = joined ? zoomsWithin(allZooms, clip, own) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own));
       for (const zoom of mine) {
         if (owner.has(zoom.id)) continue;
         owner.set(zoom.id, index);
-        const startMs = joined ? Math.max(low, zoom.startMs + offset) : zoom.startMs;
-        const endMs = joined ? Math.min(high, zoom.endMs + offset) : zoom.endMs;
-        list.push({ ...zoom, startMs, endMs });
+        list.push({ ...zoom, startMs: zoom.startMs + offset, endMs: zoom.endMs + offset });
       }
     });
     return { list: list.sort((a, b) => a.startMs - b.startMs), owner };
@@ -407,6 +408,7 @@ export default function RecordingEditor() {
   const layout = useMemo(() => (videoSize ? recordingLayout(videoSize, backdrop) : null), [videoSize, backdrop]);
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
 
+  const savingRef = useRef<Promise<void>>(Promise.resolve());
   const save = useCallback(
     (next: RecordingEdits) => {
       if (readOnly) return;
@@ -417,7 +419,7 @@ export default function RecordingEditor() {
       } catch (err) {
         saving = Promise.reject(err);
       }
-      saving.then(() => setSaveStatus("saved")).catch(() => setSaveStatus("error"));
+      savingRef.current = saving.then(() => setSaveStatus("saved")).catch(() => setSaveStatus("error"));
     },
     [readOnly],
   );
@@ -772,7 +774,6 @@ export default function RecordingEditor() {
 
   const stepHistory = (next: History<RecordingEdits>) => {
     if (next === history || exporting) return;
-    setSuggestPreview(null);
     setMessage(null);
     setTrimDraft(null);
     setBackdropDraft(undefined);
@@ -797,8 +798,8 @@ export default function RecordingEditor() {
     }
   };
 
-  const undoEdit = () => stepHistory(undo(history));
-  const redoEdit = () => stepHistory(redo(history));
+  const undoEdit = () => (suggestPreview ? endSuggestPreview() : stepHistory(undo(history)));
+  const redoEdit = () => (suggestPreview ? setMessage(PREVIEW_BLOCKS_EDITS) : stepHistory(redo(history)));
 
   const toggleRemoveNoise = () => {
     if (exporting || !canRemoveNoise) return;
@@ -809,6 +810,34 @@ export default function RecordingEditor() {
     setBackdropDraft(undefined);
     commitEdits({ ...edits, backdrop: next });
   };
+
+  const closeBackdrop = () => {
+    if (backdropDraft !== undefined) commitBackdrop(backdropDraft);
+    setBackdropOpen(false);
+  };
+  const closeBackdropRef = useRef(closeBackdrop);
+  useEffect(() => {
+    closeBackdropRef.current = closeBackdrop;
+  });
+
+  useEffect(() => {
+    const saveDrafts = () => {
+      flushSync(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+      flushSync(() => closeBackdropRef.current());
+      return savingRef.current;
+    };
+    const listening = Promise.resolve()
+      .then(() => getCurrentWindow().onCloseRequested(saveDrafts))
+      .catch(() => undefined);
+    const onPageHide = () => void saveDrafts();
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      listening.then((stop) => stop?.()).catch(() => undefined);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, []);
 
   const commitZooms = (next: Zoom[]) => {
     setZoomDraft(null);
@@ -833,21 +862,23 @@ export default function RecordingEditor() {
 
   const keepsZoomOwner = (zoom: Zoom, index: number) => {
     const { offset } = spanOf(picture, own, index, durationMs, overlay);
-    const sourceZoom = tagZoom({ ...zoom, startMs: zoom.startMs - offset, endMs: zoom.endMs - offset }, picture[index].source, own);
-    return zoomOwners(picture, [sourceZoom], own).get(zoom.id) === index;
+    const { source } = picture[index];
+    const placed = tagZoom({ ...zoom, startMs: zoom.startMs - offset, endMs: zoom.endMs - offset }, source, own);
+    const covered = allZooms.some((other) => other.id !== zoom.id && zoomOnSource(other, source, own) && other.startMs < placed.endMs && other.endMs > placed.startMs);
+    return !covered && zoomOwners(picture, [placed], own).get(zoom.id) === index;
   };
 
   const zoomAt = (ms: number) => {
     const target = positionIn(picture, own, ms, overlay);
     if (!target || isGap(target.clip)) return null;
     const { high, low, offset } = spanOf(picture, own, target.index, durationMs, overlay);
-    if (overlay && high - low < MIN_ZOOM_MS) return null;
-    const mine = overlay
+    if (joined && high - low < MIN_ZOOM_MS) return null;
+    const mine = joined
       ? zoomsIn(allZooms, target.clip, own).map((zoom) => ({ ...zoom, startMs: zoom.startMs + offset, endMs: zoom.endMs + offset }))
       : zooms;
-    const added = addZoom(mine, ms, overlay ? high : timelineDuration);
+    const added = addZoom(mine, ms, joined ? high : timelineDuration);
     if (!added || added.zoom.startMs < low) return null;
-    if (overlay && !keepsZoomOwner(added.zoom, target.index)) return null;
+    if (joined && !keepsZoomOwner(added.zoom, target.index)) return null;
     return added;
   };
   const canAddZoom = timelineDuration > 0 && zoomAt(currentMs) !== null;
@@ -1196,7 +1227,7 @@ export default function RecordingEditor() {
           return;
         }
       }
-      if (event.key !== " " || isTyping(event.target)) return;
+      if (event.key !== " " || isTyping(event.target) || (event.target instanceof Element && event.target.matches("button"))) return;
       event.preventDefault();
       keysRef.current.toggle();
     };
@@ -1216,7 +1247,7 @@ export default function RecordingEditor() {
   useEffect(() => {
     if (!backdropOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !backdropRef.current?.contains(event.target)) setBackdropOpen(false);
+      if (event.target instanceof Node && !backdropRef.current?.contains(event.target)) closeBackdropRef.current();
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
@@ -1358,11 +1389,14 @@ export default function RecordingEditor() {
     }
   };
 
-  const replaceCuesRef = useRef<(cues: Cue[], done: string[], all: boolean) => void>(() => undefined);
+  const replaceCuesRef = useRef<(cues: Cue[], done: string[], all: boolean, before: Cue[]) => boolean>(() => false);
   useEffect(() => {
-    replaceCuesRef.current = (cues: Cue[], done: string[], all: boolean) => {
+    replaceCuesRef.current = (cues, done, all, before) => {
+      const changed = cueTextDraft !== null || JSON.stringify(captions.cues) !== JSON.stringify(before);
+      if (changed && captions.cues.length > 0) return false;
       const kept = all ? [] : captions.cues.filter((cue) => !done.some((source) => cueOnSource(cue, source, own)));
       commitCaptions({ ...captions, cues: [...kept, ...cues] });
+      return true;
     };
   });
   const transcribeCancelledRef = useRef(false);
@@ -1378,6 +1412,7 @@ export default function RecordingEditor() {
     transcribeCancelledRef.current = false;
     setTranscribing({ source: "", stage: "transcribe", done: 0, total: 0 });
     let unlisten: (() => void) | null = null;
+    const before = captions.cues;
     const cues: Cue[] = [];
     const done: string[] = [];
     try {
@@ -1399,12 +1434,16 @@ export default function RecordingEditor() {
         setCaptionsMessage("No sound to transcribe. Double-click the caption row to add captions by hand.");
         return;
       }
-      replaceCuesRef.current(cues, done, true);
+      if (!replaceCuesRef.current(cues, done, true, before)) {
+        setConfirmReplace(true);
+        setCaptionsOpen(true);
+        return;
+      }
       setCaptionsMessage(`Made ${cues.length} caption${cues.length === 1 ? "" : "s"}.`);
     } catch (err) {
-      if (cues.length > 0) replaceCuesRef.current(cues, done, false);
+      const kept = cues.length > 0 && !replaceCuesRef.current(cues, done, false, before);
       const reason = errorText(err);
-      setCaptionsMessage(reason === TRANSCRIBE_CANCELLED ? reason : `Could not transcribe: ${reason}`);
+      setCaptionsMessage(`${reason === TRANSCRIBE_CANCELLED ? reason : `Could not transcribe: ${reason}`}${kept ? ". The captions you changed meanwhile were kept." : ""}`);
     } finally {
       unlisten?.();
       setTranscribing(null);
@@ -1469,7 +1508,7 @@ export default function RecordingEditor() {
           sourceWidth: size.width,
           sourceHeight: size.height,
           ...box,
-          zooms: (joined ? zoomsIn(allZooms, clip, own).filter((zoom) => owners.get(zoom.id) === index) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own))).map((zoom) => {
+          zooms: (joined ? zoomsWithin(allZooms, clip, own).filter((zoom) => owners.get(zoom.id) === index) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own))).map((zoom) => {
             const sent = { ...zoom };
             delete sent.source;
             return sent;
@@ -1525,11 +1564,9 @@ export default function RecordingEditor() {
   const zoomLimit = maxZoom(timelineDuration, timelineWidth);
   const shownZoom = zoomFor(timelineScale, timelineDuration, timelineWidth);
   const currentOffset = shownAt ? spanOf(picture, own, shownAt.index, durationMs, overlay).offset : 0;
-  const currentZooms = overlay && !zoomDraft
-    ? allZooms.filter((zoom) => shownAt && shown.owner.get(zoom.id) === shownAt.index)
-    : zooms
-      .filter((zoom) => !joined || (shown.owner.get(zoom.id) ?? positionIn(picture, own, zoom.startMs, overlay)?.index) === shownAt?.index)
-      .map((zoom) => ({ ...zoom, startMs: zoom.startMs - currentOffset, endMs: zoom.endMs - currentOffset }));
+  const currentZooms = zooms
+    .filter((zoom) => !joined || (shown.owner.get(zoom.id) ?? positionIn(picture, own, zoom.startMs, overlay)?.index) === shownAt?.index)
+    .map((zoom) => ({ ...zoom, startMs: zoom.startMs - currentOffset, endMs: zoom.endMs - currentOffset }));
   const view = picking ? FULL_VIEW : viewAt(currentZooms, shownAt?.sourceMs ?? currentMs, cursor);
   const frameStyle = layout
     ? {
@@ -1545,10 +1582,10 @@ export default function RecordingEditor() {
     <main className="editor recording-editor">
       <header className="editor-topbar">
         <div className="bar-group">
-          <button type="button" className="icon-button" onClick={undoEdit} disabled={!canUndo(history) || exporting} aria-label="Undo" title="Undo (Ctrl+Z)">
+          <button type="button" className="icon-button" onClick={undoEdit} disabled={(!canUndo(history) && !suggestPreview) || exporting} aria-label="Undo" title="Undo (Ctrl+Z)">
             <UndoIcon />
           </button>
-          <button type="button" className="icon-button" onClick={redoEdit} disabled={!canRedo(history) || exporting} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
+          <button type="button" className="icon-button" onClick={redoEdit} disabled={!canRedo(history) || suggestPreview !== null || exporting} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
             <RedoIcon />
           </button>
         </div>
@@ -1581,7 +1618,7 @@ export default function RecordingEditor() {
           className="bar-group backdrop-anchor"
           ref={backdropRef}
           onKeyDown={(event) => {
-            if (event.key === "Escape") setBackdropOpen(false);
+            if (event.key === "Escape") closeBackdrop();
           }}
         >
           <button
@@ -1592,8 +1629,12 @@ export default function RecordingEditor() {
             data-on={backdrop ? "true" : undefined}
             disabled={exporting}
             onClick={() => {
-              if (!backdropOpen) presets.refresh();
-              setBackdropOpen(!backdropOpen);
+              if (backdropOpen) {
+                closeBackdrop();
+                return;
+              }
+              presets.refresh();
+              setBackdropOpen(true);
             }}
           >
             <BackdropIcon />
@@ -2030,7 +2071,7 @@ export default function RecordingEditor() {
             durationMs={timelineDuration}
             zooms={zooms}
             selectedId={selectedZoom?.id ?? null}
-            room={overlay ? (id) => spanOf(picture, own, shown.owner.get(id) ?? 0, durationMs, true) : undefined}
+            room={joined ? (id) => spanOf(picture, own, shown.owner.get(id) ?? 0, durationMs, overlay) : undefined}
             onSelect={(id) => {
               setSelectedZoomId(id);
               if (id) {
@@ -2038,7 +2079,7 @@ export default function RecordingEditor() {
                 setSelectedCueKey(null);
               }
             }}
-            canPlace={overlay ? (zoom) => keepsZoomOwner(zoom, shown.owner.get(zoom.id) ?? 0) : undefined}
+            canPlace={joined ? (zoom) => keepsZoomOwner(zoom, shown.owner.get(zoom.id) ?? 0) : undefined}
             onPreview={setZoomDraft}
             onCommit={commitZooms}
             onAdd={addZoomAt}

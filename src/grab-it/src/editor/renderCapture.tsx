@@ -77,6 +77,7 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, scal
                   stampImages={stampImages}
                   image={image}
                   step={badges.get(shape.id)}
+                  dim={dim}
                   editable={false}
                   orientation={plan.oriented ? plan.orientation : undefined}
                   onSelect={noop}

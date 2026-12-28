@@ -1076,6 +1076,25 @@ fn set_recording_saves_the_recording_settings() {
 }
 
 #[test]
+fn a_saved_recording_setting_tells_the_other_windows() {
+    use tauri::Listener;
+
+    let h = Harness::new();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = told.clone();
+    h.app
+        .listen_any(crate::commands::SETTINGS_CHANGED_EVENT, move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    h.ok("set_recording", json!({ "recording": { "fps": 60 } }));
+    wait_for("the other windows to be told", || {
+        told.load(std::sync::atomic::Ordering::SeqCst) == 1
+    });
+    h.err("set_recording", json!({ "recording": { "fps": 24 } }));
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
 fn set_recording_refuses_unsupported_settings() {
     let h = Harness::new();
     assert_eq!(
@@ -1757,6 +1776,32 @@ fn library_rename_moves_the_file_and_its_sidecars() {
 }
 
 #[test]
+fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
+    let h = Harness::new();
+    let joined = h.open_recording("joined.mp4");
+    let used = joined.with_file_name("used.mp4");
+    fs::write(&used, b"video bytes").unwrap();
+    library::record_recording(h.app.handle(), &used, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let clip = json!({ "id": "c", "source": "used.mp4", "startMs": 0, "endMs": 900 });
+    let edits = json!({ "version": 2, "clips": [clip] });
+    h.ok("recording_save_edits", json!({ "edits": edits }));
+    let rename = json!({ "id": id, "name": "New" });
+    assert_eq!(
+        h.err("library_rename", rename.clone()),
+        "It is part of joined.mp4, which is open in the video editor. Close that window first."
+    );
+    assert!(used.is_file());
+
+    h.app
+        .state::<crate::recording_editor::RecordingEditorState>()
+        .remove(LABEL);
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+    let saved = fs::read_to_string(joined.with_file_name("joined.edits.json")).unwrap();
+    assert!(saved.contains("New.mp4") && !saved.contains("used.mp4"));
+}
+
+#[test]
 fn library_rename_refuses_bad_and_taken_names() {
     let h = Harness::new();
     let seeded = h.seed();
@@ -2337,7 +2382,10 @@ fn library_storage_sizes_each_kind_and_what_is_due() {
     let clip = size(&seeded.folder.join(RECORDINGS_DIR).join("clip.gif"));
 
     let storage = h.ok("library_storage", json!({}));
-    assert_eq!(keys(&storage), ["disk", "due", "gif", "image", "video"]);
+    assert_eq!(
+        keys(&storage),
+        ["disk", "due", "failed", "gif", "image", "video"]
+    );
     assert_eq!(
         storage["image"],
         json!({ "count": 2, "bytes": invoice + plain })

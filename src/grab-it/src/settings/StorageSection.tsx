@@ -182,7 +182,7 @@ function StorageSection({ saved, disabled, onSave }: Props) {
             <span className="row-text">
               <span className="row-title">Automatic cleanup</span>
               <span className="row-hint">
-                Runs when Grab-it starts and once a day. Starred, tagged, noted and annotated items are never removed.
+                Runs when Grab-it starts and once a day. Starred, tagged, noted and annotated items are never removed, nor are recordings used in another video.
               </span>
             </span>
           </div>

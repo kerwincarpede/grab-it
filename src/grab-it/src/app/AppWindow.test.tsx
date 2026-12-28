@@ -90,6 +90,7 @@ describe("AppWindow", () => {
     expect(scroll).toContainElement(screen.getByRole("button", { name: "rust" }));
     expect(scroll).not.toContainElement(screen.getByRole("button", { name: "All captures" }));
     expect(scroll).not.toContainElement(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("button", { name: "Settings" })).toHaveTextContent("Ctrl+,");
   });
 
   it("lists the apps captures came from and filters by one", async () => {
@@ -163,6 +164,7 @@ describe("AppWindow", () => {
         video: usage,
         disk: null,
         due: { image: usage, gif: usage, video: { count: 72, bytes: 3_900_000_000 } },
+        failed: 0,
       },
     });
     render(<AppWindow />);
@@ -185,7 +187,7 @@ describe("AppWindow", () => {
   it("opens Settings on its Storage page from the Library's storage popover", async () => {
     const none = { count: 0, bytes: 0 };
     backend({
-      storage: { image: none, gif: none, video: none, disk: null, due: { image: none, gif: none, video: none } },
+      storage: { image: none, gif: none, video: none, disk: null, due: { image: none, gif: none, video: none }, failed: 0 },
     });
     render(<AppWindow />);
     await user.click(await screen.findByRole("button", { name: /0 captures/ }));
@@ -195,6 +197,22 @@ describe("AppWindow", () => {
     expect(screen.queryByRole("dialog", { name: "Storage" })).not.toBeInTheDocument();
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     expect(within(dialog).getByRole("heading", { level: 1, name: "Storage" })).toBeInTheDocument();
+  });
+
+  it("leaves Ctrl+comma to a hotkey field recording it, and keeps the open Settings page", async () => {
+    backend();
+    render(<AppWindow />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    await user.click(dialog.getByRole("button", { name: "Hotkeys" }));
+    const field = await dialog.findByLabelText("Window");
+    field.focus();
+    fireEvent.keyDown(field, { key: ",", code: "Comma", ctrlKey: true, shiftKey: true });
+    const recorded = (field as HTMLInputElement).value;
+    expect(recorded).toMatch(/,|Comma/);
+    fireEvent.keyDown(dialog.getByRole("button", { name: "Hotkeys" }), { key: ",", ctrlKey: true });
+    expect(dialog.getByRole("button", { name: "Hotkeys" })).toHaveAttribute("aria-current", "page");
+    expect(dialog.getByLabelText("Window")).toHaveValue(recorded);
   });
 
   it("opens Settings with Cmd+comma and closes it with Escape", async () => {

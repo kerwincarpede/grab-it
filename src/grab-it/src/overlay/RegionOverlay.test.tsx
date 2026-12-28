@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RegionOverlay, { HINT_FADE_MS, HINT_NEAR } from "./RegionOverlay";
 import { FOLD_MS } from "./ChooserToolbar";
-import { CHOICE_EVENT, HOLD_EVENT, START_EVENT, type OverlayInfo } from "./api";
+import { CHOICE_EVENT, CONFIRM_EVENT, HOLD_EVENT, START_EVENT, type OverlayInfo } from "./api";
 import type { Box } from "./geometry";
 import {
   DEFAULT_AI_PREFERENCES,
@@ -114,6 +114,8 @@ function mockOverlay(
       overlay_finish: () => null,
       overlay_choose: () => null,
       overlay_hold: () => null,
+      overlay_confirm_elsewhere: () => null,
+      overlay_held_elsewhere: () => false,
       overlay_cancel: () => undefined,
       overlay_scroll_docs: () => undefined,
       remember_scroll_by_hand: () => null,
@@ -1686,6 +1688,22 @@ describe("RegionOverlay", () => {
       expect(rect.height).toBeCloseTo(180, 2);
     });
 
+    it("records at a size just typed when Record is clicked without Enter", async () => {
+      const user = userEvent.setup({ delay: null });
+      const { calls, overlay } = await openOverlay({ intent: "record" });
+      await screen.findByRole("group", { name: "Recording options" });
+      drag(overlay, [100, 50], [300, 250]);
+
+      const height = screen.getByTestId("overlay-size-height");
+      act(() => height.focus());
+      fireEvent.change(height, { target: { value: "360" } });
+      await user.click(screen.getByTestId("overlay-record"));
+
+      await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+      const { rect } = (finishes(calls)[0].payload as { selection: { rect: Box } }).selection;
+      expect(rect.height).toBeCloseTo(360, 2);
+    });
+
     it("ends a handle grab released over the size chip", async () => {
       const { overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });
@@ -2197,6 +2215,15 @@ describe("scrolling capture", () => {
     expect(getComputedStyle(title).color).toBe(getComputedStyle(title.closest("aside") as HTMLElement).color);
   });
 
+  it("starts with Enter straight after choosing who scrolls", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const { calls, overlay } = await openOverlay(IN_SCROLL);
+    drag(overlay, [300, 200], [700, 500]);
+    await user.click(within(guide() as HTMLElement).getByRole("radio", { name: "Me" }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(true) }));
+  });
+
   it("starts the held area from the guide's Start scrolling", async () => {
     const { calls, overlay } = await openOverlay({ allInOne: true });
     press("7");
@@ -2277,6 +2304,59 @@ describe("scrolling capture", () => {
     expect(holds()).toHaveLength(3);
     click(overlay, [900, 100]);
     await waitFor(() => expect(calls).toContainEqual({ cmd: "overlay_hold", payload: { held: false } }));
+  });
+
+  it("asks the other displays to confirm with Enter when it has nothing itself", async () => {
+    const { calls, overlay } = await openOverlay({ allInOne: true, pointerHere: false });
+    const asked = () => calls.filter(({ cmd }) => cmd === "overlay_confirm_elsewhere");
+    press("Enter");
+    await waitFor(() => expect(asked()).toHaveLength(1));
+    expect(finishes(calls)).toHaveLength(0);
+    drag(overlay, [100, 100], [250, 250]);
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    expect(asked()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the area it holds", {}, "region"],
+    ["the window under the pointer", { choice: { intent: "capture", mode: "window", delaySeconds: 0 } }, "window"],
+    ["the colour under the pointer", { choice: { intent: "color", mode: "region", delaySeconds: 0 } }, "point"],
+  ] as [string, Partial<OverlayInfo>, string][])("confirms %s when Enter was pressed on another display", async (_, info, kind) => {
+    const { calls, overlay } = await openOverlay({ allInOne: true, ...info });
+    if (kind === "region") drag(overlay, [100, 100], [250, 250]);
+    else point(overlay, [150, 150]);
+    await waitFor(async () => {
+      await emit(CONFIRM_EVENT);
+      expect(finishes(calls)).toHaveLength(1);
+    });
+    expect(finishes(calls)[0].payload).toMatchObject({ selection: { kind } });
+  });
+
+  it("leaves the confirming to the display that held an area last", async () => {
+    const { calls, overlay } = await openOverlay({ allInOne: true }, {}, KNOWN_CAMERAS, { overlay_held_elsewhere: () => true });
+    drag(overlay, [100, 100], [250, 250]);
+    await act(() => pass(20));
+    await emit(CONFIRM_EVENT);
+    await act(() => pass(20));
+    expect(calls.map(({ cmd }) => cmd)).toContain("overlay_held_elsewhere");
+    expect(finishes(calls)).toHaveLength(0);
+  });
+
+  it("does nothing when asked to confirm without a selection", async () => {
+    const { calls } = await openOverlay({ allInOne: true, pointerHere: false });
+    await act(() => pass(20));
+    await emit(CONFIRM_EVENT);
+    await act(() => pass(20));
+    expect(finishes(calls)).toHaveLength(0);
+  });
+
+  it("stays open after a perfectly flat drag", async () => {
+    const { calls, overlay } = await openOverlay();
+    drag(overlay, [300, 300], [600, 300]);
+    expect(finishes(calls)).toHaveLength(0);
+    drag(overlay, [300, 300], [600, 500]);
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
   });
 
   it("starts with the area held elsewhere when the page opens late", async () => {

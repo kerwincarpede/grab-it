@@ -22,6 +22,14 @@ export function boxFromPoints(a: Point, b: Point): Box {
 }
 
 export function isDrag(box: Box): boolean {
+  return box.width > 0 && box.height > 0 && isLong(box);
+}
+
+export function isFlatDrag(box: Box): boolean {
+  return (box.width === 0 || box.height === 0) && isLong(box);
+}
+
+function isLong(box: Box): boolean {
   return box.width >= DRAG_THRESHOLD || box.height >= DRAG_THRESHOLD;
 }
 
@@ -103,7 +111,10 @@ export function advanceDrag(
   to: Point,
   options: { move: boolean; square: boolean; bounds: Size; ratio?: number | null },
 ): Drag {
-  if (!options.move) return { anchor: drag.anchor, head: to };
+  if (!options.move) {
+    const { width, height } = options.bounds;
+    return { anchor: drag.anchor, head: { x: clampTo(to.x, width), y: clampTo(to.y, height) } };
+  }
   const delta = clampedDelta(
     dragBox(drag, options.square, options.bounds, options.ratio),
     { x: to.x - from.x, y: to.y - from.y },
@@ -270,8 +281,13 @@ export function snapToImage(box: Box, scale: number): Box {
   return fromImagePixels({ x: left, y: top, width, height }, s);
 }
 
-export function imageSize(box: Box, scale: number): Size {
-  return { width: Math.round(box.width * scale), height: Math.round(box.height * scale) };
+export function imageSize(box: Box, scale: number, image: Size): Size {
+  const length = (from: number, to: number, size: number) =>
+    Math.max(Math.min(Math.ceil(to * scale), size) - Math.max(Math.floor(from * scale), 0), 0);
+  return {
+    width: length(box.x, box.x + box.width, image.width),
+    height: length(box.y, box.y + box.height, image.height),
+  };
 }
 
 export function imagePixelAt(point: Point, scale: number, image: Size): Point {

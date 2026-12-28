@@ -3,6 +3,7 @@ import { CheckIcon, CloseIcon, TimerIcon } from "../app/icons";
 import type { RecordingSource } from "../settings/api";
 import type { CaptureKind } from "../app/api";
 import type { Size } from "./geometry";
+import { pressWithoutFocus } from "./pressButton";
 import { ChipMenu } from "./RecordSetup";
 import {
   MODES,
@@ -422,7 +423,7 @@ export function ChooserToolbar({
       data-done={done !== null ? "true" : undefined}
       style={edge === "top" ? { top: offset } : { bottom: offset }}
       onMouseDown={(event) => {
-        if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+        if (!(event.target instanceof HTMLInputElement)) pressWithoutFocus(event);
       }}
       onKeyDown={arrowWithinGroup}
     >

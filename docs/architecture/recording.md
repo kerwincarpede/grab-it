@@ -32,13 +32,22 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 - Only one recording or scrolling capture runs at a time; `scroll::start_lock` and `ensure_idle` guard both. A recording is also refused while a step capture runs, because both use the one listener in `input.rs` and a recording that ends would disconnect it.
 - The format is decided at the start. If the settings ask for MP4 and ffmpeg is not ready, the recording is a GIF, the card says why, and ffmpeg is prepared for next time.
 - The output file is reserved as an empty file straight away (`reserve_recording`). A Library rescan ignores empty recordings for this reason.
-- The order before the first frame matters. Permissions are asked first, then the toolbar, outline and webcam open, then the countdown runs, then at least `SETTLE_DELAY` (200 ms) has passed so that the desktop has repainted without the overlay. The webcam opens before the countdown so that the camera is running by the first frame. The click and key listener connects after the delay, so the click that chose the area is not drawn.
-- Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and delete it with its sidecars; Restart then calls `start_with` for the same area, leaving the toolbar and outline open.
-- A recording also stops from the tray, and from the Record or Capture & record… shortcut (`Action::stops_recording`). Quitting and updating call `stop_and_wait`, which gives the file up to 10 s to finish.
-- If the screen goes away or the area changes size mid-recording, what was recorded is kept. If ffmpeg fails while encoding or finishing, the recording is deleted and the failure reported.
+- The order before the first frame matters. Permissions are asked first, then the toolbar, outline and webcam open, then the countdown runs, then at least `SETTLE_DELAY` (200 ms) has passed so that the desktop has repainted without the overlay. The countdown's end is published again once the windows are open, because opening them takes time and the number would otherwise run out before the recording starts. On Linux, where the number is on the recorded screen, the delay counts from when the number was taken away, so it also applies after Start now. The webcam opens before the countdown so that the camera is running by the first frame. The click and key listener connects after the delay, so the click that chose the area is not drawn. What it hears during a pause, including the click on Resume, is dropped (`Overlays::skip_input`).
+- Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and delete it with its sidecars; Restart then starts again on the same area with the same `Choices` (what is muted, and whether the webcam shows), leaving the toolbar and outline open. Everything else is read from the settings again.
+- A recording also stops from the tray, and from the Record or Capture & record… shortcut (`Action::stops_recording`). Every way of closing Grab-it finishes the recording first; see [Closing](#closing-while-something-is-unfinished).
+- A failed screen read does not end a recording, because a UAC prompt, the lock screen and a display change all stop reads for a while. The last frame is repeated, and `frames::Lasting` opens the screen again every 2 seconds, falling back like a first open. It opens only a monitor with the same name, size and place, so that another screen is never recorded by mistake. It gives up after 60 seconds, or 10 once that monitor is gone. A recording that ends this way, or because the area changed size, is kept, and its card says it ended early (`Controls::end_early`).
+- If ffmpeg fails while encoding or finishing, the recording is deleted and the failure reported.
 - Every start raises `RecordState::generation`. The clipboard sound takes a `playback_ticket` and stops when the generation changes, and gets no ticket while a session exists, so that Grab-it's own sounds are not recorded, even while paused. Any new sound the app plays needs the same check.
 
 An agent's recording has no sound, webcam, countdown, clicks or keystrokes. It keeps the user's other settings, and announces itself with a notice rather than the Quick Access card.
+
+### Closing while something is unfinished
+
+- `tray::quit` calls `finish_before_quitting`: new recordings and exports are refused (`RecordState::closing`), the recording is stopped, and Grab-it waits for it and for running exports. A session leaves `RecordState::session` before its file is in the Library, so the wait is on the session's outcome (`latest`), not on the session going away.
+- The wait has no time limit while the recording's files keep changing. It gives up after five minutes without a change.
+- On macOS, `⌘Q`, the app menu and the Dock send `terminate:`, which Tauri reports only once it is too late to wait. tao's app delegate has no `applicationShouldTerminate:`, so `tray::finish_on_terminate` adds one. While something is unfinished it cancels the request and calls `tray::quit`, which exits once done. macOS therefore cancels a log-out or shutdown asked for in the middle of a recording, and it has to be asked for again.
+- An update stops a running recording when it is chosen. One started while the update downloads is left to end by itself (`finish_before_update`), and only then are new ones refused and the update installed. This comes before the installer runs, because on Windows the installer ends the process. A failed update allows recordings again (`stay_open`).
+- A crash can still leave `.exporting.mp4` and `.muxing.mp4` files. Rescans skip them, and `library::remove_unfinished` deletes them at launch once they have not changed for an hour, as another copy of Grab-it may be writing to the same folder.
 
 ## Windows around a recording
 
@@ -49,7 +58,7 @@ All three windows are borderless, see-through, always on top and never focused, 
 | `record-bar`, `record-frame` | No. They set `content_protected`, which Windows and macOS honour. X11 has no equivalent. |
 | `webcam` | Yes. It is recorded as part of the screen, so it must never be content-protected. |
 
-On macOS the ScreenCaptureKit filter excludes no windows itself, so leaving these windows out rests on `content_protected` alone.
+ScreenCaptureKit ignores `content_protected` from macOS 15 on, so there the filter also names the app's own protected windows (`protected_windows`), found by their sharing state. The bubble is not protected, so it stays in.
 
 GTK keeps a window that may not be resized at the size it was built with. The outline and bubble are therefore built at their final size, and the toolbar, which changes size, is resizable on Linux.
 
@@ -100,12 +109,13 @@ Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the 
 - MIT-SHM needs a local display, and `GRAB_IT_DISABLE_X11_SHM` turns it off to test the fallbacks. [Capture](capture.md) explains both.
 - `prepare_for` attaches the segment before recording starts, so that a refusal falls back in time.
 - Segments prefer the file descriptor passing of MIT-SHM 1.2, with SysV shared memory as the fallback. A SysV segment is marked `IPC_RMID` only after the server has attached (`.check()`), so the kernel frees it even if the app crashes.
-- `ShmSource` watches RandR events. A monitor that moved is followed, a monitor that shrank or was unplugged ends the recording, and any other error switches to xcap for the rest.
+- `ShmSource` watches RandR events. A monitor that moved is followed. One that shrank or was unplugged is not read again until its bounds are known, or a neighbour could be recorded in its place. Any other error switches to xcap for the rest.
 
 **Windows**
 
 - Duplication sends a frame only when the screen changes. The newest frame is reused until then, and GDI stands in until the first arrives.
-- GDI also takes over for the rest of the recording when duplication is lost (a full-screen app, a UAC prompt, the lock screen) or sends anything but 8-bit BGRA. Over Remote Desktop, duplication may not open at all.
+- GDI also takes over when duplication is lost (a full-screen app, a UAC prompt, the lock screen) or sends anything but 8-bit BGRA. Over Remote Desktop, duplication may not open at all.
+- Duplication hands over a rotated monitor unrotated, so `crop_rotated` turns the pixels to the way the monitor is seen.
 - A duplication that opens after `OPEN_TIMEOUT` is told to close at once, or it would hold the output until the app quits.
 - The pointer is drawn with `DrawIconEx`, which gets inverting pointers such as the I-beam right.
 
@@ -121,14 +131,17 @@ Scrolling capture uses the same sources. It needs `settle` (wait until a source 
 ## MP4
 
 - `FrameConverter` scales and converts each frame in one pass to the encoder's own 4:2:0 format, and ffmpeg only encodes. This sends far fewer bytes down the pipe than RGBA. If the piped format or size stops matching the encoder's, `encode_args` adds a scale or format filter and that saving is lost.
-- The video is at most 1920 px wide, and both sides are even, as 4:2:0 needs. An odd last row or column is trimmed rather than scaled. Colours are BT.601 limited range, as ffmpeg's own conversion gives.
+- The video is at most 1920 px wide, and both sides are even, as 4:2:0 needs. An odd last row or column is trimmed rather than scaled. Colours are BT.709 limited range, and the file is tagged so: players guess the matrix of an untagged file from its size, and guess differently.
 - The bitrate is `bits_per_pixel` × pixels × fps: 0.05, 0.1 or 0.2 for low, medium or high quality. There is a keyframe every two seconds for seeking, and `+faststart` moves the index to the front, which rewrites the whole file when the recording stops.
+- Hardware encoders refuse small pictures (NVENC below about 145 px wide), so when either side is under 256 px `Encoder::for_size` takes a software encoder if ffmpeg has one that works. The bitrate never goes below 64 kb/s, which an encoder needs to open at all.
 - `libx264` runs with `-preset veryfast`, because its default cannot keep up with 1080p at 60 fps.
 - ffmpeg's stderr is always read on its own thread, or it would fill up and block ffmpeg.
 
 `Pacer` keeps the frame rate constant. A slow grab repeats the previous frame for each frame time that went by, up to half a second of repeats, and Stop is checked between them. Frame times further behind than that are dropped, so that a fresh frame is always grabbed soon after ffmpeg falls behind or the computer sleeps. The video is then shorter than the recording took. Each dropped stretch, and each pause, is kept as a `Gap` and cut out of the sound.
 
 There is no time limit.
+
+Finishing has no time limit either, only a stall limit (`Limit::Stalled`), because adding sound to an hour of video takes minutes. ffmpeg is ended once its output file has had no new size or time for 60 seconds. The limit grows with the file, by a second for every 4 MB, because `+faststart` rewrites the file in place without changing its size and some file systems report the new time late.
 
 ## GIF
 
@@ -147,11 +160,13 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 - On Linux, PipeWire's Pulse server answers ffmpeg's PulseAudio input too. The microphone list is empty until ffmpeg is ready.
 - The macOS stream has to capture the display as well, so it asks for a 2×2 picture once a second and throws it away. It leaves out Grab-it's own sound.
 - Sound capture starts before the first grab, so it covers the first frame. `audio::offset` is the gap between the first frame and the first sample. A negative one is cut with `-ss`, a positive one becomes silence with `adelay`.
-- WASAPI loopback sends nothing while nothing plays. When system sound arrives more than 100 ms later than the samples account for, the stretch is noted as a hole. `Captured::cut` writes the silence afterwards, after removing the video's gaps, so an hour of sleep is never written to disk. The microphone is never padded.
+- WASAPI loopback sends nothing while nothing plays. When system sound arrives more than 100 ms later than the samples account for, the stretch is noted as a hole. `Captured::cut` writes the silence afterwards, after removing the video's gaps, so an hour of sleep is never written to disk. The microphone sends silence itself, so a late chunk of it is only late, and is not padded. The exception is a jump of more than a second on Windows, whose clock runs on while the computer sleeps: it becomes a hole too, or cutting the sleep out of the video would cut the narration after it.
 - Muting writes silence, so the track keeps its length. The sound also keeps recording to the WAV during a pause, and that stretch is cut out as a gap.
 - A WAV's size field is 32 bits and saturates at 4 GiB, about six hours of 48 kHz stereo.
 
 When the recording stops, `ffmpeg::add_audio` muxes the sound into the MP4 as one AAC track and copies the video as it is. Two sources are brought to 48 kHz stereo and mixed with `normalize=0`, so each keeps its level. The result is padded or cut to the video's length, and written to `<name>.muxing.mp4`, which replaces the MP4 only once it is finished.
+
+A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
 
 Sound never fails a recording. A source that is refused, cannot start or sends nothing is left out, a failed mux leaves the video silent, and the card says which sound is missing and why (`final_note`).
 
@@ -191,7 +206,10 @@ These are drawn into each frame after the pointer and before encoding, so they n
 
 - `rdev::listen` never returns and can run only once in a process. The first recording that wants it starts its thread, and the thread lives as long as the app. A recording connects with `input::Capture` and disconnects by dropping it; in between, events go nowhere.
 - rdev is pinned to a commit on its main branch. Its last release looks up key names on the event tap's own thread, which macOS 14 aborts.
-- Key labels come from the table in `KeyStyle`, not from rdev's names, which depend on the keyboard layout. The font in `src-tauri/fonts/` is cut down to printable ASCII, the arrows and the macOS key symbols, so a new label must use only those.
+- rdev reports where a key is, not what is printed on it, except on Windows. `keyboard_layout` therefore asks the layout in use for the character the key gives without modifiers: XKB on X11, `UCKeyTranslate` on macOS, and `MapVirtualKeyExW` for the punctuation keys on Windows. macOS allows the layout to be read only on the main thread, so it is read there when a recording starts and after each key is let go, without waiting for it.
+- The number row keeps its digits, as shortcuts are written with them. The table in `KeyStyle` names every other key, and the letters too when the layout's character is not in the font, as with Cyrillic.
+- Windows sends a left Ctrl just before AltGr. A Ctrl pressed that close to it is dropped and the label says `AltGr`. On X11 the right Alt key is AltGr only when the layout says so.
+- The font in `src-tauri/fonts/` is cut down to printable ASCII, Latin-1, Latin Extended-A, accents, the euro, the arrows and the macOS key symbols, so a new label must use only those.
 - **Passwords**: on macOS no key is kept while secure input is on, as it is in a password field. Modifiers are still followed, so that the next label is right. Windows and X11 cannot tell, and the setting's hint says so.
 - A ring is drawn where the pointer was in the first frame after the click, not where rdev says, so it is in the frame's own pixels on every platform.
 - The label is rasterised once and reused until its text changes, rather than 60 times a second.
@@ -204,7 +222,7 @@ The bubble is an ordinary window over the recorded area, so it is recorded with 
 - `SHADOW_ROOM` in `webcam.rs` (24 points) and the inset of `.webcam` in `webcam.css` must match. The shadow has to end inside that room, or the window's edge cuts it off. The outlines in `shapes.ts` are drawn for the shares in `proportions`, so change those together too.
 - The blob's outlines must use the same sequence of path commands, or the animation cannot blend them.
 - The video has its own `clip-path` as well as its parent's, because WebView2 can draw a video in a separate layer that the parent's clip does not reach. A mirrored video needs a mirrored clip.
-- The video fades in 150 ms after it starts playing, while the exposure settles. A camera that will not start shows why in the bubble, and the recording goes ahead.
+- The video fades in 150 ms after it starts playing, while the exposure settles. A camera that will not start shows why in the bubble, and the recording goes ahead. One that is unplugged (its track's `ended` event) says so, and is opened again by its own id when the devices change, so the bubble never switches to another camera by itself.
 - `allow_camera` grants the camera, and nothing else, to the `webcam`, `main` and overlay windows. The last two need it to list cameras by name. `enable_media_streams` turns media streams on in WebKitGTK and reloads the page, because the setting is read as a page loads.
 - On Linux, WebKitGTK reads the camera through GStreamer, so its PipeWire or V4L2 plugins must be installed.
 
@@ -236,14 +254,15 @@ ffmpeg is not bundled. `ffmpeg::prepare_in_background` gets it ready at launch w
 
 1. `GRAB_IT_FFMPEG` names the one to use, and nothing else is tried.
 2. Otherwise every ffmpeg on the computer is tried: `PATH`, then where package managers put it (`system_dirs`). The second step is needed because an app opened from the Dock, Finder or Start menu often lacks those directories on its `PATH`. Relative `PATH` entries are ignored.
-3. Then the copy downloaded earlier to `ffmpeg/` in the app data directory. If no encoder works with it, it is deleted, as it may be damaged.
+3. Then the copy downloaded earlier to `ffmpeg/` in the app data directory. If it fails the checks below, it is deleted, as it may be damaged.
 4. Then this platform's build is downloaded. macOS has none, so Settings shows `brew install ffmpeg` and Retry.
 
 - The download is checked against the SHA-256 compiled into `ffmpeg.rs`. It is unpacked beside its target and renamed into place only after the checksum matched, so a damaged download is never taken for ffmpeg.
 - Every network phase gives up after 30 s without progress, so a stalled connection becomes a failure that can be retried.
 - An encoder counts as working only once it has encoded a real frame, with a 10 s limit in case a driver hangs. The probe frame is 256×256, above every hardware encoder's minimum.
+- It must also mix two sounds into that frame with the filters `add_audio` uses. ffmpeg older than 4.4 lacks `amix`'s `normalize` and would save every recording silent, so it is passed over like one without an encoder.
 - `candidates` lists hardware encoders first (VideoToolbox; NVENC, Quick Sync, AMF and Media Foundation; NVENC and VA-API), then `libx264`, then `libopenh264`. x264 is GPL, so the LGPL builds that Grab-it downloads leave it out and use OpenH264.
-- The first ffmpeg with a working encoder is kept until Grab-it quits. The Library is then rescanned, to fill in what it could not read before.
+- The first ffmpeg that passes both is kept until Grab-it quits. The Library is then rescanned, to fill in what it could not read before.
 
 To try a particular one:
 

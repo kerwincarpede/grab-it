@@ -46,9 +46,21 @@ impl Input {
         }
     }
 
-    fn fills_gaps(&self) -> bool {
-        matches!(self, Self::System)
+    fn gaps(&self) -> Gaps {
+        match self {
+            Self::System => Gaps::Fill,
+            Self::Microphone(_) if cfg!(target_os = "windows") => Gaps::FillJumps,
+            Self::Microphone(_) => Gaps::Ignore,
+        }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+enum Gaps {
+    Ignore,
+    Fill,
+    FillJumps,
 }
 
 pub fn system_available() -> bool {
@@ -73,6 +85,8 @@ pub fn recording_system_audio() -> bool {
 }
 
 const SILENCE_AFTER: Duration = Duration::from_millis(100);
+const JUMP_AFTER: Duration = Duration::from_secs(1);
+const LOST_AFTER: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -158,7 +172,9 @@ struct Sink {
     first_sample: Option<Instant>,
     frames: u64,
     holes: Vec<(u64, u64)>,
-    fill_gaps: bool,
+    gaps: Gaps,
+    last_push: Option<Instant>,
+    lost: Option<String>,
     muted: bool,
     meter: Meter,
     error: Option<String>,
@@ -194,7 +210,7 @@ impl Sink {
         wav: &Path,
         channels: u16,
         sample_rate: u32,
-        fill_gaps: bool,
+        gaps: Gaps,
     ) -> Result<SharedSink, String> {
         let file = File::create(wav)
             .map_err(|err| format!("could not create {}: {err}", wav.display()))?;
@@ -207,7 +223,9 @@ impl Sink {
             first_sample: None,
             frames: 0,
             holes: Vec::new(),
-            fill_gaps,
+            gaps,
+            last_push: None,
+            lost: None,
             muted: false,
             meter: Meter::default(),
             error: None,
@@ -224,11 +242,19 @@ impl Sink {
                 self.first_sample = Some(heard);
                 0
             }
-            Some(first) if self.fill_gaps => {
-                missing_frames(first, self.frames, self.sample_rate, heard)
-            }
-            Some(_) => 0,
+            Some(first) => match self.gaps {
+                Gaps::Ignore => 0,
+                Gaps::Fill => missing_frames(first, self.frames, self.sample_rate, heard),
+                Gaps::FillJumps => self
+                    .last_push
+                    .map(|last| heard.saturating_duration_since(last))
+                    .filter(|jump| *jump > JUMP_AFTER)
+                    .map_or(0, |jump| {
+                        (jump.as_secs_f64() * f64::from(self.sample_rate)).round() as u64
+                    }),
+            },
         };
+        self.last_push = Some(at);
         let channels = u64::from(self.channels.max(1));
         let Some(writer) = self.writer.as_mut() else {
             return;
@@ -251,6 +277,16 @@ impl Sink {
             }
             Err(_) => {}
         }
+    }
+
+    fn lost(&self, now: Instant) -> Option<String> {
+        if self.lost.is_some() {
+            return self.lost.clone();
+        }
+        let steady = self.gaps != Gaps::Fill;
+        self.last_push
+            .filter(|last| steady && now.saturating_duration_since(*last) > LOST_AFTER)
+            .map(|_| "it stopped sending sound".to_owned())
     }
 
     fn finish(&mut self) -> Result<Option<Instant>, String> {
@@ -356,6 +392,7 @@ pub struct Captured {
     channels: u16,
     sample_rate: u32,
     holes: Vec<(u64, u64)>,
+    pub lost: Option<String>,
 }
 
 impl Captured {
@@ -555,7 +592,12 @@ impl Sound {
         lock(&self.sink).meter.clone()
     }
 
+    pub fn lost(&self) -> Option<String> {
+        lock(&self.sink).lost(Instant::now())
+    }
+
     pub fn stop(mut self) -> Result<Captured, String> {
+        let lost = self.lost();
         let said = match self.capture.take() {
             Some(capture) => capture.stop(),
             None => None,
@@ -573,6 +615,7 @@ impl Sound {
                 channels,
                 sample_rate,
                 holes,
+                lost,
             }),
             Ok(None) => {
                 let _ = std::fs::remove_file(&wav);
@@ -843,7 +886,7 @@ mod platform {
             wav: &Path,
         ) -> Result<(Self, SharedSink), String> {
             let (source, channels) = pulse_source(input);
-            let sink = Sink::create(wav, channels, PULSE_RATE, input.fills_gaps())?;
+            let sink = Sink::create(wav, channels, PULSE_RATE, input.gaps())?;
             let mut child = crate::ffmpeg::command(ffmpeg)
                 .args(pulse_capture_args(source, channels))
                 .stdin(Stdio::null())
@@ -883,6 +926,9 @@ mod platform {
                             .collect();
                         lock(&sink).push(&samples, at);
                     }
+                    lock(&sink)
+                        .lost
+                        .get_or_insert_with(|| "it was disconnected".to_owned());
                 })
             });
             Ok((
@@ -943,7 +989,7 @@ mod platform {
     };
 
     use cpal::{
-        Data, InputCallbackInfo, SampleFormat, SupportedStreamConfig,
+        Data, ErrorKind, InputCallbackInfo, SampleFormat, SupportedStreamConfig,
         traits::{DeviceTrait, HostTrait, StreamTrait},
     };
 
@@ -1074,8 +1120,9 @@ mod platform {
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
         let kept = channels.min(2);
-        let sink = Sink::create(wav, kept as u16, config.sample_rate, input.fills_gaps())?;
+        let sink = Sink::create(wav, kept as u16, config.sample_rate, input.gaps())?;
         let writer = SharedSink::clone(&sink);
+        let failing = SharedSink::clone(&sink);
         let stream = device
             .build_input_stream_raw(
                 config,
@@ -1093,7 +1140,17 @@ mod platform {
                     };
                     lock(&writer).push(&samples, at);
                 },
-                move |err| eprintln!("Grab-it: {what} failed: {err}"),
+                move |err| {
+                    eprintln!("Grab-it: {what} failed: {err}");
+                    if !matches!(
+                        err.kind(),
+                        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
+                    ) {
+                        lock(&failing)
+                            .lost
+                            .get_or_insert_with(|| "it was disconnected".to_owned());
+                    }
+                },
                 None,
             )
             .map_err(|err| format!("could not open {what}: {err}"))?;
@@ -1302,7 +1359,7 @@ mod tests {
     fn a_muted_sink_writes_silence_of_the_same_length_and_meters_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let wav = dir.path().join("muted.wav");
-        let sink = Sink::create(&wav, 1, 1000, false).unwrap();
+        let sink = Sink::create(&wav, 1, 1000, Gaps::Ignore).unwrap();
         let meter = lock(&sink).meter.clone();
         let at = Instant::now();
         lock(&sink).push(&[i16::MAX / 2; 100], at);
@@ -1319,10 +1376,68 @@ mod tests {
     }
 
     #[test]
+    fn sleep_leaves_a_hole_in_the_microphone_but_a_late_chunk_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Sink::create(&dir.path().join("mic.wav"), 1, 1000, Gaps::FillJumps).unwrap();
+        let at = |millis| Instant::now() + Duration::from_millis(millis);
+        let (first, late, woken) = (at(100), at(800), at(3_600_800));
+        let mut sink = lock(&sink);
+        sink.push(&[1; 100], first);
+        sink.push(&[1; 100], late);
+        assert_eq!(sink.holes, []);
+        sink.push(&[1; 100], woken);
+        let [(from, to)] = sink.holes[..] else {
+            panic!("no hole for the time asleep")
+        };
+        assert_eq!(from, 200);
+        assert!((to - from).abs_diff(3_599_900) < 100, "{}", to - from);
+    }
+
+    #[test]
+    fn a_microphone_that_stops_sending_is_lost_until_it_sends_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mic = Sink::create(&dir.path().join("mic.wav"), 1, 1000, Gaps::Ignore).unwrap();
+        let mut mic = lock(&mic);
+        assert_eq!(mic.lost(at(60)), None, "it has not sent anything yet");
+        mic.push(&[1; 100], at(60));
+        assert_eq!(mic.lost(at(62)), None);
+        assert!(mic.lost(at(64)).is_some());
+        mic.push(&[1; 100], at(65));
+        assert_eq!(mic.lost(at(66)), None);
+        mic.lost = Some("it was disconnected".into());
+        assert_eq!(mic.lost(at(66)).as_deref(), Some("it was disconnected"));
+
+        let system = Sink::create(&dir.path().join("system.wav"), 1, 1000, Gaps::Fill).unwrap();
+        let mut system = lock(&system);
+        system.push(&[1; 100], at(1));
+        assert_eq!(system.lost(at(600)), None, "nothing is playing");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_capture_that_ends_by_itself_is_lost_and_keeps_what_it_heard() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg");
+        fs::write(&ffmpeg, "#!/bin/sh\nprintf '%2000s' ''\n").unwrap();
+        fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+        let sound = Sound::start(&ffmpeg, Input::Microphone(None)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sound.lost().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let captured = sound.stop().unwrap();
+        assert_eq!(captured.lost.as_deref(), Some("it was disconnected"));
+        assert_eq!(fs::metadata(&captured.wav).unwrap().len(), 44 + 2000);
+    }
+
+    #[test]
     fn the_sink_notes_when_its_first_sample_was_heard() {
         let dir = tempfile::tempdir().unwrap();
         let wav = dir.path().join("mic.wav");
-        let sink = Sink::create(&wav, 1, 1000, false).unwrap();
+        let sink = Sink::create(&wav, 1, 1000, Gaps::Ignore).unwrap();
         let at = Instant::now() + Duration::from_secs(1);
         lock(&sink).push(&[], at);
         lock(&sink).push(&[1; 100], at);
@@ -1368,6 +1483,7 @@ mod tests {
             channels: 2,
             sample_rate: 10,
             holes: Vec::new(),
+            lost: None,
         };
         let gap = Gap {
             start: Duration::from_millis(500),
@@ -1419,6 +1535,7 @@ mod tests {
             channels: 1,
             sample_rate: 100,
             holes: Vec::new(),
+            lost: None,
         };
         let ms = Duration::from_millis;
         let gap = |start, length| Gap {
@@ -1524,8 +1641,8 @@ mod tests {
         let microphone = Input::Microphone(Some("Mic".into()));
         assert_eq!(microphone.what(), "the microphone");
         assert_eq!(Input::System.what(), "the system sound");
-        assert!(!microphone.fills_gaps());
-        assert!(Input::System.fills_gaps());
+        assert_ne!(microphone.gaps(), Gaps::Fill);
+        assert_eq!(Input::System.gaps(), Gaps::Fill);
         let wav = scratch_wav(Input::System.tag());
         let name = wav.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with("grab-it-system-"), "{name}");
@@ -1544,7 +1661,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let record = |name: &str, chunks: &[(i16, Duration)], gaps: &[Gap]| {
             let wav = dir.path().join(name);
-            let sink = Sink::create(&wav, 2, 1000, true).unwrap();
+            let sink = Sink::create(&wav, 2, 1000, Gaps::Fill).unwrap();
             for &(value, at) in chunks {
                 lock(&sink).push(&[value; 200], first + at);
             }
@@ -1560,6 +1677,7 @@ mod tests {
                 channels: 2,
                 sample_rate: 1000,
                 holes: std::mem::take(&mut sink.holes),
+                lost: None,
             };
             sound.cut(gaps, 0.0).unwrap();
             let bytes = fs::read(&wav).unwrap();
@@ -1588,7 +1706,7 @@ mod tests {
         assert!(samples[2000..].iter().all(|&s| s == 2));
 
         let wav = dir.path().join("mic.wav");
-        let sink = Sink::create(&wav, 2, 1000, false).unwrap();
+        let sink = Sink::create(&wav, 2, 1000, Gaps::Ignore).unwrap();
         lock(&sink).push(&[1; 200], first + ms(100));
         lock(&sink).push(&[2; 200], first + ms(700));
         lock(&sink).finish().unwrap();

@@ -10,6 +10,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 
 | Path | What it owns |
 | --- | --- |
+| `joins.rs` | Which recordings an edits sidecar uses, and renaming them in it |
 | `recording_editor.rs` | Which recording each window shows, the `grab-it-video` scheme, the edits sidecar, sound sources, export, subtitle files |
 | `zoom.rs` | The zoomed view at a moment, pointer smoothing, drawing a view for export |
 | `recording_suggest.rs` | Pauses in a recording's sound, and short auditions |
@@ -91,7 +92,7 @@ Rules for changing it:
 - `versionForEdits` writes the lowest version that can hold the edits, so older builds keep reading the sidecars they can. `trim` alone needs 1, `clips` 2, a gap 3, a `YYYY-MM/` source on a clip or zoom 4, cues 5 (`CAPTIONS_VERSION`) and `tracks` 6 (`TRACKS_VERSION`). The constants are in both `edits.ts` and `recording_editor.rs`; change them together.
 - `withTimeline` writes `tracks` only when the timeline differs from the one its sequence would load as (`needsTracks`): an extra track, a clip that is unlinked or out of line, a lock or a rename.
 - The page drops zooms, tracks and clips it does not understand. `validate_edits` in Rust checks only that `tracks` and `zooms` are lists, but refuses the whole file for a malformed entry in `clips` or `captions.cues`.
-- `clips` and `tracks` name files. Renaming a recording moves its sidecar but does not rewrite any `source` that names it, in its own sidecar or another's.
+- Clips, zooms and cues name files. Renaming a recording rewrites every `source` that names it, in its own sidecar and in those of the recordings it is joined into (`joins.rs`). A duplicate's sidecar names the duplicate. A sidecar whose version is unknown is left as it is.
 
 ## Timeline model
 
@@ -101,6 +102,7 @@ Rules for changing it:
 - A sequence always keeps at least one clip that plays a recording, and trims and splits leave at least 500 ms (`MIN_CLIP_MS`), or all of a shorter recording.
 - The opened recording sets the output size, the video box and the frame rate, whatever the order of clips. Other recordings are fitted inside that box with black bars (`fitInside`).
 - Every edit is one undo entry and one save, made through `commitEdits`. Drags work on drafts and commit when the pointer is let go.
+- Closing the window blurs the focused field and closes the Backdrop panel, which commits their drafts, then waits for the save. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
 
 ### Tracks and links
 
@@ -109,7 +111,7 @@ Rules for changing it:
 - Clips that share a `link` move, trim, split, duplicate and delete together. Edits made with the sequence helpers in `clips.ts` must go through `reconcile`, which makes linked sound follow its picture and returns null if that would overlap another clip.
 - `linkClips` lines a group up with its Video 1 clip, or with its earliest clip when none is on Video 1. A clip linked to Video 1 cannot be dragged along its own track until it is unlinked (`moveInTime`).
 - `cutSpan` removes a stretch from every track and closes the space. Ripple delete and Suggest edits both use it. It refuses to cut into a clip that is not linked to the picture being removed, or to change a locked track.
-- Moving the trim start of a lone recording shifts its unlinked sound the other way (`shiftUnlinked`), so the sound stays at the same moment of the recording.
+- Moving the trim start of a lone recording shifts its unlinked sound the other way (`shiftUnlinked`), so the sound stays at the same moment of the recording. What that hides stays in the sidecar, so moving the trim start back restores it: `hiddenMs` on a clip is how much of its start is hidden, and `hidden` on a track holds the clips that are hidden whole, at a negative `atMs`. Older builds ignore both.
 - A lock also protects a track from edits made through links: if one clip in a group is locked or too short to split, the whole group is left alone.
 - A moved clip must start at least 100 ms before the end of the output (`END_MARGIN_MS`), so it stays in sight.
 
@@ -117,7 +119,7 @@ Rules for changing it:
 
 - At each moment the highest video track with a clip there shows, filling the box. Where there is none, the picture is a gap. `flattenPicture` turns the video tracks into one sequence ending with the last video clip, and both the preview and the export use it.
 - Flattening can produce pieces shorter than any edit allows, down to less than a frame.
-- A zoom shows only on the first piece that holds it (`zoomOwners`), so an edit that would move it to an earlier piece is refused. A cue shows in every Video 1 clip that plays its time.
+- A zoom shows only on the first piece that holds it (`zoomOwners`), eased within that piece (`zoomsWithin`) in both the preview and the export, so an edit that would move it to an earlier piece, or over the hidden part of another zoom, is refused. A cue shows in every Video 1 clip that plays its time.
 
 ## Preview playback
 
@@ -130,6 +132,7 @@ Rules for changing it:
 
 - The zoom is kept as pixels a second (`TimelineScale`; null fits the timeline), not as a multiple of fit. A drag that changes the timeline's length then leaves everything under the pointer in place. Only a zoom the user chooses is anchored, to the pointer or the playhead.
 - While a pointer is held, `.timeline-hold` keeps the scroller at its width from the press, and following the playhead waits. Otherwise the browser would pull the scroll offset back from under the pointer.
+- A press on the timeline first takes the focus from whatever has it. The rows prevent the browser's own focus change, so without this a caption field would be removed before its blur saves it, and the last button clicked would keep `Space`.
 - The wheel listener is not passive, because it must stop the page from zooming. It takes one step per 100 px, so a trackpad's stream of small deltas does not run to the limit.
 - Rows measure their own box to find a time, so they work at any zoom. Anything inside `.timeline-scroll` that must stay on screen needs `position: sticky; left: 12px`, the scroller's padding (`SIDE_PAD`). `var(--timeline-view)` is the visible track's width.
 - Rows that draw only what is visible use the `track` range from `onViewChange`, which allows for the side padding.
@@ -168,9 +171,11 @@ Points to preserve:
 
 - The frame rate is the pointer sidecar's, then the MP4's own as ffmpeg reports it (an earlier export has no sidecar), then 30.
 - Frames are counted by rounding the cumulative boundaries (`frames_until`), never each clip's length, so many short pieces do not push the picture out of step with the sound and captions. A piece shorter than a frame shows only if a frame time falls inside it.
-- Decoding keeps the frames before the cut (`-noaccurate_seek`), so the filter can sample the one already on screen in a slow recording. Media lengths are saved to the nearest millisecond, so a missing last frame is retried within that rounding. Any other missing frame, or a decoding error, fails the export.
+- Decoding keeps the frames before the cut (`-noaccurate_seek`), so the filter can sample the one already on screen in a slow recording. The last frame is held (`tpad`) for as long as the clip runs, because a clip's length is the recording's longest track and the sound often outlasts the picture. A stretch with no frame at all, or a decoding error, fails the export.
+- `add_sound` decodes each clip's sound with its own ffmpeg, started when its place in the output is reached, mixes them in Rust and pipes the mix into the one that adds it. One command for all of them opened the recording once a clip, decoded each from the start, and outgrew Windows' command line. Each decoder seeks to a second before its cut and trims the rest (`SEEK_MARGIN_MS`), which gives the same samples as decoding from the start.
 - Each clip's sound is padded and cut to exactly the clip's length, or later clips would play early. The mux does not use `-shortest`, which could drop a last frame that starts before the cut.
-- When the plan has `audio`, each audio clip is delayed to its place and mixed over silence. Without it, each clip's own sound is joined in order. Mixes are not normalised, so each sound keeps its level.
+- When the plan has `audio`, each audio clip is mixed over silence at its place. Without it, each clip's own sound follows the one before. Mixes are not normalised, so each sound keeps its level.
+- `MUX_TIMEOUT` limits how long adding the sound may go without progress, then how long the finished file may take to close.
 - Overlay PNGs are checked from their headers and decoded only while they show, so a long export with many captions does not hold them all in memory. Overlays are general: anything drawn over the finished frame for a time can use them.
 - One export runs per window and per recording. Cancelling sets a flag that is checked between frames and while ffmpeg probes, finishes and muxes. Any failure removes the unfinished files.
 

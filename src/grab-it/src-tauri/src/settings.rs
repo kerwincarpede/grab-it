@@ -2,13 +2,15 @@ use std::{
     collections::BTreeMap,
     fmt, fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     hotkeys::Hotkeys,
-    keychain::{KeyStore, OsKeyStore},
+    keychain::{KeyStore, KeyStoreError, OsKeyStore},
 };
 
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -46,6 +48,7 @@ where
 #[serde(rename_all = "camelCase")]
 pub enum ApiKeyStorage {
     Keychain,
+    Locked,
     #[default]
     SettingsFile,
 }
@@ -924,7 +927,8 @@ impl StoredHotkeys {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or(default)
         };
-        Hotkeys {
+        let fallback = defaults.clone();
+        let stored = Hotkeys {
             all_in_one: pick(self.all_in_one, defaults.all_in_one),
             region: pick(self.region, defaults.region),
             window: pick(self.window, defaults.window),
@@ -937,7 +941,8 @@ impl StoredHotkeys {
                 .scroll
                 .map(|value| value.trim().to_owned())
                 .unwrap_or(defaults.scroll),
-        }
+        };
+        stored.without_erase_keys(&fallback)
     }
 }
 
@@ -1129,7 +1134,7 @@ impl<'a> SettingsOnDisk<'a> {
                 codex_model,
                 api_key: match api_key_storage {
                     ApiKeyStorage::Keychain => None,
-                    ApiKeyStorage::SettingsFile => api_key.as_deref(),
+                    ApiKeyStorage::Locked | ApiKeyStorage::SettingsFile => api_key.as_deref(),
                 },
                 new_captures_only: *new_captures_only,
                 tidy_text: *tidy_text,
@@ -1182,8 +1187,20 @@ pub struct SettingsStore {
     path: PathBuf,
     current: Settings,
     first_run: bool,
-    keys: Box<dyn KeyStore>,
+    keys: Arc<dyn KeyStore>,
     keychain_worked: bool,
+    key_missed_at: Option<Instant>,
+}
+
+pub struct UnreadKey {
+    keys: Arc<dyn KeyStore>,
+    account: String,
+}
+
+impl UnreadKey {
+    pub fn read(&self) -> Result<Option<String>, KeyStoreError> {
+        self.keys.get(&self.account)
+    }
 }
 
 fn key_account(ai: &AiSettings, slot: Option<bool>) -> String {
@@ -1216,8 +1233,9 @@ impl SettingsStore {
             path,
             current,
             first_run,
-            keys,
+            keys: Arc::from(keys),
             keychain_worked: false,
+            key_missed_at: None,
         };
         store.load_api_key();
         store
@@ -1231,8 +1249,18 @@ impl SettingsStore {
                 stored
             }
             Err(err) => {
-                eprintln!("Grab-it: keeping the API key in settings.json, no keychain: {err}");
-                self.current.preferences.ai.api_key_storage = ApiKeyStorage::SettingsFile;
+                eprintln!("Grab-it: could not read the API key from the keychain: {err}");
+                let ai = &mut self.current.preferences.ai;
+                let in_file = ai
+                    .api_key
+                    .as_deref()
+                    .is_some_and(|key| !key.trim().is_empty());
+                ai.api_key_storage = if err.locked && !in_file {
+                    ApiKeyStorage::Locked
+                } else {
+                    ApiKeyStorage::SettingsFile
+                };
+                self.key_missed_at = (!in_file).then(Instant::now);
                 return;
             }
         };
@@ -1258,6 +1286,42 @@ impl SettingsStore {
         self.current.preferences.ai.api_key_storage = ApiKeyStorage::Keychain;
         if let Err(err) = save(&self.path, &self.current) {
             eprintln!("Grab-it: could not remove the API key from settings.json: {err}");
+        }
+    }
+
+    pub fn unread_key(&self, after: Duration) -> Option<UnreadKey> {
+        self.key_missed_at
+            .filter(|missed| missed.elapsed() >= after)
+            .map(|_| UnreadKey {
+                keys: self.keys.clone(),
+                account: key_account(&self.current.preferences.ai, self.current.ai_key_slot),
+            })
+    }
+
+    pub fn key_read(
+        &mut self,
+        unread: &UnreadKey,
+        read: Result<Option<String>, KeyStoreError>,
+    ) -> bool {
+        let account = key_account(&self.current.preferences.ai, self.current.ai_key_slot);
+        if self.key_missed_at.is_none() || account != unread.account {
+            return false;
+        }
+        match read {
+            Ok(key) => {
+                self.keychain_worked = true;
+                self.key_missed_at = None;
+                self.current.preferences.ai.api_key = key;
+                self.current.preferences.ai.api_key_storage = ApiKeyStorage::Keychain;
+                true
+            }
+            Err(err) => {
+                self.key_missed_at = Some(Instant::now());
+                if err.locked {
+                    self.current.preferences.ai.api_key_storage = ApiKeyStorage::Locked;
+                }
+                false
+            }
         }
     }
 
@@ -1374,6 +1438,7 @@ impl SettingsStore {
             if key_account(&next.preferences.ai, next.ai_key_slot) != old_account {
                 let _ = self.keys.delete(&old_account);
             }
+            self.key_missed_at = None;
         } else {
             save(&self.path, &next)?;
         }
@@ -1611,6 +1676,9 @@ impl SettingsStore {
 
     pub fn set_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<Settings, SettingsError> {
         let hotkeys = hotkeys.validated().map_err(SettingsError::Invalid)?;
+        hotkeys
+            .refuse_new_typing_keys(&self.current.hotkeys)
+            .map_err(SettingsError::Invalid)?;
         let next = Settings {
             hotkeys,
             ..self.current.clone()
@@ -1791,6 +1859,37 @@ mod tests {
         );
         let reopened = open_store(path, defaults(&dir));
         assert!(reopened.get().scroll_by_hand);
+    }
+
+    #[test]
+    fn a_hotkey_saved_as_an_erase_key_is_cleared_and_the_rest_still_loads() {
+        let dir = TempDir::new().unwrap();
+        let load_hotkeys = |hotkeys: serde_json::Value| {
+            let path = settings_path(&dir);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let stored = serde_json::json!({ "hotkeys": hotkeys, "copyToClipboard": false });
+            fs::write(&path, stored.to_string()).unwrap();
+            let settings = load(&path, defaults(&dir)).unwrap();
+            assert!(!settings.preferences.copy_to_clipboard);
+            settings.hotkeys
+        };
+        let hotkeys = load_hotkeys(serde_json::json!({
+            "scroll": "Backspace",
+            "window": "Delete",
+            "region": "Ctrl+Backspace",
+            "screen": "S",
+        }));
+        assert_eq!(hotkeys.scroll, "");
+        assert_eq!(hotkeys.window, Hotkeys::default().window);
+        assert_eq!(hotkeys.region, "Ctrl+Backspace");
+        assert_eq!(hotkeys.screen, "S");
+
+        let taken = load_hotkeys(serde_json::json!({
+            "window": "Backspace",
+            "region": Hotkeys::default().window,
+        }));
+        assert_eq!(taken.region, Hotkeys::default().window);
+        assert_eq!(taken.window, "Backspace");
     }
 
     #[test]
@@ -3456,6 +3555,49 @@ mod tests {
         assert_eq!(ai_on_disk(&path).get("apiKey"), None);
         let again = SettingsStore::open_with_keys(path.clone(), defaults(&dir), Box::new(keys));
         assert_eq!(again.get().preferences.ai.api_key, None);
+    }
+
+    #[test]
+    fn a_key_missed_while_the_keychain_was_locked_is_read_once_it_opens() {
+        let dir = TempDir::new().unwrap();
+        let path = settings_path(&dir);
+        let keys = MemoryKeyStore::locked_with_key("sk-1");
+        let mut store = SettingsStore::open_with_keys(path, defaults(&dir), Box::new(keys.clone()));
+        let ai = |store: &SettingsStore| store.get().preferences.ai.clone();
+        assert_eq!(ai(&store).api_key, None);
+        assert_eq!(ai(&store).api_key_storage, ApiKeyStorage::Locked);
+        assert!(store.unread_key(Duration::from_secs(60)).is_none());
+
+        let unread = store.unread_key(Duration::ZERO).unwrap();
+        assert!(!store.key_read(&unread, unread.read()));
+        assert_eq!(ai(&store).api_key_storage, ApiKeyStorage::Locked);
+
+        keys.set_broken(false);
+        assert!(store.key_read(&unread, unread.read()));
+        assert_eq!(ai(&store).api_key.as_deref(), Some("sk-1"));
+        assert_eq!(ai(&store).api_key_storage, ApiKeyStorage::Keychain);
+        assert!(store.unread_key(Duration::ZERO).is_none());
+        assert_eq!(keys.stored().as_deref(), Some("sk-1"));
+    }
+
+    #[test]
+    fn a_late_answer_never_replaces_a_key_typed_meanwhile() {
+        let dir = TempDir::new().unwrap();
+        let keys = MemoryKeyStore::locked_with_key("sk-old");
+        let mut store = SettingsStore::open_with_keys(
+            settings_path(&dir),
+            defaults(&dir),
+            Box::new(keys.clone()),
+        );
+        let unread = store.unread_key(Duration::ZERO).unwrap();
+        keys.set_broken(false);
+        let read = unread.read();
+        store.set_preferences(with_key(Some("sk-new"))).unwrap();
+        assert!(!store.key_read(&unread, read));
+        assert_eq!(
+            store.get().preferences.ai.api_key.as_deref(),
+            Some("sk-new")
+        );
     }
 
     #[test]

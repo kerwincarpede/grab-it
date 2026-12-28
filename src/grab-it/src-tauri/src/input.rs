@@ -5,7 +5,10 @@ use std::{
 
 use rdev::{Button, EventType, Key};
 
+use crate::keyboard_layout::{self, Legend, Lookup};
+
 const START_TIMEOUT: Duration = Duration::from_millis(300);
+const ALT_GR_CONTROL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputEvent {
@@ -31,6 +34,7 @@ enum Modifier {
     Meta,
     Control,
     Alt,
+    AltGr,
     Shift,
 }
 
@@ -40,9 +44,10 @@ const MAC_ORDER: [Modifier; 4] = [
     Modifier::Alt,
     Modifier::Shift,
 ];
-const WORDS_ORDER: [Modifier; 4] = [
+const WORDS_ORDER: [Modifier; 5] = [
     Modifier::Control,
     Modifier::Alt,
+    Modifier::AltGr,
     Modifier::Shift,
     Modifier::Meta,
 ];
@@ -58,11 +63,13 @@ fn modifier(key: Key) -> Option<Modifier> {
 }
 
 impl KeyStyle {
+    const WINDOWS: Self = Self::Words { logo: "Win" };
+
     pub fn current() -> Self {
         if cfg!(target_os = "macos") {
             Self::Mac
         } else if cfg!(target_os = "windows") {
-            Self::Words { logo: "Win" }
+            Self::WINDOWS
         } else {
             Self::Words { logo: "Super" }
         }
@@ -72,11 +79,12 @@ impl KeyStyle {
         match (self, modifier) {
             (Self::Mac, Modifier::Meta) => "⌘",
             (Self::Mac, Modifier::Control) => "⌃",
-            (Self::Mac, Modifier::Alt) => "⌥",
+            (Self::Mac, Modifier::Alt | Modifier::AltGr) => "⌥",
             (Self::Mac, Modifier::Shift) => "⇧",
             (Self::Words { logo }, Modifier::Meta) => logo,
             (Self::Words { .. }, Modifier::Control) => "Ctrl",
             (Self::Words { .. }, Modifier::Alt) => "Alt",
+            (Self::Words { .. }, Modifier::AltGr) => "AltGr",
             (Self::Words { .. }, Modifier::Shift) => "Shift",
         }
     }
@@ -183,11 +191,15 @@ impl KeyStyle {
         })
     }
 
-    fn label(self, held: &Held, key: Key) -> Option<String> {
-        let name = self.key_name(key)?;
-        let order = match self {
-            Self::Mac => MAC_ORDER,
-            Self::Words { .. } => WORDS_ORDER,
+    fn label(self, held: &Held, key: Key, legend: Option<Legend>) -> Option<String> {
+        let printed = legend.and_then(printed);
+        let name = match &printed {
+            Some(printed) => printed.as_str(),
+            None => self.key_name(key)?,
+        };
+        let order: &[Modifier] = match self {
+            Self::Mac => &MAC_ORDER,
+            Self::Words { .. } => &WORDS_ORDER,
         };
         let mut parts: Vec<&str> = order
             .iter()
@@ -199,22 +211,58 @@ impl KeyStyle {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Held(Vec<Key>);
+fn printed(legend: Legend) -> Option<String> {
+    let Legend::Character(character) = legend else {
+        return None;
+    };
+    let mut upper = character.to_uppercase();
+    let capital = upper.next().filter(|_| upper.next().is_none());
+    capital
+        .into_iter()
+        .chain([character])
+        .find(|c| !c.is_whitespace() && crate::frame_overlays::can_draw(*c))
+        .map(String::from)
+}
+
+#[derive(Debug, Clone, Default)]
+struct Held {
+    keys: Vec<Key>,
+    alt_gr: bool,
+    control_at: Option<Instant>,
+}
 
 impl Held {
-    fn press(&mut self, key: Key) {
-        if !self.0.contains(&key) {
-            self.0.push(key);
+    fn press(&mut self, key: Key, at: Instant, style: KeyStyle, legend: Option<Legend>) {
+        if key == Key::ControlLeft {
+            self.control_at = Some(at);
+        }
+        if key == Key::AltGr {
+            let sent_with_control = style == KeyStyle::WINDOWS
+                && self
+                    .control_at
+                    .is_some_and(|control| at.duration_since(control) < ALT_GR_CONTROL);
+            if sent_with_control {
+                self.release(Key::ControlLeft);
+            }
+            self.alt_gr = sent_with_control || legend == Some(Legend::AltGr);
+        }
+        if !self.keys.contains(&key) {
+            self.keys.push(key);
         }
     }
 
     fn release(&mut self, key: Key) {
-        self.0.retain(|held| *held != key);
+        self.keys.retain(|held| *held != key);
     }
 
     fn is_down(&self, wanted: Modifier) -> bool {
-        self.0.iter().any(|key| modifier(*key) == Some(wanted))
+        self.keys.iter().any(|key| {
+            let held = match key {
+                Key::AltGr if self.alt_gr => Some(Modifier::AltGr),
+                key => modifier(*key),
+            };
+            held == Some(wanted)
+        })
     }
 }
 
@@ -223,17 +271,19 @@ pub struct Collector {
     clicks: bool,
     keys: bool,
     style: KeyStyle,
+    legend: Lookup,
     held: Held,
     pointer: Option<(f64, f64)>,
     events: Vec<InputEvent>,
 }
 
 impl Collector {
-    pub fn new(clicks: bool, keys: bool, style: KeyStyle) -> Self {
+    pub fn new(clicks: bool, keys: bool, style: KeyStyle, legend: Lookup) -> Self {
         Self {
             clicks,
             keys,
             style,
+            legend,
             held: Held::default(),
             pointer: None,
             events: Vec::new(),
@@ -252,10 +302,15 @@ impl Collector {
                 });
             }
             EventType::MouseMove { x, y } => self.pointer = Some((x, y)),
-            EventType::KeyPress(key) if modifier(key).is_some() => self.held.press(key),
+            EventType::KeyPress(key) if modifier(key).is_some() => {
+                let legend = (key == Key::AltGr && self.keys)
+                    .then(|| (self.legend)(key))
+                    .flatten();
+                self.held.press(key, at, self.style, legend);
+            }
             EventType::KeyRelease(key) if modifier(key).is_some() => self.held.release(key),
             EventType::KeyPress(key) if self.keys && !secure_input => {
-                if let Some(label) = self.style.label(&self.held, key) {
+                if let Some(label) = self.style.label(&self.held, key, (self.legend)(key)) {
                     self.events.push(InputEvent {
                         at,
                         kind: InputKind::Keys(label),
@@ -300,8 +355,26 @@ pub struct Capture(());
 impl Capture {
     pub fn start(clicks: bool, keys: bool) -> Result<Self, String> {
         listen()?;
-        *lock(&SINK) = Some(Collector::new(clicks, keys, KeyStyle::current()));
+        if keys {
+            keyboard_layout::refresh();
+        }
+        *lock(&SINK) = Some(Collector::new(
+            clicks,
+            keys,
+            KeyStyle::current(),
+            keyboard_layout::legend,
+        ));
         Ok(Self(()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_events(events: &[EventType]) -> Self {
+        let mut collector = Collector::new(true, true, KeyStyle::current(), |_| None);
+        for event in events {
+            collector.add(event, Instant::now(), false);
+        }
+        *lock(&SINK) = Some(collector);
+        Self(())
     }
 
     pub fn take(&self) -> Vec<InputEvent> {
@@ -342,6 +415,9 @@ fn listen() -> Result<(), String> {
                     let secure =
                         matches!(event.event_type, EventType::KeyPress(_)) && secure_input();
                     collector.add(&event.event_type, at, secure);
+                    if collector.keys && matches!(event.event_type, EventType::KeyRelease(_)) {
+                        keyboard_layout::refresh();
+                    }
                 }
             });
             *lock(&LISTENING) = false;
@@ -365,6 +441,10 @@ mod tests {
     use super::*;
 
     const WORDS: KeyStyle = KeyStyle::Words { logo: "Super" };
+
+    fn us(_: Key) -> Option<Legend> {
+        None
+    }
 
     fn labels(collector: &mut Collector) -> Vec<String> {
         collector
@@ -390,11 +470,11 @@ mod tests {
     #[test]
     fn shortcuts_are_written_as_symbols_on_macos_and_words_elsewhere() {
         let shortcut = [Key::MetaLeft, Key::ShiftLeft, Key::Num4];
-        let mut mac = Collector::new(false, true, KeyStyle::Mac);
+        let mut mac = Collector::new(false, true, KeyStyle::Mac, us);
         press(&mut mac, &shortcut, false);
         assert_eq!(labels(&mut mac), ["⌘ ⇧ 4"]);
 
-        let mut linux = Collector::new(false, true, WORDS);
+        let mut linux = Collector::new(false, true, WORDS, us);
         press(
             &mut linux,
             &[Key::ControlLeft, Key::ShiftRight, Key::Num4],
@@ -403,13 +483,63 @@ mod tests {
         press(&mut linux, &shortcut, false);
         assert_eq!(labels(&mut linux), ["Ctrl Shift 4", "Shift Super 4"]);
 
-        let mut windows = Collector::new(false, true, KeyStyle::Words { logo: "Win" });
+        let mut windows = Collector::new(false, true, KeyStyle::Words { logo: "Win" }, us);
         press(
             &mut windows,
             &[Key::MetaRight, Key::ShiftLeft, Key::KeyS],
             false,
         );
         assert_eq!(labels(&mut windows), ["Shift Win S"]);
+    }
+
+    #[test]
+    fn keys_are_named_as_the_keyboard_layout_has_them() {
+        let french: Lookup = |key| {
+            Some(match key {
+                Key::KeyW => Legend::Character('z'),
+                Key::SemiColon => Legend::Character('m'),
+                Key::Num2 => return None,
+                Key::Quote => Legend::Character('ù'),
+                Key::BackSlash => Legend::Character('ß'),
+                Key::KeyQ => Legend::Character('й'),
+                Key::AltGr => Legend::AltGr,
+                _ => return None,
+            })
+        };
+        let mut collector = Collector::new(false, true, WORDS, french);
+        press(&mut collector, &[Key::ControlLeft, Key::KeyW], false);
+        for key in [
+            Key::SemiColon,
+            Key::Num2,
+            Key::Quote,
+            Key::BackSlash,
+            Key::KeyQ,
+        ] {
+            press(&mut collector, &[key], false);
+        }
+        press(&mut collector, &[Key::AltGr, Key::Num2], false);
+        assert_eq!(
+            labels(&mut collector),
+            ["Ctrl Z", "M", "2", "Ù", "ß", "Q", "AltGr 2"]
+        );
+    }
+
+    #[test]
+    fn the_control_windows_sends_with_alt_gr_is_not_shown() {
+        let mut collector = Collector::new(false, true, KeyStyle::Words { logo: "Win" }, us);
+        let start = Instant::now();
+        let alt_gr = [Key::ControlLeft, Key::AltGr, Key::KeyQ];
+        for key in alt_gr {
+            collector.add(&EventType::KeyPress(key), start, false);
+        }
+        for key in alt_gr {
+            collector.add(&EventType::KeyRelease(key), start, false);
+        }
+        for (key, after) in [(Key::ControlLeft, 0), (Key::AltGr, 200), (Key::KeyQ, 300)] {
+            let at = start + Duration::from_millis(1000 + after);
+            collector.add(&EventType::KeyPress(key), at, false);
+        }
+        assert_eq!(labels(&mut collector), ["AltGr Q", "Ctrl Alt Q"]);
     }
 
     #[test]
@@ -421,10 +551,10 @@ mod tests {
             Key::MetaLeft,
             Key::Return,
         ];
-        let mut mac = Collector::new(false, true, KeyStyle::Mac);
+        let mut mac = Collector::new(false, true, KeyStyle::Mac, us);
         press(&mut mac, &all, false);
         assert_eq!(labels(&mut mac), ["⌘ ⌃ ⌥ ⇧ ↩"]);
-        let mut words = Collector::new(false, true, WORDS);
+        let mut words = Collector::new(false, true, WORDS, us);
         press(&mut words, &all, false);
         assert_eq!(labels(&mut words), ["Ctrl Alt Shift Super Enter"]);
     }
@@ -446,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_modifier_alone_shows_nothing_and_released_ones_drop_out() {
-        let mut collector = Collector::new(false, true, WORDS);
+        let mut collector = Collector::new(false, true, WORDS, us);
         press(&mut collector, &[Key::ControlLeft], false);
         assert!(labels(&mut collector).is_empty());
         press(&mut collector, &[Key::ControlLeft, Key::KeyC], false);
@@ -462,7 +592,7 @@ mod tests {
 
     #[test]
     fn keys_typed_under_secure_input_are_left_out() {
-        let mut collector = Collector::new(true, true, KeyStyle::Mac);
+        let mut collector = Collector::new(true, true, KeyStyle::Mac, us);
         press(&mut collector, &[Key::KeyH, Key::KeyI], false);
         let at = Instant::now();
         collector.add(&EventType::KeyPress(Key::ShiftLeft), at, true);
@@ -486,7 +616,7 @@ mod tests {
     #[test]
     fn only_what_was_asked_for_is_collected() {
         let at = Instant::now();
-        let mut clicks = Collector::new(true, false, WORDS);
+        let mut clicks = Collector::new(true, false, WORDS, us);
         clicks.add(&EventType::KeyPress(Key::KeyA), at, false);
         clicks.add(&EventType::ButtonPress(Button::Right), at, false);
         clicks.add(&EventType::ButtonRelease(Button::Right), at, false);
@@ -510,7 +640,7 @@ mod tests {
         );
         assert!(clicks.take().is_empty());
 
-        let mut keys = Collector::new(false, true, WORDS);
+        let mut keys = Collector::new(false, true, WORDS, us);
         keys.add(&EventType::ButtonPress(Button::Left), at, false);
         keys.add(&EventType::KeyPress(Key::KeyA), at, false);
         assert_eq!(labels(&mut keys), ["A"]);
@@ -519,14 +649,14 @@ mod tests {
     #[test]
     fn a_click_is_placed_where_the_pointer_last_moved() {
         let at = Instant::now();
-        let mut clicks = Collector::new(true, false, WORDS);
+        let mut clicks = Collector::new(true, false, WORDS, us);
         clicks.add(&EventType::ButtonPress(Button::Left), at, false);
         clicks.add(&EventType::MouseMove { x: 10.0, y: 20.0 }, at, false);
         clicks.add(&EventType::MouseMove { x: 15.5, y: 30.0 }, at, false);
         clicks.add(&EventType::ButtonPress(Button::Left), at, false);
         let positions: Vec<_> = clicks.take().into_iter().map(|e| e.position).collect();
         assert_eq!(positions, [None, Some((15.5, 30.0))]);
-        let mut keys = Collector::new(false, true, WORDS);
+        let mut keys = Collector::new(false, true, WORDS, us);
         keys.add(&EventType::MouseMove { x: 1.0, y: 1.0 }, at, false);
         assert_eq!(keys.pointer, Some((1.0, 1.0)));
     }

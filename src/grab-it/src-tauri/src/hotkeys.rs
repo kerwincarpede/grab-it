@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{
-    Code, GlobalShortcut, GlobalShortcutExt, Shortcut, ShortcutState,
+    Code, GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
 };
 
 use crate::rt::{AppHandle, TauriPlugin};
@@ -93,7 +93,97 @@ impl Default for Hotkeys {
     }
 }
 
+fn works_everywhere(shortcut: &Shortcut) -> bool {
+    let function_key = matches!(
+        shortcut.key,
+        Code::F1
+            | Code::F2
+            | Code::F3
+            | Code::F4
+            | Code::F5
+            | Code::F6
+            | Code::F7
+            | Code::F8
+            | Code::F9
+            | Code::F10
+            | Code::F11
+            | Code::F12
+            | Code::F13
+            | Code::F14
+            | Code::F15
+            | Code::F16
+            | Code::F17
+            | Code::F18
+            | Code::F19
+            | Code::F20
+            | Code::F21
+            | Code::F22
+            | Code::F23
+            | Code::F24
+    );
+    function_key
+        || shortcut.key == Code::PrintScreen
+        || shortcut
+            .mods
+            .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+}
+
+fn is_erase_key(accelerator: &str) -> bool {
+    Shortcut::from_str(accelerator).is_ok_and(|shortcut| {
+        shortcut.mods.is_empty() && matches!(shortcut.key, Code::Backspace | Code::Delete)
+    })
+}
+
 impl Hotkeys {
+    pub fn refuse_new_typing_keys(&self, saved: &Hotkeys) -> Result<(), String> {
+        for ((_, name, accelerator), (_, _, before)) in
+            self.entries().into_iter().zip(saved.entries())
+        {
+            if accelerator == before {
+                continue;
+            }
+            if Shortcut::from_str(accelerator).is_ok_and(|shortcut| !works_everywhere(&shortcut)) {
+                let modifiers = if cfg!(target_os = "macos") {
+                    "⌘, ⌥ or ⌃"
+                } else {
+                    "Ctrl, Alt or Super"
+                };
+                return Err(format!(
+                    "`{accelerator}` would stop working in every other app. Add {modifiers} to the {name} hotkey."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn without_erase_keys(mut self, defaults: &Hotkeys) -> Hotkeys {
+        let taken: Vec<Shortcut> = self
+            .entries()
+            .iter()
+            .filter_map(|(_, _, accelerator)| Shortcut::from_str(accelerator).ok())
+            .collect();
+        let free = |accelerator: &str| {
+            accelerator.is_empty()
+                || Shortcut::from_str(accelerator).is_ok_and(|shortcut| !taken.contains(&shortcut))
+        };
+        for (current, default) in [
+            (&mut self.all_in_one, &defaults.all_in_one),
+            (&mut self.region, &defaults.region),
+            (&mut self.window, &defaults.window),
+            (&mut self.screen, &defaults.screen),
+            (&mut self.text, &defaults.text),
+            (&mut self.colour, &defaults.colour),
+            (&mut self.library, &defaults.library),
+            (&mut self.steps, &defaults.steps),
+            (&mut self.scroll, &defaults.scroll),
+        ] {
+            if is_erase_key(current) && free(default) {
+                current.clone_from(default);
+            }
+        }
+        self
+    }
+
     pub fn entries(&self) -> [(HotkeyAction, &'static str, &str); 9] {
         use HotkeyAction::{Capture, Library};
         [
@@ -156,6 +246,7 @@ impl Hotkeys {
 pub struct HotkeyState {
     bound: Mutex<Vec<(Shortcut, HotkeyAction)>>,
     labels: Mutex<BindingLabels>,
+    problems: Mutex<Vec<String>>,
     paused: AtomicBool,
     escape: AtomicBool,
 }
@@ -163,6 +254,10 @@ pub struct HotkeyState {
 impl HotkeyState {
     fn bound(&self) -> std::sync::MutexGuard<'_, Vec<(Shortcut, HotkeyAction)>> {
         self.bound.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn problems(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.problems.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -222,6 +317,12 @@ pub fn effective_hotkeys(state: State<'_, HotkeyState>) -> BindingLabels {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn hotkey_problems(state: State<'_, HotkeyState>) -> Vec<String> {
+    state.problems().clone()
 }
 
 fn binding_labels(bindings: Vec<(HotkeyAction, String)>) -> BindingLabels {
@@ -448,10 +549,22 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     }
     if let Some(state) = app.try_state::<HotkeyState>() {
         *state.bound() = bound;
+        *state.problems() = with_advice(&problems);
     }
     publish_labels(app, labels);
     restore_escape(app);
     problems
+}
+
+fn with_advice(problems: &[String]) -> Vec<String> {
+    let mut shown = problems.to_vec();
+    if !shown.is_empty() {
+        shown.push(
+            "Another app may hold the keys. Close it and press Save hotkeys to try again, or pick other keys."
+                .into(),
+        );
+    }
+    shown
 }
 
 pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
@@ -469,6 +582,11 @@ pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
             if let Err(err) = crate::portal::run_global_shortcuts(hotkeys, on_press, on_bound).await
             {
                 eprintln!("Grab-it: {err}. Use the tray menu to capture.");
+                if let Some(state) = handle.try_state::<HotkeyState>() {
+                    *state.problems() = vec![format!(
+                        "Your desktop did not take Grab-it's hotkeys, so use the tray menu to capture. ({err})"
+                    )];
+                }
             }
             publish_labels(&handle, Vec::new());
         });
@@ -560,6 +678,62 @@ mod tests {
         old.as_object_mut().unwrap().remove("scroll");
         let loaded: Hotkeys = serde_json::from_value(old).unwrap();
         assert_eq!(loaded.scroll, "");
+    }
+
+    #[test]
+    fn a_new_hotkey_needs_a_modifier_unless_nobody_types_with_the_key() {
+        let saved = Hotkeys::default();
+        let with = |region: &str| Hotkeys {
+            region: region.into(),
+            ..saved.clone()
+        };
+        for refused in [
+            "S",
+            "Shift+S",
+            "Enter",
+            "Space",
+            "Backspace",
+            "Shift+Delete",
+            "Up",
+        ] {
+            let message = with(refused).refuse_new_typing_keys(&saved).unwrap_err();
+            assert!(
+                message.contains(refused) && message.contains("Region"),
+                "{message}"
+            );
+        }
+        for kept in [
+            "PrintScreen",
+            "Shift+PrintScreen",
+            "F9",
+            "Shift+F24",
+            "Ctrl+S",
+            "Alt+Up",
+            "Super+2",
+        ] {
+            assert_eq!(with(kept).refuse_new_typing_keys(&saved), Ok(()), "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_saved_typing_key_does_not_stop_other_hotkeys_changing() {
+        let saved = Hotkeys {
+            scroll: "S".into(),
+            ..Hotkeys::default()
+        };
+        let next = Hotkeys {
+            region: "Ctrl+Shift+R".into(),
+            ..saved.clone()
+        };
+        assert_eq!(next.refuse_new_typing_keys(&saved), Ok(()));
+    }
+
+    #[test]
+    fn problems_come_with_what_to_do_about_them() {
+        assert!(with_advice(&[]).is_empty());
+        let shown = with_advice(&["Region is taken".into()]);
+        assert_eq!(shown[0], "Region is taken");
+        assert!(shown[1].contains("press Save hotkeys to try again"));
     }
 
     #[test]

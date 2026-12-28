@@ -23,12 +23,13 @@ use crate::{
     audio::{self, Gap, Input, Sound},
     capture::{self, Rect},
     commands::{SettingsState, lock},
-    ffmpeg::{self, Video, VideoSpec},
+    ffmpeg::{self, FileProgress, FileState, Video, VideoSpec},
     frame_overlays::Overlays,
     frames::{self, FrameSource, Grabbed, NativeGrab},
     media::SaveDestination,
     pixel_format::FrameConverter,
     quick::{self, QuickItem},
+    recording_editor::RecordingEditorState,
     screen::MonitorInfo,
     settings::{RecordingFormat, RecordingSettings},
 };
@@ -39,7 +40,9 @@ const GIF_FPS: u32 = 10;
 pub const CURSOR_SUFFIX: &str = ".cursor.json";
 pub const SOUND_SUFFIX: &str = ".sound.m4a";
 const SETTLE_DELAY: Duration = Duration::from_millis(200);
-const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const STOP_PATIENCE: Duration = Duration::from_secs(5 * 60);
+const STOP_POLL: Duration = Duration::from_millis(500);
+pub(crate) const CLOSING: &str = "Grab-it is about to close.";
 pub const MAX_DURATION: Duration = Duration::from_secs(60);
 const MAX_WIDTH: u32 = 1280;
 const QUANTISER_SPEED: i32 = 10;
@@ -56,9 +59,25 @@ pub struct Controls {
     microphone_muted: AtomicBool,
     system_muted: AtomicBool,
     meter: Mutex<Option<audio::Meter>>,
+    ended_early: Mutex<Option<&'static str>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Choices {
+    microphone_muted: bool,
+    system_muted: bool,
+    webcam: bool,
 }
 
 impl Controls {
+    fn with(choices: Choices) -> Self {
+        Self {
+            microphone_muted: AtomicBool::new(choices.microphone_muted),
+            system_muted: AtomicBool::new(choices.system_muted),
+            ..Self::default()
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
@@ -72,6 +91,22 @@ impl Controls {
             Input::Microphone(_) => self.microphone_muted.load(Ordering::SeqCst),
             Input::System => self.system_muted.load(Ordering::SeqCst),
         }
+    }
+
+    fn end_early(&self, why: &'static str, err: &str) {
+        eprintln!("Grab-it: recording ended early: {err}");
+        *self
+            .ended_early
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(why);
+    }
+
+    fn ended_early(&self) -> Option<String> {
+        let why = *self
+            .ended_early
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        why.map(|why| format!("The recording ended early: {why}."))
     }
 
     fn wait_while_paused(&self) -> Duration {
@@ -102,6 +137,7 @@ pub struct BarStatus {
     pub max_seconds: Option<u64>,
     pub format: RecordingFormat,
     pub microphone: Option<bool>,
+    pub microphone_lost: bool,
     pub system: Option<bool>,
     pub webcam: bool,
 }
@@ -165,6 +201,14 @@ impl Session {
         lock_status(&self.status).format
     }
 
+    fn choices(&self) -> Choices {
+        Choices {
+            microphone_muted: self.controls.microphone_muted.load(Ordering::SeqCst),
+            system_muted: self.controls.system_muted.load(Ordering::SeqCst),
+            webcam: self.status().webcam,
+        }
+    }
+
     pub fn request_stop(&self, app: &AppHandle) {
         let counting = self.status().phase == Phase::Countdown;
         if counting {
@@ -221,6 +265,8 @@ fn now_ms() -> u64 {
 #[derive(Default)]
 pub struct RecordState {
     session: Mutex<Option<Arc<Session>>>,
+    latest: Mutex<Option<Arc<Session>>>,
+    closing: AtomicBool,
     generation: AtomicU64,
     generation_changed: Condvar,
 }
@@ -232,11 +278,40 @@ impl RecordState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn lock_latest(&self) -> MutexGuard<'_, Option<Arc<Session>>> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn refuse_new(&self) {
+        let _session = self.lock();
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
+    fn refuse_new_unless_running(&self) -> Option<Arc<Session>> {
+        let session = self.lock();
+        if session.is_none() {
+            self.closing.store(true, Ordering::SeqCst);
+        }
+        session.clone()
+    }
+
+    fn unsaved(&self) -> Option<Arc<Session>> {
+        self.lock_latest()
+            .clone()
+            .filter(|session| session.wait(Duration::ZERO).is_none())
+    }
+
     fn start(&self, session: Arc<Session>) -> Result<(), crate::scroll::StartError> {
         let mut current = self.lock();
         if current.is_some() {
             return Err(crate::scroll::StartError::Busy);
         }
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(crate::scroll::StartError::Failed(CLOSING.to_owned()));
+        }
+        *self.lock_latest() = Some(Arc::clone(&session));
         self.generation.fetch_add(1, Ordering::Release);
         *current = Some(session);
         self.generation_changed.notify_all();
@@ -283,44 +358,50 @@ pub(crate) fn wait_for_playback(app: &AppHandle, ticket: u64, drain: Duration) -
 #[cfg(test)]
 pub(crate) fn mark_test_recording(app: &AppHandle, paused_at: Option<u64>) {
     app.state::<RecordState>()
-        .start(Arc::new(Session {
-            controls: Arc::new(Controls::default()),
-            monitor: MonitorInfo {
-                index: 0,
-                name: "Test".into(),
-                x: 0,
-                y: 0,
-                width: 640,
-                height: 480,
-                scale_factor: 1.0,
-                is_primary: true,
-            },
-            image_size: (640, 480),
-            rect: Rect {
-                x: 0,
-                y: 0,
-                width: 640,
-                height: 480,
-            },
-            recording: RecordingSettings::default(),
-            status: Mutex::new(BarStatus {
-                phase: Phase::Recording,
-                countdown_ends_at: None,
-                started_at: Some(0),
-                paused_ms: 0,
-                paused_at,
-                max_seconds: None,
-                format: RecordingFormat::Gif,
-                microphone: None,
-                system: None,
-                webcam: false,
-            }),
-            path: PathBuf::new(),
-            agent: None,
-            outcome: Mutex::new(None),
-            ended: Condvar::new(),
-        }))
+        .start(Arc::new(test_session(paused_at)))
         .unwrap();
+}
+
+#[cfg(test)]
+fn test_session(paused_at: Option<u64>) -> Session {
+    Session {
+        controls: Arc::new(Controls::default()),
+        monitor: MonitorInfo {
+            index: 0,
+            name: "Test".into(),
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+            scale_factor: 1.0,
+            is_primary: true,
+        },
+        image_size: (640, 480),
+        rect: Rect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+        },
+        recording: RecordingSettings::default(),
+        status: Mutex::new(BarStatus {
+            phase: Phase::Recording,
+            countdown_ends_at: None,
+            started_at: Some(0),
+            paused_ms: 0,
+            paused_at,
+            max_seconds: None,
+            format: RecordingFormat::Gif,
+            microphone: None,
+            microphone_lost: false,
+            system: None,
+            webcam: false,
+        }),
+        path: PathBuf::new(),
+        agent: None,
+        outcome: Mutex::new(None),
+        ended: Condvar::new(),
+    }
 }
 
 pub fn stop(app: &AppHandle) -> bool {
@@ -331,17 +412,75 @@ pub fn stop(app: &AppHandle) -> bool {
     true
 }
 
-pub fn stop_and_wait(app: &AppHandle) {
-    if !stop(app) {
-        return;
-    }
-    let deadline = Instant::now() + STOP_TIMEOUT;
-    while Instant::now() < deadline {
-        if session(app).is_none() {
-            return;
+pub(crate) fn stop_and_wait(app: &AppHandle) -> bool {
+    stop(app);
+    let Some(session) = app
+        .try_state::<RecordState>()
+        .and_then(|state| state.unsaved())
+    else {
+        return true;
+    };
+    let path = session.path();
+    let muxing = capture::sidecar_path(path, ffmpeg::MUXING_SUFFIX);
+    let sound = sound_path(path);
+    let mut progress = FileProgress::new(Instant::now(), STOP_PATIENCE);
+    while session.wait(STOP_POLL).is_none() {
+        if progress.stalled(FileState::of(&[path, &muxing, &sound]), Instant::now()) {
+            eprintln!("Grab-it: gave up waiting for {}", path.display());
+            return false;
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
+    true
+}
+
+pub(crate) fn closing(app: &AppHandle) -> bool {
+    app.try_state::<RecordState>()
+        .is_some_and(|state| state.closing.load(Ordering::SeqCst))
+}
+
+pub(crate) fn stay_open(app: &AppHandle) {
+    if let Some(state) = app.try_state::<RecordState>() {
+        state.closing.store(false, Ordering::SeqCst);
+    }
+}
+
+fn exporting(app: &AppHandle) -> bool {
+    app.try_state::<RecordingEditorState>()
+        .is_some_and(|state| state.exporting())
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn unfinished(app: &AppHandle) -> bool {
+    app.try_state::<RecordState>()
+        .is_some_and(|state| state.unsaved().is_some())
+        || exporting(app)
+}
+
+fn wait_for_exports(app: &AppHandle) {
+    while exporting(app) {
+        std::thread::sleep(STOP_POLL);
+    }
+}
+
+pub(crate) fn finish_before_quitting(app: &AppHandle) {
+    if let Some(state) = app.try_state::<RecordState>() {
+        state.refuse_new();
+    }
+    stop_and_wait(app);
+    wait_for_exports(app);
+}
+
+pub(crate) fn finish_before_update(app: &AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<RecordState>() {
+        while let Some(running) = state.refuse_new_unless_running() {
+            running.wait(STOP_POLL);
+        }
+    }
+    if !stop_and_wait(app) {
+        return Err("a recording is still being saved".to_owned());
+    }
+    wait_for_exports(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -682,10 +821,22 @@ pub fn start_with(
     app_name: Option<String>,
     agent: Option<AgentOptions>,
 ) -> Result<Arc<Session>, crate::scroll::StartError> {
+    start_session(app, monitor, image_size, rect, app_name, agent, None)
+}
+
+fn start_session(
+    app: &AppHandle,
+    monitor: &MonitorInfo,
+    image_size: (u32, u32),
+    rect: Rect,
+    app_name: Option<String>,
+    agent: Option<AgentOptions>,
+    restarted: Option<Choices>,
+) -> Result<Arc<Session>, crate::scroll::StartError> {
     let _gate = crate::scroll::start_lock();
     crate::scroll::ensure_idle(session(app).is_some(), crate::scroll::active(app))?;
     refuse_during_steps(crate::steps::is_running())?;
-    let (destination, recording) = {
+    let (destination, mut recording) = {
         let state = app.state::<SettingsState>();
         let store = lock(&state);
         let settings = store.get();
@@ -698,6 +849,12 @@ pub fn start_with(
             },
         )
     };
+    let choices = restarted.unwrap_or(Choices {
+        microphone_muted: false,
+        system_muted: false,
+        webcam: recording.show_webcam,
+    });
+    recording.show_webcam = choices.webcam;
     let mut fallback = None;
     let output = match recording.format {
         RecordingFormat::Gif => Output::Gif,
@@ -716,7 +873,7 @@ pub fn start_with(
     };
     let path = reserve_recording(&destination, &Local::now(), app_name.as_deref(), format)?;
     let session = Arc::new(Session {
-        controls: Arc::new(Controls::default()),
+        controls: Arc::new(Controls::with(choices)),
         monitor: monitor.clone(),
         image_size,
         rect,
@@ -737,6 +894,7 @@ pub fn start_with(
             },
             format,
             microphone: None,
+            microphone_lost: false,
             system: None,
             webcam: recording.show_webcam,
         }),
@@ -787,8 +945,10 @@ pub fn start_with(
         status.microphone = inputs
             .iter()
             .any(|input| matches!(input, Input::Microphone(_)))
-            .then_some(false);
-        status.system = inputs.contains(&Input::System).then_some(false);
+            .then_some(choices.microphone_muted);
+        status.system = inputs
+            .contains(&Input::System)
+            .then_some(choices.system_muted);
     }
 
     let wants_input = recording.show_clicks || recording.show_keystrokes;
@@ -800,8 +960,8 @@ pub fn start_with(
         );
     }
     if recording.countdown > 0 {
-        let ends = now_ms() + u64::from(recording.countdown) * 1000;
-        lock_status(&session.status).countdown_ends_at = Some(ends);
+        lock_status(&session.status).countdown_ends_at =
+            ends_in(Duration::from_secs(u64::from(recording.countdown)));
     }
     crate::record_bar::show(app, monitor, image_size, rect, &session.status());
     crate::record_frame::show(
@@ -823,16 +983,22 @@ pub fn start_with(
             let session = recorder;
             let controls = Arc::clone(&session.controls);
             let queued_at = Instant::now();
-            let counted = count_down(
-                &controls,
-                Duration::from_secs(u64::from(recording.countdown)),
-            );
+            let countdown = Duration::from_secs(u64::from(recording.countdown));
+            if !countdown.is_zero() {
+                session.update(&handle, |status| {
+                    status.countdown_ends_at = ends_in(countdown)
+                });
+            }
+            let counted = count_down(&controls, countdown);
             let result = if counted {
-                if let Some(remaining) = SETTLE_DELAY.checked_sub(queued_at.elapsed())
-                    && !remaining.is_zero()
-                {
-                    std::thread::sleep(remaining);
-                }
+                let number_gone = (NUMBER_IS_RECORDED && !countdown.is_zero()).then(|| {
+                    session.update(&handle, |status| status.countdown_ends_at = None);
+                    Instant::now()
+                });
+                std::thread::sleep(settle_left(
+                    queued_at.elapsed(),
+                    number_gone.map(|gone| gone.elapsed()),
+                ));
                 session.update(&handle, |status| {
                     status.phase = if controls.stopped() {
                         Phase::Saving
@@ -853,14 +1019,16 @@ pub fn start_with(
                 };
                 let monitor = &session.monitor;
                 let result = match &output {
-                    Output::Gif => frames::open(monitor, rect, GIF_FPS, recording.show_cursor)
-                        .and_then(|mut source| {
-                            record_gif(source.as_mut(), &path, &controls, &mut overlays)
-                        })
-                        .map(|duration| (duration, None)),
+                    Output::Gif => {
+                        frames::open_lasting(monitor, rect, GIF_FPS, recording.show_cursor)
+                            .and_then(|mut source| {
+                                record_gif(source.as_mut(), &path, &controls, &mut overlays)
+                            })
+                            .map(|duration| (duration, None))
+                    }
                     Output::Mp4(ready) => {
-                        frames::open(monitor, rect, recording.fps, recording.show_cursor).and_then(
-                            |mut source| {
+                        frames::open_lasting(monitor, rect, recording.fps, recording.show_cursor)
+                            .and_then(|mut source| {
                                 record_mp4(
                                     source.as_mut(),
                                     &path,
@@ -871,9 +1039,13 @@ pub fn start_with(
                                     refused,
                                     noise_model.as_deref(),
                                     &mut overlays,
+                                    &mut |lost| {
+                                        session.update(&handle, |status| {
+                                            status.microphone_lost = lost;
+                                        });
+                                    },
                                 )
-                            },
-                        )
+                            })
                     }
                 };
                 drop(overlays);
@@ -927,7 +1099,7 @@ pub fn start_with(
                             duration_ms: duration.as_millis() as u64,
                             bytes,
                             format,
-                            fallback: fallback.or(note),
+                            fallback: join_notes(controls.ended_early(), fallback.or(note)),
                         },
                     );
                     Ok(Finished {
@@ -948,13 +1120,14 @@ pub fn start_with(
             };
             session.end(outcome);
             if restart
-                && let Err(err) = start_with(
+                && let Err(err) = start_session(
                     &handle,
                     &session.monitor,
                     session.image_size,
                     session.rect,
                     app_name,
                     session.agent,
+                    Some(session.choices()),
                 )
             {
                 crate::record_bar::close(&handle);
@@ -971,9 +1144,21 @@ pub fn start_with(
         crate::record_frame::close(app);
         *state.lock() = None;
         crate::tray::set_recording(app, false);
-        return Err(format!("could not start recording: {err}").into());
+        let message = format!("could not start recording: {err}");
+        session.end(Err(message.clone()));
+        return Err(message.into());
     }
     Ok(session)
+}
+
+const NUMBER_IS_RECORDED: bool = cfg!(target_os = "linux");
+
+fn ends_in(countdown: Duration) -> Option<u64> {
+    Some(now_ms() + countdown.as_millis() as u64)
+}
+
+fn settle_left(since_queued: Duration, since_number_gone: Option<Duration>) -> Duration {
+    SETTLE_DELAY.saturating_sub(since_number_gone.unwrap_or(since_queued))
 }
 
 fn count_down(controls: &Controls, length: Duration) -> bool {
@@ -994,6 +1179,16 @@ fn remove_recording(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(cursor_path(path));
     let _ = fs::remove_file(sound_path(path));
+}
+
+const AREA_CHANGED: &str = "the recorded area changed size";
+const SCREEN_LOST: &str = "the screen could no longer be recorded";
+
+fn join_notes(ended_early: Option<String>, note: Option<String>) -> Option<String> {
+    match (ended_early, note) {
+        (Some(ended), Some(note)) => Some(format!("{ended} {note}")),
+        (ended, note) => ended.or(note),
+    }
 }
 
 fn no_sound(why: &str) -> String {
@@ -1027,6 +1222,7 @@ fn record_mp4(
     refused: Vec<(&'static str, String)>,
     noise_model: Option<&Path>,
     overlays: &mut Overlays,
+    on_microphone_lost: &mut dyn FnMut(bool),
 ) -> Result<(Duration, Option<String>), String> {
     let mut failed: Vec<(&str, String)> = refused;
     let sounds: Vec<Sound> = inputs
@@ -1058,6 +1254,7 @@ fn record_mp4(
         }
     };
     mute(&sounds);
+    let mut microphone_lost = false;
     let NativeGrab::Frame {
         mut frame,
         mut pointer,
@@ -1105,12 +1302,20 @@ fn record_mp4(
         }
         if controls.paused() {
             controls.wait_while_paused();
+            overlays.skip_input();
             pacer.resume(started.elapsed());
             if controls.stopped() {
                 break;
             }
         }
         mute(&sounds);
+        let lost = sounds
+            .iter()
+            .any(|sound| matches!(sound.input(), Input::Microphone(_)) && sound.lost().is_some());
+        if lost != microphone_lost {
+            microphone_lost = lost;
+            on_microphone_lost(lost);
+        }
         let due = started + pacer.next_frame_at();
         let now = Instant::now();
         if due > now {
@@ -1136,17 +1341,19 @@ fn record_mp4(
                 last_generation = generation;
             }
             Ok(NativeGrab::Frame { .. }) => {
-                eprintln!("Grab-it: recording ended early: the recorded area changed size");
+                controls.end_early(AREA_CHANGED, AREA_CHANGED);
                 break;
             }
+            Err(_) if source.interrupted() => last_generation = None,
             Err(err) => {
-                eprintln!("Grab-it: recording ended early: {err}");
+                controls.end_early(SCREEN_LOST, &err);
                 break;
             }
         }
     }
     video.finish().map_err(|err| err.to_string())?;
     let mut captured = Vec::new();
+    let mut stopped = Vec::new();
     for sound in sounds {
         let what = sound.what();
         let source = SoundSource::of(sound.input());
@@ -1158,7 +1365,13 @@ fn record_mp4(
             Ok((source, sound, offset))
         });
         match prepared {
-            Ok(track) => captured.push(track),
+            Ok(track) => {
+                if let Some(why) = &track.1.lost {
+                    eprintln!("Grab-it: {what} stopped partway: {why}");
+                    stopped.push(format!("Recorded only part of {what}: {why}."));
+                }
+                captured.push(track);
+            }
             Err(err) => {
                 eprintln!("Grab-it: the recording is without {what}: {err}");
                 failed.push((what, err));
@@ -1211,7 +1424,8 @@ fn record_mp4(
         Ok(())
     };
     track.audio = Some(if muxed.is_ok() { sources } else { Vec::new() });
-    let note = final_note(&failed, kept, muxed);
+    let stopped = stopped.into_iter().next().filter(|_| muxed.is_ok());
+    let note = final_note(&failed, kept, muxed).or(stopped);
     if let Err(err) = track.save(path) {
         eprintln!("Grab-it: no pointer sidecar: {err}");
     }
@@ -1265,30 +1479,34 @@ pub fn record_gif_paced(
     loop {
         let grabbed_at = Instant::now();
         let frame = match grab(source, overlays) {
-            Ok(frame) => frame,
+            Ok(frame) => Some(frame),
             Err(err) if pending.is_none() => return Err(err),
+            Err(_) if source.interrupted() => None,
             Err(err) => {
-                eprintln!("Grab-it: recording ended early: {err}");
+                controls.end_early(SCREEN_LOST, &err);
                 break;
             }
         };
-        if let Some((previous, since)) = pending.as_ref() {
-            if frame.dimensions() != previous.dimensions() {
-                eprintln!("Grab-it: recording ended early: the recorded area changed size");
-                break;
-            }
-            let elapsed = grabbed_at.saturating_duration_since(*since);
-            if frame.as_raw() == previous.as_raw() && elapsed < MAX_COALESCED_DELAY {
-            } else if let Some((previous, _)) = pending.take() {
-                total += write_frame(&mut encoder, previous, elapsed)?;
+        if let Some(frame) = frame {
+            if let Some((previous, since)) = pending.as_ref() {
+                if frame.dimensions() != previous.dimensions() {
+                    controls.end_early(AREA_CHANGED, AREA_CHANGED);
+                    break;
+                }
+                let elapsed = grabbed_at.saturating_duration_since(*since);
+                if frame.as_raw() == previous.as_raw() && elapsed < MAX_COALESCED_DELAY {
+                } else if let Some((previous, _)) = pending.take() {
+                    total += write_frame(&mut encoder, previous, elapsed)?;
+                    pending = Some((frame, grabbed_at));
+                }
+            } else {
                 pending = Some((frame, grabbed_at));
             }
-        } else {
-            pending = Some((frame, grabbed_at));
         }
 
         if controls.paused() {
             let paused = controls.wait_while_paused();
+            overlays.skip_input();
             started += paused;
             if let Some((_, since)) = pending.as_mut() {
                 *since += paused;
@@ -1388,6 +1606,194 @@ mod tests {
     use super::*;
     use image::{AnimationDecoder, Rgba, codecs::gif::GifDecoder};
 
+    fn app_with_a_recording() -> (tauri::App<crate::rt::Rt>, Arc<Session>) {
+        let app = tauri::test::mock_app();
+        app.manage(RecordState::default());
+        app.manage(RecordingEditorState::default());
+        let session = Arc::new(test_session(None));
+        app.state::<RecordState>()
+            .start(Arc::clone(&session))
+            .unwrap();
+        (app, session)
+    }
+
+    fn refused(app: &AppHandle) -> bool {
+        app.state::<RecordState>()
+            .start(Arc::new(test_session(None)))
+            .is_err()
+    }
+
+    const STILL_WAITING: Duration = Duration::from_millis(100);
+    const SOON: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn quitting_waits_until_the_recording_is_saved_and_refuses_another() {
+        let (app, session) = app_with_a_recording();
+        let app = app.handle();
+        assert!(unfinished(app));
+        let (quit, quitted) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                finish_before_quitting(app);
+                quit.send(()).unwrap();
+            });
+            assert!(quitted.recv_timeout(STILL_WAITING).is_err());
+            assert!(session.controls.stopped());
+            *app.state::<RecordState>().lock() = None;
+            assert!(
+                quitted.recv_timeout(STILL_WAITING).is_err(),
+                "the file is not in the Library yet"
+            );
+            session.end(Err("saved".into()));
+            quitted.recv_timeout(SOON).unwrap();
+        });
+        assert!(!unfinished(app));
+        assert!(refused(app));
+    }
+
+    #[test]
+    fn an_update_lets_a_recording_started_meanwhile_go_on_to_its_end() {
+        let (app, session) = app_with_a_recording();
+        let app = app.handle();
+        let (update, ready) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || update.send(finish_before_update(app)).unwrap());
+            assert!(ready.recv_timeout(STILL_WAITING).is_err());
+            assert!(!session.controls.stopped());
+            *app.state::<RecordState>().lock() = None;
+            session.end(Err("saved".into()));
+            assert_eq!(ready.recv_timeout(SOON).unwrap(), Ok(()));
+        });
+        assert!(refused(app));
+        stay_open(app);
+        assert!(!refused(app), "a failed update lets recordings start again");
+    }
+
+    struct Unreadable {
+        left: usize,
+        controls: Arc<Controls>,
+        recovers: bool,
+    }
+
+    impl FrameSource for Unreadable {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            self.left = self.left.saturating_sub(1);
+            if self.left == 0 {
+                self.controls.stop.store(true, Ordering::SeqCst);
+            }
+            if (3..6).contains(&self.left) {
+                return Err("the secure desktop is showing".into());
+            }
+            Ok(Grabbed {
+                image: RgbaImage::from_pixel(256, 256, Rgba([200, 40, 40, 255])),
+                pointer: None,
+            })
+        }
+
+        fn interrupted(&mut self) -> bool {
+            self.recovers
+        }
+    }
+
+    fn unreadable_for_a_while(recovers: bool) -> (Unreadable, Arc<Controls>) {
+        let controls = Arc::new(Controls::default());
+        let source = Unreadable {
+            left: 8,
+            controls: Arc::clone(&controls),
+            recovers,
+        };
+        (source, controls)
+    }
+
+    #[test]
+    fn a_recording_goes_on_after_the_screen_could_not_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        for recovers in [true, false] {
+            let gif = dir.path().join("a.gif");
+            let (mut source, controls) = unreadable_for_a_while(recovers);
+            record_gif_paced(
+                &mut source,
+                &gif,
+                &controls,
+                &mut Overlays::none(),
+                Duration::ZERO,
+            )
+            .unwrap();
+            assert_eq!(controls.stopped(), recovers);
+            assert_eq!(controls.ended_early().is_none(), recovers);
+        }
+        let Some((path, encoder)) = ffmpeg::find_in(
+            &ffmpeg::system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            ffmpeg::executable_name(),
+        )
+        .into_iter()
+        .find_map(|path| ffmpeg::choose_encoder(&path).map(|encoder| (path, encoder))) else {
+            return;
+        };
+        let ready = ffmpeg::Ready { path, encoder };
+        for recovers in [true, false] {
+            let mp4 = dir.path().join("a.mp4");
+            let (mut source, controls) = unreadable_for_a_while(recovers);
+            record_mp4(
+                &mut source,
+                &mp4,
+                &controls,
+                &ready,
+                &RecordingSettings::default(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                &mut Overlays::none(),
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(controls.stopped(), recovers);
+            assert_eq!(controls.ended_early().is_none(), recovers);
+        }
+    }
+
+    #[test]
+    fn the_card_says_a_recording_ended_early_along_with_other_problems() {
+        let controls = Controls::default();
+        assert_eq!(join_notes(controls.ended_early(), None), None);
+        controls.end_early(SCREEN_LOST, "BitBlt failed");
+        assert_eq!(
+            join_notes(controls.ended_early(), Some(no_sound("it was refused"))).as_deref(),
+            Some(
+                "The recording ended early: the screen could no longer be recorded. \
+                 Saved without sound: it was refused."
+            )
+        );
+    }
+
+    #[test]
+    fn restarting_keeps_what_was_muted_and_a_hidden_webcam() {
+        let microphone = Input::Microphone(None);
+        let mut session = test_session(None);
+        lock_status(&session.status).webcam = true;
+        let as_set = Controls::with(session.choices());
+        assert!(!as_set.muted(&microphone) && !as_set.muted(&Input::System));
+        assert!(session.choices().webcam);
+
+        lock_status(&session.status).webcam = false;
+        session
+            .controls
+            .microphone_muted
+            .store(true, Ordering::SeqCst);
+        session.controls.restart.store(true, Ordering::SeqCst);
+        session.controls.stop.store(true, Ordering::SeqCst);
+        let restarted = Controls::with(session.choices());
+        assert!(restarted.muted(&microphone));
+        assert!(!restarted.muted(&Input::System));
+        assert!(!restarted.stopped());
+        assert!(!session.choices().webcam);
+
+        session.controls = Arc::new(restarted);
+        assert!(session.choices().microphone_muted, "a second restart too");
+    }
+
     #[test]
     fn start_now_ends_the_countdown_early() {
         let controls = Controls::default();
@@ -1395,6 +1801,14 @@ mod tests {
         let began = Instant::now();
         assert!(count_down(&controls, Duration::from_secs(60)));
         assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_screen_repaints_without_the_number_even_after_start_now() {
+        let long_ago = Duration::from_secs(3);
+        assert_eq!(settle_left(Duration::ZERO, None), SETTLE_DELAY);
+        assert_eq!(settle_left(long_ago, None), Duration::ZERO);
+        assert_eq!(settle_left(long_ago, Some(Duration::ZERO)), SETTLE_DELAY);
     }
 
     #[test]
@@ -1974,6 +2388,7 @@ mod tests {
             Vec::new(),
             None,
             &mut overlays,
+            &mut |_| panic!("no microphone was recorded"),
         )
         .unwrap();
         assert!(note.is_none());

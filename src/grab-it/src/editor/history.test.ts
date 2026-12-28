@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canRedo, canUndo, commit, HISTORY_LIMIT, initHistory, redo, undo } from "./history";
+import { amend, canRedo, canUndo, commit, HISTORY_LIMIT, initHistory, redo, undo } from "./history";
 import { emptyAnnotations, type Annotations } from "./model";
 import { addShape } from "./tools";
 
@@ -37,6 +37,12 @@ describe("undo/redo", () => {
   it("ignores committing the same document", () => {
     const history = initHistory(a);
     expect(commit(history, a)).toBe(history);
+  });
+
+  it("amends the last edit in place, dropping the redo branch", () => {
+    const history = amend(undo(commit(commit(initHistory(a), b), c)), c);
+    expect(history).toEqual({ past: [a], present: c, future: [] });
+    expect(amend(history, c)).toBe(history);
   });
 
   it("keeps a bounded history", () => {

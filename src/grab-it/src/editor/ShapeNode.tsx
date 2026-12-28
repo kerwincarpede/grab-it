@@ -1,15 +1,16 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import Konva from "konva";
+import type Konva from "konva";
 import { Circle, Ellipse, Group, Image as KonvaImage, Label, Line, Path, Rect, Shape as KonvaShape, Tag, Text } from "react-konva";
 import { COLORS, FILL_OPACITY, SPOTLIGHT_DIM, type BlurShape, type CalloutShape, type Rect as Box, type Shape, type StampShape, type TextShape, type TextStyle } from "./model";
 import { arrowGeometry } from "./arrowStyles";
+import { pixelateFilter, smoothFilter } from "./blurFilters";
 import { calloutBubble, calloutOutline, calloutWedge, labelPadding, labelRadius } from "./callout";
 import { roundedRectPath } from "./flatten";
 import type { CaptureImage } from "./cut";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
-import { isIdentity, textSize, uprightTransform, type Orientation } from "./orient";
+import { displaySize, groupTransform, isIdentity, orientationOf, textSize, uprightTransform, type Orientation } from "./orient";
 import { KEYCAP_FONT, stampBox, stampDef, type IconPart } from "./stamps";
-import { contrastColor, curvePoints, normalizeRect, textLook, textShadowColor, withAlpha, type NodeTransform } from "./tools";
+import { contrastColor, curvePoints, normalizeRect, overlaps, textLook, textShadowColor, wholePixels, withAlpha, type NodeTransform } from "./tools";
 
 interface ShapeNodeProps {
   shape: Shape;
@@ -23,6 +24,7 @@ interface ShapeNodeProps {
   orientation?: Orientation;
   stampImages?: ReadonlyMap<string, HTMLImageElement>;
   assets?: ReadonlyMap<string, HTMLImageElement>;
+  dim?: Box[];
 }
 
 function takeTransform(node: Konva.Node, shape: Shape): NodeTransform {
@@ -55,31 +57,37 @@ function textLookProps(shape: Pick<TextShape, "color" | "fontSize" | "background
   }
 }
 
-function BlurNode({ shape, image, common }: { shape: BlurShape; image: CaptureImage | null; common: object }) {
+function BlurNode({ shape, image, dim, common }: { shape: BlurShape; image: CaptureImage | null; dim: Box[]; common: object }) {
   const ref = useRef<Konva.Image>(null);
   const rect = normalizeRect(shape);
+  const box = image ? wholePixels(rect, image) : null;
   const smooth = shape.mode === "blur";
   useEffect(() => {
     const node = ref.current;
-    if (!node || !image || rect.width < 1 || rect.height < 1) return;
+    if (!node) return;
     node.cache({ pixelRatio: 1 });
     node.getLayer()?.batchDraw();
-  }, [image, rect.x, rect.y, rect.width, rect.height, shape.pixelSize, smooth]);
+  }, [image, box?.x, box?.y, box?.width, box?.height, shape.pixelSize, smooth]);
   if (!image) return null;
   return (
-    <KonvaImage
-      ref={ref}
-      {...common}
-      image={image}
-      x={rect.x}
-      y={rect.y}
-      width={rect.width}
-      height={rect.height}
-      crop={rect}
-      filters={[smooth ? Konva.Filters.Blur : Konva.Filters.Pixelate]}
-      pixelSize={shape.pixelSize}
-      blurRadius={shape.pixelSize}
-    />
+    <Group {...common} x={rect.x} y={rect.y}>
+      <Rect width={rect.width} height={rect.height} fill="transparent" />
+      {box && (
+        <KonvaImage
+          ref={ref}
+          image={image}
+          x={box.x - rect.x}
+          y={box.y - rect.y}
+          width={box.width}
+          height={box.height}
+          crop={box}
+          filters={[smooth ? smoothFilter : pixelateFilter]}
+          pixelSize={shape.pixelSize}
+          blurRadius={shape.pixelSize}
+        />
+      )}
+      {box && <SpotlightDim dim={overlaps(dim, box).map((part) => ({ ...part, x: part.x - rect.x, y: part.y - rect.y }))} />}
+    </Group>
   );
 }
 
@@ -234,7 +242,7 @@ function calloutScene(shape: CalloutShape, bubble: Box) {
   };
 }
 
-export default function ShapeNode({ shape, image, step, editable, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages }: ShapeNodeProps) {
+export default function ShapeNode({ shape, image, step, editable, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = [] }: ShapeNodeProps) {
   const upright = orientation && !isIdentity(orientation) ? uprightTransform(orientation) : null;
   const common = {
     id: shape.id,
@@ -353,10 +361,19 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
       );
     }
     case "blur":
-      return <BlurNode shape={shape} image={image} common={common} />;
+      return <BlurNode shape={shape} image={image} dim={dim} common={common} />;
     case "image": {
       const element = assets?.get(shape.src);
       const box = normalizeRect(shape);
+      const own = orientationOf(shape);
+      if (element && !isIdentity(own)) {
+        const size = displaySize(box, own);
+        return (
+          <Group {...common} x={box.x} y={box.y}>
+            <KonvaImage image={element} {...size} {...groupTransform(size, own)} />
+          </Group>
+        );
+      }
       return element ? <KonvaImage {...common} image={element} {...box} /> : <Rect {...common} {...box} fill="transparent" />;
     }
     case "spotlight":

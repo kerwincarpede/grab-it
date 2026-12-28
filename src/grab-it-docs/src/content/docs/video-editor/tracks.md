@@ -21,7 +21,7 @@ While you drag, the clip snaps to the playhead, the edges of other clips and the
 
 To link clips again, click one, `Shift`-click the others, and click **Link**. With one recording, clicking its sound clip is enough: its picture counts as selected too. Link needs two or more clips, at most one of them on **Video 1**. Linked clips play together, so sound linked to a picture moves to the picture's start, and sound clips linked only to each other move to the earliest one's start. If that would put a clip over another, nothing is linked and the status bar says why. Linked sound can't be dragged on its own: unlink it first.
 
-With one recording, unlinked sound keeps playing at the same moment of the recording when you move its trim start.
+With one recording, unlinked sound keeps playing at the same moment of the recording when you move its trim start. Sound the trim hides comes back when you move the start out again.
 
 ## Add and remove tracks
 

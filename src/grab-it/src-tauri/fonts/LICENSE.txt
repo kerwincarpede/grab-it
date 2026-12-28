@@ -1,6 +1,7 @@
 DejaVuSans-Bold-keys.ttf is DejaVu Sans Bold (version 2.37,
 https://dejavu-fonts.github.io/) cut down to the characters the keystroke
-overlay draws: printable ASCII, the arrows and the macOS key symbols. It is
+overlay draws: printable ASCII, Latin-1, Latin Extended-A, accents, the euro,
+the arrows and the macOS key symbols. It is
 drawn into recordings by src/frame_overlays.rs. Its licence follows.
 
 Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. Bitstream Vera is

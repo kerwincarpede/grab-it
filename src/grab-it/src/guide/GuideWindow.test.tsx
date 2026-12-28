@@ -2,6 +2,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
+import { mockWindows } from "@tauri-apps/api/mocks";
 import { forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import GuideWindow from "./GuideWindow";
@@ -52,6 +53,7 @@ vi.mock("../editor/flatten", () => ({
 
 function mockGuide(handlers: CommandHandlers = {}, exportTo: string | null = "/desktop/guide.md") {
   const saved: GuideStep[][] = [];
+  mockWindows("guide");
   const calls = mockCommands(
     {
       guide_info: () => info,
@@ -66,7 +68,7 @@ function mockGuide(handlers: CommandHandlers = {}, exportTo: string | null = "/d
       shouldMockEvents: true,
       otherwise: (cmd) => {
         if (cmd === "get_settings") return { saveFolder: "/pictures", lastExportFolder: "/exports" };
-        if (cmd === "plugin:dialog|save") return exportTo;
+        if (cmd === "choose_export_file") return exportTo;
         return null;
       },
     },
@@ -150,6 +152,36 @@ describe("GuideWindow", () => {
     fireEvent.blur(text);
     expect(await screen.findByRole("alert")).toHaveTextContent("the disk is full");
     expect(text).toHaveValue("Save it");
+  });
+
+  it("saves the description being typed when the window closes", async () => {
+    const { saved, calls } = mockGuide();
+    await open();
+    const text = screen.getByDisplayValue("Click Save");
+    text.focus();
+    fireEvent.change(text, { target: { value: "Click Save in the toolbar" } });
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(calls.map(({ cmd }) => cmd)).toContain("plugin:window|destroy"));
+    expect(saved).toHaveLength(1);
+    expect(saved[0][1].description).toBe("Click Save in the toolbar");
+  });
+
+  it("holds the first close when the guide could not be saved", async () => {
+    const { calls } = mockGuide({
+      guide_save: () => {
+        throw "the disk is full";
+      },
+    });
+    await open();
+    const text = screen.getByDisplayValue("Click Save");
+    text.focus();
+    fireEvent.change(text, { target: { value: "Save it" } });
+    const closed = () => calls.some(({ cmd }) => cmd === "plugin:window|destroy");
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not save the guide. Close again to discard your changes."));
+    expect(closed()).toBe(false);
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(closed()).toBe(true));
   });
 
   it("takes descriptions written by the AI as they arrive, except where the user has typed", async () => {
@@ -258,7 +290,7 @@ describe("GuideWindow with its captures loaded", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Markdown/ }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(await screen.findByText("Exported to /desktop/guide.md")).toBeInTheDocument();
-    expect(calls.find(({ cmd }) => cmd === "plugin:dialog|save")?.payload).toMatchObject({
+    expect(calls.find(({ cmd }) => cmd === "choose_export_file")?.payload).toMatchObject({
       options: { defaultPath: `/exports/${info.title}.md` },
     });
     expect(calls).toContainEqual({ cmd: "guide_export", payload: { format: "markdown", path: "/desktop/guide.md", steps: sent } });
@@ -271,7 +303,7 @@ describe("GuideWindow with its captures loaded", () => {
     click("Export");
     fireEvent.click(screen.getByRole("menuitem", { name: /Markdown/ }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Export" })).toBeEnabled());
-    expect(calls.map(({ cmd }) => cmd)).toContain("plugin:dialog|save");
+    expect(calls.map(({ cmd }) => cmd)).toContain("choose_export_file");
     expect(calls.map(({ cmd }) => cmd)).not.toContain("guide_export");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });

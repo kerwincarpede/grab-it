@@ -12,6 +12,7 @@ import {
 import { flushSync } from "react-dom";
 import {
   cancelOverlay,
+  confirmElsewhere,
   chooseOverlay,
   rememberSetupSpot,
   finishOverlay,
@@ -21,6 +22,7 @@ import {
   isWindowsOverlay,
   onOverlayRevealed,
   onOverlayChoice,
+  onOverlayConfirm,
   onOverlayHold,
   onOverlayStart,
   openScrollDocs,
@@ -55,6 +57,7 @@ import {
   HANDLES,
   imageSize,
   isDrag,
+  isFlatDrag,
   labelPlacement,
   labelTransform,
   monitorToCss,
@@ -84,6 +87,7 @@ import { startLabelY, type Blocker } from "./scrollStart";
 import { useAccessibility } from "./useAccessibility";
 import { nextCountdown } from "./recordOptions";
 import { ChooserToolbar, Fold, SizeFields } from "./ChooserToolbar";
+import { pressWithoutFocus } from "./pressButton";
 import { EMPTY_TRAIL, movedTo, pointedAt, reachedToolbar } from "./pointerRest";
 import { RATIOS, TIMER_KEY, TIMER_STEPS, TOOLS, toolbarLayout, type RatioId, type Tool } from "./chooser";
 import { SOURCES, useRecordingOptions } from "./recordSources";
@@ -322,7 +326,7 @@ function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) 
       data-chip="true"
       style={{ transform }}
       onMouseDown={(event) => {
-        if ((event.target as HTMLElement).closest("button")) event.preventDefault();
+        if ((event.target as HTMLElement).closest("button")) pressWithoutFocus(event);
       }}
     >
       <div className="overlay-size-row">
@@ -611,6 +615,11 @@ function RegionOverlay() {
   const imageWidth = image?.naturalWidth || info?.imageWidth || 0;
   const scale = imageWidth > 0 && view.width > 0 ? imageWidth / view.width : 1;
 
+  const imageBounds: Size = {
+    width: imageWidth || view.width,
+    height: image?.naturalHeight || Math.round(view.height * scale),
+  };
+
   const adjustable = (allInOne || intent === "record") && canDrag;
   const ratioValue = adjustable ? (RATIOS.find((each) => each.id === ratio)?.value ?? null) : null;
   const preset = allInOne && info?.lastRegion ? fromImagePixels(info.lastRegion, scale) : null;
@@ -832,6 +841,33 @@ function RegionOverlay() {
     };
   }, []);
 
+  const confirmHere = useEffectEvent(() => {
+    if (held) confirmHeld();
+    else if (allInOne && ready) confirmMain();
+  });
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    onOverlayConfirm(() => {
+      overlayHeldElsewhere()
+        .then((elsewhere) => {
+          if (!cancelled && !elsewhere) confirmHere();
+        })
+        .catch(() => {
+        });
+    })
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   const onToolKey = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.key === "Tab" &&
@@ -862,6 +898,10 @@ function RegionOverlay() {
       } else if (allInOne && ready) {
         event.preventDefault();
         confirmMain();
+      } else if (!drag) {
+        event.preventDefault();
+        confirmElsewhere().catch(() => {
+        });
       }
       return;
     }
@@ -1012,6 +1052,7 @@ function RegionOverlay() {
       else finish({ kind: "region", rect: box, viewportWidth: view.width });
       return;
     }
+    if (isFlatDrag(box)) return;
     if (held) {
       setPicked(null);
       return;
@@ -1040,7 +1081,7 @@ function RegionOverlay() {
     };
   }
 
-  const captured = dragging ? imageSize(selection, scale) : null;
+  const captured = dragging ? imageSize(selection, scale, imageBounds) : null;
   const label = captured
     ? `${captured.width} × ${captured.height}`
     : hovered?.window.title || hovered?.window.appName;
@@ -1051,7 +1092,7 @@ function RegionOverlay() {
         view,
       )
     : null;
-  const heldSize = held ? imageSize(held, scale) : null;
+  const heldSize = held ? imageSize(held, scale, imageBounds) : null;
 
   const top = hintTop(info?.topInset, view.height);
   const layout = toolbarLayout(view.width - (allInOne && intent === "record" ? RECORD_ROOM : 0));

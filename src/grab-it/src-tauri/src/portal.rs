@@ -96,11 +96,44 @@ pub fn portal_trigger(accelerator: &str) -> String {
             "ALT" | "OPTION" => "ALT".to_owned(),
             "SHIFT" => "SHIFT".to_owned(),
             "SUPER" | "CMD" | "COMMAND" | "META" => "LOGO".to_owned(),
-            "PRINTSCREEN" | "PRINT" => "Print".to_owned(),
-            _ => part.trim().to_owned(),
+            _ => keysym(part.trim()).map_or_else(|| part.trim().to_owned(), str::to_owned),
         })
         .collect::<Vec<_>>()
         .join("+")
+}
+
+fn keysym(key: &str) -> Option<&'static str> {
+    use tauri_plugin_global_shortcut::{Code, Shortcut};
+    Some(match key.parse::<Shortcut>().ok()?.key {
+        Code::PrintScreen => "Print",
+        Code::Comma => "comma",
+        Code::Period => "period",
+        Code::Slash => "slash",
+        Code::Backslash => "backslash",
+        Code::Semicolon => "semicolon",
+        Code::Quote => "apostrophe",
+        Code::BracketLeft => "bracketleft",
+        Code::BracketRight => "bracketright",
+        Code::Backquote => "grave",
+        Code::Minus => "minus",
+        Code::Equal => "equal",
+        Code::Space => "space",
+        Code::Enter => "Return",
+        Code::Backspace => "BackSpace",
+        Code::PageUp => "Page_Up",
+        Code::PageDown => "Page_Down",
+        Code::Numpad0 => "KP_0",
+        Code::Numpad1 => "KP_1",
+        Code::Numpad2 => "KP_2",
+        Code::Numpad3 => "KP_3",
+        Code::Numpad4 => "KP_4",
+        Code::Numpad5 => "KP_5",
+        Code::Numpad6 => "KP_6",
+        Code::Numpad7 => "KP_7",
+        Code::Numpad8 => "KP_8",
+        Code::Numpad9 => "KP_9",
+        _ => return None,
+    })
 }
 
 pub async fn run_global_shortcuts(
@@ -204,6 +237,39 @@ mod tests {
         assert_eq!(portal_trigger("Alt+PrintScreen"), "ALT+Print");
         assert_eq!(portal_trigger("Ctrl+Shift+S"), "CTRL+SHIFT+S");
         assert_eq!(portal_trigger("Super+2"), "LOGO+2");
+        for (key, keysym) in [
+            (",", "comma"),
+            (".", "period"),
+            ("/", "slash"),
+            ("\\", "backslash"),
+            (";", "semicolon"),
+            ("'", "apostrophe"),
+            ("[", "bracketleft"),
+            ("]", "bracketright"),
+            ("`", "grave"),
+            ("-", "minus"),
+            ("=", "equal"),
+            ("Space", "space"),
+            ("Enter", "Return"),
+            ("Backspace", "BackSpace"),
+            ("PageUp", "Page_Up"),
+            ("PageDown", "Page_Down"),
+            ("Numpad0", "KP_0"),
+            ("Numpad9", "KP_9"),
+            ("Tab", "Tab"),
+            ("Delete", "Delete"),
+            ("Insert", "Insert"),
+            ("Home", "Home"),
+            ("End", "End"),
+            ("Up", "Up"),
+            ("Left", "Left"),
+            ("F12", "F12"),
+        ] {
+            assert_eq!(
+                portal_trigger(&format!("Ctrl+{key}")),
+                format!("CTRL+{keysym}")
+            );
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ export interface PlacedClip {
   endMs: number;
   atMs: number;
   link?: string;
+  hiddenMs?: number;
 }
 
 export interface Track {
@@ -18,6 +19,7 @@ export interface Track {
   kind: TrackKind;
   locked?: boolean;
   clips: PlacedClip[];
+  hidden?: PlacedClip[];
 }
 
 export interface Timeline {
@@ -118,6 +120,7 @@ function normalize(timeline: Timeline): unknown {
       kind: track.kind,
       locked: track.locked === true,
       clips: [...track.clips].sort((a, b) => a.atMs - b.atMs).map((clip) => ({ source: clip.source, startMs: clip.startMs, endMs: clip.endMs, atMs: clip.atMs, link: name(clip.link) })),
+      hidden: track.hidden,
     })),
   };
 }
@@ -140,7 +143,9 @@ export function parseTracks(value: unknown, version: RecordingEdits["version"]):
       main = parseClips(raw.clips, version).filter((clip) => !clipIds.has(clip.id));
       for (const clip of main) clipIds.add(clip.id);
     } else {
-      track.clips = parsePlaced(raw.clips, version, clipIds);
+      track.clips = parsePlaced(raw.clips, version, clipIds, (clip) => clip.atMs >= 0);
+      const hidden = parsePlaced(raw.hidden, version, clipIds, (clip) => placedEnd(clip) <= 0);
+      if (hidden.length > 0) track.hidden = hidden;
     }
     trackIds.add(track.id);
     tracks.push(track);
@@ -149,7 +154,7 @@ export function parseTracks(value: unknown, version: RecordingEdits["version"]):
   return withRequiredTracks({ main, tracks });
 }
 
-function parsePlaced(value: unknown, version: RecordingEdits["version"], ids: Set<string>): PlacedClip[] {
+function parsePlaced(value: unknown, version: RecordingEdits["version"], ids: Set<string>, fits: (clip: PlacedClip) => boolean): PlacedClip[] {
   if (!Array.isArray(value)) return [];
   const clips: PlacedClip[] = [];
   for (const entry of value) {
@@ -157,10 +162,11 @@ function parsePlaced(value: unknown, version: RecordingEdits["version"], ids: Se
     const clip = entry as Record<string, unknown>;
     if (typeof clip.id !== "string" || !clip.id || ids.has(clip.id)) continue;
     if (typeof clip.source !== "string" || !isClipSource(clip.source, version)) continue;
-    if (!isNum(clip.startMs) || !isNum(clip.endMs) || !isNum(clip.atMs) || clip.startMs < 0 || clip.endMs <= clip.startMs || clip.atMs < 0) continue;
+    if (!isNum(clip.startMs) || !isNum(clip.endMs) || !isNum(clip.atMs) || clip.startMs < 0 || clip.endMs <= clip.startMs) continue;
     const placed: PlacedClip = { id: clip.id, source: clip.source, startMs: Math.round(clip.startMs), endMs: Math.round(clip.endMs), atMs: Math.round(clip.atMs) };
     if (typeof clip.link === "string" && clip.link) placed.link = clip.link;
-    if (clips.some((other) => overlaps(other, placed))) continue;
+    if (isNum(clip.hiddenMs) && clip.hiddenMs > 0) placed.hiddenMs = Math.min(Math.round(clip.hiddenMs), placed.startMs);
+    if (!fits(placed) || clips.some((other) => overlaps(other, placed))) continue;
     ids.add(placed.id);
     clips.push(placed);
   }
@@ -181,16 +187,20 @@ export function serializeTracks(timeline: Timeline): unknown[] {
             ? { id: clip.id, gapMs: Math.round(clipLength(clip)) }
             : { id: clip.id, source: clip.source, startMs: Math.round(clip.startMs), endMs: Math.round(clip.endMs), ...(clip.link ? { link: clip.link } : {}) },
         )
-      : track.clips.map((clip) => ({
-          id: clip.id,
-          source: clip.source,
-          startMs: Math.round(clip.startMs),
-          endMs: Math.round(clip.endMs),
-          atMs: Math.round(clip.atMs),
-          ...(clip.link ? { link: clip.link } : {}),
-        })),
+      : track.clips.map(serializePlaced),
+    ...(track.hidden ? { hidden: track.hidden.map(serializePlaced) } : {}),
   }));
 }
+
+const serializePlaced = (clip: PlacedClip) => ({
+  id: clip.id,
+  source: clip.source,
+  startMs: Math.round(clip.startMs),
+  endMs: Math.round(clip.endMs),
+  atMs: Math.round(clip.atMs),
+  ...(clip.link ? { link: clip.link } : {}),
+  ...(clip.hiddenMs ? { hiddenMs: Math.round(clip.hiddenMs) } : {}),
+});
 
 export interface ClipPlace {
   trackId: string;
@@ -226,7 +236,11 @@ export function linkClips(timeline: Timeline, ids: ReadonlySet<string>, link: st
   if (found.length < 2) return null;
   const onMain = found.filter((place) => place.trackId === MAIN_TRACK_ID);
   if (onMain.length > 1) return null;
-  const linked = mapClips(timeline, ids, (clip) => ({ ...clip, link }));
+  const linked = mapClips(timeline, ids, (clip) => {
+    const next = { ...clip, link };
+    if ("hiddenMs" in next) delete next.hiddenMs;
+    return next;
+  });
   if (onMain.length === 1) return realign(linked);
   const at = Math.min(...found.map((place) => place.atMs));
   const tracks = linked.tracks.map((track) => ({ ...track, clips: track.clips.map((clip) => (ids.has(clip.id) ? { ...clip, atMs: at } : clip)).sort((a, b) => a.atMs - b.atMs) }));
@@ -238,10 +252,12 @@ const hasOverlap = (track: Track) => track.clips.some((clip, index) => index > 0
 export function unlinkClips(timeline: Timeline, ids: ReadonlySet<string>): Timeline {
   const all = new Set<string>();
   for (const id of ids) for (const each of linkedIds(timeline, id)) all.add(each);
+  const only = timeline.main.length === 1 ? timeline.main[0] : null;
   return mapClips(timeline, all, (clip) => {
     const rest = { ...clip };
     delete rest.link;
-    return rest;
+    const trimmedWithPicture = only && "atMs" in rest && rest.atMs === 0 && rest.source === only.source && rest.startMs === only.startMs;
+    return trimmedWithPicture && rest.startMs > 0 ? { ...rest, hiddenMs: rest.startMs } : rest;
   });
 }
 
@@ -344,7 +360,7 @@ export function splitAt(timeline: Timeline, ms: number, only?: string, minMs: nu
     clips: track.clips.flatMap((clip) => {
       if (!ids.has(clip.id)) return [clip];
       const cut = clip.startMs + at - clip.atMs;
-      const second: PlacedClip = { ...clip, id: makeId(), startMs: cut, atMs: at };
+      const second: PlacedClip = { ...withHidden(clip, 0), id: makeId(), startMs: cut, atMs: at };
       const link = nextLink(clip.link);
       if (link) second.link = link;
       else delete second.link;
@@ -532,7 +548,7 @@ export function reconcile(
     const withLink: Clip[] = result.main.map((each) => (each.id === clip.id ? { ...each, link } : each));
     const at = clipStarts(withLink)[withLink.findIndex((each) => each.id === clip.id)];
     const sound: PlacedClip = { id: makeId(), source: clip.source, startMs: clip.startMs, endMs: clip.endMs, atMs: at, link };
-    const free: Track | undefined = result.tracks.find((track) => track.kind === "audio" && !track.clips.some((each) => overlaps(each, sound)));
+    const free: Track | undefined = result.tracks.find((track) => track.kind === "audio" && !track.locked && !track.clips.some((each) => overlaps(each, sound)));
     const audioTracks = result.tracks.filter((track) => track.kind === "audio");
     const target: Track = free ?? { id: `audio-${makeId()}`, name: `Audio ${audioTracks.length + 1}`, kind: "audio", clips: [] };
     const placed = { ...target, clips: [...target.clips, sound].sort((a, b) => a.atMs - b.atMs) };
@@ -541,20 +557,36 @@ export function reconcile(
   return result;
 }
 
+const withHidden = (clip: PlacedClip, hiddenMs: number): PlacedClip => {
+  const rest = { ...clip };
+  delete rest.hiddenMs;
+  return hiddenMs > 0 ? { ...rest, hiddenMs } : rest;
+};
+
 export function shiftUnlinked(timeline: Timeline, byMs: number): Timeline {
   if (byMs === 0) return timeline;
   return {
     ...timeline,
-    tracks: timeline.tracks.map((track) => ({
-      ...track,
-      clips: track.clips.flatMap((clip) => {
-        if (clip.link) return [clip];
-        const at = clip.atMs - byMs;
-        if (at >= 0) return [{ ...clip, atMs: at }];
-        const startMs = clip.startMs - at;
-        return startMs < clip.endMs ? [{ ...clip, startMs, atMs: 0 }] : [];
-      }),
-    })),
+    tracks: timeline.tracks.map((track) => {
+      const clips = track.clips.filter((clip) => clip.link);
+      const hidden: PlacedClip[] = [];
+      for (const clip of [...(track.hidden ?? []), ...track.clips.filter((each) => !each.link)]) {
+        const atMs = clip.atMs - byMs;
+        const hiddenMs = clip.hiddenMs ?? 0;
+        if (atMs + clipLength(clip) <= 0) {
+          hidden.push({ ...withHidden(clip, 0), startMs: clip.startMs - hiddenMs, atMs: atMs - hiddenMs });
+        } else if (atMs < 0) {
+          clips.push({ ...withHidden(clip, hiddenMs - atMs), startMs: clip.startMs - atMs, atMs: 0 });
+        } else {
+          const free = atMs - Math.max(0, ...clips.map(placedEnd).filter((end) => end <= atMs));
+          const back = Math.max(0, Math.min(hiddenMs, -byMs, free));
+          clips.push({ ...withHidden(clip, hiddenMs - back), startMs: clip.startMs - back, atMs: atMs - back });
+        }
+      }
+      const rest = { ...track, clips: clips.sort((x, y) => x.atMs - y.atMs) };
+      delete rest.hidden;
+      return hidden.length > 0 ? { ...rest, hidden } : rest;
+    }),
   };
 }
 

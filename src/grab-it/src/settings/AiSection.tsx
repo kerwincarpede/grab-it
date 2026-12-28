@@ -75,6 +75,13 @@ const PRIVACY: Record<AiProvider, string> = {
 
 function AiSection({ saved, disabled, onSave }: Props) {
   const [draft, updateDraft] = useState<Draft>(() => draftOf(saved));
+  const [savedKey, setSavedKey] = useState(saved.apiKey ?? "");
+  if (savedKey !== (saved.apiKey ?? "")) {
+    setSavedKey(saved.apiKey ?? "");
+    if (draft.apiKey === savedKey && draft.endpoint === saved.endpoint) {
+      updateDraft({ ...draft, apiKey: saved.apiKey ?? "" });
+    }
+  }
   const [result, setResult] = useState<Result>(null);
   const [testing, setTesting] = useState(false);
   const [clis, setClis] = useState<AiClis | null>(null);
@@ -467,7 +474,9 @@ function AiSection({ saved, disabled, onSave }: Props) {
                   Only cloud providers need one. Leave it empty for LM Studio and Ollama.{" "}
                   {saved.apiKeyStorage === "keychain"
                     ? "It is kept in your system keychain, not in Grab-it's settings file."
-                    : "This computer has no keychain Grab-it can use, so it is kept in plain text in Grab-it's settings file."}
+                    : saved.apiKeyStorage === "locked"
+                      ? "Grab-it could not open your system keychain, so a key saved in it is missing here. Unlock the keychain, then open this page again."
+                      : "This computer has no keychain Grab-it can use, so it is kept in plain text in Grab-it's settings file."}
                 </span>
               </span>
               <input

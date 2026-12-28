@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { PermissionStatus } from "../app/bindings";
@@ -189,7 +189,6 @@ describe("WelcomeWindow", () => {
   });
 
   it.each([
-    ["Capture a region now", "region"],
     ["Open Settings", "settings"],
     ["Open the Library", "library"],
   ])("%s opens %s", async (name, target) => {
@@ -197,6 +196,19 @@ describe("WelcomeWindow", () => {
     render(<WelcomeWindow />);
     await userEvent.click(await screen.findByRole("button", { name }));
     await waitFor(() => expect(calls).toContainEqual({ cmd: "open_target", payload: { target } }));
+  });
+
+  it("starts a region capture the way the Library does, so that its window is hidden first", async () => {
+    const calls = mockBackend();
+    render(<WelcomeWindow />);
+    await userEvent.click(await screen.findByRole("button", { name: "Capture a region now" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        cmd: "hub_capture",
+        payload: { kind: "region", delaySeconds: null, monitor: null },
+      }),
+    );
+    expect(commands(calls)).not.toContain("open_target");
   });
 
   it("says so when something cannot be opened", async () => {
@@ -243,12 +255,15 @@ describe("WelcomeWindow's PrintScreen notice", () => {
     expect(await screen.findByText("Could not change the Windows setting (error 5).")).toBeInTheDocument();
   });
 
-  it("opens Windows settings and checks again", async () => {
+  it("opens Windows settings and checks again on coming back", async () => {
     const calls = mockBackend({ printScreen: { on: true } });
     render(<WelcomeWindow />);
     await userEvent.click(await screen.findByRole("button", { name: "Open Windows settings" }));
     await waitFor(() => expect(commands(calls)).toContain("printscreen_open_settings"));
-    await waitFor(() => expect(calls.filter((call) => call.cmd === "printscreen_conflict")).toHaveLength(2));
+    const checks = () => calls.filter((call) => call.cmd === "printscreen_conflict");
+    expect(checks()).toHaveLength(1);
+    fireEvent.focus(window);
+    await waitFor(() => expect(checks()).toHaveLength(2));
     expect(screen.getByRole("heading", { name: NOTICE })).toBeInTheDocument();
   });
 

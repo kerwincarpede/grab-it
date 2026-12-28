@@ -87,6 +87,16 @@ export function overlayHeldElsewhere(): Promise<boolean> {
   return commands.overlayHeldElsewhere();
 }
 
+export const CONFIRM_EVENT = "overlay-confirm";
+
+export async function confirmElsewhere(): Promise<void> {
+  await commands.overlayConfirmElsewhere();
+}
+
+export function onOverlayConfirm(handler: () => void): Promise<() => void> {
+  return listen(CONFIRM_EVENT, () => handler());
+}
+
 export function cancelOverlay(): Promise<void> {
   return commands.overlayCancel();
 }
