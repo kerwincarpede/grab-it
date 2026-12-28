@@ -42,6 +42,8 @@ With [AI descriptions](/grab-it/ai/descriptions/) on, your chosen provider write
 
 Stopping a step capture opens its guide. Each step shows its capture, with its badge and any edits made in the editor, and its description.
 
+A guide keeps its pictures when you rename a capture in the Library or choose another save folder. If a capture is missing or damaged, or its edits can't be read, the step says so in place of the picture. **Export** and **Copy** then keep that step's number and description, and tell you which steps have no picture.
+
 | To | Do this |
 | --- | --- |
 | Reorder the steps | **Move up** and **Move down**. The badges are renumbered to match. |

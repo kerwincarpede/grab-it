@@ -216,8 +216,12 @@ Each click while it runs saves a capture and adds a step to a guide. It shares t
 
 A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
-- `capture` is the path from the save folder, with `/` on every system. `resolve_capture` refuses anything that leaves the folder.
-- The numbered marker is a `step` shape with its own `number` in the capture's annotations. Reordering rewrites the numbers there. Deleting a step keeps its capture.
+- `capture` is the path from the save folder of that time, with `/` on every system. `resolve_capture` refuses anything that leaves the folder.
+- `step_file` looks first in the folder that holds the guide's own `guides/`, then in the current save folder, so a guide outlives a change of save folder and a move of its captures.
+- **A guide follows a renamed capture.** `library_rename` calls `follow_rename`, which rewrites the step in every guide above the capture. A guide it cannot read is left alone. `RENAMED` keeps the renames made since the app started, so an open Guide window that still sends the old name neither loses the picture nor writes the old name back.
+- The numbered marker is a `step` shape with its own `number` in the capture's annotations. Reordering rewrites the numbers there, except in edits it cannot read. Deleting a step keeps its capture.
+- The Guide window draws each step with `renderCapture`, for the page and the export alike, so both match the editor's Copy. It sets the badge's number itself, because the sidecar may not be rewritten yet. Export and Copy wait for the drawing to finish.
+- **A step whose edits cannot be read has no picture.** Showing the bare capture would reveal what its blurs hide. That step, one with a missing capture and one with a damaged capture are exported with their number and description, and the window names them.
 - `GUIDE_WRITE` covers every change to the file, because descriptions arrive while the user edits. A guide without steps is deleted.
 - The Guide window holds its close with `beforeClose`, as the [image editor](image-editor.md) does, until the description being typed is saved. `capabilities/guide.json` lets it destroy itself afterwards.
 - `guide_export.rs` writes the Word and PowerPoint files by hand, without a library. The page renders the images and sends them in.

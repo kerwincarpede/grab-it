@@ -25,6 +25,7 @@ use crate::{
     commands::{SettingsState, lock as lock_settings},
     editor, guide_export,
     input::{self, InputKind},
+    library::{ShotAnnotations, shot_annotations},
     media::SaveDestination,
     permissions,
     quick::{self, QuickItem},
@@ -285,10 +286,7 @@ fn renumber(path: &Path, save_folder: &Path, guide: &Guide) -> Result<(), String
         let Ok(png) = step_file(path, save_folder, &step.capture) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(capture::annotations_path(&png)) else {
-            continue;
-        };
-        let Ok(mut annotations) = serde_json::from_str::<Value>(&text) else {
+        let Ok(Some(mut annotations)) = editor::read_annotations(&png) else {
             continue;
         };
         if renumber_annotations(&mut annotations, index + 1) {
@@ -1024,8 +1022,9 @@ pub struct GuideInfo {
 pub struct GuideStepInfo {
     pub capture: String,
     pub description: String,
-    pub annotations: Value,
     pub exists: bool,
+    pub saved: Option<ShotAnnotations>,
+    pub error: Option<String>,
 }
 
 #[tauri::command]
@@ -1033,22 +1032,27 @@ pub struct GuideStepInfo {
 pub fn guide_info(app: AppHandle) -> Result<GuideInfo, String> {
     let path = open_guide()?;
     let folder = save_folder(&app);
+    let show_pointer = lock_settings(&app.state::<SettingsState>())
+        .get()
+        .editor
+        .show_pointer
+        .unwrap_or(false);
     let guide = read_guide(&path)?;
     let steps = guide
         .steps
         .into_iter()
         .map(|step| {
             let png = step_file(&path, &folder, &step.capture).ok();
-            let annotations = png
-                .as_ref()
-                .and_then(|png| fs::read_to_string(capture::annotations_path(png)).ok())
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or(Value::Null);
+            let saved = png
+                .as_deref()
+                .map(|png| shot_annotations(png, show_pointer))
+                .transpose();
             GuideStepInfo {
+                error: saved.as_ref().err().cloned(),
+                saved: saved.ok().flatten(),
                 exists: png.as_ref().is_some_and(|png| png.is_file()),
                 capture: step.capture,
                 description: step.description,
-                annotations,
             }
         })
         .collect();
@@ -1064,6 +1068,16 @@ pub fn guide_image(capture: String, app: AppHandle) -> Result<tauri::ipc::Respon
     let png = step_file(&open_guide()?, &save_folder(&app), &capture)?;
     let bytes = fs::read(&png).map_err(|err| format!("could not open {}: {err}", png.display()))?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn guide_asset_image(
+    capture: String,
+    name: String,
+    app: AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    let png = step_file(&open_guide()?, &save_folder(&app), &capture)?;
+    editor::read_asset(&png, &name).map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -1104,15 +1118,17 @@ pub fn guide_open_editor(capture: String, app: AppHandle) -> Result<(), String> 
 #[serde(rename_all = "camelCase")]
 pub struct ExportStep {
     pub description: String,
-    pub png: String,
+    pub png: Option<String>,
 }
 
 fn decode_steps(steps: Vec<ExportStep>) -> Result<Vec<guide_export::Step>, String> {
     steps
         .into_iter()
         .map(|step| {
-            let png = BASE64_STANDARD
-                .decode(step.png.as_bytes())
+            let png = step
+                .png
+                .map(|png| BASE64_STANDARD.decode(png.as_bytes()))
+                .transpose()
                 .map_err(|err| format!("a step's image is not valid: {err}"))?;
             guide_export::Step::new(step.description, png)
         })
@@ -1253,6 +1269,38 @@ mod tests {
             current_capture(&guide, folder, old.into()),
             "originals/2026-03/c.png"
         );
+    }
+
+    #[test]
+    fn renumbering_leaves_edits_it_cannot_read_alone_and_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let originals = dir.path().join("originals");
+        fs::create_dir_all(&originals).unwrap();
+        let newer = json!({ "version": 9, "shapes": [{ "type": "step", "number": 5 }] });
+        let path = |name: &str| capture::annotations_path(&originals.join(name));
+        for name in ["a.png", "b.png"] {
+            fs::write(originals.join(name), b"").unwrap();
+        }
+        fs::write(path("a.png"), newer.to_string()).unwrap();
+        fs::write(
+            path("b.png"),
+            step_annotations(5.0, 5.0, 20.0, 7).to_string(),
+        )
+        .unwrap();
+        let steps = ["originals/a.png", "originals/b.png"]
+            .map(|capture| GuideStep {
+                capture: capture.into(),
+                description: String::new(),
+            })
+            .to_vec();
+        let guide = Guide { version: 1, steps };
+        renumber(&dir.path().join("guides/g"), dir.path(), &guide).unwrap();
+        assert_eq!(
+            fs::read_to_string(path("a.png")).unwrap(),
+            newer.to_string()
+        );
+        let kept = editor::read_annotations(&originals.join("b.png"));
+        assert_eq!(kept.unwrap().unwrap()["shapes"][0]["number"], 2);
     }
 
     #[test]

@@ -1,11 +1,15 @@
+import type { GuideStepInfo_Serialize } from "../app/bindings";
 import type { Annotations, Shape } from "../editor/model";
+import type { CaptureParts } from "../editor/renderCapture";
 import { parseAnnotations } from "../editor/sidecar";
 
 export interface GuideStep {
   capture: string;
   description: string;
   annotations: Annotations;
+  parts?: Omit<CaptureParts, "asset">;
   exists: boolean;
+  problem: string | null;
 }
 
 export const EXPORT_FORMATS = [
@@ -17,12 +21,21 @@ export const EXPORT_FORMATS = [
 
 export type GuideFormat = (typeof EXPORT_FORMATS)[number]["format"];
 
-export function readAnnotations(value: unknown): Annotations {
+export function readStep({ capture, description, exists, saved, error }: GuideStepInfo_Serialize): GuideStep {
+  const step = { capture, description, exists };
   try {
-    return parseAnnotations(value);
+    if (error) throw new Error(error);
+    const { annotations, scaleFactor, pointer, showPointer } = saved ?? {};
+    const problem = exists ? null : "Capture not found";
+    return { ...step, annotations: parseAnnotations(annotations), parts: { scaleFactor, pointer, showPointer }, problem };
   } catch {
-    return parseAnnotations(null);
+    return { ...step, annotations: parseAnnotations(null), problem: "Could not read this step's edits" };
   }
+}
+
+export function withoutPictures(numbers: readonly number[]): string {
+  if (numbers.length === 0) return "";
+  return ` ${numbers.length === 1 ? "Step" : "Steps"} without a picture: ${numbers.join(", ")}.`;
 }
 
 export function moveStep<T>(steps: readonly T[], from: number, to: number): T[] {

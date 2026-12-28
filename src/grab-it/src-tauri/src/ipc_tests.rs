@@ -630,10 +630,39 @@ fn a_guide_is_read_reordered_and_exported() {
     let info = h.ok("guide_info", json!({}));
     assert_eq!(info["title"], "Setup");
     assert_eq!(info["steps"][1]["description"], "Click Save");
-    assert_eq!(info["steps"][1]["annotations"]["shapes"][0]["number"], 2);
+    assert_eq!(
+        info["steps"][1]["saved"]["annotations"]["shapes"][0]["number"],
+        2
+    );
     assert_eq!(info["steps"][1]["exists"], true);
     assert_eq!(info["steps"][2]["exists"], false);
-    assert_eq!(info["steps"][2]["annotations"], Value::Null);
+    assert_eq!(info["steps"][2]["error"], Value::Null);
+
+    let sidecar = crate::capture::annotations_path(&folder.join(&captures[1]));
+    let kept = fs::read(&sidecar).unwrap();
+    fs::write(&sidecar, "{ damaged").unwrap();
+    let damaged = h.ok("guide_info", json!({}))["steps"][1].clone();
+    assert_eq!(damaged["saved"], Value::Null);
+    assert!(
+        damaged["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not parse")
+    );
+    fs::write(&sidecar, kept).unwrap();
+
+    let logo = crate::capture::assets_dir(&folder.join(&captures[0])).join("logo.png");
+    fs::create_dir_all(logo.parent().unwrap()).unwrap();
+    fs::copy(folder.join(&captures[1]), &logo).unwrap();
+    let asset = |name: &str| json!({ "capture": captures[0], "name": name });
+    assert_eq!(
+        h.bytes("guide_asset_image", asset("logo.png")),
+        fs::read(&logo).unwrap()
+    );
+    assert_eq!(
+        h.err("guide_asset_image", asset("../b.png")),
+        "not an image added to this capture"
+    );
 
     let png = h.bytes("guide_image", json!({ "capture": captures[0] }));
     assert_eq!(png, fs::read(folder.join(&captures[0])).unwrap());
@@ -651,7 +680,7 @@ fn a_guide_is_read_reordered_and_exported() {
     for (index, capture) in [&captures[1], &captures[0]].into_iter().enumerate() {
         assert_eq!(info["steps"][index]["capture"], json!(capture));
         assert_eq!(
-            info["steps"][index]["annotations"]["shapes"][0]["number"],
+            info["steps"][index]["saved"]["annotations"]["shapes"][0]["number"],
             index + 1
         );
     }
