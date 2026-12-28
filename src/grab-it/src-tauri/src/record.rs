@@ -940,8 +940,8 @@ fn start_session(
         );
     }
     if recording.countdown > 0 {
-        let ends = now_ms() + u64::from(recording.countdown) * 1000;
-        lock_status(&session.status).countdown_ends_at = Some(ends);
+        lock_status(&session.status).countdown_ends_at =
+            ends_in(Duration::from_secs(u64::from(recording.countdown)));
     }
     crate::record_bar::show(app, monitor, image_size, rect, &session.status());
     crate::record_frame::show(
@@ -963,16 +963,22 @@ fn start_session(
             let session = recorder;
             let controls = Arc::clone(&session.controls);
             let queued_at = Instant::now();
-            let counted = count_down(
-                &controls,
-                Duration::from_secs(u64::from(recording.countdown)),
-            );
+            let countdown = Duration::from_secs(u64::from(recording.countdown));
+            if !countdown.is_zero() {
+                session.update(&handle, |status| {
+                    status.countdown_ends_at = ends_in(countdown)
+                });
+            }
+            let counted = count_down(&controls, countdown);
             let result = if counted {
-                if let Some(remaining) = SETTLE_DELAY.checked_sub(queued_at.elapsed())
-                    && !remaining.is_zero()
-                {
-                    std::thread::sleep(remaining);
-                }
+                let number_gone = (NUMBER_IS_RECORDED && !countdown.is_zero()).then(|| {
+                    session.update(&handle, |status| status.countdown_ends_at = None);
+                    Instant::now()
+                });
+                std::thread::sleep(settle_left(
+                    queued_at.elapsed(),
+                    number_gone.map(|gone| gone.elapsed()),
+                ));
                 session.update(&handle, |status| {
                     status.phase = if controls.stopped() {
                         Phase::Saving
@@ -1145,6 +1151,16 @@ fn no_sound(why: &str) -> String {
 
 fn sound_note(kept: bool, failed: &[(&str, String)]) -> Option<String> {
     let (what, why) = failed.first()?;
+const NUMBER_IS_RECORDED: bool = cfg!(target_os = "linux");
+
+fn ends_in(countdown: Duration) -> Option<u64> {
+    Some(now_ms() + countdown.as_millis() as u64)
+}
+
+fn settle_left(since_queued: Duration, since_number_gone: Option<Duration>) -> Duration {
+    SETTLE_DELAY.saturating_sub(since_number_gone.unwrap_or(since_queued))
+}
+
     Some(if kept {
         format!("Saved without {what}: {why}.")
     } else {
@@ -1490,6 +1506,7 @@ fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
         for (dx, &(x0, x1, fx)) in x_map.iter().enumerate() {
             let inv_fx = 256 - fx;
             let dst = &mut dst_row[dx * 4..dx * 4 + 4];
+            overlays.skip_input();
             for c in 0..4 {
                 let top = u32::from(row0[x0 + c]) * inv_fx + u32::from(row0[x1 + c]) * fx;
                 let bot = u32::from(row1[x0 + c]) * inv_fx + u32::from(row1[x1 + c]) * fx;
