@@ -898,7 +898,7 @@ describe("magnify lenses", () => {
   });
   it("nudges and duplicates both lens and spot together", () => {
     expect(moveShape(lens, 1, -10)).toMatchObject({ x: 101, y: 110, spot: [41, 40] });
-    expect(duplicateShape(lens, "copy", 12)).toMatchObject({ id: "copy", x: 112, y: 132, spot: [52, 62] });
+    expect(duplicateShape(lens, "copy", { x: 12, y: 12 })).toMatchObject({ id: "copy", x: 112, y: 132, spot: [52, 62] });
     expect(lens.spot).toEqual([40, 50]);
   });
   it("restyles border, zoom, outline and the line, including turning options off", () => {

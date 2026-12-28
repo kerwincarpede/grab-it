@@ -191,6 +191,7 @@ import {
   duplicateShape,
   imageAt,
   imageBeside,
+  DUPLICATE_OFFSET,
   keepsRatio,
   reorderShape,
   finishShape,
@@ -1290,10 +1291,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const duplicateSelected = useCallback(() => {
     if (!selected) return;
-    const copy = duplicateShape(selected);
+    const copy = duplicateShape(selected, newId(), toCaptureDelta({ x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET }, orientation));
     commit(addShape(doc, copy));
     setSelectedId(copy.id);
-  }, [selected, doc, commit]);
+  }, [selected, doc, commit, orientation]);
 
   const reorderSelected = useCallback(
     (direction: 1 | -1) => {
