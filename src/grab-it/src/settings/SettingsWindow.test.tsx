@@ -72,6 +72,7 @@ interface Backend {
   saveLayout: SaveLayout;
   hotkeys: typeof DEFAULT_HOTKEYS;
   hotkeyWarnings: string[];
+  hotkeyProblems: string[];
   printScreenOn?: boolean;
   picked: string | null;
   setError?: string;
@@ -104,6 +105,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
     picked: "/data/Shots",
     hotkeys: { ...DEFAULT_HOTKEYS },
     hotkeyWarnings: [],
+    hotkeyProblems: [],
     ffmpeg: { state: "ready", path: "/usr/bin/ffmpeg", encoder: "libopenh264" },
     ffmpegAfterRetry: { state: "downloading", downloaded: 0, total: 0 },
     microphones: [],
@@ -288,6 +290,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         backend.hotkeys = { ...hotkeys, steps: hotkeys.steps ?? DEFAULT_HOTKEYS.steps, scroll: hotkeys.scroll ?? "" };
         return { settings: settings(), warnings: backend.hotkeyWarnings };
       },
+      hotkey_problems: () => backend.hotkeyProblems,
       pause_hotkeys: () => undefined,
       resume_hotkeys: () => undefined,
       printscreen_conflict: () => printScreenConflict(),
@@ -652,6 +655,46 @@ describe("SettingsWindow hotkeys", () => {
     expect(field("Window")).toHaveValue("PrintScreen");
   });
 
+  it("clears the Scrolling capture hotkey with Backspace or the Clear button", async () => {
+    const backend = await openPage("hotkeys", { hotkeys: { ...DEFAULT_HOTKEYS, scroll: "Ctrl+Alt+S" } });
+    await user.click(field("Scrolling capture"));
+    await user.keyboard("[Backspace]");
+    expect(field("Scrolling capture")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Clear the Scrolling capture hotkey" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Revert" }));
+    await user.click(screen.getByRole("button", { name: "Clear the Scrolling capture hotkey" }));
+    await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
+    await waitFor(() => expect(backend.hotkeys.scroll).toBe(""));
+  });
+
+  it("refuses keys people type with, and says why until good ones are pressed", async () => {
+    await openPage("hotkeys");
+    await user.click(field("Region"));
+    for (const key of ["[KeyS]", "{Shift>}[KeyS]{/Shift}", "[Enter]", "[Space]", "[Backspace]"]) {
+      await user.keyboard(key);
+      expect(field("Region")).toHaveValue("PrintScreen");
+      expect(screen.getByRole("alert")).toHaveTextContent("would stop working in every other app. Add Ctrl, Alt or Super");
+    }
+    await user.keyboard("{Control>}[KeyS]{/Control}");
+    expect(field("Region")).toHaveValue("Ctrl+S");
+    expect(screen.getByRole("alert")).toBeEmptyDOMElement();
+  });
+
+  it("shows a hotkey that failed at start, and Save hotkeys tries it again", async () => {
+    const taken = "Region hotkey `PrintScreen` could not be registered: taken";
+    const backend = await openPage("hotkeys", { hotkeyProblems: [taken] });
+    const problems = await screen.findByRole("status", { name: "Hotkeys that are not working" });
+    expect(problems).toHaveTextContent(taken);
+    const save = screen.getByRole("button", { name: "Save hotkeys" });
+    expect(save).toBeEnabled();
+    backend.hotkeyProblems = [];
+    await user.click(save);
+    await waitFor(() => expect(problems).not.toBeInTheDocument());
+    expect(payloadsOf(backend, "set_hotkeys")).toEqual([{ hotkeys: DEFAULT_HOTKEYS }]);
+    expect(save).toBeDisabled();
+  });
+
   it("records PrintScreen from key up, as Windows sends no key down for it", async () => {
     await openPage("hotkeys", { hotkeys: { ...DEFAULT_HOTKEYS, region: "F9" } });
     fireEvent.keyUp(field("Region"), { key: "PrintScreen", code: "PrintScreen" });
@@ -688,7 +731,7 @@ describe("SettingsWindow hotkeys", () => {
 
   it("pauses the global hotkeys while a hotkey field has focus", async () => {
     const backend = await openPage("hotkeys");
-    const pauses = () => commands(backend).filter((cmd) => cmd.endsWith("_hotkeys"));
+    const pauses = () => commands(backend).filter((cmd) => cmd.endsWith("e_hotkeys"));
     await user.click(field("Region"));
     expect(pauses()).toEqual(["pause_hotkeys"]);
 

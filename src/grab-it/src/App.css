@@ -300,6 +300,16 @@ button.danger {
   margin-left: 0;
 }
 
+.hotkey-problems {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.hotkey-problems p {
+  margin: 0 0 4px;
+}
+
 .choice-title {
   display: block;
   font-weight: 600;

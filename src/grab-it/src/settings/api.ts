@@ -608,6 +608,10 @@ export function setHotkeys(hotkeys: Hotkeys): Promise<HotkeysUpdate> {
   return commands.setHotkeys(hotkeys);
 }
 
+export function hotkeyProblems(): Promise<string[]> {
+  return commands.hotkeyProblems();
+}
+
 export function pauseHotkeys(): Promise<void> {
   return commands.pauseHotkeys();
 }

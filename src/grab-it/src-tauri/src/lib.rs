@@ -399,6 +399,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             agent::install_agent_skill,
             hub::hub_capture,
             hotkeys::effective_hotkeys,
+            hotkeys::hotkey_problems,
             hub::hub_monitors,
             hub::hub_open,
             hub::hub_check_updates,

@@ -49,7 +49,7 @@ Grab-it reads captures one at a time in the background, newest first, so give it
 
 ## A hotkey does nothing
 
-Another app may hold it. Open [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys) and press **Save hotkeys**: Settings says which hotkey couldn't be registered. Pick other keys, or use the tray menu. On Wayland, your desktop binds the hotkeys: restart Grab-it after changing them, then confirm them in your desktop's shortcut settings.
+Another app may hold it. Open [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys): it says which hotkey couldn't be registered. Close the other app and press **Save hotkeys** to try again, pick other keys, or use the tray menu. On Wayland, your desktop binds the hotkeys: restart Grab-it after changing them, then confirm them in your desktop's shortcut settings.
 
 ## Recordings come out as GIFs, not MP4s
 

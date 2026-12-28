@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import PrintScreenNotice from "../app/PrintScreenNotice";
 import { acceleratorFromEvent, isMacPlatform, worksEverywhere } from "./accelerator";
-import { pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
+import { hotkeyProblems, pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
 
 const FIELDS: { key: keyof Hotkeys; label: string }[] = [
   { key: "allInOne", label: "Capture & record…" },
@@ -27,11 +27,26 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
   const [draft, setDraft] = useState<Hotkeys | null>(null);
   const [busy, setBusy] = useState(false);
   const [saves, setSaves] = useState(0);
+  const [resumes, setResumes] = useState(0);
   const [refused, setRefused] = useState<{ field: keyof Hotkeys; keys: string } | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
   const current = draft ?? saved;
   const changed = FIELDS.some(({ key }) => current[key] !== saved[key]);
   const paused = useRef(false);
   const printScreenDown = useRef<keyof Hotkeys | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    hotkeyProblems()
+      .then((found) => {
+        if (!cancelled && Array.isArray(found)) setProblems(found);
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [saves, resumes]);
 
   useEffect(
     () => () => {
@@ -54,7 +69,9 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
     if (next instanceof HTMLElement && next.dataset.hotkeyField !== undefined) return;
     if (!paused.current) return;
     paused.current = false;
-    void resumeHotkeys().catch(() => undefined);
+    void resumeHotkeys()
+      .then(() => setResumes((count) => count + 1))
+      .catch(() => undefined);
   }
 
   function clearPrintScreenDown() {
@@ -121,6 +138,15 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
         Capture hotkeys
       </h2>
       <PrintScreenNotice recheck={saves} hotkeysPlace="below" />
+      {problems.length > 0 && (
+        <div className="hotkey-problems" role="status" aria-label="Hotkeys that are not working">
+          {problems.map((problem) => (
+            <p className="status-error" key={problem}>
+              {problem}
+            </p>
+          ))}
+        </div>
+      )}
       <div className="group">
         {FIELDS.map(({ key, label }) => (
           <div className="row hotkey-row" key={key}>
@@ -172,7 +198,7 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
             <button type="button" className="pill" onClick={() => { setDraft(null); setRefused(null); }} disabled={busy || !changed}>
               Revert
             </button>
-            <button type="button" className="pill is-primary" onClick={save} disabled={disabled || busy || !changed}>
+            <button type="button" className="pill is-primary" onClick={save} disabled={disabled || busy || (!changed && problems.length === 0)}>
               Save hotkeys
             </button>
           </span>

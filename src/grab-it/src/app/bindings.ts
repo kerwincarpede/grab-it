@@ -38,6 +38,7 @@ export const commands = {
 	installAgentSkill: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("install_agent_skill", undefined, options),
 	hubCapture: (kind: string, delaySeconds: number | null, monitor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_capture", { kind, delaySeconds, monitor }, options),
 	effectiveHotkeys: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("effective_hotkeys", undefined, options),
+	hotkeyProblems: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("hotkey_problems", undefined, options),
 	hubMonitors: (options?: InvokeOptions) => __TAURI_INVOKE<HubMonitor[]>("hub_monitors", undefined, options),
 	hubOpen: (view: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_open", { view }, options),
 	hubCheckUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_check_updates", undefined, options),
@@ -1262,6 +1263,7 @@ export type MockCommandHandlers = {
     installAgentSkill: () => AgentSkill | Promise<AgentSkill>,
     hubCapture: (args: { kind: string; delaySeconds: number | null; monitor: number | null }) => null | Promise<null>,
     effectiveHotkeys: () => { [key in string]: string } | Promise<{ [key in string]: string }>,
+    hotkeyProblems: () => string[] | Promise<string[]>,
     hubMonitors: () => HubMonitor[] | Promise<HubMonitor[]>,
     hubOpen: (args: { view: string }) => null | Promise<null>,
     hubCheckUpdates: () => void | Promise<void>,
@@ -1459,6 +1461,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "install_agent_skill": return mockCommandHandler(mockHandlers.installAgentSkill, "install_agent_skill", args);
             case "hub_capture": return mockCommandHandler(mockHandlers.hubCapture, "hub_capture", args);
             case "effective_hotkeys": return mockCommandHandler(mockHandlers.effectiveHotkeys, "effective_hotkeys", args);
+            case "hotkey_problems": return mockCommandHandler(mockHandlers.hotkeyProblems, "hotkey_problems", args);
             case "hub_monitors": return mockCommandHandler(mockHandlers.hubMonitors, "hub_monitors", args);
             case "hub_open": return mockCommandHandler(mockHandlers.hubOpen, "hub_open", args);
             case "hub_check_updates": return mockCommandHandler(mockHandlers.hubCheckUpdates, "hub_check_updates", args);

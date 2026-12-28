@@ -246,6 +246,7 @@ impl Hotkeys {
 pub struct HotkeyState {
     bound: Mutex<Vec<(Shortcut, HotkeyAction)>>,
     labels: Mutex<BindingLabels>,
+    problems: Mutex<Vec<String>>,
     paused: AtomicBool,
     escape: AtomicBool,
 }
@@ -253,6 +254,10 @@ pub struct HotkeyState {
 impl HotkeyState {
     fn bound(&self) -> std::sync::MutexGuard<'_, Vec<(Shortcut, HotkeyAction)>> {
         self.bound.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn problems(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.problems.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -312,6 +317,12 @@ pub fn effective_hotkeys(state: State<'_, HotkeyState>) -> BindingLabels {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn hotkey_problems(state: State<'_, HotkeyState>) -> Vec<String> {
+    state.problems().clone()
 }
 
 fn binding_labels(bindings: Vec<(HotkeyAction, String)>) -> BindingLabels {
@@ -538,10 +549,22 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     }
     if let Some(state) = app.try_state::<HotkeyState>() {
         *state.bound() = bound;
+        *state.problems() = with_advice(&problems);
     }
     publish_labels(app, labels);
     restore_escape(app);
     problems
+}
+
+fn with_advice(problems: &[String]) -> Vec<String> {
+    let mut shown = problems.to_vec();
+    if !shown.is_empty() {
+        shown.push(
+            "Another app may hold the keys. Close it and press Save hotkeys to try again, or pick other keys."
+                .into(),
+        );
+    }
+    shown
 }
 
 pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
@@ -559,6 +582,11 @@ pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
             if let Err(err) = crate::portal::run_global_shortcuts(hotkeys, on_press, on_bound).await
             {
                 eprintln!("Grab-it: {err}. Use the tray menu to capture.");
+                if let Some(state) = handle.try_state::<HotkeyState>() {
+                    *state.problems() = vec![format!(
+                        "Your desktop did not take Grab-it's hotkeys, so use the tray menu to capture. ({err})"
+                    )];
+                }
             }
             publish_labels(&handle, Vec::new());
         });
@@ -698,6 +726,14 @@ mod tests {
             ..saved.clone()
         };
         assert_eq!(next.refuse_new_typing_keys(&saved), Ok(()));
+    }
+
+    #[test]
+    fn problems_come_with_what_to_do_about_them() {
+        assert!(with_advice(&[]).is_empty());
+        let shown = with_advice(&["Region is taken".into()]);
+        assert_eq!(shown[0], "Region is taken");
+        assert!(shown[1].contains("press Save hotkeys to try again"));
     }
 
     #[test]
