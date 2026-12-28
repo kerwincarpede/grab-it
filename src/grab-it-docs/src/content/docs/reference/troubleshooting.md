@@ -54,6 +54,7 @@ MP4 needs ffmpeg. Open **Settings → Recording** and look at **Video encoder**:
 - *Downloading ffmpeg…*: wait for it to finish.
 - *MP4 needs ffmpeg* on macOS: install it with `brew install ffmpeg`, then press **Retry**.
 - *Could not set up ffmpeg*: check your internet connection and press **Retry**.
+- *Grab-it needs ffmpeg 4.4 or later*: the ffmpeg on your computer is too old to add sound. Update it, then press **Retry**.
 
 Until ffmpeg works, recordings are saved as GIFs.
 

@@ -238,14 +238,15 @@ ffmpeg is not bundled. `ffmpeg::prepare_in_background` gets it ready at launch w
 
 1. `GRAB_IT_FFMPEG` names the one to use, and nothing else is tried.
 2. Otherwise every ffmpeg on the computer is tried: `PATH`, then where package managers put it (`system_dirs`). The second step is needed because an app opened from the Dock, Finder or Start menu often lacks those directories on its `PATH`. Relative `PATH` entries are ignored.
-3. Then the copy downloaded earlier to `ffmpeg/` in the app data directory. If no encoder works with it, it is deleted, as it may be damaged.
+3. Then the copy downloaded earlier to `ffmpeg/` in the app data directory. If it fails the checks below, it is deleted, as it may be damaged.
 4. Then this platform's build is downloaded. macOS has none, so Settings shows `brew install ffmpeg` and Retry.
 
 - The download is checked against the SHA-256 compiled into `ffmpeg.rs`. It is unpacked beside its target and renamed into place only after the checksum matched, so a damaged download is never taken for ffmpeg.
 - Every network phase gives up after 30 s without progress, so a stalled connection becomes a failure that can be retried.
 - An encoder counts as working only once it has encoded a real frame, with a 10 s limit in case a driver hangs. The probe frame is 256×256, above every hardware encoder's minimum.
+- It must also mix two sounds into that frame with the filters `add_audio` uses. ffmpeg older than 4.4 lacks `amix`'s `normalize` and would save every recording silent, so it is passed over like one without an encoder.
 - `candidates` lists hardware encoders first (VideoToolbox; NVENC, Quick Sync, AMF and Media Foundation; NVENC and VA-API), then `libx264`, then `libopenh264`. x264 is GPL, so the LGPL builds that Grab-it downloads leave it out and use OpenH264.
-- The first ffmpeg with a working encoder is kept until Grab-it quits. The Library is then rescanned, to fill in what it could not read before.
+- The first ffmpeg that passes both is kept until Grab-it quits. The Library is then rescanned, to fill in what it could not read before.
 
 To try a particular one:
 

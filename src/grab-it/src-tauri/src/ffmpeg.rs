@@ -216,6 +216,7 @@ pub enum FfmpegError {
     NotInstalled { install: Option<&'static str> },
     Missing(PathBuf),
     NoEncoder,
+    NoSoundFilters(PathBuf),
     Encode(String),
 }
 
@@ -240,6 +241,11 @@ impl fmt::Display for FfmpegError {
                 path.display()
             ),
             Self::NoEncoder => f.write_str("ffmpeg could not encode H.264 with any encoder"),
+            Self::NoSoundFilters(path) => write!(
+                f,
+                "{} cannot add sound to a recording; Grab-it needs ffmpeg 4.4 or later",
+                path.display()
+            ),
             Self::Encode(err) => write!(f, "ffmpeg failed: {err}"),
         }
     }
@@ -507,14 +513,32 @@ pub fn choose_encoder(ffmpeg: &Path) -> Option<Encoder> {
     })
 }
 
-fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
+fn usable_encoder(ffmpeg: &Path) -> FfmpegResult<Encoder> {
+    let encoder = choose_encoder(ffmpeg).ok_or(FfmpegError::NoEncoder)?;
+    probe_sound(ffmpeg, encoder).map_err(|err| {
+        eprintln!("Grab-it: {} cannot add sound: {err}", ffmpeg.display());
+        FfmpegError::NoSoundFilters(ffmpeg.to_path_buf())
+    })?;
+    Ok(encoder)
+}
+
+fn probe_path(name: &str) -> PathBuf {
     static NEXT_PROBE: AtomicU64 = AtomicU64::new(0);
-    let output = std::env::temp_dir().join(format!(
-        "grab-it-probe-{}-{}-{}.mp4",
+    std::env::temp_dir().join(format!(
+        "grab-it-probe-{}-{}-{name}",
         std::process::id(),
         NEXT_PROBE.fetch_add(1, Ordering::Relaxed),
-        encoder.name
-    ));
+    ))
+}
+
+fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
+    let output = probe_path(&format!("{}.mp4", encoder.name));
+    let result = write_probe_video(ffmpeg, encoder, &output);
+    let _ = fs::remove_file(&output);
+    result
+}
+
+fn write_probe_video(ffmpeg: &Path, encoder: Encoder, output: &Path) -> FfmpegResult<()> {
     let input_format = encoder.pixel_format();
     let spec = VideoSpec {
         input: PROBE_SIZE,
@@ -523,17 +547,41 @@ fn probe(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
         fps: 30,
         bits_per_pixel: 0.1,
     };
+    let mut video = Video::start(ffmpeg, encoder, &spec, output)?;
+    let probe_frame = vec![0u8; input_format.frame_bytes(PROBE_SIZE.0, PROBE_SIZE.1)];
+    video.write_raw(&probe_frame)?;
+    video.finish_within(PROBE_TIMEOUT)?;
+    match fs::metadata(output) {
+        Ok(meta) if meta.len() > 0 => Ok(()),
+        _ => Err(FfmpegError::Encode("it wrote nothing".to_owned())),
+    }
+}
+
+fn probe_sound(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
+    let video = probe_path("video.mp4");
+    let wav = probe_path("sound.wav");
+    let output = probe_path("mixed.mp4");
     let result = (|| -> FfmpegResult<()> {
-        let mut video = Video::start(ffmpeg, encoder, &spec, &output)?;
-        let probe_frame = vec![0u8; input_format.frame_bytes(PROBE_SIZE.0, PROBE_SIZE.1)];
-        video.write_raw(&probe_frame)?;
-        video.finish_within(PROBE_TIMEOUT)?;
-        match fs::metadata(&output) {
-            Ok(meta) if meta.len() > 0 => Ok(()),
-            _ => Err(FfmpegError::Encode("it wrote nothing".to_owned())),
-        }
+        write_probe_video(ffmpeg, encoder, &video)?;
+        let mut sound = crate::audio::WavWriter::new(fs::File::create(&wav)?, 1, 48_000)?;
+        sound.write_silence(4_800)?;
+        sound.finish()?;
+        let track = |offset| AudioTrack {
+            wav: &wav,
+            offset,
+            microphone: false,
+        };
+        let tracks = [track(0.02), track(0.0)];
+        let duration = Duration::from_millis(100);
+        run(
+            ffmpeg,
+            mux_args(&video, &tracks, None, duration, &output),
+            PROBE_TIMEOUT,
+        )
     })();
-    let _ = fs::remove_file(&output);
+    for path in [&video, &wav, &output] {
+        let _ = fs::remove_file(path);
+    }
     result
 }
 
@@ -1395,7 +1443,7 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
             if !path.is_file() {
                 return Err(FfmpegError::Missing(path));
             }
-            let encoder = choose_encoder(&path).ok_or(FfmpegError::NoEncoder)?;
+            let encoder = usable_encoder(&path)?;
             return Ok(Ready { path, encoder });
         }
         Source::Search {
@@ -1405,24 +1453,24 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
         } => (found, download, install),
     };
     let installed = installed_path(&app.state::<FfmpegState>().app_data);
+    let mut unusable = None;
     for path in &found {
         set_status(app, FfmpegStatus::Checking);
-        if let Some(encoder) = choose_encoder(path) {
-            return Ok(Ready {
-                path: path.clone(),
-                encoder,
-            });
+        match usable_encoder(path) {
+            Ok(encoder) => {
+                return Ok(Ready {
+                    path: path.clone(),
+                    encoder,
+                });
+            }
+            Err(err) => unusable = Some(err),
         }
         if *path == installed {
             let _ = fs::remove_file(path);
         }
     }
     let Some(Download { build, to }) = download_to else {
-        return Err(if found.is_empty() {
-            FfmpegError::NotInstalled { install }
-        } else {
-            FfmpegError::NoEncoder
-        });
+        return Err(unusable.unwrap_or(FfmpegError::NotInstalled { install }));
     };
     set_status(
         app,
@@ -1442,7 +1490,7 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
         }
     })?;
     set_status(app, FfmpegStatus::Checking);
-    let encoder = choose_encoder(&to).ok_or(FfmpegError::NoEncoder)?;
+    let encoder = usable_encoder(&to)?;
     Ok(Ready { path: to, encoder })
 }
 
@@ -2469,6 +2517,40 @@ At least one output file must be specified";
                     input_format.ffmpeg_name()
                 );
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_without_the_sound_filters_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(real) = find_in(
+            &system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            executable_name(),
+        )
+        .into_iter()
+        .find(|path| choose_encoder(path).is_some()) else {
+            return;
+        };
+        assert!(usable_encoder(&real).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        for missing in ["normalize=0", ":all=1"] {
+            let old = dir.path().join("ffmpeg");
+            fs::write(
+                &old,
+                format!(
+                    "#!/bin/sh\ncase \"$*\" in *{missing}*) echo 'Option not found' >&2; exit 1;; esac\nexec '{}' \"$@\"\n",
+                    real.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(choose_encoder(&old).is_some());
+            let refused = usable_encoder(&old).unwrap_err();
+            assert!(refused.to_string().contains("4.4 or later"), "{refused}");
         }
     }
 
