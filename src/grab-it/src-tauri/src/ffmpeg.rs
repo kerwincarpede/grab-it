@@ -804,7 +804,7 @@ impl Drop for Video {
 }
 
 pub(crate) const AUDIO_BITRATE: &str = "160k";
-const MUXING_SUFFIX: &str = ".muxing.mp4";
+pub(crate) const MUXING_SUFFIX: &str = ".muxing.mp4";
 
 #[derive(Debug, Clone, Copy)]
 pub struct AudioTrack<'a> {
@@ -1079,7 +1079,7 @@ impl Limit {
         match self {
             Self::Total(timeout) => wait_for_unless(child, timeout, cancelled),
             Self::Stalled => {
-                let mut progress = FileProgress::new(Instant::now());
+                let mut progress = FileProgress::new(Instant::now(), STALL_TIMEOUT);
                 let mut look_at = Instant::now();
                 wait_until(child, || {
                     if cancelled() {
@@ -1090,7 +1090,7 @@ impl Limit {
                         return false;
                     }
                     look_at = now + PROGRESS_INTERVAL;
-                    progress.stalled(FileState::of(output), now)
+                    progress.stalled(FileState::of(&[output]), now)
                 })
             }
         }
@@ -1113,24 +1113,27 @@ pub(crate) struct FileState {
 }
 
 impl FileState {
-    pub(crate) fn of(path: &Path) -> Self {
-        fs::metadata(path)
-            .map(|meta| Self {
-                len: meta.len(),
-                modified: meta.modified().ok(),
+    pub(crate) fn of(paths: &[&Path]) -> Self {
+        paths
+            .iter()
+            .filter_map(|path| fs::metadata(path).ok())
+            .fold(Self::default(), |state, meta| Self {
+                len: state.len + meta.len(),
+                modified: state.modified.max(meta.modified().ok()),
             })
-            .unwrap_or_default()
     }
 }
 
 pub(crate) struct FileProgress {
+    patience: Duration,
     last: FileState,
     changed_at: Instant,
 }
 
 impl FileProgress {
-    pub(crate) fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant, patience: Duration) -> Self {
         Self {
+            patience,
             last: FileState::default(),
             changed_at: now,
         }
@@ -1141,7 +1144,7 @@ impl FileProgress {
             self.last = state;
             self.changed_at = now;
         }
-        let allowed = STALL_TIMEOUT + Duration::from_secs(state.len / REWRITE_BYTES_PER_SEC);
+        let allowed = self.patience + Duration::from_secs(state.len / REWRITE_BYTES_PER_SEC);
         now.saturating_duration_since(self.changed_at) >= allowed
     }
 }
@@ -2562,7 +2565,7 @@ At least one output file must be specified";
             len,
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
         };
-        let mut progress = FileProgress::new(start);
+        let mut progress = FileProgress::new(start, STALL_TIMEOUT);
         for step in 1..100 {
             assert!(!progress.stalled(written(step * 1000, step), at(step * 50)));
         }
@@ -2581,7 +2584,7 @@ At least one output file must be specified";
             len: 5_000_000_000,
             modified: None,
         };
-        let mut progress = FileProgress::new(start);
+        let mut progress = FileProgress::new(start, STALL_TIMEOUT);
         assert!(!progress.stalled(big, start));
         assert!(!progress.stalled(big, start + Duration::from_secs(600)));
         assert!(progress.stalled(big, start + Duration::from_secs(1310)));
@@ -2590,8 +2593,8 @@ At least one output file must be specified";
     #[test]
     fn a_file_that_never_appears_counts_as_stalled() {
         let start = Instant::now();
-        let mut progress = FileProgress::new(start);
-        let missing = FileState::of(Path::new("/no/such/file.mp4"));
+        let mut progress = FileProgress::new(start, STALL_TIMEOUT);
+        let missing = FileState::of(&[Path::new("/no/such/file.mp4")]);
         assert!(!progress.stalled(missing, start + Duration::from_secs(59)));
         assert!(progress.stalled(missing, start + Duration::from_secs(60)));
     }

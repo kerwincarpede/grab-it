@@ -6,7 +6,7 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
-    time::UNIX_EPOCH,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use chrono::DateTime;
@@ -1297,6 +1297,7 @@ pub fn scan_files(
     }
     for video in media_in(&save_folder.join(RECORDINGS_DIR), |path| {
         ShotKind::of_recording(path).is_some()
+            && !is_unfinished(path)
             && path.metadata().is_ok_and(|metadata| metadata.len() > 0)
     })? {
         let path = canonical(&video);
@@ -1672,6 +1673,42 @@ fn media_entries(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
         Err(err) => return Err(err),
     };
     Ok(entries.into_iter().flatten().filter_map(Result::ok))
+}
+
+const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
+
+fn is_unfinished(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        [
+            crate::ffmpeg::MUXING_SUFFIX,
+            crate::recording_editor::EXPORTING_SUFFIX,
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    })
+}
+
+pub(crate) fn remove_unfinished(save_folder: &Path, now: SystemTime) {
+    let abandoned = |path: &Path| {
+        is_unfinished(path)
+            && path
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= ABANDONED_AFTER)
+    };
+    match media_in(&save_folder.join(RECORDINGS_DIR), abandoned) {
+        Ok(files) => {
+            for path in files {
+                if let Err(err) = fs::remove_file(&path) {
+                    eprintln!("Grab-it: could not remove {}: {err}", path.display());
+                }
+            }
+        }
+        Err(err) => eprintln!("Grab-it: could not look for unfinished recordings: {err}"),
+    }
 }
 
 fn media_in(root: &Path, matches_media: impl Fn(&Path) -> bool) -> LibraryResult<Vec<PathBuf>> {
@@ -3575,6 +3612,31 @@ mod tests {
 
         assert_eq!(library.apply(&scan).unwrap(), RescanReport::default());
         assert_eq!(library.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn an_export_cut_off_by_quitting_is_never_listed_and_is_removed_later() {
+        let dir = TempDir::new().unwrap();
+        let month = dir.path().join(RECORDINGS_DIR).join("2026-11");
+        fs::create_dir_all(&month).unwrap();
+        let finished = month.join("clip (edited).mp4");
+        let exporting = month.join("clip (edited).exporting.mp4");
+        let muxing = month.join("clip.muxing.mp4");
+        for path in [&finished, &exporting, &muxing] {
+            fs::write(path, b"video").unwrap();
+        }
+        let scan = scan_files(&[], dir.path(), None).unwrap();
+        assert_eq!(
+            scan.new.iter().map(|shot| &shot.path).collect::<Vec<_>>(),
+            [&canonical(&finished)]
+        );
+
+        let now = SystemTime::now();
+        remove_unfinished(dir.path(), now);
+        assert!(exporting.exists() && muxing.exists());
+        remove_unfinished(dir.path(), now + ABANDONED_AFTER * 2);
+        assert!(!exporting.exists() && !muxing.exists());
+        assert!(finished.exists());
     }
 
     #[test]

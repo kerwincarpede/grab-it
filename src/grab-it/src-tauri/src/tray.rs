@@ -271,9 +271,63 @@ fn monitor_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
 pub fn quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        crate::record::stop_and_wait(&app);
+        crate::record::finish_before_quitting(&app);
         app.exit(0);
     });
+}
+
+#[cfg(target_os = "macos")]
+pub fn finish_on_terminate(app: &AppHandle) {
+    use objc2::{
+        MainThreadMarker, class, ffi, msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject, Imp, Sel},
+        sel,
+    };
+    use std::sync::OnceLock;
+
+    const TERMINATE_CANCEL: usize = 0;
+    const TERMINATE_NOW: usize = 1;
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+        match APP.get() {
+            Some(app) if crate::record::unfinished(app) => {
+                quit(app);
+                TERMINATE_CANCEL
+            }
+            _ => TERMINATE_NOW,
+        }
+    }
+
+    if MainThreadMarker::new().is_none() || APP.set(app.clone()).is_err() {
+        return;
+    }
+    let delegate: Option<Retained<AnyObject>> = unsafe {
+        let application: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![&application, delegate]
+    };
+    let Some(delegate) = delegate else {
+        eprintln!("Grab-it: no app delegate; quitting from the menu will not finish recordings");
+        return;
+    };
+    let class: *const AnyClass = delegate.class();
+    let should_terminate: extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize =
+        should_terminate;
+    let added = unsafe {
+        ffi::class_addMethod(
+            class.cast_mut(),
+            sel!(applicationShouldTerminate:),
+            std::mem::transmute::<
+                extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize,
+                Imp,
+            >(should_terminate),
+            c"Q@:@".as_ptr(),
+        )
+    };
+    if !added.as_bool() {
+        eprintln!("Grab-it: quitting from the menu will not finish recordings");
+    }
 }
 
 const CLICK_OPENS_HUB: bool = cfg!(not(target_os = "linux"));

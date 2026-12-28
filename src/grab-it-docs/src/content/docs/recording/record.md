@@ -63,5 +63,5 @@ If something went wrong with part of the recording, the card says so. For exampl
 Every recording also goes into your [Library](/grab-it/library/), where double-clicking an MP4 opens it in the video editor.
 
 :::note
-Quitting Grab-it while it records finishes the recording first, so the file is complete.
+Quitting Grab-it while it records finishes the recording first, so the file is complete. A long recording can take a few minutes to save, and Grab-it closes once it has. On macOS, logging out or shutting down is cancelled while a recording is saved: do it again once Grab-it has closed.
 :::

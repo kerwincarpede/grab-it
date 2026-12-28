@@ -34,11 +34,19 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 - The output file is reserved as an empty file straight away (`reserve_recording`). A Library rescan ignores empty recordings for this reason.
 - The order before the first frame matters. Permissions are asked first, then the toolbar, outline and webcam open, then the countdown runs, then at least `SETTLE_DELAY` (200 ms) has passed so that the desktop has repainted without the overlay. The webcam opens before the countdown so that the camera is running by the first frame. The click and key listener connects after the delay, so the click that chose the area is not drawn.
 - Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and delete it with its sidecars; Restart then calls `start_with` for the same area, leaving the toolbar and outline open.
-- A recording also stops from the tray, and from the Record or Capture & record… shortcut (`Action::stops_recording`). Quitting and updating call `stop_and_wait`, which gives the file up to 10 s to finish.
+- A recording also stops from the tray, and from the Record or Capture & record… shortcut (`Action::stops_recording`). Every way of closing Grab-it finishes the recording first; see [Closing](#closing-while-something-is-unfinished).
 - If the screen goes away or the area changes size mid-recording, what was recorded is kept. If ffmpeg fails while encoding or finishing, the recording is deleted and the failure reported.
 - Every start raises `RecordState::generation`. The clipboard sound takes a `playback_ticket` and stops when the generation changes, and gets no ticket while a session exists, so that Grab-it's own sounds are not recorded, even while paused. Any new sound the app plays needs the same check.
 
 An agent's recording has no sound, webcam, countdown, clicks or keystrokes. It keeps the user's other settings, and announces itself with a notice rather than the Quick Access card.
+
+### Closing while something is unfinished
+
+- `tray::quit` calls `finish_before_quitting`: new recordings and exports are refused (`RecordState::closing`), the recording is stopped, and Grab-it waits for it and for running exports. A session leaves `RecordState::session` before its file is in the Library, so the wait is on the session's outcome (`latest`), not on the session going away.
+- The wait has no time limit while the recording's files keep changing. It gives up after five minutes without a change.
+- On macOS, `⌘Q`, the app menu and the Dock send `terminate:`, which Tauri reports only once it is too late to wait. tao's app delegate has no `applicationShouldTerminate:`, so `tray::finish_on_terminate` adds one. While something is unfinished it cancels the request and calls `tray::quit`, which exits once done. macOS therefore cancels a log-out or shutdown asked for in the middle of a recording, and it has to be asked for again.
+- An update stops a running recording when it is chosen. One started while the update downloads is left to end by itself (`finish_before_update`), and only then are new ones refused and the update installed. This comes before the installer runs, because on Windows the installer ends the process. A failed update allows recordings again (`stay_open`).
+- A crash can still leave `.exporting.mp4` and `.muxing.mp4` files. Rescans skip them, and `library::remove_unfinished` deletes them at launch once they have not changed for an hour, as another copy of Grab-it may be writing to the same folder.
 
 ## Windows around a recording
 
