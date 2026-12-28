@@ -139,8 +139,8 @@ fn filter_clause(query: &SearchQuery, params: &mut Vec<Value>) -> String {
     }
     if let Some(tag) = query.tag.as_ref().filter(|tag| !tag.is_empty()) {
         clauses.push(
-            "(EXISTS (SELECT 1 FROM shot_tags t WHERE t.shot_id = s.id AND t.tag = ?)
-              OR EXISTS (SELECT 1 FROM shot_ai_tags a WHERE a.shot_id = s.id AND a.tag = ?))",
+            "(EXISTS (SELECT 1 FROM shot_tags t WHERE t.shot_id = s.id AND folded(t.tag) = folded(?))
+              OR EXISTS (SELECT 1 FROM shot_ai_tags a WHERE a.shot_id = s.id AND folded(a.tag) = folded(?)))",
         );
         params.push(Value::Text(tag.clone()));
         params.push(Value::Text(tag.clone()));
@@ -255,9 +255,9 @@ impl Library {
                  GROUP BY app ORDER BY app COLLATE NOCASE",
             )?,
             tags: column(
-                "SELECT tag FROM (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
+                "SELECT min(tag) FROM (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
                  WHERE shot_id IN (SELECT id FROM shots WHERE missing = 0)
-                 GROUP BY tag COLLATE NOCASE ORDER BY tag COLLATE NOCASE",
+                 GROUP BY folded(tag) ORDER BY min(tag) COLLATE NOCASE",
             )?,
             categories: column(
                 "SELECT ai_category FROM shots WHERE missing = 0 AND ai_category IS NOT NULL AND ai_category <> ''
@@ -302,7 +302,7 @@ impl Library {
                 "SELECT min(tag), COUNT(DISTINCT shot_id) AS n FROM
                    (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
                  WHERE shot_id IN (SELECT id FROM shots WHERE missing = 0)
-                 GROUP BY tag COLLATE NOCASE ORDER BY n DESC, min(tag) COLLATE NOCASE LIMIT {SIDEBAR_TAGS}"
+                 GROUP BY folded(tag) ORDER BY n DESC, min(tag) COLLATE NOCASE LIMIT {SIDEBAR_TAGS}"
             ))?,
         })
     }
@@ -543,6 +543,27 @@ mod tests {
             ..SearchQuery::default()
         };
         assert_eq!(ids(&library.search(&by_tag, 0, 10).unwrap()), vec![b, a]);
+
+        library.set_tags(a, &["Über".into()]).unwrap();
+        library.set_tags(b, &["über".into()]).unwrap();
+        let umlauts = SearchQuery {
+            tag: Some("ÜBER".into()),
+            ..SearchQuery::default()
+        };
+        assert_eq!(ids(&library.search(&umlauts, 0, 10).unwrap()), vec![b, a]);
+        assert_eq!(library.filter_options().unwrap().tags, vec!["Über"]);
+        let sidebar = library.sidebar().unwrap().tags;
+        assert_eq!(
+            sidebar
+                .iter()
+                .map(|tag| (tag.name.as_str(), tag.count))
+                .collect::<Vec<_>>(),
+            vec![("Über", 2)]
+        );
+        library.set_tags(a, &["Receipts".into()]).unwrap();
+        library
+            .set_tags(b, &["receipts".into(), "work".into()])
+            .unwrap();
 
         let combined = SearchQuery {
             text: "pricing".into(),

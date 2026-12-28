@@ -100,7 +100,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Results with words are ordered by rank, others newest first. A result reports the first field that matched, in `FIELDS` order, which must stay the order of the index columns.
 - Snippets mark matches with private-use characters (`HIT_START`, `HIT_END`), which cannot clash with real text.
 - User tags and AI tags are in separate tables. Search, the tag filter and the sidebar treat them alike; cleanup does not.
-- Tags are trimmed, cut to 64 characters and compared without case.
+- Tags are trimmed, cut to 64 characters and compared without case. SQLite's `NOCASE` folds only A to Z, so queries compare tags with `folded`, a function registered on the connection. It must stay out of the schema, where an older Grab-it could not run it.
 
 ## Cleanup
 

@@ -10,7 +10,7 @@ use std::{
 };
 
 use chrono::DateTime;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, functions::FunctionFlags, params};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
@@ -407,6 +407,12 @@ impl Library {
 
     fn init(conn: Connection) -> LibraryResult<Self> {
         conn.pragma_update(None, "foreign_keys", true)?;
+        conn.create_scalar_function(
+            "folded",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| Ok(context.get::<String>(0)?.to_lowercase()),
+        )?;
         let mut library = Self { conn };
         library.migrate()?;
         Ok(library)
@@ -1074,7 +1080,7 @@ impl Library {
 
     pub fn remove_ai_tag(&mut self, id: i64, tag: &str) -> LibraryResult<Shot> {
         self.conn.execute(
-            "DELETE FROM shot_ai_tags WHERE shot_id = ?1 AND tag = ?2 COLLATE NOCASE",
+            "DELETE FROM shot_ai_tags WHERE shot_id = ?1 AND folded(tag) = folded(?2)",
             params![id, tag],
         )?;
         self.get(id)
