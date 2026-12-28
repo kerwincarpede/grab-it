@@ -119,6 +119,10 @@ export function zoomsIn(zooms: Zoom[], clip: Clip, own: string): Zoom[] {
   return zooms.filter((zoom) => zoomOnSource(zoom, clip.source, own) && zoom.endMs > clip.startMs && zoom.startMs < clip.endMs);
 }
 
+export function zoomsWithin(zooms: Zoom[], clip: Clip, own: string): Zoom[] {
+  return zoomsIn(zooms, clip, own).map((zoom) => ({ ...zoom, startMs: Math.max(clip.startMs, zoom.startMs), endMs: Math.min(clip.endMs, zoom.endMs) }));
+}
+
 export function tagZoom(zoom: Zoom, source: string, own: string): Zoom {
   const rest = { ...zoom };
   delete rest.source;

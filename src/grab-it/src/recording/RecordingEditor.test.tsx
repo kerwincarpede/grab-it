@@ -9,7 +9,7 @@ import { probeVideo } from "./sources";
 import { CAPTIONS_VERSION, TRACKS_VERSION } from "./edits";
 import type { AudioKind, BackdropPreset, Value } from "../app/bindings";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
-import type { CursorPath } from "./zooms";
+import { viewAt, viewTransform, type CursorPath, type Zoom } from "./zooms";
 import type { RecordingPauses } from "./api";
 import type { Transcript } from "./captions";
 
@@ -1567,6 +1567,21 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ startMs: 4500, endMs: 5000 }] }));
     });
 
+    it("eases a zoom that crosses a cut out at the cut, in the preview and the export alike", async () => {
+      const crossing = { ...AREA_ZOOM, startMs: 3000, endMs: 7000 };
+      const backend = mockBackend({ version: 2, clips: [{ id: "a", source: OWN, startMs: 1000, endMs: 5000 }, { id: "b", source: OWN, startMs: 6000, endMs: 10_000 }], zooms: [crossing] });
+      render(<RecordingEditor />);
+      const video = await loadSequence();
+      seekTo(385, 800);
+      expect(video.style.transform).toBe(viewTransform(viewAt([{ ...crossing, endMs: 5000 } as Zoom], 4850, null)));
+      expect(video.style.transform).not.toContain("scale(2)");
+      await press("Export");
+      const { plan } = await exportCall(backend);
+      expect(plan.clips[0].zooms).toEqual([{ ...crossing, endMs: 5000 }]);
+      expect(plan.clips[1].zooms).toEqual([]);
+      expect(saved(backend)).toEqual([]);
+    });
+
     it("on Linux reuses both loaded players across repeated seeks and releases each URL when its source leaves", async () => {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)");
       const fetcher = vi.fn(async () => new Response(new Uint8Array(4), { status: 200 }));
@@ -2039,7 +2054,7 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(second).toBeVisible());
       expect(first).not.toBeVisible();
       expect(second.style.transform).toBe("none");
-      seekTo(32, 100);
+      seekTo(32.5, 100);
       await waitFor(() => expect(first).toBeVisible());
       expect(second).not.toBeVisible();
       expect(first.style.transform).toContain("scale(2)");

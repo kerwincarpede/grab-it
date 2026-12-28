@@ -56,6 +56,7 @@ import {
   zoomOnSource,
   zoomOwners,
   zoomsIn,
+  zoomsWithin,
   type Clip,
   type ClipAt,
 } from "./clips";
@@ -379,14 +380,12 @@ export default function RecordingEditor() {
     const list: Zoom[] = [];
     const owner = new Map<string, number>();
     picture.forEach((clip, index) => {
-      const { offset, low, high } = spanOf(picture, own, index, durationMs, overlay);
-      const mine = joined ? zoomsIn(allZooms, clip, own) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own));
+      const { offset } = spanOf(picture, own, index, durationMs, overlay);
+      const mine = joined ? zoomsWithin(allZooms, clip, own) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own));
       for (const zoom of mine) {
         if (owner.has(zoom.id)) continue;
         owner.set(zoom.id, index);
-        const startMs = joined ? Math.max(low, zoom.startMs + offset) : zoom.startMs;
-        const endMs = joined ? Math.min(high, zoom.endMs + offset) : zoom.endMs;
-        list.push({ ...zoom, startMs, endMs });
+        list.push({ ...zoom, startMs: zoom.startMs + offset, endMs: zoom.endMs + offset });
       }
     });
     return { list: list.sort((a, b) => a.startMs - b.startMs), owner };
@@ -1471,7 +1470,7 @@ export default function RecordingEditor() {
           sourceWidth: size.width,
           sourceHeight: size.height,
           ...box,
-          zooms: (joined ? zoomsIn(allZooms, clip, own).filter((zoom) => owners.get(zoom.id) === index) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own))).map((zoom) => {
+          zooms: (joined ? zoomsWithin(allZooms, clip, own).filter((zoom) => owners.get(zoom.id) === index) : allZooms.filter((zoom) => zoomOnSource(zoom, own, own))).map((zoom) => {
             const sent = { ...zoom };
             delete sent.source;
             return sent;
@@ -1527,11 +1526,9 @@ export default function RecordingEditor() {
   const zoomLimit = maxZoom(timelineDuration, timelineWidth);
   const shownZoom = zoomFor(timelineScale, timelineDuration, timelineWidth);
   const currentOffset = shownAt ? spanOf(picture, own, shownAt.index, durationMs, overlay).offset : 0;
-  const currentZooms = overlay && !zoomDraft
-    ? allZooms.filter((zoom) => shownAt && shown.owner.get(zoom.id) === shownAt.index)
-    : zooms
-      .filter((zoom) => !joined || (shown.owner.get(zoom.id) ?? positionIn(picture, own, zoom.startMs, overlay)?.index) === shownAt?.index)
-      .map((zoom) => ({ ...zoom, startMs: zoom.startMs - currentOffset, endMs: zoom.endMs - currentOffset }));
+  const currentZooms = zooms
+    .filter((zoom) => !joined || (shown.owner.get(zoom.id) ?? positionIn(picture, own, zoom.startMs, overlay)?.index) === shownAt?.index)
+    .map((zoom) => ({ ...zoom, startMs: zoom.startMs - currentOffset, endMs: zoom.endMs - currentOffset }));
   const view = picking ? FULL_VIEW : viewAt(currentZooms, shownAt?.sourceMs ?? currentMs, cursor);
   const frameStyle = layout
     ? {

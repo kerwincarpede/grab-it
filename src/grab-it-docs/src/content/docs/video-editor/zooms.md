@@ -49,7 +49,7 @@ Drag the **Scale** slider from **1.25×** to **4×**, in steps of 0.25. The numb
 
 ## Easing
 
-Every zoom eases in over its first 0.3 seconds and back out over its last 0.3 seconds, starting and ending gently. A zoom shorter than 0.6 seconds spends half its time easing in and half easing out. The shortest zoom is half a second.
+Every zoom eases in over its first 0.3 seconds and back out over its last 0.3 seconds, starting and ending gently. A zoom shorter than 0.6 seconds spends half its time easing in and half easing out. The shortest zoom is half a second. A zoom that runs across a cut eases back out at the cut.
 
 ## Move and resize it
 
