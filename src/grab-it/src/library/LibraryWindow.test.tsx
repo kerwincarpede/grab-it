@@ -113,6 +113,7 @@ interface Backend {
   due?: Partial<Record<"image" | "gif" | "video", { count: number; bytes: number }>>;
   removal?: Removal;
   pageSize?: number;
+  holdList?: Promise<void>;
   openWith?: boolean;
   lastExportFolder?: string;
   saveAs?: string | null;
@@ -192,7 +193,8 @@ function mockBackend(shots: Shot[]): Backend {
   const handlers: CommandHandlers = {
     library_list: ({ offset, limit }) => {
       const sorted = [...backend.shots].sort((a, b) => b.capturedAt - a.capturedAt);
-      return { shots: sorted.slice(offset, offset + pageOf(limit)), offset, total: sorted.length };
+      const page = { shots: sorted.slice(offset, offset + pageOf(limit)), offset, total: sorted.length };
+      return backend.holdList ? backend.holdList.then(() => page) : page;
     },
     library_thumbnail: () => new Uint8Array([137, 80, 78, 71]).buffer,
     library_storage: () => {
@@ -846,6 +848,36 @@ describe("LibraryWindow", () => {
     await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"]));
     expect(payloadsOf(backend, "library_list").pop()).toEqual({ offset: 2, limit: PAGE_SIZE });
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("keeps everything already loaded, and the open details, when the library changes", async () => {
+    const backend = mockBackend([1, 2, 3, 4, 5].map((id) => shot(id)));
+    backend.pageSize = 2;
+    render(<LibraryWindow />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await openTile("Grab-it 3.png");
+    await user.type(screen.getByLabelText("Notes"), "half a thought");
+
+    backend.shots = [...backend.shots, shot(6)];
+    await send(LIBRARY_CHANGED_EVENT);
+    expect(await findTile("Grab-it 6.png")).toBeInTheDocument();
+    expect(shownTiles()).toHaveLength(4);
+    expect(screen.getByLabelText("Notes")).toHaveValue("half a thought");
+  });
+
+  it("forgets a page still loading for an earlier search", async () => {
+    const backend = mockBackend([shot(1), shot(2), shot(3), shot(4, { app: "code" })]);
+    backend.pageSize = 2;
+    render(<LibraryWindow />);
+    const more = await screen.findByRole("button", { name: "Load more" });
+    let arrive = () => {};
+    backend.holdList = new Promise((resolve) => (arrive = resolve));
+    await user.click(more);
+    await user.type(screen.getByRole("searchbox"), "code{Enter}");
+    await screen.findByText("1 result");
+    await act(async () => arrive());
+    expect(shownTiles()).toEqual(["Grab-it 4.png"]);
+    expect(screen.getByText("1 result")).toBeInTheDocument();
   });
 
   it("loads thumbnails and the next page as they scroll near", async () => {

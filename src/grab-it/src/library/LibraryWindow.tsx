@@ -83,6 +83,7 @@ import {
   type KindFilter,
   type OcrStatus,
   type SearchHit,
+  type SearchQuery,
   type Shot,
   type ShotText,
 } from "./api";
@@ -1155,6 +1156,37 @@ function EmptyState({ searching }: { searching: boolean }) {
   );
 }
 
+interface ShownPage {
+  shots: Shot[];
+  total: number;
+  hits: SearchHit[];
+}
+
+async function readPage(query: SearchQuery, offset: number, limit: number): Promise<ShownPage> {
+  if (!isSearching(query)) {
+    const { shots, total } = await listShots(offset, limit);
+    return { shots, total, hits: [] };
+  }
+  const { hits, total } = await searchShots(query, offset, limit);
+  return { shots: hits.map((hit) => hit.shot), total, hits };
+}
+
+async function readShown(query: SearchQuery, wanted: () => number): Promise<ShownPage> {
+  const shown = await readPage(query, 0, Math.max(PAGE_SIZE, wanted()));
+  const known = new Set(shown.shots.map((shot) => shot.id));
+  let offset = shown.shots.length;
+  while (offset < Math.min(wanted(), shown.total)) {
+    const page = await readPage(query, offset, wanted() - offset);
+    if (page.shots.length === 0) break;
+    offset += page.shots.length;
+    shown.total = page.total;
+    shown.shots.push(...page.shots.filter((shot) => !known.has(shot.id)));
+    for (const shot of page.shots) known.add(shot.id);
+    shown.hits.push(...page.hits);
+  }
+  return shown;
+}
+
 function byShot(hits: SearchHit[]): Record<number, SearchHit> {
   const found: Record<number, SearchHit> = {};
   for (const hit of hits) found[hit.shot.id] = hit;
@@ -1227,8 +1259,9 @@ function LibraryWindow({
   const [detailsWidth, setDetailsWidth] = useState(readDetailsWidth);
   const [scrolled, setScrolled] = useState(false);
   const [now, setNow] = useState(Date.now);
-  const shownCount = useRef(PAGE_SIZE);
-  const loadingMoreRef = useRef(false);
+  const shownCount = useRef(0);
+  const shownQuery = useRef<SearchQuery | null>(null);
+  const loadingMoreFor = useRef<SearchQuery | null>(null);
   const [text, setText] = useState("");
   const [searchedText, setSearchedText] = useState("");
   const [ownFilters, setOwnFilters] = useState<Filters>(NO_FILTERS);
@@ -1301,20 +1334,13 @@ function LibraryWindow({
     const isNew = lastQuery.current !== key;
     if (isNew) {
       lastQuery.current = key;
-      shownCount.current = PAGE_SIZE;
+      shownCount.current = 0;
     }
-    const limit = Math.max(PAGE_SIZE, shownCount.current);
-    const request = isSearching(query)
-      ? searchShots(query, 0, limit).then((page) => ({
-          shots: page.hits.map((hit) => hit.shot),
-          total: page.total,
-          hits: page.hits,
-        }))
-      : listShots(0, limit).then((page) => ({ shots: page.shots, total: page.total, hits: [] as SearchHit[] }));
-    request
+    readShown(query, () => (cancelled ? 0 : shownCount.current))
       .then((page) => {
         if (cancelled) return;
-        shownCount.current = Math.max(PAGE_SIZE, page.shots.length);
+        shownQuery.current = query;
+        shownCount.current = page.shots.length;
         setShots(page.shots);
         setTotal(page.total);
         setHits(byShot(page.hits));
@@ -1451,19 +1477,14 @@ function LibraryWindow({
   }, []);
 
   const loadMore = useCallback(async () => {
-    if (loadingMoreRef.current) return;
-    loadingMoreRef.current = true;
+    if (shownQuery.current !== query || loadingMoreFor.current === query) return;
+    loadingMoreFor.current = query;
     setLoadingMore(true);
     try {
       const offset = shots.length;
-      const page = searching
-        ? await searchShots(query, offset, PAGE_SIZE).then((found) => ({
-            shots: found.hits.map((hit) => hit.shot),
-            total: found.total,
-            hits: found.hits,
-          }))
-        : await listShots(offset, PAGE_SIZE).then((found) => ({ ...found, hits: [] as SearchHit[] }));
-      shownCount.current = Math.max(PAGE_SIZE, offset + page.shots.length);
+      const page = await readPage(query, offset, PAGE_SIZE);
+      if (shownQuery.current !== query) return;
+      shownCount.current = offset + page.shots.length;
       setShots((current) => {
         const known = new Set(current.map((shot) => shot.id));
         return [...current, ...page.shots.filter((shot) => !known.has(shot.id))];
@@ -1471,12 +1492,14 @@ function LibraryWindow({
       setHits((current) => ({ ...current, ...byShot(page.hits) }));
       setTotal(page.total);
     } catch (err) {
-      setError(errorMessage(err));
+      if (shownQuery.current === query) setError(errorMessage(err));
     } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
+      if (loadingMoreFor.current === query) {
+        loadingMoreFor.current = null;
+        setLoadingMore(false);
+      }
     }
-  }, [shots.length, searching, query]);
+  }, [shots.length, query]);
 
   const hasMore = loaded && shots.length < total;
   const latestLoadMore = useRef(loadMore);
