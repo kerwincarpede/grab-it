@@ -229,6 +229,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 ## Quick Access
 
+- **Show last capture** shows the capture remembered for this run. When there is none, or its file was renamed or deleted, it shows the Library's newest one. The card never says *Copied* then, because nothing was.
 - There is one window, hidden and used again, that never takes focus.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.

@@ -906,6 +906,20 @@ impl Library {
             .map(PathBuf::from))
     }
 
+    pub fn newest_image(&self) -> LibraryResult<Option<PathBuf>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path FROM shots WHERE missing = 0 AND kind = 'image'
+             ORDER BY captured_at DESC, id DESC",
+        )?;
+        for path in stmt.query_map([], |row| row.get::<_, String>(0))? {
+            let path = PathBuf::from(path?);
+            if path.is_file() {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn pending_ocr_count(&self) -> LibraryResult<u32> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM shots WHERE missing = 0 AND ocr_state = 0 AND kind = 'image'",
