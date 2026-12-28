@@ -1534,6 +1534,72 @@ describe("EditorWindow", () => {
     expect(last(flattened.options)).toMatchObject({ canvas: { x: 0, y: 0, width: 800, height: 300 } });
   });
 
+  it("pastes an image upright beside a turned capture", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null, rotation: 90 });
+    await ready();
+    fireEvent.keyDown(window, { key: "v", ctrlKey: true });
+    await waitFor(() => expect(last(saved)?.shapes).toEqual([expect.objectContaining({ type: "image", rotation: 270, x: 0, y: -400, width: 300, height: 400 })]));
+    expect(shapeNode(last(saved)!.shapes[0].id).querySelector('[data-konva="Image"]')).toHaveAttribute("data-rotation", "270");
+  });
+
+  it("duplicates down and right as a turned capture shows", async () => {
+    const box: Shape = { id: "r", type: "rect", color: "#e5484d", strokeWidth: 4, x: 100, y: 100, width: 50, height: 40 };
+    const saved = mockEditor({ version: 1, shapes: [box], crop: null, rotation: 90 });
+    await ready();
+    select("r");
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+    await waitFor(() => expect(last(saved)?.shapes[1]).toMatchObject({ x: 112, y: 88 }));
+  });
+
+  it("holds the crop to the canvas left when an added image is deleted, and gives it back on Undo", async () => {
+    const image: Shape = { id: "i", type: "image", src: "a.png", x: 400, y: 0, width: 200, height: 300 };
+    const crop = { x: 450, y: 0, width: 100, height: 100 };
+    mockEditor({ version: 1, shapes: [image], crop });
+    await ready();
+    expect(screen.getByText("Crop 100×100")).toBeInTheDocument();
+    select("i");
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect(screen.queryByText(/^Crop /)).not.toBeInTheDocument();
+    fireEvent.click(barButton("Copy"));
+    await waitFor(() => expect(last(flattened.calls)).toMatchObject({ crop: null }));
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(screen.getByText("Crop 100×100")).toBeInTheDocument();
+  });
+
+  it("keeps Redo after a Delete with nothing left to delete and an Enter on unchanged text", async () => {
+    mockEditor({ version: 1, shapes: [], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Text"));
+    clickAt(40, 60);
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "One" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Enter" });
+    const [id] = shapeIds();
+    fireEvent.click(toolButton("Rectangle"));
+    drag([100, 100], [150, 150]);
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(barButton("Delete")).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Delete" });
+    fireEvent.doubleClick(shapeNode(id!));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Enter" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeInTheDocument();
+    expect(barButton("Redo")).toBeEnabled();
+    fireEvent.click(barButton("Redo"));
+    expect(shapeIds()).toHaveLength(2);
+  });
+
+  it("selects text once typed, so the arrow keys nudge it", async () => {
+    const stepped = steps();
+    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { steps: stepped });
+    await ready();
+    fireEvent.click(toolButton("Text"));
+    clickAt(40, 60);
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Label" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Enter" });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ x: 41, y: 60 }));
+    expect(stepped.stepped).toEqual([]);
+  });
+
   it("says so when the clipboard's image cannot be pasted", async () => {
     const saved = mockEditor(sidecar, [], { fails: ["editor_add_clipboard_image"] });
     await ready();

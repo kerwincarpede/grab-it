@@ -679,6 +679,11 @@ function isCounted(shape: Shape): shape is StepShape {
 }
 
 export function restyleShape(shape: Shape, style: Partial<Style>): Shape {
+  const next = restyled(shape, style);
+  return JSON.stringify(next) === JSON.stringify(shape) ? shape : next;
+}
+
+function restyled(shape: Shape, style: Partial<Style>): Shape {
   if (shape.type === "spotlight" || shape.type === "image") return shape;
   if (shape.type === "stamp") return restyleStamp(shape, style);
   if (shape.type === "blur") {
@@ -880,11 +885,13 @@ export function addShape(doc: Annotations, shape: Shape): Annotations {
 }
 
 export function replaceShape(doc: Annotations, shape: Shape): Annotations {
+  if (doc.shapes.includes(shape)) return doc;
   return { ...doc, shapes: doc.shapes.map((old) => (old.id === shape.id ? shape : old)) };
 }
 
 export function deleteShape(doc: Annotations, id: string): Annotations {
-  return { ...doc, shapes: doc.shapes.filter((shape) => shape.id !== id) };
+  const shapes = doc.shapes.filter((shape) => shape.id !== id);
+  return shapes.length === doc.shapes.length ? doc : { ...doc, shapes };
 }
 
 export function reorderShape(doc: Annotations, id: string, direction: 1 | -1): Annotations {

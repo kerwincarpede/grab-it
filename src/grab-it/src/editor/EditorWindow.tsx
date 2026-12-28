@@ -38,6 +38,7 @@ import {
   cutFromStrip,
   hasCutGaps,
   joinedImage,
+  joinedSize,
   pointBeforeCuts,
   rectsThroughCuts,
   restoreStrips,
@@ -103,6 +104,7 @@ import {
   TOOLS,
   widthFor,
   widthKind,
+  type Annotations,
   type Backdrop,
   type BlurMode,
   type CalloutShape,
@@ -116,6 +118,7 @@ import {
   type Shape,
   type Style,
   type TextLook,
+  type TextShape,
   type Tool,
   type Widths,
   canvasBounds,
@@ -496,10 +499,10 @@ export default function EditorWindow() {
 
 function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const annotations = useAnnotations();
-  const { doc: storedDoc, commit, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
+  const { doc: storedDoc, commit: commitDoc, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
   const { image: capture, error: imageError } = useCaptureImage(info !== null);
   const doc = useMemo(() => {
-    if (!capture || !storedDoc.cuts) return storedDoc;
+    if (!capture) return storedDoc;
     const cuts = validCuts(capture, storedDoc.cuts);
     const crop = storedDoc.crop ? cropInside(storedDoc.crop, canvasBounds(joinedSize(capture, cuts), storedDoc.shapes)) : storedDoc.crop;
     const cutsFit = cuts.length === (storedDoc.cuts?.length ?? 0);
@@ -524,7 +527,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const [highlighterColor, setHighlighterColor] = useState<string | undefined>(DEFAULT_CHOICES.highlighterColor);
   const [nextArrowStyle, setNextArrowStyle] = useState<ArrowStyle>("classic");
   const [widths, setWidths] = useState<Widths>(DEFAULT_CHOICES.widths);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pickedId, setSelectedId] = useState<string | null>(null);
+  const selectedId = pickedId === POINTER_ID || doc.shapes.some((shape) => shape.id === pickedId) ? pickedId : null;
   const [draft, setDraft] = useState<Shape | null>(null);
   const [bending, setBending] = useState<LineShape | null>(null);
   const [spotting, setSpotting] = useState<MagnifyShape | null>(null);
@@ -607,6 +611,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     docRef.current = doc;
   }, [doc]);
 
+  const commit = useCallback(
+    (next: Annotations) => {
+      if (next !== docRef.current) commitDoc(next);
+    },
+    [commitDoc],
+  );
   const drawStyle = (drawWith: Tool): Style => ({
     ...style,
     color: drawWith === "highlighter" ? (highlighterColor ?? style.color) : style.color,
@@ -827,6 +837,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       imageSize ? textCorner(textDraft.at, value, fontSize, imageSize, orientation) : textDraft.at;
     if (existing && (existing.type === "text" || existing.type === "callout")) {
       const edited = isIdentity(orientation) ? { ...existing, text: value } : { ...existing, text: value, ...corner(existing.fontSize) };
+      if (value === existing.text) {
+        setTextDraft(null);
+        return;
+      }
       commit(value ? replaceShape(doc, edited) : deleteShape(doc, existing.id));
     } else if (value && textDraft.tail) {
       const fontSize = widthFor(widths, "callout");
@@ -846,18 +860,18 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       setSelectedId(callout.id);
     } else if (value) {
       const at = corner(widthFor(widths, "text"));
-      commit(
-        addShape(doc, {
-          id: newId(),
-          type: "text",
-          color: style.color,
-          x: at.x,
-          y: at.y,
-          text: value,
-          fontSize: widthFor(widths, "text"),
-          ...textLookFields(textLook(style)),
-        }),
-      );
+      const text: TextShape = {
+        id: newId(),
+        type: "text",
+        color: style.color,
+        x: at.x,
+        y: at.y,
+        text: value,
+        fontSize: widthFor(widths, "text"),
+        ...textLookFields(textLook(style)),
+      };
+      commit(addShape(doc, text));
+      setSelectedId(text.id);
     }
     setTextDraft(null);
   }, [textDraft, doc, commit, style, widths, imageSize, orientation]);
