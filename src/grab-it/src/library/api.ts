@@ -142,6 +142,10 @@ export function shotImage(id: number): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("library_image", { id });
 }
 
+export function shotAsset(id: number, name: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("library_asset_image", { id, name });
+}
+
 export type ShotAnnotations = ShotAnnotations_Serialize;
 
 export function shotAnnotations(id: number): Promise<ShotAnnotations> {
@@ -505,6 +509,15 @@ export const DATE_PRESETS: DatePreset[] = [
     range: (now) => ({ fromDate: `${new Date(now).getFullYear()}-01-01`, toDate: isoDay(now) }),
   },
 ];
+
+type DateRange = { fromDate: string; toDate: string };
+
+const sameRange = (a: DateRange, b: DateRange) => a.fromDate === b.fromDate && a.toDate === b.toDate;
+
+export function presetRangeOn({ fromDate, toDate }: DateRange, before: number, now: number): DateRange {
+  const range = { fromDate, toDate };
+  return DATE_PRESETS.find((preset) => sameRange(preset.range(before), range))?.range(now) ?? range;
+}
 
 export function dateFilterLabel(fromDate: string, toDate: string, now = Date.now()): string | null {
   if (!fromDate && !toDate) return null;

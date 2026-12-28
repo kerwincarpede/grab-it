@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isComposing } from "../app/composing";
 import { MAX_BACKDROP_PRESETS } from "../settings/api";
 import {
   BACKDROP_ASPECTS,
@@ -76,6 +77,7 @@ function PresetName({ preset, onRename }: { preset: SavedBackdrop; onRename: (na
       }}
       onBlur={() => setText(preset.name)}
       onKeyDown={(event) => {
+        if (isComposing(event.nativeEvent)) return;
         if (event.key === "Enter") event.currentTarget.blur();
       }}
     />

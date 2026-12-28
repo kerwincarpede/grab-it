@@ -2,6 +2,8 @@ const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta", "AltGraph", "O
 
 const NAMED_CODES: Record<string, string> = {
   PrintScreen: "PrintScreen",
+  Pause: "Pause",
+  ScrollLock: "ScrollLock",
   Space: "Space",
   Enter: "Enter",
   Tab: "Tab",
@@ -65,7 +67,7 @@ export function acceleratorFromEvent(event: KeyPress, isMac = false): string | n
 export function worksEverywhere(accelerator: string): boolean {
   const keys = acceleratorKeys(accelerator);
   return (
-    /^(PrintScreen|F\d+)$/.test(keys[keys.length - 1] ?? "") ||
+    /^(PrintScreen|Pause|ScrollLock|F\d+)$/.test(keys[keys.length - 1] ?? "") ||
     keys.slice(0, -1).some((key) => key !== "Shift")
   );
 }

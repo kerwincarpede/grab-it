@@ -20,7 +20,7 @@ function backend(fail: string[] = []) {
     },
     library_annotations: () => {
       failing("library_annotations");
-      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, editedAt: 5_000 };
+      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, pointer: null, showPointer: false, editedAt: 5_000 };
     },
     library_save_thumbnail: () => {
       failing("library_save_thumbnail");
@@ -33,8 +33,9 @@ function backend(fail: string[] = []) {
 const commands = (calls: { cmd: string }[]) => calls.map((call) => call.cmd);
 
 describe("thumbKey", () => {
-  it("changes when the file moves or its edits are saved again", () => {
-    const base = { id: 3, path: "/p/originals/a.png", editedAt: null };
+  it("changes when the file moves, is changed elsewhere or has its edits saved again", () => {
+    const base = { id: 3, path: "/p/originals/a.png", width: 40, height: 30, bytes: 900, editedAt: null };
+    expect(thumbKey(base)).not.toBe(thumbKey({ ...base, bytes: 700 }));
     expect(thumbKey(base)).not.toBe(thumbKey({ ...base, path: "/p/originals/b.png" }));
     expect(thumbKey({ ...base, editedAt: 10 })).not.toBe(thumbKey(base));
     expect(thumbKey({ ...base, editedAt: 10 })).not.toBe(thumbKey({ ...base, editedAt: 11 }));

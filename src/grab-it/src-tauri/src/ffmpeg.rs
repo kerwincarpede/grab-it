@@ -515,7 +515,14 @@ pub fn choose_encoder(ffmpeg: &Path) -> Option<Encoder> {
 
 fn usable_encoder(ffmpeg: &Path) -> FfmpegResult<Encoder> {
     let encoder = choose_encoder(ffmpeg).ok_or(FfmpegError::NoEncoder)?;
-    probe_sound(ffmpeg, encoder).map_err(|err| {
+    let sound = probe_sound(ffmpeg, encoder).or_else(|err| {
+        eprintln!(
+            "Grab-it: trying the sound of {} again: {err}",
+            ffmpeg.display()
+        );
+        probe_sound(ffmpeg, encoder)
+    });
+    sound.map_err(|err| {
         eprintln!("Grab-it: {} cannot add sound: {err}", ffmpeg.display());
         FfmpegError::NoSoundFilters(ffmpeg.to_path_buf())
     })?;
@@ -1114,13 +1121,13 @@ fn outcome(
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Limit {
+pub(crate) enum Limit {
     Total(Duration),
     Stalled,
 }
 
 impl Limit {
-    fn wait(
+    pub(crate) fn wait(
         self,
         child: &mut Child,
         output: &Path,
@@ -1146,7 +1153,7 @@ impl Limit {
         }
     }
 
-    fn exceeded(self) -> String {
+    pub(crate) fn exceeded(self) -> String {
         match self {
             Self::Total(timeout) => {
                 format!("it did not finish within {} seconds", timeout.as_secs())
@@ -2666,6 +2673,20 @@ At least one output file must be specified";
             let refused = usable_encoder(&old).unwrap_err();
             assert!(refused.to_string().contains("4.4 or later"), "{refused}");
         }
+
+        let unlucky = dir.path().join("ffmpeg");
+        let failed = dir.path().join("failed");
+        fs::write(
+            &unlucky,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *normalize=0*) [ -f '{0}' ] || {{ : > '{0}'; exit 1; }};; esac\nexec '{1}' \"$@\"\n",
+                failed.display(),
+                real.display()
+            ),
+        )
+        .unwrap();
+        assert!(usable_encoder(&unlucky).is_ok(), "one failure is not proof");
+        assert!(failed.exists());
     }
 
     #[test]

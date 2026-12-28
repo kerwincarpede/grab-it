@@ -50,8 +50,9 @@ export const commands = {
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
+	windowPositionIgnored: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("window_position_ignored", undefined, options),
 	pinInfo: (options?: InvokeOptions) => __TAURI_INVOKE<PinInfo>("pin_info", undefined, options),
-	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_zoom", { factor }, options),
+	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PinSize>("pin_zoom", { factor }, options),
 	pinLock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_lock", undefined, options),
 	pinNudge: (dx: number | null, dy: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_nudge", { dx, dy }, options),
 	pinCopy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_copy", undefined, options),
@@ -176,11 +177,11 @@ export const commands = {
 	printscreenConflict: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("printscreen_conflict", undefined, options),
 	printscreenFix: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("printscreen_fix", undefined, options),
 	printscreenOpenSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("printscreen_open_settings", undefined, options),
-	guideInfo: (options?: InvokeOptions) => __TAURI_INVOKE<GuideInfo>("guide_info", undefined, options),
+	guideInfo: (options?: InvokeOptions) => __TAURI_INVOKE<GuideInfo_Serialize>("guide_info", undefined, options),
 	guideSave: (steps: GuideStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_save", { steps }, options),
 	guideOpenEditor: (capture: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_open_editor", { capture }, options),
-	guideExport: (format: string, path: string, steps: ExportStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_export", { format, path, steps }, options),
-	guideCopy: (steps: ExportStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_copy", { steps }, options),
+	guideExport: (format: string, path: string, steps: ExportStep_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_export", { format, path, steps }, options),
+	guideCopy: (steps: ExportStep_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_copy", { steps }, options),
 };
 
 /* Types */
@@ -461,9 +462,16 @@ export type EditorPreferences_Serialize = {
 
 export type EditorStepped = "moved" | "focused" | "stayed";
 
-export type ExportStep = {
+export type ExportStep = ExportStep_Serialize | ExportStep_Deserialize;
+
+export type ExportStep_Deserialize = {
 	description: string,
-	png: string,
+	png?: string | null,
+};
+
+export type ExportStep_Serialize = {
+	description: string,
+	png: string | null,
 };
 
 export type FfmpegStatus = FfmpegStatus_Serialize | FfmpegStatus_Deserialize;
@@ -478,10 +486,18 @@ export type FilterOptions = {
 	categories: string[],
 };
 
-export type GuideInfo = {
+export type GuideInfo = GuideInfo_Serialize | GuideInfo_Deserialize;
+
+export type GuideInfo_Deserialize = {
 	path: string,
 	title: string,
-	steps: GuideStepInfo[],
+	steps: GuideStepInfo_Deserialize[],
+};
+
+export type GuideInfo_Serialize = {
+	path: string,
+	title: string,
+	steps: GuideStepInfo_Serialize[],
 };
 
 export type GuideStep = {
@@ -489,11 +505,22 @@ export type GuideStep = {
 	description: string,
 };
 
-export type GuideStepInfo = {
+export type GuideStepInfo = GuideStepInfo_Serialize | GuideStepInfo_Deserialize;
+
+export type GuideStepInfo_Deserialize = {
 	capture: string,
 	description: string,
-	annotations: Value,
 	exists: boolean,
+	saved?: ShotAnnotations_Deserialize | null,
+	error?: string | null,
+};
+
+export type GuideStepInfo_Serialize = {
+	capture: string,
+	description: string,
+	exists: boolean,
+	saved: ShotAnnotations_Serialize | null,
+	error: string | null,
 };
 
 export type Hotkeys = Hotkeys_Serialize | Hotkeys_Deserialize;
@@ -689,6 +716,15 @@ export type PinInfo = {
 	width: number,
 	height: number,
 	editable: boolean,
+	warnCovered: boolean,
+	shown: PinSize,
+};
+
+export type PinSize = {
+	width: number,
+	height: number,
+	windowWidth: number,
+	windowHeight: number,
 };
 
 export type PopupCorner = "bottomLeft" | "bottomRight" | "topLeft" | "topRight";
@@ -1042,12 +1078,16 @@ export type ShotAnnotations = ShotAnnotations_Serialize | ShotAnnotations_Deseri
 export type ShotAnnotations_Deserialize = {
 	annotations?: Value | null,
 	scaleFactor?: number | null,
+	pointer?: CapturedPointer | null,
+	showPointer: boolean,
 	editedAt?: number | null,
 };
 
 export type ShotAnnotations_Serialize = {
 	annotations: Value | null,
 	scaleFactor: number | null,
+	pointer: CapturedPointer | null,
+	showPointer: boolean,
 	editedAt: number | null,
 };
 
@@ -1282,8 +1322,9 @@ export type MockCommandHandlers = {
     quickInfo: () => Shown_Serialize | null | Promise<Shown_Serialize | null>,
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
+    windowPositionIgnored: () => boolean | Promise<boolean>,
     pinInfo: () => PinInfo | Promise<PinInfo>,
-    pinZoom: (args: { factor: number | null }) => null | Promise<null>,
+    pinZoom: (args: { factor: number | null }) => PinSize | Promise<PinSize>,
     pinLock: () => null | Promise<null>,
     pinNudge: (args: { dx: number | null; dy: number | null }) => null | Promise<null>,
     pinCopy: () => null | Promise<null>,
@@ -1408,11 +1449,11 @@ export type MockCommandHandlers = {
     printscreenConflict: () => boolean | Promise<boolean>,
     printscreenFix: () => boolean | Promise<boolean>,
     printscreenOpenSettings: () => null | Promise<null>,
-    guideInfo: () => GuideInfo | Promise<GuideInfo>,
+    guideInfo: () => GuideInfo_Serialize | Promise<GuideInfo_Serialize>,
     guideSave: (args: { steps: GuideStep[] }) => null | Promise<null>,
     guideOpenEditor: (args: { capture: string }) => null | Promise<null>,
-    guideExport: (args: { format: string; path: string; steps: ExportStep[] }) => null | Promise<null>,
-    guideCopy: (args: { steps: ExportStep[] }) => null | Promise<null>,
+    guideExport: (args: { format: string; path: string; steps: ExportStep_Deserialize[] }) => null | Promise<null>,
+    guideCopy: (args: { steps: ExportStep_Deserialize[] }) => null | Promise<null>,
 };
 
 /**
@@ -1482,6 +1523,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "quick_info": return mockCommandHandler(mockHandlers.quickInfo, "quick_info", args);
             case "quick_action": return mockCommandHandler(mockHandlers.quickAction, "quick_action", args);
             case "quick_drag": return mockCommandHandler(mockHandlers.quickDrag, "quick_drag", args);
+            case "window_position_ignored": return mockCommandHandler(mockHandlers.windowPositionIgnored, "window_position_ignored", args);
             case "pin_info": return mockCommandHandler(mockHandlers.pinInfo, "pin_info", args);
             case "pin_zoom": return mockCommandHandler(mockHandlers.pinZoom, "pin_zoom", args);
             case "pin_lock": return mockCommandHandler(mockHandlers.pinLock, "pin_lock", args);

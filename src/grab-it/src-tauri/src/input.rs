@@ -233,7 +233,7 @@ struct Held {
 
 impl Held {
     fn press(&mut self, key: Key, at: Instant, style: KeyStyle, legend: Option<Legend>) {
-        if key == Key::ControlLeft {
+        if key == Key::ControlLeft && !self.keys.contains(&key) {
             self.control_at = Some(at);
         }
         if key == Key::AltGr {
@@ -244,7 +244,9 @@ impl Held {
             if sent_with_control {
                 self.release(Key::ControlLeft);
             }
-            self.alt_gr = sent_with_control || legend == Some(Legend::AltGr);
+            let repeated = self.keys.contains(&key);
+            self.alt_gr =
+                sent_with_control || legend == Some(Legend::AltGr) || (repeated && self.alt_gr);
         }
         if !self.keys.contains(&key) {
             self.keys.push(key);
@@ -540,6 +542,31 @@ mod tests {
             collector.add(&EventType::KeyPress(key), at, false);
         }
         assert_eq!(labels(&mut collector), ["AltGr Q", "Ctrl Alt Q"]);
+
+        let mut collector = Collector::new(false, true, KeyStyle::WINDOWS, us);
+        let mut press = |key, after| {
+            let at = start + Duration::from_millis(after);
+            collector.add(&EventType::KeyPress(key), at, false);
+        };
+        press(Key::ControlLeft, 0);
+        press(Key::ControlLeft, 500);
+        press(Key::ControlLeft, 530);
+        press(Key::AltGr, 535);
+        press(Key::KeyQ, 700);
+        assert_eq!(labels(&mut collector), ["Ctrl Alt Q"], "Ctrl was repeating");
+
+        let mut collector = Collector::new(false, true, KeyStyle::WINDOWS, us);
+        let mut press = |key, after| {
+            let at = start + Duration::from_millis(after);
+            collector.add(&EventType::KeyPress(key), at, false);
+        };
+        press(Key::ControlLeft, 0);
+        press(Key::AltGr, 0);
+        press(Key::AltGr, 500);
+        press(Key::ControlLeft, 530);
+        press(Key::AltGr, 530);
+        press(Key::KeyQ, 700);
+        assert_eq!(labels(&mut collector), ["AltGr Q"], "AltGr was repeating");
     }
 
     #[test]

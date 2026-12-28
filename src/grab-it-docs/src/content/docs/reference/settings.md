@@ -37,7 +37,7 @@ Both **Save folder** options apply to future saves. Earlier files stay where the
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Position** | Bottom right | Which corner of the screen the Quick Access card appears in. |
+| **Position** | Bottom right | Which corner of the screen the Quick Access card appears in. Has no effect on [Wayland](/grab-it/capture/wayland/#quick-access-and-pins). |
 | **Show it for** | 8 seconds | 3, 5, 8, 12, 20 or 30 seconds, or *Until I close it*. Resting the pointer on it keeps it open. Errors stay at least 10 seconds. |
 
 ## After a capture
@@ -134,7 +134,7 @@ Settings from an earlier version are kept: a provider you had on stays on, with 
 
 **Capture hotkeys** lists **Capture & record…**, **Region**, **Window**, **Screen**, **Capture text**, **Pick a colour**, **Open library**, **Step capture** and **Scrolling capture**. Click a field and press the new keys; `Tab` moves to the next field as usual. While a field has focus your hotkeys are paused, so pressing one records it instead of taking a capture.
 
-Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen` or a function key. **Scrolling capture** can have none: press `Backspace` in its field, or **Clear**.
+Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen`, `Pause`, `ScrollLock` or a function key. **Scrolling capture** can have none: press `Backspace` in its field, or **Clear**.
 
 If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works.
 

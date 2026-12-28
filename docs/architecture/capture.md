@@ -38,7 +38,9 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 - Use the aliases in `rt.rs` (`AppHandle`, `WebviewWindow`) rather than Tauri's own. Tests swap in the mock runtime through them.
 - A command that returns or takes raw bytes goes in `byte_commands!` in `lib.rs`, outside the generated bindings, and the page calls it with `invoke`. Any other command goes in `specta_builder`; run `npm run bindings` afterwards.
 - A new window label must be added to `src-tauri/capabilities/`, or its page cannot listen for events or be dragged.
-- The single-instance plugin is registered first. `cli::run_command` runs before the app is built, so subcommands never reach it. A second launch passes its arguments to the running copy, and without `--open` it shows the Library.
+- The single-instance plugin is registered first. `cli::run_command` runs before the app is built, so subcommands never reach it. A second launch passes its arguments to the running copy, and without `--open` it shows the Library. The running copy resolves a file against the folder the launch came from. The second launch has already reported a wrong target or missing file, because only it has the caller's terminal.
+- An AppImage runs in its own mount, so `cli::caller_dir` reads the caller's folder from `OWD`. The plugin sends the working directory, so `enter_caller_dir` moves there until the app is built. It moves back because the bundled WebKit finds its helpers relative to the mount.
+- On macOS, opening the app again (`RunEvent::Reopen`) always shows the Grab-it window. macOS counts pins and editors as visible windows, so its `has_visible_windows` says nothing about ours.
 - Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
 
 ## Starting a capture
@@ -228,8 +230,12 @@ Each click while it runs saves a capture and adds a step to a guide. It shares t
 
 A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
-- `capture` is the path from the save folder, with `/` on every system. `resolve_capture` refuses anything that leaves the folder.
-- The numbered marker is a `step` shape with its own `number` in the capture's annotations. Reordering rewrites the numbers there. Deleting a step keeps its capture.
+- `capture` is the path from the save folder of that time, with `/` on every system. `resolve_capture` refuses anything that leaves the folder.
+- `step_file` looks first in the folder that holds the guide's own `guides/`, then in the current save folder, so a guide outlives a change of save folder and a move of its captures.
+- **A guide follows a renamed capture.** `library_rename` calls `follow_rename`, which rewrites the step in every guide above the capture. A guide it cannot read is left alone. `RENAMED` keeps the renames made since the app started, by the folder's real path, because the Library stores real paths while a guide uses the save folder as it was chosen (a link, or a short `RUNNER~1` name on Windows), so an open Guide window that still sends the old name neither loses the picture nor writes the old name back.
+- The numbered marker is a `step` shape with its own `number` in the capture's annotations. Reordering rewrites the numbers there, except in edits it cannot read. Deleting a step keeps its capture.
+- The Guide window draws each step with `renderCapture`, for the page and the export alike, so both match the editor's Copy. It sets the badge's number itself, because the sidecar may not be rewritten yet. Export and Copy wait for the drawing to finish.
+- **A step whose edits cannot be read has no picture.** Showing the bare capture would reveal what its blurs hide. That step, one with a missing capture and one with a damaged capture are exported with their number and description, and the window names them.
 - `GUIDE_WRITE` covers every change to the file, because descriptions arrive while the user edits. A guide without steps is deleted.
 - The Guide window holds its close with `beforeClose`, as the [image editor](image-editor.md) does, until the description being typed is saved. `capabilities/guide.json` lets it destroy itself afterwards.
 - `guide_export.rs` writes the Word and PowerPoint files by hand, without a library. The page renders the images and sends them in.
@@ -242,11 +248,13 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 ## Quick Access
 
+- **Show last capture** shows the capture remembered for this run. When there is none, or its file was renamed or deleted, it shows the Library's newest one. The card never says *Copied* then, because nothing was.
 - There is one window, hidden and used again, that never takes focus. It opens on the display `steps_bar::pointer_display` finds, and is placed in points on macOS.
 - On Windows, tao forgets that a window was built unfocused, so its `show()` activates it. Windows that must never take focus go through `windows::show_without_focus`, which calls `ShowWindow` directly. tao then doesn't know the window is visible: hide it with `windows::hide_unfocused`, and call anything that changes its style, such as `set_ignore_cursor_events`, before it is shown.
 - `hide_for_capture` takes the card off the screen before a capture, step capture or agent recording starts, and waits until the desktop has redrawn. The item stays in `current`, so **Show last capture** brings it back.
 - **Copy** draws the pointer in when `showPointer` is on, as the first copy did.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
+- Wayland has no way for a window to choose its place or stay on top, and GTK drops both requests without an error. `windows::desktop_places_windows` finds this from the display GTK opened, not from `WAYLAND_DISPLAY`, because with `GDK_BACKEND=x11` Grab-it runs through XWayland, where both work. Settings and the first pin then say so. Layer-shell would allow it, but GNOME does not support it.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.
 - Links in codes open only when the user clicks them.
 - `quick_drag` answers when the native drag ends. GTK asks for the data after the drop, so the provider stays connected until `drag-end`.
@@ -254,7 +262,10 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 ## Pins
 
+- A pin's window is never smaller than `MIN_WINDOW`, the room its toolbar needs on two rows, so the image can be smaller than its window. `Pin.shown` holds the size the image was last given; zooming starts from there, unless the user has resized the window by hand.
+- The largest size is set because Windows otherwise stops a resizable window at the size of the desktop, which held back tall pins.
 - A locked pin lets clicks through, so it cannot unlock itself. The tray's Unlock pinned captures is the only way back.
+- A pin outlives its file. It keeps the PNG it shows, so Copy works after the capture is renamed or deleted, and it remembers the capture's Library id, so Annotate opens the file under its present name.
 - A pin made in the editor is a copy in `pins/` in the app's cache folder. It is deleted when the pin closes, and `clear_stale` empties the folder at start-up.
 
 ## Clipboard

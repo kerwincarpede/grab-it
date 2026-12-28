@@ -25,7 +25,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
 - The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
-- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`.
+- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`, 9 the index rebuilt for scripts without spaces.
 - When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
@@ -38,13 +38,16 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A rescan therefore reads the rows (`known`), scans the files unlocked (`scan_files`), then writes (`apply`). `apply` checks every file and row again, so a capture saved or restored during the scan is neither added twice nor dropped.
 - Commands that take the lock or touch files are `#[tauri::command(async)]`, which runs them off the main thread. The three commands in `search.rs` are the exception and run on the main thread.
 - Commands that create a window (`library_open`, `library_pin`) are `async fn`, because creating one on the main thread inside a command deadlocks on Windows.
-- `library_thumbnail`, `library_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
+- `library_thumbnail`, `library_image`, `library_asset_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
 
 ### Rescans
 
 - A rescan runs at startup (on the cleanup thread, before the first cleanup), when the save folder changes and when ffmpeg becomes ready. The last one fills in the lengths of recordings found while ffmpeg was missing.
 - It looks for PNGs in `originals/` and for non-empty MP4s and GIFs in `recordings/`, in each folder and its direct `YYYY-MM` children, whatever the save layout settings say. A symlink named like a month is not followed.
 - It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
+- A capture whose size or modified time differs from the row was changed in another app (`changed_file`). Its thumbnail, pixel size, text and word boxes are made again, because old boxes would put a blur in the wrong place. Its text is cleared, and it is described again, only when its size changed. With a new date alone the old text stays searchable until it is read again, since restoring a backup gives every file a new date and AI requests can cost money. A file that cannot be decoded is left for the next scan, as another app may still be writing it. Recordings are not compared.
+- Rows from before migration 8 have no `modified_at`. The first scan notes it without treating the file as changed.
+- Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`). Nothing says when the other app is done, and it may save more than once, so a capture is compared for 24 hours after it was last opened that way. Later changes wait for a rescan.
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
 ### Missing files
@@ -58,7 +61,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### Changing files
 
-- Every path that belongs to an item is listed in `extra_files`. Delete, Trash, cleanup, rename and duplicate all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`, `trashed_files`), because it is a folder.
+- Every path that belongs to an item is listed in `companion_files`, which `extra_files` reads. Delete, Trash, cleanup, rename, duplicate and the choice of an export's name all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`, `trashed_files`), because it is a folder.
 - Delete, Trash and rename close the item's editor first, since an open editor would save to the old path. Rename validates the name before closing it, so that a refused name does not cost the user their open editor.
 - A recording is not renamed while a recording it is joined into is open in the video editor, because that window would save the old name again.
 - The main file goes first. If it cannot be removed or renamed, nothing else changes; a sidecar that fails is only logged. When the row cannot be updated after a rename, the files are moved back.
@@ -67,6 +70,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A GIF and an MP4 never get the same name, because their sidecars and thumbnail are named from the stem alone. Older versions allowed it. In such a pair the sidecars belong to the MP4 (`own_files`), and a rescan gives the GIF its own thumbnail, `<name>.gif.png`.
 - A duplicate keeps the original's time, tags and notes, but not its star, text or description.
 - `export_shot` exports the original without its edits, writes beside the target and then renames, and refuses to write over the capture or its sidecars.
+- On Windows, rows hold verbatim paths (`\\?\C:\…`), because `fs::canonicalize` returns them. Many apps refuse those, so a path that leaves Grab-it goes through `shared_path`, which drops the prefix unless the path is too long without it.
 - **Open with…** uses the OpenURI portal on Linux and `SHOpenWithDialog` on Windows. macOS has no system chooser an app can show, so the entry is hidden there.
 
 ## Thumbnails
@@ -78,11 +82,14 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - The window draws edited thumbnails itself (`loadThumbnail`, `renderCapture`) when `thumbStale` is set, then saves them with `library_save_thumbnail`. The saved file's modified time is set to when those edits were saved, not to the current time. Edits saved while it was being drawn therefore still leave it stale, and a drawing older than the sidecar is refused (`OutOfDate`). `shot_annotations` reads the sidecar's time before its contents for the same reason.
 - When drawing fails, the saved thumbnail is used if there is one.
 - An MP4's thumbnail needs ffmpeg. It is made when first shown, and the command waits up to 30 seconds while ffmpeg is being checked or downloaded. A GIF's is its first frame.
-- The frontend fetches a thumbnail as its tile nears the viewport, at most six at a time and newest request first, and caches blob URLs by id, path and `editedAt`. A failed fetch is not tried again until that key changes.
+- The frontend fetches a thumbnail as its tile nears the viewport, at most six at a time and newest request first, and caches blob URLs by id, path, size and `editedAt`. A failed fetch is not tried again until that key changes.
 
 ## The window
 
-- Every change emits `library-changed`, and each window reloads what it shows. A reload asks for as many rows as are loaded, though the backend caps one page at `MAX_PAGE` (500).
+- A change to which captures there are, or to what was read from them, emits `library-changed`, and each window reloads what it shows. A star, tag or note changes one row, so the window updates that itself and tells the sidebar through `onShotChanged`.
+- A reload asks for as many rows as are loaded, in several pages when needed, because the backend caps one at `MAX_PAGE` (500). Fewer rows would move the grid and close the details.
+- A page belongs to the query object it was asked for (`shownQuery`). One that arrives after the search has changed is dropped.
+- `followToday` checks every 30 seconds and on focus whether the day has changed. A date filter that matches a preset, such as Today, then moves on with it.
 - Copy and Pin go through `finished.ts`, which renders saved edits, so that a blurred detail never leaks from the Library. Only actions that name the original or the file hand out the unedited image. An unreadable sidecar is an error, never a reason to use the original.
 - Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
 - A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
@@ -93,11 +100,12 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Search
 
 - `shots_fts` is an FTS5 table over OCR text, tags, notes, app, window title, AI description and AI tags. Its `rowid` is the shot's id. Triggers on `shots`, `shot_tags` and `shot_ai_tags` rewrite a shot's row whenever an indexed column changes, so a new searchable column needs the table and all the triggers rebuilt in a migration, as migration 3 does.
+- FTS5's `unicode61` makes one word of a whole Chinese, Japanese or Thai sentence. The triggers therefore pass each column through `split_for_search` (`unspaced.rs`), which puts a zero-width space beside every character of such a script, and `fts_query` does the same to what is typed, so `金額` is searched for as the phrase `金 額`. `parse_snippet` takes the zero-width spaces out again. `Library::init` registers the function; a connection without it cannot write to `shots`.
 - `fts_query` quotes each word and matches it as a prefix. Every word must match, and FTS5 syntax typed by the user is searched for as text.
 - Results with words are ordered by rank, others newest first. A result reports the first field that matched, in `FIELDS` order, which must stay the order of the index columns.
 - Snippets mark matches with private-use characters (`HIT_START`, `HIT_END`), which cannot clash with real text.
 - User tags and AI tags are in separate tables. Search, the tag filter and the sidebar treat them alike; cleanup does not.
-- Tags are trimmed, cut to 64 characters and compared without case.
+- Tags are trimmed, cut to 64 characters and compared without case. SQLite's `NOCASE` folds only A to Z, so queries compare tags with `folded`, a function registered on the connection. It must stay out of the schema, where an older Grab-it could not run it.
 
 ## Cleanup
 
@@ -126,7 +134,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 `ocr_words` holds the lines as JSON (`ocr::OcrLine`): `[{text, x, y, width, height, words: [{text, x, y, width, height}]}]`. Boxes are axis-aligned, in the pixels of the original PNG and clipped to it. It is `NULL` for recordings, for captures not read and for captures read before migration 6, which are not read again. Codes have no boxes. Search uses `ocr_text` only.
 
-`lines_text` builds the plain text from the boxes: it rejoins split fragments of one baseline, keeps spaced toolbar labels apart, adds a blank line at paragraph gaps and column changes, and restores indentation. Lines without a box are joined with newlines.
+`lines_text` builds the plain text from the boxes: it rejoins split fragments of one baseline, keeps spaced toolbar labels apart, adds a blank line at paragraph gaps and column changes, and restores indentation. An offset is indentation (`is_indented`) in code, and in any other block whose left edges step in by at most eight characters at a time, unless its lines are centred or right-aligned (`is_aligned`). So a centred dialog, a centred heading or a chat reply on the right is not pasted with spaces in front, but shell, SQL and nested lists keep theirs. Outlines such as YAML and bullets may step in further. Lines without a box are joined with newlines.
 
 ### Vision (macOS)
 
@@ -140,6 +148,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 - `TryCreateFromUserProfileLanguages` gives no engine when none of the user's languages has OCR installed; ocrs reads the image then.
 - The engine reports no confidence, so only single-character lines are dropped, as with ocrs.
+- Its own line text has a space between every word, and it returns each Chinese or Japanese character as a word. `line_text` joins the words itself: `unspaced::runs_on` says which take no space, and a gap as wide as the line is high keeps one.
 
 ### Large images
 

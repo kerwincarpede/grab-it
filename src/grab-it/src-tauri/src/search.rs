@@ -6,10 +6,12 @@ use crate::library::{
     Library, LibraryResult, LibraryState, MAX_PAGE, SHOT_COLUMN_COUNT, SHOT_COLUMNS, Shot,
     shot_from_row,
 };
+use crate::unspaced::{SEARCH_BREAK, split_for_search};
 
 const HIT_START: char = '\u{E000}';
 const HIT_END: char = '\u{E001}';
 const SNIPPET_TOKENS: u32 = 12;
+const SPLIT_SNIPPET_TOKENS: u32 = 40;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
@@ -95,7 +97,7 @@ pub fn fts_query(text: &str) -> Option<String> {
         .split_whitespace()
         .map(|word| word.replace('"', ""))
         .filter(|word| word.chars().any(char::is_alphanumeric))
-        .map(|word| format!("\"{word}\"*"))
+        .map(|word| format!("\"{}\"*", split_for_search(&word)))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" "))
 }
@@ -113,7 +115,7 @@ fn parse_snippet(raw: &str) -> Vec<SnippetPart> {
                 });
             }
             hit = ch == HIT_START;
-        } else {
+        } else if ch != SEARCH_BREAK {
             current.push(if ch == '\n' { ' ' } else { ch });
         }
     }
@@ -139,8 +141,8 @@ fn filter_clause(query: &SearchQuery, params: &mut Vec<Value>) -> String {
     }
     if let Some(tag) = query.tag.as_ref().filter(|tag| !tag.is_empty()) {
         clauses.push(
-            "(EXISTS (SELECT 1 FROM shot_tags t WHERE t.shot_id = s.id AND t.tag = ?)
-              OR EXISTS (SELECT 1 FROM shot_ai_tags a WHERE a.shot_id = s.id AND a.tag = ?))",
+            "(EXISTS (SELECT 1 FROM shot_tags t WHERE t.shot_id = s.id AND folded(t.tag) = folded(?))
+              OR EXISTS (SELECT 1 FROM shot_ai_tags a WHERE a.shot_id = s.id AND folded(a.tag) = folded(?)))",
         );
         params.push(Value::Text(tag.clone()));
         params.push(Value::Text(tag.clone()));
@@ -175,10 +177,15 @@ impl Library {
         let (from, order, snippets) = match &words {
             Some(words) => {
                 params.push(Value::Text(words.clone()));
+                let tokens = if words.contains(SEARCH_BREAK) {
+                    SPLIT_SNIPPET_TOKENS
+                } else {
+                    SNIPPET_TOKENS
+                };
                 let snippets: String = (0..FIELDS.len())
                     .map(|column| {
                         format!(
-                            ", snippet(shots_fts, {column}, '{HIT_START}', '{HIT_END}', '…', {SNIPPET_TOKENS})"
+                            ", snippet(shots_fts, {column}, '{HIT_START}', '{HIT_END}', '…', {tokens})"
                         )
                     })
                     .collect();
@@ -255,9 +262,9 @@ impl Library {
                  GROUP BY app ORDER BY app COLLATE NOCASE",
             )?,
             tags: column(
-                "SELECT tag FROM (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
+                "SELECT min(tag) FROM (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
                  WHERE shot_id IN (SELECT id FROM shots WHERE missing = 0)
-                 GROUP BY tag COLLATE NOCASE ORDER BY tag COLLATE NOCASE",
+                 GROUP BY folded(tag) ORDER BY min(tag) COLLATE NOCASE",
             )?,
             categories: column(
                 "SELECT ai_category FROM shots WHERE missing = 0 AND ai_category IS NOT NULL AND ai_category <> ''
@@ -302,7 +309,7 @@ impl Library {
                 "SELECT min(tag), COUNT(DISTINCT shot_id) AS n FROM
                    (SELECT shot_id, tag FROM shot_tags UNION ALL SELECT shot_id, tag FROM shot_ai_tags)
                  WHERE shot_id IN (SELECT id FROM shots WHERE missing = 0)
-                 GROUP BY tag COLLATE NOCASE ORDER BY n DESC, min(tag) COLLATE NOCASE LIMIT {SIDEBAR_TAGS}"
+                 GROUP BY folded(tag) ORDER BY n DESC, min(tag) COLLATE NOCASE LIMIT {SIDEBAR_TAGS}"
             ))?,
         })
     }
@@ -500,6 +507,120 @@ mod tests {
         );
     }
 
+    fn shown(hit: &SearchHit) -> String {
+        hit.snippet
+            .iter()
+            .map(|part| {
+                if part.hit {
+                    format!("[{}]", part.text)
+                } else {
+                    part.text.clone()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_word_inside_a_sentence_written_without_spaces_is_found() {
+        let dir = TempDir::new().unwrap();
+        let (mut library, [a, b, c]) = sample(dir.path());
+        library
+            .set_notes(a, "請求書の合計金額は五千円です")
+            .unwrap();
+        library
+            .set_ocr_text(b, "日 本 語 設 定\nプリンターが見つかりません")
+            .unwrap();
+        library.set_tags(c, &["การตั้งค่า".into()]).unwrap();
+        for (text, id) in [
+            ("請求書", a),
+            ("金額", a),
+            ("合計 五千", a),
+            ("です", a),
+            ("日本語", b),
+            ("設定", b),
+            ("見つかり", b),
+            ("ตั้งค่า", c),
+        ] {
+            assert_eq!(
+                ids(&library.search(&words(text), 0, 10).unwrap()),
+                vec![id],
+                "{text}"
+            );
+        }
+        for text in ["額金", "金の額", "求書は"] {
+            assert_eq!(
+                library.search(&words(text), 0, 10).unwrap().total,
+                0,
+                "{text}"
+            );
+        }
+
+        let page = library.search(&words("金額"), 0, 10).unwrap();
+        assert_eq!(page.hits[0].field, Some(MatchField::Notes));
+        assert_eq!(shown(&page.hits[0]), "請求書の合計[金額]は五千円です");
+        let whole = library
+            .search(&words("請求書の合計金額は五千円です"), 0, 10)
+            .unwrap();
+        assert_eq!(shown(&whole.hits[0]), "[請求書の合計金額は五千円です]");
+        assert_eq!(
+            library.get(a).unwrap().notes,
+            "請求書の合計金額は五千円です"
+        );
+    }
+
+    #[test]
+    fn upgrading_a_schema_6_library_rebuilds_its_index_for_unspaced_text() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("library.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            for migration in &crate::library::MIGRATIONS[..6] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO shots (id, path, thumb_path, captured_at, app, notes, ocr_text, ocr_state)
+                 VALUES (1, '/a.png', '/a.png', 0, 'firefox', '請求書の合計金額は五千円です', '日 本 語', 1),
+                        (2, '/b.png', '/b.png', 0, 'code', 'quarterly numbers', NULL, 0);
+                 INSERT INTO shot_tags (shot_id, tag) VALUES (1, '経理部'), (2, 'finance');
+                 INSERT INTO shot_ai_tags (shot_id, tag) VALUES (2, '月次報告');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+        }
+        let mut library = Library::open(&db).unwrap();
+        for (text, id) in [
+            ("金額", 1),
+            ("本語", 1),
+            ("理部", 1),
+            ("firefox", 1),
+            ("quarter", 2),
+            ("finance", 2),
+            ("報告", 2),
+        ] {
+            assert_eq!(
+                ids(&library.search(&words(text), 0, 10).unwrap()),
+                vec![id],
+                "{text}"
+            );
+        }
+        library.set_notes(1, "領収書").unwrap();
+        library.set_tags(1, &["人事部".into()]).unwrap();
+        for (text, total) in [("金額", 0), ("収書", 1), ("理部", 0), ("事部", 1)] {
+            assert_eq!(
+                library.search(&words(text), 0, 10).unwrap().total,
+                total,
+                "{text}"
+            );
+        }
+        library.delete(1).unwrap();
+        assert_eq!(library.search(&words("収書"), 0, 10).unwrap().total, 0);
+        let rows: i64 = library
+            .connection()
+            .query_row("SELECT COUNT(*) FROM shots_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
     #[test]
     fn no_words_lists_newest_first_without_snippets() {
         let dir = TempDir::new().unwrap();
@@ -543,6 +664,27 @@ mod tests {
             ..SearchQuery::default()
         };
         assert_eq!(ids(&library.search(&by_tag, 0, 10).unwrap()), vec![b, a]);
+
+        library.set_tags(a, &["Über".into()]).unwrap();
+        library.set_tags(b, &["über".into()]).unwrap();
+        let umlauts = SearchQuery {
+            tag: Some("ÜBER".into()),
+            ..SearchQuery::default()
+        };
+        assert_eq!(ids(&library.search(&umlauts, 0, 10).unwrap()), vec![b, a]);
+        assert_eq!(library.filter_options().unwrap().tags, vec!["Über"]);
+        let sidebar = library.sidebar().unwrap().tags;
+        assert_eq!(
+            sidebar
+                .iter()
+                .map(|tag| (tag.name.as_str(), tag.count))
+                .collect::<Vec<_>>(),
+            vec![("Über", 2)]
+        );
+        library.set_tags(a, &["Receipts".into()]).unwrap();
+        library
+            .set_tags(b, &["receipts".into(), "work".into()])
+            .unwrap();
 
         let combined = SearchQuery {
             text: "pricing".into(),

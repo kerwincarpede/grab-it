@@ -165,7 +165,7 @@ The page sends an `ExportPlan` as URI-encoded JSON in the `x-recording-export` h
 1. The page lays the video out (`recordingLayout`: at most 1920 px on the longer side, and even both ways as H.264 needs) and paints the backdrop and the rounded-corner mask at that size. A transparent fill exports as black, because the video has no transparency.
 2. Rust resolves and probes every recording, then settles each clip's sound, before the minutes of encoding begin.
 3. ffmpeg decodes each clip in turn to raw RGBA. Each frame is cut to its zoom, placed in the video box, laid over the backdrop through the mask (`Composer`), covered by the overlays, and piped into one encoder at the quality set for recordings.
-4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. It joins the Library and shows in Quick Access.
+4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. A name is skipped while a GIF, sidecar or thumbnail from an earlier export still uses it (`unused`), or the new video would take over those edits. It joins the Library and shows in Quick Access.
 
 Points to preserve:
 
@@ -175,7 +175,7 @@ Points to preserve:
 - `add_sound` decodes each clip's sound with its own ffmpeg, started when its place in the output is reached, mixes them in Rust and pipes the mix into the one that adds it. One command for all of them opened the recording once a clip, decoded each from the start, and outgrew Windows' command line. Each decoder seeks to a second before its cut and trims the rest (`SEEK_MARGIN_MS`), which gives the same samples as decoding from the start.
 - Each clip's sound is padded and cut to exactly the clip's length, or later clips would play early. The mux does not use `-shortest`, which could drop a last frame that starts before the cut.
 - When the plan has `audio`, each audio clip is mixed over silence at its place. Without it, each clip's own sound follows the one before. Mixes are not normalised, so each sound keeps its level.
-- `MUX_TIMEOUT` limits how long adding the sound may go without progress, then how long the finished file may take to close.
+- `MIX_STALL_TIMEOUT` limits how long mixing the sound may go without progress. Closing the file, which rewrites all of it, then has no fixed limit: like a recording, it goes on while the file changes (`ffmpeg::Limit::Stalled`).
 - Overlay PNGs are checked from their headers and decoded only while they show, so a long export with many captions does not hold them all in memory. Overlays are general: anything drawn over the finished frame for a time can use them.
 - One export runs per window and per recording. Cancelling sets a flag that is checked between frames and while ffmpeg probes, finishes and muxes. Any failure removes the unfinished files.
 
@@ -204,6 +204,7 @@ Points to preserve:
 - Each download writes its own `.part-<pid>-<n>` file, because two windows can download at once. Cleaning up old parts holds the `ACTIVE_PARTS` lock for the whole walk, so it cannot delete one that has just started.
 - The pinned `tokenizer.json` lacks the `ignore_merges` field that `rten-text` requires. It is filled in in memory; the file on disk must keep matching its checksum.
 - Whisper's times are coarse, and its word times often collapse onto one instant. `place_words` gives every word some time inside its segment, and `fit_to_voice` then shrinks the segment to the voice in it. Voice is judged against about 30 s of the sound around it, so neither a loud knock elsewhere nor steady hiss misleads it. `timedWords` in `captions.ts` repeats the placing for transcripts saved before Rust did it.
+- Whisper names a language for every sound, silence included. `read_windows` therefore starts a second before the first voice, and keeps the language only once a window has given words with voice under them. Later windows then use that language.
 - The result is written to `<name>.transcript.json`, whose format is in [saved data](../standards/saved-data.md). The page reads a saved transcript, even an empty one, in preference to running Whisper again. Editing captions never changes it.
 - Cancelling sets the window's flag, which is checked between tokens, windows and download chunks. Recordings already finished keep their new cues.
 
@@ -211,6 +212,6 @@ Points to preserve:
 
 - `cuesFromTranscript` splits segments into cues of at most two 42-character lines and 6 s, and ends a cue at 200 ms of quiet. Transcribing again replaces the cues, after a confirmation.
 - `paintCue` draws both the preview and the PNGs the export burns in, so they match. Paint captions nowhere else. Font size follows the smaller of the height and 9/16 of the width, so narrow videos get smaller text, and `fitCueLines` steps the size down before it uses a third line.
-- Text is measured and broken by grapheme, never inside an emoji or a combining sequence. Scripts written without spaces are split by character, in both `is_unspaced` and `UNSPACED`.
+- Text is measured and broken by grapheme, never inside an emoji or a combining sequence. Scripts written without spaces are split by character, in both `is_unspaced` (`unspaced.rs`) and `UNSPACED`, which cover the same characters. Full-width punctuation takes no space on either side, whatever is beside it.
 - Cues follow Video 1's picture. When sound is moved on its own track, its captions stay with the picture.
 - **Save subtitles…** writes SRT or WebVTT, chosen by the extension, in the exported sequence's time. It wraps at 42 characters rather than the measured width, because players size subtitles themselves. `-->` is shortened in SRT text, `&`, `<` and `>` are escaped in WebVTT, and blank lines are dropped, since each would break the file. It does not depend on **Burn in captions**.

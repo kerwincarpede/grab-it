@@ -5,8 +5,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import AppWindow from "./AppWindow";
 import { viewFromHash } from "./api";
 import { routeFromHash } from "../routes";
-import type { LibraryStorage_Serialize, UpdateChannel, UpdateInfo_Serialize, UpdateStatus_Serialize } from "./bindings";
-import { mockCommands } from "../test/mockCommands";
+import type { LibraryStorage_Serialize, Shot_Serialize, UpdateChannel, UpdateInfo_Serialize, UpdateStatus_Serialize } from "./bindings";
+import { mockCommands, type CommandHandlers } from "../test/mockCommands";
 import { testSettings } from "../test/settingsFixture";
 
 const SETTINGS = testSettings({
@@ -34,10 +34,17 @@ const UPDATE: UpdateInfo_Serialize = {
 };
 
 function backend({
-  update = { state: "idle", current: "0.2.1" } as UpdateStatus_Serialize,
-  storage = null as LibraryStorage_Serialize | null,
+  update = { state: "idle", current: "0.2.1" },
+  storage = null,
   capture = (): null => null,
-} = {}) {
+  whenAskedForUpdate = () => Promise.resolve(),
+  ...handlers
+}: {
+  update?: UpdateStatus_Serialize;
+  storage?: LibraryStorage_Serialize | null;
+  capture?: () => null;
+  whenAskedForUpdate?: () => Promise<void>;
+} & CommandHandlers = {}) {
   let channel: UpdateChannel = "stable";
   const settings = () => ({ ...SETTINGS, updateChannel: channel });
   return mockCommands(
@@ -57,7 +64,7 @@ function backend({
         tags: [{ name: "rust", count: 2 }],
         recordings: 1,
       }),
-      update_status: () => update,
+      update_status: () => whenAskedForUpdate().then(() => update),
       hub_capture: () => capture(),
       library_storage: () => {
         if (!storage) throw "Storage could not be measured";
@@ -68,6 +75,7 @@ function backend({
       library_search: () => ({ hits: [], offset: 0, total: 0 }),
       ocr_status: () => ({ state: "idle" }),
       ai_status: () => ({ state: "idle", done: 0, total: 0, error: null, provider: "endpoint", current: null }),
+      ...handlers,
     },
     { shouldMockEvents: true, otherwise: () => null },
   );
@@ -106,6 +114,43 @@ describe("AppWindow", () => {
     );
     await user.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.queryByRole("button", { name: /Filter by app/ })).not.toBeInTheDocument();
+  });
+
+  it("offers the app and type filters until the sidebar picks one", async () => {
+    const calls = backend();
+    render(<AppWindow />);
+    await screen.findByRole("button", { name: "Chrome" });
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    expect(screen.getByRole("button", { name: "Filter by app" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Filter by type" }));
+    await user.click(screen.getByRole("option", { name: "Screenshots" }));
+    await waitFor(() =>
+      expect(calls.some(({ cmd, payload }) => cmd === "library_search" && JSON.stringify(payload).includes('"kind":"image"'))).toBe(true),
+    );
+    expect(screen.getByRole("button", { name: "Filter by type" })).toHaveTextContent("Screenshots");
+  });
+
+  it("shows a tag in the sidebar as soon as it is added", async () => {
+    let tags: string[] = [];
+    const shot = (): Shot_Serialize => ({
+      id: 1, path: "/shots/one.png", fileName: "one.png", thumbPath: "/thumbs/one.png", capturedAt: 0, mode: "region", app: "Chrome",
+      windowTitle: null, width: 8, height: 6, tags, notes: "", aiDescription: null, aiCategory: null, aiTags: [], aiWaiting: false,
+      kind: "image", durationMs: null, bytes: 10, keep: false, editedAt: null, thumbStale: false,
+    });
+    backend({
+      library_sidebar: () => ({ total: 1, apps: [], tags: tags.map((name) => ({ name, count: 1 })), recordings: 0 }),
+      library_list: () => ({ shots: [shot()], offset: 0, total: 1 }),
+      library_text: () => ({ state: "read", text: "" }),
+      library_set_tags: (args) => {
+        tags = args.tags;
+        return shot();
+      },
+    });
+    render(<AppWindow />);
+    await user.click(await screen.findByRole("button", { name: "one.png" }));
+    await user.type(screen.getByLabelText("Tags"), "urgent{Enter}");
+    const sidebar = screen.getByRole("button", { name: "All captures" }).closest("nav, aside") as HTMLElement;
+    expect(await within(sidebar).findByRole("button", { name: "urgent" })).toBeInTheDocument();
   });
 
   it("filters by a tag from the sidebar", async () => {
@@ -411,6 +456,24 @@ describe("AppWindow", () => {
     expect(calls.some(({ cmd }) => cmd === "update_install")).toBe(false);
   });
 
+  it("shows the result of a check that ended before the window was ready", async () => {
+    backend({ update: { state: "failed", current: "0.2.1", info: null, message: "The server did not answer" } });
+    render(<AppWindow initialView="updates" />);
+    const dialog = await screen.findByRole("dialog", { name: "Updates" });
+    expect(within(dialog).getByText("Couldn't check for updates")).toBeInTheDocument();
+  });
+
+  it("keeps a report that arrives while it asks for the update status", async () => {
+    backend({
+      whenAskedForUpdate: () =>
+        emit("update-status", { status: { state: "upToDate", current: "0.2.1", checkedAt: 1 }, show: true }),
+    });
+    render(<AppWindow />);
+    const dialog = await screen.findByRole("dialog", { name: "Updates" });
+    await act(async () => {});
+    expect(within(dialog).getByText("Grab-it is up to date")).toBeInTheDocument();
+  });
+
   it("opens the Updates dialog when a check the user asked for reports back", async () => {
     backend();
     render(<AppWindow />);
@@ -432,6 +495,24 @@ describe("AppWindow", () => {
     expect(screen.getByText("Installing Grab-it 0.3.0")).toBeInTheDocument();
     expect(screen.getByRole("progressbar", { name: "Download" })).toHaveAttribute("aria-valuenow", "25");
     expect(screen.getByText("5.0 of 20.0 MB")).toBeInTheDocument();
+  });
+
+  it("leaves Settings open while an update downloads", async () => {
+    backend();
+    render(<AppWindow />);
+    const installing = (downloaded: number, show: boolean) =>
+      act(() => emit("update-status", { status: { state: "installing", info: UPDATE, downloaded, total: 20_000_000 }, show }));
+    await screen.findByText("v0.2.1");
+    await installing(0, true);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await installing(5_000_000, false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await installing(10_000_000, false);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByText("50% downloaded")).toBeInTheDocument();
   });
 
   it.each([
@@ -489,6 +570,7 @@ describe("viewFromHash", () => {
     ["#/app/library", "library"],
     ["#/app/settings", "settings"],
     ["#/app/ai-settings", "ai-settings"],
+    ["#/app/updates", "updates"],
     ["#/app/welcome", "welcome"],
     ["#/app/nowhere", "library"],
   ] as const)("maps %j to %s", (hash, view) => {

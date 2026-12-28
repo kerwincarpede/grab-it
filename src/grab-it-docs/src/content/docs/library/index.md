@@ -40,7 +40,7 @@ Once you've edited a screenshot, its tile, its details and the hub's recent capt
 
 The image editor, Library and guide share the last folder you chose for export. The first time, the dialog opens in your Grab-it save folder.
 
-**Copy as file**, **Export…**, dragging a tile out, **Open with…** and **Show in folder** still give the original file, and **Copy text in image** reads the original. To share the finished image as a file, export it from the [editor](/grab-it/image-editor/mark-it-up/).
+**Copy as file**, **Export…**, **Open with…** and **Show in folder** still give the original file, and **Copy text in image** reads the original. To share the finished image as a file, export it from the [editor](/grab-it/image-editor/mark-it-up/).
 
 ## Keyboard
 

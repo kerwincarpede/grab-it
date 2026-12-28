@@ -68,7 +68,7 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 ## Hotkeys
 
 - `Hotkeys::validated` refuses an invalid, repeated or empty shortcut. Only scrolling capture may be empty, which is its default.
-- A global shortcut takes its keys from every app, so a new one needs `Ctrl`, `Alt` or `Super`/`⌘`, unless it is PrintScreen or a function key. `refuse_new_typing_keys` looks only at shortcuts that changed, so an old one saved without a modifier keeps working and does not block other changes.
+- A global shortcut takes its keys from every app, so a new one needs `Ctrl`, `Alt` or `Super`/`⌘`, unless it is PrintScreen, Pause, ScrollLock or a function key. Insert is refused, because it switches overtyping and `Shift+Insert` pastes. `refuse_new_typing_keys` looks only at shortcuts that changed, so an old one saved without a modifier keeps working and does not block other changes.
 - Earlier versions saved Backspace or Delete when someone tried to clear a field. `without_erase_keys` puts those back to the default when the file is read, unless another shortcut already uses it.
 - `apply` unregisters everything, then registers each shortcut on its own, so one that another app holds gives a warning and does not cost the others. `effective_hotkeys` and `effective-hotkeys-changed` report only those that were registered, and the tray and overlay show those.
 - `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page shows them, and **Save hotkeys** then works without a change, to try again.

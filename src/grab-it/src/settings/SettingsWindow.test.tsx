@@ -58,6 +58,7 @@ interface Backend {
   autoBackdrop?: boolean;
   showPointer?: boolean;
   appearance?: Appearance;
+  positionIgnored?: boolean;
   recording?: RecordingSettings;
   retention: Retention;
   usage: Record<KindName, { count: number; bytes: number }>;
@@ -165,6 +166,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         backend.showInDock = enabled;
         return settings();
       },
+      window_position_ignored: () => backend.positionIgnored ?? false,
       set_appearance: ({ appearance }) => {
         guard();
         backend.appearance = { ...DEFAULT_APPEARANCE, ...appearance };
@@ -1226,6 +1228,12 @@ describe("SettingsWindow appearance", () => {
     expect(payloadsOf(backend, "set_appearance")).toHaveLength(1);
   });
 
+  it("says when the desktop decides where the popup appears", async () => {
+    await openPage("appearance", { appearance: SAVED, positionIgnored: true });
+    expect(await screen.findByText(/Has no effect on this Wayland desktop/)).toBeInTheDocument();
+    expect(screen.queryByText("Which corner of the screen the popup appears in.")).not.toBeInTheDocument();
+  });
+
   it("moves the slider when a keyboard shortcut changes the text size", async () => {
     await openPage("appearance", { appearance: SAVED });
     expect(screen.getByText(/Ctrl\+\+, Ctrl\+− and Ctrl\+0 change it too/)).toBeInTheDocument();
@@ -1779,7 +1787,7 @@ describe("SettingsWindow AI agents", () => {
     [
       "to install again once Grab-it has moved",
       false,
-      "Installed for Grab-it in another place. Install it again so agents find this one.",
+      "The installed skill is older, or for Grab-it in another place. Install it again.",
       "Install skill",
     ],
   ])("says of an installed skill %s", async (_, skillCurrent, hint, button) => {

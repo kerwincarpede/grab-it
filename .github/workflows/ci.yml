@@ -112,13 +112,13 @@ jobs:
         run: |
           ignored="cargo llvm-cov --manifest-path src-tauri/Cargo.toml --no-report --lib -- --ignored"
           $ignored ffmpeg_boundary
-          xvfb-run -a -s "-screen 0 1280x800x24" $ignored live_x11_shm_matches
-          xvfb-run -a -s "-screen 0 1280x800x24" $ignored live_x11_windows
-          xvfb-run -a -s "-screen 0 800x600x16" $ignored live_x11_16bpp
-          xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM" $ignored live_x11_falls_back
-          xvfb-run -a -s "-screen 0 1280x800x24" $ignored live_x11_key_names
-          xvfb-run -a -s "-screen 0 1280x800x24" $ignored gtk_drag
-          xvfb-run -a -s "-screen 0 1280x800x24" $ignored gtk_save_dialog
+          xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_shm_matches
+          xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_windows
+          xvfb-run -a -s "-screen 0 800x600x16 -noreset" $ignored live_x11_16bpp
+          xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM -noreset" $ignored live_x11_falls_back
+          xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_key_names
+          xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored gtk_drag
+          xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored gtk_save_dialog
       - name: Write the Rust coverage reports
         run: |
           cargo llvm-cov report --manifest-path src-tauri/Cargo.toml --html

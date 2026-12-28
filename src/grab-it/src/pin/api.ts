@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { commands, type PinInfo } from "../app/bindings";
+import { commands, type PinInfo, type PinSize } from "../app/bindings";
 
-export type { PinInfo };
+export type { PinInfo, PinSize };
 
 export function pinInfo(): Promise<PinInfo> {
   return commands.pinInfo();
@@ -11,8 +11,13 @@ export function pinImage(): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("pin_image");
 }
 
-export async function pinZoom(factor: number): Promise<void> {
-  await commands.pinZoom(factor);
+export function pinZoom(factor: number): Promise<PinSize> {
+  return commands.pinZoom(factor);
+}
+
+export function imageLimit(shown: PinSize, view: { width: number; height: number }): { maxWidth?: number; maxHeight?: number } {
+  const resized = view.width > shown.windowWidth + 1 || view.height > shown.windowHeight + 1;
+  return resized ? {} : { maxWidth: shown.width, maxHeight: shown.height };
 }
 
 export async function pinLock(): Promise<void> {

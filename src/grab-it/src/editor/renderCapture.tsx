@@ -2,10 +2,12 @@ import type Konva from "konva";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Group, Image as KonvaImage, Layer, Stage } from "react-konva";
-import { backdropImage } from "./api";
+import { backdropImage, type CapturedPointer } from "./api";
 import { hasCutGaps, joinedImage, joinedSize, validCuts } from "./cut";
 import { flatten, measureBorders } from "./flatten";
+import { canvasBounds, cropInside, type Shape } from "./model";
 import { groupTransform, orientedCanvas } from "./orient";
+import { pointerBox, pointerImageSource, pointerSprite, pointerState } from "./pointer";
 import { renderPlan } from "./render";
 import { parseAnnotations } from "./sidecar";
 import ShapeNode, { SpotlightDim } from "./ShapeNode";
@@ -14,35 +16,65 @@ import { loadStampImages } from "./useStampImage";
 
 const noop = () => {};
 
-function loadImage(bytes: ArrayBuffer): Promise<HTMLImageElement> {
+export interface CaptureParts {
+  scaleFactor?: number | null;
+  pointer?: CapturedPointer | null;
+  showPointer?: boolean;
+  asset?: (name: string) => Promise<ArrayBuffer>;
+}
+
+function loadSource(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(new Blob([bytes]));
     const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("could not load the capture"));
-    };
-    img.src = url;
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("could not load the capture"));
+    img.src = src;
   });
+}
+
+async function loadImage(bytes: ArrayBuffer): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(new Blob([bytes]));
+  try {
+    return await loadSource(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function loadAssets(shapes: Shape[], asset: CaptureParts["asset"]): Promise<ReadonlyMap<string, HTMLImageElement>> {
+  const images = new Map<string, HTMLImageElement>();
+  if (!asset) return images;
+  const names = new Set(shapes.flatMap((shape) => (shape.type === "image" ? [shape.src] : [])));
+  await Promise.all(
+    [...names].map(async (name) => {
+      const image = await asset(name).then(loadImage).catch(() => null);
+      if (image) images.set(name, image);
+    }),
+  );
+  return images;
 }
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-export async function renderCapture(png: ArrayBuffer, annotations: unknown, scaleFactor?: number | null): Promise<Uint8Array> {
+export async function renderCapture(png: ArrayBuffer, annotations: unknown, parts: CaptureParts = {}): Promise<Uint8Array> {
   const doc = parseAnnotations(annotations);
   const original = await loadImage(png);
   if (doc.cuts) doc.cuts = validCuts(original, doc.cuts);
   const image = joinedImage(original, doc.cuts);
   const size = joinedSize({ width: original.naturalWidth || original.width, height: original.naturalHeight || original.height }, doc.cuts);
-  const plan = renderPlan(doc, size, scaleFactor);
+  if (doc.crop) doc.crop = cropInside(doc.crop, canvasBounds(size, doc.shapes));
+  const plan = renderPlan(doc, size, parts.scaleFactor);
   const fill = plan.backdropImage ? await backdropImage(plan.backdropImage).then(loadImage, () => null) : null;
-  const stampImages = await loadStampImages(doc.shapes);
+  const captured = parts.pointer ?? null;
+  const pointer = pointerState(doc, captured, parts.showPointer === true);
+  const pointerSource = captured && pointer?.shown ? pointerImageSource(captured, pointer, plan.captureScale) : null;
+  const [stampImages, assets, pointerImage] = await Promise.all([
+    loadStampImages(doc.shapes),
+    loadAssets(doc.shapes, parts.asset),
+    pointerSource ? loadSource(pointerSource).catch(() => null) : null,
+  ]);
   const borders = plan.measureBorders ? measureBorders(image, plan.crop, size, plan.orientation) : null;
   const shown = plan.blurredFill && plan.oriented ? (orientedCanvas(image, { x: 0, y: 0, ...size }, size, plan.orientation) ?? image) : image;
   const badges = stepNumbers(doc.shapes);
@@ -61,20 +93,24 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, scal
   try {
     flushSync(() =>
       root.render(
-        <Stage width={plan.stage.width} height={plan.stage.height} listening={false}>
+        <Stage width={plan.stage.width} height={plan.stage.height} x={plan.view.x} y={plan.view.y} listening={false}>
           <Layer
             ref={(node) => {
               layer = node;
             }}
           >
             <Group {...groupTransform(size, plan.orientation)}>
-              <KonvaImage image={image} />
+              <KonvaImage name="capture" image={image} />
+              {captured && pointer && pointerImage && (
+                <KonvaImage name="captured-pointer" image={pointerImage} {...pointerBox(pointerSprite(captured, pointer, plan.captureScale), pointer)} />
+              )}
               {spotlights.length > 0 && <SpotlightDim dim={dim} />}
               {doc.shapes.map((shape) => (
                 <ShapeNode
                   key={shape.id}
                   shape={shape}
                   stampImages={stampImages}
+                  assets={assets}
                   image={image}
                   step={badges.get(shape.id)}
                   dim={dim}
@@ -94,12 +130,13 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, scal
     const drawn = layer as Konva.Layer | null;
     if (!drawn) throw new Error("could not draw the capture");
     drawn.draw();
-    return await flatten(drawn, doc, size, { scale: 1, x: 0, y: 0 }, "png", {
+    return await flatten(drawn, doc, size, plan.view, "png", {
       scale: plan.captureScale,
-      capture: { image: shown, area: shown === image ? plan.crop : plan.shownCrop },
+      capture: { image: shown, area: shown === image ? plan.blurArea : plan.shownBlurArea },
       image: fill,
       borders,
       seeThrough: hasCutGaps(doc.cuts),
+      canvas: plan.canvas,
     });
   } finally {
     root.unmount();

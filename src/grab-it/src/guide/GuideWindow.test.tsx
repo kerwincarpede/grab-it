@@ -3,12 +3,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
-import { forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import GuideWindow from "./GuideWindow";
-import type { GuideInfo, GuideStep, Value } from "../app/bindings";
+import type { CaptureParts } from "../editor/renderCapture";
+import type { Annotations } from "../editor/model";
+import type { GuideInfo_Serialize, GuideStep, GuideStepInfo_Serialize, Value } from "../app/bindings";
 import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
-import { mockCommands, type CommandHandlers } from "../test/mockCommands";
+import { mockCommands, type CommandCall, type CommandHandlers } from "../test/mockCommands";
 
 fakeTimersInEachTest();
 
@@ -17,49 +18,52 @@ vi.mock("@tauri-apps/api/path", async () => {
   return { join: posix.join, dirname: posix.dirname };
 });
 
-vi.mock("react-konva", () => {
-  const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
-  const Stage = ({ children, width, height }: { children?: ReactNode; width: number; height: number }) => (
-    <div data-testid="step-stage" data-width={width} data-height={height}>
-      {children}
-    </div>
-  );
-  const Image = ({ image }: { image?: { width: number; height: number } }) =>
-    image ? <span data-testid="step-image" data-width={image.width} data-height={image.height} /> : null;
-  const Layer = forwardRef<{ draw: () => void }, { children?: ReactNode }>(({ children }, ref) => {
-    useImperativeHandle(ref, () => ({ draw: () => {} }));
-    return <div>{children}</div>;
-  });
-  return { Stage, Layer, Group: Box, Image, Rect: () => null, Circle: () => null, Line: () => null, Text: () => null, Arrow: () => null, Ellipse: () => null, Shape: () => null, Label: Box, Tag: () => null, Transformer: () => null, Path: () => null };
+interface Drawn {
+  annotations: Annotations;
+  parts: CaptureParts;
+}
+
+const drawing = vi.hoisted(() => ({ drawn: [] as unknown[], hold: null as Promise<void> | null }));
+vi.mock("../editor/renderCapture", () => ({
+  renderCapture: async (png: ArrayBuffer, annotations: Annotations, parts: CaptureParts) => {
+    drawing.drawn.push({ annotations, parts });
+    await drawing.hold;
+    if (png.byteLength === 0) throw new Error("could not load the capture");
+    const badge = annotations.shapes.find((shape) => shape.type === "step");
+    return new Uint8Array([badge?.type === "step" && badge.number ? badge.number : 0]);
+  },
+}));
+const drawn = () => drawing.drawn as Drawn[];
+
+const badge = (number: number) => ({ version: 1, shapes: [{ id: "guide-step", type: "step", color: "#e5484d", x: 5, y: 5, radius: 20, number }], crop: null });
+const saved = (annotations: Value = null, more: Partial<NonNullable<GuideStepInfo_Serialize["saved"]>> = {}) => ({
+  annotations,
+  scaleFactor: null,
+  pointer: null,
+  showPointer: false,
+  editedAt: null,
+  ...more,
 });
 
-const info: GuideInfo = {
+const info: GuideInfo_Serialize = {
   path: "/pictures/Grab-it/guides/Grab-it Guide 2026-01-02 03-04-05.guide.json",
   title: "Grab-it Guide 2026-01-02 03-04-05",
   steps: [
-    { capture: "originals/a.png", description: "Open the File menu", annotations: null, exists: true },
-    { capture: "originals/b.png", description: "Click Save", annotations: null, exists: true },
-    { capture: "originals/c.png", description: "Click Close", annotations: null, exists: false },
+    { capture: "originals/a.png", description: "Open the File menu", saved: saved(badge(1)), error: null, exists: true },
+    { capture: "originals/b.png", description: "Click Save", saved: saved(badge(2)), error: null, exists: true },
+    { capture: "originals/c.png", description: "Click Close", saved: saved(), error: null, exists: false },
   ],
 };
 
-const flattened = vi.hoisted(() => [] as { crop: unknown; size: unknown }[]);
-vi.mock("../editor/flatten", () => ({
-  flatten: (_layer: unknown, doc: { crop: unknown }, size: unknown) => {
-    flattened.push({ crop: doc.crop, size });
-    return Promise.resolve(new Uint8Array([1]));
-  },
-}));
-
 function mockGuide(handlers: CommandHandlers = {}, exportTo: string | null = "/desktop/guide.md") {
-  const saved: GuideStep[][] = [];
+  const saves: GuideStep[][] = [];
   mockWindows("guide");
   const calls = mockCommands(
     {
       guide_info: () => info,
-      guide_image: () => new ArrayBuffer(0),
+      guide_image: () => new ArrayBuffer(4),
       guide_save: ({ steps }) => {
-        saved.push(steps);
+        saves.push(steps);
         return null;
       },
       ...handlers,
@@ -73,7 +77,7 @@ function mockGuide(handlers: CommandHandlers = {}, exportTo: string | null = "/d
       },
     },
   );
-  return { saved, calls };
+  return { saved: saves, calls };
 }
 
 async function open() {
@@ -132,11 +136,11 @@ describe("GuideWindow", () => {
 
   it("saves an edited description, and says why when it cannot", async () => {
     let fails = false;
-    const saved: GuideStep[][] = [];
+    const saves: GuideStep[][] = [];
     mockGuide({
       guide_save: ({ steps }) => {
         if (fails) throw "the disk is full";
-        saved.push(steps);
+        saves.push(steps);
         return null;
       },
     });
@@ -144,8 +148,8 @@ describe("GuideWindow", () => {
     const text = screen.getByDisplayValue("Click Save");
     fireEvent.change(text, { target: { value: "Click Save in the toolbar" } });
     fireEvent.blur(text);
-    await waitFor(() => expect(saved).toHaveLength(1));
-    expect(saved[0][1].description).toBe("Click Save in the toolbar");
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0][1].description).toBe("Click Save in the toolbar");
 
     fails = true;
     fireEvent.change(text, { target: { value: "Save it" } });
@@ -246,38 +250,29 @@ describe("GuideWindow", () => {
   });
 });
 
-describe("GuideWindow with its captures loaded", () => {
+describe("GuideWindow's pictures", () => {
   beforeEach(() => {
-    class LoadedImage {
-      naturalWidth = 400;
-      naturalHeight = 300;
-      width = 400;
-      height = 300;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      set src(_: string) {
-        setTimeout(() => this.onload?.());
-      }
-    }
-    vi.stubGlobal("Image", LoadedImage);
     Object.assign(URL, { createObjectURL: () => "blob:step", revokeObjectURL: () => {} });
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
-    flattened.length = 0;
+    drawing.drawn.length = 0;
+    drawing.hold = null;
   });
 
   async function openDrawn() {
     await open();
     await waitFor(() => expect(screen.getAllByRole("button", { name: /^View step/ })).toHaveLength(2));
   }
+  const png = (number: number) => btoa(String.fromCharCode(number));
   const sent = [
-    { description: "Open the File menu", png: "AQ==" },
-    { description: "Click Save", png: "AQ==" },
+    { description: "Open the File menu", png: png(1) },
+    { description: "Click Save", png: png(2) },
+    { description: "Click Close", png: null },
   ];
+  const payloads = (calls: CommandCall[], name: string) => calls.filter(({ cmd }) => cmd === name).map(({ payload }) => payload);
 
-  it("exports a guide from the shared folder and remembers its destination", async () => {
+  it("exports a guide from the shared folder, remembers its destination and names the steps without a picture", async () => {
     const { calls } = mockGuide({ guide_export: () => null });
     await openDrawn();
     click("Export");
@@ -289,7 +284,7 @@ describe("GuideWindow with its captures loaded", () => {
     ]);
     fireEvent.click(screen.getByRole("menuitem", { name: /Markdown/ }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(await screen.findByText("Exported to /desktop/guide.md")).toBeInTheDocument();
+    expect(await screen.findByText("Exported to /desktop/guide.md. Step without a picture: 3.")).toBeInTheDocument();
     expect(calls.find(({ cmd }) => cmd === "choose_export_file")?.payload).toMatchObject({
       options: { defaultPath: `/exports/${info.title}.md` },
     });
@@ -311,6 +306,7 @@ describe("GuideWindow with its captures loaded", () => {
   it("copies the guide, saying when it is done and why it failed", async () => {
     let fails = true;
     const { calls } = mockGuide({
+      guide_info: () => ({ ...info, steps: info.steps.slice(0, 2) }),
       guide_copy: () => {
         if (fails) throw "the clipboard is busy";
         return null;
@@ -324,16 +320,60 @@ describe("GuideWindow with its captures loaded", () => {
     click("Copy");
     expect(await screen.findByText("Copied the guide.")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(calls.filter(({ cmd }) => cmd === "guide_copy")[1].payload).toEqual({ steps: sent });
+    expect(payloads(calls, "guide_copy")[1]).toEqual({ steps: sent.slice(0, 2) });
   });
 
-  it("asks to wait while a step is still being drawn, instead of leaving it out", async () => {
-    vi.stubGlobal("Image", class {});
+  it("waits for steps still being drawn before it copies", async () => {
+    let finish = () => {};
+    drawing.hold = new Promise((resolve) => (finish = resolve));
     const { calls } = mockGuide({ guide_copy: () => null });
     await open();
     click("Copy");
-    expect(await screen.findByRole("alert")).toHaveTextContent("The steps are still loading. Try again in a moment.");
-    expect(calls.map(({ cmd }) => cmd)).not.toContain("guide_copy");
+    await act(async () => {});
+    expect(payloads(calls, "guide_copy")).toEqual([]);
+    finish();
+    expect(await screen.findByText("Copied the guide. Step without a picture: 3.")).toBeInTheDocument();
+    expect(payloads(calls, "guide_copy")).toEqual([{ steps: sent }]);
+  });
+
+  it("copies the badge numbers of the new order right after a step is moved or deleted", async () => {
+    const { calls } = mockGuide({ guide_copy: () => null });
+    await openDrawn();
+    click("Move step 2 up");
+    click("Copy");
+    await waitFor(() => expect(payloads(calls, "guide_copy")).toHaveLength(1));
+    expect(payloads(calls, "guide_copy")[0]).toEqual({
+      steps: [
+        { description: "Click Save", png: png(1) },
+        { description: "Open the File menu", png: png(2) },
+        { description: "Click Close", png: null },
+      ],
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy" })).toBeEnabled());
+    click("Delete step 1");
+    click("Copy");
+    await waitFor(() => expect(payloads(calls, "guide_copy")).toHaveLength(2));
+    expect(payloads(calls, "guide_copy")[1]).toMatchObject({ steps: [{ png: png(1) }, { png: null }] });
+  });
+
+  it("copies the rest when a capture cannot be opened or its edits cannot be read, never the plain capture", async () => {
+    const steps = [
+      { ...info.steps[0], capture: "originals/broken.png" },
+      info.steps[1],
+      { ...info.steps[0], saved: null, error: "could not parse a.annotations.json" },
+      { ...info.steps[0], capture: "originals/newer.png", saved: saved({ version: 99, shapes: [] }) },
+    ];
+    const { calls } = mockGuide({
+      guide_info: () => ({ ...info, steps }),
+      guide_image: ({ capture }) => new ArrayBuffer(capture === "originals/broken.png" ? 0 : 4),
+      guide_copy: () => null,
+    });
+    await open();
+    expect(await screen.findByText("Could not open this capture")).toBeInTheDocument();
+    expect(await screen.findAllByText("Could not read this step's edits")).toHaveLength(2);
+    click("Copy");
+    expect(await screen.findByText("Copied the guide. Steps without a picture: 1, 3, 4.")).toBeInTheDocument();
+    expect(payloads(calls, "guide_copy")[0]).toMatchObject({ steps: [{ png: null }, { png: png(2) }, { png: null }, { png: null }] });
   });
 
   it("shows a step larger, and opens its capture in the editor", async () => {
@@ -347,15 +387,22 @@ describe("GuideWindow with its captures loaded", () => {
     expect(calls).toContainEqual({ cmd: "guide_open_editor", payload: { capture: "originals/b.png" } });
   });
 
-  it("draws a cut step on the joined capture, where its shapes and crop live", async () => {
-    const crop = { x: 0, y: 20, width: 400, height: 200 };
-    const annotations: Value = { version: 1, shapes: [], crop, cuts: [{ axis: "y", start: 100, end: 160, edge: "straight" }] };
-    mockGuide({ guide_info: () => ({ ...info, steps: [{ ...info.steps[0], annotations }] }) });
-    render(<GuideWindow />);
-    const stage = await screen.findByTestId("step-stage");
-    expect(stage).toHaveAttribute("data-width", "400");
-    expect(stage).toHaveAttribute("data-height", "240");
-    expect(screen.getByTestId("step-image")).toHaveAttribute("data-height", "240");
-    await waitFor(() => expect(flattened).toEqual([{ crop, size: { width: 400, height: 240 } }]));
+  it("draws a step with everything the editor saved: turn, backdrop, cuts, pointer and added images", async () => {
+    const edits = {
+      ...badge(1),
+      rotation: 90,
+      backdrop: { fill: "ocean", padding: 40, radius: 12, shadow: true },
+      cuts: [{ axis: "y", start: 100, end: 160, edge: "straight" }],
+    };
+    const pointer = { image: "cG9pbnRlcg==", width: 16, height: 24, hotX: 2, hotY: 4, x: 50, y: 60 };
+    const step = { ...info.steps[0], saved: saved(edits as Value, { scaleFactor: 2, pointer, showPointer: true }) };
+    const { calls } = mockGuide({ guide_info: () => ({ ...info, steps: [step] }), guide_asset_image: () => new ArrayBuffer(8) });
+    await open();
+    await waitFor(() => expect(drawn()).toHaveLength(1));
+    const [{ annotations, parts }] = drawn();
+    expect(annotations).toMatchObject({ rotation: 90, backdrop: edits.backdrop, cuts: edits.cuts });
+    expect(parts).toMatchObject({ scaleFactor: 2, pointer, showPointer: true });
+    await parts.asset?.("logo.png");
+    expect(calls).toContainEqual({ cmd: "guide_asset_image", payload: { capture: "originals/a.png", name: "logo.png" } });
   });
 });

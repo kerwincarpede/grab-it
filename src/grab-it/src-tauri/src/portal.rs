@@ -106,6 +106,7 @@ fn keysym(key: &str) -> Option<&'static str> {
     use tauri_plugin_global_shortcut::{Code, Shortcut};
     Some(match key.parse::<Shortcut>().ok()?.key {
         Code::PrintScreen => "Print",
+        Code::ScrollLock => "Scroll_Lock",
         Code::Comma => "comma",
         Code::Period => "period",
         Code::Slash => "slash",
@@ -235,6 +236,8 @@ mod tests {
     fn accelerators_become_portal_triggers() {
         assert_eq!(portal_trigger("PrintScreen"), "Print");
         assert_eq!(portal_trigger("Alt+PrintScreen"), "ALT+Print");
+        assert_eq!(portal_trigger("Pause"), "Pause");
+        assert_eq!(portal_trigger("Shift+ScrollLock"), "SHIFT+Scroll_Lock");
         assert_eq!(portal_trigger("Ctrl+Shift+S"), "CTRL+SHIFT+S");
         assert_eq!(portal_trigger("Super+2"), "LOGO+2");
         for (key, keysym) in [

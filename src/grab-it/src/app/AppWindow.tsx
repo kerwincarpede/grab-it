@@ -68,6 +68,7 @@ function dialogFor(view: MainView): Open {
   if (view === "settings") return { kind: "settings", section: "general" };
   if (view === "ai-settings") return { kind: "settings", section: "ai" };
   if (view === "welcome") return { kind: "welcome" };
+  if (view === "updates") return { kind: "updates" };
   return null;
 }
 
@@ -259,6 +260,8 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
   const [place, setPlace] = useState<Place>(EVERYTHING);
   const [open, setOpen] = useState<Open>(() => dialogFor(initialView));
   const [summary, setSummary] = useState<SidebarSummary | null>(null);
+  const [libraryChanges, setLibraryChanges] = useState(0);
+  const countLibraryChange = useCallback(() => setLibraryChanges((count) => count + 1), []);
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>("stable");
@@ -294,37 +297,44 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
 
   useEffect(() => {
     let cancelled = false;
+    sidebarSummary()
+      .then((found) => {
+        if (!cancelled && Array.isArray(found?.apps)) setSummary(found);
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [libraryChanges]);
+
+  useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
-    const load = () =>
-      sidebarSummary()
-        .then((found) => {
-          if (!cancelled && Array.isArray(found?.apps)) setSummary(found);
-        })
-        .catch(() => {
-        });
-    void load();
-    onLibraryChanged(() => void load())
+    onLibraryChanged(countLibraryChange)
       .then((stop) => (cancelled ? stop() : (unlisten = stop)))
       .catch(() => {});
     return () => {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [countLibraryChange]);
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    updateStatus()
-      .then((status) => {
-        if (!cancelled && status?.state) setUpdate(status);
-      })
-      .catch(() => {});
+    let reported = false;
     onUpdateStatus(({ status, show }) => {
+      reported = true;
       setUpdate(status);
       if (show) setOpen({ kind: "updates" });
     })
       .then((stop) => (cancelled ? stop() : (unlisten = stop)))
+      .catch(() => {})
+      .then(updateStatus)
+      .then((status) => {
+        if (!cancelled && !reported && status?.state) setUpdate(status);
+      })
       .catch(() => {});
     return () => {
       cancelled = true;
@@ -449,6 +459,7 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
           onKindFilter={pickKind}
           toolbarEnd={<CaptureButton onError={setError} />}
           onOpenSettings={openSettingsOn}
+          onShotChanged={countLibraryChange}
         />
       </div>
 

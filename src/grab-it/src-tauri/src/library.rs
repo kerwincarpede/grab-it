@@ -6,11 +6,11 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use chrono::DateTime;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, functions::FunctionFlags, params};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
@@ -22,6 +22,7 @@ use crate::{
     media::is_month_folder,
     ocr::OcrLine,
     record::RECORDINGS_DIR,
+    unspaced::split_for_search,
     windows,
 };
 
@@ -30,6 +31,8 @@ pub const THUMBS_DIR: &str = "thumbs";
 pub const THUMB_SIZE: u32 = 400;
 pub const LIBRARY_CHANGED_EVENT: &str = "library-changed";
 pub const MAX_PAGE: u32 = 500;
+const WINDOWS_MAX_PATH: usize = 260;
+const HANDED_OUT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_TAG_CHARS: usize = 64;
 
 macro_rules! fts_v3_row {
@@ -41,6 +44,23 @@ macro_rules! fts_v3_row {
                    s.notes, coalesce(s.app, ''), coalesce(s.window_title, ''),
                    coalesce(s.ai_description, ''),
                    coalesce((SELECT group_concat(a.tag, ' ') FROM shot_ai_tags a WHERE a.shot_id = s.id), '')
+            FROM shots s WHERE s.id = ",
+            $id,
+            ";"
+        )
+    };
+}
+
+macro_rules! fts_split_row {
+    ($id:literal) => {
+        concat!(
+            "INSERT INTO shots_fts (rowid, ocr_text, tags, notes, app, window_title, ai_description, ai_tags)
+            SELECT s.id, split_for_search(coalesce(s.ocr_text, '')),
+                   split_for_search(coalesce((SELECT group_concat(t.tag, ' ') FROM shot_tags t WHERE t.shot_id = s.id), '')),
+                   split_for_search(s.notes), split_for_search(coalesce(s.app, '')),
+                   split_for_search(coalesce(s.window_title, '')),
+                   split_for_search(coalesce(s.ai_description, '')),
+                   split_for_search(coalesce((SELECT group_concat(a.tag, ' ') FROM shot_ai_tags a WHERE a.shot_id = s.id), ''))
             FROM shots s WHERE s.id = ",
             $id,
             ";"
@@ -177,6 +197,41 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE shots ADD COLUMN keep INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE shots ADD COLUMN ocr_words TEXT;",
     "ALTER TABLE shots ADD COLUMN missing INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE shots ADD COLUMN modified_at INTEGER;",
+    concat!(
+        "DROP TRIGGER IF EXISTS shots_fts_insert;
+        DROP TRIGGER IF EXISTS shots_fts_update;
+        DROP TRIGGER IF EXISTS shot_tags_fts_insert;
+        DROP TRIGGER IF EXISTS shot_tags_fts_delete;
+        DROP TRIGGER IF EXISTS shot_ai_tags_fts_insert;
+        DROP TRIGGER IF EXISTS shot_ai_tags_fts_delete;
+        CREATE TRIGGER shots_fts_insert AFTER INSERT ON shots BEGIN ",
+        fts_split_row!("new.id"),
+        " END;
+        CREATE TRIGGER shots_fts_update
+        AFTER UPDATE OF ocr_text, notes, app, window_title, ai_description ON shots BEGIN
+            DELETE FROM shots_fts WHERE rowid = old.id; ",
+        fts_split_row!("new.id"),
+        " END;
+        CREATE TRIGGER shot_tags_fts_insert AFTER INSERT ON shot_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = new.shot_id; ",
+        fts_split_row!("new.shot_id"),
+        " END;
+        CREATE TRIGGER shot_tags_fts_delete AFTER DELETE ON shot_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = old.shot_id; ",
+        fts_split_row!("old.shot_id"),
+        " END;
+        CREATE TRIGGER shot_ai_tags_fts_insert AFTER INSERT ON shot_ai_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = new.shot_id; ",
+        fts_split_row!("new.shot_id"),
+        " END;
+        CREATE TRIGGER shot_ai_tags_fts_delete AFTER DELETE ON shot_ai_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = old.shot_id; ",
+        fts_split_row!("old.shot_id"),
+        " END;
+        DELETE FROM shots_fts; ",
+        fts_split_row!("s.id")
+    ),
 ];
 
 #[cfg(test)]
@@ -407,6 +462,20 @@ impl Library {
 
     fn init(conn: Connection) -> LibraryResult<Self> {
         conn.pragma_update(None, "foreign_keys", true)?;
+        conn.create_scalar_function(
+            "folded",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| Ok(context.get::<String>(0)?.to_lowercase()),
+        )?;
+        conn.create_scalar_function(
+            "split_for_search",
+            1,
+            FunctionFlags::SQLITE_UTF8
+                | FunctionFlags::SQLITE_DETERMINISTIC
+                | FunctionFlags::SQLITE_INNOCUOUS,
+            |context| Ok(split_for_search(&context.get::<String>(0)?)),
+        )?;
         let mut library = Self { conn };
         library.migrate()?;
         Ok(library)
@@ -459,24 +528,23 @@ impl Library {
     }
 
     pub fn known(&self) -> LibraryResult<Vec<KnownShot>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes IS NOT NULL,
-                    missing
-             FROM shots",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {KNOWN_COLUMNS} FROM shots"))?;
         let known = stmt
-            .query_map([], |row| {
-                Ok(KnownShot {
-                    id: row.get(0)?,
-                    path: PathBuf::from(row.get::<_, String>(1)?),
-                    thumb_path: PathBuf::from(row.get::<_, String>(2)?),
-                    kind: ShotKind::from_column(&row.get::<_, String>(3)?),
-                    has_duration: row.get(4)?,
-                    has_bytes: row.get(5)?,
-                    missing: row.get(6)?,
-                })
-            })?
+            .query_map([], known_from_row)?
             .collect::<Result<_, _>>()?;
+        Ok(known)
+    }
+
+    fn known_images(&self, ids: &[i64]) -> LibraryResult<Vec<KnownShot>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {KNOWN_COLUMNS} FROM shots WHERE id = ?1 AND kind = 'image'"
+        ))?;
+        let mut known = Vec::new();
+        for id in ids {
+            known.extend(stmt.query_row([id], known_from_row).optional()?);
+        }
         Ok(known)
     }
 
@@ -533,6 +601,15 @@ impl Library {
                 insert_prepared(&tx, shot)?;
                 report.refreshed += 1;
             }
+        }
+        for changed in &scan.changed {
+            report.refreshed += apply_changed(&tx, changed)?;
+        }
+        for (id, modified) in &scan.dated {
+            tx.execute(
+                "UPDATE shots SET modified_at = ?1 WHERE id = ?2",
+                params![modified, id],
+            )?;
         }
         let shared = separate_shared_thumbnails(&tx)?;
         report.refreshed += shared.len();
@@ -900,6 +977,17 @@ impl Library {
             .map(PathBuf::from))
     }
 
+    fn image_paths(&self) -> LibraryResult<Vec<PathBuf>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path FROM shots WHERE missing = 0 AND kind = 'image'
+             ORDER BY captured_at DESC, id DESC",
+        )?;
+        let paths = stmt
+            .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?
+            .collect::<Result<_, _>>()?;
+        Ok(paths)
+    }
+
     pub fn pending_ocr_count(&self) -> LibraryResult<u32> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM shots WHERE missing = 0 AND ocr_state = 0 AND kind = 'image'",
@@ -1074,7 +1162,7 @@ impl Library {
 
     pub fn remove_ai_tag(&mut self, id: i64, tag: &str) -> LibraryResult<Shot> {
         self.conn.execute(
-            "DELETE FROM shot_ai_tags WHERE shot_id = ?1 AND tag = ?2 COLLATE NOCASE",
+            "DELETE FROM shot_ai_tags WHERE shot_id = ?1 AND folded(tag) = folded(?2)",
             params![id, tag],
         )?;
         self.get(id)
@@ -1174,8 +1262,36 @@ pub struct KnownShot {
     pub thumb_path: PathBuf,
     pub kind: ShotKind,
     pub has_duration: bool,
-    pub has_bytes: bool,
+    pub bytes: Option<i64>,
     pub missing: bool,
+    pub modified_at: Option<i64>,
+}
+
+const KNOWN_COLUMNS: &str = "id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes, missing, \
+     modified_at";
+
+fn known_from_row(row: &Row<'_>) -> rusqlite::Result<KnownShot> {
+    Ok(KnownShot {
+        id: row.get(0)?,
+        path: PathBuf::from(row.get::<_, String>(1)?),
+        thumb_path: PathBuf::from(row.get::<_, String>(2)?),
+        kind: ShotKind::from_column(&row.get::<_, String>(3)?),
+        has_duration: row.get(4)?,
+        bytes: row.get(5)?,
+        missing: row.get(6)?,
+        modified_at: row.get(7)?,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub id: i64,
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: i64,
+    pub modified_at: i64,
+    pub resized: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1200,6 +1316,8 @@ pub struct ScanResult {
     pub back: Vec<i64>,
     pub new: Vec<PreparedShot>,
     pub refreshed: Vec<PreparedShot>,
+    pub changed: Vec<ChangedFile>,
+    pub dated: Vec<(i64, i64)>,
 }
 
 fn build_prepared_shot(
@@ -1268,9 +1386,10 @@ pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
         ensure_thumbnail(&path, &thumb_path)?;
     }
     let meta = read_meta(&path);
-    let dimensions = match &meta {
-        Some(meta) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
-        _ => image::image_dimensions(&path)?,
+    let dimensions = match (image::image_dimensions(&path), &meta) {
+        (Ok(size), _) => size,
+        (Err(_), Some(meta)) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
+        (Err(err), _) => return Err(err.into()),
     };
     let bytes = fs::metadata(&path).map(|meta| meta.len()).ok();
     Ok(build_prepared_shot(
@@ -1331,21 +1450,30 @@ pub fn scan_files(
         }
         if shot.path.is_file() && shot.kind.is_recording() {
             let wants_duration = !shot.has_duration && ffmpeg.is_some();
-            if wants_duration || !shot.has_bytes {
+            if wants_duration || shot.bytes.is_none() {
                 match prepare_recording(&shot.path, None, ffmpeg) {
-                    Ok(prepared) if prepared.duration_ms.is_some() || !shot.has_bytes => {
+                    Ok(prepared) if prepared.duration_ms.is_some() || shot.bytes.is_none() => {
                         scan.refreshed.push(prepared);
                     }
                     Ok(_) => {}
                     Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
                 }
             }
-        } else if shot.path.is_file() && !shot.has_bytes {
+        } else if shot.path.is_file() && shot.bytes.is_none() {
             match prepare_capture(&shot.path) {
                 Ok(prepared) => scan.refreshed.push(prepared),
                 Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
             }
         } else if shot.path.is_file() {
+            match changed_file(shot) {
+                Ok(Some(changed)) => scan.changed.push(changed),
+                Ok(None) => {
+                    if let (None, Some(modified)) = (shot.modified_at, modified_at(&shot.path)) {
+                        scan.dated.push((shot.id, modified));
+                    }
+                }
+                Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
+            }
             if !is_edited(&shot.path)
                 && let Err(err) = ensure_thumbnail(&shot.path, &shot.thumb_path)
             {
@@ -1389,6 +1517,51 @@ pub fn scan_files(
         }
     }
     Ok(scan)
+}
+
+fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
+    let bytes = fs::metadata(&shot.path)?.len() as i64;
+    let Some(modified) = modified_at(&shot.path) else {
+        return Ok(None);
+    };
+    let resized = shot.bytes.is_some_and(|known| known != bytes);
+    if !resized && shot.modified_at.is_none_or(|known| known == modified) {
+        return Ok(None);
+    }
+    let image = image::open(&shot.path)?;
+    if is_edited(&shot.path) {
+        remove_if_present(&shot.thumb_path)?;
+    } else {
+        make_thumbnail(&shot.path, &image, &shot.thumb_path)?;
+    }
+    Ok(Some(ChangedFile {
+        id: shot.id,
+        path: shot.path.clone(),
+        width: image.width(),
+        height: image.height(),
+        bytes,
+        modified_at: modified,
+        resized,
+    }))
+}
+
+fn apply_changed(conn: &Connection, changed: &ChangedFile) -> LibraryResult<usize> {
+    Ok(conn.execute(
+        "UPDATE shots SET width = ?1, height = ?2, bytes = ?3, modified_at = ?4,
+                ocr_text = CASE WHEN ?5 THEN NULL ELSE ocr_text END,
+                ocr_words = NULL, ocr_state = 0,
+                ai_state = CASE WHEN ?5 AND ai_state <> 3 THEN 0 ELSE ai_state END
+         WHERE id = ?6 AND path = ?7",
+        params![
+            changed.width,
+            changed.height,
+            changed.bytes,
+            changed.modified_at,
+            changed.resized,
+            changed.id,
+            path_text(&changed.path),
+        ],
+    )?)
 }
 
 fn is_gone(path: &Path) -> bool {
@@ -1442,10 +1615,10 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
     let recording = shot.kind.is_recording();
     conn.execute(
         "INSERT INTO shots (path, thumb_path, captured_at, mode, app, window_title, width, height,
-                            kind, duration_ms, bytes, ocr_text, ocr_state, ai_state)
+                            kind, duration_ms, bytes, ocr_text, ocr_state, ai_state, modified_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
                  CASE WHEN ?12 THEN '' END, CASE WHEN ?12 THEN 1 ELSE 0 END,
-                 CASE WHEN ?12 THEN 3 ELSE 0 END)
+                 CASE WHEN ?12 THEN 3 ELSE 0 END, ?13)
          ON CONFLICT (path) DO UPDATE SET
             thumb_path = excluded.thumb_path,
             captured_at = excluded.captured_at,
@@ -1456,7 +1629,8 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
             height = CASE WHEN excluded.width > 0 THEN excluded.height ELSE height END,
             kind = excluded.kind,
             duration_ms = coalesce(excluded.duration_ms, duration_ms),
-            bytes = coalesce(excluded.bytes, bytes)",
+            bytes = coalesce(excluded.bytes, bytes),
+            modified_at = coalesce(excluded.modified_at, modified_at)",
         params![
             path_text(&shot.path),
             path_text(&shot.thumb_path),
@@ -1470,6 +1644,7 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
             shot.duration_ms.map(|ms| ms as i64),
             shot.bytes.map(|bytes| bytes as i64),
             recording,
+            modified_at(&shot.path),
         ],
     )?;
     Ok(conn.query_row(
@@ -1645,7 +1820,11 @@ pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     if thumb.is_file() {
         return Ok(());
     }
-    write_thumbnail(&image::open(png)?, thumb)?;
+    make_thumbnail(png, &image::open(png)?, thumb)
+}
+
+fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
+    write_thumbnail(image, thumb)?;
     if let Ok(taken) = fs::metadata(png).and_then(|meta| meta.modified()) {
         let stamped = fs::File::options()
             .write(true)
@@ -1844,7 +2023,27 @@ pub(crate) fn media_root(path: &Path) -> &Path {
 
 const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
 
+const KEPT_ENDING: &str =
+    "A name can't end with .exporting or .muxing: Grab-it uses those for unfinished videos.";
+
 fn is_unfinished(path: &Path) -> bool {
+    has_unfinished_name(path) && !has_own_files(path)
+}
+
+fn has_own_files(video: &Path) -> bool {
+    [
+        capture::meta_path(video),
+        capture::annotations_path(video),
+        crate::record::cursor_path(video),
+        crate::recording_editor::edits_path(video),
+        crate::record::sound_path(video),
+        crate::transcribe::transcript_path(video),
+    ]
+    .iter()
+    .any(|path| path.exists())
+}
+
+fn has_unfinished_name(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy();
         [
@@ -1856,9 +2055,26 @@ fn is_unfinished(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn remove_unfinished(save_folder: &Path, now: SystemTime) {
+pub(crate) fn clean_up_unfinished(app: &AppHandle, save_folder: &Path) {
+    let Some(state) = app.try_state::<LibraryState>() else {
+        return;
+    };
+    if state.is_temporary() {
+        return;
+    }
+    let known = state.lock().known();
+    match known {
+        Ok(known) => remove_unfinished(save_folder, &known, SystemTime::now()),
+        Err(err) => eprintln!("Grab-it: could not look for unfinished recordings: {err}"),
+    }
+}
+
+fn remove_unfinished(save_folder: &Path, known: &[KnownShot], now: SystemTime) {
+    let listed: HashSet<&Path> = known.iter().map(|shot| shot.path.as_path()).collect();
     let abandoned = |path: &Path| {
         is_unfinished(path)
+            && !listed.contains(path)
+            && !listed.contains(canonical(path).as_path())
             && path
                 .metadata()
                 .and_then(|meta| meta.modified())
@@ -1901,16 +2117,24 @@ pub(crate) fn media_in(
 }
 
 pub(crate) fn extra_files(shot: &Shot) -> Vec<PathBuf> {
+    companion_files(&shot.path, shot.kind, &shot.thumb_path)
+}
+
+pub(crate) fn recording_files(video: &Path) -> Vec<PathBuf> {
+    companion_files(video, ShotKind::Video, &thumb_path(video))
+}
+
+fn companion_files(path: &Path, kind: ShotKind, thumb: &Path) -> Vec<PathBuf> {
     let mut extras = vec![
-        capture::meta_path(&shot.path),
-        capture::annotations_path(&shot.path),
-        shot.thumb_path.clone(),
+        capture::meta_path(path),
+        capture::annotations_path(path),
+        thumb.to_path_buf(),
     ];
-    if shot.kind.is_recording() {
-        extras.push(crate::record::cursor_path(&shot.path));
-        extras.push(crate::recording_editor::edits_path(&shot.path));
-        extras.push(crate::record::sound_path(&shot.path));
-        extras.push(crate::transcribe::transcript_path(&shot.path));
+    if kind.is_recording() {
+        extras.push(crate::record::cursor_path(path));
+        extras.push(crate::recording_editor::edits_path(path));
+        extras.push(crate::record::sound_path(path));
+        extras.push(crate::transcribe::transcript_path(path));
     }
     extras
 }
@@ -1992,10 +2216,14 @@ pub(crate) fn renamed_file_name(path: &Path, name: &str) -> LibraryResult<String
     if reserved {
         return bad("Windows keeps that name for itself.");
     }
-    Ok(match extension {
+    let file_name = match extension {
         Some(ext) => format!("{stem}.{ext}"),
         None => stem.to_owned(),
-    })
+    };
+    if has_unfinished_name(Path::new(&file_name)) {
+        return bad(KEPT_ENDING);
+    }
+    Ok(file_name)
 }
 
 fn moved_to(shot: &Shot, path: PathBuf) -> Shot {
@@ -2311,6 +2539,7 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
 pub struct LibraryState {
     library: Mutex<Library>,
     temporary: bool,
+    handed_out: Mutex<HashMap<i64, Instant>>,
 }
 
 impl LibraryState {
@@ -2318,6 +2547,7 @@ impl LibraryState {
         Self {
             library: Mutex::new(library),
             temporary: false,
+            handed_out: Mutex::default(),
         }
     }
 
@@ -2351,6 +2581,62 @@ impl LibraryState {
     ) -> LibraryResult<Shot> {
         let prepared = prepare_capture_from_image(png, image, meta, bytes)?;
         self.lock().insert(&prepared)
+    }
+
+    pub fn newest_image(&self) -> LibraryResult<Option<PathBuf>> {
+        let paths = self.lock().image_paths()?;
+        let mut folders: HashMap<PathBuf, bool> = HashMap::new();
+        Ok(paths.into_iter().find(|path| {
+            path.parent().is_some_and(|folder| {
+                *folders
+                    .entry(folder.to_owned())
+                    .or_insert_with(|| folder.is_dir())
+            }) && path.is_file()
+        }))
+    }
+
+    fn handed_out_ids(&self) -> MutexGuard<'_, HashMap<i64, Instant>> {
+        self.handed_out
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn handed_out(&self, id: i64) {
+        self.handed_out_ids().insert(id, Instant::now());
+    }
+
+    pub fn look_again(&self) -> LibraryResult<bool> {
+        let returned = self.find_returned()?;
+        Ok(self.find_changed()? || returned)
+    }
+
+    pub fn find_changed(&self) -> LibraryResult<bool> {
+        self.find_changed_at(Instant::now())
+    }
+
+    fn find_changed_at(&self, now: Instant) -> LibraryResult<bool> {
+        let ids: Vec<i64> = self.handed_out_ids().keys().copied().collect();
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let known = self.lock().known_images(&ids)?;
+        let mut found = false;
+        for shot in &known {
+            if !shot.path.is_file() {
+                continue;
+            }
+            match changed_file(shot) {
+                Ok(Some(changed)) => found |= apply_changed(&self.lock().conn, &changed)? > 0,
+                Ok(None) => {}
+                Err(err) => eprintln!("Grab-it: could not reread {}: {err}", shot.path.display()),
+            }
+        }
+        self.handed_out_ids().retain(|id, since| {
+            !ids.contains(id)
+                || (known.iter().any(|shot| shot.id == *id)
+                    && now.saturating_duration_since(*since) < HANDED_OUT_FOR)
+        });
+        Ok(found)
     }
 
     pub fn find_returned(&self) -> LibraryResult<bool> {
@@ -2423,6 +2709,7 @@ pub fn open_for_app(data_dir: &Path) -> LibraryState {
             LibraryState {
                 library: Mutex::new(library),
                 temporary: true,
+                handed_out: Mutex::default(),
             }
         }
     }
@@ -2442,7 +2729,7 @@ pub fn find_returned_in_background(app: &AppHandle) {
     std::thread::spawn(move || {
         let found = app
             .try_state::<LibraryState>()
-            .map_or(Ok(false), |state| state.find_returned());
+            .map_or(Ok(false), |state| state.look_again());
         LOOKING.store(false, Ordering::SeqCst);
         match found {
             Ok(true) => {
@@ -2451,7 +2738,9 @@ pub fn find_returned_in_background(app: &AppHandle) {
                 crate::ai::wake(&app);
             }
             Ok(false) => {}
-            Err(err) => eprintln!("Grab-it: could not look for returned captures: {err}"),
+            Err(err) => {
+                eprintln!("Grab-it: could not look for returned or changed captures: {err}")
+            }
         }
     });
 }
@@ -2689,6 +2978,7 @@ pub fn library_rename(
         close_editor(&app, &shot.path);
     }
     let renamed = state.lock().rename(id, &name).map_err(to_message)?;
+    crate::steps::follow_rename(&shot.path, &renamed.path);
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(renamed)
 }
@@ -2717,7 +3007,8 @@ pub fn library_open_with_supported() -> bool {
 #[tauri::command]
 #[specta::specta]
 pub async fn library_open_with(id: i64, app: AppHandle) -> Result<(), String> {
-    let path = existing_path(&app, id)?;
+    let path = shared_path(&app, id)?;
+    app.state::<LibraryState>().handed_out(id);
     #[cfg(target_os = "linux")]
     {
         crate::portal::open_with(&path).await
@@ -2784,7 +3075,7 @@ pub async fn library_open(id: i64, app: AppHandle) -> Result<(), String> {
 fn play(app: &AppHandle, path: &Path) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
+        .open_path(without_verbatim(path).to_string_lossy(), None::<&str>)
         .map_err(|err| format!("could not play the recording: {err}"))
 }
 
@@ -2805,6 +3096,30 @@ fn existing_image(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
         return Err("That works on screenshots, not recordings.".into());
     }
     existing_path(app, id)
+}
+
+fn shared_path(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
+    existing_path(app, id).map(|path| without_verbatim(&path))
+}
+
+fn without_verbatim(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        path.to_str()
+            .and_then(plain_windows_path)
+            .map_or_else(|| path.to_path_buf(), PathBuf::from)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn plain_windows_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let plain = match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None if rest.as_bytes().get(1..3) == Some(br":\") => rest.to_owned(),
+        None => return None,
+    };
+    (plain.encode_utf16().count() < WINDOWS_MAX_PATH).then_some(plain)
 }
 
 fn existing_path(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
@@ -2833,16 +3148,21 @@ pub fn library_image(id: i64, app: AppHandle) -> Result<tauri::ipc::Response, St
 pub struct ShotAnnotations {
     pub annotations: Option<serde_json::Value>,
     pub scale_factor: Option<f64>,
+    pub pointer: Option<capture::CapturedPointer>,
+    pub show_pointer: bool,
     pub edited_at: Option<i64>,
 }
 
-pub fn shot_annotations(png: &Path) -> Result<ShotAnnotations, String> {
+pub fn shot_annotations(png: &Path, show_pointer: bool) -> Result<ShotAnnotations, String> {
     let edited_at = modified_at(&capture::annotations_path(png));
     let annotations = crate::editor::read_annotations(png)?;
-    let scale_factor = capture::valid_scale(read_meta(png).and_then(|meta| meta.scale_factor));
+    let meta = read_meta(png);
+    let scale_factor = capture::valid_scale(meta.as_ref().and_then(|meta| meta.scale_factor));
     Ok(ShotAnnotations {
         annotations,
         scale_factor,
+        pointer: meta.and_then(|meta| meta.pointer),
+        show_pointer,
         edited_at,
     })
 }
@@ -2850,7 +3170,21 @@ pub fn shot_annotations(png: &Path) -> Result<ShotAnnotations, String> {
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_annotations(id: i64, app: AppHandle) -> Result<ShotAnnotations, String> {
-    shot_annotations(&existing_image(&app, id)?)
+    let show_pointer = lock(&app.state::<SettingsState>())
+        .get()
+        .editor
+        .show_pointer
+        .unwrap_or(false);
+    shot_annotations(&existing_image(&app, id)?, show_pointer)
+}
+
+#[tauri::command(async)]
+pub fn library_asset_image(
+    id: i64,
+    name: String,
+    app: AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    crate::editor::read_asset(&existing_image(&app, id)?, &name).map(tauri::ipc::Response::new)
 }
 
 #[tauri::command(async)]
@@ -2896,7 +3230,7 @@ pub fn library_copy(id: i64, app: AppHandle) -> Result<(), String> {
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy_file(id: i64, app: AppHandle) -> Result<(), String> {
-    let path = existing_path(&app, id)?;
+    let path = shared_path(&app, id)?;
     crate::file_clipboard::copy_files(&app, &[path])
 }
 
@@ -2992,7 +3326,7 @@ pub fn library_reveal(id: i64, app: AppHandle) -> Result<(), String> {
 #[specta::specta]
 pub fn library_open_folder(id: i64, app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let path = existing_path(&app, id)?;
+    let path = shared_path(&app, id)?;
     let folder = path
         .parent()
         .ok_or_else(|| format!("{} has no folder", path.display()))?;
@@ -3005,15 +3339,17 @@ pub fn library_open_folder(id: i64, app: AppHandle) -> Result<(), String> {
 #[specta::specta]
 pub fn library_open_external(id: i64, app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
+    let path = shared_path(&app, id)?;
+    app.state::<LibraryState>().handed_out(id);
     app.opener()
-        .open_path(existing_path(&app, id)?.to_string_lossy(), None::<&str>)
+        .open_path(path.to_string_lossy(), None::<&str>)
         .map_err(|err| format!("could not open the file: {err}"))
 }
 
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy_path(id: i64, app: AppHandle) -> Result<String, String> {
-    let path = existing_path(&app, id)?.to_string_lossy().into_owned();
+    let path = shared_path(&app, id)?.to_string_lossy().into_owned();
     crate::file_clipboard::copy_text(&app, &path)
         .map_err(|err| format!("could not copy the path: {err}"))?;
     Ok(path)
@@ -3064,6 +3400,36 @@ mod tests {
             .into_iter()
             .map(|shot| shot.file_name)
             .collect()
+    }
+
+    #[test]
+    fn paths_shared_with_other_windows_apps_lose_the_verbatim_prefix() {
+        let plain = |path: &str| plain_windows_path(path);
+        assert_eq!(
+            plain(r"\\?\C:\Users\me\shot.png").as_deref(),
+            Some(r"C:\Users\me\shot.png")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\nas\pictures\shot.png").as_deref(),
+            Some(r"\\nas\pictures\shot.png")
+        );
+        assert_eq!(plain(r"C:\Users\me\shot.png"), None);
+        assert_eq!(plain(r"\\?\Volume{b75e2c83}\shot.png"), None);
+        assert_eq!(plain(&format!(r"\\?\C:\{}.png", "a".repeat(260))), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_real_canonical_path_loses_its_verbatim_prefix() {
+        let dir = TempDir::new().unwrap();
+        let png = dir.path().join("shot.png");
+        fs::write(&png, b"png").unwrap();
+        let stored = fs::canonicalize(&png).unwrap();
+        assert!(stored.to_str().unwrap().starts_with(r"\\?\"));
+
+        let shared = without_verbatim(&stored);
+        assert!(!shared.to_str().unwrap().starts_with(r"\\"));
+        assert_eq!(fs::canonicalize(&shared).unwrap(), stored);
     }
 
     #[test]
@@ -4103,6 +4469,179 @@ mod tests {
         assert!(shot.bytes.unwrap() > 0);
     }
 
+    fn crop_elsewhere(png: &Path, size: (u32, u32), modified: u64) {
+        RgbaImage::from_pixel(size.0, size.1, Rgba([200, 0, 0, 255]))
+            .save(png)
+            .unwrap();
+        touch(png, modified);
+    }
+
+    #[test]
+    fn a_capture_changed_in_another_app_is_read_again() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        library.set_notes(shot.id, "mine").unwrap();
+        library.set_ocr_text(shot.id, "secret").unwrap();
+        library
+            .conn
+            .execute(
+                "UPDATE shots SET ocr_words = '[]', ai_state = 1, ai_description = 'A login'",
+                [],
+            )
+            .unwrap();
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+
+        crop_elsewhere(&png, (20, 10), 4_000_000_000);
+        assert_eq!(library.rescan(dir.path()).unwrap().refreshed, 1);
+        let read = library.get(shot.id).unwrap();
+        assert_eq!((read.width, read.height), (20, 10));
+        assert_eq!(read.bytes, Some(fs::metadata(&png).unwrap().len()));
+        assert_eq!(read.captured_at, shot.captured_at);
+        assert_eq!(read.notes, "mine");
+        assert!(read.ai_waiting);
+        assert_eq!(library.text(shot.id).unwrap(), ShotText::Waiting);
+        assert_eq!(library.lines(shot.id).unwrap(), None);
+        let thumb = image::open(&shot.thumb_path).unwrap().into_rgba8();
+        assert_eq!(thumb.dimensions(), (20, 10));
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+    }
+
+    #[test]
+    fn a_changed_capture_with_edits_has_its_thumbnail_drawn_again() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        fs::write(
+            capture::annotations_path(&png),
+            r#"{"version":1,"shapes":[]}"#,
+        )
+        .unwrap();
+        touch(&shot.thumb_path, 4_000_000_000);
+        assert!(!library.get(shot.id).unwrap().thumb_stale);
+        crop_elsewhere(&png, (20, 10), 4_000_000_000);
+        library.rescan(dir.path()).unwrap();
+        assert!(library.get(shot.id).unwrap().thumb_stale);
+    }
+
+    #[test]
+    fn a_new_date_alone_is_noted_without_asking_the_ai_again() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        library
+            .conn
+            .execute("UPDATE shots SET ai_state = 1, modified_at = NULL", [])
+            .unwrap();
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+        assert_eq!(
+            library.known().unwrap()[0].modified_at,
+            modified_at(&shot.path)
+        );
+
+        library.set_ocr_text(shot.id, "invoice").unwrap();
+        library
+            .conn
+            .execute("UPDATE shots SET ocr_words = '[]'", [])
+            .unwrap();
+        touch(&png, 4_000_000_000);
+        assert_eq!(library.rescan(dir.path()).unwrap().refreshed, 1);
+        assert!(!library.get(shot.id).unwrap().ai_waiting);
+        let found = |library: &Library| {
+            let query = crate::search::SearchQuery {
+                text: "invoice".into(),
+                ..Default::default()
+            };
+            library.search(&query, 0, 10).unwrap().total
+        };
+        assert_eq!(found(&library), 1);
+        assert_eq!(library.lines(shot.id).unwrap(), None);
+        assert_eq!(library.pending_ocr_count().unwrap(), 1);
+
+        crop_elsewhere(&png, (20, 10), 4_000_000_100);
+        library.rescan(dir.path()).unwrap();
+        assert_eq!(found(&library), 0);
+    }
+
+    #[test]
+    fn a_capture_being_written_elsewhere_keeps_what_is_known_until_it_can_be_read() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        library.set_ocr_text(shot.id, "kept").unwrap();
+        fs::write(&png, b"half a file").unwrap();
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+        assert_eq!(
+            library.text(shot.id).unwrap(),
+            ShotText::Read {
+                text: "kept".into()
+            }
+        );
+        assert!(shot.thumb_path.is_file());
+    }
+
+    #[test]
+    fn the_newest_image_is_the_newest_one_still_there() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        assert_eq!(state.newest_image().unwrap(), None);
+        let older = state.add_capture(&shoot(dir.path(), 1, (4, 4))).unwrap();
+        let newer = state.add_capture(&shoot(dir.path(), 2, (4, 4))).unwrap();
+        assert_eq!(state.newest_image().unwrap(), Some(newer.path.clone()));
+        fs::remove_file(&newer.path).unwrap();
+        assert_eq!(state.newest_image().unwrap(), Some(older.path));
+    }
+
+    #[test]
+    fn a_capture_opened_in_another_app_is_checked_when_the_window_is_back() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let shot = state.add_capture(&png).unwrap();
+        crop_elsewhere(&png, (20, 10), 4_000_000_000);
+        assert!(!state.find_changed().unwrap());
+        state.handed_out(shot.id);
+        assert!(state.find_changed().unwrap());
+        assert_eq!(state.lock().get(shot.id).unwrap().width, 20);
+        assert!(!state.find_changed().unwrap());
+
+        crop_elsewhere(&png, (10, 5), 4_000_000_100);
+        assert!(state.find_changed().unwrap());
+    }
+
+    #[test]
+    fn a_capture_opened_in_another_app_is_not_watched_for_ever() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let kept = state.add_capture(&shoot(dir.path(), 1, (4, 4))).unwrap();
+        let gone = state.add_capture(&shoot(dir.path(), 2, (4, 4))).unwrap();
+        record_gif(dir.path(), "clip.gif");
+        state.rescan(dir.path(), None).unwrap();
+        let clip = state.lock().list(0, MAX_PAGE).unwrap().shots;
+        let clip = clip.iter().find(|shot| shot.kind.is_recording()).unwrap();
+        for id in [kept.id, gone.id, clip.id] {
+            state.handed_out(id);
+        }
+        state.lock().delete(gone.id).unwrap();
+
+        state.find_changed().unwrap();
+        let watched: Vec<i64> = state.handed_out_ids().keys().copied().collect();
+        assert_eq!(watched, vec![kept.id]);
+
+        let png = &kept.path;
+        crop_elsewhere(png, (3, 2), 4_000_000_000);
+        assert!(
+            state
+                .find_changed_at(Instant::now() + HANDED_OUT_FOR)
+                .unwrap()
+        );
+        assert!(state.handed_out_ids().is_empty());
+    }
+
     #[test]
     fn rescan_fills_in_the_size_of_captures_stored_without_one() {
         let dir = TempDir::new().unwrap();
@@ -4241,11 +4780,53 @@ mod tests {
         );
 
         let now = SystemTime::now();
-        remove_unfinished(dir.path(), now);
+        remove_unfinished(dir.path(), &[], now);
         assert!(exporting.exists() && muxing.exists());
-        remove_unfinished(dir.path(), now + ABANDONED_AFTER * 2);
+        remove_unfinished(dir.path(), &[], now + ABANDONED_AFTER * 2);
         assert!(!exporting.exists() && !muxing.exists());
         assert!(finished.exists());
+    }
+
+    #[test]
+    fn a_recording_named_like_an_unfinished_one_is_never_removed() {
+        let dir = TempDir::new().unwrap();
+        let recordings = dir.path().join(RECORDINGS_DIR);
+        fs::create_dir_all(&recordings).unwrap();
+        let listed = recordings.join("listed.exporting.mp4");
+        let edited = recordings.join("edited.muxing.mp4");
+        for path in [&listed, &edited] {
+            fs::write(path, b"video").unwrap();
+        }
+        fs::write(crate::recording_editor::edits_path(&edited), b"{}").unwrap();
+        let known = [KnownShot {
+            id: 1,
+            path: canonical(&listed),
+            thumb_path: PathBuf::new(),
+            kind: ShotKind::Video,
+            has_duration: true,
+            bytes: Some(5),
+            missing: false,
+            modified_at: None,
+        }];
+
+        let scan = scan_files(&[], dir.path(), None).unwrap();
+        assert_eq!(
+            scan.new.iter().map(|shot| &shot.path).collect::<Vec<_>>(),
+            [&canonical(&edited)]
+        );
+        remove_unfinished(dir.path(), &known, SystemTime::now() + ABANDONED_AFTER * 2);
+        assert!(listed.exists() && edited.exists());
+
+        for name in ["talk.exporting", "talk.muxing", "talk.muxing.mp4"] {
+            assert!(matches!(
+                renamed_file_name(&edited, name),
+                Err(LibraryError::BadName(_))
+            ));
+        }
+        assert_eq!(
+            renamed_file_name(&edited, "exporting").unwrap(),
+            "exporting.mp4"
+        );
     }
 
     #[test]
@@ -4424,7 +5005,7 @@ mod tests {
         fs::write(&sidecar, r#"{"version":1,"shapes":[]}"#).unwrap();
         touch(&shot.thumb_path, 1_000);
         touch(&sidecar, 2_000);
-        let read = shot_annotations(&png).unwrap();
+        let read = shot_annotations(&png, false).unwrap();
         assert_eq!(read.edited_at, Some(2_000_000));
         touch(&sidecar, 3_000);
         let before = fs::read(&shot.thumb_path).unwrap();
@@ -4465,11 +5046,11 @@ mod tests {
     fn a_shots_annotations_come_with_its_scale_and_a_corrupt_sidecar_is_an_error() {
         let dir = TempDir::new().unwrap();
         let png = shoot(dir.path(), 1, (4, 4));
-        assert_eq!(shot_annotations(&png).unwrap().annotations, None);
+        assert_eq!(shot_annotations(&png, false).unwrap().annotations, None);
         let doc = serde_json::json!({"version": 1, "shapes": []});
         fs::write(capture::annotations_path(&png), doc.to_string()).unwrap();
 
-        let read = shot_annotations(&png).unwrap();
+        let read = shot_annotations(&png, false).unwrap();
         assert_eq!(read.annotations, Some(doc));
         assert_eq!(
             read.scale_factor,
@@ -4477,7 +5058,7 @@ mod tests {
         );
 
         fs::write(capture::annotations_path(&png), "{not json").unwrap();
-        assert!(shot_annotations(&png).is_err());
+        assert!(shot_annotations(&png, false).is_err());
     }
 
     #[test]

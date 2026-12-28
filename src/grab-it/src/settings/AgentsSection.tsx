@@ -57,7 +57,7 @@ function AgentsSection({ access, disabled, onAccess }: Props) {
   } else if (skill?.current) {
     skillHint = `Installed in ${skill.installed.map(skillsFolder).join(" and ")}.`;
   } else {
-    skillHint = "Installed for Grab-it in another place. Install it again so agents find this one.";
+    skillHint = "The installed skill is older, or for Grab-it in another place. Install it again.";
   }
 
   return (

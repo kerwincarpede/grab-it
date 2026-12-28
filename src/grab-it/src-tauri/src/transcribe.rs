@@ -26,6 +26,7 @@ use crate::ffmpeg;
 use crate::recording_editor::{RecordingEditorState, audio_sources};
 use crate::recording_suggest::{PauseSound, pause_source};
 use crate::rt::{AppHandle, WebviewWindow};
+use crate::unspaced::is_unspaced;
 
 pub const TRANSCRIPT_VERSION: u64 = 1;
 pub const TRANSCRIPT_SUFFIX: &str = ".transcript.json";
@@ -76,6 +77,7 @@ const N_MELS: usize = 80;
 pub const WINDOW_SAMPLES: usize = 30 * SAMPLE_RATE;
 const WINDOW_FRAMES: usize = WINDOW_SAMPLES / HOP;
 const MAX_TOKENS: usize = 224;
+const LANGUAGE_LEAD_MS: u64 = 1000;
 
 const END_OF_TEXT: TokenId = 50257;
 const START_OF_TRANSCRIPT: TokenId = 50258;
@@ -770,6 +772,14 @@ struct Voice {
     runs: Vec<(u64, u64)>,
 }
 
+impl Voice {
+    fn speaks_in(&self, segment: &TranscriptSegment) -> bool {
+        self.runs
+            .iter()
+            .any(|&(start, end)| start < segment.end_ms && end > segment.start_ms)
+    }
+}
+
 fn percentile(levels: &mut [f32], share: f32) -> f32 {
     levels.sort_by(f32::total_cmp);
     levels[((levels.len() - 1) as f32 * share) as usize]
@@ -883,23 +893,6 @@ fn decode_lossy(tokens: &[TokenId], strict: impl Fn(&[TokenId]) -> Option<String
 
 fn is_partial(text: &str) -> bool {
     text.is_empty() || text.contains('\u{FFFD}')
-}
-
-fn is_unspaced(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x0E00..=0x0EFF
-            | 0x0F00..=0x0FFF
-            | 0x1000..=0x109F
-            | 0x1780..=0x17FF
-            | 0x3000..=0x303F
-            | 0x3040..=0x30FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xF900..=0xFAFF
-            | 0xFF00..=0xFFEF
-            | 0x20000..=0x2FFFF
-    )
 }
 
 fn timestamp_allowed(generated: &[TokenId], token: TokenId) -> bool {
@@ -1111,37 +1104,15 @@ impl Whisper {
         cancelled: &AtomicBool,
         mut progress: impl FnMut(u64, u64),
     ) -> Result<Transcript, String> {
-        let ms = |samples: usize| (samples as u64 * 1000) / SAMPLE_RATE as u64;
-        let total = ms(samples.len());
-        let mut language = None;
-        let mut segments = Vec::new();
-        let mut seek = 0usize;
-        progress(0, total);
-        while seek < samples.len() {
-            check_cancelled(cancelled)?;
-            let window = &samples[seek..samples.len().min(seek + WINDOW_SAMPLES)];
-            let hidden = self.encode(log_mel(window, &self.filters))?;
-            let heard = match language {
-                Some(token) => token,
-                None => *language.insert(self.language(&hidden)?),
-            };
-            let steps = self.window_steps(&hidden, heard, cancelled)?;
-            let offset = ms(seek);
-            let window_ms = ms(window.len());
-            let (found, last_end) =
-                segments_from_steps(&steps, offset, window_ms, |tokens| self.decode(tokens));
-            segments.extend(found);
-            let advance = match last_end {
-                Some(end) if window.len() == WINDOW_SAMPLES && end > 0 && end < window_ms => {
-                    (end as usize * SAMPLE_RATE) / 1000
-                }
-                _ => window.len(),
-            };
-            seek += advance.max(1);
-            progress(ms(seek).min(total), total);
-        }
-        let voice = voice(samples);
-        segments.retain_mut(|segment| fit_to_voice(segment, &voice));
+        let (segments, language) = read_windows(
+            samples,
+            cancelled,
+            &mut progress,
+            |window| self.encode(log_mel(window, &self.filters)),
+            |hidden| self.language(hidden),
+            |hidden, language| self.window_steps(hidden, language, cancelled),
+            |tokens| self.decode(tokens),
+        )?;
         let language = language
             .filter(|_| !segments.is_empty())
             .and_then(language_code)
@@ -1153,6 +1124,55 @@ impl Whisper {
             segments,
         })
     }
+}
+
+fn read_windows<H>(
+    samples: &[f32],
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(u64, u64),
+    encode: impl Fn(&[f32]) -> Result<H, String>,
+    detect: impl Fn(&H) -> Result<TokenId, String>,
+    steps_of: impl Fn(&H, TokenId) -> Result<Vec<Step>, String>,
+    decode: impl Fn(&[TokenId]) -> String,
+) -> Result<(Vec<TranscriptSegment>, Option<TokenId>), String> {
+    let ms = |samples: usize| (samples as u64 * 1000) / SAMPLE_RATE as u64;
+    let at = |ms: u64| (ms as usize * SAMPLE_RATE) / 1000;
+    let total = ms(samples.len());
+    let voice = voice(samples);
+    let mut language = None;
+    let mut guess = None;
+    let mut segments = Vec::new();
+    let mut seek = 0usize;
+    progress(0, total);
+    while seek < samples.len() {
+        check_cancelled(cancelled)?;
+        if language.is_none()
+            && let Some((start, _)) = voice.runs.iter().find(|(_, end)| *end > ms(seek))
+        {
+            seek = seek.max(at(start.saturating_sub(LANGUAGE_LEAD_MS)));
+        }
+        let window = &samples[seek..samples.len().min(seek + WINDOW_SAMPLES)];
+        let hidden = encode(window)?;
+        let heard = match language {
+            Some(token) => token,
+            None => *guess.insert(detect(&hidden)?),
+        };
+        let steps = steps_of(&hidden, heard)?;
+        let window_ms = ms(window.len());
+        let (mut found, last_end) = segments_from_steps(&steps, ms(seek), window_ms, &decode);
+        found.retain_mut(|segment| fit_to_voice(segment, &voice));
+        if found.iter().any(|segment| voice.speaks_in(segment)) {
+            language = Some(heard);
+        }
+        segments.extend(found);
+        let advance = match last_end {
+            Some(end) if window.len() == WINDOW_SAMPLES && end > 0 && end < window_ms => at(end),
+            _ => window.len(),
+        };
+        seek += advance.max(1);
+        progress(ms(seek).min(total), total);
+    }
+    Ok((segments, language.or(guess)))
 }
 
 pub fn language_code(token: TokenId) -> Option<&'static str> {
@@ -1493,6 +1513,66 @@ mod tests {
         let samples = sound(4000, &[(500, 1000), (1100, 1500), (2500, 3000)]);
         assert_eq!(voice(&samples).runs, [(500, 1500), (2500, 3000)]);
         assert!(voice(&sound(1000, &[])).runs.is_empty());
+    }
+
+    const GERMAN: TokenId = FIRST_LANGUAGE + 2;
+
+    fn read(
+        samples: &[f32],
+        detect: impl Fn(u64) -> TokenId,
+        says: impl Fn(u64) -> Vec<Step>,
+    ) -> (Vec<TranscriptSegment>, Option<TokenId>, Vec<(u64, TokenId)>) {
+        let windows = RefCell::new(Vec::new());
+        let start = samples.as_ptr() as usize;
+        let (segments, language) = read_windows(
+            samples,
+            &AtomicBool::new(false),
+            |_, _| (),
+            |window| {
+                let sample = (window.as_ptr() as usize - start) / size_of::<f32>();
+                Ok(sample as u64 * 1000 / SAMPLE_RATE as u64)
+            },
+            |at| Ok(detect(*at)),
+            |at, language| {
+                windows.borrow_mut().push((*at, language));
+                Ok(says(*at))
+            },
+            |tokens| "word".repeat(tokens.len()),
+        )
+        .unwrap();
+        (segments, language, windows.into_inner())
+    }
+
+    #[test]
+    fn the_language_is_heard_where_the_talking_starts() {
+        let samples = sound(75_000, &[(41_000, 74_000)]);
+        let (segments, language, windows) = read(
+            &samples,
+            |at| if at < 20_000 { FIRST_LANGUAGE } else { GERMAN },
+            |_| vec![stamp(1000), text(0, 1000), stamp(29_980)],
+        );
+        assert_eq!(language, Some(GERMAN));
+        assert_eq!(windows[0], (40_000, GERMAN));
+        assert!(windows.iter().all(|(_, language)| *language == GERMAN));
+        assert_eq!(segments[0].text, "word");
+    }
+
+    #[test]
+    fn a_window_without_words_does_not_settle_the_language() {
+        let samples = sound(80_000, &[(500, 800), (45_000, 79_000)]);
+        let (_, language, windows) = read(
+            &samples,
+            |at| if at < 20_000 { FIRST_LANGUAGE } else { GERMAN },
+            |at| {
+                if at < 20_000 {
+                    Vec::new()
+                } else {
+                    vec![stamp(1000), text(0, 1000), stamp(29_980)]
+                }
+            },
+        );
+        assert_eq!(language, Some(GERMAN));
+        assert_eq!(windows[..2], [(0, FIRST_LANGUAGE), (44_000, GERMAN)]);
     }
 
     #[test]
