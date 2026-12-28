@@ -44,7 +44,7 @@ Playback pauses during export. The panel under the timeline shows a progress bar
 
 Click **Cancel** to stop the export. Grab-it removes the unfinished file and the status bar says **Export cancelled**. You can keep editing or export again.
 
-Quitting Grab-it while it exports finishes the export first. If the export fails, the status bar says why and nothing is left behind. Exporting needs ffmpeg, as MP4 recording does: if it isn't ready yet, the status bar asks you to check **Settings → Recording** and export again.
+If you quit Grab-it while it exports, it asks whether to quit once the video is saved or to cancel the export and quit now. If the export fails, the status bar says why and nothing is left behind. Exporting needs ffmpeg, as MP4 recording does: if it isn't ready yet, the status bar asks you to check **Settings → Recording** and export again.
 
 ## The original stays untouched
 

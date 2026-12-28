@@ -1,5 +1,8 @@
 use std::{
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -9,10 +12,14 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
 use crate::rt::{AppHandle, MenuItem, Submenu};
 use crate::{
     actions::{self, Action},
-    feedback, hub, pin, quick, screen, update, windows,
+    feedback, hub, pin, quick,
+    recording_editor::RecordingEditorState,
+    screen, update, windows,
 };
 
 const TRAY_ID: &str = "main";
@@ -353,11 +360,57 @@ fn follow_monitors(app: &AppHandle, submenu: &Submenu) {
     }
 }
 
+static ASKING: AtomicBool = AtomicBool::new(false);
+
 pub fn quit(app: &AppHandle) {
+    if !crate::record::begin_quitting(app) {
+        ask_about_exports(app);
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
-        crate::record::finish_before_quitting(&app);
+        crate::record::finish_before_quitting(&app, || ask_about_exports(&app));
         app.exit(0);
+    });
+}
+
+fn ask_about_exports(app: &AppHandle) {
+    let Some(label) = app
+        .try_state::<RecordingEditorState>()
+        .and_then(|state| state.exporting_window())
+    else {
+        return;
+    };
+    let window = app.get_webview_window(&label);
+    if let Some(window) = &window {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mut dialog = app
+        .dialog()
+        .message(
+            "Grab-it is still exporting a video and quits once it is saved. \
+             Quitting now cancels the export.",
+        )
+        .title("Quit during an export?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Quit Now".into(),
+            "Quit When Saved".into(),
+        ));
+    if let Some(window) = &window {
+        dialog = dialog.parent(window);
+    }
+    let app = app.clone();
+    dialog.show(move |now| {
+        ASKING.store(false, Ordering::SeqCst);
+        if now {
+            app.state::<RecordingEditorState>().cancel_all();
+        }
     });
 }
 

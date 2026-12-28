@@ -42,6 +42,7 @@ pub const SOUND_SUFFIX: &str = ".sound.m4a";
 const SETTLE_DELAY: Duration = Duration::from_millis(200);
 const STOP_PATIENCE: Duration = Duration::from_secs(5 * 60);
 const STOP_POLL: Duration = Duration::from_millis(500);
+const CANCEL_PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) const CLOSING: &str = "Grab-it is about to close.";
 pub const MAX_DURATION: Duration = Duration::from_secs(60);
 const MAX_WIDTH: u32 = 1280;
@@ -267,6 +268,7 @@ pub struct RecordState {
     session: Mutex<Option<Arc<Session>>>,
     latest: Mutex<Option<Arc<Session>>>,
     closing: AtomicBool,
+    quitting: AtomicBool,
     generation: AtomicU64,
     generation_changed: Condvar,
 }
@@ -439,7 +441,9 @@ pub(crate) fn closing(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn stay_open(app: &AppHandle) {
-    if let Some(state) = app.try_state::<RecordState>() {
+    if let Some(state) = app.try_state::<RecordState>()
+        && !state.quitting.load(Ordering::SeqCst)
+    {
         state.closing.store(false, Ordering::SeqCst);
     }
 }
@@ -457,16 +461,31 @@ pub(crate) fn unfinished(app: &AppHandle) -> bool {
 }
 
 fn wait_for_exports(app: &AppHandle) {
+    let mut cancelled_at = None;
     while exporting(app) {
+        if app.state::<RecordingEditorState>().all_cancelled()
+            && cancelled_at.get_or_insert_with(Instant::now).elapsed() >= CANCEL_PATIENCE
+        {
+            eprintln!("Grab-it: gave up waiting for a cancelled export");
+            return;
+        }
         std::thread::sleep(STOP_POLL);
     }
 }
 
-pub(crate) fn finish_before_quitting(app: &AppHandle) {
+pub(crate) fn begin_quitting(app: &AppHandle) -> bool {
+    app.try_state::<RecordState>()
+        .is_none_or(|state| !state.quitting.swap(true, Ordering::SeqCst))
+}
+
+pub(crate) fn finish_before_quitting(app: &AppHandle, ask_about_exports: impl FnOnce()) {
     if let Some(state) = app.try_state::<RecordState>() {
         state.refuse_new();
     }
     stop_and_wait(app);
+    if exporting(app) {
+        ask_about_exports();
+    }
     wait_for_exports(app);
 }
 
@@ -1634,7 +1653,7 @@ mod tests {
         let (quit, quitted) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                finish_before_quitting(app);
+                finish_before_quitting(app, || panic!("nothing is being exported"));
                 quit.send(()).unwrap();
             });
             assert!(quitted.recv_timeout(STILL_WAITING).is_err());
@@ -1649,6 +1668,17 @@ mod tests {
         });
         assert!(!unfinished(app));
         assert!(refused(app));
+    }
+
+    #[test]
+    fn only_the_first_quit_waits_and_a_failed_update_does_not_undo_it() {
+        let (app, _session) = app_with_a_recording();
+        let app = app.handle();
+        assert!(begin_quitting(app));
+        assert!(!begin_quitting(app));
+        app.state::<RecordState>().refuse_new();
+        stay_open(app);
+        assert!(closing(app));
     }
 
     #[test]

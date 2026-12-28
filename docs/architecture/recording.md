@@ -43,7 +43,7 @@ An agent's recording has no sound, webcam, countdown, clicks or keystrokes. It k
 
 ### Closing while something is unfinished
 
-- `tray::quit` calls `finish_before_quitting`: new recordings and exports are refused (`RecordState::closing`), the recording is stopped, and Grab-it waits for it and for running exports. A session leaves `RecordState::session` before its file is in the Library, so the wait is on the session's outcome (`latest`), not on the session going away.
+- `tray::quit` calls `finish_before_quitting`: new recordings and exports are refused (`RecordState::closing`), the recording is stopped, and Grab-it waits for it and for running exports. Only the first quit waits (`begin_quitting`). A session leaves `RecordState::session` before its file is in the Library, so the wait is on the session's outcome (`latest`), not on the session going away.
 - The wait has no time limit while the recording's files keep changing. It gives up after five minutes without a change.
 - On macOS, `⌘Q`, the app menu and the Dock send `terminate:`, which Tauri reports only once it is too late to wait. tao's app delegate has no `applicationShouldTerminate:`, so `tray::finish_on_terminate` adds one. While something is unfinished it cancels the request and calls `tray::quit`, which exits once done. macOS therefore cancels a log-out or shutdown asked for in the middle of a recording, and it has to be asked for again.
 - An update stops a running recording when it is chosen. One started while the update downloads is left to end by itself (`finish_before_update`), and only then are new ones refused and the update installed. This comes before the installer runs, because on Windows the installer ends the process. A failed update allows recordings again (`stay_open`).
