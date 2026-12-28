@@ -81,6 +81,7 @@ import {
   tidyPath,
   transformShape,
   withAlpha,
+  wholePixels,
   withCaptureBorders,
   withStampRotation,
 } from "./tools";
@@ -1043,5 +1044,19 @@ describe("stamps", () => {
     expect(restyleShape(cap, { stamp: "keycap" })).toBe(cap);
     expect(restyleShape(cap, { stamp: "check" })).not.toHaveProperty("label");
     expect(restyleShape(check, { stamp: "keycap" })).toBe(check);
+  });
+});
+
+describe("wholePixels", () => {
+  const capture = { width: 400, height: 300 };
+
+  it("grows a box out to whole pixels and holds it inside the capture", () => {
+    expect(wholePixels({ x: 10.4, y: 20.6, width: 30.2, height: 10.1 }, capture)).toEqual({ x: 10, y: 20, width: 31, height: 11 });
+    expect(wholePixels({ x: 380, y: 290, width: 60, height: 40 }, capture)).toEqual({ x: 380, y: 290, width: 20, height: 10 });
+    expect(wholePixels({ x: 20, y: 20, width: -50, height: -50 }, capture)).toEqual({ x: 0, y: 0, width: 20, height: 20 });
+  });
+
+  it("has nothing for a box past the capture", () => {
+    expect(wholePixels({ x: 410, y: 20, width: 50, height: 50 }, capture)).toBeNull();
   });
 });

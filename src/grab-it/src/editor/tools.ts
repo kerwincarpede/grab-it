@@ -51,6 +51,15 @@ export function normalizeRect(rect: Rect): Rect {
   };
 }
 
+export function wholePixels(rect: Rect, bounds: { width: number; height: number }): Rect | null {
+  const { x, y, width, height } = normalizeRect(rect);
+  const left = Math.max(0, Math.floor(x));
+  const top = Math.max(0, Math.floor(y));
+  const right = Math.min(bounds.width, Math.ceil(x + width));
+  const bottom = Math.min(bounds.height, Math.ceil(y + height));
+  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
+}
+
 export function beginShape(tool: Tool, at: Point, style: Style, id = newId()): Shape | null {
   const { color, strokeWidth } = style;
   switch (tool) {
