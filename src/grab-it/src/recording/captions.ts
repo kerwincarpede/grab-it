@@ -219,7 +219,8 @@ interface Piece extends TranscriptWord {
   glued: boolean;
 }
 
-const UNSPACED = /[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u3040-\u30FF\u3400-\u9FFF\uF900-\uFAFF]/u;
+const UNSPACED = /[\u0E00-\u109F\u1780-\u17FF\u3000-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{2FFFF}]/u;
+const WIDE_PUNCTUATION = /[\u3001-\u3004\u3008-\u3020\u3030\u30FB\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65]/u;
 
 function piecesOf(word: TranscriptWord): Piece[] {
   const text = word.text.trim();
@@ -240,8 +241,9 @@ const joinPieces = (pieces: Piece[]) =>
     .reduce((text, piece) => (text === "" ? piece.text : piece.glued || runsOn(text, piece.text) ? text + piece.text : `${text} ${piece.text}`), "");
 
 const runsOn = (text: string, next: string) => {
-  const chars = Array.from(text);
-  return UNSPACED.test(chars[chars.length - 1] ?? "") && UNSPACED.test(Array.from(next)[0] ?? "");
+  const before = Array.from(text).pop() ?? "";
+  const after = Array.from(next)[0] ?? "";
+  return (UNSPACED.test(before) && UNSPACED.test(after)) || WIDE_PUNCTUATION.test(before) || WIDE_PUNCTUATION.test(after);
 };
 
 const joinText = (text: string, next: string) => (runsOn(text, next) ? text + next : `${text} ${next}`);

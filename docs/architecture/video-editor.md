@@ -210,6 +210,6 @@ Points to preserve:
 
 - `cuesFromTranscript` splits segments into cues of at most two 42-character lines and 6 s, and ends a cue at 200 ms of quiet. Transcribing again replaces the cues, after a confirmation.
 - `paintCue` draws both the preview and the PNGs the export burns in, so they match. Paint captions nowhere else. Font size follows the smaller of the height and 9/16 of the width, so narrow videos get smaller text, and `fitCueLines` steps the size down before it uses a third line.
-- Text is measured and broken by grapheme, never inside an emoji or a combining sequence. Scripts written without spaces are split by character, in both `is_unspaced` and `UNSPACED`.
+- Text is measured and broken by grapheme, never inside an emoji or a combining sequence. Scripts written without spaces are split by character, in both `is_unspaced` (`unspaced.rs`) and `UNSPACED`, which cover the same characters. Full-width punctuation takes no space on either side, whatever is beside it.
 - Cues follow Video 1's picture. When sound is moved on its own track, its captions stay with the picture.
 - **Save subtitles…** writes SRT or WebVTT, chosen by the extension, in the exported sequence's time. It wraps at 42 characters rather than the measured width, because players size subtitles themselves. `-->` is shortened in SRT text, `&`, `<` and `>` are escaped in WebVTT, and blank lines are dropped, since each would break the file. It does not depend on **Burn in captions**.

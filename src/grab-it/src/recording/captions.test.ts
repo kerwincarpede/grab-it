@@ -105,6 +105,19 @@ describe("cues from a transcript", () => {
     expect(cuesFromTranscript(mixed, "a.mp4", "a.mp4", ids()).map((cue) => cue.text)).toEqual(["你好 Grab-it 世界"]);
   });
 
+  it.each([
+    [["你", "好", "，", "世", "界", "。"], "你好，世界。"],
+    [["「", "こん", "にちは", "」", "、", "３", "人", "！"], "「こんにちは」、３人！"],
+    [["我", "用", "《", "Grab-it", "》", "。"], "我用《Grab-it》。"],
+    [["你", "好", "，", "Kim", "！"], "你好，Kim！"],
+    [["𠮷", "野", "家"], "𠮷野家"],
+    [["Hello,", "world!"], "Hello, world!"],
+  ])("puts no space around full-width punctuation in %j", (texts, text) => {
+    const words = texts.map((each, index) => ({ text: each, startMs: index * 500, endMs: (index + 1) * 500 }));
+    const transcript = { version: 1, model: "whisper-base", language: null, segments: [{ startMs: 0, endMs: texts.length * 500, text, words }] };
+    expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids()).map((cue) => cue.text)).toEqual([text]);
+  });
+
   it("keeps cues inside their segment and the recording, and makes none past its end", () => {
     const segment = (startMs: number, endMs: number, words: [string, number, number][]) => ({
       startMs,
