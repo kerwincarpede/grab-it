@@ -64,12 +64,16 @@ fn route(ends: i64) -> String {
     format!("timerbar?ends={ends}")
 }
 
+pub fn counts_down(delay: Duration) -> bool {
+    delay >= SHORTEST
+}
+
 pub fn after<F>(app: &AppHandle, delay: Duration, run: F)
 where
     F: FnOnce(&AppHandle) + Send + 'static,
 {
     let app = app.clone();
-    if delay < SHORTEST {
+    if !counts_down(delay) {
         std::thread::spawn(move || {
             std::thread::sleep(delay);
             run(&app);

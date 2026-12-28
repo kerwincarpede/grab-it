@@ -196,15 +196,35 @@ pub fn capture_last_region(
         .clone()
         .ok_or("Capture a region first, then this captures the same area again.")?;
     let monitors = screen::monitors()?;
-    let monitor = find_monitor(&last.monitor, &monitors)
+    let monitor = find_monitor(&region.monitor, &monitors)
         .ok_or("The monitor the last region was on is no longer connected.")?;
     let snapshot = crate::pointer::snapshot();
     let image = screen::capture_monitor(monitor.index)?;
-    let region = capture::crop(&image, last.rect).ok_or("the last region is off screen")?;
+    let cropped = capture::crop(&image, region.rect).ok_or("the last region is off screen")?;
     let pointer = snapshot.and_then(|snapshot| {
-        snapshot.place_on_monitor(monitor, image.dimensions(), Some(last.rect))
+        snapshot.place_on_monitor(monitor, image.dimensions(), Some(region.rect))
     });
-    Ok((region, monitor.scale_factor, pointer))
+    capture_region_now(&last)
+}
+
+fn capture_region_now(
+    region: &LastRegion,
+) -> Result<(RgbaImage, f64, Option<CapturedPointer>), String> {
+    Ok((cropped, monitor.scale_factor, pointer))
+}
+
+const TIMED_WHILE_OPEN: &str =
+    "The timed capture was skipped, because another capture was open when its time was up.";
+
+pub fn timed_capture_blocked(app: &AppHandle) -> bool {
+    if is_open(app) {
+        clear_stale(app);
+    }
+    let blocked = is_open(app);
+    if blocked {
+        actions::report_failure(app, TIMED_WHILE_OPEN);
+    }
+    blocked
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
@@ -2024,12 +2044,29 @@ fn finish_session(
                 .and_then(|rect| capture::clip_rect(rect, frame.image.dimensions()))
                 .ok_or("the selection is empty")?;
             if intent == Intent::Capture {
-                *app.state::<LastRegionState>().lock() = Some(LastRegion {
+                let region = LastRegion {
                     monitor: frame.monitor.clone(),
                     rect: pixels,
-                });
+                };
+                *app.state::<LastRegionState>().lock() = Some(region.clone());
                 if let Some(delay) = delay {
-                    actions::start_after(&app, actions::Action::Repeat, delay);
+                    crate::timer_bar::after(&app, delay, move |app| {
+                        if timed_capture_blocked(app) {
+                            return;
+                        }
+                        let foreground = screen::foreground();
+                        match capture_region_now(&region) {
+                            Ok((image, scale, pointer)) => actions::finish(
+                                app,
+                                &image,
+                                CaptureMode::Region,
+                                &foreground,
+                                Some(scale),
+                                pointer,
+                            ),
+                            Err(err) => actions::report_failure(app, &err),
+                        }
+                    });
                     return Ok(());
                 }
             }
@@ -2082,6 +2119,9 @@ fn finish_session(
                             &foreground,
                             Some(scale),
                             snapshot.and_then(|snapshot| {
+                    if timed_capture_blocked(app) {
+                        return;
+                    }
                                 snapshot.place_in_area(area, image.dimensions())
                             }),
                         ),

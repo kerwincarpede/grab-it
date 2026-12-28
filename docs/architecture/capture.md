@@ -174,7 +174,7 @@ Each monitor has one borderless window showing its own frozen image, so that men
 ### Taking the capture
 
 - A region is cropped from the frozen image. So is a window, unless part of it is off the monitor, when it is captured again live.
-- `Choice` (tool, mode, delay, scroll by hand) from the page is honoured only in a session with the toolbar. The timer applies only to `Intent::Capture` and is at most 10 s. A timed capture reads the live screen when the time is up.
+- `Choice` (tool, mode, delay, scroll by hand) from the page is honoured only in a session with the toolbar. The timer applies only to `Intent::Capture` and is at most 10 s. A timed capture reads the live screen when the time is up, and a window is cropped from it, because menus are windows of their own. It keeps its own area, so that a capture made during the countdown cannot change it. `timed_capture_blocked` says so when an overlay is open at that moment.
 - With `toolbarTick` on, the windows stay for `TICK_HOLD` (1.3 s) to show the tick. The next start hides them and waits 50 ms on the capture thread before reading the screen.
 - `finish` copies the capture when `copyToClipboard` is on, then shows Quick Access, opens the editor or does nothing. A failed copy never loses the saved file. The PNG is encoded once, and macOS puts the same bytes on the clipboard unless the pointer is drawn in.
 - Capture text looks for codes first, then text. AI may then replace the copied text only if the clipboard still holds it. See [library.md](library.md#text-recognition) and [ai.md](ai.md).

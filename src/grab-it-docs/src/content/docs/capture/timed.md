@@ -37,4 +37,4 @@ While a timed capture waits, from the tray, the hub's **Timed** items or the Cap
 
 The keys work once you've clicked the pill; the pill doesn't take the focus on its own, so a menu you opened stays open.
 
-The pill closes just before the capture is taken, so it is never in your screenshot or on the frozen screen. Starting another timed capture while one is counting down replaces it.
+The pill closes just before the capture is taken, so it is never in your screenshot or on the frozen screen. Starting another timed capture while one is counting down replaces it. You can take an ordinary capture in the meantime. If that one is still open when the time is up, the timed capture is skipped and Grab-it tells you.

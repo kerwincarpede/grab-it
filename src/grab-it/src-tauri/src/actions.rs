@@ -106,7 +106,11 @@ fn scroll_available() -> Result<(), &'static str> {
 }
 
 pub fn start_after(app: &AppHandle, action: Action, delay: Duration) {
-    crate::timer_bar::after(app, delay, move |app| start(app, action));
+    crate::timer_bar::after(app, delay, move |app| {
+        if !crate::timer_bar::counts_down(delay) || !overlay::timed_capture_blocked(app) {
+            start(app, action);
+        }
+    });
 }
 
 pub fn start(app: &AppHandle, action: Action) {
