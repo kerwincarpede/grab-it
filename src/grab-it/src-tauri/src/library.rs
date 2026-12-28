@@ -3072,9 +3072,9 @@ fn without_verbatim(path: &Path) -> PathBuf {
 }
 
 fn plain_windows_path(path: &str) -> Option<String> {
-    let rest = path.strip_prefix(r"\?\")?;
+    let rest = path.strip_prefix(r"\\?\")?;
     let plain = match rest.strip_prefix(r"UNC\") {
-        Some(share) => format!(r"\{share}"),
+        Some(share) => format!(r"\\{share}"),
         None if rest.as_bytes().get(1..3) == Some(br":\") => rest.to_owned(),
         None => return None,
     };
@@ -3365,16 +3365,30 @@ mod tests {
     fn paths_shared_with_other_windows_apps_lose_the_verbatim_prefix() {
         let plain = |path: &str| plain_windows_path(path);
         assert_eq!(
-            plain(r"\?\C:\Users\me\shot.png").as_deref(),
+            plain(r"\\?\C:\Users\me\shot.png").as_deref(),
             Some(r"C:\Users\me\shot.png")
         );
         assert_eq!(
-            plain(r"\?\UNC\nas\pictures\shot.png").as_deref(),
-            Some(r"\nas\pictures\shot.png")
+            plain(r"\\?\UNC\nas\pictures\shot.png").as_deref(),
+            Some(r"\\nas\pictures\shot.png")
         );
         assert_eq!(plain(r"C:\Users\me\shot.png"), None);
-        assert_eq!(plain(r"\?\Volume{b75e2c83}\shot.png"), None);
-        assert_eq!(plain(&format!(r"\?\C:\{}.png", "a".repeat(260))), None);
+        assert_eq!(plain(r"\\?\Volume{b75e2c83}\shot.png"), None);
+        assert_eq!(plain(&format!(r"\\?\C:\{}.png", "a".repeat(260))), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_real_canonical_path_loses_its_verbatim_prefix() {
+        let dir = TempDir::new().unwrap();
+        let png = dir.path().join("shot.png");
+        fs::write(&png, b"png").unwrap();
+        let stored = fs::canonicalize(&png).unwrap();
+        assert!(stored.to_str().unwrap().starts_with(r"\\?\"));
+
+        let shared = without_verbatim(&stored);
+        assert!(!shared.to_str().unwrap().starts_with(r"\\"));
+        assert_eq!(fs::canonicalize(&shared).unwrap(), stored);
     }
 
     #[test]
