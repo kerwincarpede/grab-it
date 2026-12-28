@@ -48,6 +48,7 @@ mod record_frame;
 mod recording_editor;
 mod recording_suggest;
 mod rt;
+mod save_dialog;
 mod screen;
 mod screencapturekit;
 mod scroll;
@@ -404,6 +405,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             hub::hub_quit,
             hub::hub_hide,
             hub::hub_activity,
+            save_dialog::choose_export_file,
             quick::quick_info,
             quick::quick_action,
             quick::quick_drag,

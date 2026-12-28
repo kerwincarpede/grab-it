@@ -9,6 +9,7 @@ Paths are under `src/grab-it/`.
 | Path | What it owns |
 | --- | --- |
 | `src-tauri/src/editor.rs` | `EditorState`, sidecar reads and writes, added images, preset images, copy and export encoding |
+| `src-tauri/src/save_dialog.rs`, `src/app/exportDialog.ts` | The export dialog that the image editor, Library and guide share |
 | `src-tauri/src/faces.rs` | Face detection for Blur private details |
 | `src/editor/EditorWindow.tsx` | The window: the Konva stage, pointer and keyboard handling, the live preview, output actions |
 | `src/editor/model.ts` | The document types (`Annotations`, `Shape`, `Backdrop`, `Cut`), presets and `canvasBounds` |
@@ -125,6 +126,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - A PDF is one page holding the lossless image at 96 pixels per inch.
 - `check_export_target` refuses the original, its sidecars, and its assets folder.
 - Images travel as raw request bodies, with the export path URI-encoded in the `x-export-path` header. Export dialogs share `chooseExportFile` in `src/app/exportDialog.ts`, which opens in the last export folder.
+- `save_dialog.rs` opens the dialog, not the dialog plugin's own command. A name typed without an ending gets one after the system dialog has closed, so the system never asked about replacing that file; `choose` asks, and **Cancel** goes back to the dialog.
+- On Linux it is Grab-it's own `GtkFileChooserNative`, because the plugin never says which format was picked and GTK leaves the name alone when it changes. The native chooser never signals that change either, so it is checked every 50 ms while the dialog is open. macOS has no format list, so there the ending decides.
 
 ## Tools
 

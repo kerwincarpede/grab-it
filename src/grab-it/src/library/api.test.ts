@@ -9,7 +9,6 @@ import {
   dayLabel,
   dayStart,
   exportFilters,
-  exportPath,
   formatSize,
   groupByDay,
   isSearching,
@@ -92,17 +91,12 @@ describe("dates", () => {
 });
 
 describe("exports", () => {
-  const image = exportFilters({ kind: "image", fileName: "a.png" });
-  const video = exportFilters({ kind: "video", fileName: "a.mp4" });
-  const gif = exportFilters({ kind: "gif", fileName: "a" });
-
   it.each([
-    ["keeps an extension the kind exports as", "/d/Login.JPEG", image, "/d/Login.JPEG"],
-    ["adds the first when the dialog leaves it off", "/d/Login bug", image, "/d/Login bug.png"],
-    ["adds its own to a recording named like another kind", "/d/Demo.png", video, "/d/Demo.png.mp4"],
-    ["knows a GIF without its extension", "/d/Demo", gif, "/d/Demo.gif"],
-  ])("%s", (_, chosen, filters, written) => {
-    expect(exportPath(chosen, filters)).toBe(written);
+    [{ kind: "image", fileName: "a.png" }, ["png", "jpg", "jpeg", "webp"]],
+    [{ kind: "video", fileName: "a.mp4" }, ["mp4"]],
+    [{ kind: "gif", fileName: "a" }, ["gif"]],
+  ] as const)("offers the endings %j exports as", (shot, endings) => {
+    expect(exportFilters(shot).flatMap(({ extensions }) => extensions)).toEqual(endings);
   });
 });
 

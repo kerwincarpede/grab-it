@@ -15,14 +15,14 @@ describe("chooseExportFile", () => {
     const calls = mockCommands({}, {
       otherwise: (cmd) => {
         if (cmd === "get_settings") return { lastExportFolder, saveFolder: "/captures" };
-        if (cmd === "plugin:dialog|save") return chosen;
+        if (cmd === "choose_export_file") return chosen;
         return null;
       },
     });
     expect(await chooseExportFile("result.png", {})).toBe(chosen);
     expect(calls).toContainEqual({
-      cmd: "plugin:dialog|save",
-      payload: { options: { defaultPath: `${lastExportFolder ?? "/captures"}/result.png` } },
+      cmd: "choose_export_file",
+      payload: { options: { title: null, filters: [], defaultPath: `${lastExportFolder ?? "/captures"}/result.png` } },
     });
     expect(calls).toContainEqual({ cmd: "set_last_export_folder", payload: { folder: "/new/place" } });
   });
@@ -38,7 +38,7 @@ describe("chooseExportFile", () => {
     mockCommands({}, {
       otherwise: (cmd) => {
         if (cmd === "get_settings") return { saveFolder: "/captures" };
-        if (cmd === "plugin:dialog|save") return "/new/result.png";
+        if (cmd === "choose_export_file") return "/new/result.png";
         throw new Error("disk full");
       },
     });

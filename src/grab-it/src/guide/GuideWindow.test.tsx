@@ -66,7 +66,7 @@ function mockGuide(handlers: CommandHandlers = {}, exportTo: string | null = "/d
       shouldMockEvents: true,
       otherwise: (cmd) => {
         if (cmd === "get_settings") return { saveFolder: "/pictures", lastExportFolder: "/exports" };
-        if (cmd === "plugin:dialog|save") return exportTo;
+        if (cmd === "choose_export_file") return exportTo;
         return null;
       },
     },
@@ -258,7 +258,7 @@ describe("GuideWindow with its captures loaded", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Markdown/ }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(await screen.findByText("Exported to /desktop/guide.md")).toBeInTheDocument();
-    expect(calls.find(({ cmd }) => cmd === "plugin:dialog|save")?.payload).toMatchObject({
+    expect(calls.find(({ cmd }) => cmd === "choose_export_file")?.payload).toMatchObject({
       options: { defaultPath: `/exports/${info.title}.md` },
     });
     expect(calls).toContainEqual({ cmd: "guide_export", payload: { format: "markdown", path: "/desktop/guide.md", steps: sent } });
@@ -271,7 +271,7 @@ describe("GuideWindow with its captures loaded", () => {
     click("Export");
     fireEvent.click(screen.getByRole("menuitem", { name: /Markdown/ }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Export" })).toBeEnabled());
-    expect(calls.map(({ cmd }) => cmd)).toContain("plugin:dialog|save");
+    expect(calls.map(({ cmd }) => cmd)).toContain("choose_export_file");
     expect(calls.map(({ cmd }) => cmd)).not.toContain("guide_export");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });

@@ -44,6 +44,7 @@ export const commands = {
 	hubQuit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_quit", undefined, options),
 	hubHide: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hub_hide", undefined, options),
 	hubActivity: (options?: InvokeOptions) => __TAURI_INVOKE<HubActivity>("hub_activity", undefined, options),
+	chooseExportFile: (options: SaveDialog_Deserialize, _options?: InvokeOptions) => __TAURI_INVOKE<string | null>("choose_export_file", { options }, _options),
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
@@ -875,6 +876,25 @@ export type Retention_Serialize = {
 	removal: Removal,
 };
 
+export type SaveDialog = SaveDialog_Serialize | SaveDialog_Deserialize;
+
+export type SaveDialog_Deserialize = {
+	title?: string | null,
+	defaultPath: string,
+	filters: SaveFormat[],
+};
+
+export type SaveDialog_Serialize = {
+	title: string | null,
+	defaultPath: string,
+	filters: SaveFormat[],
+};
+
+export type SaveFormat = {
+	name: string,
+	extensions: string[],
+};
+
 export type SaveLayout = SaveLayout_Serialize | SaveLayout_Deserialize;
 
 export type SaveLayout_Deserialize = {
@@ -1248,6 +1268,7 @@ export type MockCommandHandlers = {
     hubQuit: () => void | Promise<void>,
     hubHide: () => void | Promise<void>,
     hubActivity: () => HubActivity | Promise<HubActivity>,
+    chooseExportFile: (args: { options: SaveDialog_Deserialize }) => string | null | Promise<string | null>,
     quickInfo: () => Shown_Serialize | null | Promise<Shown_Serialize | null>,
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
@@ -1444,6 +1465,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "hub_quit": return mockCommandHandler(mockHandlers.hubQuit, "hub_quit", args);
             case "hub_hide": return mockCommandHandler(mockHandlers.hubHide, "hub_hide", args);
             case "hub_activity": return mockCommandHandler(mockHandlers.hubActivity, "hub_activity", args);
+            case "choose_export_file": return mockCommandHandler(mockHandlers.chooseExportFile, "choose_export_file", args);
             case "quick_info": return mockCommandHandler(mockHandlers.quickInfo, "quick_info", args);
             case "quick_action": return mockCommandHandler(mockHandlers.quickAction, "quick_action", args);
             case "quick_drag": return mockCommandHandler(mockHandlers.quickDrag, "quick_drag", args);

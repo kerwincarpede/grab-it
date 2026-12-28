@@ -349,7 +349,7 @@ function mockBackend(shots: Shot[]): Backend {
     otherwise: (cmd, payload) => {
       check(cmd, payload);
       switch (cmd) {
-        case "plugin:dialog|save":
+        case "choose_export_file":
           return backend.saveAs ?? null;
         case "plugin:dialog|open":
           return backend.openFolder ?? null;
@@ -1803,7 +1803,7 @@ describe("LibraryWindow right-click menu", () => {
     await chooseFromMenu("Grab-it 1.png", "Export…");
 
     expect(await screen.findByText("Exported to Login bug.webp")).toBeInTheDocument();
-    expect(callsTo(backend, "plugin:dialog|save")[0].payload).toMatchObject({
+    expect(callsTo(backend, "choose_export_file")[0].payload).toMatchObject({
       options: {
         defaultPath: "/home/me/Pictures/Grab-it/Grab-it 1.png",
         filters: [
@@ -1819,19 +1819,19 @@ describe("LibraryWindow right-click menu", () => {
 
   it("exports a recording as a copy of its own kind", async () => {
     const backend = mockBackend([recording(2), recording(3, { kind: "gif" })]);
-    backend.saveAs = "/home/me/Desktop/Demo";
+    backend.saveAs = "/home/me/Desktop/Demo.mp4";
     render(<LibraryWindow />);
     await chooseFromMenu("Grab-it 2.mp4", "Export…");
     await waitFor(() =>
       expect(callsTo(backend, "library_export")[0].payload).toEqual({ id: 2, target: "/home/me/Desktop/Demo.mp4" }),
     );
-    expect(callsTo(backend, "plugin:dialog|save")[0].payload).toMatchObject({
+    expect(callsTo(backend, "choose_export_file")[0].payload).toMatchObject({
       options: { defaultPath: "/home/me/Pictures/Grab-it/Grab-it 2.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] },
     });
 
     await chooseFromMenu("Grab-it 3.gif", "Export…");
-    await waitFor(() => expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(2));
-    expect(callsTo(backend, "plugin:dialog|save")[1].payload).toMatchObject({
+    await waitFor(() => expect(callsTo(backend, "choose_export_file")).toHaveLength(2));
+    expect(callsTo(backend, "choose_export_file")[1].payload).toMatchObject({
       options: { defaultPath: "/home/me/Desktop/Grab-it 3.gif", filters: [{ name: "GIF animation", extensions: ["gif"] }] },
     });
   });
@@ -1840,7 +1840,7 @@ describe("LibraryWindow right-click menu", () => {
     const backend = mockBackend([shot(1)]);
     render(<LibraryWindow />);
     await chooseFromMenu("Grab-it 1.png", "Export…");
-    await waitFor(() => expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(1));
+    await waitFor(() => expect(callsTo(backend, "choose_export_file")).toHaveLength(1));
     expect(callsTo(backend, "library_export")).toHaveLength(0);
     expect(screen.queryByText(/Exported to/)).not.toBeInTheDocument();
   });
@@ -1983,7 +1983,7 @@ describe("LibraryWindow multi-select", () => {
       { id: 2, target: "/home/me/Desktop/Shots" },
       { id: 1, target: "/home/me/Desktop/Shots" },
     ]);
-    expect(callsTo(backend, "plugin:dialog|save")).toHaveLength(0);
+    expect(callsTo(backend, "choose_export_file")).toHaveLength(0);
   });
 
   it("exports nothing when the folder picker is cancelled", async () => {

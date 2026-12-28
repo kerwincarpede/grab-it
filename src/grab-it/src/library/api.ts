@@ -229,13 +229,6 @@ export function exportFilters(shot: Pick<Shot, "kind" | "fileName">): ExportFilt
   return [{ name: shot.kind === "gif" ? "GIF animation" : "MP4 video", extensions: [extension] }];
 }
 
-export function exportPath(path: string, filters: ExportFilter[]): string {
-  const lower = path.toLowerCase();
-  const extensions = filters.flatMap((filter) => filter.extensions);
-  if (extensions.some((extension) => lower.endsWith(`.${extension}`))) return path;
-  return `${path}.${extensions[0]}`;
-}
-
 export function suggestedTags(known: string[], shots: Pick<Shot, "tags">[], own: string[], limit: number): string[] {
   const uses = new Map<string, number>();
   for (const item of shots) {
