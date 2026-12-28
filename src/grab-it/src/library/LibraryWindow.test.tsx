@@ -1406,7 +1406,7 @@ describe("LibraryWindow recordings", () => {
     expect(searches[searches.length - 1].kind).toBe("recording");
   });
 
-  it("leaves what the sidebar picks out of the filter menu, and passes Clear up to it", async () => {
+  it("offers filters added to what the sidebar picked, and passes Clear up to it", async () => {
     const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { app: "code", tags: ["bug"] }), recording(3)]);
     const up = { onKindFilter: vi.fn(), onAppFilter: vi.fn(), onTagFilter: vi.fn() };
     render(<LibraryWindow kindFilter="image" appFilter="firefox" tagFilter="bug" {...up} />);
@@ -1415,8 +1415,8 @@ describe("LibraryWindow recordings", () => {
     expect(searchesOf(backend)[0]).toMatchObject({ kind: "image", app: "firefox", tag: "bug" });
 
     await user.click(screen.getByRole("button", { name: "Filters" }));
-    expect(screen.queryByRole("button", { name: "Filter by type" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Filter by app" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filter by type" })).toHaveTextContent("Screenshots");
+    expect(screen.getByRole("button", { name: "Filter by app" })).toHaveTextContent("firefox");
     await user.click(screen.getByRole("button", { name: "Clear" }));
     for (const changed of Object.values(up)) expect(changed).toHaveBeenCalledWith("");
   });

@@ -1836,6 +1836,7 @@ function LibraryWindow({
       ?.querySelector<HTMLElement>(`[data-shot-id="${next.id}"]`)
       ?.scrollIntoView?.({ block: "nearest" });
   }
+  const sidebarPicksOne = [appFilter, tagFilter, kindFilter].filter(Boolean).length === 1;
   let tileIndex = 0;
 
   return (
@@ -1868,8 +1869,8 @@ function LibraryWindow({
           onFilters={setFilters}
           onClear={clearSearch}
           onRowHeight={setRowHeight}
-          hideAppFilter={appFilter !== undefined}
-          hideKindFilter={kindFilter !== undefined}
+          hideAppFilter={sidebarPicksOne && Boolean(appFilter)}
+          hideKindFilter={sidebarPicksOne && kindFilter === "recording"}
           now={now}
         />
         <OcrBanner status={ocr} />
