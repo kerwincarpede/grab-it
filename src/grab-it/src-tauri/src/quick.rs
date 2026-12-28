@@ -5,6 +5,7 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use image::{RgbaImage, imageops::FilterType};
@@ -31,6 +32,7 @@ const MARGIN: f64 = 20.0;
 #[cfg(target_os = "macos")]
 const CORNER_RADIUS: f64 = 12.0;
 const THUMB_MAX: u32 = 672;
+const HIDE_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -246,6 +248,21 @@ pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = windows::hide_unfocused(&window);
     }
+}
+
+pub fn hide_for_capture(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let visible = || window.is_visible().unwrap_or(false);
+    if !visible() || windows::hide_unfocused(&window).is_err() {
+        return;
+    }
+    let deadline = Instant::now() + HIDE_LIMIT;
+    while visible() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(crate::overlay::OFF_SCREEN_WAIT);
 }
 
 fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {

@@ -231,6 +231,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 - There is one window, hidden and used again, that never takes focus.
 - On Windows, tao forgets that a window was built unfocused, so its `show()` activates it. Windows that must never take focus go through `windows::show_without_focus`, which calls `ShowWindow` directly. tao then doesn't know the window is visible: hide it with `windows::hide_unfocused`, and call anything that changes its style, such as `set_ignore_cursor_events`, before it is shown.
+- `hide_for_capture` takes the card off the screen before a capture, step capture or agent recording starts, and waits until the desktop has redrawn. The item stays in `current`, so **Show last capture** brings it back.
 - **Copy** draws the pointer in when `showPointer` is on, as the first copy did.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.

@@ -400,6 +400,7 @@ fn begin(app: &AppHandle) {
         Ok(capture) => capture,
         Err(err) => return actions::report_failure(app, &err),
     };
+    crate::quick::hide_for_capture(app);
     let folder = save_folder(app);
     let guide = guide_path(&folder, &Local::now());
     if let Err(err) = write_guide(&guide, &Guide::default()) {

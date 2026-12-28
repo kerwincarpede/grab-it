@@ -242,6 +242,7 @@ fn take_shot(app: &AppHandle, shot: &ShotRequest) -> Result<SavedShot, String> {
     if shot.delay_ms > 0 {
         std::thread::sleep(Duration::from_millis(shot.delay_ms.min(MAX_DELAY_MS)));
     }
+    quick::hide_for_capture(app);
     let (image, mode, foreground, scale) = grab(&shot.target)?;
     let (image, ratio) = fit_width(image, shot.max_width);
     let scale = scale.map(|scale| scale * ratio);
@@ -407,6 +408,7 @@ fn start_recording(app: &AppHandle, request: &RecordRequest) -> Result<Value, St
     if !crate::permissions::ensure_screen_capture(app) {
         return Err("Grab-it needs the Screen Recording permission to record the screen. Turn it on in System Settings › Privacy & Security › Screen Recording, then try again.".into());
     }
+    quick::hide_for_capture(app);
     let area = recording_area(&request.target)?;
     let options = AgentOptions {
         format: request.format,

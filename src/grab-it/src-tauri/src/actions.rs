@@ -180,6 +180,9 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 }
                 return;
             }
+            let hiding = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || quick::hide_for_capture(&hiding))
+                .await;
             match crate::portal::screenshot(mode).await {
                 Ok(Some(image)) if action == Action::Text => {
                     std::thread::spawn(move || finish_text(&app, &image));
@@ -225,6 +228,7 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
+        quick::hide_for_capture(&app);
         if released {
             std::thread::sleep(overlay::OFF_SCREEN_WAIT);
         }
