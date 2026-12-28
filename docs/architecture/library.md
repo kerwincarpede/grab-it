@@ -70,6 +70,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A GIF and an MP4 never get the same name, because their sidecars and thumbnail are named from the stem alone. Older versions allowed it. In such a pair the sidecars belong to the MP4 (`own_files`), and a rescan gives the GIF its own thumbnail, `<name>.gif.png`.
 - A duplicate keeps the original's time, tags and notes, but not its star, text or description.
 - `export_shot` exports the original without its edits, writes beside the target and then renames, and refuses to write over the capture or its sidecars.
+- On Windows, rows hold verbatim paths (`\\?\C:\…`), because `fs::canonicalize` returns them. Many apps refuse those, so a path that leaves Grab-it goes through `shared_path`, which drops the prefix unless the path is too long without it.
 - **Open with…** uses the OpenURI portal on Linux and `SHOpenWithDialog` on Windows. macOS has no system chooser an app can show, so the entry is hidden there.
 
 ## Thumbnails

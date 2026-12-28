@@ -30,6 +30,7 @@ pub const THUMBS_DIR: &str = "thumbs";
 pub const THUMB_SIZE: u32 = 400;
 pub const LIBRARY_CHANGED_EVENT: &str = "library-changed";
 pub const MAX_PAGE: u32 = 500;
+const WINDOWS_MAX_PATH: usize = 260;
 const MAX_TAG_CHARS: usize = 64;
 
 macro_rules! fts_v3_row {
@@ -2823,7 +2824,8 @@ pub fn library_open_with_supported() -> bool {
 #[tauri::command]
 #[specta::specta]
 pub async fn library_open_with(id: i64, app: AppHandle) -> Result<(), String> {
-    let path = existing_path(&app, id)?;
+    let path = shared_path(&app, id)?;
+    app.state::<LibraryState>().handed_out(id);
     #[cfg(target_os = "linux")]
     {
         crate::portal::open_with(&path).await
@@ -2890,7 +2892,7 @@ pub async fn library_open(id: i64, app: AppHandle) -> Result<(), String> {
 fn play(app: &AppHandle, path: &Path) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
+        .open_path(without_verbatim(path).to_string_lossy(), None::<&str>)
         .map_err(|err| format!("could not play the recording: {err}"))
 }
 
@@ -2911,6 +2913,30 @@ fn existing_image(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
         return Err("That works on screenshots, not recordings.".into());
     }
     existing_path(app, id)
+}
+
+fn shared_path(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
+    existing_path(app, id).map(|path| without_verbatim(&path))
+}
+
+fn without_verbatim(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        path.to_str()
+            .and_then(plain_windows_path)
+            .map_or_else(|| path.to_path_buf(), PathBuf::from)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn plain_windows_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\?\")?;
+    let plain = match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\{share}"),
+        None if rest.as_bytes().get(1..3) == Some(br":\") => rest.to_owned(),
+        None => return None,
+    };
+    (plain.encode_utf16().count() < WINDOWS_MAX_PATH).then_some(plain)
 }
 
 fn existing_path(app: &AppHandle, id: i64) -> Result<PathBuf, String> {
@@ -3021,7 +3047,7 @@ pub fn library_copy(id: i64, app: AppHandle) -> Result<(), String> {
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy_file(id: i64, app: AppHandle) -> Result<(), String> {
-    let path = existing_path(&app, id)?;
+    let path = shared_path(&app, id)?;
     crate::file_clipboard::copy_files(&app, &[path])
 }
 
@@ -3117,7 +3143,7 @@ pub fn library_reveal(id: i64, app: AppHandle) -> Result<(), String> {
 #[specta::specta]
 pub fn library_open_folder(id: i64, app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let path = existing_path(&app, id)?;
+    let path = shared_path(&app, id)?;
     let folder = path
         .parent()
         .ok_or_else(|| format!("{} has no folder", path.display()))?;
@@ -3130,15 +3156,17 @@ pub fn library_open_folder(id: i64, app: AppHandle) -> Result<(), String> {
 #[specta::specta]
 pub fn library_open_external(id: i64, app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
+    let path = shared_path(&app, id)?;
+    app.state::<LibraryState>().handed_out(id);
     app.opener()
-        .open_path(existing_path(&app, id)?.to_string_lossy(), None::<&str>)
+        .open_path(path.to_string_lossy(), None::<&str>)
         .map_err(|err| format!("could not open the file: {err}"))
 }
 
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_copy_path(id: i64, app: AppHandle) -> Result<String, String> {
-    let path = existing_path(&app, id)?.to_string_lossy().into_owned();
+    let path = shared_path(&app, id)?.to_string_lossy().into_owned();
     crate::file_clipboard::copy_text(&app, &path)
         .map_err(|err| format!("could not copy the path: {err}"))?;
     Ok(path)
@@ -3189,6 +3217,22 @@ mod tests {
             .into_iter()
             .map(|shot| shot.file_name)
             .collect()
+    }
+
+    #[test]
+    fn paths_shared_with_other_windows_apps_lose_the_verbatim_prefix() {
+        let plain = |path: &str| plain_windows_path(path);
+        assert_eq!(
+            plain(r"\?\C:\Users\me\shot.png").as_deref(),
+            Some(r"C:\Users\me\shot.png")
+        );
+        assert_eq!(
+            plain(r"\?\UNC\nas\pictures\shot.png").as_deref(),
+            Some(r"\nas\pictures\shot.png")
+        );
+        assert_eq!(plain(r"C:\Users\me\shot.png"), None);
+        assert_eq!(plain(r"\?\Volume{b75e2c83}\shot.png"), None);
+        assert_eq!(plain(&format!(r"\?\C:\{}.png", "a".repeat(260))), None);
     }
 
     #[test]
