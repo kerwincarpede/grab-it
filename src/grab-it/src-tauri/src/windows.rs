@@ -251,6 +251,7 @@ pub enum MainView {
     Settings,
     AiSettings,
     Welcome,
+    Updates,
 }
 
 impl MainView {
@@ -260,6 +261,7 @@ impl MainView {
             Self::Settings => "settings",
             Self::AiSettings => "ai-settings",
             Self::Welcome => "welcome",
+            Self::Updates => "updates",
         }
     }
 }
@@ -375,6 +377,14 @@ fn show_window(
             }
         }
     })
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn reopen(app: &AppHandle) -> tauri::Result<()> {
+    match app.get_webview_window(MAIN_LABEL) {
+        Some(window) => bring_to_front(&window),
+        None => show_library(app),
+    }
 }
 
 pub fn bring_to_front(window: &WebviewWindow) -> tauri::Result<()> {
@@ -493,6 +503,10 @@ pub fn show_settings(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn show_library(app: &AppHandle) -> tauri::Result<()> {
     show_main(app, MainView::Library)
+}
+
+pub fn show_updates(app: &AppHandle) -> tauri::Result<()> {
+    show_main(app, MainView::Updates)
 }
 
 pub fn show_welcome(app: &AppHandle) -> tauri::Result<()> {

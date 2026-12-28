@@ -1,7 +1,7 @@
 use std::{
     fmt,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -27,6 +27,26 @@ pub enum OpenTarget {
     Steps,
     Scroll,
     Guide(PathBuf),
+}
+
+impl OpenTarget {
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Self::Editor(file) | Self::Quick(file) | Self::Pin(file) | Self::Guide(file) => {
+                Some(file)
+            }
+            _ => None,
+        }
+    }
+
+    fn in_dir(mut self, dir: &Path) -> Self {
+        if let Self::Editor(file) | Self::Quick(file) | Self::Pin(file) | Self::Guide(file) =
+            &mut self
+        {
+            *file = dir.join(&*file);
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +131,52 @@ where
     Ok(None)
 }
 
+pub fn requested_target<I, S>(args: I, dir: &Path) -> Result<Option<OpenTarget>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let target = parse_open_target(args)
+        .map_err(|err| err.to_string())?
+        .map(|target| target.in_dir(dir));
+    match target.as_ref().and_then(OpenTarget::file) {
+        Some(file) if !file.is_file() => Err(format!("no capture at {}", file.display())),
+        _ => Ok(target),
+    }
+}
+
+pub fn second_launch_target(args: &[String], dir: &Path) -> Result<Option<OpenTarget>, ArgsError> {
+    if args.iter().skip(1).any(|arg| arg == IN_BACKGROUND) {
+        return Ok(None);
+    }
+    let target = parse_open_target(args)?.unwrap_or(OpenTarget::Library);
+    Ok(Some(target.in_dir(dir)))
+}
+
+pub fn caller_dir() -> PathBuf {
+    let current = std::env::current_dir().unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let current = caller_dir_from(|name| std::env::var_os(name).map(PathBuf::from), current);
+    current
+}
+
+#[cfg(target_os = "linux")]
+fn caller_dir_from(env: impl Fn(&str) -> Option<PathBuf>, current: PathBuf) -> PathBuf {
+    let mounted = env("APPDIR")
+        .and_then(|dir| dir.canonicalize().ok())
+        .is_some_and(|dir| current.starts_with(dir));
+    env("OWD")
+        .filter(|dir| mounted && dir.is_absolute())
+        .unwrap_or(current)
+}
+
+pub fn enter_caller_dir(target: Option<&OpenTarget>, dir: &Path) -> Option<PathBuf> {
+    target.and_then(OpenTarget::file)?;
+    let current = std::env::current_dir().ok()?;
+    (current != dir && std::env::set_current_dir(dir).is_ok()).then_some(current)
+}
+
+const IN_BACKGROUND: &str = "--background";
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const START_POLL: Duration = Duration::from_millis(200);
 
@@ -486,7 +552,7 @@ fn parse_frames(args: &[String]) -> Result<FramesRequest, String> {
 
 fn absolute_video(request: Request) -> Result<Request, String> {
     let absolute = |video: PathBuf| {
-        std::path::absolute(&video)
+        std::path::absolute(caller_dir().join(&video))
             .map_err(|err| format!("could not find {}: {err}", video.display()))
     };
     Ok(match request {
@@ -564,7 +630,9 @@ fn ask(request: &Request) -> Result<serde_json::Value, String> {
 fn start_and_connect() -> Result<interprocess::local_socket::Stream, String> {
     let exe = control::executable()
         .map_err(|err| format!("could not find Grab-it to start it: {err}"))?;
+    keep_output_from_children();
     std::process::Command::new(&exe)
+        .arg(IN_BACKGROUND)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -587,7 +655,7 @@ fn start_and_connect() -> Result<interprocess::local_socket::Stream, String> {
 }
 
 #[cfg(windows)]
-fn attach_console() {
+fn attach_console() -> bool {
     use windows::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
     };
@@ -595,14 +663,60 @@ fn attach_console() {
         let has_output = GetStdHandle(STD_OUTPUT_HANDLE)
             .map(|handle| !handle.is_invalid())
             .unwrap_or(false);
-        if !has_output {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        !has_output && AttachConsole(ATTACH_PARENT_PROCESS).is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn report(message: &str) {
+    use windows::Win32::System::Console::{
+        FreeConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+    let before = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+        .map(|name| (name, unsafe { GetStdHandle(name) }.unwrap_or_default()));
+    let attached = attach_console();
+    eprintln!("grab-it: {message}");
+    if attached {
+        unsafe {
+            let _ = FreeConsole();
+            for (name, handle) in before {
+                let _ = SetStdHandle(name, handle);
+            }
         }
     }
 }
 
 #[cfg(not(windows))]
-fn attach_console() {}
+pub fn report(message: &str) {
+    eprintln!("grab-it: {message}");
+}
+
+#[cfg(windows)]
+fn keep_output_from_children() {
+    use windows::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for name in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        if let Ok(handle) = unsafe { GetStdHandle(name) } {
+            keep_from_children(handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn keep_from_children(handle: windows::Win32::Foundation::HANDLE) {
+    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+    let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+}
+
+#[cfg(not(windows))]
+fn keep_output_from_children() {}
 
 #[cfg(test)]
 mod tests {
@@ -716,6 +830,99 @@ mod tests {
             parse(&["--open=pin", "shot.png"]),
             Ok(Some(OpenTarget::Pin(PathBuf::from("shot.png"))))
         );
+    }
+
+    #[test]
+    fn a_second_launch_opens_files_from_the_folder_it_was_started_in() {
+        let dir = std::env::temp_dir();
+        let second = |args: &[&str]| {
+            let args: Vec<String> = std::iter::once(&"grab-it")
+                .chain(args)
+                .map(|arg| arg.to_string())
+                .collect();
+            second_launch_target(&args, &dir)
+        };
+        let shot = || dir.join("shot.png");
+        for (name, target) in [
+            ("editor", OpenTarget::Editor(shot())),
+            ("quick", OpenTarget::Quick(shot())),
+            ("pin", OpenTarget::Pin(shot())),
+            ("guide", OpenTarget::Guide(shot())),
+        ] {
+            assert_eq!(second(&["--open", name, "shot.png"]), Ok(Some(target)));
+        }
+        let elsewhere = std::path::absolute("elsewhere.png").unwrap();
+        assert_eq!(
+            second(&["--open", "pin", elsewhere.to_str().unwrap()]),
+            Ok(Some(OpenTarget::Pin(elsewhere)))
+        );
+        assert_eq!(second(&[]), Ok(Some(OpenTarget::Library)));
+        assert_eq!(second(&["--open"]), Err(ArgsError::MissingTarget));
+    }
+
+    #[test]
+    fn a_missing_file_is_reported_where_it_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |file: &str| requested_target(["grab-it", "--open", "editor", file], dir.path());
+        let shot = dir.path().join("shot.png");
+        assert_eq!(
+            open("shot.png"),
+            Err(format!("no capture at {}", shot.display()))
+        );
+        std::fs::write(&shot, b"png").unwrap();
+        assert_eq!(open("shot.png"), Ok(Some(OpenTarget::Editor(shot))));
+        assert_eq!(
+            requested_target(["grab-it", "--open", "nope"], dir.path()),
+            Err(ArgsError::UnknownTarget("nope".into()).to_string())
+        );
+        assert_eq!(requested_target(["grab-it"], dir.path()), Ok(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_looks_for_files_where_it_was_started() {
+        let mount = tempfile::tempdir().unwrap();
+        let usr = mount.path().canonicalize().unwrap().join("usr");
+        let env = |name: &str| match name {
+            "APPDIR" => Some(mount.path().to_owned()),
+            "OWD" => Some(PathBuf::from("/home/me")),
+            _ => None,
+        };
+        assert_eq!(caller_dir_from(env, usr.clone()), Path::new("/home/me"));
+        assert_eq!(
+            caller_dir_from(env, "/home/me/shots".into()),
+            Path::new("/home/me/shots")
+        );
+        assert_eq!(caller_dir_from(|_| None, usr.clone()), usr);
+    }
+
+    #[test]
+    fn a_copy_started_by_a_command_opens_nothing() {
+        let args = ["grab-it", IN_BACKGROUND].map(str::to_owned);
+        assert_eq!(second_launch_target(&args, Path::new("/")), Ok(None));
+        assert_eq!(parse(&[IN_BACKGROUND]), Ok(None));
+        assert_eq!(command(&[IN_BACKGROUND]), Ok(None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_started_copy_does_not_inherit_our_output() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{
+            GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        };
+        let file = tempfile::tempfile().unwrap();
+        let handle = HANDLE(file.as_raw_handle());
+        let inherited = || {
+            let mut flags = 0;
+            unsafe { GetHandleInformation(handle, &mut flags) }.unwrap();
+            flags & HANDLE_FLAG_INHERIT.0 != 0
+        };
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+            .unwrap();
+        assert!(inherited());
+        keep_from_children(handle);
+        assert!(!inherited());
     }
 
     #[test]

@@ -36,9 +36,9 @@ Launching Grab-it again with no `--open` opens the Library.
 | `pin <file>` | Pins an image above other windows |
 | `guide <file>` | Opens a step capture's `.guide.json` in the Guide window |
 
-`editor`, `quick`, `pin` and `guide` need the file to open, such as `--open pin shot.png`. If the file doesn't exist, nothing opens.
+`editor`, `quick`, `pin` and `guide` need the file to open, such as `--open pin shot.png`. A relative path starts from the folder you're in. If the file doesn't exist, nothing opens.
 
-Grab-it ignores other arguments, and prints a message (on the terminal it was started from) for an unknown target or a missing file.
+Grab-it ignores other arguments, and prints a message on the terminal you ran it from for an unknown target or a missing file.
 
 ## Commands
 
@@ -149,11 +149,23 @@ Where Grab-it is depends on which installer you used. The `-setup.exe` puts it i
 & "$env:LOCALAPPDATA\Grab-it\grab-it.exe" --open region
 ```
 
-The commands print to the PowerShell or Command Prompt window you run them from, or to the program reading their output:
+The commands print to the PowerShell or Command Prompt window you run them from, or to the program reading their output.
+
+PowerShell doesn't wait for a command to finish unless something reads its output. Pipe it to see the result in order and to get the exit code in `$LASTEXITCODE`:
 
 ```powershell
-& "$env:LOCALAPPDATA\Grab-it\grab-it.exe" shot --window Notepad
+& "$env:LOCALAPPDATA\Grab-it\grab-it.exe" shot --window Notepad | Out-Host
+$LASTEXITCODE
 ```
+
+Or keep the result:
+
+```powershell
+$shot = & "$env:LOCALAPPDATA\Grab-it\grab-it.exe" shot --window Notepad | ConvertFrom-Json
+$shot.path
+```
+
+Don't use `Start-Process -Wait`: if the command had to start Grab-it, it waits until Grab-it quits.
 
 The `.msi` installs it for everyone on the PC, in Program Files:
 

@@ -2920,3 +2920,24 @@ fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
         assert_eq!(h.ok("overlay_opaque", json!({})), Value::Null);
     }
 }
+
+#[test]
+fn the_open_window_shows_updates_when_asked_and_stays_as_it_is_on_reopen() {
+    use crate::windows;
+    use tauri::Listener;
+    let h = Harness::new();
+    let app = h.app.handle();
+    WebviewWindowBuilder::new(app, windows::MAIN_LABEL, WebviewUrl::default())
+        .build()
+        .unwrap();
+    let (send, views) = std::sync::mpsc::channel();
+    app.listen_any(windows::MAIN_NAVIGATE_EVENT, move |event| {
+        let _ = send.send(event.payload().to_owned());
+    });
+
+    windows::reopen(app).unwrap();
+    assert!(views.try_iter().next().is_none());
+
+    windows::show_updates(app).unwrap();
+    assert_eq!(views.try_iter().collect::<Vec<_>>(), [r#""updates""#]);
+}

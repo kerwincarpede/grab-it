@@ -37,11 +37,13 @@ function backend({
   update = { state: "idle", current: "0.2.1" },
   storage = null,
   capture = (): null => null,
+  whenAskedForUpdate = () => Promise.resolve(),
   ...handlers
 }: {
   update?: UpdateStatus_Serialize;
   storage?: LibraryStorage_Serialize | null;
   capture?: () => null;
+  whenAskedForUpdate?: () => Promise<void>;
 } & CommandHandlers = {}) {
   let channel: UpdateChannel = "stable";
   const settings = () => ({ ...SETTINGS, updateChannel: channel });
@@ -62,7 +64,7 @@ function backend({
         tags: [{ name: "rust", count: 2 }],
         recordings: 1,
       }),
-      update_status: () => update,
+      update_status: () => whenAskedForUpdate().then(() => update),
       hub_capture: () => capture(),
       library_storage: () => {
         if (!storage) throw "Storage could not be measured";
@@ -454,6 +456,24 @@ describe("AppWindow", () => {
     expect(calls.some(({ cmd }) => cmd === "update_install")).toBe(false);
   });
 
+  it("shows the result of a check that ended before the window was ready", async () => {
+    backend({ update: { state: "failed", current: "0.2.1", info: null, message: "The server did not answer" } });
+    render(<AppWindow initialView="updates" />);
+    const dialog = await screen.findByRole("dialog", { name: "Updates" });
+    expect(within(dialog).getByText("Couldn't check for updates")).toBeInTheDocument();
+  });
+
+  it("keeps a report that arrives while it asks for the update status", async () => {
+    backend({
+      whenAskedForUpdate: () =>
+        emit("update-status", { status: { state: "upToDate", current: "0.2.1", checkedAt: 1 }, show: true }),
+    });
+    render(<AppWindow />);
+    const dialog = await screen.findByRole("dialog", { name: "Updates" });
+    await act(async () => {});
+    expect(within(dialog).getByText("Grab-it is up to date")).toBeInTheDocument();
+  });
+
   it("opens the Updates dialog when a check the user asked for reports back", async () => {
     backend();
     render(<AppWindow />);
@@ -475,6 +495,24 @@ describe("AppWindow", () => {
     expect(screen.getByText("Installing Grab-it 0.3.0")).toBeInTheDocument();
     expect(screen.getByRole("progressbar", { name: "Download" })).toHaveAttribute("aria-valuenow", "25");
     expect(screen.getByText("5.0 of 20.0 MB")).toBeInTheDocument();
+  });
+
+  it("leaves Settings open while an update downloads", async () => {
+    backend();
+    render(<AppWindow />);
+    const installing = (downloaded: number, show: boolean) =>
+      act(() => emit("update-status", { status: { state: "installing", info: UPDATE, downloaded, total: 20_000_000 }, show }));
+    await screen.findByText("v0.2.1");
+    await installing(0, true);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await installing(5_000_000, false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await installing(10_000_000, false);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByText("50% downloaded")).toBeInTheDocument();
   });
 
   it.each([
@@ -532,6 +570,7 @@ describe("viewFromHash", () => {
     ["#/app/library", "library"],
     ["#/app/settings", "settings"],
     ["#/app/ai-settings", "ai-settings"],
+    ["#/app/updates", "updates"],
     ["#/app/welcome", "welcome"],
     ["#/app/nowhere", "library"],
   ] as const)("maps %j to %s", (hash, view) => {

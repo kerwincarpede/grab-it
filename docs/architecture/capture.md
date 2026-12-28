@@ -38,7 +38,9 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 - Use the aliases in `rt.rs` (`AppHandle`, `WebviewWindow`) rather than Tauri's own. Tests swap in the mock runtime through them.
 - A command that returns or takes raw bytes goes in `byte_commands!` in `lib.rs`, outside the generated bindings, and the page calls it with `invoke`. Any other command goes in `specta_builder`; run `npm run bindings` afterwards.
 - A new window label must be added to `src-tauri/capabilities/`, or its page cannot listen for events or be dragged.
-- The single-instance plugin is registered first. `cli::run_command` runs before the app is built, so subcommands never reach it. A second launch passes its arguments to the running copy, and without `--open` it shows the Library.
+- The single-instance plugin is registered first. `cli::run_command` runs before the app is built, so subcommands never reach it. A second launch passes its arguments to the running copy, and without `--open` it shows the Library. The running copy resolves a file against the folder the launch came from. The second launch has already reported a wrong target or missing file, because only it has the caller's terminal.
+- An AppImage runs in its own mount, so `cli::caller_dir` reads the caller's folder from `OWD`. The plugin sends the working directory, so `enter_caller_dir` moves there until the app is built. It moves back because the bundled WebKit finds its helpers relative to the mount.
+- On macOS, opening the app again (`RunEvent::Reopen`) always shows the Grab-it window. macOS counts pins and editors as visible windows, so its `has_visible_windows` says nothing about ours.
 - Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
 
 ## Starting a capture

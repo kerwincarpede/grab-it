@@ -1779,7 +1779,7 @@ describe("SettingsWindow AI agents", () => {
     [
       "to install again once Grab-it has moved",
       false,
-      "Installed for Grab-it in another place. Install it again so agents find this one.",
+      "The installed skill is older, or for Grab-it in another place. Install it again.",
       "Install skill",
     ],
   ])("says of an installed skill %s", async (_, skillCurrent, hint, button) => {

@@ -183,7 +183,10 @@ pub mod bench {
     }
 }
 
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use tauri::{App, Builder, Manager, RunEvent, ipc::Invoke};
 
@@ -196,14 +199,16 @@ pub fn run() {
     if let Some(code) = cli::run_command(std::env::args()) {
         std::process::exit(code);
     }
-    let open_target = cli::parse_open_target(std::env::args()).unwrap_or_else(|err| {
-        eprintln!("Grab-it: {err}");
+    let caller_dir = cli::caller_dir();
+    let open_target = cli::requested_target(std::env::args(), &caller_dir).unwrap_or_else(|err| {
+        cli::report(&err);
         None
     });
+    let own_dir = cli::enter_caller_dir(open_target.as_ref(), &caller_dir);
 
     let builder = Builder::<Rt>::new()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            second_launch(app, args);
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            second_launch(app, &args, Path::new(&cwd));
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -291,6 +296,11 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building Grab-it");
+    if let Some(dir) = own_dir
+        && let Err(err) = std::env::set_current_dir(&dir)
+    {
+        eprintln!("Grab-it: could not return to {}: {err}", dir.display());
+    }
 
     app.run(|app, event| {
         #[cfg(not(target_os = "macos"))]
@@ -300,11 +310,8 @@ pub fn run() {
                 code: None, api, ..
             } => api.prevent_exit(),
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } => {
-                if let Err(err) = windows::show_library(app) {
+            RunEvent::Reopen { .. } => {
+                if let Err(err) = windows::reopen(app) {
                     eprintln!("Grab-it: {err}");
                 }
             }
@@ -571,9 +578,10 @@ fn startup_target(
     })
 }
 
-fn second_launch(app: &AppHandle, args: Vec<String>) {
-    let target = match cli::parse_open_target(args) {
-        Ok(target) => target.unwrap_or(cli::OpenTarget::Library),
+fn second_launch(app: &AppHandle, args: &[String], cwd: &Path) {
+    let target = match cli::second_launch_target(args, cwd) {
+        Ok(Some(target)) => target,
+        Ok(None) => return,
         Err(err) => {
             eprintln!("Grab-it: {err}");
             return;
