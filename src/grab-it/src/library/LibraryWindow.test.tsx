@@ -2307,6 +2307,11 @@ describe("LibraryWindow search", () => {
     await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 4.png"]));
     expect(chip).toHaveTextContent("firefox");
     expect(chip).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { name: "firefox" })).toHaveClass("is-active");
+    await user.keyboard("{Enter}");
+    expect(chip).toHaveTextContent("firefox");
   });
 
   it("shows the OCR queue while it reads captures", async () => {

@@ -38,7 +38,7 @@ export function ChipSelect({ label, icon, allLabel, value, options, format = asI
 
   function show() {
     setFilter("");
-    setActive(Math.max(0, shown.indexOf(value)));
+    setActive(value ? all.indexOf(value) + 1 : 0);
     setOpen(true);
   }
 
