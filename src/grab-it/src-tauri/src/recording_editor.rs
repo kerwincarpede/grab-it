@@ -439,17 +439,10 @@ pub fn edited_path(original: &Path) -> PathBuf {
 }
 
 fn unused(video: &Path) -> bool {
-    [
-        video.to_path_buf(),
-        video.with_extension("gif"),
-        edits_path(video),
-        crate::record::cursor_path(video),
-        crate::record::sound_path(video),
-        crate::transcribe::transcript_path(video),
-        crate::library::thumb_path(video),
-    ]
-    .iter()
-    .all(|file| !file.exists())
+    [video.to_path_buf(), video.with_extension("gif")]
+        .into_iter()
+        .chain(crate::library::recording_files(video))
+        .all(|file| !file.exists())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -3850,6 +3843,8 @@ esac
             crate::record::sound_path(&first),
             crate::transcribe::transcript_path(&first),
             crate::library::thumb_path(&first),
+            crate::capture::meta_path(&first),
+            crate::capture::annotations_path(&first),
             first.with_extension("gif"),
         ] {
             assert_eq!(edited_path(&video), first);

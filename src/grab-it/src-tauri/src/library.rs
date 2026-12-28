@@ -2105,16 +2105,24 @@ pub(crate) fn media_in(
 }
 
 pub(crate) fn extra_files(shot: &Shot) -> Vec<PathBuf> {
+    companion_files(&shot.path, shot.kind, &shot.thumb_path)
+}
+
+pub(crate) fn recording_files(video: &Path) -> Vec<PathBuf> {
+    companion_files(video, ShotKind::Video, &thumb_path(video))
+}
+
+fn companion_files(path: &Path, kind: ShotKind, thumb: &Path) -> Vec<PathBuf> {
     let mut extras = vec![
-        capture::meta_path(&shot.path),
-        capture::annotations_path(&shot.path),
-        shot.thumb_path.clone(),
+        capture::meta_path(path),
+        capture::annotations_path(path),
+        thumb.to_path_buf(),
     ];
-    if shot.kind.is_recording() {
-        extras.push(crate::record::cursor_path(&shot.path));
-        extras.push(crate::recording_editor::edits_path(&shot.path));
-        extras.push(crate::record::sound_path(&shot.path));
-        extras.push(crate::transcribe::transcript_path(&shot.path));
+    if kind.is_recording() {
+        extras.push(crate::record::cursor_path(path));
+        extras.push(crate::recording_editor::edits_path(path));
+        extras.push(crate::record::sound_path(path));
+        extras.push(crate::transcribe::transcript_path(path));
     }
     extras
 }
