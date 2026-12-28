@@ -1168,8 +1168,8 @@ function neighbour(tiles: HTMLElement[], from: HTMLElement, key: string): HTMLEl
   let bestDistance = Infinity;
   for (const tile of tiles) {
     const rect = tile.getBoundingClientRect();
-    const rowGap = down ? rect.top - box.bottom : box.top - rect.bottom;
-    if (rowGap < -2) continue;
+    const rowGap = down ? rect.top - box.top : box.top - rect.top;
+    if (rowGap <= 2) continue;
     const distance = Math.abs(rect.left + rect.width / 2 - centre);
     if (rowGap < bestRow - 2 || (Math.abs(rowGap - bestRow) <= 2 && distance < bestDistance)) {
       best = tile;

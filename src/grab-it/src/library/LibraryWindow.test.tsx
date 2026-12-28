@@ -631,16 +631,16 @@ describe("LibraryWindow", () => {
 
   it("moves between rows with the up and down arrows, to the nearest tile, and opens it with Cmd+Enter", async () => {
     const backend = mockBackend([1, 2, 3, 4, 5].map((id) => shot(id)));
-    const boxes: Record<string, [left: number, top: number, width: number]> = {
-      5: [0, 0, 100],
+    const boxes: Record<string, [left: number, top: number, width: number, height?: number]> = {
+      5: [0, 0, 100, 106],
       4: [110, 0, 100],
       3: [220, 0, 100],
       2: [0, 110, 150],
       1: [160, 110, 160],
     };
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const [left, top, width] = boxes[this.dataset.shotId ?? ""] ?? [0, 0, 0];
-      return new DOMRect(left, top, width, 100);
+      const [left, top, width, height = 100] = boxes[this.dataset.shotId ?? ""] ?? [0, 0, 0];
+      return new DOMRect(left, top, width, height);
     });
     render(<LibraryWindow />);
     await openTile("Grab-it 4.png");
