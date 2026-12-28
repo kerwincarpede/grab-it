@@ -10,6 +10,7 @@ export class SidecarError extends Error {}
 const isNum = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isStr = (value: unknown): value is string => typeof value === "string";
 const isBool = (value: unknown): value is boolean => typeof value === "boolean";
+const isCount = (value: unknown) => isNum(value) && Number.isInteger(value) && value > 0;
 const isOptional = (value: unknown, check: (value: unknown) => boolean) => value === undefined || check(value);
 const isPoints = (value: unknown, min: number): value is number[] =>
   Array.isArray(value) && value.length >= min && value.length % 2 === 0 && value.every(isNum);
@@ -79,7 +80,8 @@ export function isShape(value: unknown): value is Shape {
         isNum(shape.x) &&
         isNum(shape.y) &&
         isNum(shape.radius) &&
-        isOptional(shape.number, (number) => isNum(number) && Number.isInteger(number) && number > 0)
+        isOptional(shape.number, isCount) &&
+        isOptional(shape.order, isCount)
       );
     case "image":
       return isRect(shape) && (shape.width as number) > 0 && (shape.height as number) > 0 && isAssetName(shape.src);

@@ -15,6 +15,7 @@ import {
   type Rect,
   type Shape,
   type StampShape,
+  type StepShape,
   type Style,
   type TextLook,
   type TextShape,
@@ -667,14 +668,14 @@ export function moveShape(shape: Shape, dx: number, dy: number): Shape {
 }
 
 export function stepNumbers(shapes: Shape[]): Map<string, number> {
-  const numbers = new Map<string, number>();
-  let counted = 0;
-  for (const shape of shapes) {
-    if (shape.type !== "step") continue;
-    if (shape.number !== undefined) numbers.set(shape.id, shape.number);
-    else numbers.set(shape.id, ++counted);
-  }
-  return numbers;
+  const steps = shapes.filter((shape) => shape.type === "step");
+  const counted = steps.filter(isCounted).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || 0);
+  const places = new Map(counted.map((step, i) => [step.id, i + 1]));
+  return new Map(steps.map((step) => [step.id, step.number ?? places.get(step.id) ?? 0]));
+}
+
+function isCounted(shape: Shape): shape is StepShape {
+  return shape.type === "step" && shape.number === undefined;
 }
 
 export function restyleShape(shape: Shape, style: Partial<Style>): Shape {
@@ -760,8 +761,10 @@ export function restyleStamp(shape: StampShape, style: Partial<Style>): StampSha
   return next;
 }
 
-export function duplicateShape(shape: Shape, id = newId(), offset = DUPLICATE_OFFSET): Shape {
-  return { ...moveShape(shape, offset, offset), id };
+export function duplicateShape(shape: Shape, id = newId(), offset: Point = { x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET }): Shape {
+  const copy = { ...moveShape(shape, offset.x, offset.y), id };
+  if (copy.type === "step") delete copy.order;
+  return copy;
 }
 
 export function nudgeDelta(key: string, shift: boolean): Point | null {
@@ -888,7 +891,9 @@ export function reorderShape(doc: Annotations, id: string, direction: 1 | -1): A
   const from = doc.shapes.findIndex((shape) => shape.id === id);
   const to = from + direction;
   if (from < 0 || to < 0 || to >= doc.shapes.length) return doc;
-  const shapes = [...doc.shapes];
+  const passesStep = isCounted(doc.shapes[from]) && isCounted(doc.shapes[to]);
+  const numbers = passesStep ? stepNumbers(doc.shapes) : null;
+  const shapes = doc.shapes.map((shape) => (numbers && isCounted(shape) ? { ...shape, order: numbers.get(shape.id) } : shape));
   [shapes[from], shapes[to]] = [shapes[to], shapes[from]];
   return { ...doc, shapes };
 }

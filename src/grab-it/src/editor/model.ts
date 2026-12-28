@@ -104,6 +104,7 @@ export interface StepShape {
   y: number;
   radius: number;
   number?: number;
+  order?: number;
 }
 
 export interface MagnifyShape extends Stroked, Rect {

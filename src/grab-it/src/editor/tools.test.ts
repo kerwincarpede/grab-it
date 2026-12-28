@@ -996,6 +996,28 @@ describe("stamps", () => {
   it("places the picked stamp centred on the click, at the stamp size", () => {
     expect(beginShape("stamp", { x: 10, y: 20 }, { ...style, stamp: "star", stampSize: 64 }, "s")).toEqual({
       id: "s", type: "stamp", name: "star", x: 10, y: 20, size: 64, color: "#0090ff",
+  it("keeps each step badge's number, however often they are reordered, duplicated or deleted", () => {
+    const step = (id: string): Shape => ({ id, type: "step", color: "red", x: 0, y: 0, radius: 10 });
+    const numbers = (of: { shapes: Shape[] }) => Object.fromEntries(stepNumbers(of.shapes));
+    let steps = { ...emptyAnnotations(), shapes: [step("a"), step("b"), step("c")] };
+    steps = reorderShape(steps, "a", 1);
+    expect(ids(steps.shapes)).toEqual(["b", "a", "c"]);
+    expect(numbers(steps)).toEqual({ a: 1, b: 2, c: 3 });
+    steps = addShape(reorderShape(steps, "a", 1), step("d"));
+    expect(numbers(steps)).toEqual({ a: 1, b: 2, c: 3, d: 4 });
+    steps = reorderShape(steps, "d", -1);
+    expect(numbers(steps)).toEqual({ a: 1, b: 2, c: 3, d: 4 });
+    expect(numbers(addShape(steps, duplicateShape(steps.shapes[0], "e")))).toEqual({ a: 1, b: 2, c: 3, d: 4, e: 5 });
+    expect(numbers(deleteShape(steps, "a"))).toEqual({ b: 1, c: 2, d: 3 });
+  });
+
+  it("leaves the document as it is when nothing is deleted, replaced or restyled", () => {
+    expect(deleteShape(doc, "gone")).toBe(doc);
+    expect(replaceShape(doc, doc.shapes[1])).toBe(doc);
+    const box: Shape = { id: "x", type: "rect", color: "#ffffff", strokeWidth: 4, x: 0, y: 0, width: 10, height: 10, fill: true };
+    expect(restyleShape(box, { color: "#ffffff", fill: true, strokeWidth: 4 })).toBe(box);
+  });
+
     });
     expect(beginShape("stamp", { x: 0, y: 0 }, style)).toMatchObject({ name: "check", size: DEFAULT_STAMP_SIZE });
   });
