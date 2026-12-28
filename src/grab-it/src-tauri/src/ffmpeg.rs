@@ -1121,13 +1121,13 @@ fn outcome(
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Limit {
+pub(crate) enum Limit {
     Total(Duration),
     Stalled,
 }
 
 impl Limit {
-    fn wait(
+    pub(crate) fn wait(
         self,
         child: &mut Child,
         output: &Path,
@@ -1153,7 +1153,7 @@ impl Limit {
         }
     }
 
-    fn exceeded(self) -> String {
+    pub(crate) fn exceeded(self) -> String {
         match self {
             Self::Total(timeout) => {
                 format!("it did not finish within {} seconds", timeout.as_secs())

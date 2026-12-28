@@ -46,7 +46,7 @@ pub const MAX_CHUNK: u64 = 4 * 1024 * 1024;
 const DEFAULT_FPS: u32 = 30;
 const MAX_EXPORT_SIDE: u32 = 4096;
 const MAX_SOURCE_SIDE: u32 = 8192;
-const MUX_TIMEOUT: Duration = Duration::from_secs(300);
+const MIX_STALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub struct RecordingEditorState {
@@ -1617,7 +1617,7 @@ fn add_sound(
             if done != moved.0 {
                 moved = (done, Instant::now());
             }
-            stalled = moved.1.elapsed() >= MUX_TIMEOUT;
+            stalled = moved.1.elapsed() >= MIX_STALL_TIMEOUT;
             if stalled || cancelled.load(Ordering::Relaxed) {
                 held(&decoders).stop();
                 let _ = muxer.kill();
@@ -1632,15 +1632,11 @@ fn add_sound(
     if matches!(mixed, Err(SoundError::Read(_))) {
         let _ = muxer.kill();
     }
-    let status = ffmpeg::wait_for_unless(&mut muxer, MUX_TIMEOUT, || {
-        cancelled.load(Ordering::Relaxed)
-    });
+    let limit = ffmpeg::Limit::Stalled;
+    let status = limit.wait(&mut muxer, output, || cancelled.load(Ordering::Relaxed));
     let said = said.join().unwrap_or_default();
     if stalled || status.is_none() {
-        return Err(format!(
-            "it made no progress for {} seconds",
-            MUX_TIMEOUT.as_secs()
-        ));
+        return Err(limit.exceeded());
     }
     match (mixed, status) {
         (Err(SoundError::Read(reason)), _) => Err(reason),
