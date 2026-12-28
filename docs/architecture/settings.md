@@ -71,7 +71,7 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 - While a shortcut field has focus, all shortcuts are unregistered, because the system would swallow the keys the user wants to record. They come back when focus leaves the fields, and also when the main window is destroyed, which sends no blur.
 - `acceleratorFromEvent` uses the physical key (`code`), so a shortcut does not depend on the keyboard layout.
 - WebView2 sends no `keydown` for PrintScreen. The field takes it from `keyup`, unless it saw a `keydown` for the same press.
-- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A change is offered only after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them.
+- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A change is offered only after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them. The portal wants xkb key names, such as `comma` and `Page_Up`, which `keysym` supplies.
 - The global `Esc` that scrolling capture holds is in [capture.md](capture.md#scrolling-capture).
 
 ### PrintScreen on Windows
