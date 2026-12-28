@@ -1,14 +1,17 @@
-import { BACKDROP_FILLS, type Annotations, type Rect } from "./model";
+import { BACKDROP_FILLS, canvasBounds, isGrown, type Annotations, type Rect } from "./model";
 import { displaySize, isIdentity, orientationOf, orientRect, type Orientation } from "./orient";
-import { fallbackScale } from "./flatten";
+import { blurArea, fallbackScale, type View } from "./flatten";
 
 export interface RenderPlan {
   stage: { width: number; height: number };
+  view: View;
+  canvas: Rect;
   orientation: Orientation;
   oriented: boolean;
   captureScale: number;
   crop: Rect;
-  shownCrop: Rect;
+  blurArea: Rect;
+  shownBlurArea: Rect;
   measureBorders: boolean;
   blurredFill: boolean;
   backdropImage: string | null;
@@ -16,16 +19,21 @@ export interface RenderPlan {
 
 export function renderPlan(doc: Annotations, size: { width: number; height: number }, scaleFactor?: number | null): RenderPlan {
   const orientation = orientationOf(doc);
-  const crop = doc.crop ?? { x: 0, y: 0, ...size };
+  const canvas = canvasBounds(size, doc.shapes);
+  const shownCanvas = orientRect(canvas, size, orientation);
+  const crop = doc.crop ?? canvas;
   const backdrop = doc.backdrop ?? null;
   return {
-    stage: displaySize(size, orientation),
+    stage: { width: shownCanvas.width, height: shownCanvas.height },
+    view: { scale: 1, x: -shownCanvas.x || 0, y: -shownCanvas.y || 0 },
+    canvas,
     orientation,
     oriented: !isIdentity(orientation),
     captureScale: scaleFactor && Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : fallbackScale(),
     crop,
-    shownCrop: orientRect(crop, size, orientation),
-    measureBorders: backdrop?.balance === true,
+    blurArea: blurArea(crop, size),
+    shownBlurArea: blurArea(orientRect(crop, size, orientation), displaySize(size, orientation)),
+    measureBorders: backdrop?.balance === true && !isGrown(crop, size),
     blurredFill: backdrop?.fill === BACKDROP_FILLS.blur,
     backdropImage: backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null,
   };

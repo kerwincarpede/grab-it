@@ -242,6 +242,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 ## Quick Access
 
+- **Show last capture** shows the capture remembered for this run. When there is none, or its file was renamed or deleted, it shows the Library's newest one. The card never says *Copied* then, because nothing was.
 - There is one window, hidden and used again, that never takes focus. It opens on the display `steps_bar::pointer_display` finds, and is placed in points on macOS.
 - On Windows, tao forgets that a window was built unfocused, so its `show()` activates it. Windows that must never take focus go through `windows::show_without_focus`, which calls `ShowWindow` directly. tao then doesn't know the window is visible: hide it with `windows::hide_unfocused`, and call anything that changes its style, such as `set_ignore_cursor_events`, before it is shown.
 - `hide_for_capture` takes the card off the screen before a capture, step capture or agent recording starts, and waits until the desktop has redrawn. The item stays in `current`, so **Show last capture** brings it back.

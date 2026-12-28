@@ -113,6 +113,7 @@ interface Backend {
   due?: Partial<Record<"image" | "gif" | "video", { count: number; bytes: number }>>;
   removal?: Removal;
   pageSize?: number;
+  holdList?: Promise<void>;
   openWith?: boolean;
   lastExportFolder?: string;
   saveAs?: string | null;
@@ -192,7 +193,8 @@ function mockBackend(shots: Shot[]): Backend {
   const handlers: CommandHandlers = {
     library_list: ({ offset, limit }) => {
       const sorted = [...backend.shots].sort((a, b) => b.capturedAt - a.capturedAt);
-      return { shots: sorted.slice(offset, offset + pageOf(limit)), offset, total: sorted.length };
+      const page = { shots: sorted.slice(offset, offset + pageOf(limit)), offset, total: sorted.length };
+      return backend.holdList ? backend.holdList.then(() => page) : page;
     },
     library_thumbnail: () => new Uint8Array([137, 80, 78, 71]).buffer,
     library_storage: () => {
@@ -286,7 +288,7 @@ function mockBackend(shots: Shot[]): Backend {
     },
     library_annotations: ({ id }) => {
       find(id);
-      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, editedAt: 5_000 };
+      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, pointer: null, showPointer: false, editedAt: 5_000 };
     },
     editor_copy: () => null,
     editor_pin: () => null,
@@ -479,6 +481,10 @@ describe("LibraryWindow", () => {
     expect(await within(card).findByText("ui")).toBeInTheDocument();
     expect(within(card).queryByText("old")).not.toBeInTheDocument();
 
+    await user.type(input, "ab{Backspace>4/}");
+    expect(input).toHaveValue("");
+    expect(within(details).getByRole("button", { name: "Remove tag ui" })).toBeInTheDocument();
+
     await user.type(input, "{Backspace}");
     await waitFor(() => expect(within(card).queryByText("ui")).not.toBeInTheDocument());
     expect(within(details).getByRole("button", { name: "Remove tag design" })).toBeInTheDocument();
@@ -627,16 +633,16 @@ describe("LibraryWindow", () => {
 
   it("moves between rows with the up and down arrows, to the nearest tile, and opens it with Cmd+Enter", async () => {
     const backend = mockBackend([1, 2, 3, 4, 5].map((id) => shot(id)));
-    const boxes: Record<string, [left: number, top: number, width: number]> = {
-      5: [0, 0, 100],
+    const boxes: Record<string, [left: number, top: number, width: number, height?: number]> = {
+      5: [0, 0, 100, 106],
       4: [110, 0, 100],
       3: [220, 0, 100],
       2: [0, 110, 150],
       1: [160, 110, 160],
     };
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      const [left, top, width] = boxes[this.dataset.shotId ?? ""] ?? [0, 0, 0];
-      return new DOMRect(left, top, width, 100);
+      const [left, top, width, height = 100] = boxes[this.dataset.shotId ?? ""] ?? [0, 0, 0];
+      return new DOMRect(left, top, width, height);
     });
     render(<LibraryWindow />);
     await openTile("Grab-it 4.png");
@@ -850,6 +856,36 @@ describe("LibraryWindow", () => {
     await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"]));
     expect(payloadsOf(backend, "library_list").pop()).toEqual({ offset: 2, limit: PAGE_SIZE });
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("keeps everything already loaded, and the open details, when the library changes", async () => {
+    const backend = mockBackend([1, 2, 3, 4, 5].map((id) => shot(id)));
+    backend.pageSize = 2;
+    render(<LibraryWindow />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await openTile("Grab-it 3.png");
+    await user.type(screen.getByLabelText("Notes"), "half a thought");
+
+    backend.shots = [...backend.shots, shot(6)];
+    await send(LIBRARY_CHANGED_EVENT);
+    expect(await findTile("Grab-it 6.png")).toBeInTheDocument();
+    expect(shownTiles()).toHaveLength(4);
+    expect(screen.getByLabelText("Notes")).toHaveValue("half a thought");
+  });
+
+  it("forgets a page still loading for an earlier search", async () => {
+    const backend = mockBackend([shot(1), shot(2), shot(3), shot(4, { app: "code" })]);
+    backend.pageSize = 2;
+    render(<LibraryWindow />);
+    const more = await screen.findByRole("button", { name: "Load more" });
+    let arrive = () => {};
+    backend.holdList = new Promise((resolve) => (arrive = resolve));
+    await user.click(more);
+    await user.type(screen.getByRole("searchbox"), "code{Enter}");
+    await screen.findByText("1 result");
+    await act(async () => arrive());
+    expect(shownTiles()).toEqual(["Grab-it 4.png"]);
+    expect(screen.getByText("1 result")).toBeInTheDocument();
   });
 
   it("loads thumbnails and the next page as they scroll near", async () => {
@@ -1410,7 +1446,7 @@ describe("LibraryWindow recordings", () => {
     expect(searches[searches.length - 1].kind).toBe("recording");
   });
 
-  it("leaves what the sidebar picks out of the filter menu, and passes Clear up to it", async () => {
+  it("offers filters added to what the sidebar picked, and passes Clear up to it", async () => {
     const backend = mockBackend([shot(1, { tags: ["bug"] }), shot(2, { app: "code", tags: ["bug"] }), recording(3)]);
     const up = { onKindFilter: vi.fn(), onAppFilter: vi.fn(), onTagFilter: vi.fn() };
     render(<LibraryWindow kindFilter="image" appFilter="firefox" tagFilter="bug" {...up} />);
@@ -1419,8 +1455,8 @@ describe("LibraryWindow recordings", () => {
     expect(searchesOf(backend)[0]).toMatchObject({ kind: "image", app: "firefox", tag: "bug" });
 
     await user.click(screen.getByRole("button", { name: "Filters" }));
-    expect(screen.queryByRole("button", { name: "Filter by type" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Filter by app" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filter by type" })).toHaveTextContent("Screenshots");
+    expect(screen.getByRole("button", { name: "Filter by app" })).toHaveTextContent("firefox");
     await user.click(screen.getByRole("button", { name: "Clear" }));
     for (const changed of Object.values(up)) expect(changed).toHaveBeenCalledWith("");
   });
@@ -2241,6 +2277,27 @@ describe("LibraryWindow search", () => {
     expect(await findTile("Grab-it 2.png")).toBeInTheDocument();
   });
 
+  it("moves Today and its date filter on when the day changes", async () => {
+    const evening = new Date(2026, 2, 7, 23, 59, 50).getTime();
+    const morning = new Date(2026, 2, 8, 0, 0, 20).getTime();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(evening);
+    onTestFinished(() => clock.mockRestore());
+    const backend = mockBackend([shot(1, { capturedAt: evening }), shot(2, { capturedAt: morning })]);
+    render(<LibraryWindow />);
+    await findTile("Grab-it 1.png");
+    await user.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 1.png"]));
+
+    clock.mockReturnValue(morning);
+    fireEvent.focus(window);
+    await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 2.png"]));
+    expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
+    expect(searchesOf(backend).pop()).toMatchObject({
+      from: new Date(2026, 2, 8).getTime(),
+      to: new Date(2026, 2, 9).getTime(),
+    });
+  });
+
   it("filters by app, tag and date", async () => {
     const backend = mockBackend([
       shot(1, { tags: ["receipts"], capturedAt: new Date(2026, 2, 1, 12).getTime() }),
@@ -2315,6 +2372,11 @@ describe("LibraryWindow search", () => {
     await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 4.png"]));
     expect(chip).toHaveTextContent("firefox");
     expect(chip).toHaveFocus();
+
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { name: "firefox" })).toHaveClass("is-active");
+    await user.keyboard("{Enter}");
+    expect(chip).toHaveTextContent("firefox");
   });
 
   it("shows the OCR queue while it reads captures", async () => {

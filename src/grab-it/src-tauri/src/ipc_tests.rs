@@ -2525,7 +2525,13 @@ fn editor_save_annotations_round_trips_the_sidecar() {
     h.edit(&path);
     assert_eq!(
         h.ok("library_annotations", json!({ "id": seeded.invoice })),
-        json!({ "annotations": null, "scaleFactor": 2.0, "editedAt": null })
+        json!({
+            "annotations": null,
+            "scaleFactor": 2.0,
+            "pointer": null,
+            "showPointer": false,
+            "editedAt": null,
+        })
     );
     let annotations = json!({
         "version": 1,
@@ -2545,7 +2551,16 @@ fn editor_save_annotations_round_trips_the_sidecar() {
     assert_eq!(h.ok("editor_info", json!({}))["annotations"], annotations);
 
     let read = h.ok("library_annotations", json!({ "id": seeded.invoice }));
-    assert_eq!(keys(&read), ["annotations", "editedAt", "scaleFactor"]);
+    assert_eq!(
+        keys(&read),
+        [
+            "annotations",
+            "editedAt",
+            "pointer",
+            "scaleFactor",
+            "showPointer"
+        ]
+    );
     assert_eq!(read["annotations"], annotations);
     assert_eq!(read["scaleFactor"], 2.0);
     let edited_at = read["editedAt"].as_i64().expect("when it was saved");
@@ -2685,6 +2700,46 @@ fn editor_add_image_file_copies_the_image_beside_the_capture() {
         &format!("could not open {}: ", missing.display()),
     );
     assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
+}
+
+#[test]
+fn library_asset_image_reads_only_the_shots_own_images() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let assets = capture::assets_dir(&seeded.invoice_path());
+    fs::create_dir_all(&assets).unwrap();
+    fs::copy(seeded.plain_path(), assets.join("logo.png")).unwrap();
+    assert_eq!(
+        h.bytes(
+            "library_asset_image",
+            json!({ "id": seeded.invoice, "name": "logo.png" })
+        ),
+        fs::read(seeded.plain_path()).unwrap()
+    );
+    assert_eq!(
+        h.err(
+            "library_asset_image",
+            json!({ "id": seeded.plain, "name": "logo.png" })
+        ),
+        "the added image is missing"
+    );
+    let outside = format!("..{}plain.png", std::path::MAIN_SEPARATOR);
+    assert_eq!(
+        h.err(
+            "library_asset_image",
+            json!({ "id": seeded.invoice, "name": outside })
+        ),
+        "not an image added to this capture"
+    );
+}
+
+#[test]
+fn library_annotations_say_whether_an_unchanged_pointer_shows() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    h.ok("set_show_pointer", json!({ "enabled": true }));
+    let read = h.ok("library_annotations", json!({ "id": seeded.invoice }));
+    assert_eq!(read["showPointer"], true);
 }
 
 #[test]

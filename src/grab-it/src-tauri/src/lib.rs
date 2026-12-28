@@ -365,6 +365,7 @@ byte_commands![
     editor::editor_export,
     library::library_thumbnail,
     library::library_image,
+    library::library_asset_image,
     library::library_save_thumbnail,
     recording_editor::recording_export,
     recording_suggest::recording_audition,

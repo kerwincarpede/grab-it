@@ -1042,12 +1042,16 @@ export type ShotAnnotations = ShotAnnotations_Serialize | ShotAnnotations_Deseri
 export type ShotAnnotations_Deserialize = {
 	annotations?: Value | null,
 	scaleFactor?: number | null,
+	pointer?: CapturedPointer | null,
+	showPointer: boolean,
 	editedAt?: number | null,
 };
 
 export type ShotAnnotations_Serialize = {
 	annotations: Value | null,
 	scaleFactor: number | null,
+	pointer: CapturedPointer | null,
+	showPointer: boolean,
 	editedAt: number | null,
 };
 
