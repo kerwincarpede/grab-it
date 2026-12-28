@@ -26,7 +26,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - The files are the source of truth for what exists. A rescan adds rows for new files, and a row goes only when its file is gone. Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
 - `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`.
-- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost.
+- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
 - Adding a known path again (`insert_prepared`) refreshes its metadata and keeps its tags, notes, text and description. An unknown width, duration or size never overwrites a known one.

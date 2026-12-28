@@ -2122,15 +2122,25 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
-pub struct LibraryState(Mutex<Library>);
+pub struct LibraryState {
+    library: Mutex<Library>,
+    temporary: bool,
+}
 
 impl LibraryState {
     pub fn new(library: Library) -> Self {
-        Self(Mutex::new(library))
+        Self {
+            library: Mutex::new(library),
+            temporary: false,
+        }
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.temporary
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Library> {
-        self.0
+        self.library
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -2194,14 +2204,21 @@ impl LibraryState {
 
 pub fn open_for_app(data_dir: &Path) -> LibraryState {
     let path = data_dir.join(LIBRARY_FILE);
-    let library = Library::open(&path).or_else(|err| {
-        eprintln!(
-            "Grab-it: could not open {}, using a temporary library: {err}",
-            path.display()
-        );
-        Library::open_in_memory()
-    });
-    LibraryState::new(library.expect("an in-memory SQLite database always opens"))
+    match Library::open(&path) {
+        Ok(library) => LibraryState::new(library),
+        Err(err) => {
+            eprintln!(
+                "Grab-it: could not open {}, using a temporary library: {err}",
+                path.display()
+            );
+            let library =
+                Library::open_in_memory().expect("an in-memory SQLite database always opens");
+            LibraryState {
+                library: Mutex::new(library),
+                temporary: true,
+            }
+        }
+    }
 }
 
 pub fn rescan_in_background(app: &AppHandle, save_folder: PathBuf) {

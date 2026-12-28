@@ -255,6 +255,7 @@ impl Drop for CleanupGuard<'_> {
 pub enum CleanupError {
     Busy,
     MoreDue(KindUsage),
+    Unopened,
     Library(LibraryError),
 }
 
@@ -267,6 +268,9 @@ impl std::fmt::Display for CleanupError {
                 "More is due now than when you confirmed: {} {}. Check what Clean up removes and confirm again.",
                 due.count,
                 if due.count == 1 { "item" } else { "items" }
+            ),
+            Self::Unopened => f.write_str(
+                "The Library's database could not be opened, so Grab-it cannot tell which items are starred, tagged or noted. Nothing was removed.",
             ),
             Self::Library(err) => write!(f, "{err}"),
         }
@@ -290,6 +294,9 @@ pub fn cleanup(
     progress: &mut dyn FnMut(Progress),
     confirmed: Option<KindUsage>,
 ) -> Result<Cleaned, CleanupError> {
+    if library.is_temporary() {
+        return Err(CleanupError::Unopened);
+    }
     let _guard = running.try_begin().ok_or(CleanupError::Busy)?;
     let items = due(&library.lock(), retention, now_ms)?;
     let total = items.len() as u32;
@@ -412,7 +419,7 @@ fn clean_up(
     );
     match &result {
         Err(CleanupError::Busy) => {}
-        Err(CleanupError::MoreDue(_)) => {
+        Err(CleanupError::MoreDue(_) | CleanupError::Unopened) => {
             let _ = app.emit(CLEANUP_DONE_EVENT, Cleaned::default());
         }
         Ok(cleaned) => {
@@ -473,9 +480,14 @@ pub fn library_storage(
 ) -> Result<LibraryStorage, String> {
     let retention = candidate.unwrap_or_else(|| lock(&settings).get().retention);
     let (usage, due) = {
+        let temporary = state.is_temporary();
         let library = state.lock();
         let usage = usage(&library).map_err(|err| err.to_string())?;
-        let due = due_usage(&library, &retention, now_ms()).map_err(|err| err.to_string())?;
+        let due = if temporary {
+            Usage::default()
+        } else {
+            due_usage(&library, &retention, now_ms()).map_err(|err| err.to_string())?
+        };
         (usage, due)
     };
     let disk = disk_space(&current_save_folder(&app));
@@ -748,6 +760,39 @@ mod tests {
         assert!(due(&library, &retention, NOW).unwrap().is_empty());
         assert!(!library.set_keep(shot.id, false).unwrap().keep);
         assert_eq!(ids(&due(&library, &retention, NOW).unwrap()), vec![shot.id]);
+    }
+
+    #[test]
+    fn nothing_is_cleaned_up_when_the_database_cannot_be_opened() {
+        for contents in [&b"this is not a database, or is a damaged one"[..], b""] {
+            let dir = TempDir::new().unwrap();
+            let db = dir.path().join(crate::library::LIBRARY_FILE);
+            std::fs::write(&db, contents).unwrap();
+            if contents.is_empty() {
+                let conn = rusqlite::Connection::open(&db).unwrap();
+                conn.pragma_update(None, "user_version", 99).unwrap();
+            }
+            let recordings = dir.path().join(crate::record::RECORDINGS_DIR);
+            std::fs::create_dir(&recordings).unwrap();
+            let starred = recordings.join("starred.mp4");
+            std::fs::write(&starred, b"video").unwrap();
+
+            let state = crate::library::open_for_app(dir.path());
+            state.rescan(dir.path(), None).unwrap();
+            assert_eq!(state.lock().count().unwrap(), 1);
+            let result = cleanup(
+                &CleanupLock::default(),
+                &state,
+                &keep(None, None, Some(0)),
+                Removal::Permanent,
+                NOW,
+                &remove_files,
+                &mut |_| {},
+                None,
+            );
+            assert!(matches!(result, Err(CleanupError::Unopened)));
+            assert!(starred.exists());
+        }
     }
 
     #[test]
