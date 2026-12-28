@@ -408,7 +408,10 @@ function fitView(bounds: Rect, size: { width: number; height: number }, captureS
 }
 
 const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+const CONTROL_INPUTS = new Set(["range", "color", "checkbox", "radio", "button"]);
+const isControl = (target: EventTarget | null) => target instanceof HTMLInputElement && CONTROL_INPUTS.has(target.type);
+  target instanceof HTMLElement &&
+  ((target.tagName === "INPUT" && !isControl(target)) || target.tagName === "TEXTAREA" || target.isContentEditable);
 
 const IS_MAC = isMacPlatform();
 const STEP_MODIFIER = IS_MAC ? "⌥ " : "Alt+";
@@ -1686,14 +1689,14 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const typing = isTyping(event.target);
       if (!event.defaultPrevented && !mod && !event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         const target = event.target;
-        const inControl = target instanceof Element && target.closest("select, [role='dialog'], [role='menu']");
+        const inControl = target instanceof Element && (isControl(target) || target.closest("select, [role='dialog'], [role='menu']"));
         if (event.altKey || (!typing && !selectedId && !inControl)) {
           if (!typing || !IS_MAC) event.preventDefault();
           if (!typing) void stepCapture(event.key === "ArrowLeft" ? "newer" : "older");
           return;
         }
       }
-      if (typing) return;
+      if (typing || (isControl(event.target) && !mod && !event.altKey && (nudgeDelta(event.key, false) || event.key === " " || event.key === "Enter"))) return;
       const key = event.key.toLowerCase();
       const nudge = mod || event.altKey ? null : nudgeDelta(event.key, event.shiftKey);
       const swatch = mod || event.altKey ? null : colorForKey(event.key);

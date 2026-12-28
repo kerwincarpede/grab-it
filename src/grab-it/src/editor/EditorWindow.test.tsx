@@ -2731,6 +2731,96 @@ describe("EditorWindow", () => {
   };
   const fills = () => document.querySelectorAll('[data-name="backdrop-fill"]').length;
 
+  it("saves a custom backdrop colour as it is picked, and undoes the pick in one step", async () => {
+    const saved = mockEditor({ ...sidecar, backdrop: { fill: "ocean", padding: 40, radius: 12, shadow: true } });
+    await ready();
+    const colour = backdropPanel().getByLabelText("Custom backdrop colour");
+    fireEvent.click(colour);
+    fireEvent.change(colour, { target: { value: "#112233" } });
+    fireEvent.change(colour, { target: { value: "#445566" } });
+    fireEvent.pointerDown(stage());
+    expect(screen.queryByRole("dialog", { name: "Backdrop" })).not.toBeInTheDocument();
+    await waitFor(() => expect(last(saved)?.backdrop?.fill).toBe("#445566"));
+
+    fireEvent.click(barButton("Undo"));
+    await waitFor(() => expect(last(saved)?.backdrop?.fill).toBe("ocean"));
+    expect(barButton("Undo")).toBeDisabled();
+    expect(within(screen.queryByRole("dialog", { name: "Backdrop" }) ?? (backdropPanel(), screen.getByRole("dialog", { name: "Backdrop" }))).getByRole("button", { name: "Ocean gradient" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("undoes a custom shape colour in one step per visit to the picker", async () => {
+    const box: Shape = { id: "r", type: "rect", color: "#e5484d", strokeWidth: 4, x: 100, y: 100, width: 50, height: 40 };
+    const saved = mockEditor({ version: 1, shapes: [box], crop: null });
+    await ready();
+    select("r");
+    const colour = screen.getByLabelText("Custom colour");
+    for (const picks of [["#111111", "#222222"], ["#333333", "#444444"]]) {
+      fireEvent.click(colour);
+      for (const value of picks) fireEvent.change(colour, { target: { value } });
+    }
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ color: "#444444" }));
+    fireEvent.click(barButton("Undo"));
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ color: "#222222" }));
+    fireEvent.click(barButton("Undo"));
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ color: "#e5484d" }));
+    expect(barButton("Undo")).toBeDisabled();
+  });
+
+  it("keeps a size typed in Resize when you click away, and drops it on Esc", async () => {
+    const saved = mockEditor();
+    await ready();
+    const type = (value: string) => {
+      fireEvent.click(barButton("Resize"));
+      const width = screen.getByRole("spinbutton", { name: "Width" });
+      width.focus();
+      fireEvent.change(width, { target: { value } });
+      return width;
+    };
+    type("200");
+    fireEvent.pointerDown(barButton("Copy"));
+    expect(screen.queryByRole("dialog", { name: "Resize" })).not.toBeInTheDocument();
+    await waitFor(() => expect(last(saved)?.scale).toBe(0.5));
+    fireEvent.click(barButton("Copy"));
+    await waitFor(() => expect(last(flattened.calls)).toMatchObject({ scale: 0.5 }));
+    fireEvent.keyDown(type("100"), { key: "Escape" });
+    fireEvent.click(barButton("Copy"));
+    await waitFor(() => expect(flattened.calls).toHaveLength(2));
+    expect(last(flattened.calls)).toMatchObject({ scale: 0.5 });
+  });
+
+  it("finishes a drag released outside the canvas", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Rectangle"));
+    Object.assign(pointerAt, { x: 100, y: 100 });
+    fireEvent.mouseDown(stage(), { button: 0 });
+    fireEvent.mouseMove(barButton("Copy"), { clientX: 180, clientY: 150 });
+    fireEvent.mouseUp(document.body, { clientX: 200, clientY: 160 });
+    await waitFor(() => expect(last(saved)?.shapes).toEqual([expect.objectContaining({ x: 100, y: 100, width: 80, height: 50 })]));
+    fireEvent.mouseUp(document.body, { clientX: 10, clientY: 10 });
+    expect(shapeIds()).toHaveLength(1);
+  });
+
+  it("answers shortcuts while a slider or the colour picker has the focus, but leaves it its own keys", async () => {
+    const calls: Call[] = [];
+    const box: Shape = { id: "r", type: "rect", color: "#e5484d", strokeWidth: 4, x: 100, y: 100, width: 50, height: 40 };
+    const stepped = steps();
+    const saved = mockEditor({ version: 1, shapes: [box], crop: null }, calls, { steps: stepped });
+    await ready();
+    const colour = screen.getByLabelText("Custom colour");
+    expect(fireEvent.keyDown(colour, { key: "ArrowLeft" })).toBe(true);
+    select("r");
+    expect(fireEvent.keyDown(colour, { key: "ArrowRight" })).toBe(true);
+    expect(fireEvent.keyDown(colour, { key: " " })).toBe(true);
+    await pass(1000);
+    expect(saved).toEqual([]);
+    expect(stepped.stepped).toEqual([]);
+    fireEvent.keyDown(colour, { key: "c", ctrlKey: true });
+    await waitFor(() => expect(calls.map((call) => call.cmd)).toContain("editor_copy"));
+    fireEvent.keyDown(colour, { key: "Delete" });
+    await waitFor(() => expect(last(saved)?.shapes).toEqual([]));
+  });
+
   it("offers gradients, meshes and solids, with a 36pt corner by default", async () => {
     const saved = mockEditor();
     await ready();
