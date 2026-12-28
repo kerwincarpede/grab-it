@@ -203,6 +203,7 @@ Points to preserve:
 - Each download writes its own `.part-<pid>-<n>` file, because two windows can download at once. Cleaning up old parts holds the `ACTIVE_PARTS` lock for the whole walk, so it cannot delete one that has just started.
 - The pinned `tokenizer.json` lacks the `ignore_merges` field that `rten-text` requires. It is filled in in memory; the file on disk must keep matching its checksum.
 - Whisper's times are coarse, and its word times often collapse onto one instant. `place_words` gives every word some time inside its segment, and `fit_to_voice` then shrinks the segment to the voice in it. Voice is judged against about 30 s of the sound around it, so neither a loud knock elsewhere nor steady hiss misleads it. `timedWords` in `captions.ts` repeats the placing for transcripts saved before Rust did it.
+- Whisper names a language for every sound, silence included. `read_windows` therefore starts a second before the first voice, and keeps the language only once a window has given words with voice under them. Later windows then use that language.
 - The result is written to `<name>.transcript.json`, whose format is in [saved data](../standards/saved-data.md). The page reads a saved transcript, even an empty one, in preference to running Whisper again. Editing captions never changes it.
 - Cancelling sets the window's flag, which is checked between tokens, windows and download chunks. Recordings already finished keep their new cues.
 
