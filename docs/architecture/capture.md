@@ -80,11 +80,11 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - `x11_shm` is not used on Wayland, even though XWayland sets `DISPLAY`. It is also skipped on a server without MIT-SHM and on a display that is not local. `ssh -X` cannot pass the file descriptor, and x11rb aborts on that, so `is_local_display` checks for the Unix socket first.
 - The X11 pool remembers that a display has no MIT-SHM, but reconnects once after any other error. `GRAB_IT_DISABLE_X11_SHM` (any value except empty, `0` or `false`) turns the reader off.
 - macOS lists windows and the foreground app in one pass (`screen::desktop`). xcap fetches the whole window list again for each property, which is too slow while the overlay opens. The list leaves out Grab-it's own windows, other window layers, transparent windows, and helpers that draw borders around windows.
-- `MIN_VISIBLE` (16 points) ignores windows that show less than that. AeroSpace parks hidden windows with one corner on the screen.
-- **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by either kind of position. Captured images are in pixels, so an image is larger than its monitor's size in points.
 - On Windows and X11, xcap gives a window's inside, without the title bar and borders that the system or window manager draws. `shown_windows` replaces it with `DWMWA_EXTENDED_FRAME_BOUNDS` on Windows, which leaves out the invisible resize border, and adds `_NET_FRAME_EXTENTS` on X11. `capture_window` covers the same area, because step capture places its marker by pairing the two.
 - X11 windows on other workspaces are normally unmapped, so a window that is not viewable is left out. GNOME, Cinnamon and KDE can keep them mapped, so there the window's desktop is compared too. It is not compared under other window managers: tiling ones show a different desktop on each monitor.
 - X11 positions are always in pixels. xcap divides a monitor's, but not a window's, by the display scale, so `monitor_rect` reads the monitor from RandR when the scale is not 1.
+- `MIN_VISIBLE` (16 points) ignores windows that show less than that. AeroSpace parks hidden windows with one corner on the screen.
+- **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by either kind of position. Captured images are in pixels, so an image is larger than its monitor's size in points.
 - In an `e2e` build, `GRAB_IT_E2E_CAPTURE` names a PNG that stands in for every monitor and window. Windows then skips the frozen screens, which would show the real desktop.
 
 ## Files on disk
@@ -138,7 +138,7 @@ Each monitor has one borderless window showing its own frozen image, so that men
 - `prewarm_later` keeps a hidden overlay for each monitor, made shortly after start-up and after each selection. A page is used once, and labels are never reused, because an old page could answer for the new one.
 - The page listens for `overlay-start` before its first `overlay_info` call, so that a start in between is not missed.
 - `encode_for_page` runs on its own thread. It makes BMP on macOS, where WebKit decodes it natively, and PNG elsewhere, because BMP has not been checked on WebView2 and WebKitGTK.
-- The last region is kept in memory only. It is found again by the monitor's name and size, then by its index and size, and is not offered when it would be clipped.
+- The last region is kept in memory only. It is found again by the monitor's name and size, then by its index and size, and is not offered when it would be clipped. On Windows the name is the model, so `same_monitor` tells identical monitors apart by position, then by index.
 
 ### Showing the windows
 

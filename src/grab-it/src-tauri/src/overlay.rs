@@ -170,21 +170,30 @@ impl LastRegionState {
     }
 }
 
+pub fn same_monitor<'a>(
+    wanted: &MonitorInfo,
+    monitors: &'a [MonitorInfo],
+) -> Option<&'a MonitorInfo> {
+    let alike = || {
+        monitors.iter().filter(|m| {
+            m.name == wanted.name && m.width == wanted.width && m.height == wanted.height
+        })
+    };
+    alike()
+        .find(|m| (m.x, m.y) == (wanted.x, wanted.y))
+        .or_else(|| alike().find(|m| m.index == wanted.index))
+        .or_else(|| alike().next())
+}
+
 pub fn find_monitor<'a>(
     wanted: &MonitorInfo,
     monitors: &'a [MonitorInfo],
 ) -> Option<&'a MonitorInfo> {
-    let same_size = |m: &&MonitorInfo| m.width == wanted.width && m.height == wanted.height;
-    monitors
-        .iter()
-        .filter(same_size)
-        .find(|m| m.name == wanted.name)
-        .or_else(|| {
-            monitors
-                .iter()
-                .filter(same_size)
-                .find(|m| m.index == wanted.index)
+    same_monitor(wanted, monitors).or_else(|| {
+        monitors.iter().find(|m| {
+            m.width == wanted.width && m.height == wanted.height && m.index == wanted.index
         })
+    })
 }
 
 pub fn capture_last_region(
@@ -195,6 +204,12 @@ pub fn capture_last_region(
         .lock()
         .clone()
         .ok_or("Capture a region first, then this captures the same area again.")?;
+    capture_region_now(&last)
+}
+
+fn capture_region_now(
+    region: &LastRegion,
+) -> Result<(RgbaImage, f64, Option<CapturedPointer>), String> {
     let monitors = screen::monitors()?;
     let monitor = find_monitor(&region.monitor, &monitors)
         .ok_or("The monitor the last region was on is no longer connected.")?;
@@ -204,12 +219,6 @@ pub fn capture_last_region(
     let pointer = snapshot.and_then(|snapshot| {
         snapshot.place_on_monitor(monitor, image.dimensions(), Some(region.rect))
     });
-    capture_region_now(&last)
-}
-
-fn capture_region_now(
-    region: &LastRegion,
-) -> Result<(RgbaImage, f64, Option<CapturedPointer>), String> {
     Ok((cropped, monitor.scale_factor, pointer))
 }
 
@@ -1803,6 +1812,21 @@ pub fn overlay_held_elsewhere(window: WebviewWindow, state: State<'_, OverlaySta
 
 #[tauri::command]
 #[specta::specta]
+pub fn overlay_confirm_elsewhere(
+    window: WebviewWindow,
+    state: State<'_, OverlayState>,
+) -> Result<(), String> {
+    match &*state.lock() {
+        Phase::Open(session) if session.frames.contains_key(window.label()) => {}
+        _ => return Err("no capture in progress".into()),
+    }
+    window
+        .emit(CONFIRM_EVENT, ())
+        .map_err(|err| format!("could not confirm on another monitor: {err}"))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn overlay_cancel(app: AppHandle, window: WebviewWindow) {
     let _ = take_session(&app, |s| s.frames.contains_key(window.label()), |_| true);
 }
@@ -1830,21 +1854,6 @@ pub fn overlay_show_toolbar(
         return Err("no capture in progress".into());
     };
     if !session.frames.contains_key(window.label()) {
-#[tauri::command]
-#[specta::specta]
-pub fn overlay_confirm_elsewhere(
-    window: WebviewWindow,
-    state: State<'_, OverlayState>,
-) -> Result<(), String> {
-    match &*state.lock() {
-        Phase::Open(session) if session.frames.contains_key(window.label()) => {}
-        _ => return Err("no capture in progress".into()),
-    }
-    window
-        .emit(CONFIRM_EVENT, ())
-        .map_err(|err| format!("could not confirm on another monitor: {err}"))
-}
-
         return Err("this window is not a capture overlay".into());
     }
     if session.intent != Intent::Capture || session.mode != CaptureMode::Region {
@@ -2110,6 +2119,9 @@ fn finish_session(
                 let scale = frame.monitor.scale_factor;
                 let area = picked.rect;
                 crate::timer_bar::after(&app, delay, move |app| {
+                    if timed_capture_blocked(app) {
+                        return;
+                    }
                     let snapshot = crate::pointer::snapshot();
                     match window_now(id, area, scale) {
                         Ok((image, area, scale)) => actions::finish(
@@ -2119,9 +2131,6 @@ fn finish_session(
                             &foreground,
                             Some(scale),
                             snapshot.and_then(|snapshot| {
-                    if timed_capture_blocked(app) {
-                        return;
-                    }
                                 snapshot.place_in_area(area, image.dimensions())
                             }),
                         ),
@@ -2162,6 +2171,20 @@ fn finish_session(
         }
         Selection::Screen => Err("the selection is empty".into()),
     }
+}
+
+fn window_now(id: u32, area: Rect, scale: f64) -> Result<(RgbaImage, Rect, f64), String> {
+    let windows = screen::desktop().windows;
+    let monitors = screen::monitors()?;
+    let shown = windows.iter().find(|window| window.id == id);
+    let Some((window, monitor)) = shown.and_then(|window| {
+        crate::agent::monitor_for(&monitors, window.rect).map(|monitor| (window, monitor))
+    }) else {
+        return screen::capture_window(id).map(|image| (image, area, scale));
+    };
+    let source = screen::capture_monitor(monitor.index)?;
+    let image = window_image_from(monitor, &source, window)?;
+    Ok((image, window.rect, monitor.scale_factor))
 }
 
 fn window_image_from(
@@ -2230,20 +2253,6 @@ pub fn overlay_bench_log(line: String) {
 fn should_make_opaque(is_macos: bool, bench: Option<&str>) -> bool {
     is_macos
         && !bench
-fn window_now(id: u32, area: Rect, scale: f64) -> Result<(RgbaImage, Rect, f64), String> {
-    let windows = screen::desktop().windows;
-    let monitors = screen::monitors()?;
-    let shown = windows.iter().find(|window| window.id == id);
-    let Some((window, monitor)) = shown.and_then(|window| {
-        crate::agent::monitor_for(&monitors, window.rect).map(|monitor| (window, monitor))
-    }) else {
-        return screen::capture_window(id).map(|image| (image, area, scale));
-    };
-    let source = screen::capture_monitor(monitor.index)?;
-    let image = window_image_from(monitor, &source, window)?;
-    Ok((image, window.rect, monitor.scale_factor))
-}
-
             .is_some_and(|config| has_switch(config, "noopaque") || has_switch(config, "noimage"))
 }
 
@@ -3188,6 +3197,49 @@ mod tests {
     }
 
     #[test]
+    fn a_remembered_region_tells_two_identical_monitors_apart() {
+        let monitor = |index: usize, x: i32| MonitorInfo {
+            index,
+            name: "DELL U2720Q".into(),
+            x,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            scale_factor: 1.5,
+            is_primary: index == 0,
+        };
+        let (left, right) = (monitor(0, 0), monitor(1, 3840));
+        let both = [left.clone(), right.clone()];
+        assert_eq!(find_monitor(&left, &both), Some(&left));
+        assert_eq!(find_monitor(&right, &both), Some(&right));
+        let listed_the_other_way = [monitor(0, 3840), monitor(1, 0)];
+        assert_eq!(
+            find_monitor(&right, &listed_the_other_way).map(|m| m.index),
+            Some(0)
+        );
+        let moved = [monitor(0, 0), monitor(1, -3840)];
+        assert_eq!(find_monitor(&right, &moved).map(|m| m.index), Some(1));
+
+        let last = LastRegion {
+            monitor: right.clone(),
+            rect: Rect {
+                x: 10,
+                y: 10,
+                width: 50,
+                height: 50,
+            },
+        };
+        assert_eq!(
+            last_region_on(Some(&last), &left, &both, (3840, 2160)),
+            None
+        );
+        assert_eq!(
+            last_region_on(Some(&last), &right, &both, (3840, 2160)),
+            Some(last.rect)
+        );
+    }
+
+    #[test]
     fn overlays_are_placed_in_each_display_s_own_points() {
         let one_x = logical_frame(
             PhysicalPosition::new(640, -1080),
@@ -3318,7 +3370,6 @@ mod tests {
         assert_eq!(rows.len(), 4);
         assert_eq!(cpu_summary(&rows, 200), "ws=300.00 gpu=1.25 app=2.00");
     }
-}
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -3391,3 +3442,4 @@ mod tests {
         assert_eq!(image.get_pixel(5, 5).0, [0, 0, 255, 255]);
         assert_eq!(image.get_pixel(30, 30).0, [0, 255, 0, 255], "the menu");
     }
+}

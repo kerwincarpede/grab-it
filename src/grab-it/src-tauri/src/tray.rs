@@ -242,9 +242,28 @@ pub fn monitor_label(monitor: &screen::MonitorInfo) -> String {
     )
 }
 
+static LISTED: Mutex<Vec<screen::MonitorInfo>> = Mutex::new(Vec::new());
+static REFRESHING: Mutex<()> = Mutex::new(());
+
+fn listed() -> MutexGuard<'static, Vec<screen::MonitorInfo>> {
+    LISTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn monitor_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
     let submenu = Submenu::new(app, "Monitor", true)?;
     let monitors = screen::monitors().unwrap_or_default();
+    append_monitors(app, &submenu, &monitors)?;
+    *listed() = monitors;
+    Ok(submenu)
+}
+
+fn append_monitors(
+    app: &AppHandle,
+    submenu: &Submenu,
+    monitors: &[screen::MonitorInfo],
+) -> tauri::Result<()> {
     if monitors.is_empty() {
         let item = MenuItem::with_id(
             app,
@@ -255,7 +274,7 @@ fn monitor_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
         )?;
         submenu.append(&item)?;
     }
-    for monitor in &monitors {
+    for monitor in monitors {
         let item = MenuItem::with_id(
             app,
             format!("{MENU_MONITOR_PREFIX}{}", monitor.index),
@@ -265,7 +284,73 @@ fn monitor_submenu(app: &AppHandle) -> tauri::Result<Submenu> {
         )?;
         submenu.append(&item)?;
     }
-    Ok(submenu)
+    Ok(())
+}
+
+fn refresh_monitors(app: &AppHandle, submenu: &Submenu) {
+    let (app, submenu) = (app.clone(), submenu.clone());
+    std::thread::spawn(move || {
+        let _one_at_a_time = REFRESHING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Ok(monitors) = screen::monitors() else {
+            return;
+        };
+        let before = std::mem::replace(&mut *listed(), monitors.clone());
+        if same_labels(&before, &monitors) {
+            return;
+        }
+        let replaced = submenu.items().and_then(|items| {
+            for _ in items {
+                submenu.remove_at(0)?;
+            }
+            append_monitors(&app, &submenu, &monitors)
+        });
+        if let Err(err) = replaced {
+            eprintln!("Grab-it: could not list the monitors in the tray menu: {err}");
+        }
+    });
+}
+
+fn same_labels(before: &[screen::MonitorInfo], now: &[screen::MonitorInfo]) -> bool {
+    before
+        .iter()
+        .map(monitor_label)
+        .eq(now.iter().map(monitor_label))
+}
+
+const MONITOR_GONE: &str =
+    "That monitor is no longer connected. Open the menu again to choose one.";
+
+fn monitor_named(
+    index: usize,
+    listed: &[screen::MonitorInfo],
+    now: &[screen::MonitorInfo],
+) -> Option<usize> {
+    match listed.get(index) {
+        Some(wanted) => crate::overlay::same_monitor(wanted, now).map(|monitor| monitor.index),
+        None => Some(index),
+    }
+}
+
+fn capture_listed_monitor(app: &AppHandle, index: usize) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let wanted = listed().clone();
+        let now = screen::monitors().unwrap_or_default();
+        match monitor_named(index, &wanted, &now) {
+            Some(index) => actions::start(&app, Action::Monitor(index)),
+            None => actions::report_failure(&app, MONITOR_GONE),
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn follow_monitors(app: &AppHandle, submenu: &Submenu) {
+    let (app, submenu) = (app.clone(), submenu.clone());
+    if let Some(screen) = gtk::gdk::Screen::default() {
+        screen.connect_monitors_changed(move |_| refresh_monitors(&app, &submenu));
+    }
 }
 
 pub fn quit(app: &AppHandle) {
@@ -357,11 +442,16 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
+    #[cfg(target_os = "linux")]
+    follow_monitors(app, &monitors);
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(!CLICK_OPENS_HUB)
-        .on_tray_icon_event(|tray, event| {
+        .on_tray_icon_event(move |tray, event| {
+            if matches!(event, TrayIconEvent::Enter { .. }) {
+                refresh_monitors(tray.app_handle(), &monitors);
+            }
             match event {
                 TrayIconEvent::Enter { .. }
                 | TrayIconEvent::Move { .. }
@@ -434,6 +524,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                     actions::start_after(app, action, delay);
                 } else if id == MENU_STEPS {
                     crate::steps::toggle(app, crate::steps::Trigger::Click);
+                } else if let Some(Action::Monitor(index)) = action_for(id) {
+                    capture_listed_monitor(app, index);
                 } else if let Some(action) = action_for(id) {
                     actions::start(app, action);
                 }
@@ -547,5 +639,31 @@ mod tests {
             is_primary: true,
         };
         assert_eq!(monitor_label(&monitor), "1. DP-1 (2560×1440, primary)");
+    }
+
+    #[test]
+    fn a_monitor_entry_captures_the_display_it_names() {
+        let monitor = |index: usize, name: &str, x: i32| screen::MonitorInfo {
+            index,
+            name: name.into(),
+            x,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_factor: 1.0,
+            is_primary: index == 0,
+        };
+        let listed = [
+            monitor(0, "eDP-1", 0),
+            monitor(1, "DP-1", 1920),
+            monitor(2, "DP-2", 3840),
+        ];
+        let unplugged = [monitor(0, "eDP-1", 0), monitor(1, "DP-2", 1920)];
+        assert_eq!(monitor_named(2, &listed, &unplugged), Some(1));
+        assert_eq!(monitor_named(1, &listed, &unplugged), None);
+        assert_eq!(monitor_named(0, &[], &unplugged), Some(0));
+        assert!(same_labels(&listed, &listed));
+        assert!(!same_labels(&listed, &unplugged));
+        assert!(!same_labels(&unplugged, &listed));
     }
 }
