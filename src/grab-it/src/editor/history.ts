@@ -21,6 +21,10 @@ export function commit<Doc>(history: History<Doc>, doc: Doc): History<Doc> {
   };
 }
 
+export function amend<Doc>(history: History<Doc>, doc: Doc): History<Doc> {
+  return doc === history.present ? history : { ...history, present: doc, future: [] };
+}
+
 export function undo<Doc>(history: History<Doc>): History<Doc> {
   if (history.past.length === 0) return history;
   const previous = history.past[history.past.length - 1];

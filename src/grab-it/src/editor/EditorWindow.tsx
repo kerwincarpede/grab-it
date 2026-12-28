@@ -503,7 +503,7 @@ export default function EditorWindow() {
 
 function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const annotations = useAnnotations();
-  const { doc: storedDoc, commit: commitDoc, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
+  const { doc: storedDoc, commit: commitDoc, preview: previewDoc, settle, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
   const { image: capture, error: imageError } = useCaptureImage(info !== null);
   const doc = useMemo(() => {
     if (!capture) return storedDoc;
@@ -564,7 +564,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const [backdropOpen, setBackdropOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
   const [lookOpen, setLookOpen] = useState(false);
-  const [backdropDraft, setBackdropDraft] = useState<Backdrop | null>(null);
   const [lastBackdrop, setLastBackdrop] = useState<Backdrop | null>(DEFAULT_CHOICES.backdrop);
   const [autoBackdrop, setAutoBackdrop] = useState<Backdrop | null>(null);
   const [presets, setPresets] = useState<SavedBackdrop[] | null>(null);
@@ -621,6 +620,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     [commitDoc],
   );
 
+  const preview = useCallback(
+    (next: Annotations) => {
+      if (next !== docRef.current) previewDoc(next);
+    },
+    [previewDoc],
+  );
   const drawStyle = (drawWith: Tool): Style => ({
     ...style,
     color: drawWith === "highlighter" ? (highlighterColor ?? style.color) : style.color,
@@ -667,7 +672,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const lines = orientEdges(captureEdges, imageSize, { rotation, flipX, flipY });
     return grown ? withCaptureBorders(lines, shownSize) : lines;
   }, [captureEdges, imageSize, shownSize, grown, rotation, flipX, flipY]);
-  const backdrop = backdropDraft ?? doc.backdrop ?? null;
+  const backdrop = doc.backdrop ?? null;
   const captureScale = info?.scaleFactor && info.scaleFactor > 0 ? info.scaleFactor : fallbackScale();
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
   const balance = backdrop?.balance === true;
@@ -1130,10 +1135,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   };
 
   const restyleSelected = useCallback(
-    (next: Partial<Style>) => {
+    (next: Partial<Style>, put = commit) => {
       if (!selected) return;
       const restyled = restyleShape(selected, next);
-      if (restyled !== selected) commit(replaceShape(doc, restyled));
+      if (restyled !== selected) put(replaceShape(doc, restyled));
     },
     [selected, doc, commit],
   );
@@ -1148,9 +1153,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         : style.color;
 
   const changeStyle = useCallback(
-    (next: Partial<Pick<Style, "color" | "fill" | "background" | "textStyle" | "blurMode" | "zoom" | "lens" | "lensLine">>) => {
+    (next: Partial<Pick<Style, "color" | "fill" | "background" | "textStyle" | "blurMode" | "zoom" | "lens" | "lensLine">>, put = commit) => {
       if (editingHighlight) {
-        restyleSelected(next);
+        restyleSelected(next, put);
         return;
       }
       if (next.color !== undefined && optionsFor === "highlighter") {
@@ -1158,11 +1163,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         const rest = { ...next };
         delete rest.color;
         if (Object.keys(rest).length > 0) setStyle((now) => ({ ...now, ...rest }));
-        restyleSelected(next);
+        restyleSelected(next, put);
         return;
       }
       setStyle((now) => ({ ...now, ...next }));
-      restyleSelected(next);
+      restyleSelected(next, put);
     },
     [editingHighlight, optionsFor, restyleSelected],
   );
@@ -1380,7 +1385,13 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const commitBackdrop = (next: Backdrop | null) => {
     setBackdropDraft(null);
     if (next) setLastBackdrop(next);
-    if (!sameBackdrop(doc.backdrop, next)) commit({ ...doc, backdrop: next });
+    if (sameBackdrop(doc.backdrop, next)) settle();
+    else commit({ ...doc, backdrop: next });
+  };
+
+  const previewBackdrop = (next: Backdrop) => {
+    setLastBackdrop(next);
+    preview({ ...doc, backdrop: next });
   };
 
   const showPresets = (next: SavedBackdrop[]) => {
@@ -1949,7 +1960,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               title="Custom colour"
               type="color"
               value={barColor.toLowerCase()}
-              onChange={(event) => changeStyle({ color: event.target.value })}
+              onChange={(event) => changeStyle({ color: event.target.value }, preview)}
+              onClick={settle}
+              onBlur={settle}
             />
             <button
               type="button"
@@ -2233,7 +2246,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
             <BackdropPanel
               backdrop={backdrop}
               start={lastBackdrop}
-              onPreview={setBackdropDraft}
+              onPreview={previewBackdrop}
               onCommit={commitBackdrop}
               onPickImage={chooseBackdropImage}
               presets={presets}

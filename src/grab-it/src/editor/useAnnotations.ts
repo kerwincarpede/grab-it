@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { editorInfo, saveAnnotations, type EditorInfo } from "./api";
-import { canRedo, canUndo, commit, initHistory, redo, undo, type History } from "./history";
+import { amend, canRedo, canUndo, commit, initHistory, redo, undo, type History } from "./history";
 import { emptyAnnotations, type Annotations } from "./model";
 import { parseAnnotations, serializeAnnotations } from "./sidecar";
 
@@ -14,22 +14,33 @@ type Action =
   | { type: "commit"; doc: Annotations }
   | { type: "undo" }
   | { type: "redo" };
+  | { type: "preview"; doc: Annotations }
+  | { type: "settle" }
 
-function reducer(history: History, action: Action): History {
+interface Edits {
+  history: History;
+  previewing: boolean;
+}
+
+function reducer({ history, previewing }: Edits, action: Action): Edits {
   switch (action.type) {
     case "load":
-      return initHistory(action.doc);
+      return { history: initHistory(action.doc), previewing: false };
     case "commit":
-      return commit(history, action.doc);
+      return { history: commit(history, action.doc), previewing: false };
+    case "preview":
+      return { history: previewing ? amend(history, action.doc) : commit(history, action.doc), previewing: true };
+    case "settle":
+      return { history, previewing: false };
     case "undo":
-      return undo(history);
+      return { history: undo(history), previewing: false };
     case "redo":
-      return redo(history);
+      return { history: redo(history), previewing: false };
   }
 }
 
 export function useAnnotations() {
-  const [history, dispatch] = useReducer(reducer, undefined, () => initHistory(emptyAnnotations()));
+  const [{ history }, dispatch] = useReducer(reducer, undefined, () => ({ history: initHistory(emptyAnnotations()), previewing: false }));
   const [info, setInfo] = useState<EditorInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<SaveStatus>("idle");
@@ -150,3 +161,7 @@ export function useAnnotations() {
     thaw,
   };
 }
+  const previewDoc = useCallback((doc: Annotations) => edit({ type: "preview", doc }), [edit]);
+  const settleDoc = useCallback(() => edit({ type: "settle" }), [edit]);
+    preview: previewDoc,
+    settle: settleDoc,

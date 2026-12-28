@@ -67,7 +67,9 @@ Shapes whose stored fields are not obvious:
 ### History and saving
 
 - An undo step is a whole document, and `commit` ignores a document identical by reference. Operations therefore return the same object when nothing changed (`restyleShape`, `withPointer`, `reorderShape`); breaking that adds empty undo steps and needless saves.
-- Drags and sliders preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `cropEdit`, `backdropDraft`) and commit once when released.
+- Drags on the canvas preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `cropEdit`) and commit once when released.
+- The colour pickers and the Backdrop panel's sliders change the document as they go, through `preview`. The first preview adds an undo step and the next ones replace it, until `settle` or any other edit ends the run. A colour picker does not say when it closes, and its panel can go before it loses focus, so an unsaved preview could be lost.
+- A crop is held to the canvas when the document is read (`cropInside`), not when a shape is deleted. Undo of a deleted image therefore gives the whole crop back.
 - `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
 - Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending for the next flush.
 - Closing a Tauri window destroys the webview without unmounting React, so the close request is held until `flush` finishes. Unmounting alone would lose the last edit.
