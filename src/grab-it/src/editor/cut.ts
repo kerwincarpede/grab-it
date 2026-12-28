@@ -1,5 +1,5 @@
 import { elbowRoute, isElbow } from "./arrowStyles";
-import type { Annotations, Cut, CutEdge, PointerEdit, Rect, Shape } from "./model";
+import type { Annotations, CalloutShape, Cut, CutEdge, PointerEdit, Rect, Rotation, Shape, TextShape } from "./model";
 import { calloutBubble } from "./callout";
 import { textSize, type Orientation } from "./orient";
 import { stampBox } from "./stamps";
@@ -151,7 +151,20 @@ export function pointerThroughCuts(pointer: PointerEdit, cuts: Cut[] | undefined
   return (cuts ?? []).reduce(cutPointer, pointer);
 }
 
-function extent(shape: Shape, axis: "x" | "y"): [number, number] {
+const isQuarterTurned = (rotation: Rotation) => rotation === 90 || rotation === 270;
+
+function labelStart(shape: TextShape | CalloutShape, axis: "x" | "y", rotation: Rotation): number {
+  if (!isQuarterTurned(rotation)) return shape[axis];
+  const { width, height } = textSize(shape.text, shape.fontSize);
+  return axis === "x" ? shape.x + (width - height) / 2 : shape.y + (height - width) / 2;
+}
+
+function mapLabel(shape: TextShape | CalloutShape, axis: "x" | "y", map: (value: number) => number, rotation: Rotation): number {
+  const start = labelStart(shape, axis, rotation);
+  return start === shape[axis] ? map(start) : shape[axis] + map(start) - start;
+}
+
+function extent(shape: Shape, axis: "x" | "y", rotation: Rotation): [number, number] {
   const i = axis === "x" ? 0 : 1;
   switch (shape.type) {
     case "arrow":
@@ -171,10 +184,11 @@ function extent(shape: Shape, axis: "x" | "y"): [number, number] {
     }
     case "text": {
       const box = textSize(shape.text, shape.fontSize);
-      return axis === "x" ? [shape.x, shape.x + box.width] : [shape.y, shape.y + box.height];
+      const start = labelStart(shape, axis, rotation);
+      return [start, start + ((axis === "x") !== isQuarterTurned(rotation) ? box.width : box.height)];
     }
     case "callout": {
-      const bubble = calloutBubble(shape);
+      const bubble = calloutBubble(shape, rotation);
       const [low, high] = axis === "x" ? [shape.x + bubble.x, shape.x + bubble.x + bubble.width] : [shape.y + bubble.y, shape.y + bubble.y + bubble.height];
       return [Math.min(low, shape.tail[axis]), Math.max(high, shape.tail[axis])];
     }
@@ -182,7 +196,7 @@ function extent(shape: Shape, axis: "x" | "y"): [number, number] {
       return axis === "x" ? [shape.x - shape.radius, shape.x + shape.radius] : [shape.y - shape.radius, shape.y + shape.radius];
     case "stamp": {
       const box = stampBox(shape);
-      const turn = ((shape.rotation ?? 0) * Math.PI) / 180;
+      const turn = (((shape.rotation ?? 0) - rotation) * Math.PI) / 180;
       const cos = Math.abs(Math.cos(turn));
       const sin = Math.abs(Math.sin(turn));
       const half = (axis === "x" ? box.width * cos + box.height * sin : box.width * sin + box.height * cos) / 2;
@@ -196,7 +210,7 @@ function extent(shape: Shape, axis: "x" | "y"): [number, number] {
   }
 }
 
-function mapShape(shape: Shape, axis: "x" | "y", map: (value: number) => number): Shape {
+function mapShape(shape: Shape, axis: "x" | "y", map: (value: number) => number, rotation: Rotation): Shape {
   const i = axis === "x" ? 0 : 1;
   const pair = (values: [number, number]): [number, number] => (i === 0 ? [map(values[0]), values[1]] : [values[0], map(values[1])]);
   switch (shape.type) {
@@ -215,13 +229,12 @@ function mapShape(shape: Shape, axis: "x" | "y", map: (value: number) => number)
     case "highlighter":
       return { ...shape, points: shape.points.map((value, k) => (k % 2 === i ? map(value) : value)) };
     case "text":
+      return { ...shape, [axis]: mapLabel(shape, axis, map, rotation) };
     case "step":
     case "stamp":
       return axis === "x" ? { ...shape, x: map(shape.x) } : { ...shape, y: map(shape.y) };
     case "callout":
-      return axis === "x"
-        ? { ...shape, x: map(shape.x), tail: { ...shape.tail, x: map(shape.tail.x) } }
-        : { ...shape, y: map(shape.y), tail: { ...shape.tail, y: map(shape.tail.y) } };
+      return { ...shape, [axis]: mapLabel(shape, axis, map, rotation), tail: { ...shape.tail, [axis]: map(shape.tail[axis]) } };
     case "image":
       return axis === "x" ? { ...shape, x: map(shape.x) } : { ...shape, y: map(shape.y) };
     case "magnify": {
@@ -254,13 +267,14 @@ function mapRect(rect: Rect, axis: "x" | "y", map: (value: number) => number): R
 
 export function cutAnnotations(doc: Annotations, cut: Cut): Annotations {
   const map = (value: number) => shiftValue(value, cut);
+  const rotation = doc.rotation ?? 0;
   const shapes = doc.shapes
     .filter((shape) => {
       if (shape.type === "image") return true;
-      const [low, high] = extent(shape, cut.axis);
+      const [low, high] = extent(shape, cut.axis, rotation);
       return !(low >= cut.start && high <= cut.end);
     })
-    .map((shape) => mapShape(shape, cut.axis, map));
+    .map((shape) => mapShape(shape, cut.axis, map, rotation));
   return {
     ...doc,
     shapes,
@@ -278,7 +292,7 @@ export function restoreStrips(doc: Annotations): Annotations {
   let pointer = doc.pointer;
   for (const cut of [...cuts].reverse()) {
     const map = (value: number) => restoreValue(value, cut);
-    shapes = shapes.map((shape) => mapShape(shape, cut.axis, map));
+    shapes = shapes.map((shape) => mapShape(shape, cut.axis, map, doc.rotation ?? 0));
     if (crop) crop = mapRect(crop, cut.axis, map);
     if (pointer) pointer = cut.axis === "x" ? { ...pointer, x: map(pointer.x) } : { ...pointer, y: map(pointer.y) };
   }

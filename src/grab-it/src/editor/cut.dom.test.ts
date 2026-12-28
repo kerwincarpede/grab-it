@@ -16,8 +16,8 @@ import {
   stripBox,
   validCuts,
 } from "./cut";
-import type { Annotations, Cut } from "./model";
-import { IDENTITY } from "./orient";
+import type { Annotations, Cut, Shape } from "./model";
+import { IDENTITY, textSize } from "./orient";
 
 const straight: Cut = { axis: "y", start: 100, end: 160, edge: "straight" };
 const zigzag: Cut = { axis: "y", start: 100, end: 160, edge: "zigzag" };
@@ -99,6 +99,27 @@ describe("cut out", () => {
     expect(cut.shapes[0]).toEqual({ ...stamps.shapes[0], y: 140 });
     expect(cut.shapes[1]).toMatchObject({ x: 50, y: 100, size: 56, rotation: 45 });
     expect(restoreStrips(cut).shapes[0]).toEqual(stamps.shapes[0]);
+  });
+
+  it("takes text on a turned capture as it shows, upright", () => {
+    const label = { type: "text" as const, color: "#e5484d", text: "Ten letters", fontSize: 20 };
+    const { width } = textSize(label.text, label.fontSize);
+    const upright = (id: string, x: number, y: number): Shape => ({ ...label, id, x: x - width / 2 + 10, y: y + width / 2 - 10 });
+    const strip: Cut = { axis: "x", start: 100, end: 160, edge: "straight" };
+    const turned: Annotations = { version: 1, rotation: 90, shapes: [upright("inside", 130, 20), upright("below", 165, 20), upright("above", 70, 20)], crop: null };
+    const cut = cutAnnotations(turned, strip);
+    expect(cut.shapes).toEqual([expect.objectContaining(upright("below", 105, 20)), upright("above", 70, 20)]);
+    expect(restoreStrips(cut).shapes[0]).toEqual(turned.shapes[1]);
+  });
+
+  it("removes an upright key and callout inside the strip on a turned capture", () => {
+    const strip: Cut = { axis: "x", start: 100, end: 160, edge: "straight" };
+    const shapes: Shape[] = [
+      { id: "key", type: "stamp", name: "keycap", label: "Backspace", x: 130, y: 100, size: 100, color: "#1f2328" },
+      { id: "note", type: "callout", color: "#e5484d", x: 70, y: 100, text: "Ten letters", fontSize: 20, tail: { x: 120, y: 200 } },
+    ];
+    expect(cutAnnotations({ version: 1, rotation: 270, shapes, crop: null }, strip).shapes).toEqual([]);
+    expect(cutAnnotations({ version: 1, shapes, crop: null }, strip).shapes).toHaveLength(2);
   });
 
   it("shifts along x for a vertical strip", () => {
