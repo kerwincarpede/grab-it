@@ -122,6 +122,7 @@ import {
   isGrown,
 } from "./model";
 import {
+  cropInside,
   displaySize,
   flip,
   groupTransform,
@@ -499,7 +500,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const doc = useMemo(() => {
     if (!capture || !storedDoc.cuts) return storedDoc;
     const cuts = validCuts(capture, storedDoc.cuts);
-    return cuts.length === storedDoc.cuts.length ? storedDoc : { ...storedDoc, cuts };
+    const crop = storedDoc.crop ? cropInside(storedDoc.crop, canvasBounds(joinedSize(capture, cuts), storedDoc.shapes)) : storedDoc.crop;
+    const cutsFit = cuts.length === (storedDoc.cuts?.length ?? 0);
+    return cutsFit && crop === storedDoc.crop ? storedDoc : { ...storedDoc, ...(cutsFit ? {} : { cuts }), crop };
   }, [capture, storedDoc]);
   const image = useMemo<CaptureImage | null>(() => (capture ? joinedImage(capture, doc.cuts) : null), [capture, doc.cuts]);
   const seeThrough = hasCutGaps(doc.cuts);
