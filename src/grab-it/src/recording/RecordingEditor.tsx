@@ -1358,11 +1358,14 @@ export default function RecordingEditor() {
     }
   };
 
-  const replaceCuesRef = useRef<(cues: Cue[], done: string[], all: boolean) => void>(() => undefined);
+  const replaceCuesRef = useRef<(cues: Cue[], done: string[], all: boolean, before: Cue[]) => boolean>(() => false);
   useEffect(() => {
-    replaceCuesRef.current = (cues: Cue[], done: string[], all: boolean) => {
+    replaceCuesRef.current = (cues, done, all, before) => {
+      const changed = cueTextDraft !== null || JSON.stringify(captions.cues) !== JSON.stringify(before);
+      if (changed && captions.cues.length > 0) return false;
       const kept = all ? [] : captions.cues.filter((cue) => !done.some((source) => cueOnSource(cue, source, own)));
       commitCaptions({ ...captions, cues: [...kept, ...cues] });
+      return true;
     };
   });
   const transcribeCancelledRef = useRef(false);
@@ -1378,6 +1381,7 @@ export default function RecordingEditor() {
     transcribeCancelledRef.current = false;
     setTranscribing({ source: "", stage: "transcribe", done: 0, total: 0 });
     let unlisten: (() => void) | null = null;
+    const before = captions.cues;
     const cues: Cue[] = [];
     const done: string[] = [];
     try {
@@ -1399,12 +1403,16 @@ export default function RecordingEditor() {
         setCaptionsMessage("No sound to transcribe. Double-click the caption row to add captions by hand.");
         return;
       }
-      replaceCuesRef.current(cues, done, true);
+      if (!replaceCuesRef.current(cues, done, true, before)) {
+        setConfirmReplace(true);
+        setCaptionsOpen(true);
+        return;
+      }
       setCaptionsMessage(`Made ${cues.length} caption${cues.length === 1 ? "" : "s"}.`);
     } catch (err) {
-      if (cues.length > 0) replaceCuesRef.current(cues, done, false);
+      const kept = cues.length > 0 && !replaceCuesRef.current(cues, done, false, before);
       const reason = errorText(err);
-      setCaptionsMessage(reason === TRANSCRIBE_CANCELLED ? reason : `Could not transcribe: ${reason}`);
+      setCaptionsMessage(`${reason === TRANSCRIBE_CANCELLED ? reason : `Could not transcribe: ${reason}`}${kept ? ". The captions you changed meanwhile were kept." : ""}`);
     } finally {
       unlisten?.();
       setTranscribing(null);

@@ -3235,6 +3235,46 @@ describe("RecordingEditor", () => {
       expect(savedCaptions(backend)).toEqual({ burnIn: true, cues: [{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there" }] });
     });
 
+    it("asks before replacing captions added while it transcribed, and keeps them when it is cancelled", async () => {
+      holdTranscribe = [OWN, OTHER];
+      const backend = mockBackend({ version: 2, clips: JOINED.clips });
+      render(<RecordingEditor />);
+      await loadSequence();
+      const transcribeFirst = async () => {
+        await press("Transcribe");
+        await waitFor(() => expect(heldTranscribe[OWN]).toBeDefined());
+      };
+      const finish = async (source: string, text: string) => {
+        await waitFor(() => expect(heldTranscribe[source]).toBeDefined());
+        await act(async () => heldTranscribe[source].resolve(said(text, 1500, 3000)));
+      };
+      await press("Captions");
+      await transcribeFirst();
+      const track = screen.getByTestId("caption-track");
+      placeAt(track, 1000, 26);
+      fireEvent.pointerDown(document.body);
+      fireEvent.doubleClick(track, { clientX: 100 });
+      const field = screen.getByRole("textbox", { name: "Caption text" });
+      fireEvent.change(field, { target: { value: "Mine" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      const mine = [{ id: expect.any(String), startMs: 2000, endMs: 4000, text: "Mine" }];
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual(mine));
+      await finish(OWN, "Hello there");
+      await finish(OTHER, "Second take");
+      expect(await screen.findByRole("dialog", { name: "Captions" })).toHaveTextContent("Replace the 1 caption with new ones?");
+      expect(savedCaptions(backend)?.cues).toEqual(mine);
+
+      heldTranscribe = {};
+      await press("Replace captions");
+      fireEvent.change(field, { target: { value: "Mine too" } });
+      await finish(OWN, "Hello there");
+      await waitFor(() => expect(heldTranscribe[OTHER]).toBeDefined());
+      await act(async () => heldTranscribe[OTHER].reject("Transcribing cancelled"));
+      expect(await screen.findByText("Transcribing cancelled. The captions you changed meanwhile were kept.")).toBeInTheDocument();
+      expect(savedCaptions(backend)?.cues).toEqual(mine);
+      expect(field).toHaveValue("Mine too");
+    });
+
     it("says why transcribing failed, replacing only the captions of the recordings it got through", async () => {
       spoken = { [OWN]: said("Hello there", 1500, 3000) };
       holdTranscribe = [OTHER];
