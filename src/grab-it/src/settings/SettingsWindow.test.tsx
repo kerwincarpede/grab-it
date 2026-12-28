@@ -12,6 +12,7 @@ import { testSettings } from "../test/settingsFixture";
 import type { Settings_Serialize } from "../app/bindings";
 import {
   APPEARANCE_CHANGED_EVENT,
+  SETTINGS_CHANGED_EVENT,
   DEFAULT_AI_PREFERENCES,
   DEFAULT_APPEARANCE,
   DEFAULT_RECORDING,
@@ -72,6 +73,8 @@ interface Backend {
   saveLayout: SaveLayout;
   hotkeys: typeof DEFAULT_HOTKEYS;
   hotkeyWarnings: string[];
+  hotkeyProblems: string[];
+  unlockedKey?: string;
   printScreenOn?: boolean;
   picked: string | null;
   setError?: string;
@@ -104,6 +107,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
     picked: "/data/Shots",
     hotkeys: { ...DEFAULT_HOTKEYS },
     hotkeyWarnings: [],
+    hotkeyProblems: [],
     ffmpeg: { state: "ready", path: "/usr/bin/ffmpeg", encoder: "libopenh264" },
     ffmpegAfterRetry: { state: "downloading", downloaded: 0, total: 0 },
     microphones: [],
@@ -290,6 +294,13 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         backend.hotkeys = { ...hotkeys, steps: hotkeys.steps ?? DEFAULT_HOTKEYS.steps, scroll: hotkeys.scroll ?? "" };
         return { settings: settings(), warnings: backend.hotkeyWarnings };
       },
+      hotkey_problems: () => backend.hotkeyProblems,
+      reload_api_key: () => {
+        if (backend.unlockedKey !== undefined) {
+          backend.ai = { ...backend.ai, apiKey: backend.unlockedKey, apiKeyStorage: "keychain" };
+        }
+        return settings();
+      },
       pause_hotkeys: () => undefined,
       resume_hotkeys: () => undefined,
       printscreen_conflict: () => printScreenConflict(),
@@ -354,7 +365,7 @@ describe("SettingsWindow", () => {
     await settle();
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
-      "Grab-it on your Mac",
+      "Grab-it on this computer",
       "When a capture is done",
       "Toolbar",
       "New captures",
@@ -507,7 +518,6 @@ describe("SettingsWindow", () => {
     const preferences = {
       afterCapture: "editor",
       copyToClipboard: true,
-      ai: DEFAULT_AI_PREFERENCES,
       regionToolbar: false,
       toolbarTick: false,
     };
@@ -654,6 +664,46 @@ describe("SettingsWindow hotkeys", () => {
     expect(field("Window")).toHaveValue("PrintScreen");
   });
 
+  it("clears the Scrolling capture hotkey with Backspace or the Clear button", async () => {
+    const backend = await openPage("hotkeys", { hotkeys: { ...DEFAULT_HOTKEYS, scroll: "Ctrl+Alt+S" } });
+    await user.click(field("Scrolling capture"));
+    await user.keyboard("[Backspace]");
+    expect(field("Scrolling capture")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Clear the Scrolling capture hotkey" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Revert" }));
+    await user.click(screen.getByRole("button", { name: "Clear the Scrolling capture hotkey" }));
+    await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
+    await waitFor(() => expect(backend.hotkeys.scroll).toBe(""));
+  });
+
+  it("refuses keys people type with, and says why until good ones are pressed", async () => {
+    await openPage("hotkeys");
+    await user.click(field("Region"));
+    for (const key of ["[KeyS]", "{Shift>}[KeyS]{/Shift}", "[Enter]", "[Space]", "[Backspace]"]) {
+      await user.keyboard(key);
+      expect(field("Region")).toHaveValue("PrintScreen");
+      expect(screen.getByRole("alert")).toHaveTextContent("would stop working in every other app. Add Ctrl, Alt or Super");
+    }
+    await user.keyboard("{Control>}[KeyS]{/Control}");
+    expect(field("Region")).toHaveValue("Ctrl+S");
+    expect(screen.getByRole("alert")).toBeEmptyDOMElement();
+  });
+
+  it("shows a hotkey that failed at start, and Save hotkeys tries it again", async () => {
+    const taken = "Region hotkey `PrintScreen` could not be registered: taken";
+    const backend = await openPage("hotkeys", { hotkeyProblems: [taken] });
+    const problems = await screen.findByRole("status", { name: "Hotkeys that are not working" });
+    expect(problems).toHaveTextContent(taken);
+    const save = screen.getByRole("button", { name: "Save hotkeys" });
+    expect(save).toBeEnabled();
+    backend.hotkeyProblems = [];
+    await user.click(save);
+    await waitFor(() => expect(problems).not.toBeInTheDocument());
+    expect(payloadsOf(backend, "set_hotkeys")).toEqual([{ hotkeys: DEFAULT_HOTKEYS }]);
+    expect(save).toBeDisabled();
+  });
+
   it("records PrintScreen from key up, as Windows sends no key down for it", async () => {
     await openPage("hotkeys", { hotkeys: { ...DEFAULT_HOTKEYS, region: "F9" } });
     fireEvent.keyUp(field("Region"), { key: "PrintScreen", code: "PrintScreen" });
@@ -688,9 +738,17 @@ describe("SettingsWindow hotkeys", () => {
     expect(payloadsOf(backend, "printscreen_conflict")).toHaveLength(2);
   });
 
+  it("drops the PrintScreen notice when you come back from Windows Settings", async () => {
+    const backend = await openPage("hotkeys", { printScreenOn: true });
+    const notice = await screen.findByRole("region", { name: "PrintScreen also opens Windows' screen capture" });
+    backend.printScreenOn = false;
+    fireEvent.focus(window);
+    await waitFor(() => expect(notice).not.toBeInTheDocument());
+  });
+
   it("pauses the global hotkeys while a hotkey field has focus", async () => {
     const backend = await openPage("hotkeys");
-    const pauses = () => commands(backend).filter((cmd) => cmd.endsWith("_hotkeys"));
+    const pauses = () => commands(backend).filter((cmd) => cmd.endsWith("e_hotkeys"));
     await user.click(field("Region"));
     expect(pauses()).toEqual(["pause_hotkeys"]);
 
@@ -942,8 +1000,30 @@ describe("SettingsWindow AI descriptions", () => {
     expect(backend.ai.apiKey).toBeNull();
   });
 
+  it("reads a key again that a locked keychain kept back, without losing other edits", async () => {
+    const backend = await openPage("ai", { ai: { ...ENDPOINT, apiKeyStorage: "locked" } });
+    const key = screen.getByLabelText("API key");
+    await waitFor(() => expect(commands(backend)).toContain("reload_api_key"));
+    expect(key).toHaveValue("");
+    await user.type(screen.getByLabelText("Model"), "-new");
+
+    backend.ai = { ...backend.ai, apiKey: "sk-1", apiKeyStorage: "keychain" };
+    await emit(SETTINGS_CHANGED_EVENT);
+    await waitFor(() => expect(key).toHaveValue("sk-1"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(backend.ai.model).toBe(`${ENDPOINT.model}-new`));
+    expect(backend.ai.apiKey).toBe("sk-1");
+  });
+
+  it("asks for the key again as the AI page opens", async () => {
+    await openPage("ai", { ai: { ...ENDPOINT, apiKeyStorage: "locked" }, unlockedKey: "sk-2" });
+    await waitFor(() => expect(screen.getByLabelText("API key")).toHaveValue("sk-2"));
+    expect(screen.getByTestId("ai-api-key-hint")).toHaveTextContent("kept in your system keychain");
+  });
+
   it.each([
     ["the system keychain", "keychain", "kept in your system keychain, not in Grab-it's settings file"],
+    ["a locked keychain", "locked", "could not open your system keychain, so a key saved in it is missing here"],
     ["the settings file", "settingsFile", "no keychain Grab-it can use, so it is kept in plain text in Grab-it's settings file"],
   ] as const)("says the key is kept in %s", async (_, apiKeyStorage, text) => {
     await openPage("ai", { ai: { ...DEFAULT_AI_PREFERENCES, apiKeyStorage } });
@@ -1129,6 +1209,23 @@ describe("SettingsWindow appearance", () => {
     expect(screen.getByLabelText("Bottom left")).toBeChecked();
   });
 
+  it("keeps a text size that was reset after a drag", async () => {
+    const backend = await openPage("appearance", { appearance: SAVED });
+    const slider = screen.getByRole("slider", { name: "Grab-it window" });
+    fireEvent.change(slider, { target: { value: "125" } });
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(backend.appearance?.textScale).toBe(125));
+    await waitFor(() => expect(slider).toBeEnabled());
+
+    backend.appearance = SAVED;
+    await emit(APPEARANCE_CHANGED_EVENT, SAVED);
+    await waitFor(() => expect(slider).toHaveValue("110"));
+    fireEvent.keyUp(slider, { key: "Tab" });
+    fireEvent.blur(slider);
+    expect(slider).toHaveValue("110");
+    expect(payloadsOf(backend, "set_appearance")).toHaveLength(1);
+  });
+
   it("moves the slider when a keyboard shortcut changes the text size", async () => {
     await openPage("appearance", { appearance: SAVED });
     expect(screen.getByText(/Ctrl\+\+, Ctrl\+− and Ctrl\+0 change it too/)).toBeInTheDocument();
@@ -1144,6 +1241,17 @@ describe("SettingsWindow recording", () => {
 
   const audio = () => screen.getByLabelText("Audio");
   const microphone = () => screen.queryByLabelText("Microphone");
+
+  it("keeps choices made on the capture toolbar while the page is open", async () => {
+    const backend = await openPage("recording");
+    backend.recording = { ...DEFAULT_RECORDING, audio: "microphone", countdown: 10 };
+    await emit(SETTINGS_CHANGED_EVENT);
+    await waitFor(() => expect(audio()).toHaveValue("microphone"));
+    await user.click(screen.getByRole("switch", { name: /Show clicks/ }));
+    await waitFor(() =>
+      expect(backend.recording).toEqual({ ...DEFAULT_RECORDING, audio: "microphone", countdown: 10, showClicks: true }),
+    );
+  });
 
   it("records MP4 at high quality and 30 fps with the cursor by default, and saves each change at once", async () => {
     const backend = await openPage("recording");

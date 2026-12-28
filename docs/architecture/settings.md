@@ -11,6 +11,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `settings.rs` | `Settings`, its defaults, lenient loading, saving, `SettingsStore` and its setters |
 | `commands.rs` | The settings commands, and what each applies at once (zoom, Dock icon, hotkeys, rescans) |
 | `keychain.rs` | The AI endpoint's key in the system's credential store |
+| `autostart.rs` | Start at sign-in: the switch, and repairing an entry whose app has moved |
 | `hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
 | `printscreen.rs`, `app/PrintScreenNotice.tsx` | The clash with Snipping Tool on Windows |
 | `permissions.rs`, `welcome/PermissionsPage.tsx` | The macOS permissions |
@@ -58,17 +59,23 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 - The key is in the system's credential store. It stays in `settings.json` only when no store works, and moves to the store at the next start that finds one. A key in the file wins over one already in the store.
 - The key belongs to its endpoint. The account name holds a hash of the address, so that a new endpoint cannot read the old one's key.
 - A new key goes into the unused one of two slots, and `aiKeySlot` in `settings.json` says which is current. The rename of the file therefore changes the endpoint and the key together, and a failed save leaves the old pair working.
+- A keychain can be locked, or not running yet, when Grab-it starts. `load_api_key` then notes `key_missed_at` rather than taking the key as gone. The AI page reads it again with `reload_api_key`, and so does an AI job for an endpoint, at most once in five minutes so that a refused unlock prompt does not return at once. The read happens outside the settings lock, because the system may show a prompt.
+- Every failure counts as locked on macOS, which always has a keychain. The Linux and Windows stores say so themselves (`NoStorageAccess`).
+- A page sends `ai` to `set_preferences` only when an AI setting changes. Otherwise one that loaded before the key was read would clear it.
 - Clearing the key deletes it from the store first. If the store refuses, the save fails, rather than claim a key is gone that is not.
 - Tests use `MemoryKeyStore`. Never touch the real store in a test.
 
 ## Hotkeys
 
 - `Hotkeys::validated` refuses an invalid, repeated or empty shortcut. Only scrolling capture may be empty, which is its default.
+- A global shortcut takes its keys from every app, so a new one needs `Ctrl`, `Alt` or `Super`/`⌘`, unless it is PrintScreen or a function key. `refuse_new_typing_keys` looks only at shortcuts that changed, so an old one saved without a modifier keeps working and does not block other changes.
+- Earlier versions saved Backspace or Delete when someone tried to clear a field. `without_erase_keys` puts those back to the default when the file is read, unless another shortcut already uses it.
 - `apply` unregisters everything, then registers each shortcut on its own, so one that another app holds gives a warning and does not cost the others. `effective_hotkeys` and `effective-hotkeys-changed` report only those that were registered, and the tray and overlay show those.
+- `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page shows them, and **Save hotkeys** then works without a change, to try again.
 - While a shortcut field has focus, all shortcuts are unregistered, because the system would swallow the keys the user wants to record. They come back when focus leaves the fields, and also when the main window is destroyed, which sends no blur.
 - `acceleratorFromEvent` uses the physical key (`code`), so a shortcut does not depend on the keyboard layout.
 - WebView2 sends no `keydown` for PrintScreen. The field takes it from `keyup`, unless it saw a `keydown` for the same press.
-- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A change is offered only after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them.
+- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A change is offered only after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them. The portal wants xkb key names, such as `comma` and `Page_Up`, which `keysym` supplies.
 - The global `Esc` that scrolling capture holds is in [capture.md](capture.md#scrolling-capture).
 
 ### PrintScreen on Windows
@@ -76,12 +83,16 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 Windows 11 opens Snipping Tool on PrintScreen by default, which takes the key from Grab-it.
 
 - `printscreen_conflict` reads `PrintScreenKeyForSnippingEnabled` under `HKCU\Control Panel\Keyboard`. A missing value means on from build 22000 and off before it. Only a bare PrintScreen clashes; combinations never do.
-- The hotkeys pages ask when they open and after a change. Nothing polls.
+- The hotkeys pages ask when they open, after a change and when the window gets focus again, as it does on coming back from Windows Settings. Nothing polls.
 - **Change the value only when the user clicks the button.** `printscreen_fix` sets it to 0 and broadcasts `WM_SETTINGCHANGE`, waiting at most 2 s for each window, so that a hung app does not hold up the page.
 
 ## Start at sign-in
 
 The system keeps this as a launch agent on macOS, a registry entry on Windows and an autostart file on Linux. Grab-it asks the system each time and stores nothing, because the user can change it there. The switch is hidden when the answer is unknown.
+
+- On Linux, `autostart.rs` writes the file itself. The autostart plugin leaves the path unquoted, so the desktop cut an AppImage's path at the first space.
+- `repair` runs at start and points the entry at this copy when the file it names is gone, on Linux and macOS. It changes nothing when that file still exists, so a second copy does not take over. Debug builds skip it, and so does a Mac app that macOS runs from a temporary place (`AppTranslocation`).
+- On Linux the switch is on only if the entry names something that exists and the desktop has not turned it off.
 
 ## macOS permissions
 
@@ -108,6 +119,7 @@ Welcome also opens on the first run, because a tray app otherwise shows nothing 
 - A dialog over Settings handles Escape and Tab itself, so that Escape closes only the top one.
 - `textScale` (85 to 130, default 110) zooms the whole main window and `hubScale` the hub. The slider saves when it is released, because zooming moves the slider under the pointer. `apply_zoom` animates, and a newer change replaces a running one.
 - `appearance-changed` tells an open Settings page about a size changed with the keyboard.
+- `settings-changed` tells an open Settings page to read everything again. `set_recording` sends it, because the capture toolbar saves the same settings, and so does a key read late.
 - `popupSeconds` is at most 60, and 0 keeps the Quick Access card until it is closed.
 - `showInDock` switches the activation policy. The policy is also set first at start-up, before any window exists.
 

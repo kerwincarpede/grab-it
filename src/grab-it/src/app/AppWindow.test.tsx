@@ -90,6 +90,7 @@ describe("AppWindow", () => {
     expect(scroll).toContainElement(screen.getByRole("button", { name: "rust" }));
     expect(scroll).not.toContainElement(screen.getByRole("button", { name: "All captures" }));
     expect(scroll).not.toContainElement(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("button", { name: "Settings" })).toHaveTextContent("Ctrl+,");
   });
 
   it("lists the apps captures came from and filters by one", async () => {

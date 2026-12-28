@@ -23,7 +23,7 @@ The image editor, Library and guide share the last folder you chose for export. 
 
 **Export…** asks where to save, suggesting the capture's own name followed by `annotated`, such as `2026-11-15 14-05-09 annotated.png`.
 
-Pick a format in the dialog, or end the file name with its ending:
+Pick a format in the dialog, or end the file name with its ending. On a Mac, the dialog has no list of formats, so type the ending:
 
 | Format | Ending | Good for | Transparency |
 | --- | --- | --- | --- |
@@ -35,7 +35,9 @@ Pick a format in the dialog, or end the file name with its ending:
 | **BMP** | `.bmp` | Older Windows tools | White |
 | **PDF** | `.pdf` | Forms and printing: one page the size of the image | White |
 
-Where a format has no transparency, see-through parts come out white. A name without one of these endings is saved as PNG.
+Where a format has no transparency, see-through parts come out white. A name without one of these endings gets the format picked in the dialog, or PNG. If a file with the finished name already exists, Grab-it asks before replacing it.
+
+A WebP image can be at most 16,384 pixels wide or tall. Save a longer scrolling capture in another format, such as PNG.
 
 ## Pin
 

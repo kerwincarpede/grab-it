@@ -132,9 +132,11 @@ Settings from an earlier version are kept: a provider you had on stays on, with 
 
 ## Hotkeys
 
-**Capture hotkeys** lists **Capture & record…**, **Region**, **Window**, **Screen**, **Capture text**, **Pick a colour**, **Open library** and **Step capture**. Click a field and press the new keys; `Tab` moves to the next field as usual. While a field has focus your hotkeys are paused, so pressing one records it instead of taking a capture.
+**Capture hotkeys** lists **Capture & record…**, **Region**, **Window**, **Screen**, **Capture text**, **Pick a colour**, **Open library**, **Step capture** and **Scrolling capture**. Click a field and press the new keys; `Tab` moves to the next field as usual. While a field has focus your hotkeys are paused, so pressing one records it instead of taking a capture.
 
-Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. If another app already holds a hotkey, Settings says which one couldn't be registered; the tray menu always works.
+Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen` or a function key. **Scrolling capture** can have none: press `Backspace` in its field, or **Clear**.
+
+If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works.
 
 The defaults for each system are in [Keyboard shortcuts](/grab-it/reference/keyboard-shortcuts/).
 

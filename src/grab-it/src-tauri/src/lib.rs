@@ -4,6 +4,7 @@ mod ai;
 mod ai_cli;
 mod annotate;
 mod audio;
+mod autostart;
 mod capture;
 mod cli;
 mod clipboard_sound;
@@ -49,6 +50,7 @@ mod record_frame;
 mod recording_editor;
 mod recording_suggest;
 mod rt;
+mod save_dialog;
 mod screen;
 mod screencapturekit;
 mod scroll;
@@ -255,6 +257,7 @@ pub fn run() {
                 handle.plugin(hotkeys::plugin())?;
             }
             hotkeys::start(handle, &hotkeys);
+            autostart::repair(handle);
             ocr::start(handle, ocr::models_dir(&app.path().resource_dir()?));
             ocr::remove_downloaded_models(&data_dir);
             app.manage(faces::FaceState::new(faces::models_dir(
@@ -390,6 +393,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             commands::set_appearance,
             commands::step_text_size,
             commands::set_recording,
+            commands::reload_api_key,
             commands::set_retention,
             commands::set_last_export_folder,
             commands::remember_scroll_by_hand,
@@ -399,12 +403,14 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             agent::install_agent_skill,
             hub::hub_capture,
             hotkeys::effective_hotkeys,
+            hotkeys::hotkey_problems,
             hub::hub_monitors,
             hub::hub_open,
             hub::hub_check_updates,
             hub::hub_quit,
             hub::hub_hide,
             hub::hub_activity,
+            save_dialog::choose_export_file,
             quick::quick_info,
             quick::quick_action,
             quick::quick_drag,

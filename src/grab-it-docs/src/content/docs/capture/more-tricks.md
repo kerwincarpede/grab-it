@@ -22,7 +22,7 @@ Click the Grab-it icon in the menu bar or tray for every capture. On Windows and
 | **Pick a colour** | Copies a pixel's colour; see [Pick a colour](/grab-it/capture/colour/) |
 | **Record** | Records a video or GIF; see [Recording](/grab-it/recording/) |
 | **Unlock pinned captures** | Makes locked pins clickable again (see below) |
-| **Show last capture** | Brings the Quick Access card back |
+| **Show last capture** | Brings the Quick Access card back. Starting a capture hides it, so that it stays out of the picture |
 | **Open Grab-it…** | Opens the [Library](/grab-it/library/) |
 | **Send feedback** | **Report a problem…** or **Suggest an idea…** opens a GitHub issue form with your Grab-it version and system filled in; see [Still stuck?](/grab-it/reference/troubleshooting/#still-stuck) |
 | **Settings…**, **Shortcuts and tips…**, **Check for updates…**, **Quit Grab-it** | What they say |

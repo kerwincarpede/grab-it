@@ -8,7 +8,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use crate::rt::AppHandle;
 use crate::{
     ai::{self, AiError},
-    capture::{self, CaptureMode, CapturedPointer, Foreground, SavedCapture},
+    capture::{self, CaptureMeta, CaptureMode, CapturedPointer, Foreground, SavedCapture},
     codes::{self, Code},
     commands::{SettingsState, lock},
     file_clipboard,
@@ -180,6 +180,9 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 }
                 return;
             }
+            let hiding = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || quick::hide_for_capture(&hiding))
+                .await;
             match crate::portal::screenshot(mode).await {
                 Ok(Some(image)) if action == Action::Text => {
                     std::thread::spawn(move || finish_text(&app, &image));
@@ -225,6 +228,7 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
+        quick::hide_for_capture(&app);
         if released {
             std::thread::sleep(overlay::OFF_SCREEN_WAIT);
         }
@@ -335,7 +339,18 @@ pub fn finish(
         scale_factor,
         pointer,
     };
-    match save(app, shot, preferences.copy_to_clipboard, show_pointer) {
+    let destination = SaveDestination::current(app);
+    let saved = save(
+        &destination,
+        shot,
+        preferences.copy_to_clipboard,
+        show_pointer,
+        |saved, meta, bytes| {
+            crate::library::record_capture_image(app, &saved.path, image, meta, bytes);
+        },
+        |image, png| file_clipboard::copy_image_with_png(app, image, png),
+    );
+    match saved {
         Ok((saved, copied)) => {
             let _ = app.emit(CAPTURE_SAVED_EVENT, &saved);
             let item = QuickItem::capture(&saved.path, image.dimensions(), copied);
@@ -365,12 +380,13 @@ struct Capture<'a> {
 }
 
 fn save(
-    app: &AppHandle,
+    destination: &SaveDestination,
     shot: Capture<'_>,
     copy: bool,
     show_pointer: bool,
+    record: impl FnOnce(&SavedCapture, &CaptureMeta, u64),
+    write_clipboard: impl FnOnce(&RgbaImage, Option<Vec<u8>>) -> Result<(), String>,
 ) -> Result<(SavedCapture, bool), String> {
-    let destination = SaveDestination::current(app);
     let Capture {
         image,
         mode,
@@ -379,29 +395,39 @@ fn save(
         pointer,
     } = shot;
     let clip_pointer = pointer.clone().filter(|_| show_pointer);
-    let (saved, meta, png_bytes) = capture::save_capture_encoded(
-        &destination,
+    let copy_with = |png: Option<Vec<u8>>| match &clip_pointer {
+        Some(pointer) => write_clipboard(&pointer::with_pointer(image, pointer), None),
+        None => write_clipboard(image, png),
+    };
+    let encoded = capture::save_capture_encoded(
+        destination,
         image,
         mode,
         foreground,
         scale_factor,
         pointer,
         Local::now(),
-    )
-    .map_err(|err| err.to_string())?;
-    crate::library::record_capture_image(app, &saved.path, image, &meta, png_bytes.len() as u64);
+    );
+    let (saved, meta, png_bytes) = match encoded {
+        Ok(encoded) => encoded,
+        Err(err) => {
+            return Err(match copy_with(None) {
+                Ok(()) => format!(
+                    "The capture could not be saved, so it is only on your clipboard. Paste it somewhere to keep it. ({err})"
+                ),
+                Err(clipboard) => {
+                    format!(
+                        "The capture could not be saved ({err}) or copied to the clipboard ({clipboard})."
+                    )
+                }
+            });
+        }
+    };
+    record(&saved, &meta, png_bytes.len() as u64);
     if !copy {
         return Ok((saved, false));
     }
-    let drawn;
-    let (image, pre_encoded_png) = match &clip_pointer {
-        Some(pointer) => {
-            drawn = crate::pointer::with_pointer(image, pointer);
-            (&drawn, None)
-        }
-        None => (image, Some(png_bytes)),
-    };
-    let copied = match crate::file_clipboard::copy_image_with_png(app, image, pre_encoded_png) {
+    let copied = match copy_with(Some(png_bytes)) {
         Ok(()) => true,
         Err(err) => {
             eprintln!("Grab-it: saved, but {err}");
@@ -671,6 +697,62 @@ mod tests {
     fn all_in_one_starts_as_a_region_capture() {
         assert_eq!(Action::AllInOne.mode(), CaptureMode::Region);
         assert_eq!(Action::AllInOne.intent(), Intent::Capture);
+    }
+
+    fn save_in(
+        folder: &std::path::Path,
+        copy: bool,
+        clipboard: Result<(), String>,
+    ) -> (Result<(SavedCapture, bool), String>, Option<RgbaImage>) {
+        let image = RgbaImage::from_pixel(3, 2, image::Rgba([9, 8, 7, 255]));
+        let mut copied = None;
+        let saved = save(
+            &SaveDestination::flat(folder),
+            Capture {
+                image: &image,
+                mode: CaptureMode::Region,
+                foreground: &Foreground::default(),
+                scale_factor: None,
+                pointer: None,
+            },
+            copy,
+            false,
+            |_, _, _| {},
+            |image, _| {
+                copied = Some(image.clone());
+                clipboard
+            },
+        );
+        (saved, copied)
+    }
+
+    #[test]
+    fn a_capture_that_cannot_be_saved_goes_to_the_clipboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("unplugged");
+        std::fs::write(&blocked, b"not a folder").unwrap();
+        for copy in [true, false] {
+            let (saved, copied) = save_in(&blocked, copy, Ok(()));
+            assert!(saved.unwrap_err().contains("only on your clipboard"));
+            assert_eq!(copied.map(|image| image.dimensions()), Some((3, 2)));
+        }
+        let (saved, _) = save_in(&blocked, true, Err("could not copy it".into()));
+        let message = saved.unwrap_err();
+        assert!(message.contains("could not be saved ("), "{message}");
+        assert!(message.contains("could not copy it"), "{message}");
+    }
+
+    #[test]
+    fn a_saved_capture_is_copied_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (saved, copied) = save_in(dir.path(), false, Ok(()));
+        assert!(!saved.unwrap().1);
+        assert!(copied.is_none());
+        let (saved, copied) = save_in(dir.path(), true, Ok(()));
+        assert!(saved.unwrap().1);
+        assert!(copied.is_some());
+        let (saved, _) = save_in(dir.path(), true, Err("busy".into()));
+        assert!(!saved.unwrap().1);
     }
 
     fn tidied(text: &str, format: &str) -> Result<Tidied, AiError> {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import PrintScreenNotice from "../app/PrintScreenNotice";
-import { acceleratorFromEvent, isMacPlatform } from "./accelerator";
-import { pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
+import { acceleratorFromEvent, isMacPlatform, worksEverywhere } from "./accelerator";
+import { hotkeyProblems, pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
 
 const FIELDS: { key: keyof Hotkeys; label: string }[] = [
   { key: "allInOne", label: "Capture & record…" },
@@ -15,6 +15,8 @@ const FIELDS: { key: keyof Hotkeys; label: string }[] = [
   { key: "scroll", label: "Scrolling capture" },
 ];
 
+const MAY_BE_EMPTY: ReadonlySet<keyof Hotkeys> = new Set(["scroll"]);
+
 interface HotkeysSectionProps {
   saved: Hotkeys;
   disabled: boolean;
@@ -25,10 +27,26 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
   const [draft, setDraft] = useState<Hotkeys | null>(null);
   const [busy, setBusy] = useState(false);
   const [saves, setSaves] = useState(0);
+  const [resumes, setResumes] = useState(0);
+  const [refused, setRefused] = useState<{ field: keyof Hotkeys; keys: string } | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
   const current = draft ?? saved;
   const changed = FIELDS.some(({ key }) => current[key] !== saved[key]);
   const paused = useRef(false);
   const printScreenDown = useRef<keyof Hotkeys | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    hotkeyProblems()
+      .then((found) => {
+        if (!cancelled && Array.isArray(found)) setProblems(found);
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [saves, resumes]);
 
   useEffect(
     () => () => {
@@ -51,7 +69,9 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
     if (next instanceof HTMLElement && next.dataset.hotkeyField !== undefined) return;
     if (!paused.current) return;
     paused.current = false;
-    void resumeHotkeys().catch(() => undefined);
+    void resumeHotkeys()
+      .then(() => setResumes((count) => count + 1))
+      .catch(() => undefined);
   }
 
   function clearPrintScreenDown() {
@@ -61,7 +81,16 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
   function apply(field: keyof Hotkeys, event: KeyboardEvent<HTMLInputElement>) {
     event.preventDefault();
     const accelerator = acceleratorFromEvent(event, isMacPlatform());
-    if (accelerator) setDraft({ ...current, [field]: accelerator });
+    if (!accelerator) return;
+    const erases = accelerator === "Backspace" || accelerator === "Delete";
+    if (erases && MAY_BE_EMPTY.has(field)) return change(field, "");
+    if (!worksEverywhere(accelerator)) return setRefused({ field, keys: accelerator });
+    change(field, accelerator);
+  }
+
+  function change(field: keyof Hotkeys, accelerator: string) {
+    setRefused(null);
+    setDraft({ ...current, [field]: accelerator });
   }
 
   function record(field: keyof Hotkeys) {
@@ -93,6 +122,7 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
       const update = await onSave(current);
       if (update) {
         setDraft(null);
+        setRefused(null);
         setSaves((count) => count + 1);
       }
     } finally {
@@ -100,18 +130,40 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
     }
   }
 
+  const modifiers = isMacPlatform() ? "⌘, ⌥ or ⌃" : "Ctrl, Alt or Super";
+
   return (
     <section className="hotkeys" aria-labelledby="hotkeys-heading">
       <h2 className="group-heading" id="hotkeys-heading">
         Capture hotkeys
       </h2>
       <PrintScreenNotice recheck={saves} hotkeysPlace="below" />
+      {problems.length > 0 && (
+        <div className="hotkey-problems" role="status" aria-label="Hotkeys that are not working">
+          {problems.map((problem) => (
+            <p className="status-error" key={problem}>
+              {problem}
+            </p>
+          ))}
+        </div>
+      )}
       <div className="group">
         {FIELDS.map(({ key, label }) => (
           <div className="row hotkey-row" key={key}>
             <label className="row-title" htmlFor={`hotkey-${key}`}>
               {label}
             </label>
+            {MAY_BE_EMPTY.has(key) && current[key] !== "" && (
+              <button
+                type="button"
+                className="pill"
+                aria-label={`Clear the ${label} hotkey`}
+                disabled={disabled}
+                onClick={() => change(key, "")}
+              >
+                Clear
+              </button>
+            )}
             <input
               id={`hotkey-${key}`}
               type="text"
@@ -124,6 +176,7 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
               onFocus={pause}
               onBlur={(event) => {
                 clearPrintScreenDown();
+                setRefused(null);
                 resume(event);
               }}
               disabled={disabled}
@@ -132,14 +185,20 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
           </div>
         ))}
         <div className="row">
-          <span className="row-hint" id="hotkeys-hint">
-            Click a field and press the new keys.
+          <span className="row-text">
+            <span className="row-hint" id="hotkeys-hint">
+              Click a field and press the new keys. Each needs {modifiers}, except PrintScreen and F1 to F24.
+            </span>
+            <span className="status-error" role="alert">
+              {refused &&
+                `${refused.keys} would stop working in every other app. Add ${modifiers} to it.`}
+            </span>
           </span>
           <span className="row-control">
-            <button type="button" className="pill" onClick={() => setDraft(null)} disabled={busy || !changed}>
+            <button type="button" className="pill" onClick={() => { setDraft(null); setRefused(null); }} disabled={busy || !changed}>
               Revert
             </button>
-            <button type="button" className="pill is-primary" onClick={save} disabled={disabled || busy || !changed}>
+            <button type="button" className="pill is-primary" onClick={save} disabled={disabled || busy || (!changed && problems.length === 0)}>
               Save hotkeys
             </button>
           </span>

@@ -1,11 +1,16 @@
 import { dirname, join } from "@tauri-apps/api/path";
-import { save, type SaveDialogOptions } from "@tauri-apps/plugin-dialog";
 import { getSettings, setLastExportFolder } from "../settings/api";
+import { commands } from "./bindings";
 
-export async function chooseExportFile(name: string, options: Omit<SaveDialogOptions, "defaultPath">): Promise<string | null> {
+export interface ExportDialogOptions {
+  title?: string;
+  filters?: { name: string; extensions: string[] }[];
+}
+
+export async function chooseExportFile(name: string, { title, filters = [] }: ExportDialogOptions): Promise<string | null> {
   const { lastExportFolder, saveFolder } = await getSettings();
   const defaultPath = await join(lastExportFolder ?? saveFolder, name);
-  const chosen = await save({ ...options, defaultPath });
+  const chosen = await commands.chooseExportFile({ title: title ?? null, defaultPath, filters });
   if (chosen) {
     try {
       await setLastExportFolder(await dirname(chosen));

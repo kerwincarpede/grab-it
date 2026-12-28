@@ -478,7 +478,7 @@ function mockEditor(
         switch (cmd) {
           case "get_settings":
             return { saveFolder: "/pictures", lastExportFolder: "/exports" };
-          case "plugin:dialog|save":
+          case "choose_export_file":
             record(cmd, payload);
             return preferences.exportTo === undefined ? "/desktop/edited.png" : preferences.exportTo;
           case "set_last_export_folder":
@@ -700,7 +700,7 @@ describe("EditorWindow", () => {
     await ready();
     fireEvent.click(barButton("Export…"));
     expect(await screen.findByText("Exported to /desktop/edited.png")).toBeInTheDocument();
-    expect(calls.find(({ cmd }) => cmd === "plugin:dialog|save")?.payload).toMatchObject({
+    expect(calls.find(({ cmd }) => cmd === "choose_export_file")?.payload).toMatchObject({
       options: { defaultPath: "/exports/shot annotated.png" },
     });
     expect(calls).toContainEqual({ cmd: "set_last_export_folder", payload: { folder: "/desktop" } });
@@ -723,7 +723,7 @@ describe("EditorWindow", () => {
     mockEditor(sidecar, calls, { exportTo: null });
     await ready();
     fireEvent.click(barButton("Export…"));
-    await waitFor(() => expect(calls.map((call) => call.cmd)).toEqual(["plugin:dialog|save"]));
+    await waitFor(() => expect(calls.map((call) => call.cmd)).toEqual(["choose_export_file"]));
     await act(async () => {});
     expect(flattened.calls).toEqual([]);
     expect(calls).toHaveLength(1);

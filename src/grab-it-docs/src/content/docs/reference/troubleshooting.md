@@ -20,6 +20,10 @@ On Windows 11, the **Use the Print screen key to open screen capture** setting o
 
 The notice goes away once nothing clashes. To keep Windows' tool on `PrintScreen`, give Grab-it's region capture another hotkey in Settings instead. Combinations such as `Alt PrintScreen` don't clash.
 
+## Grab-it says a capture could not be saved
+
+The save folder is full, read-only or on a drive that isn't connected. The capture is on your clipboard instead, even if you turned copying off, so paste it somewhere to keep it. Then pick another folder in [Settings → General](/grab-it/reference/settings/#general).
+
 ## macOS captures only show my wallpaper, or nothing
 
 Grab-it needs **Screen Recording** permission. Grab-it asks for it, with every other permission, the first time you open it; if you skipped that, it opens **Set up Grab-it** again when you next open it. Or open **System Settings → Privacy & Security → Screen Recording**, turn on Grab-it, then quit and reopen it.
@@ -45,7 +49,7 @@ Grab-it reads captures one at a time in the background, newest first, so give it
 
 ## A hotkey does nothing
 
-Another app may hold it. Open [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys) and press **Save hotkeys**: Settings says which hotkey couldn't be registered. Pick other keys, or use the tray menu. On Wayland, your desktop binds the hotkeys: restart Grab-it after changing them, then confirm them in your desktop's shortcut settings.
+Another app may hold it. Open [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys): it says which hotkey couldn't be registered. Close the other app and press **Save hotkeys** to try again, pick other keys, or use the tray menu. On Wayland, your desktop binds the hotkeys: restart Grab-it after changing them, then confirm them in your desktop's shortcut settings.
 
 ## Recordings come out as GIFs, not MP4s
 
@@ -65,6 +69,10 @@ The AI provider didn't answer.
 - **An endpoint**: check the URL and model in **Settings → AI integration**, and that the server (such as LM Studio or Ollama) is running. **Test connection** says whether the server, the API key or the model is the problem. See [When the test fails](/grab-it/ai/providers/#when-the-test-fails).
 
 Describing carries on by itself once the provider works, or straight away when you change a setting. See [AI descriptions](/grab-it/ai/descriptions/#when-it-cant-describe).
+
+## My API key is missing
+
+If your system keychain was locked when Grab-it started, it couldn't read the key. Unlock the keychain, then open **Settings → AI integration** again.
 
 ## Recordings don't show my clicks or keystrokes on macOS
 

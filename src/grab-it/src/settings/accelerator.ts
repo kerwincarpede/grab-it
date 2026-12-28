@@ -62,6 +62,14 @@ export function acceleratorFromEvent(event: KeyPress, isMac = false): string | n
   return parts.join("+");
 }
 
+export function worksEverywhere(accelerator: string): boolean {
+  const keys = acceleratorKeys(accelerator);
+  return (
+    /^(PrintScreen|F\d+)$/.test(keys[keys.length - 1] ?? "") ||
+    keys.slice(0, -1).some((key) => key !== "Shift")
+  );
+}
+
 export function isMacPlatform(): boolean {
   return typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
 }
