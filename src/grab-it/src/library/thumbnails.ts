@@ -2,10 +2,10 @@ import { useEffect, useState, type RefObject } from "react";
 import { saveShotThumbnail, shotThumbnail, type Shot } from "./api";
 import { drawShot } from "./finished";
 
-export type ThumbShot = Pick<Shot, "id" | "path" | "editedAt" | "thumbStale">;
+export type ThumbShot = Pick<Shot, "id" | "path" | "width" | "height" | "bytes" | "editedAt" | "thumbStale">;
 
-export function thumbKey(shot: Pick<Shot, "id" | "path" | "editedAt">): string {
-  return `${shot.id}:${shot.path}:${shot.editedAt ?? ""}`;
+export function thumbKey(shot: Omit<ThumbShot, "thumbStale">): string {
+  return `${shot.id}:${shot.path}:${shot.width}x${shot.height}:${shot.bytes ?? ""}:${shot.editedAt ?? ""}`;
 }
 
 export async function loadThumbnail(shot: Pick<Shot, "id" | "thumbStale">): Promise<ArrayBuffer | Uint8Array> {

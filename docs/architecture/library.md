@@ -25,7 +25,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
 - The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
-- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`.
+- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`.
 - When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
@@ -45,6 +45,9 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A rescan runs at startup (on the cleanup thread, before the first cleanup), when the save folder changes and when ffmpeg becomes ready. The last one fills in the lengths of recordings found while ffmpeg was missing.
 - It looks for PNGs in `originals/` and for non-empty MP4s and GIFs in `recordings/`, in each folder and its direct `YYYY-MM` children, whatever the save layout settings say. A symlink named like a month is not followed.
 - It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
+- A capture whose size or modified time differs from the row was changed in another app (`changed_file`). Its thumbnail, pixel size, text and word boxes are made again, because old boxes would put a blur in the wrong place. It is described again only when its size changed, since restoring a backup gives every file a new date and AI requests can cost money. A file that cannot be decoded is left for the next scan, as another app may still be writing it. Recordings are not compared.
+- Rows from before migration 8 have no `modified_at`. The first scan notes it without treating the file as changed.
+- Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`).
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
 ### Missing files
@@ -78,7 +81,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - The window draws edited thumbnails itself (`loadThumbnail`, `renderCapture`) when `thumbStale` is set, then saves them with `library_save_thumbnail`. The saved file's modified time is set to when those edits were saved, not to the current time. Edits saved while it was being drawn therefore still leave it stale, and a drawing older than the sidecar is refused (`OutOfDate`). `shot_annotations` reads the sidecar's time before its contents for the same reason.
 - When drawing fails, the saved thumbnail is used if there is one.
 - An MP4's thumbnail needs ffmpeg. It is made when first shown, and the command waits up to 30 seconds while ffmpeg is being checked or downloaded. A GIF's is its first frame.
-- The frontend fetches a thumbnail as its tile nears the viewport, at most six at a time and newest request first, and caches blob URLs by id, path and `editedAt`. A failed fetch is not tried again until that key changes.
+- The frontend fetches a thumbnail as its tile nears the viewport, at most six at a time and newest request first, and caches blob URLs by id, path, size and `editedAt`. A failed fetch is not tried again until that key changes.
 
 ## The window
 

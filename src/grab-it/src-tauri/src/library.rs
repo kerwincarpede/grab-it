@@ -177,6 +177,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE shots ADD COLUMN keep INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE shots ADD COLUMN ocr_words TEXT;",
     "ALTER TABLE shots ADD COLUMN missing INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE shots ADD COLUMN modified_at INTEGER;",
 ];
 
 #[cfg(test)]
@@ -466,8 +467,8 @@ impl Library {
 
     pub fn known(&self) -> LibraryResult<Vec<KnownShot>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes IS NOT NULL,
-                    missing
+            "SELECT id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes, missing,
+                    modified_at
              FROM shots",
         )?;
         let known = stmt
@@ -478,8 +479,9 @@ impl Library {
                     thumb_path: PathBuf::from(row.get::<_, String>(2)?),
                     kind: ShotKind::from_column(&row.get::<_, String>(3)?),
                     has_duration: row.get(4)?,
-                    has_bytes: row.get(5)?,
+                    bytes: row.get(5)?,
                     missing: row.get(6)?,
+                    modified_at: row.get(7)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -539,6 +541,15 @@ impl Library {
                 insert_prepared(&tx, shot)?;
                 report.refreshed += 1;
             }
+        }
+        for changed in &scan.changed {
+            report.refreshed += apply_changed(&tx, changed)?;
+        }
+        for (id, modified) in &scan.dated {
+            tx.execute(
+                "UPDATE shots SET modified_at = ?1 WHERE id = ?2",
+                params![modified, id],
+            )?;
         }
         let shared = separate_shared_thumbnails(&tx)?;
         report.refreshed += shared.len();
@@ -1194,8 +1205,20 @@ pub struct KnownShot {
     pub thumb_path: PathBuf,
     pub kind: ShotKind,
     pub has_duration: bool,
-    pub has_bytes: bool,
+    pub bytes: Option<i64>,
     pub missing: bool,
+    pub modified_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub id: i64,
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: i64,
+    pub modified_at: i64,
+    pub resized: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1220,6 +1243,8 @@ pub struct ScanResult {
     pub back: Vec<i64>,
     pub new: Vec<PreparedShot>,
     pub refreshed: Vec<PreparedShot>,
+    pub changed: Vec<ChangedFile>,
+    pub dated: Vec<(i64, i64)>,
 }
 
 fn build_prepared_shot(
@@ -1288,9 +1313,10 @@ pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
         ensure_thumbnail(&path, &thumb_path)?;
     }
     let meta = read_meta(&path);
-    let dimensions = match &meta {
-        Some(meta) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
-        _ => image::image_dimensions(&path)?,
+    let dimensions = match (image::image_dimensions(&path), &meta) {
+        (Ok(size), _) => size,
+        (Err(_), Some(meta)) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
+        (Err(err), _) => return Err(err.into()),
     };
     let bytes = fs::metadata(&path).map(|meta| meta.len()).ok();
     Ok(build_prepared_shot(
@@ -1351,21 +1377,30 @@ pub fn scan_files(
         }
         if shot.path.is_file() && shot.kind.is_recording() {
             let wants_duration = !shot.has_duration && ffmpeg.is_some();
-            if wants_duration || !shot.has_bytes {
+            if wants_duration || shot.bytes.is_none() {
                 match prepare_recording(&shot.path, None, ffmpeg) {
-                    Ok(prepared) if prepared.duration_ms.is_some() || !shot.has_bytes => {
+                    Ok(prepared) if prepared.duration_ms.is_some() || shot.bytes.is_none() => {
                         scan.refreshed.push(prepared);
                     }
                     Ok(_) => {}
                     Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
                 }
             }
-        } else if shot.path.is_file() && !shot.has_bytes {
+        } else if shot.path.is_file() && shot.bytes.is_none() {
             match prepare_capture(&shot.path) {
                 Ok(prepared) => scan.refreshed.push(prepared),
                 Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
             }
         } else if shot.path.is_file() {
+            match changed_file(shot) {
+                Ok(Some(changed)) => scan.changed.push(changed),
+                Ok(None) => {
+                    if let (None, Some(modified)) = (shot.modified_at, modified_at(&shot.path)) {
+                        scan.dated.push((shot.id, modified));
+                    }
+                }
+                Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
+            }
             if !is_edited(&shot.path)
                 && let Err(err) = ensure_thumbnail(&shot.path, &shot.thumb_path)
             {
@@ -1408,6 +1443,50 @@ pub fn scan_files(
         }
     }
     Ok(scan)
+}
+
+fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
+    let bytes = fs::metadata(&shot.path)?.len() as i64;
+    let Some(modified) = modified_at(&shot.path) else {
+        return Ok(None);
+    };
+    let resized = shot.bytes.is_some_and(|known| known != bytes);
+    if !resized && shot.modified_at.is_none_or(|known| known == modified) {
+        return Ok(None);
+    }
+    let image = image::open(&shot.path)?;
+    if is_edited(&shot.path) {
+        remove_if_present(&shot.thumb_path)?;
+    } else {
+        make_thumbnail(&shot.path, &image, &shot.thumb_path)?;
+    }
+    Ok(Some(ChangedFile {
+        id: shot.id,
+        path: shot.path.clone(),
+        width: image.width(),
+        height: image.height(),
+        bytes,
+        modified_at: modified,
+        resized,
+    }))
+}
+
+fn apply_changed(conn: &Connection, changed: &ChangedFile) -> LibraryResult<usize> {
+    Ok(conn.execute(
+        "UPDATE shots SET width = ?1, height = ?2, bytes = ?3, modified_at = ?4,
+                ocr_text = NULL, ocr_words = NULL, ocr_state = 0,
+                ai_state = CASE WHEN ?5 AND ai_state <> 3 THEN 0 ELSE ai_state END
+         WHERE id = ?6 AND path = ?7",
+        params![
+            changed.width,
+            changed.height,
+            changed.bytes,
+            changed.modified_at,
+            changed.resized,
+            changed.id,
+            path_text(&changed.path),
+        ],
+    )?)
 }
 
 fn is_gone(path: &Path) -> bool {
@@ -1461,10 +1540,10 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
     let recording = shot.kind.is_recording();
     conn.execute(
         "INSERT INTO shots (path, thumb_path, captured_at, mode, app, window_title, width, height,
-                            kind, duration_ms, bytes, ocr_text, ocr_state, ai_state)
+                            kind, duration_ms, bytes, ocr_text, ocr_state, ai_state, modified_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
                  CASE WHEN ?12 THEN '' END, CASE WHEN ?12 THEN 1 ELSE 0 END,
-                 CASE WHEN ?12 THEN 3 ELSE 0 END)
+                 CASE WHEN ?12 THEN 3 ELSE 0 END, ?13)
          ON CONFLICT (path) DO UPDATE SET
             thumb_path = excluded.thumb_path,
             captured_at = excluded.captured_at,
@@ -1475,7 +1554,8 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
             height = CASE WHEN excluded.width > 0 THEN excluded.height ELSE height END,
             kind = excluded.kind,
             duration_ms = coalesce(excluded.duration_ms, duration_ms),
-            bytes = coalesce(excluded.bytes, bytes)",
+            bytes = coalesce(excluded.bytes, bytes),
+            modified_at = coalesce(excluded.modified_at, modified_at)",
         params![
             path_text(&shot.path),
             path_text(&shot.thumb_path),
@@ -1489,6 +1569,7 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
             shot.duration_ms.map(|ms| ms as i64),
             shot.bytes.map(|bytes| bytes as i64),
             recording,
+            modified_at(&shot.path),
         ],
     )?;
     Ok(conn.query_row(
@@ -1664,7 +1745,11 @@ pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     if thumb.is_file() {
         return Ok(());
     }
-    write_thumbnail(&image::open(png)?, thumb)?;
+    make_thumbnail(png, &image::open(png)?, thumb)
+}
+
+fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
+    write_thumbnail(image, thumb)?;
     if let Ok(taken) = fs::metadata(png).and_then(|meta| meta.modified()) {
         let stamped = fs::File::options()
             .write(true)
@@ -2291,6 +2376,7 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
 pub struct LibraryState {
     library: Mutex<Library>,
     temporary: bool,
+    handed_out: Mutex<HashSet<i64>>,
 }
 
 impl LibraryState {
@@ -2298,6 +2384,7 @@ impl LibraryState {
         Self {
             library: Mutex::new(library),
             temporary: false,
+            handed_out: Mutex::default(),
         }
     }
 
@@ -2331,6 +2418,42 @@ impl LibraryState {
     ) -> LibraryResult<Shot> {
         let prepared = prepare_capture_from_image(png, image, meta, bytes)?;
         self.lock().insert(&prepared)
+    }
+
+    pub fn handed_out(&self, id: i64) {
+        self.handed_out
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id);
+    }
+
+    pub fn look_again(&self) -> LibraryResult<bool> {
+        let returned = self.find_returned()?;
+        Ok(self.find_changed()? || returned)
+    }
+
+    pub fn find_changed(&self) -> LibraryResult<bool> {
+        let ids = self
+            .handed_out
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let known = self.lock().known()?;
+        let mut found = false;
+        for shot in known.iter().filter(|shot| ids.contains(&shot.id)) {
+            if shot.kind.is_recording() || !shot.path.is_file() {
+                continue;
+            }
+            match changed_file(shot) {
+                Ok(Some(changed)) => found |= apply_changed(&self.lock().conn, &changed)? > 0,
+                Ok(None) => {}
+                Err(err) => eprintln!("Grab-it: could not reread {}: {err}", shot.path.display()),
+            }
+        }
+        Ok(found)
     }
 
     pub fn find_returned(&self) -> LibraryResult<bool> {
@@ -2403,6 +2526,7 @@ pub fn open_for_app(data_dir: &Path) -> LibraryState {
             LibraryState {
                 library: Mutex::new(library),
                 temporary: true,
+                handed_out: Mutex::default(),
             }
         }
     }
@@ -2422,7 +2546,7 @@ pub fn find_returned_in_background(app: &AppHandle) {
     std::thread::spawn(move || {
         let found = app
             .try_state::<LibraryState>()
-            .map_or(Ok(false), |state| state.find_returned());
+            .map_or(Ok(false), |state| state.look_again());
         LOOKING.store(false, Ordering::SeqCst);
         match found {
             Ok(true) => {
@@ -2431,7 +2555,9 @@ pub fn find_returned_in_background(app: &AppHandle) {
                 crate::ai::wake(&app);
             }
             Ok(false) => {}
-            Err(err) => eprintln!("Grab-it: could not look for returned captures: {err}"),
+            Err(err) => {
+                eprintln!("Grab-it: could not look for returned or changed captures: {err}")
+            }
         }
     });
 }
@@ -4100,6 +4226,116 @@ mod tests {
         let shot = library.add_capture(&png).unwrap();
         assert_eq!(shot.bytes, Some(fs::metadata(&png).unwrap().len()));
         assert!(shot.bytes.unwrap() > 0);
+    }
+
+    fn crop_elsewhere(png: &Path, size: (u32, u32), modified: u64) {
+        RgbaImage::from_pixel(size.0, size.1, Rgba([200, 0, 0, 255]))
+            .save(png)
+            .unwrap();
+        touch(png, modified);
+    }
+
+    #[test]
+    fn a_capture_changed_in_another_app_is_read_again() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        library.set_notes(shot.id, "mine").unwrap();
+        library.set_ocr_text(shot.id, "secret").unwrap();
+        library
+            .conn
+            .execute(
+                "UPDATE shots SET ocr_words = '[]', ai_state = 1, ai_description = 'A login'",
+                [],
+            )
+            .unwrap();
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+
+        crop_elsewhere(&png, (20, 10), 4_000_000_000);
+        assert_eq!(library.rescan(dir.path()).unwrap().refreshed, 1);
+        let read = library.get(shot.id).unwrap();
+        assert_eq!((read.width, read.height), (20, 10));
+        assert_eq!(read.bytes, Some(fs::metadata(&png).unwrap().len()));
+        assert_eq!(read.captured_at, shot.captured_at);
+        assert_eq!(read.notes, "mine");
+        assert!(read.ai_waiting);
+        assert_eq!(library.text(shot.id).unwrap(), ShotText::Waiting);
+        assert_eq!(library.lines(shot.id).unwrap(), None);
+        let thumb = image::open(&shot.thumb_path).unwrap().into_rgba8();
+        assert_eq!(thumb.dimensions(), (20, 10));
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+    }
+
+    #[test]
+    fn a_changed_capture_with_edits_has_its_thumbnail_drawn_again() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        fs::write(
+            capture::annotations_path(&png),
+            r#"{"version":1,"shapes":[]}"#,
+        )
+        .unwrap();
+        touch(&shot.thumb_path, 4_000_000_000);
+        assert!(!library.get(shot.id).unwrap().thumb_stale);
+        crop_elsewhere(&png, (20, 10), 4_000_000_000);
+        library.rescan(dir.path()).unwrap();
+        assert!(library.get(shot.id).unwrap().thumb_stale);
+    }
+
+    #[test]
+    fn a_new_date_alone_is_noted_without_asking_the_ai_again() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        library
+            .conn
+            .execute("UPDATE shots SET ai_state = 1, modified_at = NULL", [])
+            .unwrap();
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+        assert_eq!(
+            library.known().unwrap()[0].modified_at,
+            modified_at(&shot.path)
+        );
+
+        touch(&png, 4_000_000_000);
+        assert_eq!(library.rescan(dir.path()).unwrap().refreshed, 1);
+        assert!(!library.get(shot.id).unwrap().ai_waiting);
+    }
+
+    #[test]
+    fn a_capture_being_written_elsewhere_keeps_what_is_known_until_it_can_be_read() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+        library.set_ocr_text(shot.id, "kept").unwrap();
+        fs::write(&png, b"half a file").unwrap();
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+        assert_eq!(
+            library.text(shot.id).unwrap(),
+            ShotText::Read {
+                text: "kept".into()
+            }
+        );
+        assert!(shot.thumb_path.is_file());
+    }
+
+    #[test]
+    fn a_capture_opened_in_another_app_is_checked_when_the_window_is_back() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (40, 30));
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let shot = state.add_capture(&png).unwrap();
+        crop_elsewhere(&png, (20, 10), 4_000_000_000);
+        assert!(!state.find_changed().unwrap());
+        state.handed_out(shot.id);
+        assert!(state.find_changed().unwrap());
+        assert_eq!(state.lock().get(shot.id).unwrap().width, 20);
+        assert!(!state.find_changed().unwrap());
     }
 
     #[test]
