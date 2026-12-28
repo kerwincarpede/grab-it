@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::rt::AppHandle;
+use crate::rt::{AppHandle, WebviewWindow};
 use crate::windows::E2eBrowserArgs;
 use crate::{
     codes::{self, Code},
@@ -185,9 +185,7 @@ pub fn show(app: &AppHandle, item: QuickItem) -> u64 {
     *lock(&state.current) = Some(shown.clone());
 
     if let Some(window) = app.get_webview_window(LABEL) {
-        if let Some(position) = corner_position(app, corner) {
-            let _ = window.set_position(position);
-        }
+        let _ = place(app, &window, corner);
         let _ = window.emit(QUICK_CHANGED_EVENT, &shown);
         let _ = window.show();
         return shown.generation;
@@ -265,26 +263,25 @@ fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
         .build()?;
     #[cfg(target_os = "macos")]
     windows::round_corners(&window, CORNER_RADIUS)?;
-    if let Some(position) = corner_position(app, corner) {
-        window.set_position(position)?;
-    }
+    place(app, &window, corner)?;
     window.show()?;
     Ok(())
 }
 
-fn corner_position(app: &AppHandle, corner: Corner) -> Option<PhysicalPosition<i32>> {
-    let under_pointer = app
-        .cursor_position()
-        .ok()
-        .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten());
-    let monitor = under_pointer.or_else(|| app.primary_monitor().ok().flatten())?;
-    let area = monitor.work_area();
-    Some(place_in_corner(
-        (area.position.x, area.position.y),
-        (area.size.width, area.size.height),
-        monitor.scale_factor(),
+fn place(app: &AppHandle, window: &WebviewWindow, corner: Corner) -> tauri::Result<()> {
+    let Some(display) = crate::steps_bar::pointer_display(app) else {
+        return Ok(());
+    };
+    let position = place_in_corner(
+        (display.work.x, display.work.y),
+        (display.work.width, display.work.height),
+        display.scale,
         corner,
-    ))
+    );
+    #[cfg(target_os = "macos")]
+    let (position, _) =
+        crate::overlay::logical_frame(position, tauri::PhysicalSize::default(), display.scale);
+    window.set_position(position)
 }
 
 pub fn place_in_corner(

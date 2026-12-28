@@ -239,7 +239,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 ## Quick Access
 
-- There is one window, hidden and used again, that never takes focus.
+- There is one window, hidden and used again, that never takes focus. It opens on the display `steps_bar::pointer_display` finds, and is placed in points on macOS.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.
 - Links in codes open only when the user clicks them.
