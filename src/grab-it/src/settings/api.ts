@@ -296,6 +296,12 @@ export function stepTextSize(step: TextSizeStep): Promise<Settings> {
   return commands.stepTextSize(step);
 }
 
+export const SETTINGS_CHANGED_EVENT = "settings-changed";
+
+export function onSettingsChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen(SETTINGS_CHANGED_EVENT, () => handler());
+}
+
 export const APPEARANCE_CHANGED_EVENT = "appearance-changed";
 
 export function onAppearanceChanged(handler: (appearance: Appearance) => void): Promise<UnlistenFn> {

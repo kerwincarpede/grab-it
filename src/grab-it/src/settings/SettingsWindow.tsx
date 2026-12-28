@@ -48,6 +48,7 @@ import {
   getAutostart,
   getSettings,
   onAppearanceChanged,
+  onSettingsChanged,
   hasDock,
   SETTINGS_SECTIONS,
   setAgentAccess,
@@ -339,6 +340,25 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
       });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    onSettingsChanged(() => {
+      getSettings()
+        .then((loaded) => {
+          if (!cancelled) setSettings(loaded);
+        })
+        .catch(() => undefined);
+    })
+      .then((stop) => (cancelled ? stop() : (unlisten = stop)))
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
     };
   }, []);
 

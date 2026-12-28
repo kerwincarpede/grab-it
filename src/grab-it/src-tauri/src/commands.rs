@@ -112,6 +112,8 @@ pub fn set_appearance(
     Ok(settings)
 }
 
+pub const SETTINGS_CHANGED_EVENT: &str = "settings-changed";
+
 pub const APPEARANCE_CHANGED_EVENT: &str = "appearance-changed";
 
 #[tauri::command]
@@ -148,6 +150,7 @@ pub fn set_recording(
     if settings.recording.format == crate::settings::RecordingFormat::Mp4 {
         crate::ffmpeg::prepare_in_background(&app);
     }
+    let _ = app.emit(SETTINGS_CHANGED_EVENT, ());
     Ok(settings)
 }
 

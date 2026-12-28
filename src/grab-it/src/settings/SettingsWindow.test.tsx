@@ -12,6 +12,7 @@ import { testSettings } from "../test/settingsFixture";
 import type { Settings_Serialize } from "../app/bindings";
 import {
   APPEARANCE_CHANGED_EVENT,
+  SETTINGS_CHANGED_EVENT,
   DEFAULT_AI_PREFERENCES,
   DEFAULT_APPEARANCE,
   DEFAULT_RECORDING,
@@ -1210,6 +1211,17 @@ describe("SettingsWindow recording", () => {
 
   const audio = () => screen.getByLabelText("Audio");
   const microphone = () => screen.queryByLabelText("Microphone");
+
+  it("keeps choices made on the capture toolbar while the page is open", async () => {
+    const backend = await openPage("recording");
+    backend.recording = { ...DEFAULT_RECORDING, audio: "microphone", countdown: 10 };
+    await emit(SETTINGS_CHANGED_EVENT);
+    await waitFor(() => expect(audio()).toHaveValue("microphone"));
+    await user.click(screen.getByRole("switch", { name: /Show clicks/ }));
+    await waitFor(() =>
+      expect(backend.recording).toEqual({ ...DEFAULT_RECORDING, audio: "microphone", countdown: 10, showClicks: true }),
+    );
+  });
 
   it("records MP4 at high quality and 30 fps with the cursor by default, and saves each change at once", async () => {
     const backend = await openPage("recording");

@@ -1076,6 +1076,25 @@ fn set_recording_saves_the_recording_settings() {
 }
 
 #[test]
+fn a_saved_recording_setting_tells_the_other_windows() {
+    use tauri::Listener;
+
+    let h = Harness::new();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = told.clone();
+    h.app
+        .listen_any(crate::commands::SETTINGS_CHANGED_EVENT, move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    h.ok("set_recording", json!({ "recording": { "fps": 60 } }));
+    wait_for("the other windows to be told", || {
+        told.load(std::sync::atomic::Ordering::SeqCst) == 1
+    });
+    h.err("set_recording", json!({ "recording": { "fps": 24 } }));
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
 fn set_recording_refuses_unsupported_settings() {
     let h = Harness::new();
     assert_eq!(
