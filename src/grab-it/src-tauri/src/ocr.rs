@@ -24,6 +24,8 @@ use crate::{
     unspaced::runs_on,
 };
 
+const MAX_INDENT_CHARS: f64 = 8.0;
+
 pub const MODELS_DIR: &str = "ocr-models";
 pub const MODELS_DIR_ENV: &str = "GRAB_IT_OCR_MODELS";
 pub const OCR_STATUS_EVENT: &str = "ocr-status";
@@ -365,7 +367,8 @@ fn is_indented(lines: &[&MergedLine]) -> bool {
             .count()
     };
     3 * count(is_code_line) >= lines.len()
-        || (2 * count(is_outline_line) >= lines.len() && !is_aligned(lines))
+        || (!is_aligned(lines)
+            && (2 * count(is_outline_line) >= lines.len() || has_indent_columns(lines)))
 }
 
 fn is_code_line(text: &str) -> bool {
@@ -404,17 +407,52 @@ fn is_outline_line(text: &str) -> bool {
         || text.split_once(": ").is_some_and(|(key, _)| is_key(key))
 }
 
+fn has_indent_columns(lines: &[&MergedLine]) -> bool {
+    let Some(char_width) = estimate_char_width(lines).map(f64::from) else {
+        return false;
+    };
+    let mut lefts: Vec<f64> = lines.iter().map(|line| f64::from(line.rect.x)).collect();
+    lefts.sort_by(f64::total_cmp);
+    lefts
+        .windows(2)
+        .all(|pair| pair[1] - pair[0] <= (MAX_INDENT_CHARS + 0.5) * char_width)
+}
+
 fn is_aligned(lines: &[&MergedLine]) -> bool {
     let Some(slack) = estimate_char_width(lines).map(f64::from) else {
         return false;
     };
-    let spread = |edge: fn(&Rect) -> f64| {
-        let edges = lines.iter().map(|line| edge(&line.rect));
-        edges.clone().fold(f64::MIN, f64::max) - edges.fold(f64::MAX, f64::min)
+    let left = |line: &MergedLine| f64::from(line.rect.x);
+    let right = |line: &MergedLine| left(line) + f64::from(line.rect.width);
+    let centre = |line: &MergedLine| (left(line) + right(line)) / 2.0;
+    let range = |lines: &[&MergedLine], edge: &dyn Fn(&MergedLine) -> f64| {
+        lines
+            .iter()
+            .map(|line| edge(line))
+            .fold((f64::MAX, f64::MIN), |(low, high), at| {
+                (low.min(at), high.max(at))
+            })
     };
-    let right = |rect: &Rect| f64::from(rect.x) + f64::from(rect.width);
-    let centre = |rect: &Rect| f64::from(rect.x) + f64::from(rect.width) / 2.0;
-    spread(right) <= slack || spread(centre) <= slack
+    let same = |lines: &[&MergedLine], edge: &dyn Fn(&MergedLine) -> f64| {
+        let (low, high) = range(lines, edge);
+        high - low <= slack
+    };
+    if same(lines, &right) || same(lines, &centre) {
+        return true;
+    }
+
+    let (start, end) = (range(lines, &left).0, range(lines, &right).1);
+    let set_in: Vec<&MergedLine> = lines
+        .iter()
+        .copied()
+        .filter(|line| left(line) - start > slack)
+        .collect();
+    let heads_the_block = lines.first().is_some_and(|line| left(line) - start > slack)
+        && set_in.iter().all(|line| {
+            (centre(line) - (start + end) / 2.0).abs() <= slack || end - right(line) <= slack
+        });
+    let ends_together = set_in.len() > 1 && same(&set_in, &right) && !same(&set_in, &left);
+    heads_the_block || ends_together
 }
 
 fn estimate_char_width(lines: &[&MergedLine]) -> Option<f32> {
@@ -1005,6 +1043,18 @@ pub(crate) mod tests {
                 ("See you", 39),
             ]),
             placed(&[("Remove file(s)", 5), ("You cannot undo this step.", 0)]),
+            placed(&[("1,250", 0), ("340", 2), ("75", 3), ("12", 3)]),
+            placed(&[
+                ("Your plan", 7),
+                ("Three recordings a day", 0),
+                ("Help by email", 0),
+            ]),
+            placed(&[
+                ("Are you coming tonight?", 0),
+                ("Yes, I will be there", 7),
+                ("Great, see you then", 0),
+                ("On my way now", 14),
+            ]),
         ] {
             let text: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
             assert_eq!(lines_text(&lines), text.join("\n"));
@@ -1041,6 +1091,31 @@ pub(crate) mod tests {
                 ("• Apples and pears", 4),
                 ("• Vegetables", 0),
             ],
+            &[("for f in *.txt; do", 0), ("echo \"$f\"", 2), ("done", 0)],
+            &[
+                ("if [ -f notes.txt ]; then", 0),
+                ("cat notes.txt", 2),
+                ("else", 0),
+                ("touch notes.txt", 2),
+                ("fi", 0),
+            ],
+            &[
+                ("SELECT", 0),
+                ("name,", 4),
+                ("total", 4),
+                ("FROM orders", 0),
+                ("WHERE", 0),
+                ("total > 100", 4),
+                ("AND paid", 4),
+            ],
+            &[
+                ("Fruit", 0),
+                ("Apples", 4),
+                ("Green ones", 8),
+                ("Pears", 4),
+                ("Vegetables", 0),
+            ],
+            &[("Fruit", 0), ("Apples and pears", 4), ("Vegetables", 0)],
         ] {
             let expected: Vec<String> = lines
                 .iter()
