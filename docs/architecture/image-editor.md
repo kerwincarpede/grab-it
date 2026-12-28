@@ -166,7 +166,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 ## Blur private details
 
 - `findDetails` matches emails, phone numbers, Luhn-checked card numbers and street addresses against the capture's OCR word boxes. `editor_words` returns the boxes the Library stored, or reads them now (see [library](library.md)). Clicking a word with the Blur tool uses the same boxes to blur it everywhere.
-- Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Dates are excluded from phone numbers. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
+- Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Each kind is looked for in what the ones before it left: emails, then dates and times, which are nothing private, then cards, then phone numbers. A card is tried at every group of digits in a run, since a quantity, expiry date or security code often stands beside it; inside a longer run its groups must have at least 4 digits, except the last, so that a row of small numbers rarely passes for one. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
 - Results become ordinary `blur` shapes in one undo step, each grown by `BLUR_PADDING` so the edges of letters are covered. Turning the button off removes only the blurs it added.
 - Everything runs on the computer. Keep it that way.
 

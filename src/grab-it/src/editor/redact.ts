@@ -72,7 +72,9 @@ export function luhn(number: string): boolean {
 }
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-const CARD = /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g;
+const DIGIT_RUN = /\d+(?:[ -]\d+)*/g;
+const DATE = /(?<![\w+.-])(?:(?:19|20)\d{2}([-./])\d{1,2}\1\d{1,2}|\d{1,2}([-./])\d{1,2}\2(?:19|20)\d{2})(?![\w-]|\.\d)/g;
+const TIME = /(?<![\w+.:-])\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?![\w:-])/g;
 const PHONE = /(?<![\w+.-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{1,4}(?:[ .-]?\d{2,4}){1,5}(?![\w-])/g;
 const DATE_LIKE = /^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})$/;
 const STREET_SUFFIXES = [
@@ -106,7 +108,38 @@ function spans(text: string, pattern: RegExp, kind: DetailKind, keep: (match: st
   return found;
 }
 
-const overlaps = (a: Span, b: Span) => a.start < b.end && b.start < a.end;
+function isCard(number: string): boolean {
+  const digits = digitCount(number);
+  return digits >= 13 && digits <= 19 && luhn(number);
+}
+
+function cardSpans(text: string): Span[] {
+  const found: Span[] = [];
+  const add = (start: number, end: number) => {
+    const last = found[found.length - 1];
+    if (last && start < last.end) last.end = Math.max(last.end, end);
+    else found.push({ kind: "card", start, end });
+  };
+  for (const run of text.matchAll(DIGIT_RUN)) {
+    const groups = [...run[0].matchAll(/\d+/g)].map((group) => ({ start: run.index + group.index, length: group[0].length }));
+    groups.forEach((first, from) => {
+      for (let to = from; to < groups.length; to += 1) {
+        const end = groups[to].start + groups[to].length;
+        const whole = from === 0 && to === groups.length - 1;
+        if ((whole || groups.slice(from, Math.max(from + 1, to)).every((group) => group.length >= 4)) && isCard(text.slice(first.start, end))) {
+          add(first.start, end);
+        }
+      }
+    });
+  }
+  return found;
+}
+
+function without(text: string, taken: Span[]): string {
+  return taken.reduce((left, { start, end }) => left.slice(0, start) + "\n".repeat(end - start) + left.slice(end), text);
+}
+
+const blank = (text: string, pattern: RegExp) => text.replace(pattern, (match) => "\n".repeat(match.length));
 
 export interface Detail {
   kind: DetailKind;
@@ -118,15 +151,12 @@ export function findDetails(lines: OcrLine[]): Detail[] {
   const index = indexText(lines);
   const { text } = index;
   const emails = spans(text, EMAIL, "email", () => true);
-  const cards = spans(text, CARD, "card", (match) => {
-    const digits = digitCount(match);
-    return digits >= 13 && digits <= 19 && luhn(match);
-  });
-  const taken = [...emails, ...cards];
-  const phones = spans(text, PHONE, "phone", (match) => {
+  const undated = blank(blank(without(text, emails), DATE), TIME);
+  const cards = cardSpans(undated);
+  const phones = spans(without(undated, cards), PHONE, "phone", (match) => {
     const digits = digitCount(match);
     return digits >= 7 && digits <= 15 && !DATE_LIKE.test(match);
-  }).filter((phone) => !taken.some((span) => overlaps(span, phone)));
+  });
   const addresses = spans(text, ADDRESS, "address", (match) => match.split("\n").length <= 2);
   return [...emails, ...cards, ...phones, ...addresses]
     .sort((a, b) => a.start - b.start)
