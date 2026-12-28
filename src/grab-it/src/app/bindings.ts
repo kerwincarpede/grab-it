@@ -48,7 +48,7 @@ export const commands = {
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
 	pinInfo: (options?: InvokeOptions) => __TAURI_INVOKE<PinInfo>("pin_info", undefined, options),
-	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_zoom", { factor }, options),
+	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PinSize>("pin_zoom", { factor }, options),
 	pinLock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_lock", undefined, options),
 	pinNudge: (dx: number | null, dy: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_nudge", { dx, dy }, options),
 	pinCopy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_copy", undefined, options),
@@ -681,6 +681,14 @@ export type PinInfo = {
 	width: number,
 	height: number,
 	editable: boolean,
+	shown: PinSize,
+};
+
+export type PinSize = {
+	width: number,
+	height: number,
+	windowWidth: number,
+	windowHeight: number,
 };
 
 export type PopupCorner = "bottomLeft" | "bottomRight" | "topLeft" | "topRight";
@@ -1253,7 +1261,7 @@ export type MockCommandHandlers = {
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
     pinInfo: () => PinInfo | Promise<PinInfo>,
-    pinZoom: (args: { factor: number | null }) => null | Promise<null>,
+    pinZoom: (args: { factor: number | null }) => PinSize | Promise<PinSize>,
     pinLock: () => null | Promise<null>,
     pinNudge: (args: { dx: number | null; dy: number | null }) => null | Promise<null>,
     pinCopy: () => null | Promise<null>,

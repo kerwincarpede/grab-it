@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { beforeEach, describe, expect, it } from "vitest";
 import PinWindow from "./PinWindow";
-import { clampOpacity, MIN_OPACITY, wheelFactor, wheelOpacity, ZOOM_STEP } from "./api";
+import { clampOpacity, imageLimit, MIN_OPACITY, wheelFactor, wheelOpacity, ZOOM_STEP, type PinSize } from "./api";
 import { fakeTimersInEachTest, pass } from "../test/fakeTimers";
 import { mockCommands, type CommandCall, type CommandName } from "../test/mockCommands";
 
@@ -12,6 +12,8 @@ let user: UserEvent;
 beforeEach(() => {
   user = userEvent.setup({ delay: null });
 });
+
+const SHOWN: PinSize = { width: 40, height: 40, windowWidth: 240, windowHeight: 96 };
 
 interface Backend {
   calls: CommandCall[];
@@ -24,9 +26,9 @@ function mockBackend({ editable = true, failing }: { editable?: boolean; failing
   };
   const calls = mockCommands(
     {
-      pin_info: answer("pin_info", { width: 900, height: 520, editable }),
+      pin_info: answer("pin_info", { width: 900, height: 520, editable, shown: SHOWN }),
       pin_image: answer("pin_image", new ArrayBuffer(4)),
-      pin_zoom: answer("pin_zoom", null),
+      pin_zoom: answer("pin_zoom", { ...SHOWN, width: 44, height: 44 }),
       pin_lock: answer("pin_lock", null),
       pin_nudge: answer("pin_nudge", null),
       pin_copy: answer("pin_copy", null),
@@ -42,6 +44,33 @@ const commands = (backend: Backend) =>
   backend.calls.map((call) => call.cmd).filter((cmd) => cmd !== "pin_info" && cmd !== "pin_image");
 
 describe("PinWindow", () => {
+  it("shows a tiny capture at its own size, in a window with room for the toolbar", async () => {
+    const view = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      window.innerWidth = SHOWN.windowWidth;
+      window.innerHeight = SHOWN.windowHeight;
+      URL.createObjectURL = () => "blob:pin";
+      URL.revokeObjectURL = () => undefined;
+      mockBackend();
+      render(<PinWindow />);
+      const image = await screen.findByAltText("Pinned capture");
+      await waitFor(() => expect(image).toHaveStyle({ maxWidth: "40px", maxHeight: "40px" }));
+      await user.click(screen.getByRole("button", { name: "Larger" }));
+      await waitFor(() => expect(image).toHaveStyle({ maxWidth: "44px", maxHeight: "44px" }));
+      window.innerWidth = 500;
+      fireEvent(window, new Event("resize"));
+      expect(image.style.maxWidth).toBe("");
+    } finally {
+      window.innerWidth = view.width;
+      window.innerHeight = view.height;
+    }
+  });
+
+  it("lets the image fill a window that was made larger by hand", () => {
+    expect(imageLimit(SHOWN, { width: 240, height: 96 })).toEqual({ maxWidth: 40, maxHeight: 40 });
+    expect(imageLimit(SHOWN, { width: 240, height: 200 })).toEqual({});
+  });
+
   it("opens a capture in the editor from Annotate", async () => {
     const backend = mockBackend();
     render(<PinWindow />);

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./pin.css";
 import { nudgeDelta } from "../editor/tools";
 import {
   clampOpacity,
+  imageLimit,
   MIN_OPACITY,
   OPACITY_STEP,
   pinClose,
@@ -18,6 +19,7 @@ import {
   wheelOpacity,
   ZOOM_STEP,
   type PinInfo,
+  type PinSize,
 } from "./api";
 
 function errorMessage(err: unknown): string {
@@ -31,6 +33,8 @@ function PinWindow() {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [opacity, setOpacity] = useState(1);
+  const [shown, setShown] = useState<PinSize | null>(null);
+  const [, resized] = useReducer((count: number) => count + 1, 0);
   const closed = useRef(false);
 
   useEffect(() => {
@@ -38,7 +42,9 @@ function PinWindow() {
     let url: string | null = null;
     pinInfo()
       .then((loaded) => {
-        if (!cancelled) setInfo(loaded);
+        if (cancelled) return;
+        setInfo(loaded);
+        setShown(loaded.shown);
       })
       .catch((err: unknown) => {
         if (!cancelled) setMessage(errorMessage(err));
@@ -59,6 +65,11 @@ function PinWindow() {
   }, []);
 
   useEffect(() => {
+    window.addEventListener("resize", resized);
+    return () => window.removeEventListener("resize", resized);
+  }, []);
+
+  useEffect(() => {
     if (!message) return;
     const timer = window.setTimeout(() => setMessage(null), 1600);
     return () => window.clearTimeout(timer);
@@ -75,7 +86,7 @@ function PinWindow() {
 
   function zoom(factor: number | null) {
     if (factor === null) return;
-    pinZoom(factor).catch((err: unknown) => setMessage(errorMessage(err)));
+    pinZoom(factor).then(setShown).catch((err: unknown) => setMessage(errorMessage(err)));
   }
 
   function fade(deltaY: number) {
@@ -154,7 +165,15 @@ function PinWindow() {
       onDoubleClick={close}
       onContextMenu={(event) => event.preventDefault()}
     >
-      {imageUrl && <img className="pin-image" src={imageUrl} alt="Pinned capture" draggable={false} />}
+      {imageUrl && (
+        <img
+          className="pin-image"
+          src={imageUrl}
+          alt="Pinned capture"
+          draggable={false}
+          style={shown ? imageLimit(shown, { width: window.innerWidth, height: window.innerHeight }) : undefined}
+        />
+      )}
       <div
         className="pin-bar"
         role="toolbar"

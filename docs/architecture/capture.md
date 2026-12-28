@@ -250,6 +250,8 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 ## Pins
 
+- A pin's window is never smaller than `MIN_WINDOW`, the room its toolbar needs on two rows, so the image can be smaller than its window. `Pin.shown` holds the size the image was last given; zooming starts from there, unless the user has resized the window by hand.
+- The largest size is set because Windows otherwise stops a resizable window at the size of the desktop, which held back tall pins.
 - A locked pin lets clicks through, so it cannot unlock itself. The tray's Unlock pinned captures is the only way back.
 - A pin made in the editor is a copy in `pins/` in the app's cache folder. It is deleted when the pin closes, and `clear_stale` empties the folder at start-up.
 

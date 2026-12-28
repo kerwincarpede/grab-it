@@ -6,6 +6,8 @@
 .pin {
   --pin-opacity: 1;
   position: fixed;
+  display: grid;
+  place-items: center;
   inset: 0;
   overflow: hidden;
   background: rgb(16 18 22 / var(--pin-opacity));
@@ -32,6 +34,10 @@
   top: 6px;
   right: 6px;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  box-sizing: border-box;
+  max-width: calc(100% - 12px);
   align-items: center;
   gap: 2px;
   padding: 3px;
@@ -53,6 +59,7 @@
   padding: 3px 8px;
   color: #eef0f5;
   font-size: 12px;
+  white-space: nowrap;
   background: transparent;
   border: 0;
   border-radius: 5px;
