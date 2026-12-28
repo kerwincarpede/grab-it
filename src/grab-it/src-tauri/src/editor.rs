@@ -461,7 +461,7 @@ pub fn editor_copy(request: tauri::ipc::Request<'_>, app: AppHandle) -> Result<(
     crate::file_clipboard::copy_image(&app, &image)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn editor_export(
     request: tauri::ipc::Request<'_>,
     window: WebviewWindow,
