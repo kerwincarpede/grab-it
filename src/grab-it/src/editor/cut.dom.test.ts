@@ -251,19 +251,28 @@ describe("joining the parts", () => {
     return columns;
   }
 
-  it.each([zigzag, { ...zigzag, edge: "torn" as const, seed: 42 }])("leaves exactly the gap between matching $edge edges", (cut) => {
+  it.each([zigzag, { ...zigzag, edge: "torn" as const, seed: 42 }])("cuts matching $edge edges out of the parts kept, with nothing of the strip left", (cut) => {
     const shift = cutShift(cut);
     for (const column of rows(60, 300, cut)) {
       const empty = column.flatMap((row, y) => (row === null ? [y] : []));
-      expect(empty).toHaveLength(CUT_GAP);
+      const gap = CUT_GAP + CUT_DEPTH;
       const top = empty[0];
-      expect(empty).toEqual(Array.from({ length: CUT_GAP }, (_, i) => top + i));
+      expect(empty).toEqual(Array.from({ length: gap }, (_, i) => top + i));
+      expect(column.filter((row) => row !== null && row >= cut.start && row < cut.end)).toEqual([]);
       expect(top).toBeGreaterThan(cut.start - CUT_DEPTH - 1);
       expect(top).toBeLessThanOrEqual(cut.start);
       column.forEach((row, y) => {
         if (y < top) expect(row).toBe(y);
-        else if (y >= top + CUT_GAP) expect(row).toBe(y + shift);
+        else if (y >= top + gap) expect(row).toBe(y + shift);
       });
+    }
+  });
+
+  it("leaves at least a pixel of a part thinner than the teeth", () => {
+    for (const column of rows(60, 65, { axis: "y", start: 3, end: 60, edge: "zigzag" })) {
+      expect(column[0]).toBe(0);
+      expect(column[column.length - 1]).toBe(64);
+      expect(column.filter((row) => row !== null && row >= 3 && row < 60)).toEqual([]);
     }
   });
 

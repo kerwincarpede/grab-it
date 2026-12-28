@@ -89,17 +89,17 @@ export function joinCanvas(source: CanvasImageSource, size: Size, cut: Cut): HTM
   const vertical = cut.axis === "y";
   const length = vertical ? size.height : size.width;
   const across = vertical ? size.width : size.height;
-  const gap = cutGap(cut.edge);
   const profile = edgeProfile(cut, across);
   const drawRun = (along: number, width: number, depth: number) => {
-    const before = cut.start - depth;
-    const after = cut.end - depth;
+    const before = Math.max(1, cut.start - depth);
+    const after = profile.length ? Math.min(length - 1, cut.end + CUT_DEPTH - depth) : cut.end;
+    const to = after - cutShift(cut);
     if (vertical) {
       ctx.drawImage(source, along, 0, width, before, along, 0, width, before);
-      ctx.drawImage(source, along, after, width, length - after, along, before + gap, width, length - after);
+      ctx.drawImage(source, along, after, width, length - after, along, to, width, length - after);
     } else {
       ctx.drawImage(source, 0, along, before, width, 0, along, before, width);
-      ctx.drawImage(source, after, along, length - after, width, before + gap, along, length - after, width);
+      ctx.drawImage(source, after, along, length - after, width, to, along, length - after, width);
     }
   };
   let run = 0;
@@ -109,7 +109,7 @@ export function joinCanvas(source: CanvasImageSource, size: Size, cut: Cut): HTM
     while (profile[segment][0] <= along) segment++;
     const [x, y] = profile[segment - 1];
     const [nextX, nextY] = profile[segment];
-    const next = Math.min(cut.start - 1, Math.round(y + (nextY - y) * (along - x) / (nextX - x)));
+    const next = Math.round(y + (nextY - y) * (along - x) / (nextX - x));
     if (next !== depth) {
       if (along > run) drawRun(run, along - run, depth);
       run = along;

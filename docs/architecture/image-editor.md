@@ -144,6 +144,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - `edges.ts` finds lines on a greyscale copy at most 512 px on its long side. `EditorWindow` runs it once per image when Crop or Cut out is first picked, during render rather than in an effect, so the first drag already snaps.
 - A nearly level highlighter stroke is fitted to the line of text under it (`imageTextBand`). A run of rows that reaches the top or bottom of the searched area is a picture or a block of text, and one under `BAND_MIN_HEIGHT` is a rule; neither counts. Without text the stroke is straightened (`straightenPath`).
 - `cutAnnotations` moves shapes past the strip, shortens those that cross it and removes those wholly inside. An added image is not made of capture pixels, so it only moves. `restoreStrips` puts the pixels back but not removed or shortened shapes.
+- Zigzag and torn teeth are cut out of the parts that are kept, never out of the strip: `cutAnnotations` has already dropped any blur that hid it. `cutShift` stays the same, since saved shapes depend on it, so the gap drawn is `CUT_GAP` plus `CUT_DEPTH`.
 - A torn edge is drawn from its saved `seed`, so it looks the same in the preview, the export and later sessions.
 - `validCuts` leaves out cuts that do not fit the image. The editor, `renderCapture` and the guide must all use it, or shapes land in different places.
 
