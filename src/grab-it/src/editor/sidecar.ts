@@ -84,7 +84,9 @@ export function isShape(value: unknown): value is Shape {
         isOptional(shape.order, isCount)
       );
     case "image":
-      return isRect(shape) && (shape.width as number) > 0 && (shape.height as number) > 0 && isAssetName(shape.src);
+      return isRect(shape) && (shape.width as number) > 0 && (shape.height as number) > 0 && isAssetName(shape.src) &&
+        isOptional(shape.rotation, (rotation) => isNum(rotation) && normalizeRotation(rotation) === rotation) &&
+        isOptional(shape.flipX, isBool) && isOptional(shape.flipY, isBool);
     case "stamp":
       return (
         isStampName(shape.name) &&

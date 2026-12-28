@@ -67,6 +67,7 @@ describe("annotations sidecar", () => {
       version: 1,
       shapes: [
         image,
+        { ...image, id: "tilted", rotation: 45 },
         { ...image, id: "up", src: "../shot.png" },
         { ...image, id: "abs", src: "/home/me/secret.png" },
         { ...image, id: "win", src: "C:\\x\\y.png" },

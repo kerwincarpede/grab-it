@@ -2140,6 +2140,16 @@ describe("EditorWindow", () => {
     expect(toolButton("Arrow")).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("stops panning when the window loses focus while Space is held", async () => {
+    mockEditor({ version: 1, shapes: [], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Rectangle"));
+    fireEvent.keyDown(window, { key: " " });
+    fireEvent.blur(window);
+    drag([10, 10], [80, 60]);
+    expect(shapeIds()).toHaveLength(1);
+  });
+
   it("drops a shape half drawn when Escape is pressed", async () => {
     mockEditor();
     await ready();
@@ -2206,16 +2216,6 @@ describe("EditorWindow", () => {
     await ready();
     const colours = () => within(screen.getByRole("group", { name: "Colour" }));
     const favourite = await waitFor(() => colours().getByRole("button", { name: "Favourite colour #ff8800" }));
-  it("stops panning when the window loses focus while Space is held", async () => {
-    mockEditor({ version: 1, shapes: [], crop: null });
-    await ready();
-    fireEvent.click(toolButton("Rectangle"));
-    fireEvent.keyDown(window, { key: " " });
-    fireEvent.blur(window);
-    drag([10, 10], [80, 60]);
-    expect(shapeIds()).toHaveLength(1);
-  });
-
     const save = colours().getByRole("button", { name: "Save colour as favourite" });
     expect(save).toBeDisabled();
 
@@ -2525,6 +2525,22 @@ describe("EditorWindow", () => {
     expect(calls.filter((call) => call.cmd === "editor_words")).toHaveLength(1);
   });
 
+  it("shows Blur private details as off once Undo took its blurs away, and finds them again on the next click", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { faces: [{ x: 20, y: 20, width: 40, height: 40 }] });
+    await ready();
+    const toggle = barButton("Blur private details");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(last(saved)?.shapes).toEqual([expect.objectContaining({ type: "blur" })]));
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("shows the toggle busy while finding, then notes when nothing was found", async () => {
     let answer: (lines: OcrLine[]) => void = () => {};
     const words = new Promise<OcrLine[]>((resolve) => (answer = resolve));
@@ -2601,22 +2617,6 @@ describe("EditorWindow", () => {
           ],
         },
       ],
-  it("shows Blur private details as off once Undo took its blurs away, and finds them again on the next click", async () => {
-    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { faces: [{ x: 20, y: 20, width: 40, height: 40 }] });
-    await ready();
-    const toggle = barButton("Blur private details");
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    fireEvent.keyDown(window, { key: "y", ctrlKey: true });
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
-    fireEvent.click(toggle);
-    await waitFor(() => expect(last(saved)?.shapes).toEqual([expect.objectContaining({ type: "blur" })]));
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
-  });
-
     });
     await ready();
     suggest();

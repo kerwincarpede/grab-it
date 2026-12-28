@@ -88,7 +88,7 @@ import {
   withCaptureBorders,
   withStampRotation,
 } from "./tools";
-import { IDENTITY, orientRect } from "./orient";
+import { displaySize, IDENTITY, orientRect } from "./orient";
 
 const style: Style = { color: "#e5484d", strokeWidth: 4 };
 
@@ -961,12 +961,26 @@ describe("added images", () => {
   });
 
   it("is placed centred on a drop, or just right of the canvas on paste", () => {
-    expect(imageAt("a.png", { width: 100, height: 50 }, { x: 300, y: 200 }, "a")).toEqual({
+    const plain = { capture: { width: 400, height: 300 }, orientation: IDENTITY };
+    expect(imageAt("a.png", { width: 100, height: 50 }, { x: 300, y: 200 }, plain, "a")).toEqual({
       id: "a", type: "image", src: "a.png", x: 250, y: 175, width: 100, height: 50,
     });
-    expect(imageBeside("b.png", { width: 80, height: 60 }, { x: -20, y: -10, width: 420, height: 310 }, "b")).toEqual({
+    expect(imageBeside("b.png", { width: 80, height: 60 }, { x: -20, y: -10, width: 420, height: 310 }, plain, "b")).toEqual({
       id: "b", type: "image", src: "b.png", x: 400, y: 0, width: 80, height: 60,
     });
+  });
+
+  it.each([
+    [{ rotation: 90, flipX: false, flipY: false }, { x: 0, y: -80, width: 60, height: 80, rotation: 270 }],
+    [{ rotation: 270, flipX: false, flipY: false }, { x: 340, y: 300, width: 60, height: 80, rotation: 90 }],
+    [{ rotation: 0, flipX: true, flipY: false }, { x: -80, y: 0, width: 80, height: 60, flipX: true }],
+    [{ rotation: 90, flipX: true, flipY: false }, { x: 0, y: 300, width: 60, height: 80, rotation: 90, flipX: true }],
+  ] as const)("comes in upright beside a capture turned %o", (orientation, expected) => {
+    const capture = { width: 400, height: 300 };
+    const pasted = imageBeside("b.png", { width: 80, height: 60 }, { x: 0, y: 0, ...capture }, { capture, orientation }, "b");
+    expect(pasted).toEqual({ id: "b", type: "image", src: "b.png", ...expected });
+    const shown = displaySize(capture, orientation);
+    expect(orientRect(pasted, capture, orientation)).toEqual({ x: shown.width, y: 0, width: 80, height: 60 });
   });
 });
 
@@ -982,20 +996,6 @@ describe("drawing order", () => {
     expect(ids(reorderShape(doc, "c", -1).shapes)).toEqual(["a", "c", "b"]);
   });
 
-  it("leaves the document as it is at either end or for an unknown shape", () => {
-    expect(reorderShape(doc, "c", 1)).toBe(doc);
-    expect(reorderShape(doc, "a", -1)).toBe(doc);
-    expect(reorderShape(doc, "zz", 1)).toBe(doc);
-  });
-});
-
-describe("stamps", () => {
-  const style: Style = { color: "#0090ff", strokeWidth: 4 };
-  const check: StampShape = { id: "c", type: "stamp", name: "check", x: 100, y: 80, size: 48, color: "#e5484d" };
-
-  it("places the picked stamp centred on the click, at the stamp size", () => {
-    expect(beginShape("stamp", { x: 10, y: 20 }, { ...style, stamp: "star", stampSize: 64 }, "s")).toEqual({
-      id: "s", type: "stamp", name: "star", x: 10, y: 20, size: 64, color: "#0090ff",
   it("keeps each step badge's number, however often they are reordered, duplicated or deleted", () => {
     const step = (id: string): Shape => ({ id, type: "step", color: "red", x: 0, y: 0, radius: 10 });
     const numbers = (of: { shapes: Shape[] }) => Object.fromEntries(stepNumbers(of.shapes));
@@ -1018,6 +1018,20 @@ describe("stamps", () => {
     expect(restyleShape(box, { color: "#ffffff", fill: true, strokeWidth: 4 })).toBe(box);
   });
 
+  it("leaves the document as it is at either end or for an unknown shape", () => {
+    expect(reorderShape(doc, "c", 1)).toBe(doc);
+    expect(reorderShape(doc, "a", -1)).toBe(doc);
+    expect(reorderShape(doc, "zz", 1)).toBe(doc);
+  });
+});
+
+describe("stamps", () => {
+  const style: Style = { color: "#0090ff", strokeWidth: 4 };
+  const check: StampShape = { id: "c", type: "stamp", name: "check", x: 100, y: 80, size: 48, color: "#e5484d" };
+
+  it("places the picked stamp centred on the click, at the stamp size", () => {
+    expect(beginShape("stamp", { x: 10, y: 20 }, { ...style, stamp: "star", stampSize: 64 }, "s")).toEqual({
+      id: "s", type: "stamp", name: "star", x: 10, y: 20, size: 64, color: "#0090ff",
     });
     expect(beginShape("stamp", { x: 0, y: 0 }, style)).toMatchObject({ name: "check", size: DEFAULT_STAMP_SIZE });
   });

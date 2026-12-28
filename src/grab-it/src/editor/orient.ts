@@ -109,12 +109,16 @@ export function rotate(o: Orientation, direction: -1 | 1): Orientation {
   };
 }
 
+export function inverse(o: Orientation): Orientation {
+  return { ...o, rotation: o.flipX !== o.flipY ? o.rotation : (((360 - o.rotation) % 360) as Rotation) };
+}
+
 export function flip(o: Orientation, axis: "x" | "y"): Orientation {
   return axis === "x" ? { ...o, flipX: !o.flipX } : { ...o, flipY: !o.flipY };
 }
 
-export function withOrientation(doc: Annotations, o: Orientation): Annotations {
-  const next: Annotations = { ...doc };
+export function withOrientation<T extends Partial<Orientation>>(oriented: T, o: Orientation): T {
+  const next = { ...oriented };
   delete next.rotation;
   delete next.flipX;
   delete next.flipY;

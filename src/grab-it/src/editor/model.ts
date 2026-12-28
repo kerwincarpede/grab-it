@@ -119,6 +119,9 @@ export interface ImageShape extends Rect {
   id: string;
   type: "image";
   src: string;
+  rotation?: Rotation;
+  flipX?: boolean;
+  flipY?: boolean;
 }
 
 export interface StampShape {
@@ -469,9 +472,6 @@ export function canvasBounds(imageSize: { width: number; height: number }, shape
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-export function isGrown(canvas: Rect, imageSize: { width: number; height: number }): boolean {
-  return canvas.x < 0 || canvas.y < 0 || canvas.x + canvas.width > imageSize.width || canvas.y + canvas.height > imageSize.height;
-}
 export function cropInside(crop: Rect, canvas: Rect): Rect | null {
   const x = Math.max(crop.x, canvas.x);
   const y = Math.max(crop.y, canvas.y);
@@ -481,6 +481,9 @@ export function cropInside(crop: Rect, canvas: Rect): Rect | null {
   return width >= 1 && height >= 1 ? { x, y, width, height } : null;
 }
 
+export function isGrown(canvas: Rect, imageSize: { width: number; height: number }): boolean {
+  return canvas.x < 0 || canvas.y < 0 || canvas.x + canvas.width > imageSize.width || canvas.y + canvas.height > imageSize.height;
+}
 
 export function emptyAnnotations(): Annotations {
   return { version: 1, shapes: [], crop: null };

@@ -122,10 +122,10 @@ import {
   type Tool,
   type Widths,
   canvasBounds,
+  cropInside,
   isGrown,
 } from "./model";
 import {
-  cropInside,
   displaySize,
   flip,
   groupTransform,
@@ -191,10 +191,10 @@ import {
   CROP_SNAP_PX,
   deleteShape,
   dragShape,
+  DUPLICATE_OFFSET,
   duplicateShape,
   imageAt,
   imageBeside,
-  DUPLICATE_OFFSET,
   keepsRatio,
   reorderShape,
   finishShape,
@@ -231,6 +231,7 @@ import {
   transformShape,
   withCaptureBorders,
   type NodeTransform,
+  type Placing,
 } from "./tools";
 import { useAnnotations } from "./useAnnotations";
 import { useEditorPreferences } from "./useEditorPreferences";
@@ -610,13 +611,13 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   useEffect(() => {
     docRef.current = doc;
   }, [doc]);
-
   const commit = useCallback(
     (next: Annotations) => {
       if (next !== docRef.current) commitDoc(next);
     },
     [commitDoc],
   );
+
   const drawStyle = (drawWith: Tool): Style => ({
     ...style,
     color: drawWith === "highlighter" ? (highlighterColor ?? style.color) : style.color,
@@ -836,11 +837,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const corner = (fontSize: number) =>
       imageSize ? textCorner(textDraft.at, value, fontSize, imageSize, orientation) : textDraft.at;
     if (existing && (existing.type === "text" || existing.type === "callout")) {
-      const edited = isIdentity(orientation) ? { ...existing, text: value } : { ...existing, text: value, ...corner(existing.fontSize) };
       if (value === existing.text) {
         setTextDraft(null);
         return;
       }
+      const edited = isIdentity(orientation) ? { ...existing, text: value } : { ...existing, text: value, ...corner(existing.fontSize) };
       commit(value ? replaceShape(doc, edited) : deleteShape(doc, existing.id));
     } else if (value && textDraft.tail) {
       const fontSize = widthFor(widths, "callout");
@@ -1320,11 +1321,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   );
   const selectedIndex = selectedId ? doc.shapes.findIndex((shape) => shape.id === selectedId) : -1;
 
+  const placing = useRef({ view: currentView, imageSize, orientation });
+  useEffect(() => {
+    placing.current = { view: currentView, imageSize, orientation };
+  }, [currentView, imageSize, orientation]);
   const addImage = useCallback(
-    async (src: string, place: (size: { width: number; height: number }) => Shape) => {
+    async (src: string, place: (size: { width: number; height: number }, on: Placing) => Shape) => {
       const element = await loadAssetImage(src);
       seedAssetImage(src, element);
-      const shape = place({ width: element.naturalWidth || element.width, height: element.naturalHeight || element.height });
+      const { imageSize: capture, orientation } = placing.current;
+      if (!capture) return;
+      const shape = place({ width: element.naturalWidth || element.width, height: element.naturalHeight || element.height }, { capture, orientation });
       commit(addShape(docRef.current, shape));
       setSelectedId(shape.id);
     },
@@ -1334,7 +1341,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const pasteImage = useCallback(async () => {
     try {
       const src = await addClipboardImage();
-      await addImage(src, (shown) => imageBeside(src, shown, canvasRef.current ?? { x: 0, y: 0, width: 0, height: 0 }));
+      await addImage(src, (size, on) => imageBeside(src, size, canvasRef.current ?? { x: 0, y: 0, ...on.capture }, on));
     } catch (err) {
       setMessage(`Could not paste: ${errorText(err)}`);
     }
@@ -1531,7 +1538,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const kept = latest.shapes.filter((shape) => !added.has(shape.id));
       if (kept.length !== latest.shapes.length) commit({ ...latest, shapes: kept });
       if (selectedId && added.has(selectedId)) setSelectedId(null);
-      setPrivateFor(null);
       return;
     }
     setFindingPrivate(true);
@@ -1737,6 +1743,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const onBlur = () => {
       endHold();
       setShiftHeld(false);
+      setSpaceHeld(false);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -1748,31 +1755,25 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     };
   }, [undoDoc, redoDoc, copy, copyAndClose, stepCapture, removeSelected, duplicateSelected, nudgeSelected, reorderSelected, pasteImage, selectedId, changeStyle, stepWidth, pickTool, restoreTool, tool, image, rotateBy, eyedropper, stopEyedropper, toggleEyedropper]);
 
-  const dropView = useRef({ view: currentView, imageSize, orientation });
-  useEffect(() => {
-    dropView.current = { view: currentView, imageSize, orientation };
-  }, [currentView, imageSize, orientation]);
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let gone = false;
     const onDrop = async (paths: string[], at: { x: number; y: number }) => {
-      const { view: shownView, imageSize: captureSize, orientation: turned } = dropView.current;
+      const { view: shownView, imageSize: captureSize } = placing.current;
       if (!captureSize) return;
       const box = container.current?.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
       const shown = {
-      setSpaceHeld(false);
         x: (at.x / ratio - (box?.left ?? 0) - shownView.x) / shownView.scale,
         y: (at.y / ratio - (box?.top ?? 0) - shownView.y) / shownView.scale,
       };
-      const centre = toCapture(shown, captureSize, turned);
       let offset = 0;
       for (const path of paths) {
         try {
           const src = await addImageFile(path);
           const by = offset;
           offset += DROP_FAN;
-          await addImage(src, (size) => imageAt(src, size, { x: centre.x + by, y: centre.y + by }));
+          await addImage(src, (size, on) => imageAt(src, size, { x: shown.x + by, y: shown.y + by }, on));
         } catch (err) {
           setMessage(`Could not add ${fileNameOf(path)}: ${errorText(err)}`);
         }

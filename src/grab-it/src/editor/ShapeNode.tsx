@@ -8,7 +8,7 @@ import { calloutBubble, calloutOutline, calloutWedge, labelPadding, labelRadius 
 import { roundedRectPath } from "./flatten";
 import type { CaptureImage } from "./cut";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
-import { isIdentity, textSize, uprightTransform, type Orientation } from "./orient";
+import { displaySize, groupTransform, isIdentity, orientationOf, textSize, uprightTransform, type Orientation } from "./orient";
 import { KEYCAP_FONT, stampBox, stampDef, type IconPart } from "./stamps";
 import { contrastColor, curvePoints, normalizeRect, overlaps, textLook, textShadowColor, wholePixels, withAlpha, type NodeTransform } from "./tools";
 
@@ -365,6 +365,15 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
     case "image": {
       const element = assets?.get(shape.src);
       const box = normalizeRect(shape);
+      const own = orientationOf(shape);
+      if (element && !isIdentity(own)) {
+        const size = displaySize(box, own);
+        return (
+          <Group {...common} x={box.x} y={box.y}>
+            <KonvaImage image={element} {...size} {...groupTransform(size, own)} />
+          </Group>
+        );
+      }
       return element ? <KonvaImage {...common} image={element} {...box} /> : <Rect {...common} {...box} fill="transparent" />;
     }
     case "spotlight":

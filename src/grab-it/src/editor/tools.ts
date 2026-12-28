@@ -21,7 +21,7 @@ import {
   type TextShape,
   type Tool,
 } from "./model";
-import { boundsEdges, toCapture, type Bounds, type Orientation } from "./orient";
+import { boundsEdges, inverse, orientRect, toCapture, withOrientation, type Bounds, type Orientation } from "./orient";
 import { DEFAULT_STAMP, KEYCAP, stampPick, takesColor, type StampPick } from "./stamps";
 import { BAND_MAX_ANGLE } from "./textBand";
 
@@ -905,12 +905,22 @@ export function reorderShape(doc: Annotations, id: string, direction: 1 | -1): A
   return { ...doc, shapes };
 }
 
-export function imageAt(src: string, size: { width: number; height: number }, at: Point, id = newId()): ImageShape {
-  return { id, type: "image", src, x: Math.round(at.x - size.width / 2), y: Math.round(at.y - size.height / 2), ...size };
+export interface Placing {
+  capture: Size;
+  orientation: Orientation;
 }
 
-export function imageBeside(src: string, size: { width: number; height: number }, canvas: Rect, id = newId()): ImageShape {
-  return { id, type: "image", src, x: canvas.x + canvas.width, y: 0, ...size };
+function uprightImage(src: string, shown: Rect, { capture, orientation }: Placing, id: string): ImageShape {
+  return withOrientation<ImageShape>({ id, type: "image", src, ...cropToCapture(shown, capture, orientation) }, inverse(orientation));
+}
+
+export function imageAt(src: string, size: Size, shown: Point, on: Placing, id = newId()): ImageShape {
+  return uprightImage(src, { x: Math.round(shown.x - size.width / 2), y: Math.round(shown.y - size.height / 2), ...size }, on, id);
+}
+
+export function imageBeside(src: string, size: Size, canvas: Rect, on: Placing, id = newId()): ImageShape {
+  const shown = orientRect(canvas, on.capture, on.orientation);
+  return uprightImage(src, { x: shown.x + shown.width, y: 0, ...size }, on, id);
 }
 
 export const WHEEL_RADIUS = 88;
