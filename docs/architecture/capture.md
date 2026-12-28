@@ -243,6 +243,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 - There is one window, hidden and used again, that never takes focus. It opens on the display `steps_bar::pointer_display` finds, and is placed in points on macOS.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
+- Wayland has no way for a window to choose its place or stay on top, and GTK drops both requests without an error. `windows::desktop_places_windows` finds this from the display GTK opened, not from `WAYLAND_DISPLAY`, because with `GDK_BACKEND=x11` Grab-it runs through XWayland, where both work. Settings and the first pin then say so. Layer-shell would allow it, but GNOME does not support it.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.
 - Links in codes open only when the user clicks them.
 - `quick_drag` answers when the native drag ends. GTK asks for the data after the drop, so the provider stays connected until `drag-end`.

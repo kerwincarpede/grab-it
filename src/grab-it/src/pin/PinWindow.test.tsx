@@ -19,14 +19,18 @@ interface Backend {
   calls: CommandCall[];
 }
 
-function mockBackend({ editable = true, failing }: { editable?: boolean; failing?: CommandName } = {}): Backend {
+function mockBackend({
+  editable = true,
+  warnCovered = false,
+  failing,
+}: { editable?: boolean; warnCovered?: boolean; failing?: CommandName } = {}): Backend {
   const answer = <T,>(cmd: CommandName, value: T) => () => {
     if (cmd === failing) throw `${cmd} failed`;
     return value;
   };
   const calls = mockCommands(
     {
-      pin_info: answer("pin_info", { width: 900, height: 520, editable, shown: SHOWN }),
+      pin_info: answer("pin_info", { width: 900, height: 520, editable, warnCovered, shown: SHOWN }),
       pin_image: answer("pin_image", new ArrayBuffer(4)),
       pin_zoom: answer("pin_zoom", { ...SHOWN, width: 44, height: 44 }),
       pin_lock: answer("pin_lock", null),
@@ -109,6 +113,16 @@ describe("PinWindow", () => {
     render(<PinWindow />);
     await user.click(await screen.findByRole("button", { name }));
     expect(await screen.findByRole("status")).toHaveTextContent(`${failing} failed`);
+  });
+
+  it("says for a while that other windows can cover it, where the desktop decides that", async () => {
+    mockBackend({ warnCovered: true });
+    render(<PinWindow />);
+    expect(await screen.findByRole("status")).toHaveTextContent("Other windows can cover this pin.");
+    await pass(1600);
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    await pass(8000);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("says why the pinned image could not be read", async () => {

@@ -22,6 +22,8 @@ import {
   type PinSize,
 } from "./api";
 
+const COVERED = "Other windows can cover this pin.";
+
 function errorMessage(err: unknown): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
@@ -45,6 +47,7 @@ function PinWindow() {
         if (cancelled) return;
         setInfo(loaded);
         setShown(loaded.shown);
+        if (loaded.warnCovered) setMessage(COVERED);
       })
       .catch((err: unknown) => {
         if (!cancelled) setMessage(errorMessage(err));
@@ -71,7 +74,7 @@ function PinWindow() {
 
   useEffect(() => {
     if (!message) return;
-    const timer = window.setTimeout(() => setMessage(null), 1600);
+    const timer = window.setTimeout(() => setMessage(null), message === COVERED ? 8000 : 1600);
     return () => window.clearTimeout(timer);
   }, [message]);
 

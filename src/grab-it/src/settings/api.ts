@@ -442,6 +442,10 @@ export function setRecording(recording: RecordingSettings): Promise<Settings> {
 
 export type Microphone = MicrophoneInfo;
 
+export function windowPositionIgnored(): Promise<boolean> {
+  return commands.windowPositionIgnored();
+}
+
 export function systemSoundAvailable(): Promise<boolean> {
   return commands.recordingSystemAudio();
 }

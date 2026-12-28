@@ -29,6 +29,7 @@ import {
   recordsMicrophone,
   recordsSystemSound,
   systemSoundAvailable,
+  windowPositionIgnored,
   retryFfmpeg,
   setRecording,
   setRetention,
@@ -300,6 +301,20 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   const showsWebcam = showsRecording && settings?.recording?.showWebcam === true;
   const askForCameras = useRef(false);
   const [autostart, setAutostartState] = useState<boolean | null>(null);
+  const [positionIgnored, setPositionIgnored] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    windowPositionIgnored()
+      .then((ignored) => {
+        if (!cancelled) setPositionIgnored(ignored === true);
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1268,7 +1283,11 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 <span className="row-title" id="popup-corner-heading">
                   Position
                 </span>
-                <span className="row-hint">Which corner of the screen the popup appears in.</span>
+                <span className="row-hint">
+                  {positionIgnored
+                    ? "Has no effect on this Wayland desktop, which decides where the popup appears."
+                    : "Which corner of the screen the popup appears in."}
+                </span>
               </span>
               <fieldset className="corner-picker" aria-labelledby="popup-corner-heading" disabled={appearanceOff}>
                 {POPUP_CORNERS.map((choice) => (

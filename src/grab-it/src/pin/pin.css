@@ -80,13 +80,15 @@
   position: absolute;
   bottom: 8px;
   left: 50%;
+  box-sizing: border-box;
+  width: max-content;
   max-width: calc(100% - 16px);
   margin: 0;
   padding: 3px 10px;
   color: #eef0f5;
   font-size: 12px;
   background: rgb(20 22 27 / 88%);
-  border-radius: 999px;
+  border-radius: 12px;
   transform: translateX(-50%);
   pointer-events: none;
 }

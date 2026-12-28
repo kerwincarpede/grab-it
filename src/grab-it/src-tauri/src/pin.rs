@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -265,6 +265,7 @@ pub struct PinInfo {
     pub width: u32,
     pub height: u32,
     pub editable: bool,
+    pub warn_covered: bool,
     pub shown: PinSize,
 }
 
@@ -304,10 +305,14 @@ fn with_pin<T>(
 #[tauri::command]
 #[specta::specta]
 pub fn pin_info(window: WebviewWindow, state: State<'_, PinState>) -> Result<PinInfo, String> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+
+    let warn_covered = windows::desktop_places_windows() && !WARNED.swap(true, Ordering::Relaxed);
     with_pin(&window, &state, |pin| PinInfo {
         width: pin.size.0,
         height: pin.size.1,
         editable: !pin.temporary,
+        warn_covered,
         shown: PinSize::of(pin.shown),
     })
 }

@@ -138,6 +138,26 @@ fn existing_file(path: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
+pub fn desktop_places_windows() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        gtk::is_initialized_main_thread()
+            && gtk::gdk::Display::default()
+                .is_some_and(|display| display.type_().name() == "GdkWaylandDisplay")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn window_position_ignored() -> bool {
+    desktop_places_windows()
+}
+
 pub const GUIDE_LABEL: &str = "guide";
 
 pub fn show_guide(app: &AppHandle, title: &str) -> tauri::Result<()> {

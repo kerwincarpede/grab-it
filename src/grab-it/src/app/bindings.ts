@@ -47,6 +47,7 @@ export const commands = {
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
+	windowPositionIgnored: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("window_position_ignored", undefined, options),
 	pinInfo: (options?: InvokeOptions) => __TAURI_INVOKE<PinInfo>("pin_info", undefined, options),
 	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PinSize>("pin_zoom", { factor }, options),
 	pinLock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_lock", undefined, options),
@@ -681,6 +682,7 @@ export type PinInfo = {
 	width: number,
 	height: number,
 	editable: boolean,
+	warnCovered: boolean,
 	shown: PinSize,
 };
 
@@ -1260,6 +1262,7 @@ export type MockCommandHandlers = {
     quickInfo: () => Shown_Serialize | null | Promise<Shown_Serialize | null>,
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
+    windowPositionIgnored: () => boolean | Promise<boolean>,
     pinInfo: () => PinInfo | Promise<PinInfo>,
     pinZoom: (args: { factor: number | null }) => PinSize | Promise<PinSize>,
     pinLock: () => null | Promise<null>,
@@ -1457,6 +1460,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "quick_info": return mockCommandHandler(mockHandlers.quickInfo, "quick_info", args);
             case "quick_action": return mockCommandHandler(mockHandlers.quickAction, "quick_action", args);
             case "quick_drag": return mockCommandHandler(mockHandlers.quickDrag, "quick_drag", args);
+            case "window_position_ignored": return mockCommandHandler(mockHandlers.windowPositionIgnored, "window_position_ignored", args);
             case "pin_info": return mockCommandHandler(mockHandlers.pinInfo, "pin_info", args);
             case "pin_zoom": return mockCommandHandler(mockHandlers.pinZoom, "pin_zoom", args);
             case "pin_lock": return mockCommandHandler(mockHandlers.pinLock, "pin_lock", args);
