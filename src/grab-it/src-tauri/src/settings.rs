@@ -924,7 +924,8 @@ impl StoredHotkeys {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or(default)
         };
-        Hotkeys {
+        let fallback = defaults.clone();
+        let stored = Hotkeys {
             all_in_one: pick(self.all_in_one, defaults.all_in_one),
             region: pick(self.region, defaults.region),
             window: pick(self.window, defaults.window),
@@ -937,7 +938,8 @@ impl StoredHotkeys {
                 .scroll
                 .map(|value| value.trim().to_owned())
                 .unwrap_or(defaults.scroll),
-        }
+        };
+        stored.without_erase_keys(&fallback)
     }
 }
 
@@ -1611,6 +1613,9 @@ impl SettingsStore {
 
     pub fn set_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<Settings, SettingsError> {
         let hotkeys = hotkeys.validated().map_err(SettingsError::Invalid)?;
+        hotkeys
+            .refuse_new_typing_keys(&self.current.hotkeys)
+            .map_err(SettingsError::Invalid)?;
         let next = Settings {
             hotkeys,
             ..self.current.clone()
@@ -1791,6 +1796,37 @@ mod tests {
         );
         let reopened = open_store(path, defaults(&dir));
         assert!(reopened.get().scroll_by_hand);
+    }
+
+    #[test]
+    fn a_hotkey_saved_as_an_erase_key_is_cleared_and_the_rest_still_loads() {
+        let dir = TempDir::new().unwrap();
+        let load_hotkeys = |hotkeys: serde_json::Value| {
+            let path = settings_path(&dir);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let stored = serde_json::json!({ "hotkeys": hotkeys, "copyToClipboard": false });
+            fs::write(&path, stored.to_string()).unwrap();
+            let settings = load(&path, defaults(&dir)).unwrap();
+            assert!(!settings.preferences.copy_to_clipboard);
+            settings.hotkeys
+        };
+        let hotkeys = load_hotkeys(serde_json::json!({
+            "scroll": "Backspace",
+            "window": "Delete",
+            "region": "Ctrl+Backspace",
+            "screen": "S",
+        }));
+        assert_eq!(hotkeys.scroll, "");
+        assert_eq!(hotkeys.window, Hotkeys::default().window);
+        assert_eq!(hotkeys.region, "Ctrl+Backspace");
+        assert_eq!(hotkeys.screen, "S");
+
+        let taken = load_hotkeys(serde_json::json!({
+            "window": "Backspace",
+            "region": Hotkeys::default().window,
+        }));
+        assert_eq!(taken.region, Hotkeys::default().window);
+        assert_eq!(taken.window, "Backspace");
     }
 
     #[test]

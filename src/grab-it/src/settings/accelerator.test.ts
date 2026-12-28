@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceleratorFromEvent, acceleratorKeys, type KeyPress } from "./accelerator";
+import { acceleratorFromEvent, acceleratorKeys, worksEverywhere, type KeyPress } from "./accelerator";
 
 function press(code: string, key: string, mods: Partial<KeyPress> = {}): KeyPress {
   return { code, key, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods };
@@ -44,6 +44,16 @@ describe("acceleratorFromEvent", () => {
     const all = press("KeyA", "a", { ctrlKey: true, altKey: true, shiftKey: true, metaKey: true });
     expect(acceleratorFromEvent(all)).toBe("Ctrl+Alt+Shift+Super+A");
     expect(acceleratorFromEvent(all, true)).toBe("Ctrl+Option+Shift+Cmd+A");
+  });
+});
+
+describe("worksEverywhere", () => {
+  it.each(["S", "Shift+S", "Enter", "Space", "Backspace", "Shift+Up", "Numpad5"])("refuses %s, which people type", (keys) => {
+    expect(worksEverywhere(keys)).toBe(false);
+  });
+
+  it.each(["PrintScreen", "Shift+PrintScreen", "F9", "Ctrl+S", "Option+Up", "Super+2", "Cmd+Shift+A"])("takes %s", (keys) => {
+    expect(worksEverywhere(keys)).toBe(true);
   });
 });
 

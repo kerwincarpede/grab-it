@@ -292,6 +292,14 @@ button.danger {
   text-align: center;
 }
 
+.hotkey-row .pill {
+  margin-left: auto;
+}
+
+.hotkey-row .pill + input {
+  margin-left: 0;
+}
+
 .choice-title {
   display: block;
   font-weight: 600;
