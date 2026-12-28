@@ -169,7 +169,7 @@ const PauseIcon = () => (
 
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  return target.matches("input, textarea, select, button, [role='slider']") || target.isContentEditable;
+  return target.matches("input, textarea, select, [role='slider']") || target.closest('[role="dialog"]') !== null || target.isContentEditable;
 }
 
 function isEditingText(target: EventTarget | null): boolean {
@@ -1196,7 +1196,7 @@ export default function RecordingEditor() {
           return;
         }
       }
-      if (event.key !== " " || isTyping(event.target)) return;
+      if (event.key !== " " || isTyping(event.target) || (event.target instanceof Element && event.target.matches("button"))) return;
       event.preventDefault();
       keysRef.current.toggle();
     };

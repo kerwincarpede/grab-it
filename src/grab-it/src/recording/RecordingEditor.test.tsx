@@ -805,6 +805,33 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toHaveLength(1);
     });
 
+    it("plays with Space after a click on the timeline, and deletes the chosen clip, whichever button was clicked last", async () => {
+      const { play } = fakePlayback();
+      const backend = mockBackend(JOINED);
+      render(<RecordingEditor />);
+      await loadSequence();
+      await press("Lock Audio 1");
+      await press("Unlock Audio 1");
+      await press("Lock Audio 1");
+      const undoButton = button("Undo");
+      await user.click(undoButton);
+      expect(undoButton).toHaveFocus();
+      space(undoButton);
+      expect(play).not.toHaveBeenCalled();
+      const count = saved(backend).length;
+      const track = screen.getByTestId("timeline-track");
+      placeAt(track, 1000, 26);
+      await user.pointer([{ keys: "[MouseLeft]", target: track, coords: { clientX: 100 } }]);
+      await user.keyboard(" ");
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(saved(backend)).toHaveLength(count);
+
+      await user.pointer([{ keys: "[MouseLeft]", target: clipOptions()[1] }]);
+      await press("Play");
+      await user.keyboard("{Delete}");
+      await waitFor(() => expect(clipOptions()).toHaveLength(0));
+    });
+
     it("shows Play again when the player refuses to start", async () => {
       const { play } = fakePlayback();
       let refuse: (err: Error) => void = () => undefined;
@@ -3398,6 +3425,23 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ id: expect.any(String), startMs: 3000, endMs: 5000, text: "New" }]));
       await press("Delete caption");
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1 }));
+    });
+
+    it.each([
+      ["empty timeline", () => screen.getByTestId("caption-track")],
+      ["a clip", () => clipOptions()[1]],
+      ["a sound clip", () => screen.getByRole("option", { name: /at 0:04.0, linked$/ })],
+    ])("keeps a caption correction when %s is clicked", async (_, target) => {
+      const backend = mockBackend({ version: CAPTIONS_VERSION, clips: JOINED.clips, captions: { burnIn: true, cues: [HELLO] } });
+      render(<RecordingEditor />);
+      await loadSequence();
+      act(() => screen.getByTestId("caption-cue").focus());
+      const field = screen.getByRole("textbox", { name: "Caption text" });
+      await user.type(field, " there");
+      await user.pointer([{ keys: "[MouseLeft]", target: target() }]);
+      expect(screen.queryByRole("textbox", { name: "Caption text" })).not.toBeInTheDocument();
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ ...HELLO, text: "Hello there" }]));
+      expect(saved(backend)).toHaveLength(1);
     });
 
     it("says why a caption cannot be added over a gap or in too short a space", async () => {

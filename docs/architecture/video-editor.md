@@ -130,6 +130,7 @@ Rules for changing it:
 
 - The zoom is kept as pixels a second (`TimelineScale`; null fits the timeline), not as a multiple of fit. A drag that changes the timeline's length then leaves everything under the pointer in place. Only a zoom the user chooses is anchored, to the pointer or the playhead.
 - While a pointer is held, `.timeline-hold` keeps the scroller at its width from the press, and following the playhead waits. Otherwise the browser would pull the scroll offset back from under the pointer.
+- A press on the timeline first takes the focus from whatever has it. The rows prevent the browser's own focus change, so without this a caption field would be removed before its blur saves it, and the last button clicked would keep `Space`.
 - The wheel listener is not passive, because it must stop the page from zooming. It takes one step per 100 px, so a trackpad's stream of small deltas does not run to the limit.
 - Rows measure their own box to find a time, so they work at any zoom. Anything inside `.timeline-scroll` that must stay on screen needs `position: sticky; left: 12px`, the scroller's padding (`SIDE_PAD`). `var(--timeline-view)` is the visible track's width.
 - Rows that draw only what is visible use the `track` range from `onViewChange`, which allows for the side padding.
