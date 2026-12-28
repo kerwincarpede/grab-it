@@ -82,7 +82,10 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ## The window
 
-- Every change emits `library-changed`, and each window reloads what it shows. A reload asks for as many rows as are loaded, though the backend caps one page at `MAX_PAGE` (500).
+- A change to which captures there are, or to what was read from them, emits `library-changed`, and each window reloads what it shows. A star, tag or note changes one row, so the window updates that itself and tells the sidebar through `onShotChanged`.
+- A reload asks for as many rows as are loaded, in several pages when needed, because the backend caps one at `MAX_PAGE` (500). Fewer rows would move the grid and close the details.
+- A page belongs to the query object it was asked for (`shownQuery`). One that arrives after the search has changed is dropped.
+- `followToday` checks every 30 seconds and on focus whether the day has changed. A date filter that matches a preset, such as Today, then moves on with it.
 - Copy and Pin go through `finished.ts`, which renders saved edits, so that a blurred detail never leaks from the Library. Only actions that name the original or the file hand out the unedited image. An unreadable sidecar is an error, never a reason to use the original.
 - Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
 - A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
