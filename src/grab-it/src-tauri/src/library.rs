@@ -2796,6 +2796,7 @@ pub fn library_rename(
         close_editor(&app, &shot.path);
     }
     let renamed = state.lock().rename(id, &name).map_err(to_message)?;
+    crate::steps::follow_rename(&shot.path, &renamed.path);
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(renamed)
 }

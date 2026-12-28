@@ -671,6 +671,38 @@ fn a_guide_is_read_reordered_and_exported() {
 }
 
 #[test]
+fn a_guide_keeps_its_pictures_through_a_rename_and_a_new_save_folder() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let folder = seeded.folder.clone();
+    let capture = format!("{ORIGINALS_DIR}/invoice.png");
+    let guide = folder.join("guides").join("Setup.guide.json");
+    fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let steps = json!([{ "capture": capture, "description": "Open the menu" }]);
+    fs::write(&guide, json!({ "version": 1, "steps": steps }).to_string()).unwrap();
+    crate::steps::show_guide(h.app.handle(), &guide).unwrap();
+
+    h.ok(
+        "library_rename",
+        json!({ "id": seeded.invoice, "name": "b" }),
+    );
+    let info = h.ok("guide_info", json!({}));
+    assert_eq!(info["steps"][0]["exists"], true);
+    let renamed = format!("{ORIGINALS_DIR}/b.png");
+    assert_eq!(info["steps"][0]["capture"], renamed);
+    h.bytes("guide_image", json!({ "capture": capture }));
+    h.ok("guide_save", json!({ "steps": steps }));
+    let info = h.ok("guide_info", json!({}));
+    assert_eq!(info["steps"][0]["capture"], renamed);
+
+    let elsewhere = h.dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    h.ok("set_save_folder", json!({ "path": elsewhere }));
+    assert_eq!(h.ok("guide_info", json!({}))["steps"][0]["exists"], true);
+    h.bytes("guide_image", json!({ "capture": renamed }));
+}
+
+#[test]
 fn an_open_editor_cannot_put_back_a_guides_old_numbers() {
     let h = Harness::new();
     let capture = h.seed().invoice_path();
