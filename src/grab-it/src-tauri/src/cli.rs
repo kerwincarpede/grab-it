@@ -649,7 +649,7 @@ fn start_and_connect() -> Result<interprocess::local_socket::Stream, String> {
 }
 
 #[cfg(windows)]
-fn attach_console() {
+fn attach_console() -> bool {
     use windows::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
     };
@@ -657,14 +657,39 @@ fn attach_console() {
         let has_output = GetStdHandle(STD_OUTPUT_HANDLE)
             .map(|handle| !handle.is_invalid())
             .unwrap_or(false);
-        if !has_output {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        !has_output && AttachConsole(ATTACH_PARENT_PROCESS).is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn report(message: &str) {
+    use windows::Win32::System::Console::{
+        FreeConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+    let before = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+        .map(|name| (name, unsafe { GetStdHandle(name) }.unwrap_or_default()));
+    let attached = attach_console();
+    eprintln!("grab-it: {message}");
+    if attached {
+        unsafe {
+            let _ = FreeConsole();
+            for (name, handle) in before {
+                let _ = SetStdHandle(name, handle);
+            }
         }
     }
 }
 
 #[cfg(not(windows))]
-fn attach_console() {}
+pub fn report(message: &str) {
+    eprintln!("grab-it: {message}");
+}
 
 #[cfg(test)]
 mod tests {

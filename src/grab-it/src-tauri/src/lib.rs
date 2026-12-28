@@ -196,7 +196,7 @@ pub fn run() {
     }
     let caller_dir = cli::caller_dir();
     let open_target = cli::requested_target(std::env::args(), &caller_dir).unwrap_or_else(|err| {
-        eprintln!("grab-it: {err}");
+        cli::report(&err);
         None
     });
     let own_dir = cli::enter_caller_dir(open_target.as_ref(), &caller_dir);

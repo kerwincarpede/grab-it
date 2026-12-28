@@ -133,7 +133,7 @@ How the key is stored, and how a save changes it together with its endpoint, is 
 - The socket's path is worked out without Tauri (`data_dir_from`), because the command line has no app handle. It must stay equal to Tauri's app data directory.
 - A leftover socket file is replaced on start. That is safe because only one copy of the app runs.
 - Results are one line of JSON on standard output, errors go to standard error, and the exit code is 0, 1 (failed) or 2 (wrong arguments). Agents rely on these, so treat them as a public interface.
-- The Windows release has no console of its own. `cli.rs` attaches to the terminal's only when output is not already a pipe or file, so that it does not take output away from the agent.
+- The Windows release has no console of its own. `cli.rs` attaches to the terminal's only when output is not already a pipe or file, so that it does not take output away from the agent. After reporting a wrong `--open` it lets go of the terminal again, or closing the terminal would end the app.
 - File arguments are made absolute by the command, as the app has another working directory.
 
 ### Limits
