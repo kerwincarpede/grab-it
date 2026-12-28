@@ -58,7 +58,7 @@ All three windows are borderless, see-through, always on top and never focused, 
 | `record-bar`, `record-frame` | No. They set `content_protected`, which Windows and macOS honour. X11 has no equivalent. |
 | `webcam` | Yes. It is recorded as part of the screen, so it must never be content-protected. |
 
-On macOS the ScreenCaptureKit filter excludes no windows itself, so leaving these windows out rests on `content_protected` alone.
+ScreenCaptureKit ignores `content_protected` from macOS 15 on, so there the filter also names the app's own protected windows (`protected_windows`), found by their sharing state. The bubble is not protected, so it stays in.
 
 GTK keeps a window that may not be resized at the size it was built with. The outline and bubble are therefore built at their final size, and the toolbar, which changes size, is resizable on Linux.
 

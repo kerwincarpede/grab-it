@@ -145,9 +145,14 @@ mod mac {
     use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
     use image::RgbaImage;
     use objc2::{
-        AllocAnyThread, DefinedClass, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
+        AllocAnyThread, DefinedClass, define_class, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, ProtocolObject},
     };
-    use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CGPoint, CGRect, CGSize};
+    use objc2_core_foundation::{
+        CFDictionary, CFNumber, CFNumberType, CFRetained, CGPoint, CGRect, CGSize,
+    };
+    use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
     use objc2_core_media::{CMSampleBuffer, CMTime};
     use objc2_core_video::{
         CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
@@ -156,8 +161,8 @@ mod mac {
         kCVPixelFormatType_32BGRA, kCVReturnSuccess,
     };
     use objc2_foundation::{
-        NSArray, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSProcessInfo,
-        NSString,
+        NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol,
+        NSOperatingSystemVersion, NSProcessInfo, NSString,
     };
     use objc2_screen_capture_kit::{
         SCCaptureResolutionType, SCContentFilter, SCDisplay, SCScreenshotManager,
@@ -322,6 +327,40 @@ mod mac {
         None
     }
 
+    fn protected_windows(content: &SCShareableContent) -> Retained<NSArray<SCWindow>> {
+        let protected: Vec<Retained<SCWindow>> = own_protected_window_ids()
+            .into_iter()
+            .filter_map(|id| find_window(content, id))
+            .collect();
+        NSArray::from_retained_slice(&protected)
+    }
+
+    fn own_protected_window_ids() -> Vec<u32> {
+        const SHARING_NONE: i64 = 0;
+        let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, 0) else {
+            return Vec::new();
+        };
+        let list: &NSArray<NSDictionary<NSString, AnyObject>> =
+            unsafe { &*CFRetained::as_ptr(&list).as_ptr().cast() };
+        let own = i64::from(std::process::id());
+        list.iter()
+            .filter_map(|window| {
+                let number = |key: &str| {
+                    window
+                        .objectForKey(&NSString::from_str(key))?
+                        .downcast::<NSNumber>()
+                        .ok()
+                        .map(|number| number.as_i64())
+                };
+                let hidden = number("kCGWindowOwnerPID") == Some(own)
+                    && number("kCGWindowSharingState") == Some(SHARING_NONE);
+                number("kCGWindowNumber")
+                    .filter(|_| hidden)
+                    .and_then(|id| u32::try_from(id).ok())
+            })
+            .collect()
+    }
+
     unsafe fn start_screenshot(
         filter: &SCContentFilter,
         config: &SCStreamConfiguration,
@@ -447,7 +486,7 @@ mod mac {
         let content = shareable_content(true, true)?;
         let sc_display = find_display(&content, display_id)
             .ok_or_else(|| format!("display {display_id} was not in shareable content"))?;
-        let empty_windows = NSArray::<SCWindow>::new();
+        let excluded = protected_windows(&content);
         let source_rect = CGRect {
             origin: CGPoint {
                 x: region.source_x,
@@ -462,7 +501,7 @@ mod mac {
             let filter = SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),
                 &sc_display,
-                &empty_windows,
+                &excluded,
             );
             let config = SCStreamConfiguration::new();
             config.setSourceRect(source_rect);
@@ -617,10 +656,10 @@ mod mac {
             if !stream_available() {
                 return Err("ScreenCaptureKit requires macOS 12.3 or later".to_owned());
             }
-            let content = shareable_content(true, true)?;
+            let content = shareable_content(true, false)?;
             let sc_display = find_display(&content, display_id)
                 .ok_or_else(|| format!("display {display_id} was not in shareable content"))?;
-            let empty_windows = NSArray::<SCWindow>::new();
+            let excluded = protected_windows(&content);
             let source_rect = CGRect {
                 origin: CGPoint {
                     x: region.source_x,
@@ -639,7 +678,7 @@ mod mac {
                 let filter = SCContentFilter::initWithDisplay_excludingWindows(
                     SCContentFilter::alloc(),
                     &sc_display,
-                    &empty_windows,
+                    &excluded,
                 );
                 let config = SCStreamConfiguration::new();
                 config.setSourceRect(source_rect);
