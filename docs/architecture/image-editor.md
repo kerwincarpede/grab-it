@@ -118,7 +118,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 - It rejects an unknown sidecar version, so Copy and Pin fail rather than give out the original, which matters when a blur hides something. Thumbnails fall back to the original.
 - It loads stamp images before drawing. A stamp that takes over 5 s to load is left out.
-- It does not draw added images or the captured pointer, and without a crop it puts out the capture rather than the canvas.
+- It draws the same things as the editor: added images, the grown canvas and the captured pointer. The caller hands over what is not in the sidecar through `CaptureParts`: how to read an added image, the captured pointer, and whether a pointer the edits never touched shows. An added image that cannot be read is left out.
 
 ### Export formats
 

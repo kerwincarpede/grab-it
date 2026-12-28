@@ -23,10 +23,10 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Database
 
 - `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
-- The files are the source of truth for what exists. A rescan adds rows for new files, and a row goes only when its file is gone. Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
+- The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
-- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`.
-- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost.
+- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`.
+- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
 - Adding a known path again (`insert_prepared`) refreshes its metadata and keeps its tags, notes, text and description. An unknown width, duration or size never overwrites a known one.
@@ -38,39 +38,58 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A rescan therefore reads the rows (`known`), scans the files unlocked (`scan_files`), then writes (`apply`). `apply` checks every file and row again, so a capture saved or restored during the scan is neither added twice nor dropped.
 - Commands that take the lock or touch files are `#[tauri::command(async)]`, which runs them off the main thread. The three commands in `search.rs` are the exception and run on the main thread.
 - Commands that create a window (`library_open`, `library_pin`) are `async fn`, because creating one on the main thread inside a command deadlocks on Windows.
-- `library_thumbnail`, `library_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
+- `library_thumbnail`, `library_image`, `library_asset_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
 
 ### Rescans
 
 - A rescan runs at startup (on the cleanup thread, before the first cleanup), when the save folder changes and when ffmpeg becomes ready. The last one fills in the lengths of recordings found while ffmpeg was missing.
 - It looks for PNGs in `originals/` and for non-empty MP4s and GIFs in `recordings/`, in each folder and its direct `YYYY-MM` children, whatever the save layout settings say. A symlink named like a month is not followed.
 - It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
+- A capture whose size or modified time differs from the row was changed in another app (`changed_file`). Its thumbnail, pixel size, text and word boxes are made again, because old boxes would put a blur in the wrong place. It is described again only when its size changed, since restoring a backup gives every file a new date and AI requests can cost money. A file that cannot be decoded is left for the next scan, as another app may still be writing it. Recordings are not compared.
+- Rows from before migration 8 have no `modified_at`. The first scan notes it without treating the file as changed.
+- Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`).
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
+
+### Missing files
+
+- A row whose file cannot be found is hidden with `missing = 1`, not deleted, so that its star, tags and notes are there when the file is back. **Every query that lists, counts, queues or changes shots must leave out `missing` rows.** To the rest of the app they do not exist.
+- A file is gone only when its `originals` or `recordings` folder can be reached and the file is not in it (`is_gone`). Otherwise its drive may be away, and the row keeps everything.
+- A row whose file is gone, or was moved to the Trash, loses its text and AI description, so that nothing read from a deleted picture stays in the database. A rescan then deletes the row unless it has a star, tag or note.
+- Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
+- Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
+- A new capture, a rename or a duplicate that takes a hidden row's path deletes that row, so that it never inherits another capture's marks.
 
 ### Changing files
 
-- Every path that belongs to an item is listed in `extra_files`. Delete, Trash, cleanup, rename and duplicate all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`), because it is a folder.
+- Every path that belongs to an item is listed in `extra_files`. Delete, Trash, cleanup, rename and duplicate all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`, `trashed_files`), because it is a folder.
 - Delete, Trash and rename close the item's editor first, since an open editor would save to the old path. Rename validates the name before closing it, so that a refused name does not cost the user their open editor.
+- A recording is not renamed while a recording it is joined into is open in the video editor, because that window would save the old name again.
 - The main file goes first. If it cannot be removed or renamed, nothing else changes; a sidecar that fails is only logged. When the row cannot be updated after a rename, the files are moved back.
 - Names are refused if any supported system would refuse them (reserved characters, Windows device names, a leading or trailing dot), so that a save folder can move between systems. The 255-byte limit is checked against the longest sidecar name as well as the file's own.
 - A name counts as taken when any sidecar or assets folder with that name exists, even without its media file. Otherwise the renamed item would take over someone else's edits. `same_file` still allows a change of case on a disk that ignores case.
+- A GIF and an MP4 never get the same name, because their sidecars and thumbnail are named from the stem alone. Older versions allowed it. In such a pair the sidecars belong to the MP4 (`own_files`), and a rescan gives the GIF its own thumbnail, `<name>.gif.png`.
 - A duplicate keeps the original's time, tags and notes, but not its star, text or description.
 - `export_shot` exports the original without its edits, writes beside the target and then renames, and refuses to write over the capture or its sidecars.
+- On Windows, rows hold verbatim paths (`\\?\C:\…`), because `fs::canonicalize` returns them. Many apps refuse those, so a path that leaves Grab-it goes through `shared_path`, which drops the prefix unless the path is too long without it.
 - **Open with…** uses the OpenURI portal on Linux and `SHOpenWithDialog` on Windows. macOS has no system chooser an app can show, so the entry is hidden there.
 
 ## Thumbnails
 
 - Thumbnails are PNGs that fit in 400 px. Captures use `<save folder>/thumbs/` and recordings use `recordings/thumbs/`. Each has a matching `YYYY-MM` child for monthly files, so that files with the same name in different months do not share one.
+- One made from the original is given the original's modified time. Edits put back from the Trash after their capture are older than the new thumbnail, and would not make it stale otherwise.
 - They are written to a uniquely named temporary file and renamed, because a rescan and the window can make the same one at once.
 - **An edited capture's thumbnail is never made from the original**, which would show what the user blurred. `is_edited` means that an annotations sidecar exists. With no thumbnail yet, the backend answers `NoThumbnail`.
 - The window draws edited thumbnails itself (`loadThumbnail`, `renderCapture`) when `thumbStale` is set, then saves them with `library_save_thumbnail`. The saved file's modified time is set to when those edits were saved, not to the current time. Edits saved while it was being drawn therefore still leave it stale, and a drawing older than the sidecar is refused (`OutOfDate`). `shot_annotations` reads the sidecar's time before its contents for the same reason.
 - When drawing fails, the saved thumbnail is used if there is one.
 - An MP4's thumbnail needs ffmpeg. It is made when first shown, and the command waits up to 30 seconds while ffmpeg is being checked or downloaded. A GIF's is its first frame.
-- The frontend fetches a thumbnail as its tile nears the viewport, at most six at a time and newest request first, and caches blob URLs by id, path and `editedAt`. A failed fetch is not tried again until that key changes.
+- The frontend fetches a thumbnail as its tile nears the viewport, at most six at a time and newest request first, and caches blob URLs by id, path, size and `editedAt`. A failed fetch is not tried again until that key changes.
 
 ## The window
 
-- Every change emits `library-changed`, and each window reloads what it shows. A reload asks for as many rows as are loaded, though the backend caps one page at `MAX_PAGE` (500).
+- A change to which captures there are, or to what was read from them, emits `library-changed`, and each window reloads what it shows. A star, tag or note changes one row, so the window updates that itself and tells the sidebar through `onShotChanged`.
+- A reload asks for as many rows as are loaded, in several pages when needed, because the backend caps one at `MAX_PAGE` (500). Fewer rows would move the grid and close the details.
+- A page belongs to the query object it was asked for (`shownQuery`). One that arrives after the search has changed is dropped.
+- `followToday` checks every 30 seconds and on focus whether the day has changed. A date filter that matches a preset, such as Today, then moves on with it.
 - Copy and Pin go through `finished.ts`, which renders saved edits, so that a blurred detail never leaks from the Library. Only actions that name the original or the file hand out the unedited image. An unreadable sidecar is an error, never a reason to use the original.
 - Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
 - A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
@@ -85,15 +104,16 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Results with words are ordered by rank, others newest first. A result reports the first field that matched, in `FIELDS` order, which must stay the order of the index columns.
 - Snippets mark matches with private-use characters (`HIT_START`, `HIT_END`), which cannot clash with real text.
 - User tags and AI tags are in separate tables. Search, the tag filter and the sidebar treat them alike; cleanup does not.
-- Tags are trimmed, cut to 64 characters and compared without case.
+- Tags are trimmed, cut to 64 characters and compared without case. SQLite's `NOCASE` folds only A to Z, so queries compare tags with `folded`, a function registered on the connection. It must stay out of the schema, where an older Grab-it could not run it.
 
 ## Cleanup
 
 - Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
-- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. An item open in an editor is left for the next run.
+- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor is left for the next run.
 - Each item is read and checked again just before removal, so starring or editing it during a run spares it.
 - The Clean up dialog sends the count and size it showed as `confirmed`. When more is due by then, nothing is removed and the user is asked again.
 - **Purge now** is the same command with zero days for the chosen kinds. Protected items stay.
+- An item that cannot be removed stays and is counted in `Cleaned::failed`. The dialog and the Library's notice say so, and `CleanupLock` keeps the last run's count for the Storage popover, because an automatic run usually has no window to tell.
 - One cleanup runs at a time. `CleanupLock` keeps `running` and `stop` under one lock, so that a Stop that arrives as a run ends cannot cut the next one short.
 
 ## Text recognition

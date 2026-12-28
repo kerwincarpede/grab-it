@@ -38,7 +38,7 @@ export function ChipSelect({ label, icon, allLabel, value, options, format = asI
 
   function show() {
     setFilter("");
-    setActive(Math.max(0, shown.indexOf(value)));
+    setActive(value ? all.indexOf(value) + 1 : 0);
     setOpen(true);
   }
 
@@ -157,16 +157,16 @@ interface DateChipProps {
   toDate: string;
   idleLabel?: string;
   quickPresets?: string[];
+  now: number;
   onChange: (range: { fromDate: string; toDate: string }) => void;
 }
 
-export function DateChip({ fromDate, toDate, idleLabel = "Any time", quickPresets = [], onChange }: DateChipProps) {
+export function DateChip({ fromDate, toDate, idleLabel = "Any time", quickPresets = [], now, onChange }: DateChipProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const close = useMemo(() => () => setOpen(false), []);
   useOutsideClick(root, open, close);
-  const [now, setNow] = useState(Date.now);
   const quickOn = DATE_PRESETS.some((preset) => {
     if (!quickPresets.includes(preset.id)) return false;
     const range = preset.range(now);
@@ -199,10 +199,7 @@ export function DateChip({ fromDate, toDate, idleLabel = "Any time", quickPreset
         aria-label="Filter by date"
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => {
-          setNow(Date.now());
-          setOpen((value) => !value);
-        }}
+        onClick={() => setOpen((value) => !value)}
       >
         <CalendarIcon />
         <span className="chip-text">{label ?? idleLabel}</span>
@@ -338,7 +335,7 @@ export function TagEditor({ tags, onChange, aiTags = [], onRemoveAiTag }: TagEdi
           if (event.key === "Enter") {
             event.preventDefault();
             commit();
-          } else if (event.key === "Backspace" && draft === "" && tags.length > 0) {
+          } else if (event.key === "Backspace" && !event.repeat && draft === "" && tags.length > 0) {
             onChange(tags.slice(0, -1));
           }
         }}

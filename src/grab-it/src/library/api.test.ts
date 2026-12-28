@@ -149,7 +149,7 @@ describe("sizes", () => {
   });
 
   it("words the cleanup notice for one item and for many", () => {
-    expect(cleanedText({ count: 1, bytes: 4_404_019 })).toBe("Cleanup removed 1 old item (4.2 MB)");
-    expect(cleanedText({ count: 12, bytes: 340 * MB })).toBe("Cleanup removed 12 old items (340 MB)");
+    expect(cleanedText({ count: 1, bytes: 4_404_019, failed: 0 })).toBe("Cleanup removed 1 old item (4.2 MB)");
+    expect(cleanedText({ count: 12, bytes: 340 * MB, failed: 0 })).toBe("Cleanup removed 12 old items (340 MB)");
   });
 });

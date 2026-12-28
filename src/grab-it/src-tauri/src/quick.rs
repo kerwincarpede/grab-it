@@ -221,17 +221,24 @@ pub fn remember(app: &AppHandle, item: QuickItem) {
 }
 
 pub fn show_last(app: &AppHandle) -> bool {
-    let Some(item) = lock(&app.state::<QuickState>().last_capture).clone() else {
+    let remembered = lock(&app.state::<QuickState>().last_capture).clone();
+    let Some(item) = last_item(remembered, app.try_state::<LibraryState>().as_deref()) else {
         return false;
     };
-    let QuickItem::Capture { path, .. } = &item else {
-        return false;
-    };
-    if !path.is_file() {
-        return false;
-    }
     show(app, item);
     true
+}
+
+fn last_item(remembered: Option<QuickItem>, library: Option<&LibraryState>) -> Option<QuickItem> {
+    let path = match remembered {
+        Some(QuickItem::Capture { path, .. }) if path.is_file() => path,
+        _ => library?.lock().newest_image().unwrap_or_else(|err| {
+            eprintln!("Grab-it: could not look up the last capture: {err}");
+            None
+        })?,
+    };
+    let size = image::image_dimensions(&path).unwrap_or_default();
+    Some(QuickItem::capture(&path, size, false))
 }
 
 pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
@@ -691,6 +698,35 @@ fn delete_loose_capture(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_capture_is_found_again_after_a_rename_or_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = LibraryState::new(crate::library::Library::open_in_memory().unwrap());
+        assert_eq!(last_item(None, Some(&library)), None);
+        assert_eq!(last_item(None, None), None);
+
+        let taken = dir.path().canonicalize().unwrap().join("taken.png");
+        image::RgbaImage::new(8, 6).save(&taken).unwrap();
+        let shot = library.add_capture(&taken).unwrap();
+        let shown = QuickItem::capture(&taken, (8, 6), true);
+        let again = QuickItem::capture(&taken, (8, 6), false);
+        assert_eq!(
+            last_item(Some(shown.clone()), Some(&library)),
+            Some(again.clone())
+        );
+        assert_eq!(last_item(None, Some(&library)), Some(again));
+
+        library.lock().rename(shot.id, "renamed").unwrap();
+        assert_eq!(
+            last_item(Some(shown), Some(&library)),
+            Some(QuickItem::capture(
+                &taken.with_file_name("renamed.png"),
+                (8, 6),
+                false
+            ))
+        );
+    }
 
     #[test]
     fn a_loose_recording_goes_with_its_sidecars_and_transcript() {

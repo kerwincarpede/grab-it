@@ -1757,6 +1757,32 @@ fn library_rename_moves_the_file_and_its_sidecars() {
 }
 
 #[test]
+fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
+    let h = Harness::new();
+    let joined = h.open_recording("joined.mp4");
+    let used = joined.with_file_name("used.mp4");
+    fs::write(&used, b"video bytes").unwrap();
+    library::record_recording(h.app.handle(), &used, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let clip = json!({ "id": "c", "source": "used.mp4", "startMs": 0, "endMs": 900 });
+    let edits = json!({ "version": 2, "clips": [clip] });
+    h.ok("recording_save_edits", json!({ "edits": edits }));
+    let rename = json!({ "id": id, "name": "New" });
+    assert_eq!(
+        h.err("library_rename", rename.clone()),
+        "It is part of joined.mp4, which is open in the video editor. Close that window first."
+    );
+    assert!(used.is_file());
+
+    h.app
+        .state::<crate::recording_editor::RecordingEditorState>()
+        .remove(LABEL);
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+    let saved = fs::read_to_string(joined.with_file_name("joined.edits.json")).unwrap();
+    assert!(saved.contains("New.mp4") && !saved.contains("used.mp4"));
+}
+
+#[test]
 fn library_rename_refuses_bad_and_taken_names() {
     let h = Harness::new();
     let seeded = h.seed();
@@ -2337,7 +2363,10 @@ fn library_storage_sizes_each_kind_and_what_is_due() {
     let clip = size(&seeded.folder.join(RECORDINGS_DIR).join("clip.gif"));
 
     let storage = h.ok("library_storage", json!({}));
-    assert_eq!(keys(&storage), ["disk", "due", "gif", "image", "video"]);
+    assert_eq!(
+        keys(&storage),
+        ["disk", "due", "failed", "gif", "image", "video"]
+    );
     assert_eq!(
         storage["image"],
         json!({ "count": 2, "bytes": invoice + plain })
@@ -2477,7 +2506,13 @@ fn editor_save_annotations_round_trips_the_sidecar() {
     h.edit(&path);
     assert_eq!(
         h.ok("library_annotations", json!({ "id": seeded.invoice })),
-        json!({ "annotations": null, "scaleFactor": 2.0, "editedAt": null })
+        json!({
+            "annotations": null,
+            "scaleFactor": 2.0,
+            "pointer": null,
+            "showPointer": false,
+            "editedAt": null,
+        })
     );
     let annotations = json!({
         "version": 1,
@@ -2497,7 +2532,16 @@ fn editor_save_annotations_round_trips_the_sidecar() {
     assert_eq!(h.ok("editor_info", json!({}))["annotations"], annotations);
 
     let read = h.ok("library_annotations", json!({ "id": seeded.invoice }));
-    assert_eq!(keys(&read), ["annotations", "editedAt", "scaleFactor"]);
+    assert_eq!(
+        keys(&read),
+        [
+            "annotations",
+            "editedAt",
+            "pointer",
+            "scaleFactor",
+            "showPointer"
+        ]
+    );
     assert_eq!(read["annotations"], annotations);
     assert_eq!(read["scaleFactor"], 2.0);
     let edited_at = read["editedAt"].as_i64().expect("when it was saved");
@@ -2637,6 +2681,46 @@ fn editor_add_image_file_copies_the_image_beside_the_capture() {
         &format!("could not open {}: ", missing.display()),
     );
     assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
+}
+
+#[test]
+fn library_asset_image_reads_only_the_shots_own_images() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let assets = capture::assets_dir(&seeded.invoice_path());
+    fs::create_dir_all(&assets).unwrap();
+    fs::copy(seeded.plain_path(), assets.join("logo.png")).unwrap();
+    assert_eq!(
+        h.bytes(
+            "library_asset_image",
+            json!({ "id": seeded.invoice, "name": "logo.png" })
+        ),
+        fs::read(seeded.plain_path()).unwrap()
+    );
+    assert_eq!(
+        h.err(
+            "library_asset_image",
+            json!({ "id": seeded.plain, "name": "logo.png" })
+        ),
+        "the added image is missing"
+    );
+    let outside = format!("..{}plain.png", std::path::MAIN_SEPARATOR);
+    assert_eq!(
+        h.err(
+            "library_asset_image",
+            json!({ "id": seeded.invoice, "name": outside })
+        ),
+        "not an image added to this capture"
+    );
+}
+
+#[test]
+fn library_annotations_say_whether_an_unchanged_pointer_shows() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    h.ok("set_show_pointer", json!({ "enabled": true }));
+    let read = h.ok("library_annotations", json!({ "id": seeded.invoice }));
+    assert_eq!(read["showPointer"], true);
 }
 
 #[test]

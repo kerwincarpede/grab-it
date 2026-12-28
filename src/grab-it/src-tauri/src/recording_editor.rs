@@ -7,7 +7,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::Duration,
@@ -99,6 +99,13 @@ impl RecordingEditorState {
             .iter()
             .find(|(_, open)| open.path == path || Some(&open.path) == canonical.as_ref())
             .map(|(label, _)| label.clone())
+    }
+
+    pub(crate) fn open_recordings(&self) -> Vec<PathBuf> {
+        self.editors()
+            .values()
+            .map(|open| open.path.clone())
+            .collect()
     }
 
     fn recording_for(&self, label: &str) -> Result<RecordingFile, String> {
@@ -307,9 +314,17 @@ pub fn write_edits(video: &Path, edits: &Value) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     let mut json = serde_json::to_string_pretty(edits).map_err(|err| err.to_string())?;
     json.push('\n');
-    fs::write(&tmp, json)
+    let saved = fs::write(&tmp, json)
         .and_then(|()| fs::rename(&tmp, &path))
-        .map_err(|err| format!("could not save the edits: {err}"))
+        .map_err(|err| format!("could not save the edits: {err}"));
+    EDITS_SAVED.fetch_add(1, Ordering::SeqCst);
+    saved
+}
+
+static EDITS_SAVED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn edits_saved() -> u64 {
+    EDITS_SAVED.load(Ordering::SeqCst)
 }
 
 pub fn recording_fps(video: &Path) -> u32 {
@@ -378,11 +393,25 @@ pub fn edited_path(original: &Path) -> PathBuf {
             n => format!("{stem} (edited {n}).mp4"),
         };
         let path = original.with_file_name(name);
-        if !path.exists() {
+        if unused(&path) {
             return path;
         }
         counter += 1;
     }
+}
+
+fn unused(video: &Path) -> bool {
+    [
+        video.to_path_buf(),
+        video.with_extension("gif"),
+        edits_path(video),
+        crate::record::cursor_path(video),
+        crate::record::sound_path(video),
+        crate::transcribe::transcript_path(video),
+        crate::library::thumb_path(video),
+    ]
+    .iter()
+    .all(|file| !file.exists())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -3420,6 +3449,30 @@ esac
             dir.path()
                 .join("Grab-it 2026-03-07 09-05-01 (edited 2).mp4")
         );
+    }
+
+    #[test]
+    fn exports_take_no_name_whose_edits_or_thumbnail_are_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let recordings = dir.path().join("recordings");
+        fs::create_dir_all(&recordings).unwrap();
+        let video = recordings.join("clip.mp4");
+        let first = recordings.join("clip (edited).mp4");
+        let next = recordings.join("clip (edited 2).mp4");
+        for left in [
+            edits_path(&first),
+            crate::record::cursor_path(&first),
+            crate::record::sound_path(&first),
+            crate::transcribe::transcript_path(&first),
+            crate::library::thumb_path(&first),
+            first.with_extension("gif"),
+        ] {
+            assert_eq!(edited_path(&video), first);
+            fs::create_dir_all(left.parent().unwrap()).unwrap();
+            fs::write(&left, b"old").unwrap();
+            assert_eq!(edited_path(&video), next, "{}", left.display());
+            fs::remove_file(&left).unwrap();
+        }
     }
 
     #[test]

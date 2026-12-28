@@ -1,6 +1,6 @@
 import { copyImage, pinImage } from "../editor/api";
 import { renderCapture } from "../editor/renderCapture";
-import { copyShot, pinShot, shotAnnotations, shotImage, type Shot } from "./api";
+import { copyShot, pinShot, shotAnnotations, shotAsset, shotImage, type Shot } from "./api";
 
 type Edited = Pick<Shot, "id" | "editedAt">;
 
@@ -10,7 +10,13 @@ export function hasEdits(shot: Edited): boolean {
 
 export async function drawShot(id: number): Promise<{ png: Uint8Array; editedAt: number | null }> {
   const [image, saved] = await Promise.all([shotImage(id), shotAnnotations(id)]);
-  return { png: await renderCapture(image, saved.annotations, saved.scaleFactor), editedAt: saved.editedAt ?? null };
+  const png = await renderCapture(image, saved.annotations, {
+    scaleFactor: saved.scaleFactor,
+    pointer: saved.pointer,
+    showPointer: saved.showPointer,
+    asset: (name) => shotAsset(id, name),
+  });
+  return { png, editedAt: saved.editedAt ?? null };
 }
 
 export async function renderShot(id: number): Promise<Uint8Array> {

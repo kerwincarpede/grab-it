@@ -335,10 +335,10 @@ pub fn show_main(app: &AppHandle, view: MainView) -> tauri::Result<()> {
         .unwrap_or_else(|| crate::settings::Appearance::default().zoom());
     set_zoom_now(&window, zoom);
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            hotkeys::resume(&handle);
-        }
+    window.on_window_event(move |event| match event {
+        WindowEvent::Destroyed => hotkeys::resume(&handle),
+        WindowEvent::Focused(true) => crate::library::find_returned_in_background(&handle),
+        _ => {}
     });
     bring_to_front(&window)
 }

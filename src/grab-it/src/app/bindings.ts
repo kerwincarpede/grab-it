@@ -364,6 +364,7 @@ export type Choice_Serialize = {
 export type Cleaned = {
 	count: number,
 	bytes: number,
+	failed: number,
 };
 
 export type Code = {
@@ -552,6 +553,7 @@ export type LibraryStorage_Deserialize = {
 	video: KindUsage,
 	disk?: DiskSpace | null,
 	due: Usage,
+	failed: number,
 };
 
 export type LibraryStorage_Serialize = {
@@ -560,6 +562,7 @@ export type LibraryStorage_Serialize = {
 	video: KindUsage,
 	disk: DiskSpace | null,
 	due: Usage,
+	failed: number,
 };
 
 export type MatchField = "text" | "tags" | "notes" | "app" | "windowTitle" | "description";
@@ -1014,12 +1017,16 @@ export type ShotAnnotations = ShotAnnotations_Serialize | ShotAnnotations_Deseri
 export type ShotAnnotations_Deserialize = {
 	annotations?: Value | null,
 	scaleFactor?: number | null,
+	pointer?: CapturedPointer | null,
+	showPointer: boolean,
 	editedAt?: number | null,
 };
 
 export type ShotAnnotations_Serialize = {
 	annotations: Value | null,
 	scaleFactor: number | null,
+	pointer: CapturedPointer | null,
+	showPointer: boolean,
 	editedAt: number | null,
 };
 

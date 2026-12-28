@@ -64,8 +64,10 @@ export function libraryStorage(candidate?: Retention_Deserialize): Promise<Libra
 export const LIBRARY_CLEANED_EVENT = "library-cleaned";
 
 export function cleanedText(cleaned: Cleaned): string {
-  const items = cleaned.count === 1 ? "1 old item" : `${cleaned.count.toLocaleString()} old items`;
-  return `Cleanup removed ${items} (${formatSize(cleaned.bytes)})`;
+  const items = (count: number) => (count === 1 ? "1 old item" : `${count.toLocaleString()} old items`);
+  if (cleaned.count === 0) return `Cleanup couldn't remove ${items(cleaned.failed)}`;
+  const removed = `Cleanup removed ${items(cleaned.count)} (${formatSize(cleaned.bytes)})`;
+  return cleaned.failed > 0 ? `${removed} but couldn't remove ${cleaned.failed.toLocaleString()}` : removed;
 }
 
 export function onLibraryCleaned(handler: (cleaned: Cleaned) => void): Promise<UnlistenFn> {
@@ -138,6 +140,10 @@ export function shotThumbnail(id: number): Promise<ArrayBuffer> {
 
 export function shotImage(id: number): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("library_image", { id });
+}
+
+export function shotAsset(id: number, name: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("library_asset_image", { id, name });
 }
 
 export type ShotAnnotations = ShotAnnotations_Serialize;
@@ -510,6 +516,15 @@ export const DATE_PRESETS: DatePreset[] = [
     range: (now) => ({ fromDate: `${new Date(now).getFullYear()}-01-01`, toDate: isoDay(now) }),
   },
 ];
+
+type DateRange = { fromDate: string; toDate: string };
+
+const sameRange = (a: DateRange, b: DateRange) => a.fromDate === b.fromDate && a.toDate === b.toDate;
+
+export function presetRangeOn({ fromDate, toDate }: DateRange, before: number, now: number): DateRange {
+  const range = { fromDate, toDate };
+  return DATE_PRESETS.find((preset) => sameRange(preset.range(before), range))?.range(now) ?? range;
+}
 
 export function dateFilterLabel(fromDate: string, toDate: string, now = Date.now()): string | null {
   if (!fromDate && !toDate) return null;
