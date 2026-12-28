@@ -26,6 +26,7 @@ use crate::ffmpeg;
 use crate::recording_editor::{RecordingEditorState, audio_sources};
 use crate::recording_suggest::{PauseSound, pause_source};
 use crate::rt::{AppHandle, WebviewWindow};
+use crate::unspaced::is_unspaced;
 
 pub const TRANSCRIPT_VERSION: u64 = 1;
 pub const TRANSCRIPT_SUFFIX: &str = ".transcript.json";
@@ -883,23 +884,6 @@ fn decode_lossy(tokens: &[TokenId], strict: impl Fn(&[TokenId]) -> Option<String
 
 fn is_partial(text: &str) -> bool {
     text.is_empty() || text.contains('\u{FFFD}')
-}
-
-fn is_unspaced(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x0E00..=0x0EFF
-            | 0x0F00..=0x0FFF
-            | 0x1000..=0x109F
-            | 0x1780..=0x17FF
-            | 0x3000..=0x303F
-            | 0x3040..=0x30FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xF900..=0xFAFF
-            | 0xFF00..=0xFFEF
-            | 0x20000..=0x2FFFF
-    )
 }
 
 fn timestamp_allowed(generated: &[TokenId], token: TokenId) -> bool {

@@ -127,6 +127,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 - `TryCreateFromUserProfileLanguages` gives no engine when none of the user's languages has OCR installed; ocrs reads the image then.
 - The engine reports no confidence, so only single-character lines are dropped, as with ocrs.
+- Its own line text has a space between every word, and it returns each Chinese or Japanese character as a word. `line_text` joins the words itself: `unspaced::runs_on` says which take no space, and a gap as wide as the line is high keeps one.
 
 ### Large images
 

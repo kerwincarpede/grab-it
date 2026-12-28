@@ -3,6 +3,8 @@ use image::RgbImage;
 #[cfg(any(target_os = "windows", test))]
 use crate::capture::Rect;
 use crate::ocr::OcrLine;
+#[cfg(any(target_os = "windows", test))]
+use crate::{ocr::OcrWord, unspaced::runs_on};
 
 #[cfg(any(target_os = "windows", test))]
 const TILE_OVERLAP: u32 = 128;
@@ -194,6 +196,26 @@ fn union(boxes: &[(f32, f32, f32, f32)]) -> Option<(f32, f32, f32, f32)> {
     Some((left, top, right - left, bottom - top))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn line_text(words: &[OcrWord]) -> String {
+    let height = words.iter().map(|word| word.rect.height).max().unwrap_or(0);
+    let mut line = String::new();
+    let mut right = 0;
+    for word in words {
+        let text = word.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let gap = i64::from(word.rect.x) - right;
+        if !line.is_empty() && (gap >= i64::from(height) || !runs_on(&line, text)) {
+            line.push(' ');
+        }
+        line.push_str(text);
+        right = i64::from(word.rect.x) + i64::from(word.rect.width);
+    }
+    line
+}
+
 #[cfg(target_os = "windows")]
 mod win {
     use image::{RgbImage, imageops};
@@ -203,7 +225,9 @@ mod win {
         Storage::Streams::DataWriter,
     };
 
-    use super::{keep_line, merge_tiles, pixel_rect, reading_order, tile_lines, tiles, union};
+    use super::{
+        keep_line, line_text, merge_tiles, pixel_rect, reading_order, tile_lines, tiles, union,
+    };
     use crate::ocr::{OcrLine, OcrWord};
 
     pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
@@ -258,10 +282,6 @@ mod win {
 
         let mut lines = Vec::new();
         for line in &result.Lines()? {
-            let text = line.Text()?.to_string_lossy().trim().to_owned();
-            if !keep_line(&text) {
-                continue;
-            }
             let mut boxes = Vec::new();
             let mut words = Vec::new();
             for word in &line.Words()? {
@@ -272,6 +292,10 @@ mod win {
                     text: word.Text()?.to_string_lossy(),
                     rect: pixel_rect(found, size),
                 });
+            }
+            let text = line_text(&words);
+            if !keep_line(&text) {
+                continue;
             }
             let Some(line_box) = union(&boxes) else {
                 continue;
@@ -360,6 +384,29 @@ mod tests {
         assert!(keep_line("OK"));
         assert!(keep_line("éé"));
         assert!(keep_line("Newest"));
+    }
+
+    #[test]
+    fn a_line_has_spaces_only_where_its_script_or_a_gap_does() {
+        let words = |found: &[(&str, i32)]| -> Vec<OcrWord> {
+            found
+                .iter()
+                .map(|&(text, x)| boxed(text, x, 0, 20 * text.chars().count() as u32, 22).words)
+                .flat_map(|words| words.into_iter())
+                .collect()
+        };
+        let text = |found: &[(&str, i32)]| line_text(&words(found));
+        assert_eq!(text(&[("日", 0), ("本", 21), ("語", 42)]), "日本語");
+        assert_eq!(
+            text(&[("設", 0), ("定", 21), ("、", 42), ("OK", 75), ("。", 116)]),
+            "設定、OK。"
+        );
+        assert_eq!(text(&[("Save", 0), ("file", 86)]), "Save file");
+        assert_eq!(text(&[("Rust", 0), ("入", 86), ("門", 107)]), "Rust 入門");
+        assert_eq!(
+            text(&[("名", 0), ("前", 21), ("住", 90), ("所", 111)]),
+            "名前 住所"
+        );
     }
 
     #[test]

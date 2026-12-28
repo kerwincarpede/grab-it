@@ -21,6 +21,7 @@ use crate::{
     capture::Rect,
     codes::{self, Code},
     library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState},
+    unspaced::runs_on,
 };
 
 pub const MODELS_DIR: &str = "ocr-models";
@@ -225,6 +226,7 @@ pub fn lines_text(lines: &[OcrLine]) -> String {
                 && !text.is_empty()
                 && !prev.text.ends_with(char::is_whitespace)
                 && !text.starts_with(char::is_whitespace)
+                && !runs_on(&prev.text, &text)
             {
                 prev.text.push(' ');
             }
@@ -830,6 +832,11 @@ pub(crate) mod tests {
             boxed_line("!items.is_empty() {", 227, 225, 325, 39),
         ];
         assert_eq!(lines_text(&lines), "if !items.is_empty() {");
+        let lines = vec![
+            boxed_line("合計", 100, 20, 60, 30),
+            boxed_line("金額", 165, 20, 60, 30),
+        ];
+        assert_eq!(lines_text(&lines), "合計金額");
     }
 
     #[test]

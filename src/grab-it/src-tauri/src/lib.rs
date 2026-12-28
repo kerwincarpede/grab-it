@@ -63,6 +63,7 @@ mod tidy;
 mod timer_bar;
 mod transcribe;
 mod tray;
+mod unspaced;
 mod update;
 mod waveform;
 mod webcam;
