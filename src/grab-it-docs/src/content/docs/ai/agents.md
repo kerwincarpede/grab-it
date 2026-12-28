@@ -15,7 +15,7 @@ AI agents such as [Claude Code](https://claude.com/claude-code) and [Codex](http
 
 Start a new session in your agent, then ask it, say, to *take a screenshot of the Firefox window* or *record five seconds of the app and make a GIF of it*.
 
-If you move or reinstall Grab-it somewhere else, Settings says the skill is installed for Grab-it in another place: click **Install skill** again.
+If the skill changes in an update, or you move Grab-it somewhere else, Settings says so: click **Install skill** again.
 
 ## What an agent can do
 
