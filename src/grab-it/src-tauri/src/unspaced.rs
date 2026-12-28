@@ -35,9 +35,33 @@ pub fn runs_on(text: &str, next: &str) -> bool {
         || is_wide_punctuation(after)
 }
 
+pub const SEARCH_BREAK: char = '\u{200B}';
+
+pub fn split_for_search(text: &str) -> String {
+    let mut split = String::with_capacity(text.len());
+    let mut before: Option<char> = None;
+    for c in text.chars() {
+        if before.is_some_and(|before| is_unspaced(before) || is_unspaced(c)) {
+            split.push(SEARCH_BREAK);
+        }
+        split.push(c);
+        before = Some(c);
+    }
+    split
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unspaced_text_is_split_for_search() {
+        assert_eq!(split_for_search("Total due"), "Total due");
+        assert_eq!(
+            split_for_search("第2026年 a"),
+            "第\u{200B}2026\u{200B}年\u{200B} a"
+        );
+    }
 
     #[test]
     fn unspaced_text_and_wide_punctuation_run_on() {
