@@ -4,6 +4,7 @@ mod ai;
 mod ai_cli;
 mod annotate;
 mod audio;
+mod autostart;
 mod capture;
 mod cli;
 mod clipboard_sound;
@@ -255,6 +256,7 @@ pub fn run() {
                 handle.plugin(hotkeys::plugin())?;
             }
             hotkeys::start(handle, &hotkeys);
+            autostart::repair(handle);
             ocr::start(handle, ocr::models_dir(&app.path().resource_dir()?));
             ocr::remove_downloaded_models(&data_dir);
             app.manage(faces::FaceState::new(faces::models_dir(

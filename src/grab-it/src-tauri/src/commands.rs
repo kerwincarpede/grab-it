@@ -321,26 +321,14 @@ pub fn open_target(target: String, app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub fn get_autostart(app: AppHandle) -> Result<bool, String> {
-    use tauri_plugin_autostart::ManagerExt;
-    app.autolaunch()
-        .is_enabled()
-        .map_err(|err| format!("could not read the start-up setting: {err}"))
+    crate::autostart::is_enabled(&app)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_autostart(enabled: bool, app: AppHandle) -> Result<bool, String> {
-    use tauri_plugin_autostart::ManagerExt;
-    let launcher = app.autolaunch();
-    let changed = if enabled {
-        launcher.enable()
-    } else {
-        launcher.disable()
-    };
-    changed.map_err(|err| format!("could not change the start-up setting: {err}"))?;
-    launcher
-        .is_enabled()
-        .map_err(|err| format!("could not read the start-up setting: {err}"))
+    crate::autostart::set(&app, enabled)?;
+    crate::autostart::is_enabled(&app)
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
