@@ -178,6 +178,33 @@ describe("tracks", () => {
     expect(audio(shiftUnlinked(free, -1000))[0]).toMatchObject({ startMs: 0, atMs: 1500 });
   });
 
+  it("gives back the unlinked sound a trim start hid once it moves out again, also after reopening", () => {
+    const reopened = (timeline: Timeline) => expectTimeline(parseTracks(JSON.parse(JSON.stringify(serializeTracks(timeline))), TRACKS_VERSION));
+    const free = unlinkClips(defaultTimeline([a], sound), new Set(["a"]));
+    const pieces = splitAt(free, 1000, "a-sound", 500);
+    const hidden = reopened(shiftUnlinked(shiftUnlinked(pieces, 600), 2000));
+    expect(audio(hidden)).toMatchObject([{ startMs: 2600, endMs: 4000, atMs: 0 }]);
+    const partly = reopened(shiftUnlinked(hidden, -2000));
+    expect(audio(partly)).toMatchObject([{ startMs: 600, endMs: 1000, atMs: 0 }, { startMs: 1000, endMs: 4000, atMs: 400 }]);
+    expect(shiftUnlinked(partly, -600)).toEqual(pieces);
+
+    const moved = expectTimeline(moveInTime(shiftUnlinked(free, 1000), "a-sound", 500));
+    expect(audio(shiftUnlinked(moved, 200))).toMatchObject([{ startMs: 1000, atMs: 300 }]);
+    expect(audio(shiftUnlinked(moved, -1000))).toEqual([{ id: "a-sound", source: "a.mp4", startMs: 0, endMs: 4000, atMs: 500 }]);
+
+    const trimmed = unlinkClips(defaultTimeline([{ ...a, startMs: 1500 }], sound), new Set(["a"]));
+    expect(audio(shiftUnlinked(trimmed, -1500))).toMatchObject([{ startMs: 0, endMs: 4000, atMs: 0 }]);
+    const linked = expectTimeline(linkClips(trimmed, new Set(["a", "a-sound"])));
+    expect(audio(linked)[0]).not.toHaveProperty("hiddenMs");
+  });
+
+  it("puts a joined recording's sound on a new track when Audio 1 is locked", () => {
+    const timeline = lockTrack(defaultTimeline([a], sound), FIRST_AUDIO_ID, true);
+    const joined = expectTimeline(reconcile(timeline, [...timeline.main, b], sound));
+    expect(audio(joined)).toEqual(audio(timeline));
+    expect(joined.tracks[2]).toMatchObject({ name: "Audio 2", kind: "audio", clips: [{ source: "b.mp4", atMs: 4000, link: joined.main[1].link }] });
+  });
+
   it("splits every track at the playhead, or a clip and its links", () => {
     ids = 0;
     const timeline = defaultTimeline([a], sound);
