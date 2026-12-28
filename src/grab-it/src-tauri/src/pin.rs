@@ -3,7 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU32, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -15,9 +15,10 @@ use tauri::{
     ipc::InvokeBody,
 };
 
+use crate::library::LibraryState;
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::windows::E2eBrowserArgs;
-use crate::{quick, tray, windows};
+use crate::{file_clipboard, tray, windows};
 
 pub const LABEL_PREFIX: &str = "pin-";
 const PINS_DIR: &str = "pins";
@@ -25,10 +26,13 @@ const PINS_DIR: &str = "pins";
 const MAX_SCREEN_SHARE: f64 = 0.6;
 const MIN_SIDE: f64 = 64.0;
 const MAX_ZOOM: f64 = 4.0;
+const GONE: &str = "This capture is no longer in the Library.";
 const MIN_WINDOW: (f64, f64) = (240.0, 96.0);
 
 struct Pin {
     path: PathBuf,
+    shot: Option<i64>,
+    png: Option<Arc<[u8]>>,
     temporary: bool,
     size: (u32, u32),
     shown: (f64, f64),
@@ -141,6 +145,33 @@ fn shown_width(window: (f64, f64), last: (f64, f64), image: (u32, u32)) -> f64 {
     window.0.min(window.1 * ratio)
 }
 
+pub(crate) fn register(
+    app: &AppHandle,
+    label: &str,
+    path: &Path,
+    temporary: bool,
+    size: (u32, u32),
+    shown: (f64, f64),
+) {
+    let shot = app
+        .state::<LibraryState>()
+        .lock()
+        .id_for_path(path)
+        .unwrap_or_default();
+    app.state::<PinState>().lock().insert(
+        label.to_owned(),
+        Pin {
+            path: path.to_path_buf(),
+            shot,
+            png: None,
+            temporary,
+            size,
+            shown,
+            locked: false,
+        },
+    );
+}
+
 pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String> {
     static NEXT_PIN: AtomicU32 = AtomicU32::new(1);
 
@@ -166,17 +197,7 @@ pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String>
     let (max_width, max_height) = largest_window(size);
 
     let label = format!("{LABEL_PREFIX}{}", NEXT_PIN.fetch_add(1, Ordering::Relaxed));
-    let state = app.state::<PinState>();
-    state.lock().insert(
-        label.clone(),
-        Pin {
-            path: path.to_path_buf(),
-            temporary,
-            size,
-            shown,
-            locked: false,
-        },
-    );
+    register(app, &label, path, temporary, size, shown);
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#/pin".into()))
         .e2e_browser_args()
         .title("Grab-it pin")
@@ -291,15 +312,35 @@ pub fn pin_info(window: WebviewWindow, state: State<'_, PinState>) -> Result<Pin
     })
 }
 
+fn pinned_png(window: &WebviewWindow, state: &PinState) -> Result<Arc<[u8]>, String> {
+    let (path, kept) = with_pin(window, state, |pin| (pin.path.clone(), pin.png.clone()))?;
+    if let Some(png) = kept {
+        return Ok(png);
+    }
+    let png: Arc<[u8]> = fs::read(&path)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?
+        .into();
+    if let Some(pin) = state.lock().get_mut(window.label()) {
+        pin.png = Some(png.clone());
+    }
+    Ok(png)
+}
+
+fn capture_path(library: &LibraryState, shot: Option<i64>, path: PathBuf) -> Option<PathBuf> {
+    shot.and_then(|id| library.lock().get(id).ok())
+        .map(|shot| shot.path)
+        .into_iter()
+        .chain([path])
+        .find(|path| path.is_file())
+}
+
 #[tauri::command(async)]
 pub fn pin_image(
     window: WebviewWindow,
     state: State<'_, PinState>,
 ) -> Result<tauri::ipc::Response, String> {
-    let path = with_pin(&window, &state, |pin| pin.path.clone())?;
-    let bytes =
-        fs::read(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
-    Ok(tauri::ipc::Response::new(bytes))
+    let png = pinned_png(&window, &state)?;
+    Ok(tauri::ipc::Response::new(png.to_vec()))
 }
 
 #[tauri::command]
@@ -376,18 +417,23 @@ pub fn pin_copy(
     app: AppHandle,
     state: State<'_, PinState>,
 ) -> Result<(), String> {
-    let path = with_pin(&window, &state, |pin| pin.path.clone())?;
-    quick::copy_file(&app, &path)
+    let image = image::load_from_memory(&pinned_png(&window, &state)?)
+        .map_err(|err| format!("could not copy the pin: {err}"))?
+        .into_rgba8();
+    file_clipboard::copy_image(&app, &image)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn pin_edit(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     let state = app.state::<PinState>();
-    let (path, temporary) = with_pin(&window, &state, |pin| (pin.path.clone(), pin.temporary))?;
+    let (shot, path, temporary) = with_pin(&window, &state, |pin| {
+        (pin.shot, pin.path.clone(), pin.temporary)
+    })?;
     if temporary {
         return Err("this pin was made in the editor and has no capture to open".to_owned());
     }
+    let path = capture_path(&app.state::<LibraryState>(), shot, path).ok_or(GONE)?;
     windows::show_editor(&app, &path).map_err(|err| err.to_string())
 }
 
@@ -504,6 +550,8 @@ mod tests {
     fn pin() -> Pin {
         Pin {
             path: PathBuf::from("pin.png"),
+            shot: None,
+            png: None,
             temporary: false,
             size: (400, 300),
             shown: (400.0, 300.0),
