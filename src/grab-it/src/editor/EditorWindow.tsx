@@ -22,6 +22,7 @@ import {
   saveBackdropPresetImage,
   type Neighbour,
 } from "./api";
+import { settleFocus } from "../app/closing";
 import BackdropPanel from "./BackdropPanel";
 import AiAnnotatePanel from "./AiAnnotatePanel";
 import { applySuggestions, pendingSuggestions, requestAnnotations, suggestedMessage, suggestionShapes, type PendingSuggestion } from "./aiAnnotate";
@@ -407,9 +408,9 @@ function fitView(bounds: Rect, size: { width: number; height: number }, captureS
   };
 }
 
-const isTyping = (target: EventTarget | null) =>
 const CONTROL_INPUTS = new Set(["range", "color", "checkbox", "radio", "button"]);
 const isControl = (target: EventTarget | null) => target instanceof HTMLInputElement && CONTROL_INPUTS.has(target.type);
+const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   ((target.tagName === "INPUT" && !isControl(target)) || target.tagName === "TEXTAREA" || target.isContentEditable);
 
@@ -619,13 +620,13 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     },
     [commitDoc],
   );
-
   const preview = useCallback(
     (next: Annotations) => {
       if (next !== docRef.current) previewDoc(next);
     },
     [previewDoc],
   );
+
   const drawStyle = (drawWith: Tool): Style => ({
     ...style,
     color: drawWith === "highlighter" ? (highlighterColor ?? style.color) : style.color,
@@ -779,7 +780,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   useEffect(() => {
     if (!resizeOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !resizeRef.current?.contains(event.target)) setResizeOpen(false);
+      if (!(event.target instanceof Node) || resizeRef.current?.contains(event.target)) return;
+      if (resizeRef.current?.contains(document.activeElement)) settleFocus();
+      setResizeOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
@@ -967,6 +970,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
   };
 
+  const onMouseMove = (event: Konva.KonvaEventObject<MouseEvent>) => {
+    if (eyedropper) followDropper();
+    followDrag(event.evt);
+  };
+
   const onMouseUp = () => {
     if (suppressedDrag.current) {
       suppressedDrag.current.node.draggable(suppressedDrag.current.draggable);
@@ -978,11 +986,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     if (calloutDrag) {
       const end = shownPointer() ?? calloutDrag.end;
-  const onMouseMove = (event: Konva.KonvaEventObject<MouseEvent>) => {
-    if (eyedropper) followDropper();
-    followDrag(event.evt);
-  };
-
       const clicked = Math.hypot(end.x - calloutDrag.start.x, end.y - calloutDrag.start.y) * currentView.scale < CALLOUT_CLICK_PX;
       const offset = defaultTailOffset(widthFor(widths, "callout"));
       const shownTip = { x: end.x + offset.x, y: end.y + offset.y };
@@ -1169,7 +1172,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       setStyle((now) => ({ ...now, ...next }));
       restyleSelected(next, put);
     },
-    [editingHighlight, optionsFor, restyleSelected],
+    [editingHighlight, optionsFor, restyleSelected, commit],
   );
 
   const stopEyedropper = useCallback(() => {
@@ -1383,7 +1386,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   };
 
   const commitBackdrop = (next: Backdrop | null) => {
-    setBackdropDraft(null);
     if (next) setLastBackdrop(next);
     if (sameBackdrop(doc.backdrop, next)) settle();
     else commit({ ...doc, backdrop: next });
@@ -1636,22 +1638,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
   };
 
-  const pin = async () => {
-    try {
-      await pinImage(await render("png"));
-      setMessage("Pinned on top of other windows.");
-    } catch (err) {
-      setMessage(`Pin failed: ${errorText(err)}`);
-    }
-  };
-
-  const exportAs = async () => {
-    try {
-      const stem = (info?.fileName ?? "capture.png").replace(/\.[^.]+$/, "");
-      const chosen = await chooseExportFile(`${stem} annotated.png`, {
-        filters: [
-          { name: "PNG image", extensions: ["png"] },
-          { name: "JPEG image", extensions: ["jpg", "jpeg"] },
   const outside = useRef({ move: followDrag, up: onMouseUp });
   useEffect(() => {
     outside.current = { move: followDrag, up: onMouseUp };
@@ -1672,6 +1658,22 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     };
   }, []);
 
+  const pin = async () => {
+    try {
+      await pinImage(await render("png"));
+      setMessage("Pinned on top of other windows.");
+    } catch (err) {
+      setMessage(`Pin failed: ${errorText(err)}`);
+    }
+  };
+
+  const exportAs = async () => {
+    try {
+      const stem = (info?.fileName ?? "capture.png").replace(/\.[^.]+$/, "");
+      const chosen = await chooseExportFile(`${stem} annotated.png`, {
+        filters: [
+          { name: "PNG image", extensions: ["png"] },
+          { name: "JPEG image", extensions: ["jpg", "jpeg"] },
           { name: "WebP image", extensions: ["webp"] },
           { name: "GIF image", extensions: ["gif"] },
           { name: "TIFF image", extensions: ["tif", "tiff"] },
@@ -2689,7 +2691,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
           </span>
         )}
         <span className="status-message" role="status">
-          {message ?? statusText(annotations.status)}
+          {annotations.closeHeld ? "Could not save your edits. Close again to discard them." : message ?? statusText(annotations.status)}
         </span>
         <div className="status-zoom" role="group" aria-label="Zoom controls">
           <button type="button" className="icon-button" onClick={() => zoomBy(1 / ZOOM_STEP)} aria-label="Zoom out" title="Zoom out">

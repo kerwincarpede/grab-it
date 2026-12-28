@@ -10,7 +10,7 @@ Put more than one screenshot in a single image: a before and after, or the steps
 - **Drop an image file** onto the editor. It lands centred where you let go.
 - **Paste an image** with `Ctrl/⌘ + V`. It lands just right of the screenshot and of any images you added before, level with the screenshot's top.
 
-Either way, it comes in at its own size in pixels and stays selected. PNG, JPEG, WebP and GIF images work.
+Either way, it comes in upright, at its own size in pixels, and stays selected. That holds after you [rotate or flip](/grab-it/image-editor/rotate-flip-resize/) the screenshot too. PNG, JPEG, WebP and GIF images work.
 
 ## Move, resize and order
 

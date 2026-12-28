@@ -7,7 +7,7 @@ sidebar:
 
 **Key: `N`**
 
-Click to drop a numbered badge. The first is **1**, the next **2**, and so on. Delete one and the rest renumber themselves, so the steps always count up in the order you added them.
+Click to drop a numbered badge. The first is **1**, the next **2**, and so on. Delete one and the rest renumber themselves, so the steps always count up in the order you added them. Bringing a badge forward or sending it backward doesn't change its number.
 
 ![Numbered steps 1, 2 and 3 on three cards.](../../../assets/image-editor/step.png)
 

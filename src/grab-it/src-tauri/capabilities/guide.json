@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "guide",
+  "description": "The Guide window holds its close until the description being typed is saved, then destroys itself",
+  "windows": [
+    "guide"
+  ],
+  "permissions": [
+    "core:window:allow-destroy"
+  ]
+}

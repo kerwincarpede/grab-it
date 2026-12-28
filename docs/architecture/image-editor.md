@@ -49,7 +49,7 @@ Paths are under `src/grab-it/`.
 - **An unknown version or unreadable file is an error**, and `useAnnotations` writes nothing until a document has loaded, so such a file is never overwritten.
 - **Bad parts are dropped one by one.** An unknown shape, a stamp this build does not bundle, or a malformed cut or backdrop field is skipped without failing the rest, and an out-of-range backdrop size is clamped. What is skipped is also missing from the next save, so editing a capture in an older build loses the newer build's shapes.
 - **Optional fields are written only when set**, and absent always means the behaviour from before the field existed. Turning an option off deletes its field, so a plain shape matches one saved by an older version.
-- **`doc.shapes` is the drawing order**, back to front. Step badges are numbered by their order in it, except those with their own `number`, which are neither renumbered nor counted. Guides set `number`; see [capture](capture.md).
+- **`doc.shapes` is the drawing order**, back to front. Step badges are numbered by their order in it, except those with their own `number`, which are neither renumbered nor counted. When reordering swaps two counted badges, `reorderShape` stamps an `order` on the badges so each keeps its number. Guides set `number`; see [capture](capture.md).
 - **The presence of the sidecar marks a capture as edited** for the Library's thumbnails, Copy and clean-up, so do not write one without a change.
 - Rust writes the sidecar to a temporary file and renames it, then emits `LIBRARY_CHANGED_EVENT` so the Library and hub redraw the thumbnail.
 
@@ -71,8 +71,8 @@ Shapes whose stored fields are not obvious:
 - The colour pickers and the Backdrop panel's sliders change the document as they go, through `preview`. The first preview adds an undo step and the next ones replace it, until `settle` or any other edit ends the run. A colour picker does not say when it closes, and its panel can go before it loses focus, so an unsaved preview could be lost.
 - A crop is held to the canvas when the document is read (`cropInside`), not when a shape is deleted. Undo of a deleted image therefore gives the whole crop back.
 - `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
-- Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending for the next flush.
-- Closing a Tauri window destroys the webview without unmounting React, so the close request is held until `flush` finishes. Unmounting alone would lose the last edit.
+- Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending: it is tried again every 5 s (`SAVE_RETRY_MS`) and with the next edit.
+- Closing a Tauri window destroys the webview without unmounting React, so the close request is held until `flush` finishes. Unmounting alone would lose the last edit. `beforeClose` (`src/app/closing.ts`) first takes the focus from the field being typed in, since fields commit when they lose it. If the save fails, the first close is refused and the status bar says so; closing again before a save succeeds discards the edits, so a full disk cannot trap anyone in the window.
 
 ## Coordinate spaces
 
@@ -136,10 +136,10 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - The text box opens on mouse up, because the default action of mouse down would blur it straight away. `Enter` and the blur it causes both commit, so `committedDraft` guards against saving the same text twice.
 - Konva leaves a dragged node under the pointer, and react-konva reapplies `x` and `y` only when they change. Code that snaps a drag must set the node's position itself, as `LineHandles` and `placeCropBox` do. `takeTransform` resets scale, and position for point shapes, for the same reason.
 - The drawing tools can also select and move shapes. Drags with `⌘`/`Ctrl` or `⌥`/`Alt` draw a rectangle or an arrow instead, so `suppressDrag` turns the node's own drag off until mouse up. With Crop and Cut out, `⌥`/`Alt` turns snapping off.
-- A tool key held past `HOLD_MS`, or held while something is drawn, restores the previous tool on release. Losing window focus ends the hold, because the key-up never arrives.
-- Control-click on macOS also reports a context menu, so the tool wheel ignores one with `ctrlKey`.
 - Konva hears the mouse only over the stage. While something is drawn, listeners on `window` follow the pointer and finish the drag when it is let go outside the canvas.
 - Sliders, colour pickers and checkboxes keep the focus after a click, so they do not count as typing (`isControl`). Shortcuts work while one is focused, except the plain arrows, `Space` and `Enter` it uses itself.
+- A tool key held past `HOLD_MS`, or held while something is drawn, restores the previous tool on release. Losing window focus ends the hold, because the key-up never arrives.
+- Control-click on macOS also reports a context menu, so the tool wheel ignores one with `ctrlKey`.
 - `Alt+Left`, `Alt+Right` and `Ctrl+D` call `preventDefault` even when they have nothing to do, since the webview would otherwise navigate or bookmark. The exception is `⌥` with an arrow while typing on macOS, which moves the cursor by a word.
 - File drops report physical pixels, which are divided by `devicePixelRatio`.
 
@@ -156,6 +156,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 - Dropped and pasted images are copied into `<name>.assets/` under a new `<stem>-<millis>.<ext>` name, opened with `create_new`, so they outlive the original and two saves never share a file. Only PNG, JPEG, WebP and GIF files up to 64 MB are read.
 - `read_asset` accepts only a plain name that still resolves inside the folder once links are followed, so the page cannot read any other file.
+- An image added to a turned or mirrored capture carries the opposite `rotation`, `flipX` and `flipY`, so it comes in upright. It is placed in display space, so "beside" means as the capture shows.
 - Removing an image from the document keeps its file, as Undo may need it. The folder goes when the capture is deleted.
 
 ### Stamps and arrows

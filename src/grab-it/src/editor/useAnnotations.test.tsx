@@ -4,7 +4,7 @@ import { mockWindows } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
 import type { Annotations, Shape } from "./model";
 import { addShape } from "./tools";
-import { AUTOSAVE_DELAY_MS, useAnnotations } from "./useAnnotations";
+import { AUTOSAVE_DELAY_MS, SAVE_RETRY_MS, useAnnotations } from "./useAnnotations";
 import type { Value } from "../app/bindings";
 import { mockCommands } from "../test/mockCommands";
 import { fakeTimersInEachTest, pass } from "../test/fakeTimers";

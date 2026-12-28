@@ -219,6 +219,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 - `capture` is the path from the save folder, with `/` on every system. `resolve_capture` refuses anything that leaves the folder.
 - The numbered marker is a `step` shape with its own `number` in the capture's annotations. Reordering rewrites the numbers there. Deleting a step keeps its capture.
 - `GUIDE_WRITE` covers every change to the file, because descriptions arrive while the user edits. A guide without steps is deleted.
+- The Guide window holds its close with `beforeClose`, as the [image editor](image-editor.md) does, until the description being typed is saved. `capabilities/guide.json` lets it destroy itself afterwards.
 - `guide_export.rs` writes the Word and PowerPoint files by hand, without a library. The page renders the images and sends them in.
 
 ## Pills and timed capture
