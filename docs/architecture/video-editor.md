@@ -117,7 +117,7 @@ Rules for changing it:
 
 - At each moment the highest video track with a clip there shows, filling the box. Where there is none, the picture is a gap. `flattenPicture` turns the video tracks into one sequence ending with the last video clip, and both the preview and the export use it.
 - Flattening can produce pieces shorter than any edit allows, down to less than a frame.
-- A zoom shows only on the first piece that holds it (`zoomOwners`), so an edit that would move it to an earlier piece is refused. A cue shows in every Video 1 clip that plays its time.
+- A zoom shows only on the first piece that holds it (`zoomOwners`), so an edit that would move it to an earlier piece, or over the hidden part of another zoom, is refused. A cue shows in every Video 1 clip that plays its time.
 
 ## Preview playback
 

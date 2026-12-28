@@ -833,21 +833,23 @@ export default function RecordingEditor() {
 
   const keepsZoomOwner = (zoom: Zoom, index: number) => {
     const { offset } = spanOf(picture, own, index, durationMs, overlay);
-    const sourceZoom = tagZoom({ ...zoom, startMs: zoom.startMs - offset, endMs: zoom.endMs - offset }, picture[index].source, own);
-    return zoomOwners(picture, [sourceZoom], own).get(zoom.id) === index;
+    const { source } = picture[index];
+    const placed = tagZoom({ ...zoom, startMs: zoom.startMs - offset, endMs: zoom.endMs - offset }, source, own);
+    const covered = allZooms.some((other) => other.id !== zoom.id && zoomOnSource(other, source, own) && other.startMs < placed.endMs && other.endMs > placed.startMs);
+    return !covered && zoomOwners(picture, [placed], own).get(zoom.id) === index;
   };
 
   const zoomAt = (ms: number) => {
     const target = positionIn(picture, own, ms, overlay);
     if (!target || isGap(target.clip)) return null;
     const { high, low, offset } = spanOf(picture, own, target.index, durationMs, overlay);
-    if (overlay && high - low < MIN_ZOOM_MS) return null;
-    const mine = overlay
+    if (joined && high - low < MIN_ZOOM_MS) return null;
+    const mine = joined
       ? zoomsIn(allZooms, target.clip, own).map((zoom) => ({ ...zoom, startMs: zoom.startMs + offset, endMs: zoom.endMs + offset }))
       : zooms;
-    const added = addZoom(mine, ms, overlay ? high : timelineDuration);
+    const added = addZoom(mine, ms, joined ? high : timelineDuration);
     if (!added || added.zoom.startMs < low) return null;
-    if (overlay && !keepsZoomOwner(added.zoom, target.index)) return null;
+    if (joined && !keepsZoomOwner(added.zoom, target.index)) return null;
     return added;
   };
   const canAddZoom = timelineDuration > 0 && zoomAt(currentMs) !== null;
@@ -2030,7 +2032,7 @@ export default function RecordingEditor() {
             durationMs={timelineDuration}
             zooms={zooms}
             selectedId={selectedZoom?.id ?? null}
-            room={overlay ? (id) => spanOf(picture, own, shown.owner.get(id) ?? 0, durationMs, true) : undefined}
+            room={joined ? (id) => spanOf(picture, own, shown.owner.get(id) ?? 0, durationMs, overlay) : undefined}
             onSelect={(id) => {
               setSelectedZoomId(id);
               if (id) {
@@ -2038,7 +2040,7 @@ export default function RecordingEditor() {
                 setSelectedCueKey(null);
               }
             }}
-            canPlace={overlay ? (zoom) => keepsZoomOwner(zoom, shown.owner.get(zoom.id) ?? 0) : undefined}
+            canPlace={joined ? (zoom) => keepsZoomOwner(zoom, shown.owner.get(zoom.id) ?? 0) : undefined}
             onPreview={setZoomDraft}
             onCommit={commitZooms}
             onAdd={addZoomAt}

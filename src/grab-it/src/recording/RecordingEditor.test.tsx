@@ -1518,6 +1518,55 @@ describe("RecordingEditor", () => {
       expect((plan as { clips: { zooms: unknown[] }[] }).clips.map((clip) => clip.zooms)).toEqual([[zoom], []]);
     });
 
+    it("keeps a dragged zoom inside its clip, and clear of another zoom that a cut hides part of", async () => {
+      const zoom = { ...AREA_ZOOM, startMs: 1000, endMs: 3000 };
+      const crossing = { ...AREA_ZOOM, id: "z2", startMs: 4000, endMs: 7000 };
+      const later = { ...AREA_ZOOM, id: "z3", startMs: 8000, endMs: 9000 };
+      const backend = mockBackend({
+        version: 2,
+        clips: [
+          { id: "a", source: OWN, startMs: 0, endMs: 3500 },
+          { id: "b", source: OWN, startMs: 3500, endMs: 5000 },
+          { id: "c", source: OWN, startMs: 5000, endMs: 12_000 },
+        ],
+        zooms: [zoom, crossing, later],
+      });
+      render(<RecordingEditor />);
+      await loadSequence(3);
+      const track = screen.getByTestId("zoom-track");
+      placeAt(track, 1200, 26);
+      const segments = screen.getAllByTestId("zoom-segment");
+      drag(segments[0], 200, 330);
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ ...zoom, startMs: 1500, endMs: 3500 }, crossing, later] }));
+      drag(segments[2], 850, 650);
+      expect(saved(backend)).toHaveLength(1);
+      drag(segments[2], 850, 800);
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ id: "z1" }, crossing, { ...later, startMs: 7500, endMs: 8500 }] }));
+    });
+
+    it("adds a zoom in the last half second before a cut, but not on a copy whose zoom would show on the first", async () => {
+      const backend = mockBackend({
+        version: 2,
+        clips: [
+          { id: "a", source: OWN, startMs: 0, endMs: 5000 },
+          { id: "copy", source: OWN, startMs: 0, endMs: 5000 },
+        ],
+      });
+      render(<RecordingEditor />);
+      await loadSequence();
+      await waitFor(() => expect(button("Zoom")).toBeEnabled());
+      seekTo(700, 1000);
+      expect(button("Zoom")).toBeDisabled();
+      const track = screen.getByTestId("zoom-track");
+      placeAt(track, 1000, 26);
+      fireEvent.doubleClick(track, { clientX: 700 });
+      expect(screen.getByText("There is no room for a zoom there.")).toBeInTheDocument();
+      expect(saved(backend)).toEqual([]);
+      seekTo(480, 1000);
+      await press("Zoom");
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ startMs: 4500, endMs: 5000 }] }));
+    });
+
     it("on Linux reuses both loaded players across repeated seeks and releases each URL when its source leaves", async () => {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)");
       const fetcher = vi.fn(async () => new Response(new Uint8Array(4), { status: 200 }));

@@ -57,11 +57,11 @@ Every zoom eases in over its first 0.3 seconds and back out over its last 0.3 se
 - Drag its left or right edge to make it start earlier or end later. The preview shows the frame at that edge as you drag.
 - With a zoom selected, the `←` and `→` keys move it a tenth of a second, or a whole second with `Shift`.
 
-A zoom stops where it meets its neighbours or the ends of the recording.
+A zoom stops where it meets its neighbours, the ends of the recording or, once you split or join recordings, the ends of its clip.
 
 Zooms belong to the recording, not the trimmed clip: [trimming](/grab-it/video-editor/timeline-and-trim/#trim) leaves them where they are, and any part of a zoom outside the trim is left out of the export with the rest.
 
-When a zoom's range appears in more than one piece of the same recording, only the first piece shows the zoom. With a video track over Video 1, adding, moving or resizing a zoom on a later piece is blocked if the zoom would appear on an earlier piece.
+When a zoom's range appears in more than one piece of the same recording, only the first piece shows the zoom. Adding, moving or resizing a zoom on a later piece, such as a duplicate, is blocked if the zoom would appear on an earlier piece.
 
 ## Delete it
 
