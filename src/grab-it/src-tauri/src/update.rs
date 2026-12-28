@@ -103,6 +103,7 @@ fn edge_endpoint() -> Result<String, String> {
 pub struct UpdateState {
     busy: AtomicBool,
     installing: AtomicBool,
+    asked: AtomicBool,
     declined: Mutex<Option<String>>,
     status: Mutex<Option<UpdateStatus>>,
     pending: Mutex<Option<Update>>,
@@ -299,17 +300,55 @@ pub fn update_later(app: AppHandle) {
 }
 
 fn check(app: &AppHandle, trigger: Trigger) {
-    let state = app.state::<UpdateState>();
-    let ran = run_while_busy(&state.busy, &state.installing, &state.switches, |first| {
-        let trigger = if first {
-            trigger
-        } else {
-            Trigger::ChannelSwitch
-        };
-        check_once(app, trigger)
+    check_with(app, trigger, |channel| {
+        tauri::async_runtime::block_on(find_update(app, channel))
     });
+}
+
+fn check_with(
+    app: &AppHandle,
+    trigger: Trigger,
+    find: impl Fn(UpdateChannel) -> Result<Option<Update>, String>,
+) {
+    let state = app.state::<UpdateState>();
+    if trigger == Trigger::User {
+        state.asked.store(true, Ordering::SeqCst);
+    }
+    let ran = run_while_busy(
+        &state.busy,
+        &state.installing,
+        &state.switches,
+        &state.asked,
+        |first| {
+            let trigger = if first {
+                trigger
+            } else {
+                Trigger::ChannelSwitch
+            };
+            check_once(app, trigger, &find)
+        },
+    );
     if !ran && trigger == Trigger::User {
+        join_running(app);
+    }
+}
+
+fn join_running(app: &AppHandle) {
+    let state = app.state::<UpdateState>();
+    if state.installing.load(Ordering::SeqCst) {
+        state.asked.store(false, Ordering::SeqCst);
         emit(app, current_status(app), true);
+        return;
+    }
+    let _pending = lock(&state.pending);
+    if state.asked.load(Ordering::SeqCst) {
+        set_status(
+            app,
+            UpdateStatus::Checking {
+                current: app.package_info().version.to_string(),
+            },
+            true,
+        );
     }
 }
 
@@ -317,6 +356,7 @@ fn run_while_busy(
     busy: &AtomicBool,
     installing: &AtomicBool,
     switches: &AtomicU64,
+    asked: &AtomicBool,
     mut attempt: impl FnMut(bool) -> u64,
 ) -> bool {
     if installing.load(Ordering::SeqCst) || busy.swap(true, Ordering::SeqCst) {
@@ -326,19 +366,22 @@ fn run_while_busy(
     loop {
         let recorded_at = attempt(first);
         busy.store(false, Ordering::SeqCst);
-        if switches.load(Ordering::SeqCst) == recorded_at
-            || installing.load(Ordering::SeqCst)
-            || busy.swap(true, Ordering::SeqCst)
-        {
+        let settled =
+            switches.load(Ordering::SeqCst) == recorded_at && !asked.load(Ordering::SeqCst);
+        if settled || installing.load(Ordering::SeqCst) || busy.swap(true, Ordering::SeqCst) {
             return true;
         }
         first = false;
     }
 }
 
-fn check_once(app: &AppHandle, trigger: Trigger) -> u64 {
+fn check_once(
+    app: &AppHandle,
+    trigger: Trigger,
+    find: impl Fn(UpdateChannel) -> Result<Option<Update>, String>,
+) -> u64 {
     let state = app.state::<UpdateState>();
-    let show = trigger == Trigger::User;
+    let show = state.asked.load(Ordering::SeqCst);
     let mut report_failure = trigger != Trigger::Automatic;
     let current = app.package_info().version.to_string();
     let mut previous = current_status(app);
@@ -354,8 +397,9 @@ fn check_once(app: &AppHandle, trigger: Trigger) -> u64 {
     loop {
         let seen = state.switches.load(Ordering::SeqCst);
         let channel = chosen_channel(app);
-        let found = tauri::async_runtime::block_on(find_update(app, channel));
+        let found = find(channel);
         if state.installing.load(Ordering::SeqCst) {
+            state.asked.store(false, Ordering::SeqCst);
             return seen;
         }
         let mut pending = lock(&state.pending);
@@ -367,6 +411,7 @@ fn check_once(app: &AppHandle, trigger: Trigger) -> u64 {
             };
             continue;
         }
+        let show = state.asked.swap(false, Ordering::SeqCst);
         match found {
             Ok(Some(update)) => {
                 let declined = lock(&state.declined).clone();
@@ -390,7 +435,7 @@ fn check_once(app: &AppHandle, trigger: Trigger) -> u64 {
             }
             Err(err) => {
                 eprintln!("Grab-it: could not check for updates: {err}");
-                if report_failure {
+                if report_failure || show {
                     set_status(
                         app,
                         UpdateStatus::Failed {
@@ -720,15 +765,20 @@ mod tests {
         let busy = AtomicBool::new(false);
         let installing = AtomicBool::new(false);
         let switches = AtomicU64::new(0);
+        let asked = AtomicBool::new(false);
         let mut runs = Vec::new();
-        let ran = run_while_busy(&busy, &installing, &switches, |first| {
+        let ran = run_while_busy(&busy, &installing, &switches, &asked, |first| {
             runs.push(first);
             let recorded_at = switches.load(Ordering::SeqCst);
             if first {
                 switches.fetch_add(1, Ordering::SeqCst);
-                assert!(!run_while_busy(&busy, &installing, &switches, |_| {
-                    panic!("a busy check must not run a second one")
-                }));
+                assert!(!run_while_busy(
+                    &busy,
+                    &installing,
+                    &switches,
+                    &asked,
+                    |_| { panic!("a busy check must not run a second one") }
+                ));
             }
             recorded_at
         });
@@ -742,11 +792,18 @@ mod tests {
         let busy = AtomicBool::new(false);
         let installing = AtomicBool::new(false);
         let switches = AtomicU64::new(3);
+        let asked = AtomicBool::new(false);
         let mut runs = 0;
-        assert!(run_while_busy(&busy, &installing, &switches, |_| {
-            runs += 1;
-            3
-        }));
+        assert!(run_while_busy(
+            &busy,
+            &installing,
+            &switches,
+            &asked,
+            |_| {
+                runs += 1;
+                3
+            }
+        ));
         assert_eq!(runs, 1);
         assert!(!busy.load(Ordering::SeqCst));
     }
@@ -756,9 +813,14 @@ mod tests {
         let busy = AtomicBool::new(false);
         let installing = AtomicBool::new(true);
         let switches = AtomicU64::new(0);
-        assert!(!run_while_busy(&busy, &installing, &switches, |_| {
-            panic!("no check while installing")
-        }));
+        let asked = AtomicBool::new(false);
+        assert!(!run_while_busy(
+            &busy,
+            &installing,
+            &switches,
+            &asked,
+            |_| { panic!("no check while installing") }
+        ));
         assert!(!busy.load(Ordering::SeqCst));
     }
 
@@ -851,6 +913,81 @@ mod tests {
         report_progress(app.handle(), status.clone());
         assert_eq!(sent(&events), [("installing".to_owned(), false)]);
         assert_eq!(current_status(app.handle()), status);
+    }
+
+    fn offline(_: UpdateChannel) -> Result<Option<Update>, String> {
+        Err("offline".into())
+    }
+
+    fn named(states: &[(&str, bool)]) -> Vec<(String, bool)> {
+        states
+            .iter()
+            .map(|(state, show)| (state.to_string(), *show))
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_background_check_stays_quiet() {
+        let app = app();
+        let events = events(app.handle());
+        check_with(app.handle(), Trigger::Automatic, offline);
+        assert_eq!(
+            sent(&events),
+            named(&[("checking", false), ("idle", false)])
+        );
+    }
+
+    #[test]
+    fn a_user_who_joins_a_background_check_hears_that_it_failed() {
+        let app = app();
+        let handle = app.handle();
+        let events = events(handle);
+        check_with(handle, Trigger::Automatic, |channel| {
+            check_with(handle, Trigger::User, |_| {
+                panic!("a busy check must not run a second one")
+            });
+            offline(channel)
+        });
+        assert_eq!(
+            sent(&events),
+            named(&[("checking", false), ("checking", true), ("failed", true)])
+        );
+        check_with(handle, Trigger::Automatic, offline);
+        assert!(sent(&events).iter().all(|(_, show)| !show));
+    }
+
+    #[test]
+    fn a_user_who_asks_as_a_check_ends_gets_one_of_their_own() {
+        let busy = AtomicBool::new(false);
+        let installing = AtomicBool::new(false);
+        let switches = AtomicU64::new(0);
+        let asked = AtomicBool::new(false);
+        let mut runs = 0;
+        run_while_busy(&busy, &installing, &switches, &asked, |first| {
+            runs += 1;
+            asked.store(first, Ordering::SeqCst);
+            0
+        });
+        assert_eq!(runs, 2);
+    }
+
+    #[test]
+    fn a_check_asked_for_during_an_install_shows_the_install() {
+        let app = app();
+        let state = app.state::<UpdateState>();
+        state.installing.store(true, Ordering::SeqCst);
+        let status = UpdateStatus::Installing {
+            info: info(),
+            downloaded: 0,
+            total: None,
+        };
+        set_status(app.handle(), status, true);
+        let events = events(app.handle());
+        check_with(app.handle(), Trigger::User, |_| {
+            panic!("no check while installing")
+        });
+        assert_eq!(sent(&events), named(&[("installing", true)]));
+        assert!(!state.asked.load(Ordering::SeqCst));
     }
 
     #[test]
