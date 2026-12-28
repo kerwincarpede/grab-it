@@ -2140,6 +2140,16 @@ describe("EditorWindow", () => {
     await ready();
     const colours = () => within(screen.getByRole("group", { name: "Colour" }));
     const favourite = await waitFor(() => colours().getByRole("button", { name: "Favourite colour #ff8800" }));
+  it("stops panning when the window loses focus while Space is held", async () => {
+    mockEditor({ version: 1, shapes: [], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Rectangle"));
+    fireEvent.keyDown(window, { key: " " });
+    fireEvent.blur(window);
+    drag([10, 10], [80, 60]);
+    expect(shapeIds()).toHaveLength(1);
+  });
+
     const save = colours().getByRole("button", { name: "Save colour as favourite" });
     expect(save).toBeDisabled();
 

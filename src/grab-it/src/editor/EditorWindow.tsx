@@ -1743,6 +1743,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const box = container.current?.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
       const shown = {
+      setSpaceHeld(false);
         x: (at.x / ratio - (box?.left ?? 0) - shownView.x) / shownView.scale,
         y: (at.y / ratio - (box?.top ?? 0) - shownView.y) / shownView.scale,
       };
