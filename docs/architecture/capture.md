@@ -168,7 +168,7 @@ Each monitor has one borderless window showing its own frozen image, so that men
 - The sizes in `Loupe.tsx` and `loupe.css` must match.
 - `pointerRest.ts` remembers where the pointer last rested before it reached the toolbar, so that the window it pointed at stays chosen on the way.
 - In a region capture, a click without a drag takes the window under it, or the display (`regionShortcut`). In Capture & record… a click on the bare desktop does nothing.
-- Each display has its own page. `overlay-choice` keeps their toolbars in step. Tauri delivers events to every page whatever the target, so for `overlay-hold` each page asks `overlay_held_elsewhere` whether it is meant.
+- Each display has its own page. `overlay-choice` keeps their toolbars in step. Tauri delivers events to every page whatever the target, so for `overlay-hold` each page asks `overlay_held_elsewhere` whether it is meant. `Enter` on a display with nothing to confirm sends `overlay-confirm`, and the display that held an area last, or has the pointer, confirms its own.
 - The toolbar's breakpoints in `toolbarLayout` are the widths its row needs with a region held. Measure again after adding a control.
 
 ### Taking the capture

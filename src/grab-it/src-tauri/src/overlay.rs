@@ -31,6 +31,8 @@ const CHOICE_EVENT: &str = "overlay-choice";
 
 const HOLD_EVENT: &str = "overlay-hold";
 
+const CONFIRM_EVENT: &str = "overlay-confirm";
+
 #[cfg(target_os = "windows")]
 const REVEALED_EVENT: &str = "overlay-revealed";
 
@@ -1808,6 +1810,21 @@ pub fn overlay_show_toolbar(
         return Err("no capture in progress".into());
     };
     if !session.frames.contains_key(window.label()) {
+#[tauri::command]
+#[specta::specta]
+pub fn overlay_confirm_elsewhere(
+    window: WebviewWindow,
+    state: State<'_, OverlayState>,
+) -> Result<(), String> {
+    match &*state.lock() {
+        Phase::Open(session) if session.frames.contains_key(window.label()) => {}
+        _ => return Err("no capture in progress".into()),
+    }
+    window
+        .emit(CONFIRM_EVENT, ())
+        .map_err(|err| format!("could not confirm on another monitor: {err}"))
+}
+
         return Err("this window is not a capture overlay".into());
     }
     if session.intent != Intent::Capture || session.mode != CaptureMode::Region {
