@@ -701,6 +701,9 @@ impl Library {
             }
             return Err(err.into());
         }
+        if shot.kind == ShotKind::Video {
+            crate::joins::rename_everywhere(&shot.path, &target.path);
+        }
         self.get(id)
     }
 
@@ -1702,7 +1705,19 @@ fn media_entries(dir: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
     Ok(entries.into_iter().flatten().filter_map(Result::ok))
 }
 
-fn media_in(root: &Path, matches_media: impl Fn(&Path) -> bool) -> LibraryResult<Vec<PathBuf>> {
+pub(crate) fn media_root(path: &Path) -> &Path {
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    if parent.file_name().is_some_and(is_month_folder) {
+        parent.parent().unwrap_or(parent)
+    } else {
+        parent
+    }
+}
+
+pub(crate) fn media_in(
+    root: &Path,
+    matches_media: impl Fn(&Path) -> bool,
+) -> LibraryResult<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in media_entries(root)? {
         let path = entry.path();
@@ -1882,6 +1897,9 @@ pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
                 to.display()
             );
         }
+    }
+    if shot.kind == ShotKind::Video {
+        crate::joins::rename_in(&target.path, &shot.path, &target.path);
     }
     Ok(PreparedShot {
         kind: shot.kind,
@@ -2410,6 +2428,17 @@ pub fn library_rename(
         .rename_target(&shot, &name)
         .map_err(to_message)?;
     if target.is_some() {
+        if let Some(joined) = app
+            .state::<crate::recording_editor::RecordingEditorState>()
+            .open_recordings()
+            .into_iter()
+            .find(|open| *open != shot.path && crate::joins::uses(open, &shot.path))
+        {
+            let name = joined.file_name().unwrap_or_default().to_string_lossy();
+            return Err(format!(
+                "It is part of {name}, which is open in the video editor. Close that window first."
+            ));
+        }
         close_editor(&app, &shot.path);
     }
     let renamed = state.lock().rename(id, &name).map_err(to_message)?;
@@ -2994,6 +3023,53 @@ mod tests {
         assert!(!crate::transcribe::transcript_path(&mp4).exists());
         assert!(!shot.thumb_path.exists());
         assert_eq!(library.count().unwrap(), 0);
+    }
+
+    fn split(source: &str) -> serde_json::Value {
+        let clip = |id: &str, start: u32, end: u32| serde_json::json!({ "id": id, "source": source, "startMs": start, "endMs": end });
+        serde_json::json!({
+            "version": 2,
+            "clips": [clip("c1", 0, 900), clip("c2", 2000, 3000)],
+            "zooms": [{ "id": "z1", "startMs": 0, "endMs": 500, "scale": 2 }],
+        })
+    }
+
+    #[test]
+    fn a_renamed_recordings_split_edits_name_it() {
+        use crate::recording_editor::{read_edits, write_edits};
+        let dir = TempDir::new().unwrap();
+        let mp4 = record_mp4(dir.path(), "a.mp4");
+        let other = record_mp4(dir.path(), "b.mp4");
+        write_edits(&mp4, &split("a.mp4")).unwrap();
+        write_edits(&other, &split("a.mp4")).unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        let id = library.id_for_path(&mp4).unwrap().unwrap();
+
+        let renamed = library.rename(id, "Demo").unwrap();
+
+        assert_eq!(read_edits(&renamed.path).unwrap(), Some(split("Demo.mp4")));
+        assert_eq!(
+            read_edits(&other).unwrap(),
+            Some(split("Demo.mp4")),
+            "a recording it was joined into follows"
+        );
+    }
+
+    #[test]
+    fn a_duplicates_split_edits_name_the_duplicate() {
+        use crate::recording_editor::{read_edits, write_edits};
+        let dir = TempDir::new().unwrap();
+        let mp4 = record_mp4(dir.path(), "a.mp4");
+        write_edits(&mp4, &split("a.mp4")).unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        let id = library.id_for_path(&mp4).unwrap().unwrap();
+
+        let copy = LibraryState::new(library).duplicate(id).unwrap();
+
+        assert_eq!(read_edits(&copy.path).unwrap(), Some(split("a copy.mp4")));
+        assert_eq!(read_edits(&mp4).unwrap(), Some(split("a.mp4")));
     }
 
     fn recordings_named_demo(folder: &Path) -> (Library, Shot, Shot) {

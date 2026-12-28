@@ -10,6 +10,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 
 | Path | What it owns |
 | --- | --- |
+| `joins.rs` | Which recordings an edits sidecar uses, and renaming them in it |
 | `recording_editor.rs` | Which recording each window shows, the `grab-it-video` scheme, the edits sidecar, sound sources, export, subtitle files |
 | `zoom.rs` | The zoomed view at a moment, pointer smoothing, drawing a view for export |
 | `recording_suggest.rs` | Pauses in a recording's sound, and short auditions |
@@ -91,7 +92,7 @@ Rules for changing it:
 - `versionForEdits` writes the lowest version that can hold the edits, so older builds keep reading the sidecars they can. `trim` alone needs 1, `clips` 2, a gap 3, a `YYYY-MM/` source on a clip or zoom 4, cues 5 (`CAPTIONS_VERSION`) and `tracks` 6 (`TRACKS_VERSION`). The constants are in both `edits.ts` and `recording_editor.rs`; change them together.
 - `withTimeline` writes `tracks` only when the timeline differs from the one its sequence would load as (`needsTracks`): an extra track, a clip that is unlinked or out of line, a lock or a rename.
 - The page drops zooms, tracks and clips it does not understand. `validate_edits` in Rust checks only that `tracks` and `zooms` are lists, but refuses the whole file for a malformed entry in `clips` or `captions.cues`.
-- `clips` and `tracks` name files. Renaming a recording moves its sidecar but does not rewrite any `source` that names it, in its own sidecar or another's.
+- Clips, zooms and cues name files. Renaming a recording rewrites every `source` that names it, in its own sidecar and in those of the recordings it is joined into (`joins.rs`). A duplicate's sidecar names the duplicate. A sidecar whose version is unknown is left as it is.
 
 ## Timeline model
 

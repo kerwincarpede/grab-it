@@ -7,7 +7,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::Duration,
@@ -99,6 +99,13 @@ impl RecordingEditorState {
             .iter()
             .find(|(_, open)| open.path == path || Some(&open.path) == canonical.as_ref())
             .map(|(label, _)| label.clone())
+    }
+
+    pub(crate) fn open_recordings(&self) -> Vec<PathBuf> {
+        self.editors()
+            .values()
+            .map(|open| open.path.clone())
+            .collect()
     }
 
     fn recording_for(&self, label: &str) -> Result<RecordingFile, String> {
@@ -307,9 +314,17 @@ pub fn write_edits(video: &Path, edits: &Value) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     let mut json = serde_json::to_string_pretty(edits).map_err(|err| err.to_string())?;
     json.push('\n');
-    fs::write(&tmp, json)
+    let saved = fs::write(&tmp, json)
         .and_then(|()| fs::rename(&tmp, &path))
-        .map_err(|err| format!("could not save the edits: {err}"))
+        .map_err(|err| format!("could not save the edits: {err}"));
+    EDITS_SAVED.fetch_add(1, Ordering::SeqCst);
+    saved
+}
+
+static EDITS_SAVED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn edits_saved() -> u64 {
+    EDITS_SAVED.load(Ordering::SeqCst)
 }
 
 pub fn recording_fps(video: &Path) -> u32 {
