@@ -6,7 +6,7 @@ use std::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use chrono::DateTime;
@@ -32,6 +32,7 @@ pub const THUMB_SIZE: u32 = 400;
 pub const LIBRARY_CHANGED_EVENT: &str = "library-changed";
 pub const MAX_PAGE: u32 = 500;
 const WINDOWS_MAX_PATH: usize = 260;
+const HANDED_OUT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_TAG_CHARS: usize = 64;
 
 macro_rules! fts_v3_row {
@@ -527,25 +528,23 @@ impl Library {
     }
 
     pub fn known(&self) -> LibraryResult<Vec<KnownShot>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes, missing,
-                    modified_at
-             FROM shots",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {KNOWN_COLUMNS} FROM shots"))?;
         let known = stmt
-            .query_map([], |row| {
-                Ok(KnownShot {
-                    id: row.get(0)?,
-                    path: PathBuf::from(row.get::<_, String>(1)?),
-                    thumb_path: PathBuf::from(row.get::<_, String>(2)?),
-                    kind: ShotKind::from_column(&row.get::<_, String>(3)?),
-                    has_duration: row.get(4)?,
-                    bytes: row.get(5)?,
-                    missing: row.get(6)?,
-                    modified_at: row.get(7)?,
-                })
-            })?
+            .query_map([], known_from_row)?
             .collect::<Result<_, _>>()?;
+        Ok(known)
+    }
+
+    fn known_images(&self, ids: &[i64]) -> LibraryResult<Vec<KnownShot>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {KNOWN_COLUMNS} FROM shots WHERE id = ?1 AND kind = 'image'"
+        ))?;
+        let mut known = Vec::new();
+        for id in ids {
+            known.extend(stmt.query_row([id], known_from_row).optional()?);
+        }
         Ok(known)
     }
 
@@ -1266,6 +1265,22 @@ pub struct KnownShot {
     pub bytes: Option<i64>,
     pub missing: bool,
     pub modified_at: Option<i64>,
+}
+
+const KNOWN_COLUMNS: &str = "id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes, missing, \
+     modified_at";
+
+fn known_from_row(row: &Row<'_>) -> rusqlite::Result<KnownShot> {
+    Ok(KnownShot {
+        id: row.get(0)?,
+        path: PathBuf::from(row.get::<_, String>(1)?),
+        thumb_path: PathBuf::from(row.get::<_, String>(2)?),
+        kind: ShotKind::from_column(&row.get::<_, String>(3)?),
+        has_duration: row.get(4)?,
+        bytes: row.get(5)?,
+        missing: row.get(6)?,
+        modified_at: row.get(7)?,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2524,7 +2539,7 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
 pub struct LibraryState {
     library: Mutex<Library>,
     temporary: bool,
-    handed_out: Mutex<HashSet<i64>>,
+    handed_out: Mutex<HashMap<i64, Instant>>,
 }
 
 impl LibraryState {
@@ -2580,11 +2595,14 @@ impl LibraryState {
         }))
     }
 
-    pub fn handed_out(&self, id: i64) {
+    fn handed_out_ids(&self) -> MutexGuard<'_, HashMap<i64, Instant>> {
         self.handed_out
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id);
+    }
+
+    pub fn handed_out(&self, id: i64) {
+        self.handed_out_ids().insert(id, Instant::now());
     }
 
     pub fn look_again(&self) -> LibraryResult<bool> {
@@ -2593,18 +2611,18 @@ impl LibraryState {
     }
 
     pub fn find_changed(&self) -> LibraryResult<bool> {
-        let ids = self
-            .handed_out
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        self.find_changed_at(Instant::now())
+    }
+
+    fn find_changed_at(&self, now: Instant) -> LibraryResult<bool> {
+        let ids: Vec<i64> = self.handed_out_ids().keys().copied().collect();
         if ids.is_empty() {
             return Ok(false);
         }
-        let known = self.lock().known()?;
+        let known = self.lock().known_images(&ids)?;
         let mut found = false;
-        for shot in known.iter().filter(|shot| ids.contains(&shot.id)) {
-            if shot.kind.is_recording() || !shot.path.is_file() {
+        for shot in &known {
+            if !shot.path.is_file() {
                 continue;
             }
             match changed_file(shot) {
@@ -2613,6 +2631,11 @@ impl LibraryState {
                 Err(err) => eprintln!("Grab-it: could not reread {}: {err}", shot.path.display()),
             }
         }
+        self.handed_out_ids().retain(|id, since| {
+            !ids.contains(id)
+                || (known.iter().any(|shot| shot.id == *id)
+                    && now.saturating_duration_since(*since) < HANDED_OUT_FOR)
+        });
         Ok(found)
     }
 
@@ -4585,6 +4608,38 @@ mod tests {
         assert!(state.find_changed().unwrap());
         assert_eq!(state.lock().get(shot.id).unwrap().width, 20);
         assert!(!state.find_changed().unwrap());
+
+        crop_elsewhere(&png, (10, 5), 4_000_000_100);
+        assert!(state.find_changed().unwrap());
+    }
+
+    #[test]
+    fn a_capture_opened_in_another_app_is_not_watched_for_ever() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let kept = state.add_capture(&shoot(dir.path(), 1, (4, 4))).unwrap();
+        let gone = state.add_capture(&shoot(dir.path(), 2, (4, 4))).unwrap();
+        record_gif(dir.path(), "clip.gif");
+        state.rescan(dir.path(), None).unwrap();
+        let clip = state.lock().list(0, MAX_PAGE).unwrap().shots;
+        let clip = clip.iter().find(|shot| shot.kind.is_recording()).unwrap();
+        for id in [kept.id, gone.id, clip.id] {
+            state.handed_out(id);
+        }
+        state.lock().delete(gone.id).unwrap();
+
+        state.find_changed().unwrap();
+        let watched: Vec<i64> = state.handed_out_ids().keys().copied().collect();
+        assert_eq!(watched, vec![kept.id]);
+
+        let png = &kept.path;
+        crop_elsewhere(png, (3, 2), 4_000_000_000);
+        assert!(
+            state
+                .find_changed_at(Instant::now() + HANDED_OUT_FOR)
+                .unwrap()
+        );
+        assert!(state.handed_out_ids().is_empty());
     }
 
     #[test]

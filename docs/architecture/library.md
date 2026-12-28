@@ -47,7 +47,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
 - A capture whose size or modified time differs from the row was changed in another app (`changed_file`). Its thumbnail, pixel size, text and word boxes are made again, because old boxes would put a blur in the wrong place. Its text is cleared, and it is described again, only when its size changed. With a new date alone the old text stays searchable until it is read again, since restoring a backup gives every file a new date and AI requests can cost money. A file that cannot be decoded is left for the next scan, as another app may still be writing it. Recordings are not compared.
 - Rows from before migration 8 have no `modified_at`. The first scan notes it without treating the file as changed.
-- Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`).
+- Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`). Nothing says when the other app is done, and it may save more than once, so a capture is compared for 24 hours after it was last opened that way. Later changes wait for a rescan.
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
 ### Missing files
