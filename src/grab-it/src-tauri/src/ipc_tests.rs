@@ -2941,3 +2941,52 @@ fn the_open_window_shows_updates_when_asked_and_stays_as_it_is_on_reopen() {
     windows::show_updates(app).unwrap();
     assert_eq!(views.try_iter().collect::<Vec<_>>(), [r#""updates""#]);
 }
+
+fn pinned_capture() -> (Harness, i64, PathBuf) {
+    let h = Harness::new();
+    let folder = h.default_save_folder();
+    seed_capture(&folder, "Pinned.png");
+    let path = folder.join(ORIGINALS_DIR).join("Pinned.png");
+    let id = h
+        .app
+        .state::<LibraryState>()
+        .add_capture(&path)
+        .expect("the capture is added")
+        .id;
+    crate::pin::register(h.app.handle(), LABEL, &path, false, (8, 6), (8.0, 6.0));
+    (h, id, path)
+}
+
+#[test]
+fn a_pin_follows_its_capture_when_it_is_renamed() {
+    let (h, id, old) = pinned_capture();
+    h.ok("library_rename", json!({ "id": id, "name": "Renamed" }));
+    let renamed = h
+        .app
+        .state::<LibraryState>()
+        .lock()
+        .get(id)
+        .expect("the renamed capture")
+        .path;
+    assert_ne!(renamed, old);
+    h.ok("pin_edit", json!({}));
+    let editors = h.app.state::<EditorState>();
+    assert!(editors.label_for(&renamed).is_some());
+}
+
+#[test]
+fn a_pin_keeps_its_image_and_explains_annotate_once_its_capture_is_deleted() {
+    let (h, id, path) = pinned_capture();
+    let shown = h.bytes("pin_image", json!({}));
+    h.app
+        .state::<LibraryState>()
+        .lock()
+        .delete(id)
+        .expect("the capture is deleted");
+    assert!(!path.exists());
+    assert_eq!(h.bytes("pin_image", json!({})), shown);
+    assert_eq!(
+        h.err("pin_edit", json!({})),
+        "This capture is no longer in the Library."
+    );
+}

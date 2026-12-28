@@ -3,8 +3,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex, MutexGuard,
-        atomic::{AtomicU32, Ordering},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -15,9 +15,10 @@ use tauri::{
     ipc::InvokeBody,
 };
 
+use crate::library::LibraryState;
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::windows::E2eBrowserArgs;
-use crate::{quick, tray, windows};
+use crate::{file_clipboard, tray, windows};
 
 pub const LABEL_PREFIX: &str = "pin-";
 const PINS_DIR: &str = "pins";
@@ -25,11 +26,16 @@ const PINS_DIR: &str = "pins";
 const MAX_SCREEN_SHARE: f64 = 0.6;
 const MIN_SIDE: f64 = 64.0;
 const MAX_ZOOM: f64 = 4.0;
+const GONE: &str = "This capture is no longer in the Library.";
+const MIN_WINDOW: (f64, f64) = (240.0, 96.0);
 
 struct Pin {
     path: PathBuf,
+    shot: Option<i64>,
+    png: Option<Arc<[u8]>>,
     temporary: bool,
     size: (u32, u32),
+    shown: (f64, f64),
     locked: bool,
 }
 
@@ -105,8 +111,65 @@ pub fn zoomed_size(current_width: f64, image: (u32, u32), factor: f64) -> (f64, 
         MIN_SIDE
     }
     .min(image_width * MAX_ZOOM);
-    let width = (current_width * factor).clamp(min_width, image_width * MAX_ZOOM);
-    (width.round(), (width * ratio).round().max(1.0))
+    let wanted = if factor < 1.0 {
+        (current_width * factor).min(current_width - 1.0)
+    } else {
+        (current_width * factor).max(current_width + 1.0)
+    };
+    let width = wanted.clamp(min_width, image_width * MAX_ZOOM);
+    let width = if factor < 1.0 {
+        width.min(current_width)
+    } else {
+        width.max(current_width)
+    };
+    (width.round().max(1.0), (width * ratio).round().max(1.0))
+}
+
+fn window_size(shown: (f64, f64)) -> (f64, f64) {
+    (shown.0.max(MIN_WINDOW.0), shown.1.max(MIN_WINDOW.1))
+}
+
+fn largest_window(image: (u32, u32)) -> (f64, f64) {
+    window_size((
+        f64::from(image.0.max(1)) * MAX_ZOOM,
+        f64::from(image.1.max(1)) * MAX_ZOOM,
+    ))
+}
+
+fn shown_width(window: (f64, f64), last: (f64, f64), image: (u32, u32)) -> f64 {
+    let expected = window_size(last);
+    if (window.0 - expected.0).abs() <= 1.0 && (window.1 - expected.1).abs() <= 1.0 {
+        return last.0;
+    }
+    let ratio = f64::from(image.0.max(1)) / f64::from(image.1.max(1));
+    window.0.min(window.1 * ratio)
+}
+
+pub(crate) fn register(
+    app: &AppHandle,
+    label: &str,
+    path: &Path,
+    temporary: bool,
+    size: (u32, u32),
+    shown: (f64, f64),
+) {
+    let shot = app
+        .state::<LibraryState>()
+        .lock()
+        .id_for_path(path)
+        .unwrap_or_default();
+    app.state::<PinState>().lock().insert(
+        label.to_owned(),
+        Pin {
+            path: path.to_path_buf(),
+            shot,
+            png: None,
+            temporary,
+            size,
+            shown,
+            locked: false,
+        },
+    );
 }
 
 pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String> {
@@ -129,23 +192,18 @@ pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String>
         }
         None => ((1280.0, 720.0), 1.0),
     };
-    let (width, height) = initial_size(size, monitor_size, scale);
+    let shown = initial_size(size, monitor_size, scale);
+    let (width, height) = window_size(shown);
+    let (max_width, max_height) = largest_window(size);
 
     let label = format!("{LABEL_PREFIX}{}", NEXT_PIN.fetch_add(1, Ordering::Relaxed));
-    let state = app.state::<PinState>();
-    state.lock().insert(
-        label.clone(),
-        Pin {
-            path: path.to_path_buf(),
-            temporary,
-            size,
-            locked: false,
-        },
-    );
+    register(app, &label, path, temporary, size, shown);
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#/pin".into()))
         .e2e_browser_args()
         .title("Grab-it pin")
         .inner_size(width, height)
+        .min_inner_size(MIN_WINDOW.0, MIN_WINDOW.1)
+        .max_inner_size(max_width, max_height)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -207,6 +265,29 @@ pub struct PinInfo {
     pub width: u32,
     pub height: u32,
     pub editable: bool,
+    pub warn_covered: bool,
+    pub shown: PinSize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PinSize {
+    pub width: u32,
+    pub height: u32,
+    pub window_width: u32,
+    pub window_height: u32,
+}
+
+impl PinSize {
+    fn of(shown: (f64, f64)) -> Self {
+        let window = window_size(shown);
+        Self {
+            width: shown.0 as u32,
+            height: shown.1 as u32,
+            window_width: window.0 as u32,
+            window_height: window.1 as u32,
+        }
+    }
 }
 
 fn with_pin<T>(
@@ -224,11 +305,38 @@ fn with_pin<T>(
 #[tauri::command]
 #[specta::specta]
 pub fn pin_info(window: WebviewWindow, state: State<'_, PinState>) -> Result<PinInfo, String> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+
+    let warn_covered = windows::desktop_places_windows() && !WARNED.swap(true, Ordering::Relaxed);
     with_pin(&window, &state, |pin| PinInfo {
         width: pin.size.0,
         height: pin.size.1,
         editable: !pin.temporary,
+        warn_covered,
+        shown: PinSize::of(pin.shown),
     })
+}
+
+fn pinned_png(window: &WebviewWindow, state: &PinState) -> Result<Arc<[u8]>, String> {
+    let (path, kept) = with_pin(window, state, |pin| (pin.path.clone(), pin.png.clone()))?;
+    if let Some(png) = kept {
+        return Ok(png);
+    }
+    let png: Arc<[u8]> = fs::read(&path)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?
+        .into();
+    if let Some(pin) = state.lock().get_mut(window.label()) {
+        pin.png = Some(png.clone());
+    }
+    Ok(png)
+}
+
+fn capture_path(library: &LibraryState, shot: Option<i64>, path: PathBuf) -> Option<PathBuf> {
+    shot.and_then(|id| library.lock().get(id).ok())
+        .map(|shot| shot.path)
+        .into_iter()
+        .chain([path])
+        .find(|path| path.is_file())
 }
 
 #[tauri::command(async)]
@@ -236,10 +344,8 @@ pub fn pin_image(
     window: WebviewWindow,
     state: State<'_, PinState>,
 ) -> Result<tauri::ipc::Response, String> {
-    let path = with_pin(&window, &state, |pin| pin.path.clone())?;
-    let bytes =
-        fs::read(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
-    Ok(tauri::ipc::Response::new(bytes))
+    let png = pinned_png(&window, &state)?;
+    Ok(tauri::ipc::Response::new(png.to_vec()))
 }
 
 #[tauri::command]
@@ -248,20 +354,26 @@ pub fn pin_zoom(
     factor: f64,
     window: WebviewWindow,
     state: State<'_, PinState>,
-) -> Result<(), String> {
+) -> Result<PinSize, String> {
     if !(factor.is_finite() && factor > 0.0) {
         return Err("bad zoom factor".to_owned());
     }
-    let image = with_pin(&window, &state, |pin| pin.size)?;
+    let (image, last) = with_pin(&window, &state, |pin| (pin.size, pin.shown))?;
     let scale = window.scale_factor().map_err(|err| err.to_string())?;
     let current = window
         .inner_size()
         .map_err(|err| err.to_string())?
         .to_logical::<f64>(scale);
-    let (width, height) = zoomed_size(current.width, image, factor);
+    let width = shown_width((current.width, current.height), last, image);
+    let shown = zoomed_size(width, image, factor);
+    let size = PinSize::of(shown);
     window
-        .set_size(LogicalSize::new(width, height))
-        .map_err(|err| err.to_string())
+        .set_size(LogicalSize::new(size.window_width, size.window_height))
+        .map_err(|err| err.to_string())?;
+    if let Some(pin) = state.lock().get_mut(window.label()) {
+        pin.shown = shown;
+    }
+    Ok(size)
 }
 
 #[tauri::command]
@@ -310,18 +422,23 @@ pub fn pin_copy(
     app: AppHandle,
     state: State<'_, PinState>,
 ) -> Result<(), String> {
-    let path = with_pin(&window, &state, |pin| pin.path.clone())?;
-    quick::copy_file(&app, &path)
+    let image = image::load_from_memory(&pinned_png(&window, &state)?)
+        .map_err(|err| format!("could not copy the pin: {err}"))?
+        .into_rgba8();
+    file_clipboard::copy_image(&app, &image)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn pin_edit(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     let state = app.state::<PinState>();
-    let (path, temporary) = with_pin(&window, &state, |pin| (pin.path.clone(), pin.temporary))?;
+    let (shot, path, temporary) = with_pin(&window, &state, |pin| {
+        (pin.shot, pin.path.clone(), pin.temporary)
+    })?;
     if temporary {
         return Err("this pin was made in the editor and has no capture to open".to_owned());
     }
+    let path = capture_path(&app.state::<LibraryState>(), shot, path).ok_or(GONE)?;
     windows::show_editor(&app, &path).map_err(|err| err.to_string())
 }
 
@@ -394,11 +511,55 @@ mod tests {
         assert_eq!(zoomed_size(100.0, (200, 400), 0.1), (32.0, 64.0));
     }
 
+    #[test]
+    fn smaller_never_makes_a_small_pin_bigger() {
+        assert_eq!(zoomed_size(40.0, (40, 40), 1.0 / 1.1), (40.0, 40.0));
+        assert_eq!(zoomed_size(40.0, (40, 40), 1.1), (64.0, 64.0));
+        assert_eq!(zoomed_size(80.0, (40, 40), 1.0 / 1.1), (73.0, 73.0));
+        let sliver = zoomed_size(2.0, (100, 3000), 1.1);
+        assert_eq!(sliver, (3.0, 90.0), "a narrow pin still grows");
+        let retina = initial_size((40, 4), (1440.0, 900.0), 2.0);
+        assert_eq!(zoomed_size(retina.0, (40, 4), 0.5), retina);
+    }
+
+    #[test]
+    fn the_window_always_has_room_for_the_toolbar() {
+        assert_eq!(window_size((240.0, 60.0)), (240.0, MIN_WINDOW.1));
+        assert_eq!(window_size((78.0, 600.0)), (MIN_WINDOW.0, 600.0));
+        assert_eq!(window_size((400.0, 300.0)), (400.0, 300.0));
+        assert_eq!(largest_window((10, 10)), MIN_WINDOW);
+        assert_eq!(largest_window((500, 4000)), (2000.0, 16000.0));
+    }
+
+    #[test]
+    fn a_tall_pin_keeps_growing_past_the_height_of_the_screen() {
+        let image = (500, 4000);
+        let mut shown = (75.0, 600.0);
+        for _ in 0..15 {
+            let width = shown_width(window_size(shown), shown, image);
+            shown = zoomed_size(width, image, 1.1);
+        }
+        assert!(shown.0 > MIN_WINDOW.0 && shown.1 > 1800.0, "{shown:?}");
+        assert!((shown.1 / shown.0 - 8.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_window_sized_by_hand_or_held_back_is_zoomed_from_what_it_shows() {
+        let image = (400, 200);
+        assert_eq!(shown_width((400.0, 200.0), (400.0, 200.0), image), 400.0);
+        assert_eq!(shown_width((800.0, 200.0), (400.0, 200.0), image), 400.0);
+        assert_eq!(shown_width((800.0, 500.0), (400.0, 200.0), image), 800.0);
+        assert_eq!(shown_width(MIN_WINDOW, (40.0, 40.0), (40, 40)), 40.0);
+    }
+
     fn pin() -> Pin {
         Pin {
             path: PathBuf::from("pin.png"),
+            shot: None,
+            png: None,
             temporary: false,
             size: (400, 300),
+            shown: (400.0, 300.0),
             locked: false,
         }
     }

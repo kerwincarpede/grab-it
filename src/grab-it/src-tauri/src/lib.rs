@@ -428,6 +428,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             quick::quick_info,
             quick::quick_action,
             quick::quick_drag,
+            windows::window_position_ignored,
             pin::pin_info,
             pin::pin_zoom,
             pin::pin_lock,

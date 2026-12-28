@@ -58,6 +58,7 @@ interface Backend {
   autoBackdrop?: boolean;
   showPointer?: boolean;
   appearance?: Appearance;
+  positionIgnored?: boolean;
   recording?: RecordingSettings;
   retention: Retention;
   usage: Record<KindName, { count: number; bytes: number }>;
@@ -165,6 +166,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         backend.showInDock = enabled;
         return settings();
       },
+      window_position_ignored: () => backend.positionIgnored ?? false,
       set_appearance: ({ appearance }) => {
         guard();
         backend.appearance = { ...DEFAULT_APPEARANCE, ...appearance };
@@ -1224,6 +1226,12 @@ describe("SettingsWindow appearance", () => {
     fireEvent.blur(slider);
     expect(slider).toHaveValue("110");
     expect(payloadsOf(backend, "set_appearance")).toHaveLength(1);
+  });
+
+  it("says when the desktop decides where the popup appears", async () => {
+    await openPage("appearance", { appearance: SAVED, positionIgnored: true });
+    expect(await screen.findByText(/Has no effect on this Wayland desktop/)).toBeInTheDocument();
+    expect(screen.queryByText("Which corner of the screen the popup appears in.")).not.toBeInTheDocument();
   });
 
   it("moves the slider when a keyboard shortcut changes the text size", async () => {

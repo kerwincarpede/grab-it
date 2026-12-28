@@ -37,7 +37,7 @@ Both **Save folder** options apply to future saves. Earlier files stay where the
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Position** | Bottom right | Which corner of the screen the Quick Access card appears in. |
+| **Position** | Bottom right | Which corner of the screen the Quick Access card appears in. Has no effect on [Wayland](/grab-it/capture/wayland/#quick-access-and-pins). |
 | **Show it for** | 8 seconds | 3, 5, 8, 12, 20 or 30 seconds, or *Until I close it*. Resting the pointer on it keeps it open. Errors stay at least 10 seconds. |
 
 ## After a capture

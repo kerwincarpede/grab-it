@@ -250,6 +250,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 - `hide_for_capture` takes the card off the screen before a capture, step capture or agent recording starts, and waits until the desktop has redrawn. The item stays in `current`, so **Show last capture** brings it back.
 - **Copy** draws the pointer in when `showPointer` is on, as the first copy did.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
+- Wayland has no way for a window to choose its place or stay on top, and GTK drops both requests without an error. `windows::desktop_places_windows` finds this from the display GTK opened, not from `WAYLAND_DISPLAY`, because with `GDK_BACKEND=x11` Grab-it runs through XWayland, where both work. Settings and the first pin then say so. Layer-shell would allow it, but GNOME does not support it.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.
 - Links in codes open only when the user clicks them.
 - `quick_drag` answers when the native drag ends. GTK asks for the data after the drop, so the provider stays connected until `drag-end`.
@@ -257,7 +258,10 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 ## Pins
 
+- A pin's window is never smaller than `MIN_WINDOW`, the room its toolbar needs on two rows, so the image can be smaller than its window. `Pin.shown` holds the size the image was last given; zooming starts from there, unless the user has resized the window by hand.
+- The largest size is set because Windows otherwise stops a resizable window at the size of the desktop, which held back tall pins.
 - A locked pin lets clicks through, so it cannot unlock itself. The tray's Unlock pinned captures is the only way back.
+- A pin outlives its file. It keeps the PNG it shows, so Copy works after the capture is renamed or deleted, and it remembers the capture's Library id, so Annotate opens the file under its present name.
 - A pin made in the editor is a copy in `pins/` in the app's cache folder. It is deleted when the pin closes, and `clear_stale` empties the folder at start-up.
 
 ## Clipboard
