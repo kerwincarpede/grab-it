@@ -84,6 +84,7 @@ import { startLabelY, type Blocker } from "./scrollStart";
 import { useAccessibility } from "./useAccessibility";
 import { nextCountdown } from "./recordOptions";
 import { ChooserToolbar, Fold, SizeFields } from "./ChooserToolbar";
+import { pressWithoutFocus } from "./pressButton";
 import { EMPTY_TRAIL, movedTo, pointedAt, reachedToolbar } from "./pointerRest";
 import { RATIOS, TIMER_KEY, TIMER_STEPS, TOOLS, toolbarLayout, type RatioId, type Tool } from "./chooser";
 import { SOURCES, useRecordingOptions } from "./recordSources";
@@ -322,7 +323,7 @@ function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) 
       data-chip="true"
       style={{ transform }}
       onMouseDown={(event) => {
-        if ((event.target as HTMLElement).closest("button")) event.preventDefault();
+        if ((event.target as HTMLElement).closest("button")) pressWithoutFocus(event);
       }}
     >
       <div className="overlay-size-row">
