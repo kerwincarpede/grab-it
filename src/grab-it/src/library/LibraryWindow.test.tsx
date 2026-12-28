@@ -479,6 +479,10 @@ describe("LibraryWindow", () => {
     expect(await within(card).findByText("ui")).toBeInTheDocument();
     expect(within(card).queryByText("old")).not.toBeInTheDocument();
 
+    await user.type(input, "ab{Backspace>4/}");
+    expect(input).toHaveValue("");
+    expect(within(details).getByRole("button", { name: "Remove tag ui" })).toBeInTheDocument();
+
     await user.type(input, "{Backspace}");
     await waitFor(() => expect(within(card).queryByText("ui")).not.toBeInTheDocument());
     expect(within(details).getByRole("button", { name: "Remove tag design" })).toBeInTheDocument();

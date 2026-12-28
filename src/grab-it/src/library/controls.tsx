@@ -338,7 +338,7 @@ export function TagEditor({ tags, onChange, aiTags = [], onRemoveAiTag }: TagEdi
           if (event.key === "Enter") {
             event.preventDefault();
             commit();
-          } else if (event.key === "Backspace" && draft === "" && tags.length > 0) {
+          } else if (event.key === "Backspace" && !event.repeat && draft === "" && tags.length > 0) {
             onChange(tags.slice(0, -1));
           }
         }}
