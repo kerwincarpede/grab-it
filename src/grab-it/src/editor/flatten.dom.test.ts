@@ -44,6 +44,13 @@ describe("flatten", () => {
     });
   });
 
+  it("keeps every pixel of the capture at any zoom, though Konva rounds a size down", () => {
+    for (let zoom = 5; zoom < 1000; zoom += 1) {
+      const area = exportArea(null, { width: 1920, height: 1080 }, { scale: zoom / 997, x: 0, y: 0 });
+      expect([Math.floor(area.width * area.pixelRatio), Math.floor(area.height * area.pixelRatio)]).toEqual([1920, 1080]);
+    }
+  });
+
   it("exports the whole capture without a crop", () => {
     expect(exportArea(null, { width: 400, height: 300 }, { scale: 2, x: -100, y: 0 })).toEqual({
       x: -100,
