@@ -68,6 +68,7 @@ function dialogFor(view: MainView): Open {
   if (view === "settings") return { kind: "settings", section: "general" };
   if (view === "ai-settings") return { kind: "settings", section: "ai" };
   if (view === "welcome") return { kind: "welcome" };
+  if (view === "updates") return { kind: "updates" };
   return null;
 }
 
@@ -315,16 +316,18 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    updateStatus()
-      .then((status) => {
-        if (!cancelled && status?.state) setUpdate(status);
-      })
-      .catch(() => {});
+    let reported = false;
     onUpdateStatus(({ status, show }) => {
+      reported = true;
       setUpdate(status);
       if (show) setOpen({ kind: "updates" });
     })
       .then((stop) => (cancelled ? stop() : (unlisten = stop)))
+      .catch(() => {})
+      .then(updateStatus)
+      .then((status) => {
+        if (!cancelled && !reported && status?.state) setUpdate(status);
+      })
       .catch(() => {});
     return () => {
       cancelled = true;

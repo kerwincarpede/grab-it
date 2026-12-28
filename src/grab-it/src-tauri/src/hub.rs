@@ -443,6 +443,7 @@ pub fn hub_open(view: String, app: AppHandle) -> Result<(), String> {
         "settings" => MainView::Settings,
         "ai-settings" => MainView::AiSettings,
         "welcome" => MainView::Welcome,
+        "updates" => MainView::Updates,
         other => return Err(format!("unknown view: {other}")),
     };
     std::thread::spawn(move || {

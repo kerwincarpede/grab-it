@@ -2,9 +2,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { SettingsSection } from "../settings/api";
 import { commands } from "./bindings";
 
-export type MainView = "library" | "settings" | "ai-settings" | "welcome";
+export type MainView = "library" | "settings" | "ai-settings" | "welcome" | "updates";
 
-const VIEWS: readonly MainView[] = ["library", "settings", "ai-settings", "welcome"];
+const VIEWS: readonly MainView[] = ["library", "settings", "ai-settings", "welcome", "updates"];
 
 export const MAIN_NAVIGATE_EVENT = "main-navigate";
 

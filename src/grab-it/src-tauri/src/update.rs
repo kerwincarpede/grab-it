@@ -191,7 +191,7 @@ pub fn start(app: &AppHandle) {
 pub fn user_check(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Err(err) = windows::show_library(&app) {
+        if let Err(err) = windows::show_updates(&app) {
             eprintln!("Grab-it: could not open the Grab-it window: {err}");
         }
         check(&app, Trigger::User);

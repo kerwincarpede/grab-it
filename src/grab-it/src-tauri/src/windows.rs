@@ -251,6 +251,7 @@ pub enum MainView {
     Settings,
     AiSettings,
     Welcome,
+    Updates,
 }
 
 impl MainView {
@@ -260,6 +261,7 @@ impl MainView {
             Self::Settings => "settings",
             Self::AiSettings => "ai-settings",
             Self::Welcome => "welcome",
+            Self::Updates => "updates",
         }
     }
 }
@@ -493,6 +495,10 @@ pub fn show_settings(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn show_library(app: &AppHandle) -> tauri::Result<()> {
     show_main(app, MainView::Library)
+}
+
+pub fn show_updates(app: &AppHandle) -> tauri::Result<()> {
+    show_main(app, MainView::Updates)
 }
 
 pub fn show_welcome(app: &AppHandle) -> tauri::Result<()> {
