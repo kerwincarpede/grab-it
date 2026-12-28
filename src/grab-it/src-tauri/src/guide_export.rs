@@ -10,24 +10,34 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub description: String,
+    pub picture: Option<Picture>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
 }
 
 impl Step {
-    pub fn new(description: String, png: Vec<u8>) -> Result<Self, String> {
+    pub fn new(description: String, png: Option<Vec<u8>>) -> Result<Self, String> {
+        let picture = png.map(Picture::new).transpose()?;
+        Ok(Self {
+            description,
+            picture,
+        })
+    }
+}
+
+impl Picture {
+    fn new(png: Vec<u8>) -> Result<Self, String> {
         let (width, height) = image::ImageReader::new(Cursor::new(&png))
             .with_guessed_format()
             .map_err(|err| err.to_string())?
             .into_dimensions()
             .map_err(|err| format!("a step's image is not valid: {err}"))?;
-        Ok(Self {
-            description,
-            png,
-            width,
-            height,
-        })
+        Ok(Self { png, width, height })
     }
 }
 
@@ -62,8 +72,8 @@ pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result
             let images = format!("{stem} images");
             let dir = path.parent().unwrap_or(Path::new(".")).join(&images);
             fs::create_dir_all(&dir).map_err(fail)?;
-            for (index, step) in steps.iter().enumerate() {
-                fs::write(dir.join(image_name(index)), &step.png).map_err(fail)?;
+            for (index, picture) in pictures(steps) {
+                fs::write(dir.join(image_name(index)), &picture.png).map_err(fail)?;
             }
             fs::write(path, markdown(title, steps, &images)).map_err(fail)
         }
@@ -75,6 +85,13 @@ pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result
 
 pub fn image_name(index: usize) -> String {
     format!("step-{:02}.png", index + 1)
+}
+
+fn pictures(steps: &[Step]) -> impl Iterator<Item = (usize, &Picture)> {
+    steps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, step)| Some((index, step.picture.as_ref()?)))
 }
 
 fn label(index: usize, step: &Step) -> String {
@@ -89,14 +106,15 @@ fn label(index: usize, step: &Step) -> String {
 pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
     let mut out = format!("# {title}\n");
     for (index, step) in steps.iter().enumerate() {
-        out.push_str(&format!(
-            "\n## {}. {}\n\n![Step {}](<{}/{}>)\n",
-            index + 1,
-            label(index, step),
-            index + 1,
-            images,
-            image_name(index)
-        ));
+        out.push_str(&format!("\n## {}. {}\n", index + 1, label(index, step)));
+        if step.picture.is_some() {
+            out.push_str(&format!(
+                "\n![Step {}](<{}/{}>)\n",
+                index + 1,
+                images,
+                image_name(index)
+            ));
+        }
     }
     out
 }
@@ -133,13 +151,19 @@ img{{max-width:100%;border:1px solid #d0d7de;border-radius:6px}}h2{{margin-top:2
     );
     for (index, step) in steps.iter().enumerate() {
         out.push_str(&format!(
-            "<section>\n<h2>{}. {}</h2>\n<img src=\"data:image/png;base64,{}\" alt=\"Step {}\" width=\"{}\">\n</section>\n",
+            "<section>\n<h2>{}. {}</h2>\n",
             index + 1,
             escape(&label(index, step)),
-            BASE64_STANDARD.encode(&step.png),
-            index + 1,
-            step.width
         ));
+        if let Some(picture) = &step.picture {
+            out.push_str(&format!(
+                "<img src=\"data:image/png;base64,{}\" alt=\"Step {}\" width=\"{}\">\n",
+                BASE64_STANDARD.encode(&picture.png),
+                index + 1,
+                picture.width
+            ));
+        }
+        out.push_str("</section>\n");
     }
     out.push_str("</body>\n</html>\n");
     out
@@ -216,12 +240,15 @@ pub fn docx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
     let mut rels = String::new();
     for (index, step) in steps.iter().enumerate() {
         let n = index + 1;
-        let rel = format!("rIdImg{n}");
-        let (cx, cy) = fit_emu(step.width, step.height, MAX);
         body.push_str(&format!(
             "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{n}. {}</w:t></w:r></w:p>",
             escape(&label(index, step))
         ));
+        let Some(picture) = &step.picture else {
+            continue;
+        };
+        let rel = format!("rIdImg{n}");
+        let (cx, cy) = fit_emu(picture.width, picture.height, MAX);
         body.push_str(&format!(
             "<w:p><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
 <wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Step {n}\"/>\
@@ -267,8 +294,8 @@ xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
     package.add("word/document.xml", document.as_bytes())?;
     package.add("word/_rels/document.xml.rels", document_rels.as_bytes())?;
     package.add("word/styles.xml", styles.as_bytes())?;
-    for (index, step) in steps.iter().enumerate() {
-        package.add(&format!("word/media/{}", image_name(index)), &step.png)?;
+    for (index, picture) in pictures(steps) {
+        package.add(&format!("word/media/{}", image_name(index)), &picture.png)?;
     }
     package.finish()
 }
@@ -309,12 +336,10 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
     const IMAGE_TOP: u64 = 1_280_160;
     const MAX: (u64, u64) = (SLIDE_WIDTH - 914_400, SLIDE_HEIGHT - IMAGE_TOP - 457_200);
     for (index, step) in steps.iter().enumerate() {
-        let (cx, cy) = fit_emu(step.width, step.height, MAX);
-        let x = (SLIDE_WIDTH - cx) / 2;
         let heading = format!("{}. {}", index + 1, label(index, step));
-        let xml = format!(
-            "{XML_HEAD}<p:sld {NS_PML} xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><p:cSld><p:spTree>{EMPTY_TREE}{}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
-            text_box(2, &heading, 228_600, 914_400, 2400, true),
+        let image = step.picture.as_ref().map_or_else(String::new, |picture| {
+            let (cx, cy) = fit_emu(picture.width, picture.height, MAX);
+            let x = (SLIDE_WIDTH - cx) / 2;
             pic(3, &image_name(index), "rId2", cx, cy, x, IMAGE_TOP)
                 .replace("pic:pic", "p:pic")
                 .replace("pic:nvPicPr", "p:nvPicPr")
@@ -325,13 +350,22 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
                 .replace("pic:spPr", "p:spPr")
                 .replace(
                     " xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"",
-                    ""
+                    "",
                 )
+        });
+        let xml = format!(
+            "{XML_HEAD}<p:sld {NS_PML} xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><p:cSld><p:spTree>{EMPTY_TREE}{}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
+            text_box(2, &heading, 228_600, 914_400, 2400, true),
+            image
         );
-        let rels = slide_rels(&format!(
-            "<Relationship Id=\"rId2\" Type=\"{REL_IMAGE}\" Target=\"../media/{}\"/>",
-            image_name(index)
-        ));
+        let rels = if image.is_empty() {
+            slide_rels("")
+        } else {
+            slide_rels(&format!(
+                "<Relationship Id=\"rId2\" Type=\"{REL_IMAGE}\" Target=\"../media/{}\"/>",
+                image_name(index)
+            ))
+        };
         slides.push((xml, rels));
     }
 
@@ -412,8 +446,8 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
             rels.as_bytes(),
         )?;
     }
-    for (index, step) in steps.iter().enumerate() {
-        package.add(&format!("ppt/media/{}", image_name(index)), &step.png)?;
+    for (index, picture) in pictures(steps) {
+        package.add(&format!("ppt/media/{}", image_name(index)), &picture.png)?;
     }
     package.finish()
 }
@@ -454,9 +488,9 @@ mod tests {
 
     fn steps() -> Vec<Step> {
         vec![
-            Step::new("Open the <File> menu".into(), png(40, 30)).unwrap(),
-            Step::new(" ".into(), png(20, 10)).unwrap(),
-            Step::new("Click Save & close".into(), png(10, 10)).unwrap(),
+            Step::new("Open the <File> menu".into(), Some(png(40, 30))).unwrap(),
+            Step::new(" ".into(), Some(png(20, 10))).unwrap(),
+            Step::new("Click Save & close".into(), Some(png(10, 10))).unwrap(),
         ]
     }
 
@@ -479,9 +513,37 @@ mod tests {
 
     #[test]
     fn steps_know_their_image_size() {
-        let step = Step::new("x".into(), png(40, 30)).unwrap();
-        assert_eq!((step.width, step.height), (40, 30));
-        assert!(Step::new("x".into(), b"not a png".to_vec()).is_err());
+        let step = Step::new("x".into(), Some(png(40, 30))).unwrap();
+        let picture = step.picture.unwrap();
+        assert_eq!((picture.width, picture.height), (40, 30));
+        assert!(Step::new("x".into(), Some(b"not a png".to_vec())).is_err());
+    }
+
+    #[test]
+    fn a_step_without_a_picture_keeps_its_number_and_description() {
+        let mut steps = steps();
+        steps[1] = Step::new("Pick a file".into(), None).unwrap();
+
+        let text = markdown("G", &steps, "i");
+        assert!(text.contains("## 2. Pick a file\n\n## 3. Click Save & close\n\n![Step 3]"));
+
+        let page = html("G", &steps);
+        assert!(page.contains("<h2>2. Pick a file</h2>\n</section>"));
+        assert!(page.contains("<h2>3. Click Save &amp; close</h2>\n<img"));
+
+        let word = docx("G", &steps).unwrap();
+        let document = entry(&word, "word/document.xml");
+        assert!(document.contains("2. Pick a file") && document.contains("3. Click Save"));
+        assert_eq!(document.matches("<wp:inline").count(), 2);
+        assert!(!entry(&word, "word/_rels/document.xml.rels").contains("step-02.png"));
+
+        let deck = pptx("G", &steps).unwrap();
+        let slide = entry(&deck, "ppt/slides/slide3.xml");
+        assert!(slide.contains("2. Pick a file") && !slide.contains("<p:pic>"));
+        assert!(!entry(&deck, "ppt/slides/_rels/slide3.xml.rels").contains("rId2"));
+        for file in names(&word).iter().chain(&names(&deck)) {
+            assert!(!file.ends_with("step-02.png"), "{file}");
+        }
     }
 
     #[test]

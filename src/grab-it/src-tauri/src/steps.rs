@@ -1,9 +1,9 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -25,6 +25,7 @@ use crate::{
     commands::{SettingsState, lock as lock_settings},
     editor, guide_export,
     input::{self, InputKind},
+    library::{ShotAnnotations, shot_annotations},
     media::SaveDestination,
     permissions,
     quick::{self, QuickItem},
@@ -152,6 +153,96 @@ pub fn resolve_capture(save_folder: &Path, capture: &str) -> Result<PathBuf, Str
     Ok(save_folder.join(relative))
 }
 
+fn guide_folder(guide: &Path, save_folder: &Path) -> PathBuf {
+    let home = guide
+        .parent()
+        .filter(|dir| dir.file_name().is_some_and(|name| name == GUIDES_DIR))
+        .and_then(Path::parent);
+    match home {
+        Some(home) if !same_folder(home, save_folder) => home.to_path_buf(),
+        _ => save_folder.to_path_buf(),
+    }
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+fn step_file(guide: &Path, save_folder: &Path, capture: &str) -> Result<PathBuf, String> {
+    let beside = current_path(resolve_capture(&guide_folder(guide, save_folder), capture)?);
+    if beside.is_file() {
+        return Ok(beside);
+    }
+    let elsewhere = current_path(resolve_capture(save_folder, capture)?);
+    Ok(if elsewhere.is_file() {
+        elsewhere
+    } else {
+        beside
+    })
+}
+
+static RENAMED: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Mutex::default);
+
+fn current_path(mut path: PathBuf) -> PathBuf {
+    let renamed = lock(&RENAMED);
+    for _ in 0..=renamed.len() {
+        match renamed.get(&path) {
+            Some(next) if !path.is_file() => path.clone_from(next),
+            _ => break,
+        }
+    }
+    path
+}
+
+pub fn follow_rename(from: &Path, to: &Path) {
+    if from == to {
+        return;
+    }
+    lock(&RENAMED).insert(from.to_path_buf(), to.to_path_buf());
+    let _writing = lock(&GUIDE_WRITE);
+    for folder in from.ancestors().skip(1) {
+        let Ok(entries) = fs::read_dir(folder.join(GUIDES_DIR)) else {
+            continue;
+        };
+        let (old, new) = (relative_capture(folder, from), relative_capture(folder, to));
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.to_string_lossy().ends_with(GUIDE_SUFFIX)
+                && let Err(err) = rename_step(&path, &old, &new)
+            {
+                eprintln!("Grab-it: could not name {new} in a guide: {err}");
+            }
+        }
+    }
+}
+
+fn current_capture(guide: &Path, save_folder: &Path, capture: String) -> String {
+    for folder in [&guide_folder(guide, save_folder), save_folder] {
+        let Ok(named) = resolve_capture(folder, &capture) else {
+            break;
+        };
+        let current = current_path(named.clone());
+        if current != named {
+            return relative_capture(folder, &current);
+        }
+    }
+    capture
+}
+
+fn rename_step(guide: &Path, old: &str, new: &str) -> Result<(), String> {
+    let mut current = read_guide(guide)?;
+    let mut changed = false;
+    for step in &mut current.steps {
+        if step.capture == old {
+            new.clone_into(&mut step.capture);
+            changed = true;
+        }
+    }
+    if changed {
+        write_guide(guide, &current)?;
+    }
+    Ok(())
+}
+
 pub fn step_annotations(x: f64, y: f64, radius: f64, number: usize) -> Value {
     json!({
         "version": 1,
@@ -190,15 +281,12 @@ pub fn renumber_annotations(annotations: &mut Value, number: usize) -> bool {
     changed
 }
 
-pub fn renumber(save_folder: &Path, guide: &Guide) -> Result<(), String> {
+fn renumber(path: &Path, save_folder: &Path, guide: &Guide) -> Result<(), String> {
     for (index, step) in guide.steps.iter().enumerate() {
-        let Ok(png) = resolve_capture(save_folder, &step.capture) else {
+        let Ok(png) = step_file(path, save_folder, &step.capture) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(capture::annotations_path(&png)) else {
-            continue;
-        };
-        let Ok(mut annotations) = serde_json::from_str::<Value>(&text) else {
+        let Ok(Some(mut annotations)) = editor::read_annotations(&png) else {
             continue;
         };
         if renumber_annotations(&mut annotations, index + 1) {
@@ -902,7 +990,8 @@ fn describe_steps(
         let Ok(mut current) = read_guide(guide) else {
             continue;
         };
-        if apply_description(&mut current, &job.capture, &job.fallback, description)
+        let capture = current_capture(guide, &save_folder(app), job.capture);
+        if apply_description(&mut current, &capture, &job.fallback, description)
             && write_guide(guide, &current).is_ok()
         {
             let _ = app.emit(GUIDE_CHANGED_EVENT, guide);
@@ -934,8 +1023,9 @@ pub struct GuideInfo {
 pub struct GuideStepInfo {
     pub capture: String,
     pub description: String,
-    pub annotations: Value,
     pub exists: bool,
+    pub saved: Option<ShotAnnotations>,
+    pub error: Option<String>,
 }
 
 #[tauri::command]
@@ -943,22 +1033,27 @@ pub struct GuideStepInfo {
 pub fn guide_info(app: AppHandle) -> Result<GuideInfo, String> {
     let path = open_guide()?;
     let folder = save_folder(&app);
+    let show_pointer = lock_settings(&app.state::<SettingsState>())
+        .get()
+        .editor
+        .show_pointer
+        .unwrap_or(false);
     let guide = read_guide(&path)?;
     let steps = guide
         .steps
         .into_iter()
         .map(|step| {
-            let png = resolve_capture(&folder, &step.capture).ok();
-            let annotations = png
-                .as_ref()
-                .and_then(|png| fs::read_to_string(capture::annotations_path(png)).ok())
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or(Value::Null);
+            let png = step_file(&path, &folder, &step.capture).ok();
+            let saved = png
+                .as_deref()
+                .map(|png| shot_annotations(png, show_pointer))
+                .transpose();
             GuideStepInfo {
+                error: saved.as_ref().err().cloned(),
+                saved: saved.ok().flatten(),
                 exists: png.as_ref().is_some_and(|png| png.is_file()),
                 capture: step.capture,
                 description: step.description,
-                annotations,
             }
         })
         .collect();
@@ -971,9 +1066,19 @@ pub fn guide_info(app: AppHandle) -> Result<GuideInfo, String> {
 
 #[tauri::command]
 pub fn guide_image(capture: String, app: AppHandle) -> Result<tauri::ipc::Response, String> {
-    let png = resolve_capture(&save_folder(&app), &capture)?;
+    let png = step_file(&open_guide()?, &save_folder(&app), &capture)?;
     let bytes = fs::read(&png).map_err(|err| format!("could not open {}: {err}", png.display()))?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn guide_asset_image(
+    capture: String,
+    name: String,
+    app: AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    let png = step_file(&open_guide()?, &save_folder(&app), &capture)?;
+    editor::read_asset(&png, &name).map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -981,12 +1086,19 @@ pub fn guide_image(capture: String, app: AppHandle) -> Result<tauri::ipc::Respon
 pub fn guide_save(steps: Vec<GuideStep>, app: AppHandle) -> Result<(), String> {
     let path = open_guide()?;
     let folder = save_folder(&app);
+    let steps = steps
+        .into_iter()
+        .map(|step| GuideStep {
+            capture: current_capture(&path, &folder, step.capture),
+            ..step
+        })
+        .collect();
     let guide = Guide { version: 1, steps };
     {
         let _writing = lock(&GUIDE_WRITE);
         write_guide(&path, &guide)?;
     }
-    renumber(&folder, &guide)?;
+    renumber(&path, &folder, &guide)?;
     let _ = app.emit(crate::library::LIBRARY_CHANGED_EVENT, ());
     Ok(())
 }
@@ -994,7 +1106,7 @@ pub fn guide_save(steps: Vec<GuideStep>, app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub fn guide_open_editor(capture: String, app: AppHandle) -> Result<(), String> {
-    let png = resolve_capture(&save_folder(&app), &capture)?;
+    let png = step_file(&open_guide()?, &save_folder(&app), &capture)?;
     std::thread::spawn(move || {
         if let Err(err) = windows::show_editor(&app, &png) {
             eprintln!("Grab-it: could not open the editor: {err}");
@@ -1007,15 +1119,17 @@ pub fn guide_open_editor(capture: String, app: AppHandle) -> Result<(), String> 
 #[serde(rename_all = "camelCase")]
 pub struct ExportStep {
     pub description: String,
-    pub png: String,
+    pub png: Option<String>,
 }
 
 fn decode_steps(steps: Vec<ExportStep>) -> Result<Vec<guide_export::Step>, String> {
     steps
         .into_iter()
         .map(|step| {
-            let png = BASE64_STANDARD
-                .decode(step.png.as_bytes())
+            let png = step
+                .png
+                .map(|png| BASE64_STANDARD.decode(png.as_bytes()))
+                .transpose()
                 .map_err(|err| format!("a step's image is not valid: {err}"))?;
             guide_export::Step::new(step.description, png)
         })
@@ -1104,6 +1218,93 @@ mod tests {
     }
 
     #[test]
+    fn a_step_is_found_beside_its_guide_whatever_the_save_folder_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        for folder in [&old, &new] {
+            fs::create_dir_all(folder.join("originals")).unwrap();
+        }
+        let capture = "originals/a.png";
+        fs::write(old.join(capture), b"").unwrap();
+        let guide = old.join("guides").join("g.guide.json");
+        assert_eq!(step_file(&guide, &new, capture).unwrap(), old.join(capture));
+
+        fs::rename(old.join(capture), new.join(capture)).unwrap();
+        assert_eq!(step_file(&guide, &new, capture).unwrap(), new.join(capture));
+        let loose = dir.path().join("elsewhere").join("g.guide.json");
+        assert_eq!(step_file(&loose, &new, capture).unwrap(), new.join(capture));
+        assert!(step_file(&guide, &new, "../a.png").is_err());
+    }
+
+    #[test]
+    fn guides_follow_a_renamed_capture_and_so_does_a_window_still_using_the_old_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let month = folder.join("originals").join("2026-03");
+        fs::create_dir_all(&month).unwrap();
+        let step = |capture: &str| GuideStep {
+            capture: capture.into(),
+            description: "Click Save".into(),
+        };
+        let guide = folder.join("guides").join("g.guide.json");
+        let steps = vec![step("originals/2026-03/a.png"), step("originals/a.png")];
+        write_guide(&guide, &Guide { version: 1, steps }).unwrap();
+        let newer = folder.join("guides").join("newer.guide.json");
+        fs::write(&newer, r#"{"version": 2}"#).unwrap();
+
+        follow_rename(&month.join("a.png"), &month.join("b.png"));
+        fs::write(month.join("c.png"), b"").unwrap();
+        follow_rename(&month.join("b.png"), &month.join("c.png"));
+
+        let captures: Vec<_> = read_guide(&guide)
+            .unwrap()
+            .steps
+            .into_iter()
+            .map(|step| step.capture)
+            .collect();
+        assert_eq!(captures, ["originals/2026-03/c.png", "originals/a.png"]);
+        assert_eq!(fs::read_to_string(&newer).unwrap(), r#"{"version": 2}"#);
+        let old = "originals/2026-03/a.png";
+        assert_eq!(step_file(&guide, folder, old).unwrap(), month.join("c.png"));
+        assert_eq!(
+            current_capture(&guide, folder, old.into()),
+            "originals/2026-03/c.png"
+        );
+    }
+
+    #[test]
+    fn renumbering_leaves_edits_it_cannot_read_alone_and_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let originals = dir.path().join("originals");
+        fs::create_dir_all(&originals).unwrap();
+        let newer = json!({ "version": 9, "shapes": [{ "type": "step", "number": 5 }] });
+        let path = |name: &str| capture::annotations_path(&originals.join(name));
+        for name in ["a.png", "b.png"] {
+            fs::write(originals.join(name), b"").unwrap();
+        }
+        fs::write(path("a.png"), newer.to_string()).unwrap();
+        fs::write(
+            path("b.png"),
+            step_annotations(5.0, 5.0, 20.0, 7).to_string(),
+        )
+        .unwrap();
+        let steps = ["originals/a.png", "originals/b.png"]
+            .map(|capture| GuideStep {
+                capture: capture.into(),
+                description: String::new(),
+            })
+            .to_vec();
+        let guide = Guide { version: 1, steps };
+        renumber(&dir.path().join("guides/g"), dir.path(), &guide).unwrap();
+        assert_eq!(
+            fs::read_to_string(path("a.png")).unwrap(),
+            newer.to_string()
+        );
+        let kept = editor::read_annotations(&originals.join("b.png"));
+        assert_eq!(kept.unwrap().unwrap()["shapes"][0]["number"], 2);
+    }
+
+    #[test]
     fn renumbering_changes_only_guide_badges() {
         let mut annotations = step_annotations(10.0, 20.0, 20.0, 3);
         annotations["shapes"].as_array_mut().unwrap().push(json!({
@@ -1135,7 +1336,7 @@ mod tests {
                 })
                 .collect(),
         };
-        renumber(dir.path(), &guide).unwrap();
+        renumber(&dir.path().join("guides/g.guide.json"), dir.path(), &guide).unwrap();
         let number = |name: &str| {
             let text =
                 fs::read_to_string(capture::annotations_path(&originals.join(name))).unwrap();

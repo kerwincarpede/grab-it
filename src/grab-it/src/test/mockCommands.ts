@@ -21,6 +21,7 @@ type ByteCommands = {
   library_image: (args: { id: number }) => ArrayBuffer;
   library_asset_image: (args: { id: number; name: string }) => ArrayBuffer;
   guide_image: (args: { capture: string }) => ArrayBuffer;
+  guide_asset_image: (args: { capture: string; name: string }) => ArrayBuffer;
   editor_pin: (args: InvokeArgs) => null;
   editor_copy: (args: InvokeArgs) => null;
   editor_export: (args: InvokeArgs) => null;

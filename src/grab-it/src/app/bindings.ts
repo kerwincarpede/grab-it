@@ -177,11 +177,11 @@ export const commands = {
 	printscreenConflict: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("printscreen_conflict", undefined, options),
 	printscreenFix: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("printscreen_fix", undefined, options),
 	printscreenOpenSettings: (options?: InvokeOptions) => __TAURI_INVOKE<null>("printscreen_open_settings", undefined, options),
-	guideInfo: (options?: InvokeOptions) => __TAURI_INVOKE<GuideInfo>("guide_info", undefined, options),
+	guideInfo: (options?: InvokeOptions) => __TAURI_INVOKE<GuideInfo_Serialize>("guide_info", undefined, options),
 	guideSave: (steps: GuideStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_save", { steps }, options),
 	guideOpenEditor: (capture: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_open_editor", { capture }, options),
-	guideExport: (format: string, path: string, steps: ExportStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_export", { format, path, steps }, options),
-	guideCopy: (steps: ExportStep[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_copy", { steps }, options),
+	guideExport: (format: string, path: string, steps: ExportStep_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_export", { format, path, steps }, options),
+	guideCopy: (steps: ExportStep_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<null>("guide_copy", { steps }, options),
 };
 
 /* Types */
@@ -462,9 +462,16 @@ export type EditorPreferences_Serialize = {
 
 export type EditorStepped = "moved" | "focused" | "stayed";
 
-export type ExportStep = {
+export type ExportStep = ExportStep_Serialize | ExportStep_Deserialize;
+
+export type ExportStep_Deserialize = {
 	description: string,
-	png: string,
+	png?: string | null,
+};
+
+export type ExportStep_Serialize = {
+	description: string,
+	png: string | null,
 };
 
 export type FfmpegStatus = FfmpegStatus_Serialize | FfmpegStatus_Deserialize;
@@ -479,10 +486,18 @@ export type FilterOptions = {
 	categories: string[],
 };
 
-export type GuideInfo = {
+export type GuideInfo = GuideInfo_Serialize | GuideInfo_Deserialize;
+
+export type GuideInfo_Deserialize = {
 	path: string,
 	title: string,
-	steps: GuideStepInfo[],
+	steps: GuideStepInfo_Deserialize[],
+};
+
+export type GuideInfo_Serialize = {
+	path: string,
+	title: string,
+	steps: GuideStepInfo_Serialize[],
 };
 
 export type GuideStep = {
@@ -490,11 +505,22 @@ export type GuideStep = {
 	description: string,
 };
 
-export type GuideStepInfo = {
+export type GuideStepInfo = GuideStepInfo_Serialize | GuideStepInfo_Deserialize;
+
+export type GuideStepInfo_Deserialize = {
 	capture: string,
 	description: string,
-	annotations: Value,
 	exists: boolean,
+	saved?: ShotAnnotations_Deserialize | null,
+	error?: string | null,
+};
+
+export type GuideStepInfo_Serialize = {
+	capture: string,
+	description: string,
+	exists: boolean,
+	saved: ShotAnnotations_Serialize | null,
+	error: string | null,
 };
 
 export type Hotkeys = Hotkeys_Serialize | Hotkeys_Deserialize;
@@ -1423,11 +1449,11 @@ export type MockCommandHandlers = {
     printscreenConflict: () => boolean | Promise<boolean>,
     printscreenFix: () => boolean | Promise<boolean>,
     printscreenOpenSettings: () => null | Promise<null>,
-    guideInfo: () => GuideInfo | Promise<GuideInfo>,
+    guideInfo: () => GuideInfo_Serialize | Promise<GuideInfo_Serialize>,
     guideSave: (args: { steps: GuideStep[] }) => null | Promise<null>,
     guideOpenEditor: (args: { capture: string }) => null | Promise<null>,
-    guideExport: (args: { format: string; path: string; steps: ExportStep[] }) => null | Promise<null>,
-    guideCopy: (args: { steps: ExportStep[] }) => null | Promise<null>,
+    guideExport: (args: { format: string; path: string; steps: ExportStep_Deserialize[] }) => null | Promise<null>,
+    guideCopy: (args: { steps: ExportStep_Deserialize[] }) => null | Promise<null>,
 };
 
 /**

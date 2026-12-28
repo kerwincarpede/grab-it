@@ -1,10 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { chooseExportFile } from "../app/exportDialog";
-import { commands, type ExportStep, type GuideInfo, type GuideStep } from "../app/bindings";
+import { commands, type ExportStep, type GuideInfo_Serialize, type GuideStep } from "../app/bindings";
 import { EXPORT_FORMATS, exportName, type GuideFormat } from "./model";
 
-export type { GuideInfo };
+export type GuideInfo = GuideInfo_Serialize;
 
 export type { ExportStep };
 
@@ -14,6 +14,10 @@ export function guideInfo(): Promise<GuideInfo> {
 
 export function guideImage(capture: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("guide_image", { capture });
+}
+
+export function guideAsset(capture: string, name: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("guide_asset_image", { capture, name });
 }
 
 export async function saveGuide(steps: GuideStep[]): Promise<void> {

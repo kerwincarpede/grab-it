@@ -1,20 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type Konva from "konva";
-import { Image as KonvaImage, Layer, Stage } from "react-konva";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "../app/app.css";
 import "./guide.css";
 import Dialog from "../app/Dialog";
 import { beforeClose } from "../app/closing";
-import ShapeNode from "../editor/ShapeNode";
-import { joinedImage, joinedSize, validCuts } from "../editor/cut";
-import { flatten } from "../editor/flatten";
-import { stepNumbers } from "../editor/tools";
 import { useOutsideClick } from "../library/useOutsideClick";
 import {
   chooseExportPath,
   copyGuide,
   exportGuide,
-  guideImage,
   guideInfo,
   onGuideChanged,
   openInEditor,
@@ -26,16 +19,15 @@ import {
   insertStep,
   mergeDescriptions,
   moveStep,
-  numbered,
-  readAnnotations,
+  readStep,
   removeStep,
   savedSteps,
   toBase64,
+  withoutPictures,
   type GuideFormat,
   type GuideStep,
 } from "./model";
-
-const noop = () => {};
+import { pictureStore } from "./pictures";
 
 const TOAST_MS = 8000;
 
@@ -48,79 +40,39 @@ interface DeletedStep {
   index: number;
 }
 
-function useStepImage(capture: string, exists: boolean) {
-  const [image, setImage] = useState<HTMLImageElement | null>(null);
-  const [failed, setFailed] = useState(!exists);
-  useEffect(() => {
-    if (!exists) return;
-    let url: string | null = null;
-    let cancelled = false;
-    guideImage(capture)
-      .then((bytes) => {
-        if (cancelled) return;
-        url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-        const img = new Image();
-        img.onload = () => !cancelled && setImage(img);
-        img.onerror = () => !cancelled && setFailed(true);
-        img.src = url;
-      })
-      .catch(() => !cancelled && setFailed(true));
-    return () => {
-      cancelled = true;
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [capture, exists]);
-  return { image, failed };
-}
-
 interface StepCardProps {
   step: GuideStep;
   number: number;
   count: number;
-  onFlattened: (capture: string, png: Uint8Array) => void;
+  pictureOf: ReturnType<typeof pictureStore>;
   onDescription: (description: string) => void;
   onCommit: () => void;
   onMove: (to: number) => void;
   onDelete: () => void;
 }
 
-function StepCard({ step, number, count, onFlattened, onDescription, onCommit, onMove, onDelete }: StepCardProps) {
-  const { image, failed } = useStepImage(step.capture, step.exists);
-  const layer = useRef<Konva.Layer>(null);
+function StepCard({ step, number, count, pictureOf, onDescription, onCommit, onMove, onDelete }: StepCardProps) {
+  const { capture, annotations, parts, problem } = step;
   const [thumb, setThumb] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   const [viewing, setViewing] = useState(false);
-  const doc = useMemo(() => numbered(step.annotations, number), [step.annotations, number]);
-  const badges = useMemo(() => stepNumbers(doc.shapes), [doc.shapes]);
-  const joined = useMemo(() => {
-    if (!image) return null;
-    const original = { width: image.naturalWidth, height: image.naturalHeight };
-    const cuts = validCuts(original, doc.cuts);
-    return { image: joinedImage(image, cuts), size: joinedSize(original, cuts) };
-  }, [image, doc.cuts]);
 
   useEffect(() => {
-    if (!joined || !layer.current) return;
     let cancelled = false;
-    let url: string | null = null;
-    const size = joined.size;
-    const frame = requestAnimationFrame(() => {
-      if (!layer.current) return;
-      layer.current.draw();
-      flatten(layer.current, { crop: doc.crop, scale: doc.scale }, size, { scale: 1, x: 0, y: 0 }, "png")
-        .then((png) => {
-          if (cancelled) return;
-          onFlattened(step.capture, png);
-          url = URL.createObjectURL(new Blob([png as BlobPart], { type: "image/png" }));
-          setThumb(url);
-        })
-        .catch(() => {});
+    void pictureOf({ capture, annotations, parts, problem }, number).then((picture) => {
+      if (cancelled) return;
+      if ("problem" in picture) setFailed(picture.problem);
+      else setThumb(URL.createObjectURL(new Blob([picture.png as BlobPart], { type: "image/png" })));
     });
     return () => {
       cancelled = true;
-      cancelAnimationFrame(frame);
-      if (url) URL.revokeObjectURL(url);
     };
-  }, [joined, doc, step.capture, onFlattened]);
+  }, [pictureOf, capture, annotations, parts, problem, number]);
+
+  useEffect(() => {
+    if (!thumb) return;
+    return () => URL.revokeObjectURL(thumb);
+  }, [thumb]);
 
   return (
     <li className="guide-step">
@@ -133,7 +85,7 @@ function StepCard({ step, number, count, onFlattened, onDescription, onCommit, o
             <img src={thumb} alt="" />
           </button>
         ) : (
-          <div className="guide-step-placeholder">{failed ? "Capture not found" : "Loading…"}</div>
+          <div className="guide-step-placeholder">{failed ?? "Loading…"}</div>
         )}
       </div>
       <div className="guide-step-body">
@@ -169,18 +121,6 @@ function StepCard({ step, number, count, onFlattened, onDescription, onCommit, o
           {step.description.trim() && <p className="guide-view-text">{step.description.trim()}</p>}
         </Dialog>
       )}
-      {joined && (
-        <div className="guide-step-stage" aria-hidden="true">
-          <Stage width={joined.size.width} height={joined.size.height} listening={false}>
-            <Layer ref={layer}>
-              <KonvaImage image={joined.image} />
-              {doc.shapes.map((shape) => (
-                <ShapeNode key={shape.id} shape={shape} image={joined.image} step={badges.get(shape.id)} editable={false} onSelect={noop} onChange={noop} onEditText={noop} />
-              ))}
-            </Layer>
-          </Stage>
-        </div>
-      )}
     </li>
   );
 }
@@ -194,7 +134,7 @@ export default function GuideWindow() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ number: number } | null>(null);
   const deleted = useRef<DeletedStep[]>([]);
-  const flattened = useRef(new Map<string, Uint8Array>());
+  const [pictureOf] = useState(pictureStore);
   const edited = useRef(new Set<string>());
   const menu = useRef<HTMLDivElement>(null);
   useOutsideClick(menu, menuOpen, () => setMenuOpen(false));
@@ -203,7 +143,7 @@ export default function GuideWindow() {
     guideInfo()
       .then((info) => {
         setTitle(info.title);
-        setSteps(info.steps.map((step) => ({ ...step, annotations: readAnnotations(step.annotations) })));
+        setSteps(info.steps.map(readStep));
       })
       .catch((err: unknown) => setError(String(err)));
     let disposed = false;
@@ -219,10 +159,6 @@ export default function GuideWindow() {
       disposed = true;
       stop?.();
     };
-  }, []);
-
-  const onFlattened = useCallback((capture: string, png: Uint8Array) => {
-    flattened.current.set(capture, png);
   }, []);
 
   const unsaved = useRef<GuideStep[] | null>(null);
@@ -291,15 +227,15 @@ export default function GuideWindow() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo]);
 
-  const exportSteps = useCallback((): ExportStep[] | null => {
-    const shown = (steps ?? []).filter((step) => step.exists);
-    const ready = shown.map((step) => ({ step, png: flattened.current.get(step.capture) }));
-    if (ready.some((entry) => !entry.png)) {
-      setError("The steps are still loading. Try again in a moment.");
-      return null;
-    }
-    return ready.map(({ step, png }) => ({ description: step.description.trim(), png: toBase64(png as Uint8Array) }));
-  }, [steps]);
+  const drawnSteps = useCallback(async (): Promise<{ payload: ExportStep[]; note: string }> => {
+    const shown = steps ?? [];
+    const pictures = await Promise.all(shown.map((step, index) => pictureOf(step, index + 1)));
+    const payload = shown.map((step, index) => {
+      const picture = pictures[index];
+      return { description: step.description.trim(), png: "png" in picture ? toBase64(picture.png) : null };
+    });
+    return { payload, note: withoutPictures(payload.flatMap(({ png }, index) => (png === null ? [index + 1] : []))) };
+  }, [steps, pictureOf]);
 
   const run = useCallback(async (work: () => Promise<string | null>) => {
     setBusy(true);
@@ -318,21 +254,19 @@ export default function GuideWindow() {
   const exportAs = (format: GuideFormat) => {
     setMenuOpen(false);
     void run(async () => {
-      const payload = exportSteps();
-      if (!payload) return null;
       const path = await chooseExportPath(title, format);
       if (!path) return null;
+      const { payload, note } = await drawnSteps();
       await exportGuide(format, path, payload);
-      return `Exported to ${path}`;
+      return note ? `Exported to ${path}.${note}` : `Exported to ${path}`;
     });
   };
 
   const copy = () =>
     void run(async () => {
-      const payload = exportSteps();
-      if (!payload) return null;
+      const { payload, note } = await drawnSteps();
       await copyGuide(payload);
-      return "Copied the guide.";
+      return `Copied the guide.${note}`;
     });
 
   if (error && !steps) {
@@ -398,7 +332,7 @@ export default function GuideWindow() {
               step={step}
               number={index + 1}
               count={steps.length}
-              onFlattened={onFlattened}
+              pictureOf={pictureOf}
               onDescription={(description) => {
                 edited.current.add(step.capture);
                 setSteps((current) => current && current.map((entry, at) => (at === index ? { ...entry, description } : entry)));

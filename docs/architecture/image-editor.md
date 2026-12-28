@@ -18,7 +18,7 @@ Paths are under `src/grab-it/`.
 | `src/editor/tools.ts` | Pure shape and crop operations: drawing, resizing, restyling, snapping |
 | `src/editor/orient.ts` | Rotation, mirroring, scale, and conversion between capture pixels and display space |
 | `src/editor/cut.ts` | Cut-out strips: the joined image, and moving shapes through cuts |
-| `src/editor/ShapeNode.tsx` | Every annotation as a Konva node, for the editor, `renderCapture` and the guide |
+| `src/editor/ShapeNode.tsx` | Every annotation as a Konva node, for the editor and `renderCapture` |
 | `src/editor/flatten.ts` | Export area, backdrop layout and painting, resampling, encoding |
 | `src/editor/render.ts`, `renderCapture.tsx` | Rendering a saved capture with its edits, without an editor window |
 | `src/editor/redact.ts` | Finding private details and words in OCR boxes |
@@ -51,6 +51,7 @@ Paths are under `src/grab-it/`.
 - **Bad parts are dropped one by one.** An unknown shape, a stamp this build does not bundle, or a malformed cut or backdrop field is skipped without failing the rest, and an out-of-range backdrop size is clamped. What is skipped is also missing from the next save, so editing a capture in an older build loses the newer build's shapes.
 - **Optional fields are written only when set**, and absent always means the behaviour from before the field existed. Turning an option off deletes its field, so a plain shape matches one saved by an older version.
 - **`doc.shapes` is the drawing order**, back to front. Step badges are numbered by their order in it, except those with their own `number`, which are neither renumbered nor counted. When reordering swaps two counted badges, `reorderShape` stamps an `order` on the badges so each keeps its number. Guides set `number`; see [capture](capture.md).
+- **The guide owns a badge's `number`.** A guide can renumber a capture while the editor has it open, so `editor_save_annotations` keeps the number already in the sidecar, and `useAnnotations` takes new numbers into its whole undo history when the Library changes.
 - **The presence of the sidecar marks a capture as edited** for the Library's thumbnails, Copy and clean-up, so do not write one without a change.
 - Rust writes the sidecar to a temporary file and renames it, then emits `LIBRARY_CHANGED_EVENT` so the Library and hub redraw the thumbnail.
 
@@ -115,7 +116,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 ### Rendering without an editor
 
-`renderCapture` draws a saved capture on a hidden stage for the Library's and hub's thumbnails, Copy and Pin. `renderPlan` works out what it needs.
+`renderCapture` draws a saved capture on a hidden stage for the Library's and hub's thumbnails, Copy and Pin, and for a guide's steps. A saved crop is held to the canvas, as in the editor. `renderPlan` works out what it needs.
 
 - It rejects an unknown sidecar version, so Copy and Pin fail rather than give out the original, which matters when a blur hides something. Thumbnails fall back to the original.
 - It loads stamp images before drawing. A stamp that takes over 5 s to load is left out.
@@ -155,7 +156,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - `cutAnnotations` moves shapes past the strip, shortens those that cross it and removes those wholly inside. Text, callouts and stamps stand upright on a turned capture, so their boxes are measured as they show. An added image is not made of capture pixels, so it only moves. `restoreStrips` puts the pixels back but not removed or shortened shapes.
 - Zigzag and torn teeth are cut out of the parts that are kept, never out of the strip: `cutAnnotations` has already dropped any blur that hid it. `cutShift` stays the same, since saved shapes depend on it, so the gap drawn is `CUT_GAP` plus `CUT_DEPTH`.
 - A torn edge is drawn from its saved `seed`, so it looks the same in the preview, the export and later sessions.
-- `validCuts` leaves out cuts that do not fit the image. The editor, `renderCapture` and the guide must all use it, or shapes land in different places.
+- `validCuts` leaves out cuts that do not fit the image. The editor and `renderCapture` must both use it, or shapes land in different places.
 
 ### Added images
 
@@ -210,7 +211,7 @@ The editor's choices are the `editor` section of `settings.json`; see [settings]
 Changing these affects more than the image editor:
 
 - The [video editor](video-editor.md) uses `BackdropPanel`, `backdropLayout`, `backdropPaint`, `paintBackdrop`, `parseBackdrop`, the backdrop presets, `history.ts`, the icons and `editor.css`.
-- The Guide window uses `parseAnnotations`, `ShapeNode`, `stepNumbers`, the cut helpers and `flatten`, with only the crop and scale.
+- The Guide window uses `parseAnnotations` and `renderCapture`.
 - The Library and hub use `renderCapture`, `copyImage` and `pinImage`. Pinned windows use `nudgeDelta`.
 - The eyedropper borrows `Loupe` and `toHex` from `src/overlay/`.
 - `recording_editor.rs` uses `editor::percent_decode`, `annotate.rs` uses `EditorState` and `capture_lines`, and `steps.rs` writes guide captures' sidecars with `write_annotations`.

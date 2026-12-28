@@ -889,6 +889,18 @@ export function replaceShape(doc: Annotations, shape: Shape): Annotations {
   return { ...doc, shapes: doc.shapes.map((old) => (old.id === shape.id ? shape : old)) };
 }
 
+export function withBadgeNumbers(doc: Annotations, saved: readonly Shape[]): Annotations {
+  const numbers = new Map(saved.flatMap((shape) => (shape.type === "step" && shape.number !== undefined ? [[shape.id, shape.number]] : [])));
+  let changed = false;
+  const shapes = doc.shapes.map((shape) => {
+    const number = numbers.get(shape.id);
+    if (shape.type !== "step" || shape.number === undefined || number === undefined || number === shape.number) return shape;
+    changed = true;
+    return { ...shape, number };
+  });
+  return changed ? { ...doc, shapes } : doc;
+}
+
 export function deleteShape(doc: Annotations, id: string): Annotations {
   const shapes = doc.shapes.filter((shape) => shape.id !== id);
   return shapes.length === doc.shapes.length ? doc : { ...doc, shapes };

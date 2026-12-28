@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Value } from "../app/bindings";
 import type { Annotations } from "../editor/model";
 import {
   EXPORT_FORMATS,
@@ -7,10 +8,11 @@ import {
   mergeDescriptions,
   moveStep,
   numbered,
-  readAnnotations,
+  readStep,
   removeStep,
   savedSteps,
   toBase64,
+  withoutPictures,
   type GuideStep,
 } from "./model";
 
@@ -19,6 +21,7 @@ const step = (capture: string, description = capture): GuideStep => ({
   description,
   annotations: { version: 1, shapes: [], crop: null },
   exists: true,
+  problem: null,
 });
 
 describe("guide steps", () => {
@@ -68,10 +71,17 @@ describe("guide badges", () => {
     expect(numbered(doc, 3)).toBe(doc);
   });
 
-  it("read a sidecar, or start empty when it cannot be read", () => {
-    expect(readAnnotations({ version: 1, shapes: doc.shapes }).shapes).toHaveLength(2);
-    expect(readAnnotations(null).shapes).toEqual([]);
-    expect(readAnnotations({ version: 9, shapes: [] }).shapes).toEqual([]);
+  it("come from a step's saved edits, and edits that cannot be read are a problem, not an unedited step", () => {
+    const info = { capture: "a", description: "Click", exists: true, error: null };
+    const saved = (annotations: Value) => ({ annotations, scaleFactor: 2, pointer: null, showPointer: true, editedAt: 1 });
+    const read = readStep({ ...info, saved: saved(doc as unknown as Value) });
+    expect(read).toMatchObject({ capture: "a", problem: null, parts: { scaleFactor: 2, showPointer: true } });
+    expect(read.annotations.shapes).toHaveLength(2);
+    expect(readStep({ ...info, saved: saved(null) })).toMatchObject({ problem: null, annotations: { shapes: [] } });
+    expect(readStep({ ...info, exists: false, saved: saved(null) }).problem).toBe("Capture not found");
+    const unreadable = "Could not read this step's edits";
+    expect(readStep({ ...info, saved: saved({ version: 9, shapes: [] }) }).problem).toBe(unreadable);
+    expect(readStep({ ...info, saved: null, error: "could not parse it" }).problem).toBe(unreadable);
   });
 });
 
@@ -95,6 +105,12 @@ describe("exports", () => {
     expect(EXPORT_FORMATS.map((entry) => entry.extension)).toEqual(["md", "html", "docx", "pptx"]);
     expect(exportName("Grab-it Guide 2026-01-02 03-04-05", "docx")).toBe("Grab-it Guide 2026-01-02 03-04-05.docx");
     expect(exportName("", "md" as never)).toBe("Grab-it Guide.md");
+  });
+
+  it("name the steps that have no picture", () => {
+    expect(withoutPictures([])).toBe("");
+    expect(withoutPictures([2])).toBe(" Step without a picture: 2.");
+    expect(withoutPictures([2, 4])).toBe(" Steps without a picture: 2, 4.");
   });
 
   it("send images as base64", () => {

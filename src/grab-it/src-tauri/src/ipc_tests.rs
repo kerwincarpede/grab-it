@@ -630,10 +630,39 @@ fn a_guide_is_read_reordered_and_exported() {
     let info = h.ok("guide_info", json!({}));
     assert_eq!(info["title"], "Setup");
     assert_eq!(info["steps"][1]["description"], "Click Save");
-    assert_eq!(info["steps"][1]["annotations"]["shapes"][0]["number"], 2);
+    assert_eq!(
+        info["steps"][1]["saved"]["annotations"]["shapes"][0]["number"],
+        2
+    );
     assert_eq!(info["steps"][1]["exists"], true);
     assert_eq!(info["steps"][2]["exists"], false);
-    assert_eq!(info["steps"][2]["annotations"], Value::Null);
+    assert_eq!(info["steps"][2]["error"], Value::Null);
+
+    let sidecar = crate::capture::annotations_path(&folder.join(&captures[1]));
+    let kept = fs::read(&sidecar).unwrap();
+    fs::write(&sidecar, "{ damaged").unwrap();
+    let damaged = h.ok("guide_info", json!({}))["steps"][1].clone();
+    assert_eq!(damaged["saved"], Value::Null);
+    assert!(
+        damaged["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not parse")
+    );
+    fs::write(&sidecar, kept).unwrap();
+
+    let logo = crate::capture::assets_dir(&folder.join(&captures[0])).join("logo.png");
+    fs::create_dir_all(logo.parent().unwrap()).unwrap();
+    fs::copy(folder.join(&captures[1]), &logo).unwrap();
+    let asset = |name: &str| json!({ "capture": captures[0], "name": name });
+    assert_eq!(
+        h.bytes("guide_asset_image", asset("logo.png")),
+        fs::read(&logo).unwrap()
+    );
+    assert_eq!(
+        h.err("guide_asset_image", asset("../b.png")),
+        "not an image added to this capture"
+    );
 
     let png = h.bytes("guide_image", json!({ "capture": captures[0] }));
     assert_eq!(png, fs::read(folder.join(&captures[0])).unwrap());
@@ -651,7 +680,7 @@ fn a_guide_is_read_reordered_and_exported() {
     for (index, capture) in [&captures[1], &captures[0]].into_iter().enumerate() {
         assert_eq!(info["steps"][index]["capture"], json!(capture));
         assert_eq!(
-            info["steps"][index]["annotations"]["shapes"][0]["number"],
+            info["steps"][index]["saved"]["annotations"]["shapes"][0]["number"],
             index + 1
         );
     }
@@ -668,6 +697,57 @@ fn a_guide_is_read_reordered_and_exported() {
             .contains("a step's image is not valid")
     );
     assert!(!bad.exists());
+}
+
+#[test]
+fn a_guide_keeps_its_pictures_through_a_rename_and_a_new_save_folder() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let folder = seeded.folder.clone();
+    let capture = format!("{ORIGINALS_DIR}/invoice.png");
+    let guide = folder.join("guides").join("Setup.guide.json");
+    fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    let steps = json!([{ "capture": capture, "description": "Open the menu" }]);
+    fs::write(&guide, json!({ "version": 1, "steps": steps }).to_string()).unwrap();
+    crate::steps::show_guide(h.app.handle(), &guide).unwrap();
+
+    h.ok(
+        "library_rename",
+        json!({ "id": seeded.invoice, "name": "b" }),
+    );
+    let info = h.ok("guide_info", json!({}));
+    assert_eq!(info["steps"][0]["exists"], true);
+    let renamed = format!("{ORIGINALS_DIR}/b.png");
+    assert_eq!(info["steps"][0]["capture"], renamed);
+    h.bytes("guide_image", json!({ "capture": capture }));
+    h.ok("guide_save", json!({ "steps": steps }));
+    let info = h.ok("guide_info", json!({}));
+    assert_eq!(info["steps"][0]["capture"], renamed);
+
+    let elsewhere = h.dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    h.ok("set_save_folder", json!({ "path": elsewhere }));
+    assert_eq!(h.ok("guide_info", json!({}))["steps"][0]["exists"], true);
+    h.bytes("guide_image", json!({ "capture": renamed }));
+}
+
+#[test]
+fn an_open_editor_cannot_put_back_a_guides_old_numbers() {
+    let h = Harness::new();
+    let capture = h.seed().invoice_path();
+    h.app.state::<EditorState>().insert(LABEL, capture.clone());
+    let badge = |number: usize| crate::steps::step_annotations(4.0, 3.0, 2.0, number);
+    crate::editor::write_annotations(&capture, &badge(1)).unwrap();
+    let mut edited = badge(3);
+    edited["shapes"][0]["x"] = json!(9.0);
+    edited["shapes"].as_array_mut().unwrap().push(
+        json!({ "id": "new", "type": "step", "x": 1, "y": 1, "radius": 9, "color": "#000000" }),
+    );
+    h.ok("editor_save_annotations", json!({ "annotations": edited }));
+    let saved = crate::editor::read_annotations(&capture).unwrap().unwrap();
+    assert_eq!(saved["shapes"][0]["number"], 1);
+    assert_eq!(saved["shapes"][0]["x"], 9.0);
+    assert!(saved["shapes"][1].get("number").is_none());
 }
 
 #[test]

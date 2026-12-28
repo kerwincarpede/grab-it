@@ -379,6 +379,7 @@ byte_commands![
     recording_suggest::recording_audition,
     waveform::recording_waveform,
     steps::guide_image,
+    steps::guide_asset_image,
     webcam::webcam_segment,
 ];
 
