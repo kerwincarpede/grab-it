@@ -46,6 +46,8 @@ Moving the pointer more than 8 points from where Grab-it placed it hands scrolli
 
 If the page doesn't move when Grab-it scrolls, or moves but the views don't line up, the bar asks you to scroll it yourself and choose **Finish**.
 
+If Grab-it can no longer read the screen, for example because the display was disconnected, it saves what it has joined so far.
+
 ## Finish
 
 While it runs, a capture bar at the top of the screen shows a pulsing blue dot, **Scrolling**, the stitched length so far along the scroll direction (like **4,800 px**), who is scrolling (**Grab-it is scrolling** or **You're scrolling**), a stripe for how far the image is toward its 30,000 px limit, a live preview of the newest part and what to do next. The bar stays out of the image. **Finish**, or `Enter` once you've clicked the bar, saves one stitched image and shows **Saving…** until it is saved; **✕** (Cancel) or `Esc` throws it away. At 30,000 px along the scroll direction the image stops growing and the bar says **Reached the 30,000 px limit. Choose Finish to save it.**
@@ -56,6 +58,8 @@ On Linux (X11) the bar moves outside the area you chose. When the area leaves it
 
 - Content that moves with the page is joined in order, each part once.
 - Sidebars, sticky or changing headers, and a tab title that changes don't stop it. A sidebar that never scrolls appears once, at the top, and the rest of its column is filled with its background colour.
+- A video or animation that keeps playing doesn't stop it, as long as enough of the page around it can be seen. The image shows it as it was when each part was read.
+- Empty stretches keep their length when Grab-it scrolls. When you scroll by hand, one taller than the area can come out shorter, because nothing in it shows how far you went.
 - Floating elements such as chat bubbles can repeat in the image.
 
 ## Permissions and platforms

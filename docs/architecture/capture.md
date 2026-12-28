@@ -187,6 +187,8 @@ The overlay opens with Scroll chosen, then `scroll.rs` reads the area repeatedly
 - Once the user moves the pointer more than 8 points, they scroll from then on. Automatic scrolling does not resume.
 - macOS gets scroll events in pixels that Grab-it posts itself, because rdev's are one point each. Windows moves the pointer with `SetCursorPos`, because rdev loses negative desktop positions. The horizontal direction is reversed on macOS.
 - Buffered and synchronous readers do not give identical pixels, so one capture uses only one of them. `restart_stitch` chooses the buffered one only if it can leave the pointer out and delivers its own frames in time.
+- `AutoScroll::after` decides what follows each view. It never scrolls on from a lost one: the next view would be further from the reference, so it reads again and after 8 reads (`LOST_READS`) hands scrolling over. A wheel notch is not the same distance everywhere, so the expected offset is the step measured most often so far, and a third of the area only until there is one.
+- A failed read is tried again, and after `READ_ATTEMPTS` what was joined is saved.
 - The bar is placed outside the area where there is room, and is kept out of the picture on Windows and macOS. On X11, when it covers the area, `grab_clean` hides it for every read and waits until it is off the screen.
 - The bar never takes focus, so `Esc` is held as a global shortcut while a capture runs. Every path that unregisters all shortcuts must call `restore_escape`. Closing the bar cancels.
 - The guide appears on one display. It changes edge only when the area is under it, and stays put while the area is being drawn.
@@ -198,7 +200,11 @@ The overlay opens with Scroll chosen, then `scroll.rs` reads the area repeatedly
 
 - **It refuses rather than guesses.** Too little support, or a second offset nearly as good, gives `Lost`. A lost frame never replaces the reference, so scrolling back joins again.
 - The expected offset decides only between near equals. Without other evidence it counts only when nearly every row matches there, as on a blank stretch.
-- Rows repeated many times, such as lines of a table, are ignored as evidence.
+- Rows repeated many times, such as lines of a table, are ignored as evidence for an offset. A strip with nothing else is checked against the offset the others found, and is never taken for fixed without rows that stayed.
+- Similar cards or rows also match one pitch too early or late. The offset with clearly fewer rows that match nothing wins (`Exactness`), and while Grab-it scrolls, one against the wheel is only a last resort.
+- Until the direction is known, down wins over sideways unless sideways matches clearly better. While Grab-it scrolls, sideways counts only when down matches nothing.
+- One band of rows that lines up with nothing, such as a playing video, is left out when the rest matches almost exactly. The same rule tells a stopped page with a video from a lost view.
+- Two blank views look the same whether the page moved or ended. `across_blank` returns `Push::Blank` and keeps the steps aside; they are added only once more of the page appears, so a blank end adds nothing. By hand there is no known step, so the smallest offset that fits is used. A blank page is given 40 steps (`MAX_BLANK_STEPS`) before it counts as the end.
 - Strips that do not move are fixed: a side bar appears once, in the first frame, and is then filled with its commonest colour. Headers and footers that stay put appear once. A row that has only just come into view is not evidence that its strip is fixed.
 - The edge and rounded corners of a captured window are rewritten from the inside of later frames, or they would repeat down the picture.
 - The result stops at 30,000 pixels (`MAX_LENGTH`).
