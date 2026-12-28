@@ -42,7 +42,26 @@ fn too_fast_after(outcome: Push, by_hand: bool, was: bool) -> bool {
     match outcome {
         Push::Grew | Push::Placed => false,
         Push::Lost => by_hand,
-        Push::Still | Push::Capped => was,
+        Push::Still | Push::Blank | Push::Capped => was,
+    }
+}
+
+const READ_ATTEMPTS: u8 = 4;
+
+#[derive(Debug, PartialEq, Eq)]
+enum FailedRead {
+    Retry,
+    Save,
+    Report,
+}
+
+fn after_failed_read(failures: u8, joined: bool) -> FailedRead {
+    if failures < READ_ATTEMPTS {
+        FailedRead::Retry
+    } else if joined {
+        FailedRead::Save
+    } else {
+        FailedRead::Report
     }
 }
 
@@ -85,8 +104,22 @@ struct AutoScroll {
     scale: f64,
     reason: Option<&'static str>,
     still_steps: u8,
-    moved: bool,
+    blank_steps: u8,
+    lost_reads: u8,
+    steps: Vec<i64>,
 }
+
+const END_AFTER: u8 = 5;
+const MAX_BLANK_STEPS: u8 = 40;
+const LOST_READS: u8 = 8;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    Scroll,
+    Wait,
+    End,
+}
+
 impl AutoScroll {
     fn new(center: (i32, i32), allowed: bool, scale: f64) -> Self {
         Self {
@@ -94,7 +127,9 @@ impl AutoScroll {
             scale: usable_scale(scale),
             reason: (!allowed).then_some(NO_ACCESSIBILITY),
             still_steps: 0,
-            moved: false,
+            blank_steps: 0,
+            lost_reads: 0,
+            steps: vec![],
         }
     }
     fn observe_pointer(&mut self, pointer: Option<(i32, i32)>) {
@@ -109,24 +144,54 @@ impl AutoScroll {
             self.reason = Some(MOUSE_MOVED);
         }
     }
-    fn at_end(&mut self, unchanged: bool, has_scrolled: bool) -> bool {
+    fn after(&mut self, outcome: Push, offset: i64, has_scrolled: bool) -> Turn {
+        if self.reason == Some(NOT_JOINED) && matches!(outcome, Push::Grew | Push::Placed) {
+            self.reason = Some(BY_HAND);
+        }
         if self.reason.is_some() {
-            return false;
+            return Turn::Wait;
         }
-        self.moved |= !unchanged;
-        self.still_steps = if unchanged { self.still_steps + 1 } else { 0 };
-        if self.still_steps < 5 {
-            return false;
+        match outcome {
+            Push::Grew | Push::Placed => {
+                self.still_steps = 0;
+                self.blank_steps = 0;
+                self.lost_reads = 0;
+                self.steps.push(offset.abs());
+                Turn::Scroll
+            }
+            Push::Lost => {
+                self.lost_reads += 1;
+                if self.lost_reads >= LOST_READS {
+                    self.reason = Some(NOT_JOINED);
+                }
+                Turn::Wait
+            }
+            Push::Blank if self.blank_steps < MAX_BLANK_STEPS => {
+                self.blank_steps += 1;
+                self.still_steps = 0;
+                Turn::Scroll
+            }
+            Push::Still | Push::Blank => {
+                self.still_steps += 1;
+                self.lost_reads = 0;
+                if self.still_steps < END_AFTER {
+                    Turn::Scroll
+                } else if has_scrolled {
+                    Turn::End
+                } else {
+                    self.reason = Some(DID_NOT_SCROLL);
+                    Turn::Wait
+                }
+            }
+            Push::Capped => Turn::Wait,
         }
-        if !has_scrolled {
-            self.reason = Some(if self.moved {
-                NOT_JOINED
-            } else {
-                DID_NOT_SCROLL
-            });
-            return false;
-        }
-        true
+    }
+    fn usual_step(&self) -> Option<i64> {
+        let times = |step: i64| self.steps.iter().filter(|each| **each == step).count();
+        self.steps
+            .iter()
+            .copied()
+            .max_by_key(|&step| (times(step), step))
     }
     fn wheel(&self, axis: Option<Axis>, reverse: Option<bool>, amount: i32) -> rdev::EventType {
         let amount = i64::from(amount.max(1));
@@ -225,6 +290,11 @@ pub fn cancel_running(app: &AppHandle) {
         return;
     };
     cancel(state_lock(&state).as_deref());
+}
+fn finish_control(control: &Control) {
+    let _ = control
+        .end
+        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
 }
 fn cancel(control: Option<&Control>) {
     if let Some(c) = control {
@@ -379,7 +449,9 @@ pub fn start(
                         restart_stitch(source.as_mut(), synchronous.as_mut())?;
                     (restarted, use_buffered)
                 };
-                let mut wheel_pending = false;
+                let mut turn = Turn::Scroll;
+                let mut scrolled = false;
+                let mut failures = 0;
                 while control.end.load(Ordering::SeqCst) == 0 {
                     std::thread::sleep(read_interval(auto.reason.is_some()));
                     if !scroll_bar::is_open(&handle) {
@@ -392,8 +464,8 @@ pub fn start(
                     if stitch.capped {
                         continue;
                     }
-                    let frame = if use_buffered {
-                        source.grab()?
+                    let read = if use_buffered {
+                        source.grab()
                     } else if overlaps {
                         grab_clean(
                             source.as_mut(),
@@ -401,15 +473,35 @@ pub fn start(
                             true,
                             || hide_bar(&handle),
                             || restore_bar(&handle),
-                        )?
+                        )
                     } else {
-                        synchronous.grab()?
+                        synchronous.grab()
                     };
+                    let frame = match read {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            failures += 1;
+                            match after_failed_read(failures, stitch.axis.is_some()) {
+                                FailedRead::Retry => continue,
+                                FailedRead::Report => return Err(error),
+                                FailedRead::Save => {
+                                    eprintln!(
+                                        "Grab-it: saving the scrolling capture so far: {error}"
+                                    );
+                                    finish_control(&control);
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    failures = 0;
                     let old_reason = auto.reason;
                     let old_too_fast = too_fast;
                     auto.observe_pointer(frame.pointer);
-                    let hint = wheel_pending.then(|| {
-                        let step = i64::from(step_pixels(rect.width, rect.height, stitch.axis));
+                    let hint = (scrolled && auto.reason.is_none()).then(|| {
+                        let step = auto.usual_step().unwrap_or_else(|| {
+                            i64::from(step_pixels(rect.width, rect.height, stitch.axis))
+                        });
                         if stitch.reverse == Some(true) {
                             -step
                         } else {
@@ -417,21 +509,21 @@ pub fn start(
                         }
                     });
                     let outcome = stitch.push_with_hint(frame.image, hint);
-                    let unchanged = outcome == Push::Still;
                     let changed = outcome == Push::Grew;
-                    too_fast = too_fast_after(outcome, auto.reason.is_some(), too_fast);
-                    if wheel_pending && auto.at_end(unchanged, stitch.axis.is_some()) {
-                        let _ =
-                            control
-                                .end
-                                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+                    if scrolled || auto.reason.is_some() {
+                        turn = auto.after(outcome, stitch.offset, stitch.axis.is_some());
+                    }
+                    let warns = auto.reason.is_some_and(|reason| reason != NOT_JOINED);
+                    too_fast = too_fast_after(outcome, warns, too_fast);
+                    if turn == Turn::End {
+                        finish_control(&control);
                         break;
                     }
-                    wheel_pending = false;
                     if changed || old_reason != auto.reason || old_too_fast != too_fast {
                         scroll_bar::update(&handle, state(&stitch, &auto, too_fast, false));
                     }
-                    if auto.reason.is_none()
+                    if turn == Turn::Scroll
+                        && auto.reason.is_none()
                         && !stitch.capped
                         && control.end.load(Ordering::SeqCst) == 0
                     {
@@ -440,7 +532,7 @@ pub fn start(
                             monitor.scale_factor,
                         );
                         if post_wheel(&auto.wheel(stitch.axis, stitch.reverse, step)).is_ok() {
-                            wheel_pending = true;
+                            scrolled = true;
                         } else {
                             auto.reason = Some(CANNOT_SCROLL);
                             scroll_bar::update(&handle, state(&stitch, &auto, too_fast, false));
@@ -897,13 +989,60 @@ mod tests {
     fn content_that_moved_but_never_lined_up_is_not_called_unscrolled() {
         let mut auto = AutoScroll::new((0, 0), true, 1.0);
         for _ in 0..3 {
-            assert!(!auto.at_end(false, false));
+            assert_eq!(auto.after(Push::Lost, 0, false), Turn::Wait);
+            assert!(auto.reason.is_none());
         }
-        for _ in 0..4 {
-            assert!(!auto.at_end(true, false));
+        for _ in 3..LOST_READS {
+            assert_eq!(auto.after(Push::Lost, 0, false), Turn::Wait);
         }
-        assert!(!auto.at_end(true, false));
         assert_eq!(auto.reason, Some(NOT_JOINED));
+        assert_eq!(auto.after(Push::Lost, 0, true), Turn::Wait);
+        assert_eq!(auto.reason, Some(NOT_JOINED));
+        assert_eq!(auto.after(Push::Grew, 30, true), Turn::Wait);
+        assert_eq!(auto.reason, Some(BY_HAND));
+    }
+    #[test]
+    fn a_view_that_joins_after_a_few_reads_scrolls_on() {
+        let mut auto = AutoScroll::new((0, 0), true, 1.0);
+        for _ in 0..3 {
+            for _ in 1..LOST_READS {
+                assert_eq!(auto.after(Push::Lost, 0, true), Turn::Wait);
+            }
+            assert_eq!(auto.after(Push::Grew, 300, true), Turn::Scroll);
+        }
+        assert!(auto.reason.is_none());
+    }
+    #[test]
+    fn a_long_blank_stretch_is_crossed_but_a_blank_end_still_ends() {
+        let mut auto = AutoScroll::new((0, 0), true, 1.0);
+        for _ in 0..MAX_BLANK_STEPS {
+            assert_eq!(auto.after(Push::Blank, 0, true), Turn::Scroll);
+        }
+        for _ in 1..END_AFTER {
+            assert_eq!(auto.after(Push::Blank, 0, true), Turn::Scroll);
+        }
+        assert_eq!(auto.after(Push::Blank, 0, true), Turn::End);
+    }
+    #[test]
+    fn the_usual_step_is_the_one_seen_most() {
+        let mut auto = AutoScroll::new((0, 0), true, 1.0);
+        assert_eq!(auto.usual_step(), None);
+        for step in [180, 300, 300, -300, 420] {
+            auto.after(Push::Grew, step, true);
+        }
+        assert_eq!(auto.usual_step(), Some(300));
+    }
+    #[test]
+    fn a_screen_that_cannot_be_read_any_more_saves_what_was_joined() {
+        for joined in [false, true] {
+            assert_eq!(after_failed_read(1, joined), FailedRead::Retry);
+            assert_eq!(
+                after_failed_read(READ_ATTEMPTS - 1, joined),
+                FailedRead::Retry
+            );
+        }
+        assert_eq!(after_failed_read(READ_ATTEMPTS, true), FailedRead::Save);
+        assert_eq!(after_failed_read(READ_ATTEMPTS, false), FailedRead::Report);
     }
 
     #[test]
@@ -916,7 +1055,7 @@ mod tests {
         assert!(auto.reason.is_some());
         auto.observe_pointer(Some((100, 100)));
         for _ in 0..10 {
-            assert!(!auto.at_end(true, true));
+            assert_ne!(auto.after(Push::Still, 0, true), Turn::End);
         }
         assert!(auto.reason.is_some());
     }
@@ -995,16 +1134,16 @@ mod tests {
     fn end_requires_five_consecutive_unchanged_wheel_steps() {
         let mut auto = AutoScroll::new((0, 0), true, 1.0);
         for _ in 0..4 {
-            assert!(!auto.at_end(true, true));
+            assert_ne!(auto.after(Push::Still, 0, true), Turn::End);
         }
-        assert!(!auto.at_end(false, true));
+        assert_eq!(auto.after(Push::Grew, 30, true), Turn::Scroll);
         for _ in 0..4 {
-            assert!(!auto.at_end(true, true));
+            assert_ne!(auto.after(Push::Still, 0, true), Turn::End);
         }
-        assert!(auto.at_end(true, true));
+        assert_eq!(auto.after(Push::Still, 0, true), Turn::End);
         let mut refused = AutoScroll::new((0, 0), false, 1.0);
         for _ in 0..10 {
-            assert!(!refused.at_end(true, true));
+            assert_eq!(refused.after(Push::Still, 0, true), Turn::Wait);
         }
     }
     #[test]
@@ -1014,15 +1153,15 @@ mod tests {
         let mut stitch = Stitcher::new(first.clone());
         for _ in 0..4 {
             assert!(!stitch.push(first.clone()));
-            assert!(!auto.at_end(true, stitch.axis.is_some()));
+            assert_ne!(auto.after(Push::Still, 0, stitch.axis.is_some()), Turn::End);
             assert!(auto.reason.is_none());
         }
-        assert!(!auto.at_end(true, stitch.axis.is_some()));
+        assert_ne!(auto.after(Push::Still, 0, stitch.axis.is_some()), Turn::End);
         assert_eq!(auto.reason, Some(DID_NOT_SCROLL));
         assert_eq!(stitch.image, first);
         assert!(stitch.push(frame(Axis::Horizontal, 20, false)));
         for _ in 0..10 {
-            assert!(!auto.at_end(true, stitch.axis.is_some()));
+            assert_ne!(auto.after(Push::Still, 0, stitch.axis.is_some()), Turn::End);
         }
     }
     #[test]

@@ -27,18 +27,37 @@ fn err(context: &str, error: impl std::fmt::Display) -> String {
     format!("{context}: {error}")
 }
 
-fn monitor_info(index: usize, monitor: &Monitor) -> Result<MonitorInfo, String> {
+fn monitor_rect(monitor: &Monitor, scale_factor: f64) -> Result<Rect, String> {
+    #[cfg(target_os = "linux")]
+    if scale_factor != 1.0
+        && let Some(rect) = monitor.id().ok().and_then(crate::x11_shm::output_rect)
+    {
+        return Ok(rect);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = scale_factor;
     let read = |e: xcap::XCapError| err("could not read a monitor", e);
+    Ok(Rect {
+        x: monitor.x().map_err(read)?,
+        y: monitor.y().map_err(read)?,
+        width: monitor.width().map_err(read)?,
+        height: monitor.height().map_err(read)?,
+    })
+}
+
+fn monitor_info(index: usize, monitor: &Monitor) -> Result<MonitorInfo, String> {
+    let scale_factor = monitor.scale_factor().map(f64::from).unwrap_or(1.0);
+    let rect = monitor_rect(monitor, scale_factor)?;
     Ok(MonitorInfo {
         index,
         name: monitor
             .name()
             .unwrap_or_else(|_| format!("Monitor {}", index + 1)),
-        x: monitor.x().map_err(read)?,
-        y: monitor.y().map_err(read)?,
-        width: monitor.width().map_err(read)?,
-        height: monitor.height().map_err(read)?,
-        scale_factor: monitor.scale_factor().map(f64::from).unwrap_or(1.0),
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        scale_factor,
         is_primary: monitor.is_primary().unwrap_or(false),
     })
 }
@@ -238,12 +257,40 @@ pub fn capture_window(id: u32) -> Result<RgbaImage, String> {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    if !using_e2e_fixture()
+        && let Some(windows) = native::Windows::open()
+        && let Ok(image) = windows.image(id)
+    {
+        return Ok(image);
+    }
     let windows = Window::all().map_err(|e| err("could not list windows", e))?;
     let window = windows
         .into_iter()
         .find(|window| window.id().ok() == Some(id))
         .ok_or_else(|| "the window was closed".to_string())?;
-    window_image(&window, "could not capture the window")
+    let image = window_image(&window, "could not capture the window")?;
+    #[cfg(target_os = "windows")]
+    if let Some((whole, frame)) = native::bounds(id) {
+        return Ok(only_the_frame(image, whole, frame));
+    }
+    Ok(image)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn only_the_frame(image: RgbaImage, whole: Rect, frame: Rect) -> RgbaImage {
+    let scale = |pixels: u32, size: u32| f64::from(pixels) / f64::from(size.max(1));
+    let (sx, sy) = (
+        scale(image.width(), whole.width),
+        scale(image.height(), whole.height),
+    );
+    let part = Rect {
+        x: (f64::from(frame.x - whole.x) * sx).round() as i32,
+        y: (f64::from(frame.y - whole.y) * sy).round() as i32,
+        width: (f64::from(frame.width) * sx).round() as u32,
+        height: (f64::from(frame.height) * sy).round() as u32,
+    };
+    crate::capture::crop(&image, part).unwrap_or(image)
 }
 
 #[cfg(any(feature = "e2e", test))]
@@ -381,35 +428,14 @@ pub fn hit_test(x: f64, y: f64) -> Hit {
         let Ok(all) = Window::all() else {
             return Hit::Nothing;
         };
-        let mut windows: Vec<(i32, HitWindow)> = all
-            .iter()
-            .filter(|window| !window.is_minimized().unwrap_or(false))
-            .filter_map(|window| {
-                let width = window.width().ok()?;
-                let height = window.height().ok()?;
-                if width == 0 || height == 0 {
-                    return None;
-                }
-                let hit = HitWindow {
-                    own: window.pid().ok() == Some(own_pid),
-                    popup: false,
-                    info: WindowInfo {
-                        id: window.id().ok()?,
-                        app_name: window.app_name().unwrap_or_default(),
-                        title: window.title().unwrap_or_default(),
-                        rect: Rect {
-                            x: window.x().ok()?,
-                            y: window.y().ok()?,
-                            width,
-                            height,
-                        },
-                    },
-                };
-                Some((window.z().unwrap_or(0), hit))
+        let windows: Vec<HitWindow> = shown_windows(&all)
+            .into_iter()
+            .map(|(pid, info)| HitWindow {
+                own: pid == Some(own_pid),
+                popup: false,
+                info,
             })
             .collect();
-        windows.sort_by_key(|(z, _)| std::cmp::Reverse(*z));
-        let windows: Vec<HitWindow> = windows.into_iter().map(|(_, hit)| hit).collect();
         classify(&windows, x, y)
     }
 }
@@ -417,13 +443,60 @@ pub fn hit_test(x: f64, y: f64) -> Hit {
 #[cfg(target_os = "windows")]
 mod native {
     use windows::Win32::{
-        Foundation::POINT,
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
         UI::WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, GetWindowThreadProcessId, WindowFromPoint,
+            GA_ROOT, GetAncestor, GetWindowRect, GetWindowThreadProcessId, WindowFromPoint,
         },
     };
 
     use super::{Hit, shell_of_class};
+    use crate::capture::Rect;
+
+    pub struct Windows;
+
+    impl Windows {
+        pub fn open() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn shown(&self, _id: u32) -> bool {
+            true
+        }
+
+        pub fn rect(&self, id: u32) -> Option<Rect> {
+            bounds(id).map(|(_, frame)| frame)
+        }
+    }
+
+    pub fn bounds(id: u32) -> Option<(Rect, Rect)> {
+        let window = HWND(id as i32 as isize as *mut std::ffi::c_void);
+        let mut whole = RECT::default();
+        unsafe { GetWindowRect(window, &raw mut whole) }.ok()?;
+        let mut frame = RECT::default();
+        let read = unsafe {
+            DwmGetWindowAttribute(
+                window,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&raw mut frame).cast(),
+                size_of::<RECT>() as u32,
+            )
+        };
+        let whole = rect_of(whole)?;
+        let frame = read.ok().and_then(|()| rect_of(frame)).unwrap_or(whole);
+        Some((whole, frame))
+    }
+
+    fn rect_of(rect: RECT) -> Option<Rect> {
+        let width = u32::try_from(rect.right - rect.left).ok()?;
+        let height = u32::try_from(rect.bottom - rect.top).ok()?;
+        (width > 0 && height > 0).then_some(Rect {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+        })
+    }
 
     pub fn popup_at(x: f64, y: f64, own_pid: u32) -> Option<Hit> {
         let point = POINT {
@@ -461,6 +534,7 @@ mod native {
     };
 
     use super::Hit;
+    pub use crate::x11_windows::Windows;
 
     pub fn popup_at(_x: f64, _y: f64, own_pid: u32) -> Option<Hit> {
         let (conn, screen) = x11rb::connect(None).ok()?;
@@ -537,32 +611,50 @@ pub fn desktop() -> Desktop {
 
 #[cfg(not(target_os = "macos"))]
 fn windows_from(all: &[Window], own_pid: u32) -> Vec<WindowInfo> {
-    let mut windows: Vec<(i32, WindowInfo)> = all
+    shown_windows(all)
+        .into_iter()
+        .filter(|(pid, _)| *pid != Some(own_pid))
+        .map(|(_, info)| info)
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shown_windows(all: &[Window]) -> Vec<(Option<u32>, WindowInfo)> {
+    let native = native::Windows::open();
+    let mut windows: Vec<(i32, Option<u32>, WindowInfo)> = all
         .iter()
         .filter(|window| !window.is_minimized().unwrap_or(false))
-        .filter(|window| window.pid().ok() != Some(own_pid))
         .filter_map(|window| {
-            let width = window.width().ok()?;
-            let height = window.height().ok()?;
-            if width == 0 || height == 0 {
+            let id = window.id().ok()?;
+            if native.as_ref().is_some_and(|native| !native.shown(id)) {
+                return None;
+            }
+            let rect = match native.as_ref().and_then(|native| native.rect(id)) {
+                Some(rect) => rect,
+                None => Rect {
+                    x: window.x().ok()?,
+                    y: window.y().ok()?,
+                    width: window.width().ok()?,
+                    height: window.height().ok()?,
+                },
+            };
+            if rect.width == 0 || rect.height == 0 {
                 return None;
             }
             let info = WindowInfo {
-                id: window.id().ok()?,
+                id,
                 app_name: window.app_name().unwrap_or_default(),
                 title: window.title().unwrap_or_default(),
-                rect: Rect {
-                    x: window.x().ok()?,
-                    y: window.y().ok()?,
-                    width,
-                    height,
-                },
+                rect,
             };
-            Some((window.z().unwrap_or(0), info))
+            Some((window.z().unwrap_or(0), window.pid().ok(), info))
         })
         .collect();
-    windows.sort_by_key(|(z, _)| std::cmp::Reverse(*z));
-    windows.into_iter().map(|(_, info)| info).collect()
+    windows.sort_by_key(|(z, _, _)| std::cmp::Reverse(*z));
+    windows
+        .into_iter()
+        .map(|(_, pid, info)| (pid, info))
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -807,6 +899,32 @@ mod tests {
         assert_eq!(resized.get_pixel(7, 5), &image::Rgba([10, 20, 30, 255]));
         assert!(fixture::load(&path, 0, 6).is_err());
         assert!(fixture::load(&dir.path().join("missing.png"), 8, 6).is_err());
+    }
+
+    #[test]
+    fn the_invisible_border_is_cut_off_a_window_image() {
+        let whole = Rect {
+            x: 93,
+            y: 100,
+            width: 214,
+            height: 107,
+        };
+        let frame = Rect {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 100,
+        };
+        let mut image = RgbaImage::from_pixel(214, 107, image::Rgba([0, 0, 0, 255]));
+        image.put_pixel(7, 0, image::Rgba([9, 9, 9, 255]));
+        let cut = only_the_frame(image, whole, frame);
+        assert_eq!(cut.dimensions(), (200, 100));
+        assert_eq!(cut.get_pixel(0, 0).0, [9, 9, 9, 255]);
+
+        let twice = only_the_frame(RgbaImage::new(428, 214), whole, frame);
+        assert_eq!(twice.dimensions(), (400, 200));
+        let exact = only_the_frame(RgbaImage::new(200, 100), frame, frame);
+        assert_eq!(exact.dimensions(), (200, 100));
     }
 
     fn window(id: u32, x: i32, y: i32, width: u32, height: u32) -> WindowInfo {

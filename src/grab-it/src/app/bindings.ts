@@ -96,6 +96,7 @@ export const commands = {
 	overlayChoose: (choice: Choice_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_choose", { choice }, options),
 	overlayHold: (held: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_hold", { held }, options),
 	overlayHeldElsewhere: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("overlay_held_elsewhere", undefined, options),
+	overlayConfirmElsewhere: (options?: InvokeOptions) => __TAURI_INVOKE<null>("overlay_confirm_elsewhere", undefined, options),
 	overlayCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_cancel", undefined, options),
 	overlayScrollDocs: (options?: InvokeOptions) => __TAURI_INVOKE<void>("overlay_scroll_docs", undefined, options),
 	editorInfo: (options?: InvokeOptions) => __TAURI_INVOKE<EditorInfo_Serialize>("editor_info", undefined, options),
@@ -1325,6 +1326,7 @@ export type MockCommandHandlers = {
     overlayChoose: (args: { choice: Choice_Deserialize }) => null | Promise<null>,
     overlayHold: (args: { held: boolean }) => null | Promise<null>,
     overlayHeldElsewhere: () => boolean | Promise<boolean>,
+    overlayConfirmElsewhere: () => null | Promise<null>,
     overlayCancel: () => void | Promise<void>,
     overlayScrollDocs: () => void | Promise<void>,
     editorInfo: () => EditorInfo_Serialize | Promise<EditorInfo_Serialize>,
@@ -1524,6 +1526,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "overlay_choose": return mockCommandHandler(mockHandlers.overlayChoose, "overlay_choose", args);
             case "overlay_hold": return mockCommandHandler(mockHandlers.overlayHold, "overlay_hold", args);
             case "overlay_held_elsewhere": return mockCommandHandler(mockHandlers.overlayHeldElsewhere, "overlay_held_elsewhere", args);
+            case "overlay_confirm_elsewhere": return mockCommandHandler(mockHandlers.overlayConfirmElsewhere, "overlay_confirm_elsewhere", args);
             case "overlay_cancel": return mockCommandHandler(mockHandlers.overlayCancel, "overlay_cancel", args);
             case "overlay_scroll_docs": return mockCommandHandler(mockHandlers.overlayScrollDocs, "overlay_scroll_docs", args);
             case "editor_info": return mockCommandHandler(mockHandlers.editorInfo, "editor_info", args);

@@ -72,6 +72,8 @@ mod webcam;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11_shm;
+#[cfg(target_os = "linux")]
+mod x11_windows;
 mod zoom;
 
 #[cfg(test)]
@@ -460,6 +462,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             overlay::overlay_choose,
             overlay::overlay_hold,
             overlay::overlay_held_elsewhere,
+            overlay::overlay_confirm_elsewhere,
             overlay::overlay_cancel,
             overlay::overlay_scroll_docs,
             editor::editor_info,
