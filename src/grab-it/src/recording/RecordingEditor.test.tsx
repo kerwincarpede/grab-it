@@ -2398,7 +2398,12 @@ describe("RecordingEditor", () => {
       await user.dblClick(screen.getByText("Audio 1"));
       const field = screen.getByRole("textbox", { name: "Rename Audio 1" });
       await user.clear(field);
-      await user.type(field, "Voice{Enter}");
+      await user.type(field, "Voice");
+      fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+      fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+      expect(field).toHaveValue("Voice");
+      expect(field).toBeInTheDocument();
+      await user.keyboard("{Enter}");
       await waitFor(() => expect(savedTracks(backend)[1].name).toBe("Voice"));
       expect(savedTracks(backend)[1].locked).toBe(true);
 
@@ -3481,6 +3486,21 @@ describe("RecordingEditor", () => {
       expect(screen.queryByRole("textbox", { name: "Caption text" })).not.toBeInTheDocument();
       await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ ...HELLO, text: "Hello there" }]));
       expect(saved(backend)).toHaveLength(1);
+    });
+
+    it("keeps the caption draft while a word is still being composed", async () => {
+      const backend = mockBackend({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [HELLO] } });
+      render(<RecordingEditor />);
+      await loadVideo();
+      act(() => screen.getByTestId("caption-cue").focus());
+      const field = screen.getByRole("textbox", { name: "Caption text" });
+      fireEvent.change(field, { target: { value: "日本" } });
+      fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+      fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+      expect(field).toHaveValue("日本");
+      expect(saved(backend)).toEqual([]);
+      fireEvent.keyDown(field, { key: "Enter" });
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ ...HELLO, text: "日本" }]));
     });
 
     it("saves a caption still being typed before the window closes", async () => {

@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { isComposing } from "../app/composing";
 import { chooseExportFile } from "../app/exportDialog";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import "./library.css";
@@ -439,6 +440,7 @@ function SearchField({ text, searchRef, onText, onSubmit }: SearchFieldProps) {
         value={text}
         onChange={(event) => onText(event.target.value)}
         onKeyDown={(event) => {
+          if (isComposing(event.nativeEvent)) return;
           if (event.key === "Enter") onSubmit();
           if (event.key === "Escape" && text) {
             event.stopPropagation();

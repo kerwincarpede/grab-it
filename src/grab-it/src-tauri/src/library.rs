@@ -22,6 +22,7 @@ use crate::{
     media::is_month_folder,
     ocr::OcrLine,
     record::RECORDINGS_DIR,
+    unspaced::split_for_search,
     windows,
 };
 
@@ -42,6 +43,23 @@ macro_rules! fts_v3_row {
                    s.notes, coalesce(s.app, ''), coalesce(s.window_title, ''),
                    coalesce(s.ai_description, ''),
                    coalesce((SELECT group_concat(a.tag, ' ') FROM shot_ai_tags a WHERE a.shot_id = s.id), '')
+            FROM shots s WHERE s.id = ",
+            $id,
+            ";"
+        )
+    };
+}
+
+macro_rules! fts_split_row {
+    ($id:literal) => {
+        concat!(
+            "INSERT INTO shots_fts (rowid, ocr_text, tags, notes, app, window_title, ai_description, ai_tags)
+            SELECT s.id, split_for_search(coalesce(s.ocr_text, '')),
+                   split_for_search(coalesce((SELECT group_concat(t.tag, ' ') FROM shot_tags t WHERE t.shot_id = s.id), '')),
+                   split_for_search(s.notes), split_for_search(coalesce(s.app, '')),
+                   split_for_search(coalesce(s.window_title, '')),
+                   split_for_search(coalesce(s.ai_description, '')),
+                   split_for_search(coalesce((SELECT group_concat(a.tag, ' ') FROM shot_ai_tags a WHERE a.shot_id = s.id), ''))
             FROM shots s WHERE s.id = ",
             $id,
             ";"
@@ -179,6 +197,40 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     "ALTER TABLE shots ADD COLUMN ocr_words TEXT;",
     "ALTER TABLE shots ADD COLUMN missing INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE shots ADD COLUMN modified_at INTEGER;",
+    concat!(
+        "DROP TRIGGER IF EXISTS shots_fts_insert;
+        DROP TRIGGER IF EXISTS shots_fts_update;
+        DROP TRIGGER IF EXISTS shot_tags_fts_insert;
+        DROP TRIGGER IF EXISTS shot_tags_fts_delete;
+        DROP TRIGGER IF EXISTS shot_ai_tags_fts_insert;
+        DROP TRIGGER IF EXISTS shot_ai_tags_fts_delete;
+        CREATE TRIGGER shots_fts_insert AFTER INSERT ON shots BEGIN ",
+        fts_split_row!("new.id"),
+        " END;
+        CREATE TRIGGER shots_fts_update
+        AFTER UPDATE OF ocr_text, notes, app, window_title, ai_description ON shots BEGIN
+            DELETE FROM shots_fts WHERE rowid = old.id; ",
+        fts_split_row!("new.id"),
+        " END;
+        CREATE TRIGGER shot_tags_fts_insert AFTER INSERT ON shot_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = new.shot_id; ",
+        fts_split_row!("new.shot_id"),
+        " END;
+        CREATE TRIGGER shot_tags_fts_delete AFTER DELETE ON shot_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = old.shot_id; ",
+        fts_split_row!("old.shot_id"),
+        " END;
+        CREATE TRIGGER shot_ai_tags_fts_insert AFTER INSERT ON shot_ai_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = new.shot_id; ",
+        fts_split_row!("new.shot_id"),
+        " END;
+        CREATE TRIGGER shot_ai_tags_fts_delete AFTER DELETE ON shot_ai_tags BEGIN
+            DELETE FROM shots_fts WHERE rowid = old.shot_id; ",
+        fts_split_row!("old.shot_id"),
+        " END;
+        DELETE FROM shots_fts; ",
+        fts_split_row!("s.id")
+    ),
 ];
 
 #[cfg(test)]
@@ -414,6 +466,14 @@ impl Library {
             1,
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
             |context| Ok(context.get::<String>(0)?.to_lowercase()),
+        )?;
+        conn.create_scalar_function(
+            "split_for_search",
+            1,
+            FunctionFlags::SQLITE_UTF8
+                | FunctionFlags::SQLITE_DETERMINISTIC
+                | FunctionFlags::SQLITE_INNOCUOUS,
+            |context| Ok(split_for_search(&context.get::<String>(0)?)),
         )?;
         let mut library = Self { conn };
         library.migrate()?;

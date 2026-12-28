@@ -7,6 +7,7 @@ These apply to `src/grab-it/src/`: React, strict TypeScript and Vite.
 - Every window is a route in `routes.ts` with its own folder (`library/`, `editor/`, `pin/`) that holds its component, `api.ts`, CSS and tests.
 - `src/app/` holds what more than one window shares. Move code there only when a second window needs it.
 - Put pure logic (geometry, history, parsing) in its own `.ts` module with its own tests, apart from the component.
+- A text field that acts on `Enter` or `Escape` first returns if `isComposing` (`src/app/composing.ts`), because those keys also accept or cancel a Japanese or Chinese word that is still being typed. WebKit sends that key after the composition has ended, so `event.isComposing` alone misses it on macOS and Linux.
 
 ## Talking to Rust
 

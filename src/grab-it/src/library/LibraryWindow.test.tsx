@@ -427,6 +427,8 @@ async function optionsLoaded(backend: Backend) {
 const shownTiles = () =>
   [...document.querySelectorAll<HTMLElement>(".tile-main")].map((item) => item.getAttribute("aria-label"));
 
+const COMPOSING = [{ isComposing: true, keyCode: 229 }, { keyCode: 229 }];
+
 describe("LibraryWindow", () => {
   it("lists captures newest first under the day they were taken, with their tags and thumbnails", async () => {
     mockBackend([
@@ -474,6 +476,8 @@ describe("LibraryWindow", () => {
     const input = within(details).getByLabelText("Tags");
     await user.type(input, " bug, , design {Enter}BUG{Enter}");
     await user.type(input, "ui");
+    COMPOSING.forEach((composing) => fireEvent.keyDown(input, { key: "Enter", ...composing }));
+    expect(input).toHaveValue("ui");
     fireEvent.blur(input);
     await waitFor(() => expect(callsTo(backend, "library_set_tags")).toHaveLength(4));
     expect(input).toHaveValue("");
@@ -1708,7 +1712,15 @@ describe("LibraryWindow right-click menu", () => {
     expect(field).toHaveValue("Grab-it 1");
     expect(within(menu).getByText(".png")).toBeInTheDocument();
     await user.clear(field);
-    await user.type(field, "Login bug/x{Backspace}{Backspace}{Enter}");
+    await user.type(field, "Login bug/x{Backspace}{Backspace}");
+    for (const composing of COMPOSING) {
+      fireEvent.keyDown(field, { key: "Enter", ...composing });
+      fireEvent.keyDown(field, { key: "Escape", ...composing });
+    }
+    expect(field).toHaveValue("Login bug");
+    expect(field).toBeInTheDocument();
+    expect(callsTo(backend, "library_rename")).toEqual([]);
+    await user.keyboard("{Enter}");
 
     await waitFor(() =>
       expect(callsTo(backend, "library_rename")[0].payload).toEqual({ id: 1, name: "Login bug" }),
@@ -1815,7 +1827,10 @@ describe("LibraryWindow right-click menu", () => {
 
     const field = within(submenu).getByRole("textbox", { name: "New tag" });
     expect(field).toHaveFocus();
-    await user.type(field, "Release, ui{Enter}");
+    await user.type(field, "Release, ui");
+    COMPOSING.forEach((composing) => fireEvent.keyDown(field, { key: "Enter", ...composing }));
+    expect(field).toBeInTheDocument();
+    await user.keyboard("{Enter}");
 
     await waitFor(() =>
       expect(callsTo(backend, "library_set_tags")[0].payload).toEqual({ id: 1, tags: ["bug", "Release", "ui"] }),

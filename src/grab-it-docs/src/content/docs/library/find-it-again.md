@@ -26,6 +26,7 @@ Each result says where it matched, with the matching words highlighted, such as 
 
 - **Every word must match**, somewhere in the capture. `stripe error` finds captures that have both.
 - **Each word matches the start of a word.** `inv 2026` finds a receipt that says "Invoice 2026-03"; `voice` doesn't.
+- In Chinese, Japanese, Thai and other scripts written without spaces, what you type is found anywhere in a sentence.
 - Case doesn't matter, and punctuation in what you type is ignored. A "word" with no letters or digits, like `-`, is dropped.
 
 ## QR codes and barcodes

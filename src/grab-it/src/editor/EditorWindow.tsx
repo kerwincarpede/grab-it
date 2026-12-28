@@ -3,6 +3,7 @@ import type Konva from "konva";
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect as KonvaRect, Stage, Transformer } from "react-konva";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isComposing } from "../app/composing";
 import { chooseExportFile } from "../app/exportDialog";
 import "./editor.css";
 import { getEditorPreferences, MAX_BACKDROP_PRESETS, MAX_FAVORITE_COLORS, setBackdropPresets, setFavoriteColors } from "../settings/api";
@@ -2665,6 +2666,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               onChange={(event) => setTextDraft({ ...textDraft, value: event.target.value })}
               onBlur={commitText}
               onKeyDown={(event) => {
+                if (isComposing(event.nativeEvent)) return;
                 if (event.key === "Enter") commitText();
                 if (event.key === "Escape") {
                   committedDraft.current = textDraft;

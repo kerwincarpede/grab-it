@@ -25,7 +25,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
 - The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
-- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`.
+- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`, 9 the index rebuilt for scripts without spaces.
 - When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
@@ -100,6 +100,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Search
 
 - `shots_fts` is an FTS5 table over OCR text, tags, notes, app, window title, AI description and AI tags. Its `rowid` is the shot's id. Triggers on `shots`, `shot_tags` and `shot_ai_tags` rewrite a shot's row whenever an indexed column changes, so a new searchable column needs the table and all the triggers rebuilt in a migration, as migration 3 does.
+- FTS5's `unicode61` makes one word of a whole Chinese, Japanese or Thai sentence. The triggers therefore pass each column through `split_for_search` (`unspaced.rs`), which puts a zero-width space beside every character of such a script, and `fts_query` does the same to what is typed, so `金額` is searched for as the phrase `金 額`. `parse_snippet` takes the zero-width spaces out again. `Library::init` registers the function; a connection without it cannot write to `shots`.
 - `fts_query` quotes each word and matches it as a prefix. Every word must match, and FTS5 syntax typed by the user is searched for as text.
 - Results with words are ordered by rank, others newest first. A result reports the first field that matched, in `FIELDS` order, which must stay the order of the index columns.
 - Snippets mark matches with private-use characters (`HIT_START`, `HIT_END`), which cannot clash with real text.
@@ -133,7 +134,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 `ocr_words` holds the lines as JSON (`ocr::OcrLine`): `[{text, x, y, width, height, words: [{text, x, y, width, height}]}]`. Boxes are axis-aligned, in the pixels of the original PNG and clipped to it. It is `NULL` for recordings, for captures not read and for captures read before migration 6, which are not read again. Codes have no boxes. Search uses `ocr_text` only.
 
-`lines_text` builds the plain text from the boxes: it rejoins split fragments of one baseline, keeps spaced toolbar labels apart, adds a blank line at paragraph gaps and column changes, and restores indentation. Lines without a box are joined with newlines.
+`lines_text` builds the plain text from the boxes: it rejoins split fragments of one baseline, keeps spaced toolbar labels apart, adds a blank line at paragraph gaps and column changes, and restores indentation. An offset is indentation only in code, or in an outline such as YAML or nested bullets whose lines do not share a centre or a right edge (`is_indented`), so a centred dialog is not pasted with spaces in front. Lines without a box are joined with newlines.
 
 ### Vision (macOS)
 
@@ -147,6 +148,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 - `TryCreateFromUserProfileLanguages` gives no engine when none of the user's languages has OCR installed; ocrs reads the image then.
 - The engine reports no confidence, so only single-character lines are dropped, as with ocrs.
+- Its own line text has a space between every word, and it returns each Chinese or Japanese character as a word. `line_text` joins the words itself: `unspaced::runs_on` says which take no space, and a gap as wide as the line is high keeps one.
 
 ### Large images
 
