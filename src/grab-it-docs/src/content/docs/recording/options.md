@@ -65,7 +65,7 @@ The camera button, beside the microphone button, shows your webcam in a bubble o
 - under **Cameras**, each camera by name,
 - or **Off**.
 
-Picking a camera turns the webcam on with it; **Off** turns it off and keeps the camera chosen for next time. A camera chosen before that is no longer connected shows as **Saved camera**, and the bubble uses the default camera instead.
+Picking a camera turns the webcam on with it; **Off** turns it off and keeps the camera chosen for next time. A camera chosen before that is no longer connected shows as **Saved camera**, and the bubble uses the default camera instead. If the camera is unplugged while you record, the bubble says so, and shows it again when you plug it back in.
 
 The names come from a list Grab-it remembers, so opening the toolbar never turns your camera on. The list is updated whenever Settings or the webcam bubble sees your cameras. To update it yourself, say after plugging a camera in, choose **Refresh camera list**: it turns the camera on for a moment to read the names, and may ask for permission to use it.
 

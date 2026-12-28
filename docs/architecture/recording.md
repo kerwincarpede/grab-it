@@ -214,7 +214,7 @@ The bubble is an ordinary window over the recorded area, so it is recorded with 
 - `SHADOW_ROOM` in `webcam.rs` (24 points) and the inset of `.webcam` in `webcam.css` must match. The shadow has to end inside that room, or the window's edge cuts it off. The outlines in `shapes.ts` are drawn for the shares in `proportions`, so change those together too.
 - The blob's outlines must use the same sequence of path commands, or the animation cannot blend them.
 - The video has its own `clip-path` as well as its parent's, because WebView2 can draw a video in a separate layer that the parent's clip does not reach. A mirrored video needs a mirrored clip.
-- The video fades in 150 ms after it starts playing, while the exposure settles. A camera that will not start shows why in the bubble, and the recording goes ahead.
+- The video fades in 150 ms after it starts playing, while the exposure settles. A camera that will not start shows why in the bubble, and the recording goes ahead. One that is unplugged (its track's `ended` event) says so, and is opened again by its own id when the devices change, so the bubble never switches to another camera by itself.
 - `allow_camera` grants the camera, and nothing else, to the `webcam`, `main` and overlay windows. The last two need it to list cameras by name. `enable_media_streams` turns media streams on in WebKitGTK and reloads the page, because the setting is read as a page loads.
 - On Linux, WebKitGTK reads the camera through GStreamer, so its PipeWire or V4L2 plugins must be installed.
 
