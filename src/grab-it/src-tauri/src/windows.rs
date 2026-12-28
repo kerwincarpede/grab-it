@@ -379,6 +379,14 @@ fn show_window(
     })
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn reopen(app: &AppHandle) -> tauri::Result<()> {
+    match app.get_webview_window(MAIN_LABEL) {
+        Some(window) => bring_to_front(&window),
+        None => show_library(app),
+    }
+}
+
 pub fn bring_to_front(window: &WebviewWindow) -> tauri::Result<()> {
     window.unminimize()?;
     window.show()?;

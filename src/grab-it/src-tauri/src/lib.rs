@@ -293,11 +293,8 @@ pub fn run() {
                 code: None, api, ..
             } => api.prevent_exit(),
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } => {
-                if let Err(err) = windows::show_library(app) {
+            RunEvent::Reopen { .. } => {
+                if let Err(err) = windows::reopen(app) {
                     eprintln!("Grab-it: {err}");
                 }
             }

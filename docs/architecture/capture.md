@@ -38,6 +38,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 - A command that returns or takes raw bytes goes in `byte_commands!` in `lib.rs`, outside the generated bindings, and the page calls it with `invoke`. Any other command goes in `specta_builder`; run `npm run bindings` afterwards.
 - A new window label must be added to `src-tauri/capabilities/`, or its page cannot listen for events or be dragged.
 - The single-instance plugin is registered first. `cli::run_command` runs before the app is built, so subcommands never reach it. A second launch passes its arguments to the running copy, and without `--open` it shows the Library.
+- On macOS, opening the app again (`RunEvent::Reopen`) always shows the Grab-it window. macOS counts pins and editors as visible windows, so its `has_visible_windows` says nothing about ours.
 - Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
 
 ## Starting a capture
