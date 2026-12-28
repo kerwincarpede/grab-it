@@ -585,6 +585,38 @@ fn probe_sound(ffmpeg: &Path, encoder: Encoder) -> FfmpegResult<()> {
     result
 }
 
+const HARDWARE_MIN_SIDE: u32 = 256;
+const MIN_BITRATE: u64 = 64_000;
+
+impl Encoder {
+    fn is_software(self) -> bool {
+        [X264.name, OPENH264.name].contains(&self.name)
+    }
+
+    fn for_size(self, size: (u32, u32), software: impl FnOnce() -> Option<Self>) -> Self {
+        if self.is_software() || size.0.min(size.1) >= HARDWARE_MIN_SIDE {
+            self
+        } else {
+            software().unwrap_or(self)
+        }
+    }
+}
+
+fn software_encoder(ffmpeg: &Path) -> Option<Encoder> {
+    static FOUND: Mutex<Option<(PathBuf, Option<Encoder>)>> = Mutex::new(None);
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match &*found {
+        Some((path, encoder)) if path == ffmpeg => *encoder,
+        _ => {
+            let encoder = choose(&[X264, OPENH264], |encoder| probe(ffmpeg, encoder).is_ok());
+            *found = Some((ffmpeg.to_path_buf(), encoder));
+            encoder
+        }
+    }
+}
+
 pub const MAX_VIDEO_WIDTH: u32 = 1920;
 
 pub fn video_size(input: (u32, u32)) -> (u32, u32) {
@@ -611,9 +643,20 @@ pub struct VideoSpec {
 impl VideoSpec {
     pub fn bitrate(&self) -> u64 {
         let pixels = f64::from(self.output.0) * f64::from(self.output.1);
-        (pixels * f64::from(self.fps) * self.bits_per_pixel).round() as u64
+        ((pixels * f64::from(self.fps) * self.bits_per_pixel).round() as u64).max(MIN_BITRATE)
     }
 }
+
+const COLOUR_TAGS: [&str; 8] = [
+    "-color_range",
+    "tv",
+    "-colorspace",
+    "bt709",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+];
 
 pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
@@ -621,6 +664,7 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
         .map(OsString::from)
         .collect();
     let mut push = |arg: &str| args.push(OsString::from(arg));
+    let converted = spec.input_format != PixelFormat::Rgba;
     if encoder.vaapi {
         push("-vaapi_device");
         push(VAAPI_DEVICE);
@@ -637,6 +681,9 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     push(&format!("{}x{}", spec.input.0, spec.input.1));
     push("-framerate");
     push(&spec.fps.to_string());
+    if converted {
+        COLOUR_TAGS.into_iter().for_each(&mut push);
+    }
     for arg in ["-i", "pipe:0"] {
         push(arg);
     }
@@ -648,28 +695,17 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
         }
         filters.push(scale);
     }
-const COLOUR_TAGS: [&str; 8] = [
-    "-color_range",
-    "tv",
-    "-colorspace",
-    "bt709",
-    "-color_primaries",
-    "bt709",
-    "-color_trc",
-    "bt709",
-];
-
     if spec.input_format != encoder.pix_fmt || encoder.vaapi {
         filters.push(format!("format={}", encoder.pix_fmt.ffmpeg_name()));
     }
     if encoder.vaapi {
         filters.push("hwupload".to_owned());
     }
-    let converted = spec.input_format != PixelFormat::Rgba;
     if !filters.is_empty() {
         push("-vf");
         push(&filters.join(","));
     }
+    COLOUR_TAGS.into_iter().for_each(&mut push);
     push("-c:v");
     push(encoder.name);
     if let Some(preset) = encoder.preset {
@@ -682,9 +718,6 @@ const COLOUR_TAGS: [&str; 8] = [
     push(&(spec.fps * 2).to_string());
     for arg in ["-an", "-movflags", "+faststart"] {
         push(arg);
-    if converted {
-        COLOUR_TAGS.into_iter().for_each(&mut push);
-    }
     }
     args.push(output.as_os_str().to_owned());
     args
@@ -705,7 +738,6 @@ pub(crate) fn command(ffmpeg: &Path) -> Command {
 pub struct Video {
     child: Child,
     stdin: Option<ChildStdin>,
-    COLOUR_TAGS.into_iter().for_each(&mut push);
     stderr: Option<JoinHandle<String>>,
     frame_size: (u32, u32),
     input_format: PixelFormat,
@@ -720,6 +752,7 @@ impl Video {
         spec: &VideoSpec,
         output: &Path,
     ) -> FfmpegResult<Self> {
+        let encoder = encoder.for_size(spec.output, || software_encoder(ffmpeg));
         let mut child = command(ffmpeg)
             .args(encode_args(encoder, spec, output))
             .stdin(Stdio::piped())
@@ -2193,6 +2226,11 @@ At least one output file must be specified";
         assert_eq!(spec(0.05).bitrate(), 1_382_400);
         assert_eq!(spec(0.1).bitrate(), 2_764_800);
         assert_eq!(spec(0.2).bitrate(), 5_529_600);
+        let tiny = VideoSpec {
+            output: (24, 24),
+            ..spec(0.05)
+        };
+        assert_eq!(tiny.bitrate(), MIN_BITRATE);
     }
 
     #[test]
@@ -2550,6 +2588,50 @@ At least one output file must be specified";
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_small_area_uses_a_software_encoder_because_hardware_refuses_it() {
+        for size in [(120, 800), (800, 120)] {
+            assert_eq!(NVENC.for_size(size, || Some(X264)), X264);
+            assert_eq!(NVENC.for_size(size, || None), NVENC);
+        }
+        assert_eq!(NVENC.for_size((256, 256), || panic!("not needed")), NVENC);
+        assert_eq!(
+            OPENH264.for_size((24, 24), || panic!("not needed")),
+            OPENH264
+        );
+    }
+
+    #[test]
+    fn a_tiny_area_is_recorded_at_low_quality() {
+        let Some((path, encoder)) = find_in(
+            &system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            executable_name(),
+        )
+        .into_iter()
+        .find_map(|path| software_encoder(&path).map(|encoder| (path, encoder))) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("tiny.mp4");
+        let spec = VideoSpec {
+            input: (24, 24),
+            input_format: PixelFormat::Yuv420p,
+            output: (24, 24),
+            fps: 30,
+            bits_per_pixel: 0.05,
+        };
+        let mut video = Video::start(&path, encoder, &spec, &output).unwrap();
+        for _ in 0..3 {
+            video
+                .write_raw(&vec![128; spec.input_format.frame_bytes(24, 24)])
+                .unwrap();
+        }
+        video.finish().unwrap();
+        assert_eq!(probe_file(&path, &output).size, Some((24, 24)));
     }
 
     #[cfg(unix)]

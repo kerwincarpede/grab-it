@@ -133,6 +133,7 @@ Scrolling capture uses the same sources. It needs `settle` (wait until a source 
 - `FrameConverter` scales and converts each frame in one pass to the encoder's own 4:2:0 format, and ffmpeg only encodes. This sends far fewer bytes down the pipe than RGBA. If the piped format or size stops matching the encoder's, `encode_args` adds a scale or format filter and that saving is lost.
 - The video is at most 1920 px wide, and both sides are even, as 4:2:0 needs. An odd last row or column is trimmed rather than scaled. Colours are BT.709 limited range, and the file is tagged so: players guess the matrix of an untagged file from its size, and guess differently.
 - The bitrate is `bits_per_pixel` × pixels × fps: 0.05, 0.1 or 0.2 for low, medium or high quality. There is a keyframe every two seconds for seeking, and `+faststart` moves the index to the front, which rewrites the whole file when the recording stops.
+- Hardware encoders refuse small pictures (NVENC below about 145 px wide), so when either side is under 256 px `Encoder::for_size` takes a software encoder if ffmpeg has one that works. The bitrate never goes below 64 kb/s, which an encoder needs to open at all.
 - `libx264` runs with `-preset veryfast`, because its default cannot keep up with 1080p at 60 fps.
 - ffmpeg's stderr is always read on its own thread, or it would fill up and block ffmpeg.
 
