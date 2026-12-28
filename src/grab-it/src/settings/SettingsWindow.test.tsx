@@ -1178,6 +1178,23 @@ describe("SettingsWindow appearance", () => {
     expect(screen.getByLabelText("Bottom left")).toBeChecked();
   });
 
+  it("keeps a text size that was reset after a drag", async () => {
+    const backend = await openPage("appearance", { appearance: SAVED });
+    const slider = screen.getByRole("slider", { name: "Grab-it window" });
+    fireEvent.change(slider, { target: { value: "125" } });
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(backend.appearance?.textScale).toBe(125));
+    await waitFor(() => expect(slider).toBeEnabled());
+
+    backend.appearance = SAVED;
+    await emit(APPEARANCE_CHANGED_EVENT, SAVED);
+    await waitFor(() => expect(slider).toHaveValue("110"));
+    fireEvent.keyUp(slider, { key: "Tab" });
+    fireEvent.blur(slider);
+    expect(slider).toHaveValue("110");
+    expect(payloadsOf(backend, "set_appearance")).toHaveLength(1);
+  });
+
   it("moves the slider when a keyboard shortcut changes the text size", async () => {
     await openPage("appearance", { appearance: SAVED });
     expect(screen.getByText(/Ctrl\+\+, Ctrl\+− and Ctrl\+0 change it too/)).toBeInTheDocument();

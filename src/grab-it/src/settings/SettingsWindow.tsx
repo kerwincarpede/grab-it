@@ -80,7 +80,7 @@ interface ScaleSliderProps {
   hint: string;
   value: number;
   disabled: boolean;
-  onCommit: (percent: number) => void | Promise<boolean>;
+  onCommit: (percent: number) => Promise<unknown>;
   range?: { min: number; max: number; step: number };
   letters?: boolean;
 }
@@ -156,8 +156,7 @@ function ScaleSlider({
   const commit = () => {
     if (draft === value) return;
     const attempt = { from: value, to: draft };
-    void onCommit(draft)?.then((saved) => {
-      if (saved) return;
+    void onCommit(draft).finally(() => {
       setDragging((current) => (current?.from === attempt.from && current.to === attempt.to ? null : current));
     });
   };
@@ -1176,7 +1175,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                     disabled={recordingOff}
                     range={WEBCAM_BLUR_RANGE}
                     letters={false}
-                    onCommit={(webcamBlur) => void changeRecording({ webcamBlur })}
+                    onCommit={(webcamBlur) => changeRecording({ webcamBlur })}
                   />
                 )}
                 {recording.webcamBackground === "color" && (
@@ -1247,7 +1246,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
               hint={`Scales the library, Settings and every dialog: text, buttons and thumbnails. ${textSizeKeys} change it too.`}
               value={appearance.textScale}
               disabled={appearanceOff}
-              onCommit={(textScale) => void changeAppearance({ textScale })}
+              onCommit={(textScale) => changeAppearance({ textScale })}
             />
             <ScaleSlider
               id="hub-scale"
@@ -1255,7 +1254,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
               hint="The menu under the Grab-it icon grows with it."
               value={appearance.hubScale}
               disabled={appearanceOff}
-              onCommit={(hubScale) => void changeAppearance({ hubScale })}
+              onCommit={(hubScale) => changeAppearance({ hubScale })}
             />
           </div>
 
