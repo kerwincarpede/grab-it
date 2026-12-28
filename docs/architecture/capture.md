@@ -13,6 +13,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `capture.rs`, `media.rs` | Cropping, stitching monitors, PNG and `meta.json`; file names and folders (`SaveDestination`) |
 | `screen.rs` | Monitors, windows, the foreground app, hit tests and still reads of the screen |
 | `screencapturekit.rs`, `x11_shm.rs`, `freeze.rs` | The fast screen readers for macOS, X11 and Windows |
+| `x11_windows.rs` | X11: which windows are on screen, their frames, and an image of one with its frame |
 | `portal.rs` | Wayland: the Screenshot, colour picker and GlobalShortcuts portals |
 | `pointer.rs` | Reading, placing and drawing the mouse pointer |
 | `overlay.rs`, `overlay/RegionOverlay.tsx` | The selection session, its windows and its page |
@@ -70,7 +71,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 | --- | --- | --- |
 | macOS 14 and later | `SCScreenshotManager`, for displays (all at once) and windows | xcap, for one display or for all |
 | Windows | GDI into a layered window (`freeze.rs`) for the overlay, xcap for the rest | xcap over the live desktop |
-| X11 | MIT-SHM (`x11_shm.rs`) for monitors, xcap for windows | xcap |
+| X11 | MIT-SHM (`x11_shm.rs`) for monitors, the window's frame (`x11_windows.rs`) for windows | xcap |
 | Wayland | The Screenshot portal | |
 
 - ScreenCaptureKit is linked weakly in `build.rs`, because it does not exist before macOS 12.3 and the app must still start there. Check `screenshot_available` before calling it.
@@ -79,6 +80,9 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - macOS lists windows and the foreground app in one pass (`screen::desktop`). xcap fetches the whole window list again for each property, which is too slow while the overlay opens. The list leaves out Grab-it's own windows, other window layers, transparent windows, and helpers that draw borders around windows.
 - `MIN_VISIBLE` (16 points) ignores windows that show less than that. AeroSpace parks hidden windows with one corner on the screen.
 - **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by either kind of position. Captured images are in pixels, so an image is larger than its monitor's size in points.
+- On Windows and X11, xcap gives a window's inside, without the title bar and borders that the system or window manager draws. `shown_windows` replaces it with `DWMWA_EXTENDED_FRAME_BOUNDS` on Windows, which leaves out the invisible resize border, and adds `_NET_FRAME_EXTENTS` on X11. `capture_window` covers the same area, because step capture places its marker by pairing the two.
+- X11 windows on other workspaces are normally unmapped, so a window that is not viewable is left out. GNOME, Cinnamon and KDE can keep them mapped, so there the window's desktop is compared too. It is not compared under other window managers: tiling ones show a different desktop on each monitor.
+- X11 positions are always in pixels. xcap divides a monitor's, but not a window's, by the display scale, so `monitor_rect` reads the monitor from RandR when the scale is not 1.
 - In an `e2e` build, `GRAB_IT_E2E_CAPTURE` names a PNG that stands in for every monitor and window. Windows then skips the frozen screens, which would show the real desktop.
 
 ## Files on disk

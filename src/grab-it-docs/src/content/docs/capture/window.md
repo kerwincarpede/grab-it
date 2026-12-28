@@ -13,7 +13,7 @@ sidebar:
 
 `Esc` or right-click cancels.
 
-The window is captured **as it looked when the screen froze**, so an open menu or a hover state stays in the picture. A window that spills over onto another monitor is captured on its own instead, so no part of it is cut off.
+The window is captured with its title bar and borders, **as it looked when the screen froze**, so an open menu or a hover state stays in the picture. A window that spills over onto another monitor is captured on its own instead, so no part of it is cut off.
 
 :::tip
 You don't need this shortcut to capture a window: [Capture region](/grab-it/capture/region/) captures a window too when you click instead of dragging. **Capture window** only clicks, so a slip of the mouse never turns into a drag.

@@ -2057,8 +2057,8 @@ fn finish_session(
                 let area = picked.rect;
                 crate::timer_bar::after(&app, delay, move |app| {
                     let snapshot = crate::pointer::snapshot();
-                    match screen::capture_window(id) {
-                        Ok(image) => actions::finish(
+                    match window_now(id, area, scale) {
+                        Ok((image, area, scale)) => actions::finish(
                             app,
                             &image,
                             CaptureMode::Window,
@@ -2173,6 +2173,20 @@ pub fn overlay_bench_log(line: String) {
 fn should_make_opaque(is_macos: bool, bench: Option<&str>) -> bool {
     is_macos
         && !bench
+fn window_now(id: u32, area: Rect, scale: f64) -> Result<(RgbaImage, Rect, f64), String> {
+    let windows = screen::desktop().windows;
+    let monitors = screen::monitors()?;
+    let shown = windows.iter().find(|window| window.id == id);
+    let Some((window, monitor)) = shown.and_then(|window| {
+        crate::agent::monitor_for(&monitors, window.rect).map(|monitor| (window, monitor))
+    }) else {
+        return screen::capture_window(id).map(|image| (image, area, scale));
+    };
+    let source = screen::capture_monitor(monitor.index)?;
+    let image = window_image_from(monitor, &source, window)?;
+    Ok((image, window.rect, monitor.scale_factor))
+}
+
             .is_some_and(|config| has_switch(config, "noopaque") || has_switch(config, "noimage"))
 }
 
@@ -3248,3 +3262,75 @@ mod tests {
         assert_eq!(cpu_summary(&rows, 200), "ws=300.00 gpu=1.25 app=2.00");
     }
 }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a live X11 display (run under Xvfb)"]
+    fn live_x11_windows_are_read_from_a_scaled_screen_with_their_menus() {
+        use x11rb::{
+            COPY_DEPTH_FROM_PARENT,
+            connection::Connection as _,
+            protocol::xproto::{
+                AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass,
+            },
+            wrapper::ConnectionExt as _,
+        };
+
+        let (conn, screen) = x11rb::connect(None).unwrap();
+        let root = conn.setup().roots[screen].root;
+        conn.change_property8(
+            PropMode::REPLACE,
+            root,
+            AtomEnum::RESOURCE_MANAGER,
+            AtomEnum::STRING,
+            b"Xft.dpi:\t192\n",
+        )
+        .unwrap();
+        let painted = |x: i16, y: i16, width: u16, height: u16, colour: u32| {
+            let id = conn.generate_id().unwrap();
+            let look = CreateWindowAux::new()
+                .background_pixel(colour)
+                .override_redirect(1);
+            conn.create_window(
+                COPY_DEPTH_FROM_PARENT,
+                id,
+                root,
+                x,
+                y,
+                width,
+                height,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &look,
+            )
+            .unwrap();
+            conn.map_window(id).unwrap();
+            id
+        };
+        let app = painted(700, 420, 300, 200, 0x0000_00ff);
+        let _menu = painted(720, 440, 60, 50, 0x0000_ff00);
+        let list = conn
+            .intern_atom(false, b"_NET_CLIENT_LIST_STACKING")
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        conn.change_property32(PropMode::REPLACE, root, list, AtomEnum::WINDOW, &[app])
+            .unwrap();
+        conn.sync().unwrap();
+
+        let monitors = screen::monitors().unwrap();
+        assert_eq!(monitors[0].scale_factor, 2.0);
+        assert_eq!((monitors[0].width, monitors[0].height), (1280, 800));
+        let listed = windows_on_monitor(&monitors[0], &screen::desktop().windows);
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].x, listed[0].y), (700, 420));
+
+        let area = screen::desktop().windows[0].rect;
+        let (image, area, _) = window_now(app, area, 1.0).unwrap();
+        assert_eq!((area.width, area.height), (300, 200));
+        assert_eq!(image.dimensions(), (300, 200));
+        assert_eq!(image.get_pixel(5, 5).0, [0, 0, 255, 255]);
+        assert_eq!(image.get_pixel(30, 30).0, [0, 255, 0, 255], "the menu");
+    }

@@ -132,6 +132,79 @@ pub fn resolve_monitor_rect(monitors: &[RandrMonitor], output_id: u32) -> Option
         .map(|monitor| monitor.rect)
 }
 
+fn pixmap_format(conn: &RustConnection, depth: u8) -> Result<(u8, u8), String> {
+    conn.setup()
+        .pixmap_formats
+        .iter()
+        .find(|format| format.depth == depth)
+        .map(|format| (format.bits_per_pixel, format.scanline_pad))
+        .ok_or_else(|| format!("no X11 pixmap format for depth {depth}"))
+}
+
+pub fn layout_of(
+    conn: &RustConnection,
+    screen_num: usize,
+    depth: u8,
+    visual_id: Visualid,
+) -> Result<PixelLayout, String> {
+    let (bits_per_pixel, scanline_pad) = pixmap_format(conn, depth)?;
+    let byte_order = match conn.setup().image_byte_order {
+        ImageOrder::LSB_FIRST => ByteOrder::LsbFirst,
+        ImageOrder::MSB_FIRST => ByteOrder::MsbFirst,
+        other => return Err(format!("unsupported X11 image byte order: {other:?}")),
+    };
+    let screen = conn
+        .setup()
+        .roots
+        .get(screen_num)
+        .ok_or("X11 screen not found")?;
+    let find_visual = |target: Visualid| {
+        screen
+            .allowed_depths
+            .iter()
+            .flat_map(|allowed| allowed.visuals.iter())
+            .find(|visual| visual.visual_id == target)
+    };
+    let visual = find_visual(visual_id)
+        .or_else(|| find_visual(screen.root_visual))
+        .ok_or_else(|| format!("no X11 visual info for id {visual_id}"))?;
+    Ok(PixelLayout {
+        bits_per_pixel,
+        scanline_pad,
+        byte_order,
+        red_mask: visual.red_mask,
+        green_mask: visual.green_mask,
+        blue_mask: visual.blue_mask,
+    })
+}
+
+fn randr_monitors(conn: &RustConnection, root: u32) -> Result<Vec<RandrMonitor>, String> {
+    let reply = conn
+        .randr_get_monitors(root, true)
+        .map_err(|err| format!("RandR GetMonitors request failed: {err}"))?
+        .reply()
+        .map_err(|err| format!("RandR GetMonitors reply failed: {err}"))?;
+    Ok(reply
+        .monitors
+        .into_iter()
+        .map(|monitor| RandrMonitor {
+            rect: Rect {
+                x: i32::from(monitor.x),
+                y: i32::from(monitor.y),
+                width: u32::from(monitor.width),
+                height: u32::from(monitor.height),
+            },
+            outputs: monitor.outputs,
+        })
+        .collect())
+}
+
+pub fn output_rect(output_id: u32) -> Option<Rect> {
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    resolve_monitor_rect(&randr_monitors(&conn, root).ok()?, output_id)
+}
+
 pub fn capture_rect_in_root(
     monitor: Rect,
     region: Rect,
@@ -485,25 +558,7 @@ impl X11ShmCapturer {
     }
 
     pub fn randr_monitors(&self) -> Result<Vec<RandrMonitor>, String> {
-        let reply = self
-            .conn
-            .randr_get_monitors(self.root, true)
-            .map_err(|err| format!("RandR GetMonitors request failed: {err}"))?
-            .reply()
-            .map_err(|err| format!("RandR GetMonitors reply failed: {err}"))?;
-        Ok(reply
-            .monitors
-            .into_iter()
-            .map(|monitor| RandrMonitor {
-                rect: Rect {
-                    x: i32::from(monitor.x),
-                    y: i32::from(monitor.y),
-                    width: u32::from(monitor.width),
-                    height: u32::from(monitor.height),
-                },
-                outputs: monitor.outputs,
-            })
-            .collect())
+        randr_monitors(&self.conn, self.root)
     }
 
     pub fn root_size(&self) -> Result<(u32, u32), String> {
@@ -628,52 +683,11 @@ impl X11ShmCapturer {
     }
 
     fn pixmap_format(&self, depth: u8) -> Result<(u8, u8), ShmError> {
-        self.conn
-            .setup()
-            .pixmap_formats
-            .iter()
-            .find(|format| format.depth == depth)
-            .map(|format| (format.bits_per_pixel, format.scanline_pad))
-            .ok_or_else(|| ShmError::Unsupported(format!("no X11 pixmap format for depth {depth}")))
+        pixmap_format(&self.conn, depth).map_err(ShmError::Unsupported)
     }
 
     fn pixel_layout(&self, depth: u8, visual_id: Visualid) -> Result<PixelLayout, ShmError> {
-        let (bits_per_pixel, scanline_pad) = self.pixmap_format(depth)?;
-        let byte_order = match self.conn.setup().image_byte_order {
-            ImageOrder::LSB_FIRST => ByteOrder::LsbFirst,
-            ImageOrder::MSB_FIRST => ByteOrder::MsbFirst,
-            other => {
-                return Err(ShmError::Unsupported(format!(
-                    "unsupported X11 image byte order: {other:?}"
-                )));
-            }
-        };
-        let screen = self
-            .conn
-            .setup()
-            .roots
-            .get(self.screen_num)
-            .ok_or_else(|| ShmError::Transient("X11 screen not found".to_owned()))?;
-        let find_visual = |target: Visualid| {
-            screen
-                .allowed_depths
-                .iter()
-                .flat_map(|allowed| allowed.visuals.iter())
-                .find(|visual| visual.visual_id == target)
-        };
-        let visual = find_visual(visual_id)
-            .or_else(|| find_visual(screen.root_visual))
-            .ok_or_else(|| {
-                ShmError::Unsupported(format!("no X11 visual info for id {visual_id}"))
-            })?;
-        Ok(PixelLayout {
-            bits_per_pixel,
-            scanline_pad,
-            byte_order,
-            red_mask: visual.red_mask,
-            green_mask: visual.green_mask,
-            blue_mask: visual.blue_mask,
-        })
+        layout_of(&self.conn, self.screen_num, depth, visual_id).map_err(ShmError::Unsupported)
     }
 
     fn detach_current(&mut self) {

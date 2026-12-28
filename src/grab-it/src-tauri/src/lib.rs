@@ -69,6 +69,8 @@ mod webcam;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11_shm;
+#[cfg(target_os = "linux")]
+mod x11_windows;
 mod zoom;
 
 #[cfg(test)]
