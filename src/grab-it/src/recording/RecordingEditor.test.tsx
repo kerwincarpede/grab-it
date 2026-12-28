@@ -2191,6 +2191,9 @@ describe("RecordingEditor", () => {
       const tracks = savedTracks(backend);
       expect(tracks[0].clips[0]).toMatchObject({ startMs: 1000, endMs: 12_000 });
       expect(tracks[1].clips[0]).toMatchObject({ startMs: 500, endMs: 12_000, atMs: 0 });
+      fireEvent.keyDown(start, { key: "ArrowLeft", shiftKey: true });
+      fireEvent.keyUp(start, { key: "ArrowLeft", shiftKey: true });
+      await waitFor(() => expect(savedTracks(backend)[1].clips[0]).toEqual({ id: expect.any(String), source: OWN, startMs: 0, endMs: 12_000, atMs: 500 }));
     });
 
     it("draws sound running past the last picture no wider than the timeline", async () => {

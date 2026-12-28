@@ -109,7 +109,7 @@ Rules for changing it:
 - Clips that share a `link` move, trim, split, duplicate and delete together. Edits made with the sequence helpers in `clips.ts` must go through `reconcile`, which makes linked sound follow its picture and returns null if that would overlap another clip.
 - `linkClips` lines a group up with its Video 1 clip, or with its earliest clip when none is on Video 1. A clip linked to Video 1 cannot be dragged along its own track until it is unlinked (`moveInTime`).
 - `cutSpan` removes a stretch from every track and closes the space. Ripple delete and Suggest edits both use it. It refuses to cut into a clip that is not linked to the picture being removed, or to change a locked track.
-- Moving the trim start of a lone recording shifts its unlinked sound the other way (`shiftUnlinked`), so the sound stays at the same moment of the recording.
+- Moving the trim start of a lone recording shifts its unlinked sound the other way (`shiftUnlinked`), so the sound stays at the same moment of the recording. What that hides stays in the sidecar, so moving the trim start back restores it: `hiddenMs` on a clip is how much of its start is hidden, and `hidden` on a track holds the clips that are hidden whole, at a negative `atMs`. Older builds ignore both.
 - A lock also protects a track from edits made through links: if one clip in a group is locked or too short to split, the whole group is left alone.
 - A moved clip must start at least 100 ms before the end of the output (`END_MARGIN_MS`), so it stays in sight.
 
