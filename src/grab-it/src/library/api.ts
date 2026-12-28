@@ -142,6 +142,10 @@ export function shotImage(id: number): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("library_image", { id });
 }
 
+export function shotAsset(id: number, name: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("library_asset_image", { id, name });
+}
+
 export type ShotAnnotations = ShotAnnotations_Serialize;
 
 export function shotAnnotations(id: number): Promise<ShotAnnotations> {

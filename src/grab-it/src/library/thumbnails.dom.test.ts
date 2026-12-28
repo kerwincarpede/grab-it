@@ -20,7 +20,7 @@ function backend(fail: string[] = []) {
     },
     library_annotations: () => {
       failing("library_annotations");
-      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, editedAt: 5_000 };
+      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, pointer: null, showPointer: false, editedAt: 5_000 };
     },
     library_save_thumbnail: () => {
       failing("library_save_thumbnail");

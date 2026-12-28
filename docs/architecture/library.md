@@ -38,7 +38,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A rescan therefore reads the rows (`known`), scans the files unlocked (`scan_files`), then writes (`apply`). `apply` checks every file and row again, so a capture saved or restored during the scan is neither added twice nor dropped.
 - Commands that take the lock or touch files are `#[tauri::command(async)]`, which runs them off the main thread. The three commands in `search.rs` are the exception and run on the main thread.
 - Commands that create a window (`library_open`, `library_pin`) are `async fn`, because creating one on the main thread inside a command deadlocks on Windows.
-- `library_thumbnail`, `library_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
+- `library_thumbnail`, `library_image`, `library_asset_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
 
 ### Rescans
 

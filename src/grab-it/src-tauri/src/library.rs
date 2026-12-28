@@ -2793,16 +2793,21 @@ pub fn library_image(id: i64, app: AppHandle) -> Result<tauri::ipc::Response, St
 pub struct ShotAnnotations {
     pub annotations: Option<serde_json::Value>,
     pub scale_factor: Option<f64>,
+    pub pointer: Option<capture::CapturedPointer>,
+    pub show_pointer: bool,
     pub edited_at: Option<i64>,
 }
 
-pub fn shot_annotations(png: &Path) -> Result<ShotAnnotations, String> {
+pub fn shot_annotations(png: &Path, show_pointer: bool) -> Result<ShotAnnotations, String> {
     let edited_at = modified_at(&capture::annotations_path(png));
     let annotations = crate::editor::read_annotations(png)?;
-    let scale_factor = capture::valid_scale(read_meta(png).and_then(|meta| meta.scale_factor));
+    let meta = read_meta(png);
+    let scale_factor = capture::valid_scale(meta.as_ref().and_then(|meta| meta.scale_factor));
     Ok(ShotAnnotations {
         annotations,
         scale_factor,
+        pointer: meta.and_then(|meta| meta.pointer),
+        show_pointer,
         edited_at,
     })
 }
@@ -2810,7 +2815,21 @@ pub fn shot_annotations(png: &Path) -> Result<ShotAnnotations, String> {
 #[tauri::command(async)]
 #[specta::specta]
 pub fn library_annotations(id: i64, app: AppHandle) -> Result<ShotAnnotations, String> {
-    shot_annotations(&existing_image(&app, id)?)
+    let show_pointer = lock(&app.state::<SettingsState>())
+        .get()
+        .editor
+        .show_pointer
+        .unwrap_or(false);
+    shot_annotations(&existing_image(&app, id)?, show_pointer)
+}
+
+#[tauri::command(async)]
+pub fn library_asset_image(
+    id: i64,
+    name: String,
+    app: AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    crate::editor::read_asset(&existing_image(&app, id)?, &name).map(tauri::ipc::Response::new)
 }
 
 #[tauri::command(async)]
@@ -4359,7 +4378,7 @@ mod tests {
         fs::write(&sidecar, r#"{"version":1,"shapes":[]}"#).unwrap();
         touch(&shot.thumb_path, 1_000);
         touch(&sidecar, 2_000);
-        let read = shot_annotations(&png).unwrap();
+        let read = shot_annotations(&png, false).unwrap();
         assert_eq!(read.edited_at, Some(2_000_000));
         touch(&sidecar, 3_000);
         let before = fs::read(&shot.thumb_path).unwrap();
@@ -4400,11 +4419,11 @@ mod tests {
     fn a_shots_annotations_come_with_its_scale_and_a_corrupt_sidecar_is_an_error() {
         let dir = TempDir::new().unwrap();
         let png = shoot(dir.path(), 1, (4, 4));
-        assert_eq!(shot_annotations(&png).unwrap().annotations, None);
+        assert_eq!(shot_annotations(&png, false).unwrap().annotations, None);
         let doc = serde_json::json!({"version": 1, "shapes": []});
         fs::write(capture::annotations_path(&png), doc.to_string()).unwrap();
 
-        let read = shot_annotations(&png).unwrap();
+        let read = shot_annotations(&png, false).unwrap();
         assert_eq!(read.annotations, Some(doc));
         assert_eq!(
             read.scale_factor,
@@ -4412,7 +4431,7 @@ mod tests {
         );
 
         fs::write(capture::annotations_path(&png), "{not json").unwrap();
-        assert!(shot_annotations(&png).is_err());
+        assert!(shot_annotations(&png, false).is_err());
     }
 
     #[test]

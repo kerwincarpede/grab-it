@@ -286,7 +286,7 @@ function mockBackend(shots: Shot[]): Backend {
     },
     library_annotations: ({ id }) => {
       find(id);
-      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, editedAt: 5_000 };
+      return { annotations: { version: 1, shapes: [] }, scaleFactor: 2, pointer: null, showPointer: false, editedAt: 5_000 };
     },
     editor_copy: () => null,
     editor_pin: () => null,
