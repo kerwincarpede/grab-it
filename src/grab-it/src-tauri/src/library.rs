@@ -2010,7 +2010,27 @@ pub(crate) fn media_root(path: &Path) -> &Path {
 
 const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
 
+const KEPT_ENDING: &str =
+    "A name can't end with .exporting or .muxing: Grab-it uses those for unfinished videos.";
+
 fn is_unfinished(path: &Path) -> bool {
+    has_unfinished_name(path) && !has_own_files(path)
+}
+
+fn has_own_files(video: &Path) -> bool {
+    [
+        capture::meta_path(video),
+        capture::annotations_path(video),
+        crate::record::cursor_path(video),
+        crate::recording_editor::edits_path(video),
+        crate::record::sound_path(video),
+        crate::transcribe::transcript_path(video),
+    ]
+    .iter()
+    .any(|path| path.exists())
+}
+
+fn has_unfinished_name(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy();
         [
@@ -2022,9 +2042,26 @@ fn is_unfinished(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn remove_unfinished(save_folder: &Path, now: SystemTime) {
+pub(crate) fn clean_up_unfinished(app: &AppHandle, save_folder: &Path) {
+    let Some(state) = app.try_state::<LibraryState>() else {
+        return;
+    };
+    if state.is_temporary() {
+        return;
+    }
+    let known = state.lock().known();
+    match known {
+        Ok(known) => remove_unfinished(save_folder, &known, SystemTime::now()),
+        Err(err) => eprintln!("Grab-it: could not look for unfinished recordings: {err}"),
+    }
+}
+
+fn remove_unfinished(save_folder: &Path, known: &[KnownShot], now: SystemTime) {
+    let listed: HashSet<&Path> = known.iter().map(|shot| shot.path.as_path()).collect();
     let abandoned = |path: &Path| {
         is_unfinished(path)
+            && !listed.contains(path)
+            && !listed.contains(canonical(path).as_path())
             && path
                 .metadata()
                 .and_then(|meta| meta.modified())
@@ -2158,10 +2195,14 @@ pub(crate) fn renamed_file_name(path: &Path, name: &str) -> LibraryResult<String
     if reserved {
         return bad("Windows keeps that name for itself.");
     }
-    Ok(match extension {
+    let file_name = match extension {
         Some(ext) => format!("{stem}.{ext}"),
         None => stem.to_owned(),
-    })
+    };
+    if has_unfinished_name(Path::new(&file_name)) {
+        return bad(KEPT_ENDING);
+    }
+    Ok(file_name)
 }
 
 fn moved_to(shot: &Shot, path: PathBuf) -> Shot {
@@ -4621,11 +4662,53 @@ mod tests {
         );
 
         let now = SystemTime::now();
-        remove_unfinished(dir.path(), now);
+        remove_unfinished(dir.path(), &[], now);
         assert!(exporting.exists() && muxing.exists());
-        remove_unfinished(dir.path(), now + ABANDONED_AFTER * 2);
+        remove_unfinished(dir.path(), &[], now + ABANDONED_AFTER * 2);
         assert!(!exporting.exists() && !muxing.exists());
         assert!(finished.exists());
+    }
+
+    #[test]
+    fn a_recording_named_like_an_unfinished_one_is_never_removed() {
+        let dir = TempDir::new().unwrap();
+        let recordings = dir.path().join(RECORDINGS_DIR);
+        fs::create_dir_all(&recordings).unwrap();
+        let listed = recordings.join("listed.exporting.mp4");
+        let edited = recordings.join("edited.muxing.mp4");
+        for path in [&listed, &edited] {
+            fs::write(path, b"video").unwrap();
+        }
+        fs::write(crate::recording_editor::edits_path(&edited), b"{}").unwrap();
+        let known = [KnownShot {
+            id: 1,
+            path: canonical(&listed),
+            thumb_path: PathBuf::new(),
+            kind: ShotKind::Video,
+            has_duration: true,
+            bytes: Some(5),
+            missing: false,
+            modified_at: None,
+        }];
+
+        let scan = scan_files(&[], dir.path(), None).unwrap();
+        assert_eq!(
+            scan.new.iter().map(|shot| &shot.path).collect::<Vec<_>>(),
+            [&canonical(&edited)]
+        );
+        remove_unfinished(dir.path(), &known, SystemTime::now() + ABANDONED_AFTER * 2);
+        assert!(listed.exists() && edited.exists());
+
+        for name in ["talk.exporting", "talk.muxing", "talk.muxing.mp4"] {
+            assert!(matches!(
+                renamed_file_name(&edited, name),
+                Err(LibraryError::BadName(_))
+            ));
+        }
+        assert_eq!(
+            renamed_file_name(&edited, "exporting").unwrap(),
+            "exporting.mp4"
+        );
     }
 
     #[test]

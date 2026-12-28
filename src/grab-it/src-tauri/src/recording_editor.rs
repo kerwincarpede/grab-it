@@ -46,7 +46,7 @@ pub const MAX_CHUNK: u64 = 4 * 1024 * 1024;
 const DEFAULT_FPS: u32 = 30;
 const MAX_EXPORT_SIDE: u32 = 4096;
 const MAX_SOURCE_SIDE: u32 = 8192;
-const MUX_TIMEOUT: Duration = Duration::from_secs(300);
+const MIX_STALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub struct RecordingEditorState {
@@ -148,6 +148,34 @@ impl RecordingEditorState {
         {
             export.cancelled.store(true, Ordering::Relaxed);
         }
+    }
+
+    pub(crate) fn cancel_all(&self) {
+        for export in self
+            .exports
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .values()
+        {
+            export.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn all_cancelled(&self) -> bool {
+        self.exports
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .values()
+            .all(|export| export.cancelled.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn exporting_window(&self) -> Option<String> {
+        self.exports
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .keys()
+            .next()
+            .cloned()
     }
 
     pub(crate) fn exporting(&self) -> bool {
@@ -1617,7 +1645,7 @@ fn add_sound(
             if done != moved.0 {
                 moved = (done, Instant::now());
             }
-            stalled = moved.1.elapsed() >= MUX_TIMEOUT;
+            stalled = moved.1.elapsed() >= MIX_STALL_TIMEOUT;
             if stalled || cancelled.load(Ordering::Relaxed) {
                 held(&decoders).stop();
                 let _ = muxer.kill();
@@ -1632,15 +1660,11 @@ fn add_sound(
     if matches!(mixed, Err(SoundError::Read(_))) {
         let _ = muxer.kill();
     }
-    let status = ffmpeg::wait_for_unless(&mut muxer, MUX_TIMEOUT, || {
-        cancelled.load(Ordering::Relaxed)
-    });
+    let limit = ffmpeg::Limit::Stalled;
+    let status = limit.wait(&mut muxer, output, || cancelled.load(Ordering::Relaxed));
     let said = said.join().unwrap_or_default();
     if stalled || status.is_none() {
-        return Err(format!(
-            "it made no progress for {} seconds",
-            MUX_TIMEOUT.as_secs()
-        ));
+        return Err(limit.exceeded());
     }
     match (mixed, status) {
         (Err(SoundError::Read(reason)), _) => Err(reason),
@@ -3194,7 +3218,7 @@ mod tests {
     }
 
     #[test]
-    fn quitting_waits_for_a_running_export() {
+    fn quitting_asks_about_a_running_export_and_waits_for_it() {
         let app = tauri::test::mock_app();
         app.manage(RecordingEditorState::default());
         let app = app.handle();
@@ -3202,14 +3226,45 @@ mod tests {
         state
             .begin_export("editor", Path::new("first.mp4"))
             .unwrap();
+        let (ask, asked) = std::sync::mpsc::channel();
         let (quit, quitted) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                crate::record::finish_before_quitting(app);
+                crate::record::finish_before_quitting(app, || ask.send(()).unwrap());
+                quit.send(()).unwrap();
+            });
+            asked.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(state.exporting_window().as_deref(), Some("editor"));
+            assert!(quitted.recv_timeout(Duration::from_millis(100)).is_err());
+            state.finish_export("editor");
+            quitted.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+    }
+
+    #[test]
+    fn quitting_at_once_cancels_every_export_and_lets_them_tidy_up() {
+        let app = tauri::test::mock_app();
+        app.manage(RecordingEditorState::default());
+        let app = app.handle();
+        let state = app.state::<RecordingEditorState>();
+        let first = state.begin_export("first", Path::new("first.mp4")).unwrap();
+        let second = state
+            .begin_export("second", Path::new("second.mp4"))
+            .unwrap();
+        assert!(!state.all_cancelled());
+        let (quit, quitted) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                crate::record::finish_before_quitting(app, || {
+                    app.state::<RecordingEditorState>().cancel_all();
+                });
                 quit.send(()).unwrap();
             });
             assert!(quitted.recv_timeout(Duration::from_millis(100)).is_err());
-            state.finish_export("editor");
+            assert!(check_cancelled(&first).is_err() && check_cancelled(&second).is_err());
+            assert!(state.all_cancelled());
+            state.finish_export("first");
+            state.finish_export("second");
             quitted.recv_timeout(Duration::from_secs(10)).unwrap();
         });
     }

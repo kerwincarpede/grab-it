@@ -234,6 +234,8 @@ pub fn run() {
                 });
             },
         );
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(tray::app_menu);
     let app = manage_states(builder)
         .invoke_handler(invoke_handler())
         .setup(move |app| {

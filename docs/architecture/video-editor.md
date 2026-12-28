@@ -175,7 +175,7 @@ Points to preserve:
 - `add_sound` decodes each clip's sound with its own ffmpeg, started when its place in the output is reached, mixes them in Rust and pipes the mix into the one that adds it. One command for all of them opened the recording once a clip, decoded each from the start, and outgrew Windows' command line. Each decoder seeks to a second before its cut and trims the rest (`SEEK_MARGIN_MS`), which gives the same samples as decoding from the start.
 - Each clip's sound is padded and cut to exactly the clip's length, or later clips would play early. The mux does not use `-shortest`, which could drop a last frame that starts before the cut.
 - When the plan has `audio`, each audio clip is mixed over silence at its place. Without it, each clip's own sound follows the one before. Mixes are not normalised, so each sound keeps its level.
-- `MUX_TIMEOUT` limits how long adding the sound may go without progress, then how long the finished file may take to close.
+- `MIX_STALL_TIMEOUT` limits how long mixing the sound may go without progress. Closing the file, which rewrites all of it, then has no fixed limit: like a recording, it goes on while the file changes (`ffmpeg::Limit::Stalled`).
 - Overlay PNGs are checked from their headers and decoded only while they show, so a long export with many captions does not hold them all in memory. Overlays are general: anything drawn over the finished frame for a time can use them.
 - One export runs per window and per recording. Cancelling sets a flag that is checked between frames and while ffmpeg probes, finishes and muxes. Any failure removes the unfinished files.
 

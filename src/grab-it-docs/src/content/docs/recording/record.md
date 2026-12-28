@@ -65,5 +65,5 @@ If the screen can't be read for a while, such as during a Windows administrator 
 Every recording also goes into your [Library](/grab-it/library/), where double-clicking an MP4 opens it in the video editor.
 
 :::note
-Quitting Grab-it while it records finishes the recording first, so the file is complete. A long recording can take a few minutes to save, and Grab-it closes once it has. On macOS, logging out or shutting down is cancelled while a recording is saved: do it again once Grab-it has closed.
+Quitting Grab-it while it records finishes the recording first, so the file is complete. A long recording can take a few minutes to save, and Grab-it closes once it has. On macOS, logging out or shutting down waits for it too. If macOS gives up waiting, do it again once Grab-it has closed.
 :::

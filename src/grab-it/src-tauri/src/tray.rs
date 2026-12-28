@@ -1,5 +1,8 @@
 use std::{
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -9,10 +12,14 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
 use crate::rt::{AppHandle, MenuItem, Submenu};
 use crate::{
     actions::{self, Action},
-    feedback, hub, pin, quick, screen, update, windows,
+    feedback, hub, pin, quick,
+    recording_editor::RecordingEditorState,
+    screen, update, windows,
 };
 
 const TRAY_ID: &str = "main";
@@ -353,65 +360,189 @@ fn follow_monitors(app: &AppHandle, submenu: &Submenu) {
     }
 }
 
+static ASKING: AtomicBool = AtomicBool::new(false);
+
 pub fn quit(app: &AppHandle) {
+    if !crate::record::begin_quitting(app) {
+        ask_about_exports(app);
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
-        crate::record::finish_before_quitting(&app);
+        crate::record::finish_before_quitting(&app, || ask_about_exports(&app));
+        #[cfg(target_os = "macos")]
+        mac::leave(&app);
+        #[cfg(not(target_os = "macos"))]
         app.exit(0);
     });
 }
 
+fn ask_about_exports(app: &AppHandle) {
+    let Some(label) = app
+        .try_state::<RecordingEditorState>()
+        .and_then(|state| state.exporting_window())
+    else {
+        return;
+    };
+    let window = app.get_webview_window(&label);
+    if let Some(window) = &window {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mut dialog = app
+        .dialog()
+        .message(
+            "Grab-it is still exporting a video and quits once it is saved. \
+             Quitting now cancels the export.",
+        )
+        .title("Quit during an export?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Quit Now".into(),
+            "Quit When Saved".into(),
+        ));
+    if let Some(window) = &window {
+        dialog = dialog.parent(window);
+    }
+    let app = app.clone();
+    dialog.show(move |now| {
+        ASKING.store(false, Ordering::SeqCst);
+        if now {
+            app.state::<RecordingEditorState>().cancel_all();
+        } else {
+            #[cfg(target_os = "macos")]
+            mac::stay_until_saved();
+        }
+    });
+}
+
 #[cfg(target_os = "macos")]
-pub fn finish_on_terminate(app: &AppHandle) {
+pub use mac::{app_menu, finish_on_terminate};
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use dispatch2::DispatchQueue;
     use objc2::{
-        MainThreadMarker, class, ffi, msg_send,
-        rc::Retained,
+        MainThreadMarker, ffi,
         runtime::{AnyClass, AnyObject, Imp, Sel},
         sel,
     };
-    use std::sync::OnceLock;
+    use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
+    use tauri::menu::Menu;
 
-    const TERMINATE_CANCEL: usize = 0;
-    const TERMINATE_NOW: usize = 1;
+    use super::{MENU_QUIT, quit};
+    use crate::rt::{AppHandle, MenuItem, Rt};
+
     static APP: OnceLock<AppHandle> = OnceLock::new();
+    static REPLY_OWED: AtomicBool = AtomicBool::new(false);
 
-    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
-        match APP.get() {
-            Some(app) if crate::record::unfinished(app) => {
-                quit(app);
-                TERMINATE_CANCEL
+    pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Rt>> {
+        let menu = Menu::default(app)?;
+        let first = menu.items()?.into_iter().next();
+        if let Some(own) = first.as_ref().and_then(|item| item.as_submenu()) {
+            if let Some(last) = own.items()?.len().checked_sub(1) {
+                own.remove_at(last)?;
             }
-            _ => TERMINATE_NOW,
+            own.append(&MenuItem::with_id(
+                app,
+                MENU_QUIT,
+                "Quit Grab-it",
+                true,
+                Some("Cmd+Q"),
+            )?)?;
+        }
+        Ok(menu)
+    }
+
+    fn reply(terminate: bool) {
+        if REPLY_OWED.swap(false, Ordering::SeqCst)
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(terminate);
         }
     }
 
-    if MainThreadMarker::new().is_none() || APP.set(app.clone()).is_err() {
-        return;
+    pub(super) fn leave(app: &AppHandle) {
+        let app = app.clone();
+        DispatchQueue::main().exec_async(move || {
+            if REPLY_OWED.load(Ordering::SeqCst) {
+                reply(true);
+            } else {
+                app.exit(0);
+            }
+        });
     }
-    let delegate: Option<Retained<AnyObject>> = unsafe {
-        let application: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
-        msg_send![&application, delegate]
-    };
-    let Some(delegate) = delegate else {
-        eprintln!("Grab-it: no app delegate; quitting from the menu will not finish recordings");
-        return;
-    };
-    let class: *const AnyClass = delegate.class();
-    let should_terminate: extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize =
-        should_terminate;
-    let added = unsafe {
-        ffi::class_addMethod(
-            class.cast_mut(),
-            sel!(applicationShouldTerminate:),
-            std::mem::transmute::<
-                extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize,
-                Imp,
-            >(should_terminate),
-            c"Q@:@".as_ptr(),
-        )
-    };
-    if !added.as_bool() {
-        eprintln!("Grab-it: quitting from the menu will not finish recordings");
+
+    pub(super) fn stay_until_saved() {
+        DispatchQueue::main().exec_async(|| reply(false));
+    }
+
+    extern "C-unwind" fn should_terminate(
+        _: &AnyObject,
+        _: Sel,
+        _: *mut AnyObject,
+    ) -> NSApplicationTerminateReply {
+        match APP.get() {
+            Some(app) if crate::record::unfinished(app) => {
+                let waiting = REPLY_OWED.swap(true, Ordering::SeqCst);
+                quit(app);
+                if waiting {
+                    NSApplicationTerminateReply::TerminateCancel
+                } else {
+                    NSApplicationTerminateReply::TerminateLater
+                }
+            }
+            _ => NSApplicationTerminateReply::TerminateNow,
+        }
+    }
+
+    pub fn finish_on_terminate(app: &AppHandle) {
+        type ShouldTerminate =
+            extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> NSApplicationTerminateReply;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        if APP.set(app.clone()).is_err() {
+            return;
+        }
+        let Some(delegate) = NSApplication::sharedApplication(mtm).delegate() else {
+            eprintln!("Grab-it: no app delegate; quitting from the Dock loses recordings");
+            return;
+        };
+        let object: &AnyObject = (*delegate).as_ref();
+        let class: *const AnyClass = object.class();
+        let added = unsafe {
+            ffi::class_addMethod(
+                class.cast_mut(),
+                sel!(applicationShouldTerminate:),
+                std::mem::transmute::<ShouldTerminate, Imp>(should_terminate),
+                c"Q@:@".as_ptr(),
+            )
+        };
+        if !added.as_bool() {
+            eprintln!("Grab-it: quitting from the Dock will not finish recordings");
+            return;
+        }
+        DispatchQueue::main().exec_async(|| {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let application = NSApplication::sharedApplication(mtm);
+            if let Some(delegate) = application.delegate() {
+                application.setDelegate(None);
+                application.setDelegate(Some(&delegate));
+            }
+        });
     }
 }
 
