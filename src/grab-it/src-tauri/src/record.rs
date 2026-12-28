@@ -61,7 +61,22 @@ pub struct Controls {
     meter: Mutex<Option<audio::Meter>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Choices {
+    microphone_muted: bool,
+    system_muted: bool,
+    webcam: bool,
+}
+
 impl Controls {
+    fn with(choices: Choices) -> Self {
+        Self {
+            microphone_muted: AtomicBool::new(choices.microphone_muted),
+            system_muted: AtomicBool::new(choices.system_muted),
+            ..Self::default()
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
@@ -166,6 +181,14 @@ impl Session {
 
     pub fn format(&self) -> RecordingFormat {
         lock_status(&self.status).format
+    }
+
+    fn choices(&self) -> Choices {
+        Choices {
+            microphone_muted: self.controls.microphone_muted.load(Ordering::SeqCst),
+            system_muted: self.controls.system_muted.load(Ordering::SeqCst),
+            webcam: self.status().webcam,
+        }
     }
 
     pub fn request_stop(&self, app: &AppHandle) {
@@ -779,10 +802,22 @@ pub fn start_with(
     app_name: Option<String>,
     agent: Option<AgentOptions>,
 ) -> Result<Arc<Session>, crate::scroll::StartError> {
+    start_session(app, monitor, image_size, rect, app_name, agent, None)
+}
+
+fn start_session(
+    app: &AppHandle,
+    monitor: &MonitorInfo,
+    image_size: (u32, u32),
+    rect: Rect,
+    app_name: Option<String>,
+    agent: Option<AgentOptions>,
+    restarted: Option<Choices>,
+) -> Result<Arc<Session>, crate::scroll::StartError> {
     let _gate = crate::scroll::start_lock();
     crate::scroll::ensure_idle(session(app).is_some(), crate::scroll::active(app))?;
     refuse_during_steps(crate::steps::is_running())?;
-    let (destination, recording) = {
+    let (destination, mut recording) = {
         let state = app.state::<SettingsState>();
         let store = lock(&state);
         let settings = store.get();
@@ -795,6 +830,12 @@ pub fn start_with(
             },
         )
     };
+    let choices = restarted.unwrap_or(Choices {
+        microphone_muted: false,
+        system_muted: false,
+        webcam: recording.show_webcam,
+    });
+    recording.show_webcam = choices.webcam;
     let mut fallback = None;
     let output = match recording.format {
         RecordingFormat::Gif => Output::Gif,
@@ -813,7 +854,7 @@ pub fn start_with(
     };
     let path = reserve_recording(&destination, &Local::now(), app_name.as_deref(), format)?;
     let session = Arc::new(Session {
-        controls: Arc::new(Controls::default()),
+        controls: Arc::new(Controls::with(choices)),
         monitor: monitor.clone(),
         image_size,
         rect,
@@ -884,8 +925,10 @@ pub fn start_with(
         status.microphone = inputs
             .iter()
             .any(|input| matches!(input, Input::Microphone(_)))
-            .then_some(false);
-        status.system = inputs.contains(&Input::System).then_some(false);
+            .then_some(choices.microphone_muted);
+        status.system = inputs
+            .contains(&Input::System)
+            .then_some(choices.system_muted);
     }
 
     let wants_input = recording.show_clicks || recording.show_keystrokes;
@@ -1045,13 +1088,14 @@ pub fn start_with(
             };
             session.end(outcome);
             if restart
-                && let Err(err) = start_with(
+                && let Err(err) = start_session(
                     &handle,
                     &session.monitor,
                     session.image_size,
                     session.rect,
                     app_name,
                     session.agent,
+                    Some(session.choices()),
                 )
             {
                 crate::record_bar::close(&handle);
@@ -1548,6 +1592,32 @@ mod tests {
         assert!(refused(app));
         stay_open(app);
         assert!(!refused(app), "a failed update lets recordings start again");
+    }
+
+    #[test]
+    fn restarting_keeps_what_was_muted_and_a_hidden_webcam() {
+        let microphone = Input::Microphone(None);
+        let mut session = test_session(None);
+        lock_status(&session.status).webcam = true;
+        let as_set = Controls::with(session.choices());
+        assert!(!as_set.muted(&microphone) && !as_set.muted(&Input::System));
+        assert!(session.choices().webcam);
+
+        lock_status(&session.status).webcam = false;
+        session
+            .controls
+            .microphone_muted
+            .store(true, Ordering::SeqCst);
+        session.controls.restart.store(true, Ordering::SeqCst);
+        session.controls.stop.store(true, Ordering::SeqCst);
+        let restarted = Controls::with(session.choices());
+        assert!(restarted.muted(&microphone));
+        assert!(!restarted.muted(&Input::System));
+        assert!(!restarted.stopped());
+        assert!(!session.choices().webcam);
+
+        session.controls = Arc::new(restarted);
+        assert!(session.choices().microphone_muted, "a second restart too");
     }
 
     #[test]

@@ -44,7 +44,7 @@ Click **⋯** for the rest:
 | **Microphone** | Turn the microphone on or off. Shown when you record one. |
 | **System sound** | Turn the system sound on or off. Shown when you record it. |
 | **Webcam** | Show or hide the webcam bubble. It works even if you started without it. |
-| **Restart** | Throw away what you've recorded so far and start again on the same area, with the countdown if you have one. |
+| **Restart** | Throw away what you've recorded so far and start again on the same area, with the countdown if you have one. What you muted stays muted, and a hidden webcam stays hidden. |
 | **Discard** | Throw the recording away and stop. Nothing is saved. |
 | **Move back to the top** | Put the toolbar back at the top centre of the screen. |
 
