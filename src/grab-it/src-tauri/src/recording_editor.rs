@@ -2,15 +2,15 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
-    process::Stdio,
+    process::{Child, ChildStderr, ChildStdout, Stdio},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use image::RgbaImage;
@@ -1303,56 +1303,58 @@ pub struct PlacedSound<'a> {
     pub sound: ClipSound<'a>,
 }
 
-pub fn mixed_sound_args(
-    video: &Path,
-    sounds: &[PlacedSound<'_>],
-    duration_ms: u64,
-    output: &Path,
-) -> Vec<OsString> {
+const SAMPLES_PER_MS: u64 = 48;
+const SAMPLE_BYTES: usize = 8;
+const BLOCK_SAMPLES: u64 = 4800;
+const SEEK_MARGIN_MS: u64 = 1000;
+
+pub fn clip_sound_args(clip: &ClipSound<'_>) -> Option<Vec<OsString>> {
+    let file = clip_sound_file(clip)?;
+    let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let seek_ms = clip.start_ms.saturating_sub(SEEK_MARGIN_MS);
+    if seek_ms > 0 {
+        args.push("-ss".into());
+        args.push(seconds(seek_ms).into());
+    }
+    args.push("-i".into());
+    args.push(file.as_os_str().to_owned());
+    let mut filters = Vec::new();
+    let after_seek = ClipSound {
+        start_ms: clip.start_ms - seek_ms,
+        end_ms: clip.end_ms - seek_ms,
+        from: clip.from,
+    };
+    push_clip_sound(&mut filters, &after_seek, Some(0), 0);
+    args.push("-filter_complex".into());
+    args.push(filters.join(";").into());
+    for arg in ["-map", "[a0]", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"] {
+        args.push(arg.into());
+    }
+    Some(args)
+}
+
+pub fn mux_sound_args(video: &Path, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
         .into_iter()
         .map(OsString::from)
         .collect();
     args.push(video.as_os_str().to_owned());
-    let mut filters = vec![format!(
-        "anullsrc=r=48000:cl=stereo,atrim=duration={},\
-         aformat=sample_fmts=fltp:channel_layouts=stereo[bed]",
-        seconds(duration_ms)
-    )];
-    let mut inputs = 0;
-    for (index, placed) in sounds.iter().enumerate() {
-        let input = clip_sound_file(&placed.sound).map(|file| {
-            args.push("-i".into());
-            args.push(file.as_os_str().to_owned());
-            inputs += 1;
-            inputs
-        });
-        push_clip_sound(&mut filters, &placed.sound, input, index);
-        filters.push(format!(
-            "[a{index}]adelay=delays={}:all=1[d{index}]",
-            placed.at_ms
-        ));
-    }
-    let joined: String = std::iter::once("[bed]".to_owned())
-        .chain((0..sounds.len()).map(|index| format!("[d{index}]")))
-        .collect();
-    filters.push(format!(
-        "{joined}{},atrim=duration={}[sound]",
-        ffmpeg::mix(sounds.len() + 1),
-        seconds(duration_ms)
-    ));
-    args.push("-filter_complex".into());
-    args.push(filters.join(";").into());
-    push_mux_tail(&mut args, output);
-    args
-}
-
-fn push_mux_tail(args: &mut Vec<OsString>, output: &Path) {
     for arg in [
+        "-f",
+        "f32le",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-i",
+        "pipe:0",
         "-map",
         "0:v:0",
         "-map",
-        "[sound]",
+        "1:a:0",
         "-c:v",
         "copy",
         "-c:a",
@@ -1365,33 +1367,250 @@ fn push_mux_tail(args: &mut Vec<OsString>, output: &Path) {
         args.push(arg.into());
     }
     args.push(output.as_os_str().to_owned());
+    args
 }
 
-pub fn clip_sound_args(video: &Path, clips: &[ClipSound<'_>], output: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-    args.push(video.as_os_str().to_owned());
-    let mut filters = Vec::new();
-    let mut inputs = 0;
-    for (index, clip) in clips.iter().enumerate() {
-        let input = clip_sound_file(clip).map(|file| {
-            args.push("-i".into());
-            args.push(file.as_os_str().to_owned());
-            inputs += 1;
-            inputs
-        });
-        push_clip_sound(&mut filters, clip, input, index);
+fn text_of(stderr: Option<ChildStderr>) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_string(&mut text);
+        }
+        text
+    })
+}
+
+#[derive(Default)]
+struct Decoders {
+    running: Vec<(usize, Child)>,
+    stopped: bool,
+}
+
+impl Decoders {
+    fn stop(&mut self) {
+        self.stopped = true;
+        for (_, child) in &mut self.running {
+            let _ = child.kill();
+        }
     }
-    let joined: String = (0..clips.len())
-        .map(|index| format!("[a{index}]"))
-        .collect();
-    filters.push(format!("{joined}concat=n={}:v=0:a=1[sound]", clips.len()));
-    args.push("-filter_complex".into());
-    args.push(filters.join(";").into());
-    push_mux_tail(&mut args, output);
-    args
+}
+
+impl Drop for Decoders {
+    fn drop(&mut self) {
+        self.stop();
+        for (_, child) in &mut self.running {
+            let _ = child.wait();
+        }
+    }
+}
+
+fn held(decoders: &Mutex<Decoders>) -> MutexGuard<'_, Decoders> {
+    decoders
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+enum SoundError {
+    Read(String),
+    Write(io::Error),
+}
+
+struct PlayingSound {
+    index: usize,
+    at: u64,
+    end: u64,
+    stdout: ChildStdout,
+    said: thread::JoinHandle<String>,
+}
+
+impl PlayingSound {
+    fn start(
+        ffmpeg_path: &Path,
+        index: usize,
+        placed: &PlacedSound<'_>,
+        decoders: &Mutex<Decoders>,
+    ) -> Result<Option<Self>, String> {
+        let Some(args) = clip_sound_args(&placed.sound) else {
+            return Ok(None);
+        };
+        let mut decoders = held(decoders);
+        if decoders.stopped {
+            return Err("the sound was stopped".to_owned());
+        }
+        let mut child = ffmpeg::command(ffmpeg_path)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| format!("could not start ffmpeg: {err}"))?;
+        let stdout = child.stdout.take();
+        let said = text_of(child.stderr.take());
+        decoders.running.push((index, child));
+        let at = placed.at_ms * SAMPLES_PER_MS;
+        Ok(Some(Self {
+            index,
+            at,
+            end: at + placed.sound.duration_ms() * SAMPLES_PER_MS,
+            stdout: stdout.ok_or("ffmpeg gave no sound")?,
+            said,
+        }))
+    }
+
+    fn add_to(&mut self, mix: &mut [f32], bytes: &mut Vec<u8>) -> io::Result<bool> {
+        bytes.clear();
+        let wanted = mix.len() * 4;
+        (&mut self.stdout).take(wanted as u64).read_to_end(bytes)?;
+        for (sum, sample) in mix.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *sum += f32::from_le_bytes(*sample);
+        }
+        Ok(bytes.len() == wanted)
+    }
+
+    fn finish(self, ended_early: bool, decoders: &Mutex<Decoders>) -> Result<(), String> {
+        let child = {
+            let mut decoders = held(decoders);
+            let at = decoders
+                .running
+                .iter()
+                .position(|(index, _)| *index == self.index);
+            at.map(|at| decoders.running.swap_remove(at).1)
+        };
+        drop(self.stdout);
+        let Some(mut child) = child else {
+            return Ok(());
+        };
+        if !ended_early {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(());
+        }
+        let status = ffmpeg::wait_for(&mut child, Duration::from_secs(10));
+        let said = self.said.join().unwrap_or_default();
+        match status {
+            Some(status) if status.success() => Ok(()),
+            _ => Err(ffmpeg::last_line(&said).unwrap_or("it stopped").to_owned()),
+        }
+    }
+}
+
+fn mix_sounds(
+    ffmpeg_path: &Path,
+    sounds: &[PlacedSound<'_>],
+    duration_ms: u64,
+    decoders: &Mutex<Decoders>,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<(), SoundError> {
+    let mut waiting: Vec<(usize, &PlacedSound<'_>)> = sounds.iter().enumerate().collect();
+    waiting.sort_by_key(|(_, placed)| std::cmp::Reverse(placed.at_ms));
+    let total = duration_ms * SAMPLES_PER_MS;
+    let mut playing: Vec<PlayingSound> = Vec::new();
+    let mut mix = Vec::new();
+    let mut heard = Vec::new();
+    let mut block = Vec::new();
+    let mut from = 0;
+    while from < total {
+        let to = total.min(from + BLOCK_SAMPLES);
+        while let Some((index, placed)) =
+            waiting.pop_if(|(_, placed)| placed.at_ms * SAMPLES_PER_MS < to)
+        {
+            let started = PlayingSound::start(ffmpeg_path, index, placed, decoders);
+            playing.extend(started.map_err(SoundError::Read)?);
+        }
+        mix.clear();
+        mix.resize((to - from) as usize * SAMPLE_BYTES / 4, 0f32);
+        let mut still_playing = Vec::with_capacity(playing.len());
+        for mut sound in playing {
+            let start = (sound.at.max(from) - from) as usize * SAMPLE_BYTES / 4;
+            let end = (sound.end.min(to) - from) as usize * SAMPLE_BYTES / 4;
+            let whole = sound
+                .add_to(&mut mix[start..end], &mut heard)
+                .map_err(|err| SoundError::Read(err.to_string()))?;
+            if whole && sound.end > to {
+                still_playing.push(sound);
+            } else {
+                sound.finish(!whole, decoders).map_err(SoundError::Read)?;
+            }
+        }
+        playing = still_playing;
+        block.clear();
+        block.extend(mix.iter().flat_map(|sample| sample.to_le_bytes()));
+        write(&block).map_err(SoundError::Write)?;
+        from = to;
+    }
+    Ok(())
+}
+
+fn add_sound(
+    ffmpeg_path: &Path,
+    video: &Path,
+    sounds: &[PlacedSound<'_>],
+    duration_ms: u64,
+    output: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
+    let mut muxer = ffmpeg::command(ffmpeg_path)
+        .args(mux_sound_args(video, output))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("could not start ffmpeg: {err}"))?;
+    let said = text_of(muxer.stderr.take());
+    let stdin = muxer.stdin.take();
+    let decoders = Mutex::new(Decoders::default());
+    let blocks = AtomicU64::new(0);
+    let mut stalled = false;
+    let mixed = thread::scope(|scope| {
+        let mixing = scope.spawn(|| {
+            let mut stdin = stdin;
+            mix_sounds(ffmpeg_path, sounds, duration_ms, &decoders, |block| {
+                blocks.fetch_add(1, Ordering::Relaxed);
+                match stdin.as_mut() {
+                    Some(stdin) => stdin.write_all(block),
+                    None => Err(io::ErrorKind::BrokenPipe.into()),
+                }
+            })
+        });
+        let mut moved = (0, Instant::now());
+        while !mixing.is_finished() {
+            let done = blocks.load(Ordering::Relaxed);
+            if done != moved.0 {
+                moved = (done, Instant::now());
+            }
+            stalled = moved.1.elapsed() >= MUX_TIMEOUT;
+            if stalled || cancelled.load(Ordering::Relaxed) {
+                held(&decoders).stop();
+                let _ = muxer.kill();
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        mixing
+            .join()
+            .unwrap_or_else(|_| Err(SoundError::Read("mixing it failed".to_owned())))
+    });
+    if matches!(mixed, Err(SoundError::Read(_))) {
+        let _ = muxer.kill();
+    }
+    let status = ffmpeg::wait_for_unless(&mut muxer, MUX_TIMEOUT, || {
+        cancelled.load(Ordering::Relaxed)
+    });
+    let said = said.join().unwrap_or_default();
+    if stalled || status.is_none() {
+        return Err(format!(
+            "it made no progress for {} seconds",
+            MUX_TIMEOUT.as_secs()
+        ));
+    }
+    match (mixed, status) {
+        (Err(SoundError::Read(reason)), _) => Err(reason),
+        (Ok(()), Some(status)) if status.success() => Ok(()),
+        (Err(SoundError::Write(err)), _) => {
+            Err(ffmpeg::last_line(&said).map_or_else(|| err.to_string(), str::to_owned))
+        }
+        _ => Err(ffmpeg::last_line(&said).unwrap_or("it stopped").to_owned()),
+    }
 }
 
 pub fn place_in_box(frame: &[u8], clip: &ExportClip, boxed: &mut [u8], video_width: u32) {
@@ -1608,37 +1827,29 @@ fn decode_clip(
     }
 }
 
-enum ExportSound<'a> {
-    Mixed(Vec<PlacedSound<'a>>),
-    Joined(Vec<ClipSound<'a>>),
-}
-
-impl ExportSound<'_> {
-    fn args(&self, video: &Path, duration_ms: u64, output: &Path) -> Vec<OsString> {
-        match self {
-            Self::Mixed(sounds) => mixed_sound_args(video, sounds, duration_ms, output),
-            Self::Joined(sounds) => clip_sound_args(video, sounds, output),
-        }
-    }
-}
-
 fn export_sound<'a>(
     plan: &ExportPlan,
     sources: &'a [Option<ClipSource>],
     audio_sources: &'a [ClipSource],
     noise_model: Option<&'a Path>,
-) -> Result<ExportSound<'a>, String> {
+) -> Result<Vec<PlacedSound<'a>>, String> {
     let Some(audio) = &plan.audio else {
+        let mut end_ms = 0;
         return plan
             .clips
             .iter()
             .zip(sources)
             .map(|(entry, source)| {
-                sound_from(source.as_ref(), plan.remove_noise, noise_model)
-                    .map(|from| ClipSound::of(entry, from))
+                let at_ms = end_ms;
+                end_ms += entry.duration_ms();
+                sound_from(source.as_ref(), plan.remove_noise, noise_model).map(|from| {
+                    PlacedSound {
+                        at_ms,
+                        sound: ClipSound::of(entry, from),
+                    }
+                })
             })
-            .collect::<Result<Vec<_>, String>>()
-            .map(ExportSound::Joined);
+            .collect();
     };
     if audio_sources.len() != audio.len() {
         return Err("every sound needs its recording".to_owned());
@@ -1656,8 +1867,7 @@ fn export_sound<'a>(
                 },
             })
         })
-        .collect::<Result<Vec<_>, String>>()
-        .map(ExportSound::Mixed)
+        .collect()
 }
 
 fn render(
@@ -1829,11 +2039,13 @@ fn render(
         check_cancelled(cancelled)?;
         finished.map_err(|err| err.to_string())?;
         check_cancelled(cancelled)?;
-        let mux = ffmpeg::run_cancellable(
+        let mux = add_sound(
             &ready.path,
-            sound.args(&silent, plan.duration_ms(), output),
-            MUX_TIMEOUT,
-            || cancelled.load(Ordering::Relaxed),
+            &silent,
+            &sound,
+            plan.duration_ms(),
+            output,
+            cancelled,
         );
         check_cancelled(cancelled)?;
         mux.map_err(|err| format!("could not add the sound: {err}"))
@@ -2357,31 +2569,25 @@ mod tests {
             file: PathBuf::from("/rec/clip.sound.m4a"),
             system: true,
         };
-        let sounds = [ClipSound::of(
+        let sound = ClipSound::of(
             &clip().into(),
             SoundFrom::Kept {
                 kept: &kept,
                 noise_model: Some(Path::new("/opt/bd.rnnn")),
             },
-        )];
+        );
         assert_eq!(
-            strings(clip_sound_args(
-                Path::new("/rec/clip (edited).exporting.mp4"),
-                &sounds,
-                Path::new("/rec/clip (edited).mp4"),
-            )),
-            "-hide_banner -loglevel error -y -i /rec/clip (edited).exporting.mp4 \
+            strings(clip_sound_args(&sound).unwrap()),
+            "-hide_banner -loglevel error -ss 0.250 \
              -i /rec/clip.sound.m4a -filter_complex \
-             [1:a:0]atrim=start=1.250:end=9.500,asetpts=PTS-STARTPTS,\
+             [0:a:0]atrim=start=1.000:end=9.250,asetpts=PTS-STARTPTS,\
              arnndn=m=/opt/bd.rnnn,aformat=sample_rates=48000:channel_layouts=stereo[m0];\
-             [1:a:1]atrim=start=1.250:end=9.500,asetpts=PTS-STARTPTS,\
+             [0:a:1]atrim=start=1.000:end=9.250,asetpts=PTS-STARTPTS,\
              aformat=sample_rates=48000:channel_layouts=stereo[s0];\
              [m0][s0]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,\
              aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
-             apad,atrim=duration=8.250[a0];\
-             [a0]concat=n=1:v=0:a=1[sound] \
-             -map 0:v:0 -map [sound] -c:v copy -c:a aac -b:a 160k \
-             -movflags +faststart /rec/clip (edited).mp4"
+             apad,atrim=duration=8.250[a0] \
+             -map [a0] -c:a pcm_f32le -f f32le pipe:1"
         );
     }
 
@@ -2391,85 +2597,22 @@ mod tests {
             file: PathBuf::from("/rec/clip.sound.m4a"),
             system: false,
         };
-        let sounds = [ClipSound::of(
-            &clip().into(),
-            SoundFrom::Kept {
+        let sound = ClipSound {
+            start_ms: 500,
+            end_ms: 9500,
+            from: SoundFrom::Kept {
                 kept: &kept,
                 noise_model: None,
             },
-        )];
-        let args = strings(clip_sound_args(
-            Path::new("/rec/clip (edited).exporting.mp4"),
-            &sounds,
-            Path::new("/rec/clip (edited).mp4"),
-        ));
-        assert!(
-            args.contains(
-                "-i /rec/clip.sound.m4a -filter_complex \
-                 [1:a:0]atrim=start=1.250:end=9.500,asetpts=PTS-STARTPTS,\
-                 aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
-                 apad,atrim=duration=8.250[a0];"
-            ),
-            "{args}"
-        );
-        assert!(!args.contains("arnndn"));
-        assert!(!args.contains("amix"));
-    }
-
-    #[test]
-    fn mixed_sound_delays_each_clip_and_keeps_noise_removal() {
-        let kept = KeptSound {
-            file: PathBuf::from("/rec/clip.sound.m4a"),
-            system: true,
         };
-        let model = Path::new("/opt/grab-it/noise-models/bd.rnnn");
-        let original = Path::new("/rec/other.mp4");
-        let sounds = [
-            PlacedSound {
-                at_ms: 500,
-                sound: ClipSound {
-                    start_ms: 0,
-                    end_ms: 2000,
-                    from: SoundFrom::Kept {
-                        kept: &kept,
-                        noise_model: Some(model),
-                    },
-                },
-            },
-            PlacedSound {
-                at_ms: 1000,
-                sound: ClipSound {
-                    start_ms: 1000,
-                    end_ms: 3000,
-                    from: SoundFrom::Video(original),
-                },
-            },
-        ];
-        let args = strings(mixed_sound_args(
-            Path::new("/rec/clip (edited).exporting.mp4"),
-            &sounds,
-            4000,
-            Path::new("/rec/clip (edited).mp4"),
-        ));
-        assert!(
-            args.contains("-i /rec/clip.sound.m4a -i /rec/other.mp4 "),
-            "{args}"
+        assert_eq!(
+            strings(clip_sound_args(&sound).unwrap()),
+            "-hide_banner -loglevel error -i /rec/clip.sound.m4a -filter_complex \
+             [0:a:0]atrim=start=0.500:end=9.500,asetpts=PTS-STARTPTS,\
+             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
+             apad,atrim=duration=9.000[a0] \
+             -map [a0] -c:a pcm_f32le -f f32le pipe:1"
         );
-        assert!(
-            args.contains("anullsrc=r=48000:cl=stereo,atrim=duration=4.000,"),
-            "{args}"
-        );
-        assert!(args.contains("arnndn=m="), "{args}");
-        assert!(args.contains("[a0]adelay=delays=500:all=1[d0]"), "{args}");
-        assert!(args.contains("[a1]adelay=delays=1000:all=1[d1]"), "{args}");
-        assert!(
-            args.contains(&format!(
-                "[bed][d0][d1]{},atrim=duration=4.000[sound]",
-                ffmpeg::mix(3)
-            )),
-            "{args}"
-        );
-        assert!(!args.contains("concat"), "{args}");
     }
 
     #[test]
@@ -2785,6 +2928,180 @@ mod tests {
     fn ffmpeg_boundary_recovers_only_the_last_sample_at_the_rounded_end() {
         ffmpeg_boundary_export(30, 30, 32, 0, 1067, false, None);
         ffmpeg_boundary_export(30, 30, 32, 0, 1067, false, Some(199));
+    }
+
+    fn installed_ffmpeg() -> PathBuf {
+        std::env::var_os(ffmpeg::FFMPEG_ENV).map_or_else(|| "ffmpeg".into(), PathBuf::from)
+    }
+
+    fn make(ffmpeg: &Path, args: &[&str], output: &Path) {
+        let args = args
+            .iter()
+            .map(OsString::from)
+            .chain([output.as_os_str().to_owned()])
+            .collect();
+        ffmpeg::run(ffmpeg, args, Duration::from_secs(60)).unwrap();
+    }
+
+    fn samples_of(ffmpeg: &Path, file: &Path) -> Vec<f32> {
+        let raw = file.with_extension("f32");
+        make(
+            ffmpeg,
+            &[
+                "-y",
+                "-i",
+                file.to_str().unwrap(),
+                "-map",
+                "0:a:0",
+                "-ac",
+                "1",
+                "-ar",
+                "48000",
+                "-f",
+                "f32le",
+            ],
+            &raw,
+        );
+        fs::read(raw)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect()
+    }
+
+    fn loudness(samples: &[f32], from_ms: usize, to_ms: usize) -> f32 {
+        let part = &samples[from_ms * 48..to_ms * 48];
+        (part.iter().map(|sample| sample * sample).sum::<f32>() / part.len() as f32).sqrt()
+    }
+
+    const TONE_IN_ODD_SECONDS: &str = "aevalsrc=0.4*sin(2*PI*440*t)*gte(mod(t\\,2)\\,1):s=48000:d=";
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_adds_the_sound_of_hundreds_of_clips_at_their_places() {
+        let ffmpeg = installed_ffmpeg();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("clip.mp4");
+        let silent = dir.path().join("edited.exporting.mp4");
+        let output = dir.path().join("edited.mp4");
+        make(
+            &ffmpeg,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=32x32:r=10:d=400",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("{TONE_IN_ODD_SECONDS}400"),
+                "-c:v",
+                "libx264",
+            ],
+            &input,
+        );
+        let sounds: Vec<PlacedSound<'_>> = (0..200)
+            .map(|index| {
+                let start_ms = (199 - index) * 2000 + if index % 2 == 0 { 1000 } else { 0 };
+                PlacedSound {
+                    at_ms: index * 200,
+                    sound: ClipSound {
+                        start_ms: start_ms + 300,
+                        end_ms: start_ms + 500,
+                        from: SoundFrom::Video(&input),
+                    },
+                }
+            })
+            .collect();
+        make(
+            &ffmpeg,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=32x32:r=10:d=40",
+                "-c:v",
+                "libx264",
+            ],
+            &silent,
+        );
+        let cancelled = AtomicBool::new(false);
+        add_sound(&ffmpeg, &silent, &sounds, 40_000, &output, &cancelled).unwrap();
+        let samples = samples_of(&ffmpeg, &output);
+        assert!(
+            samples.len().abs_diff(40_000 * 48) <= 2048,
+            "{}",
+            samples.len()
+        );
+        for index in 0..200 {
+            let heard = loudness(&samples, index * 200 + 40, index * 200 + 160);
+            assert_eq!(heard > 0.2, index % 2 == 0, "clip {index}: {heard}");
+            assert!(index % 2 == 0 || heard < 0.02, "clip {index}: {heard}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_mixes_overlapping_sound_and_is_silent_past_its_end() {
+        let ffmpeg = installed_ffmpeg();
+        let dir = tempfile::tempdir().unwrap();
+        let short = dir.path().join("short.m4a");
+        let silent = dir.path().join("edited.exporting.mp4");
+        let output = dir.path().join("edited.mp4");
+        make(
+            &ffmpeg,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=0.2*sin(2*PI*440*t):s=48000:d=4",
+            ],
+            &short,
+        );
+        make(
+            &ffmpeg,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=32x32:r=10:d=6",
+                "-c:v",
+                "libx264",
+            ],
+            &silent,
+        );
+        let placed = |at_ms, start_ms, end_ms| PlacedSound {
+            at_ms,
+            sound: ClipSound {
+                start_ms,
+                end_ms,
+                from: SoundFrom::Video(&short),
+            },
+        };
+        let sounds = [
+            placed(3000, 9000, 10_000),
+            placed(1000, 1000, 3000),
+            placed(2000, 2000, 3000),
+            placed(5000, 0, 4000),
+        ];
+        let cancelled = AtomicBool::new(false);
+        add_sound(&ffmpeg, &silent, &sounds, 6000, &output, &cancelled).unwrap();
+        let samples = samples_of(&ffmpeg, &output);
+        let near = |from_ms, to_ms, wanted: f32| {
+            let heard = loudness(&samples, from_ms, to_ms);
+            assert!((heard - wanted).abs() < 0.02, "{from_ms} ms: {heard}");
+        };
+        near(100, 900, 0.0);
+        near(1100, 1900, 0.141);
+        near(2100, 2900, 0.283);
+        near(3100, 4900, 0.0);
+        near(5100, 5900, 0.141);
+
+        fs::write(&short, b"not sound").unwrap();
+        let broken = add_sound(&ffmpeg, &silent, &sounds, 6000, &output, &cancelled);
+        assert!(broken.unwrap_err().contains("Invalid data"));
     }
 
     #[test]
@@ -3247,10 +3564,7 @@ esac
             heard_at("/rec/clip.mp4", Some(kept.clone())),
             heard_at("/rec/other.mp4", None),
         ];
-        let sound = export_sound(&plan, &sources, &audio_sources, Some(model)).unwrap();
-        let ExportSound::Mixed(placed) = &sound else {
-            panic!("a plan with audio is mixed");
-        };
+        let placed = export_sound(&plan, &sources, &audio_sources, Some(model)).unwrap();
         assert_eq!(
             placed.iter().map(|each| each.at_ms).collect::<Vec<_>>(),
             [500, 3000]
@@ -3262,29 +3576,33 @@ esac
                 noise_model: Some(model)
             }
         );
-        let args = strings(sound.args(
-            Path::new("/rec/silent.mp4"),
-            9000,
-            Path::new("/rec/out.mp4"),
-        ));
-        assert!(args.contains("arnndn"), "{args}");
-        assert!(args.contains("amix"), "{args}");
-        assert!(!args.contains("concat"), "{args}");
         assert_eq!(
             export_sound(&plan, &sources, &audio_sources[..1], Some(model))
                 .err()
                 .as_deref(),
             Some("every sound needs its recording")
         );
-        let joined = export_sound(&self::plan(), &sources, &[], None).unwrap();
-        assert!(matches!(joined, ExportSound::Joined(ref sounds) if sounds.len() == 1));
-        assert!(
-            strings(joined.args(
-                Path::new("/rec/silent.mp4"),
-                8250,
-                Path::new("/rec/out.mp4")
-            ))
-            .contains("concat")
+        let mut joined = self::plan();
+        joined
+            .clips
+            .push(ExportEntry::Gap(ExportGap { gap_ms: 1500 }));
+        joined.clips.push(clip().into());
+        let sources = [
+            Some(heard_at("/rec/clip.mp4", None)),
+            None,
+            Some(heard_at("/rec/clip.mp4", None)),
+        ];
+        let placed = export_sound(&joined, &sources, &[], None).unwrap();
+        assert_eq!(
+            placed
+                .iter()
+                .map(|each| (each.at_ms, each.sound.from))
+                .collect::<Vec<_>>(),
+            [
+                (0, SoundFrom::Video(Path::new("/rec/clip.mp4"))),
+                (8250, SoundFrom::Silence),
+                (9750, SoundFrom::Video(Path::new("/rec/clip.mp4"))),
+            ]
         );
     }
 
@@ -3696,30 +4014,10 @@ esac
 
     #[test]
     fn a_gap_plays_silence() {
-        let first = clip();
-        let original = Path::new("/rec/clip.mp4");
         let gap = ExportEntry::Gap(ExportGap { gap_ms: 1500 });
-        let sounds = [
-            ClipSound::of(&first.into(), SoundFrom::Video(original)),
-            ClipSound::of(&gap, SoundFrom::Video(original)),
-        ];
-        assert_eq!(
-            strings(clip_sound_args(
-                Path::new("/rec/clip (edited).exporting.mp4"),
-                &sounds,
-                Path::new("/rec/clip (edited).mp4"),
-            )),
-            "-hide_banner -loglevel error -y -i /rec/clip (edited).exporting.mp4 \
-             -i /rec/clip.mp4 -filter_complex \
-             [1:a:0]atrim=start=1.250:end=9.500,asetpts=PTS-STARTPTS,\
-             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
-             apad,atrim=duration=8.250[a0];\
-             anullsrc=r=48000:cl=stereo,atrim=duration=1.500,\
-             aformat=sample_fmts=fltp:channel_layouts=stereo[a1];\
-             [a0][a1]concat=n=2:v=0:a=1[sound] \
-             -map 0:v:0 -map [sound] -c:v copy -c:a aac -b:a 160k \
-             -movflags +faststart /rec/clip (edited).mp4"
-        );
+        let sound = ClipSound::of(&gap, SoundFrom::Video(Path::new("/rec/clip.mp4")));
+        assert_eq!(sound.duration_ms(), 1500);
+        assert_eq!(clip_sound_args(&sound), None);
     }
 
     #[test]
@@ -3837,48 +4135,6 @@ esac
                 495
             ))
             .contains("scale=1440:810:flags=bicubic,format=rgba")
-        );
-    }
-
-    #[test]
-    fn each_clips_sound_is_trimmed_and_joined_in_order() {
-        let first = clip();
-        let silent = ExportClip {
-            source: "quiet.mp4".to_owned(),
-            start_ms: 0,
-            end_ms: 2000,
-            ..clip()
-        };
-        let again = ExportClip {
-            start_ms: 0,
-            end_ms: 500,
-            ..clip()
-        };
-        let original = Path::new("/rec/clip.mp4");
-        let sounds = [
-            ClipSound::of(&first.into(), SoundFrom::Video(original)),
-            ClipSound::of(&silent.into(), SoundFrom::Silence),
-            ClipSound::of(&again.into(), SoundFrom::Video(original)),
-        ];
-        assert_eq!(
-            strings(clip_sound_args(
-                Path::new("/rec/clip (edited).exporting.mp4"),
-                &sounds,
-                Path::new("/rec/clip (edited).mp4"),
-            )),
-            "-hide_banner -loglevel error -y -i /rec/clip (edited).exporting.mp4 \
-             -i /rec/clip.mp4 -i /rec/clip.mp4 -filter_complex \
-             [1:a:0]atrim=start=1.250:end=9.500,asetpts=PTS-STARTPTS,\
-             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
-             apad,atrim=duration=8.250[a0];\
-             anullsrc=r=48000:cl=stereo,atrim=duration=2.000,\
-             aformat=sample_fmts=fltp:channel_layouts=stereo[a1];\
-             [2:a:0]atrim=start=0.000:end=0.500,asetpts=PTS-STARTPTS,\
-             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
-             apad,atrim=duration=0.500[a2];\
-             [a0][a1][a2]concat=n=3:v=0:a=1[sound] \
-             -map 0:v:0 -map [sound] -c:v copy -c:a aac -b:a 160k \
-             -movflags +faststart /rec/clip (edited).mp4"
         );
     }
 
