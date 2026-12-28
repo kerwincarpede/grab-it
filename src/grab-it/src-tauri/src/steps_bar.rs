@@ -115,8 +115,7 @@ pub(crate) fn open_pill(
         window.set_size(size)?;
         window.set_position(position)?;
     }
-    window.show()?;
-    Ok(())
+    crate::windows::show_without_focus(&window)
 }
 
 pub fn close(app: &AppHandle) {

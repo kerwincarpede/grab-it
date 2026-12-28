@@ -189,7 +189,7 @@ pub fn show(app: &AppHandle, item: QuickItem) -> u64 {
             let _ = window.set_position(position);
         }
         let _ = window.emit(QUICK_CHANGED_EVENT, &shown);
-        let _ = window.show();
+        let _ = windows::show_without_focus(&window);
         return shown.generation;
     }
     if let Err(err) = create_window(app, corner) {
@@ -244,7 +244,7 @@ pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
         }
     }
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.hide();
+        let _ = windows::hide_unfocused(&window);
     }
 }
 
@@ -268,8 +268,7 @@ fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
     if let Some(position) = corner_position(app, corner) {
         window.set_position(position)?;
     }
-    window.show()?;
-    Ok(())
+    windows::show_without_focus(&window)
 }
 
 fn corner_position(app: &AppHandle, corner: Corner) -> Option<PhysicalPosition<i32>> {

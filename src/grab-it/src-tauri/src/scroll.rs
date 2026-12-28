@@ -523,7 +523,7 @@ fn grab_clean(
 fn hide_bar(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(scroll_bar::LABEL) {
         hide_and_wait(
-            || window.hide().map_err(|e| e.to_string()),
+            || crate::windows::hide_unfocused(&window).map_err(|e| e.to_string()),
             || window.is_visible().map_err(|e| e.to_string()),
         )?;
     }
@@ -546,7 +546,7 @@ fn hide_and_wait(
 }
 fn restore_bar(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(scroll_bar::LABEL) {
-        window.show().map_err(|e| e.to_string())?;
+        crate::windows::show_without_focus(&window).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
