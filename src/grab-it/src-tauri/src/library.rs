@@ -508,7 +508,14 @@ impl Library {
                 report.refreshed += 1;
             }
         }
+        let shared = separate_shared_thumbnails(&tx)?;
+        report.refreshed += shared.len();
         tx.commit()?;
+        for thumb in shared {
+            if let Err(err) = remove_if_present(&thumb) {
+                eprintln!("Grab-it: could not delete {}: {err}", thumb.display());
+            }
+        }
         Ok(report)
     }
 
@@ -631,7 +638,7 @@ impl Library {
     pub fn delete(&mut self, id: i64) -> LibraryResult<Shot> {
         let shot = self.get(id)?;
         remove_if_present(&shot.path)?;
-        for extra in extra_files(&shot) {
+        for extra in own_files(&shot) {
             if let Err(err) = remove_if_present(&extra) {
                 eprintln!("Grab-it: could not delete {}: {err}", extra.display());
             }
@@ -656,14 +663,15 @@ impl Library {
             capture::assets_dir(&target.path),
         );
         let has_assets = assets_from.try_exists()?;
+        let moves = sidecar_moves(&shot, &target);
         fs::rename(&shot.path, &target.path)?;
         if has_assets && let Err(err) = fs::rename(&assets_from, &assets_to) {
             fs::rename(&target.path, &shot.path)?;
             return Err(err.into());
         }
-        for (from, to) in extra_files(&shot).into_iter().zip(extra_files(&target)) {
+        for (from, to) in &moves {
             if from.exists()
-                && let Err(err) = fs::rename(&from, &to)
+                && let Err(err) = fs::rename(from, to)
             {
                 eprintln!(
                     "Grab-it: could not rename {} to {}: {err}",
@@ -683,9 +691,9 @@ impl Library {
                     target.path.display()
                 );
             }
-            for (from, to) in extra_files(&shot).into_iter().zip(extra_files(&target)) {
+            for (from, to) in &moves {
                 if to.exists() {
-                    let _ = fs::rename(&to, &from);
+                    let _ = fs::rename(to, from);
                 }
             }
             if has_assets {
@@ -710,6 +718,9 @@ impl Library {
             });
         if too_long {
             return Err(LibraryError::BadName("That name is too long.".into()));
+        }
+        if let Some(sibling) = sibling_recording(&target, Some(&shot.path)) {
+            return Err(LibraryError::NameTaken(sibling));
         }
         if !self.is_free(&target, Some(shot))? {
             return Err(LibraryError::NameTaken(file_name));
@@ -745,13 +756,8 @@ impl Library {
     }
 
     fn is_free(&self, target: &Shot, current: Option<&Shot>) -> LibraryResult<bool> {
-        let taken = |to: &Path, from: Option<&Path>| {
-            to.exists() && !from.is_some_and(|from| same_file(from, to))
-        };
-        if taken(
-            target.path.as_path(),
-            current.map(|shot| shot.path.as_path()),
-        ) {
+        let current_path = current.map(|shot| shot.path.as_path());
+        if taken(&target.path, current_path) || sibling_recording(target, current_path).is_some() {
             return Ok(false);
         }
         if taken(
@@ -1352,6 +1358,28 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
     )?)
 }
 
+fn separate_shared_thumbnails(conn: &Connection) -> LibraryResult<Vec<PathBuf>> {
+    let mut stmt = conn.prepare(
+        "SELECT g.id, g.thumb_path FROM shots g
+         JOIN shots v ON v.thumb_path = g.thumb_path AND v.kind = 'video'
+         WHERE g.kind = 'gif'",
+    )?;
+    let shared: Vec<(i64, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    shared
+        .into_iter()
+        .map(|(id, thumb)| {
+            let thumb = PathBuf::from(thumb);
+            conn.execute(
+                "UPDATE shots SET thumb_path = ?1 WHERE id = ?2",
+                params![path_text(&thumb.with_extension("gif.png")), id],
+            )?;
+            Ok(thumb)
+        })
+        .collect()
+}
+
 fn thumbnail_bytes(shot: &Shot, ffmpeg: Option<&Path>) -> LibraryResult<Vec<u8>> {
     if shot.kind == ShotKind::Video {
         ensure_video_thumbnail(&shot.path, &shot.thumb_path, shot.duration_ms, ffmpeg)?;
@@ -1708,10 +1736,27 @@ pub(crate) fn extra_files(shot: &Shot) -> Vec<PathBuf> {
     extras
 }
 
+fn own_files(shot: &Shot) -> Vec<PathBuf> {
+    if shot.kind == ShotKind::Gif && shot.path.with_extension("mp4").is_file() {
+        vec![shot.thumb_path.clone()]
+    } else {
+        extra_files(shot)
+    }
+}
+
+fn sidecar_moves(shot: &Shot, target: &Shot) -> Vec<(PathBuf, PathBuf)> {
+    let own = own_files(shot);
+    extra_files(shot)
+        .into_iter()
+        .zip(extra_files(target))
+        .filter(|(from, _)| own.contains(from))
+        .collect()
+}
+
 pub(crate) fn trashed_files(shot: &Shot) -> Vec<PathBuf> {
     let mut files = vec![shot.path.clone()];
     files.extend(
-        extra_files(shot)
+        own_files(shot)
             .into_iter()
             .filter(|path| *path != shot.thumb_path),
     );
@@ -1785,6 +1830,21 @@ fn moved_to(shot: &Shot, path: PathBuf) -> Shot {
     moved
 }
 
+fn taken(to: &Path, from: Option<&Path>) -> bool {
+    to.exists() && !from.is_some_and(|from| same_file(from, to))
+}
+
+fn sibling_recording(target: &Shot, current: Option<&Path>) -> Option<String> {
+    if !target.kind.is_recording() {
+        return None;
+    }
+    ["mp4", "gif"]
+        .iter()
+        .map(|extension| target.path.with_extension(extension))
+        .filter(|sibling| *sibling != target.path && taken(sibling, current))
+        .find_map(|sibling| Some(sibling.file_name()?.to_string_lossy().into_owned()))
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -1812,7 +1872,7 @@ pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
         fs::remove_file(&target.path)?;
         return Err(err);
     }
-    for (from, to) in extra_files(shot).into_iter().zip(extra_files(target)) {
+    for (from, to) in sidecar_moves(shot, target) {
         if from.is_file()
             && let Err(err) = fs::copy(&from, &to)
         {
@@ -2934,6 +2994,89 @@ mod tests {
         assert!(!crate::transcribe::transcript_path(&mp4).exists());
         assert!(!shot.thumb_path.exists());
         assert_eq!(library.count().unwrap(), 0);
+    }
+
+    fn recordings_named_demo(folder: &Path) -> (Library, Shot, Shot) {
+        record_mp4(folder, "demo.mp4");
+        record_gif(folder, "demo.gif");
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(folder).unwrap();
+        let shots = library.list(0, MAX_PAGE).unwrap().shots;
+        let find = |kind| {
+            shots
+                .iter()
+                .find(|shot| shot.kind == kind)
+                .cloned()
+                .unwrap()
+        };
+        let (gif, mp4) = (find(ShotKind::Gif), find(ShotKind::Video));
+        (library, gif, mp4)
+    }
+
+    fn assert_has_sidecars(video: &Path) {
+        for sidecar in [
+            crate::record::cursor_path(video),
+            crate::recording_editor::edits_path(video),
+            crate::record::sound_path(video),
+            crate::transcribe::transcript_path(video),
+        ] {
+            assert!(sidecar.is_file(), "{}", sidecar.display());
+        }
+    }
+
+    #[test]
+    fn removing_or_renaming_a_gif_leaves_a_video_of_the_same_name_its_sidecars() {
+        let dir = TempDir::new().unwrap();
+        let (mut library, gif, mp4) = recordings_named_demo(dir.path());
+        assert_eq!(trashed_files(&gif), vec![gif.path.clone()]);
+        let moved = library.rename(gif.id, "Other").unwrap();
+        assert!(moved.path.is_file());
+        assert_has_sidecars(&mp4.path);
+
+        let (mut library, gif, mp4) = recordings_named_demo(dir.path());
+        library.delete(gif.id).unwrap();
+        assert!(!gif.path.exists());
+        assert_has_sidecars(&mp4.path);
+    }
+
+    #[test]
+    fn a_gif_and_a_video_of_the_same_name_get_their_own_thumbnails() {
+        let dir = TempDir::new().unwrap();
+        let shared = thumb_path(&dir.path().join(RECORDINGS_DIR).join("demo.mp4"));
+        fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        fs::write(&shared, b"either").unwrap();
+        let (mut library, gif, mp4) = recordings_named_demo(dir.path());
+        assert_ne!(gif.thumb_path, mp4.thumb_path);
+        assert!(
+            !mp4.thumb_path.exists(),
+            "the shared picture is drawn again"
+        );
+        library.thumbnail(gif.id).unwrap();
+        assert!(gif.thumb_path.is_file());
+        assert!(!mp4.thumb_path.exists());
+        assert!(!library.rescan(dir.path()).unwrap().changed());
+        assert_eq!(library.get(gif.id).unwrap().thumb_path, gif.thumb_path);
+    }
+
+    #[test]
+    fn a_gif_and_a_video_cannot_be_given_the_same_name() {
+        let dir = TempDir::new().unwrap();
+        record_mp4(dir.path(), "a.mp4");
+        record_gif(dir.path(), "b.gif");
+        record_gif(dir.path(), "a copy.gif");
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        let shots = library.list(0, MAX_PAGE).unwrap().shots;
+        let id = |name: &str| shots.iter().find(|shot| shot.file_name == name).unwrap().id;
+        for (name, wanted, taken) in [("b.gif", "a", "a.mp4"), ("a.mp4", "b", "b.gif")] {
+            assert!(matches!(
+                library.rename(id(name), wanted),
+                Err(LibraryError::NameTaken(file)) if file == taken
+            ));
+        }
+        let video = id("a.mp4");
+        let copy = LibraryState::new(library).duplicate(video).unwrap();
+        assert_eq!(copy.file_name, "a copy 2.mp4");
     }
 
     #[test]

@@ -54,6 +54,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - The main file goes first. If it cannot be removed or renamed, nothing else changes; a sidecar that fails is only logged. When the row cannot be updated after a rename, the files are moved back.
 - Names are refused if any supported system would refuse them (reserved characters, Windows device names, a leading or trailing dot), so that a save folder can move between systems. The 255-byte limit is checked against the longest sidecar name as well as the file's own.
 - A name counts as taken when any sidecar or assets folder with that name exists, even without its media file. Otherwise the renamed item would take over someone else's edits. `same_file` still allows a change of case on a disk that ignores case.
+- A GIF and an MP4 never get the same name, because their sidecars and thumbnail are named from the stem alone. Older versions allowed it. In such a pair the sidecars belong to the MP4 (`own_files`), and a rescan gives the GIF its own thumbnail, `<name>.gif.png`.
 - A duplicate keeps the original's time, tags and notes, but not its star, text or description.
 - `export_shot` exports the original without its edits, writes beside the target and then renames, and refuses to write over the capture or its sidecars.
 - **Open with…** uses the OpenURI portal on Linux and `SHOpenWithDialog` on Windows. macOS has no system chooser an app can show, so the entry is hidden there.
