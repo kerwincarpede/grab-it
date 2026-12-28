@@ -630,6 +630,7 @@ fn ask(request: &Request) -> Result<serde_json::Value, String> {
 fn start_and_connect() -> Result<interprocess::local_socket::Stream, String> {
     let exe = control::executable()
         .map_err(|err| format!("could not find Grab-it to start it: {err}"))?;
+    keep_output_from_children();
     std::process::Command::new(&exe)
         .arg(IN_BACKGROUND)
         .stdin(std::process::Stdio::null())
@@ -695,6 +696,27 @@ pub fn report(message: &str) {
 pub fn report(message: &str) {
     eprintln!("grab-it: {message}");
 }
+
+#[cfg(windows)]
+fn keep_output_from_children() {
+    use windows::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for name in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        if let Ok(handle) = unsafe { GetStdHandle(name) } {
+            keep_from_children(handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn keep_from_children(handle: windows::Win32::Foundation::HANDLE) {
+    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+    let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+}
+
+#[cfg(not(windows))]
+fn keep_output_from_children() {}
 
 #[cfg(test)]
 mod tests {
@@ -880,6 +902,27 @@ mod tests {
         assert_eq!(second_launch_target(&args, Path::new("/")), Ok(None));
         assert_eq!(parse(&[IN_BACKGROUND]), Ok(None));
         assert_eq!(command(&[IN_BACKGROUND]), Ok(None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_started_copy_does_not_inherit_our_output() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{
+            GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        };
+        let file = tempfile::tempfile().unwrap();
+        let handle = HANDLE(file.as_raw_handle());
+        let inherited = || {
+            let mut flags = 0;
+            unsafe { GetHandleInformation(handle, &mut flags) }.unwrap();
+            flags & HANDLE_FLAG_INHERIT.0 != 0
+        };
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+            .unwrap();
+        assert!(inherited());
+        keep_from_children(handle);
+        assert!(!inherited());
     }
 
     #[test]

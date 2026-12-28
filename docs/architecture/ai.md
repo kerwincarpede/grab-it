@@ -130,6 +130,7 @@ How the key is stored, and how a save changes it together with its endpoint, is 
 - A connection carries one line of JSON each way: a request of at most 64 KiB, then `{"ok": true, "result": …}` or `{"ok": false, "error": …}`. Each has its own thread, since a delayed screenshot holds its connection open.
 - `lib.rs::run` handles the commands before it builds the Tauri app. Otherwise the single-instance plugin would pass the arguments to the running copy and the terminal would get no answer.
 - When nothing answers, the command starts Grab-it and tries for 15 seconds. In an AppImage it starts `$APPIMAGE`, because the mounted program disappears when the command ends. It passes `--background`, so that when two commands start Grab-it at once, the copy that loses exits without opening the Library.
+- On Windows the command stops its own output handles from being inherited before it starts Grab-it. Otherwise the app would hold the caller's pipe open, and a program that reads to the end of the output would wait until Grab-it quits.
 - The socket's path is worked out without Tauri (`data_dir_from`), because the command line has no app handle. It must stay equal to Tauri's app data directory.
 - A leftover socket file is replaced on start. That is safe because only one copy of the app runs.
 - Results are one line of JSON on standard output, errors go to standard error, and the exit code is 0, 1 (failed) or 2 (wrong arguments). Agents rely on these, so treat them as a public interface.
