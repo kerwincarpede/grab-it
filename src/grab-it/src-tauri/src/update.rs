@@ -481,10 +481,10 @@ fn install_and_restart(app: &AppHandle, update: &Update, data_dir: &Path, librar
                 let done = length.is_some_and(|length| downloaded.get() >= length);
                 if done || sent_at.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
                     sent_at = Some(Instant::now());
-                    set_status(app, installing(downloaded.get(), length), true);
+                    report_progress(app, installing(downloaded.get(), length));
                 }
             },
-            || set_status(app, installing(downloaded.get(), total.get()), true),
+            || report_progress(app, installing(downloaded.get(), total.get())),
         ))
     });
     match installed {
@@ -517,6 +517,10 @@ fn current_status(app: &AppHandle) -> UpdateStatus {
 fn set_status(app: &AppHandle, status: UpdateStatus, show: bool) {
     *lock(&app.state::<UpdateState>().status) = Some(status.clone());
     emit(app, status, show);
+}
+
+fn report_progress(app: &AppHandle, status: UpdateStatus) {
+    set_status(app, status, false);
 }
 
 fn emit(app: &AppHandle, status: UpdateStatus, show: bool) {
@@ -617,6 +621,7 @@ fn shorten(item: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use tauri::Listener;
 
     #[test]
     fn an_open_library_is_recorded_before_install_and_restored_once() {
@@ -807,6 +812,45 @@ mod tests {
             "date": "2026-11-01T12:00:00Z",
             "changes": [{ "version": "0.3.0", "items": ["One"] }],
         })
+    }
+
+    fn app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(UpdateState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    fn events(app: &AppHandle) -> std::sync::mpsc::Receiver<serde_json::Value> {
+        let (send, events) = std::sync::mpsc::channel();
+        app.listen_any(UPDATE_STATUS_EVENT, move |event| {
+            let _ = send.send(serde_json::from_str(event.payload()).unwrap());
+        });
+        events
+    }
+
+    fn sent(events: &std::sync::mpsc::Receiver<serde_json::Value>) -> Vec<(String, bool)> {
+        events
+            .try_iter()
+            .map(|event| {
+                let state = event["status"]["state"].as_str().unwrap().to_owned();
+                (state, event["show"].as_bool().unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn download_progress_does_not_open_the_updates_dialog() {
+        let app = app();
+        let events = events(app.handle());
+        let status = UpdateStatus::Installing {
+            info: info(),
+            downloaded: 512,
+            total: Some(1024),
+        };
+        report_progress(app.handle(), status.clone());
+        assert_eq!(sent(&events), [("installing".to_owned(), false)]);
+        assert_eq!(current_status(app.handle()), status);
     }
 
     #[test]

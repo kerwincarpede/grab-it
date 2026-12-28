@@ -417,6 +417,24 @@ describe("AppWindow", () => {
     expect(screen.getByText("5.0 of 20.0 MB")).toBeInTheDocument();
   });
 
+  it("leaves Settings open while an update downloads", async () => {
+    backend();
+    render(<AppWindow />);
+    const installing = (downloaded: number, show: boolean) =>
+      act(() => emit("update-status", { status: { state: "installing", info: UPDATE, downloaded, total: 20_000_000 }, show }));
+    await screen.findByText("v0.2.1");
+    await installing(0, true);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await installing(5_000_000, false);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await installing(10_000_000, false);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByText("50% downloaded")).toBeInTheDocument();
+  });
+
   it.each([
     {
       failed: "a check",
