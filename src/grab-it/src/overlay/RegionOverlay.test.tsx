@@ -2197,6 +2197,15 @@ describe("scrolling capture", () => {
     expect(getComputedStyle(title).color).toBe(getComputedStyle(title.closest("aside") as HTMLElement).color);
   });
 
+  it("starts with Enter straight after choosing who scrolls", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const { calls, overlay } = await openOverlay(IN_SCROLL);
+    drag(overlay, [300, 200], [700, 500]);
+    await user.click(within(guide() as HTMLElement).getByRole("radio", { name: "Me" }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(true) }));
+  });
+
   it("starts the held area from the guide's Start scrolling", async () => {
     const { calls, overlay } = await openOverlay({ allInOne: true });
     press("7");
