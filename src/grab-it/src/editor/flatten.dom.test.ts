@@ -522,7 +522,7 @@ describe("arrows in exports", () => {
 describe("oriented and resized export", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  async function run(doc: Parameters<typeof flatten>[1], format: "png" | "jpg" = "png", options: Parameters<typeof flatten>[5] = {}) {
+  async function run(doc: Parameters<typeof flatten>[1], format: "png" | "jpg" = "png", options: Parameters<typeof flatten>[4] = {}) {
     const { ctx, calls } = recordingContext();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
     const encoded: { width: number; height: number; mime: string }[] = [];
@@ -531,17 +531,24 @@ describe("oriented and resized export", () => {
       callback(new Blob([new Uint8Array([7])]));
     });
     const areas: unknown[] = [];
+    const before = { x: 17, y: -9.5, scaleX: 0.3721, scaleY: 0.3721 };
+    let at = { ...before };
+    const stage = { x: () => at.x, y: () => at.y, scaleX: () => at.scaleX, scaleY: () => at.scaleY, setAttrs: (to: typeof at) => (at = { ...to }) };
+    let during: unknown = null;
     const layer = {
+      getStage: () => stage,
       toCanvas: (area: { width: number; height: number; pixelRatio: number }) => {
         areas.push(area);
+        during = { ...at };
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(area.width * area.pixelRatio);
         canvas.height = Math.round(area.height * area.pixelRatio);
         return canvas;
       },
     };
-    await flatten(layer as never, doc, { width: 400, height: 300 }, { scale: 1, x: 0, y: 0 }, format, options);
-    return { areas, encoded, calls };
+    await flatten(layer as never, doc, { width: 400, height: 300 }, format, options);
+    expect(at).toEqual(before);
+    return { areas, encoded, calls, during };
   }
 
   it("renders the turned capture and keeps old documents as they were", async () => {
@@ -549,6 +556,12 @@ describe("oriented and resized export", () => {
     const turned = await run({ crop: { x: 0, y: 0, width: 100, height: 50 }, rotation: 90, flipY: true });
     expect(turned.areas).toEqual([{ x: 250, y: 300, width: 50, height: 100, pixelRatio: 1 }]);
     expect(turned.encoded[0]).toMatchObject({ width: 50, height: 100 });
+  });
+
+  it("draws at full size whatever the window's zoom and pan, so a file exports the same from every window", async () => {
+    const { areas, during } = await run({ crop: { x: 10.5, y: 20.25, width: 100.5, height: 50 } });
+    expect(during).toEqual({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
+    expect(areas).toEqual([{ x: 10.5, y: 20.25, width: 100.5, height: 50, pixelRatio: 1 }]);
   });
 
   it("resizes the whole output, backdrop included, before JPEG goes on white", async () => {

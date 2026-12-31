@@ -285,7 +285,7 @@ vi.mock("./flatten", async (original) => ({
     flattened.measured.push(args);
     return MEASURED_BORDERS;
   },
-  flatten: async (_layer: unknown, doc: unknown, _image: unknown, _view: unknown, _format: unknown, options: unknown) => {
+  flatten: async (_layer: unknown, doc: unknown, _image: unknown, _format: unknown, options: unknown) => {
     flattened.calls.push(doc);
     flattened.options.push(options);
     return new Uint8Array([1, 2, 3]);

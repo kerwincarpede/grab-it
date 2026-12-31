@@ -544,6 +544,17 @@ export function onWhite(source: HTMLCanvasElement): HTMLCanvasElement {
   return canvas;
 }
 
+function atFullSize(layer: Konva.Layer, area: Rect): HTMLCanvasElement {
+  const stage = layer.getStage();
+  const shown = { x: stage.x(), y: stage.y(), scaleX: stage.scaleX(), scaleY: stage.scaleY() };
+  stage.setAttrs({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
+  try {
+    return layer.toCanvas({ ...area, pixelRatio: 1 });
+  } finally {
+    stage.setAttrs(shown);
+  }
+}
+
 export interface FlattenOptions extends Omit<ComposeOptions, "clear"> {
   canvas?: Rect;
 }
@@ -552,14 +563,13 @@ export async function flatten(
   layer: Konva.Layer,
   doc: { crop?: Rect | null; backdrop?: Backdrop | null; rotation?: Orientation["rotation"]; flipX?: boolean; flipY?: boolean; scale?: number },
   image: { width: number; height: number },
-  view: View,
   format: ExportFormat,
   options: FlattenOptions = {},
 ): Promise<Uint8Array> {
   const { canvas: whole, ...compose } = options;
   const orientation = orientationOf(doc);
-  const flat = layer.toCanvas(exportArea(doc.crop, image, view, orientation, whole));
   const area = orientRect(doc.crop ?? whole ?? { x: 0, y: 0, width: image.width, height: image.height }, image, orientation);
+  const flat = atFullSize(layer, area);
   const clear = reachesPast(area, image, orientation);
   const framed = doc.backdrop ? composeBackdrop(flat, doc.backdrop, { ...compose, clear }) : flat;
   const resized = resample(framed, doc.scale ?? 1);

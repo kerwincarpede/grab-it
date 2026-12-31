@@ -1609,7 +1609,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const area = shown
         ? blurArea(orientRect(doc.crop ?? canvas, imageSize, o), displaySize(imageSize, o))
         : blurArea(doc.crop ?? canvas, imageSize);
-      return flatten(layer, { crop: doc.crop, backdrop, rotation, flipX, flipY, scale: outputScale }, imageSize, currentView, format, {
+      return flatten(layer, { crop: doc.crop, backdrop, rotation, flipX, flipY, scale: outputScale }, imageSize, format, {
         scale: captureScale,
         capture: shown ? { image: shown, area } : image ? { image, area } : null,
         image: backdropImageEl,
@@ -1618,7 +1618,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         canvas,
       });
     },
-    [assetsReady, stampsReady, doc.crop, backdrop, imageSize, canvas, currentView, captureScale, image, shownCapture, backdropImageEl, rotation, flipX, flipY, outputScale, borders, seeThrough],
+    [assetsReady, stampsReady, doc.crop, backdrop, imageSize, canvas, captureScale, image, shownCapture, backdropImageEl, rotation, flipX, flipY, outputScale, borders, seeThrough],
   );
 
   const copy = useCallback(async (): Promise<boolean> => {
