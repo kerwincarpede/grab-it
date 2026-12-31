@@ -7,22 +7,22 @@ sidebar:
 
 A zoom shows a stretch of the recording larger, so a small button or a line of text is easy to see. It eases in, holds, and eases back out. Each zoom either stays on an **area** you choose or **follows the pointer**.
 
-![A zoom selected on the timeline, with its area on the video and Area, Follow cursor and Scale in the top bar.](../../../assets/video-editor/zoom.png)
+![A zoom selected on the timeline, with its area on the video and Area, Follow cursor and Scale under the preview.](../../../assets/video-editor/zoom.png)
 
-Zooms sit on the row under the timeline, each as a segment labelled with its scale and focus, like **2× Area** or **2× Cursor**. The preview plays them as the export will.
+Zooms sit on their own row under **Video 1**, each as a segment labelled with its scale and focus, like **2× Area** or **2× Cursor**. The preview plays them as the export will.
 
 ## Add a zoom
 
 - Move the playhead to where the zoom should start and click **Zoom** in the top bar.
 - Or double-click an empty stretch of the zoom row.
 
-A new zoom is 2 seconds long, at **2×**, on an area in the middle of the frame. It's shorter when the next zoom or the end of the recording is closer, and it's selected straight away so you can set it up.
+A new zoom is 2 seconds long, at **2×**, on the area around the pointer at that moment, or on the middle of the frame when the recording has no pointer track. It's shorter when the next zoom or the end of the recording is closer, and it's selected straight away so you can set it up.
 
 Zooms never overlap. **Zoom** is greyed out while the playhead is inside a zoom, or when the gap there is shorter than half a second: move the playhead clear of the other zooms first.
 
 ## Select it
 
-Click a zoom on the row to select it. Its controls show in the top bar:
+Click a zoom on the row to select it. Its controls show under the preview:
 
 - **Area** or **Follow cursor**: what the zoom centres on.
 - **Scale**: how far it zooms in.
@@ -65,4 +65,4 @@ When a zoom's range appears in more than one piece of the same recording, only t
 
 ## Delete it
 
-Select the zoom and click the bin in the top bar, or press `Delete` or `Backspace`. **Undo** brings it back, as it does for adding, moving or changing a zoom.
+Select the zoom and click the bin, or press `Delete` or `Backspace`. **Undo** brings it back, as it does for adding, moving or changing a zoom.

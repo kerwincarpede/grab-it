@@ -122,6 +122,8 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | Key | What it does |
 | --- | --- |
 | `Space` | Play and pause |
+| `←` and `→` | Move the playhead one frame; with `Shift`, 1 second |
+| `Home` and `End` | Move the playhead to the start or end |
 | `⌘` + scroll on the timeline | Zoom it in or out at the pointer |
 | `⌘ Z` | Undo the last trim, clip, split, backdrop or zoom change |
 | `⌘ ⇧ Z` or `⌘ Y` | Redo |
@@ -138,6 +140,8 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | `Delete` or `Backspace` on a clip | Delete it and close the space, unless it's the last |
 | `⇧ Delete` on a clip | Delete it and leave a gap, unless it's the last |
 | `Delete` or `Backspace` on a gap | Close it |
+| `Enter`, or double-click, on a caption | Edit its text |
+| `Esc` | Close the panel beside the preview |
 | Arrow keys in the zoom area | Move the zoomed-in area; with `Shift`, ten times as far |
 
 Double-click the zoom track to add a zoom. See [Video editor](/grab-it/video-editor/).

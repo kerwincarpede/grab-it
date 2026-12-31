@@ -19,14 +19,17 @@ GIFs can't be edited: the card for one has no **Edit**.
 
 ## What's where
 
-- **Top bar**: **Undo** and **Redo**, **Recording**, **Backdrop**, **Zoom**, **Captions**, the selected zoom's or caption's controls, and **Export** on the right.
-- **Middle**: the preview, showing the recording on its backdrop with its zooms, as the export will look.
-- **Bottom**: play and pause, the time, the [timeline](/grab-it/video-editor/timeline-and-trim/) with its trim handles, or the clips once you [join recordings](/grab-it/video-editor/join-recordings/), the [sound tracks](/grab-it/video-editor/tracks/), and the zoom and caption rows under it.
+- **Top bar**: **Undo** and **Redo**; **Recording**, **Track**, **Split** and **Zoom**, which add to the timeline or cut it; **Suggest edits**, **Captions**, **Backdrop** and **Remove background noise**; and **Export** on the right. In a narrow window the buttons show only their icons: hover over one for its name.
+- **Middle**: the preview, showing the recording on its backdrop with its zooms, as the export will look. **Recording**, **Suggest edits**, **Captions** and **Backdrop** each open a panel beside it, one at a time. Click the button again, click the cross or press `Esc` to close it.
+- **Under the preview**: play and pause, the time, the controls for whatever you've selected (a clip, a zoom, a caption or a sound track), and the timeline's zoom.
+- **Bottom**: the [timeline](/grab-it/video-editor/timeline-and-trim/), with a time ruler and a named row for each track, the zooms, the captions and the [sound](/grab-it/video-editor/tracks/).
 - **Status bar**: the file name, how long the trimmed clip is, the size the export will have, and whether your edits are saved.
 
 ## Your edits are safe
 
-Every change is saved as you make it, in a small file beside the recording, so you can close the editor and carry on later. The status bar says **Edits saved**. The recording itself is never changed: edits are only rendered into the new file when you export. See [Export](/grab-it/video-editor/export/).
+Every change is saved as you make it, in a small file beside the recording, so you can close the editor and carry on later. The status bar says **Edits saved**. If something can't be done, a note over the preview says why. The recording itself is never changed: edits are only rendered into the new file when you export. See [Export](/grab-it/video-editor/export/).
+
+The editor opens at the size you last closed it.
 
 ## Undo and redo
 
@@ -43,4 +46,4 @@ Each undo and redo is saved straight away, like any other edit. The steps last w
 - [Join recordings](/grab-it/video-editor/join-recordings/): add other recordings, reorder them and trim each one.
 - [Suggest edits](/grab-it/video-editor/suggest-edits/): cut the pauses Grab-it finds, and compare the sound before and after noise removal.
 - [Captions](/grab-it/video-editor/captions/): transcribe the speech into captions, correct them, and burn them into the export.
-- [Tracks and sound](/grab-it/video-editor/tracks/): unlink a recording's sound from its picture, move it in time, and link it again.
+- [Tracks and sound](/grab-it/video-editor/tracks/): add tracks, set the volume, unlink a recording's sound from its picture and move it in time.

@@ -5,12 +5,15 @@ sidebar:
   order: 1
 ---
 
-The bottom of the editor has the play button, the time (`0:04.2 / 0:31.7`, to a tenth of a second) and the timeline.
+Under the preview are the play button, the time (`0:04.2 / 0:31.7`, to a tenth of a second) and the timeline. The time counts from the start of the part you keep.
+
+The ruler along the top marks the time, and shows finer steps as you zoom in. **Video 1** shows pictures from the recording, so you can see where things happen. Each piece on the timeline is labelled with the stretch of its recording it plays, like **0:10–0:18**.
 
 ## Play and seek
 
 - Press `Space`, click the play button, or click the video to play and pause.
-- Click or drag along the timeline to move the playhead and show that frame.
+- Click or drag along the ruler or the recording to move the playhead and show that frame. Once the timeline holds clips, use the ruler.
+- `←` and `→` step one frame, or a second with `Shift`. `Home` and `End` go to the start and the end.
 
 Playback runs only over the part you keep: it stops at the trimmed end, and pressing play there starts again from the trimmed start. The playhead can't be moved into the trimmed-away parts.
 
@@ -18,9 +21,9 @@ Playback runs only over the part you keep: it stops at the trimmed end, and pres
 
 ## Zoom and scroll
 
-To work on a few seconds at a time, zoom the timeline in. The clip and zoom rows under it zoom with it, so everything stays lined up with the playhead.
+To work on a few seconds at a time, zoom the timeline in. Every row zooms with it, so everything stays lined up with the playhead.
 
-- **Zoom in**, after the timeline, doubles the zoom, so you see half as much of it, up to 400 pixels a second. **Zoom out** halves it. The playhead stays where it is on screen, or the middle of the view when the playhead is out of sight.
+- **Zoom in**, above the timeline on the right, doubles the zoom, so you see half as much of it, up to 400 pixels a second. **Zoom out** halves it. The playhead stays where it is on screen, or the middle of the view when the playhead is out of sight.
 - Hold `Ctrl` (`⌘` on macOS) and scroll over the timeline to zoom in or out at the pointer.
 - **Fit** shows the whole timeline again.
 
@@ -30,7 +33,7 @@ The zoom isn't saved: the timeline fits again when you open the editor next time
 
 ## Trim
 
-The handles at each end of the timeline set where the clip starts and ends. The parts outside them are dimmed, and are left out of the export.
+The handles at each end of the recording on **Video 1** set where the clip starts and ends. The parts outside them are dimmed, and are left out of the export.
 
 - **Drag a handle** to move it. The preview shows the frame at the handle as you drag, so you can find the exact moment.
 - **With the keyboard**, click or `Tab` to a handle, then use the arrow keys to move it a tenth of a second, or a whole second with `Shift`. `Home` and `End` move it all the way to the start or the end.
@@ -46,7 +49,7 @@ The trim is saved when you let go of a handle, like every other edit, and the ed
 To cut a mistake out of the middle of a recording, split it on each side of the mistake and delete the part in between.
 
 - **Split** in the top bar, or `S`, cuts the clip under the playhead in two at the playhead. Each part is at least half a second long, so **Split** is off closer than that to either end of a clip. After the first split the timeline shows the clips end to end, as when you [join recordings](/grab-it/video-editor/join-recordings/).
-- Click a clip to select it. **Duplicate**, or `Ctrl D` (`⌘ D` on macOS), puts a copy of it right after it.
+- Click a clip to select it. Its buttons show under the preview: **Duplicate**, or `Ctrl D` (`⌘ D` on macOS), puts a copy of it right after it.
 - **Delete**, or `Delete`, removes the selected clip and closes up the space it leaves, so what came after moves up.
 - **Leave gap**, or `Shift Delete`, removes the selected clip and leaves a gap of the same length, so everything after it stays where it was.
 
@@ -66,7 +69,7 @@ The status bar names the recording's sound:
 
 ### Waveforms
 
-Under the zoom row, each kind of sound gets its own lane with its waveform, so you can see where someone speaks and where they pause without scrubbing:
+At the bottom of the timeline, each kind of sound gets its own lane with its waveform, so you can see where someone speaks and where they pause without scrubbing:
 
 - **Microphone** and **System sound** when the recording kept its sound apart, or **Mixed sound** for one track of both (hover over its name to see why).
 - In a joined sequence there is a lane for each kind any clip has, in that order. Each clip draws its own recording's sound at its place on the timeline; gaps, and clips without that kind of sound, stay empty.
@@ -83,6 +86,8 @@ Drag the bar under the lanes to make them taller or shorter, or focus it and pre
 | Key | Where | What it does |
 | --- | --- | --- |
 | `Space` | Anywhere but a control | Play or pause |
+| `←` `→` | Anywhere but a control or something selected | Move the playhead one frame, or 1 s with `Shift` |
+| `Home` / `End` | Anywhere but a control | Move the playhead to the start or end |
 | `Ctrl` (`⌘`) + scroll | The timeline | Zoom it in or out at the pointer |
 | `←` `→` (`↑` `↓`) | A trim handle | Move it 0.1 s |
 | `Shift` + arrow | A trim handle | Move it 1 s |
@@ -98,6 +103,7 @@ Drag the bar under the lanes to make them taller or shorter, or focus it and pre
 | `Shift Delete` | A clip | Delete it and leave a gap, unless it's the last |
 | `↑` `↓` | The bar under the waveforms | Make them shorter or taller |
 | `Delete` / `Backspace` | A gap | Close it |
-| `Esc` | The backdrop panel | Close it |
+| `Enter`, or double-click | A caption | Edit its text |
+| `Esc` | Anywhere | Close the panel beside the preview |
 
 See [Zooms](/grab-it/video-editor/zooms/) for the zoom row, and [Join recordings](/grab-it/video-editor/join-recordings/) for clips.

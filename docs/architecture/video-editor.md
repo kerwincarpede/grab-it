@@ -14,7 +14,10 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | `recording_editor.rs` | Which recording each window shows, the `grab-it-video` scheme, the edits sidecar, sound sources, export, subtitle files |
 | `zoom.rs` | The zoomed view at a moment, pointer smoothing, drawing a view for export |
 | `recording_suggest.rs` | Pauses in a recording's sound, and short auditions |
-| `waveform.rs` | Peaks for the waveform lanes, and their cache |
+| `waveform.rs` | Peaks for the waveform lanes, and the cache they share with the filmstrips (`MediaCache`) |
+| `filmstrip.rs` | The small pictures shown along each clip |
+| `recording_picker.rs` | The Library's recordings that can join the open one |
+| `editor_size.rs` | The size the editor window opens at |
 | `transcribe.rs` | The Whisper model, transcription and the transcript sidecar |
 | `ffmpeg.rs` | Running and probing ffmpeg, the H.264 encoder (`Video`), the shared sound filters |
 | `RecordingEditor.tsx` | All editor state, the undo history, playback and export |
@@ -22,8 +25,10 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | `edits.ts` | Reading and writing the edits sidecar |
 | `clips.ts` | The sequence of clips and gaps, and conversion between sequence and recording time |
 | `tracks.ts` | Tracks, links, ripple edits, snapping and the flattened picture |
-| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts` | The logic of each feature, without React |
-| `Timeline.tsx` and the `*Track.tsx`, `TrackRows.tsx`, `WaveformLanes.tsx` rows | The timeline and the rows it scrolls |
+| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts`, `volume.ts`, `film.ts`, `ruler.ts`, `clipDrag.ts` | The logic of each feature, without React |
+| `Timeline.tsx` | The scroller, the ruler, the playhead and the timeline's zoom |
+| `TimelineRow.tsx`, `TrackRows.tsx`, `TrackRow.tsx`, `TrackHead.tsx`, `ClipTrack.tsx`, `TrimStrip.tsx`, `ZoomTrack.tsx`, `CaptionTrack.tsx`, `WaveformLanes.tsx` | The rows the timeline scrolls, each a name on the left and a lane |
+| `SidePanel.tsx`, `SuggestEditsPanel.tsx`, `RecordingPicker.tsx` | The panels docked beside the preview |
 | `RecordingVideo.tsx`, `TrackAudio.tsx` | The preview's video players and its separate sound |
 
 ## Windows and file access
@@ -32,7 +37,10 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 - Registration keeps the canonical recordings root the window opened with. Every later request resolves against that root, so the editor keeps working for a recording from an earlier save folder, or after the setting changes.
 - `allowed_video` is the security boundary for the scheme and every command that takes a recording. It canonicalises both paths and accepts only an MP4 directly in the root or in a direct `YYYY-MM` folder. Do not open a path from the page without it.
 - A **source** names a recording within the root: `name.mp4`, or `YYYY-MM/name.mp4` with a forward slash on every platform.
-- `recording_export`, `recording_audition` and `recording_waveform` carry raw bytes, so they are byte commands typed by hand in `api.ts`. The rest are in the generated bindings.
+- `recording_export`, `recording_audition`, `recording_waveform` and `recording_filmstrip` carry raw bytes, so they are byte commands typed by hand in `api.ts`. The rest are in the generated bindings.
+
+- `recording_choices` lists only recordings that `allowed_video` accepts for that window, so everything in the picker can be joined.
+- The window opens at the size and maximised state it was last closed with (`video-editor-window.json` in the app data folder), held to the screen's work area. An unreadable file gives the first size.
 
 ### Playing the recording
 
@@ -49,7 +57,7 @@ A sidecar that uses everything looks like this:
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "tracks": [
     { "id": "video-1", "name": "Video 1", "kind": "video", "clips": [
       { "id": "own", "source": "2026-03/2026-03-07 09-05-01.mp4", "startMs": 1250, "endMs": 9500, "link": "l1" },
@@ -57,7 +65,7 @@ A sidecar that uses everything looks like this:
       { "id": "c2", "source": "2026-04/2026-04-08 14-20-11.mp4", "startMs": 0, "endMs": 4000 }
     ] },
     { "id": "audio-1", "name": "Audio 1", "kind": "audio", "locked": true, "clips": [
-      { "id": "s1", "source": "2026-03/2026-03-07 09-05-01.mp4", "startMs": 1250, "endMs": 9500, "atMs": 0, "link": "l1" }
+      { "id": "s1", "source": "2026-03/2026-03-07 09-05-01.mp4", "startMs": 1250, "endMs": 9500, "atMs": 0, "link": "l1", "volume": 60 }
     ] }
   ],
   "backdrop": { "fill": "ocean", "padding": 64, "radius": 36, "radiusUnit": "pt", "shadow": true, "aspect": "9:16" },
@@ -86,11 +94,12 @@ The remaining fields:
 - `zooms` and `captions.cues` are in their recording's time, not the sequence's, so they move with their clip. `source` is absent for the sidecar's own recording. One that lies outside every clip stays saved but hidden.
 - `removeNoise` is absent until the user changes it. The export then follows how the opened recording was made.
 - `captions.style` is absent for the default look (Box, Medium, Bottom).
+- `volume`, a whole number from 0 to 99, and `muted: true` can be on an audio track and on its clips. Both are absent at full volume. Muting keeps the volume, so unmuting restores it.
 
 Rules for changing it:
 
-- `versionForEdits` writes the lowest version that can hold the edits, so older builds keep reading the sidecars they can. `trim` alone needs 1, `clips` 2, a gap 3, a `YYYY-MM/` source on a clip or zoom 4, cues 5 (`CAPTIONS_VERSION`) and `tracks` 6 (`TRACKS_VERSION`). The constants are in both `edits.ts` and `recording_editor.rs`; change them together.
-- `withTimeline` writes `tracks` only when the timeline differs from the one its sequence would load as (`needsTracks`): an extra track, a clip that is unlinked or out of line, a lock or a rename.
+- `versionForEdits` writes the lowest version that can hold the edits, so older builds keep reading the sidecars they can. `trim` alone needs 1, `clips` 2, a gap 3, a `YYYY-MM/` source on a clip or zoom 4, cues 5 (`CAPTIONS_VERSION`), `tracks` 6 (`TRACKS_VERSION`) and a volume or a mute 7 (`VOLUME_VERSION`). A volume needs its own version because an older build would ignore it and export the sound at full level. The constants are in both `edits.ts` and `recording_editor.rs`; change them together.
+- `withTimeline` writes `tracks` only when the timeline differs from the one its sequence would load as (`needsTracks`): an extra track, a clip that is unlinked or out of line, a volume or a mute, a lock or a rename.
 - The page drops zooms, tracks and clips it does not understand. `validate_edits` in Rust checks only that `tracks` and `zooms` are lists, but refuses the whole file for a malformed entry in `clips` or `captions.cues`.
 - Clips, zooms and cues name files. Renaming a recording rewrites every `source` that names it, in its own sidecar and in those of the recordings it is joined into (`joins.rs`). A duplicate's sidecar names the duplicate. A sidecar whose version is unknown is left as it is.
 
@@ -102,7 +111,7 @@ Rules for changing it:
 - A sequence always keeps at least one clip that plays a recording, and trims and splits leave at least 500 ms (`MIN_CLIP_MS`), or all of a shorter recording.
 - The opened recording sets the output size, the video box and the frame rate, whatever the order of clips. Other recordings are fitted inside that box with black bars (`fitInside`).
 - Every edit is one undo entry and one save, made through `commitEdits`. Drags work on drafts and commit when the pointer is let go.
-- Closing the window blurs the focused field and closes the Backdrop panel, which commits their drafts, then waits for the save. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
+- Closing the window blurs the focused field and settles the Backdrop panel, which commits their drafts, then waits for the save. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
 
 ### Tracks and links
 
@@ -128,17 +137,36 @@ Rules for changing it:
 - `pendingRef` holds a seek for a recording that has not loaded, including whether to play afterwards. Pausing must clear its `play` flag, or playback starts by itself once the file loads. `throughGapRef` and `handingOn` stop the `pause` events caused by a gap or a cut from being read as the user pausing.
 - When the sound differs from the default arrangement (`needsTracks`), the videos are muted and `TrackAudio` plays each audio clip in its own element. It nudges the playback rate for a drift under 0.15 s and seeks beyond that. On Linux clips of one recording share one blob.
 
+- A clip's level is its own volume times its track's (`gainOf`), linear and at most 1. The preview sets it on the clip's `<audio>` element and the export passes it to ffmpeg as `gain`, so both sound the same. Louder than recorded is not offered, because an `<audio>` element cannot play it.
+- `TrackAudio` opens a clip's sound five seconds before the playhead reaches it, then keeps it. Opening every clip's sound with the editor started one GStreamer pipeline a clip at once on Linux, which was slow and could hang the window.
+
+## Timeline rows
+
+- Every row is a `TimelineRow`: a head `HEAD_WIDTH` wide that stays on the left, and a lane inset by `SIDE_PAD` on both sides. The scroller moves both ways, with the ruler held at the top. Nothing else may set a lane's inset, or its times stop lining up with the ruler's.
+- The editor renders on every frame while playing. The rows are therefore memoised, take their handlers from `rows` in `RecordingEditor.tsx` (`useStable` gives each one identity), and never receive the playhead. Only the playhead's own elements move, by `transform`. Pass a row a new object or function each render and it draws on every frame again.
+- Video 1 shows a `TrimStrip` for one clip of the opened recording and a `ClipTrack` for anything else.
+- `recording_filmstrip` returns a tile count and one JPEG strip: a tile for every 3 s, at most 24, each taken from the keyframe nearest its moment. Strips are made one at a time and cached in `filmstrips/` like the waveforms. `filmTiles` draws only the tiles in view.
+- The ruler counts from the start of the kept part, as the time beside the play button does.
+- A dragged track clip is drawn over the track under the pointer (`laneAt`). `placeOn` decides whether it could land there, and decides again when it is let go.
+
+## Panels and keys
+
+- One panel is open at a time, docked beside the preview so that it never covers it. It closes from its button, its cross or `Esc`, not from a click elsewhere, so the timeline can be used with it open. The Backdrop panel commits its draft on any press outside it.
+- A refusal is shown over the preview as an alert for five seconds, or until the next edit. The status bar is for state, such as whether the edits are saved.
+- The arrow keys, `Home` and `End` move the playhead only when no control, clip, zoom or caption has them. `frameStep` counts in frames, so steps forward and back land on the same ones.
+
 ## Timeline zoom
 
 - The zoom is kept as pixels a second (`TimelineScale`; null fits the timeline), not as a multiple of fit. A drag that changes the timeline's length then leaves everything under the pointer in place. Only a zoom the user chooses is anchored, to the pointer or the playhead.
 - While a pointer is held, `.timeline-hold` keeps the scroller at its width from the press, and following the playhead waits. Otherwise the browser would pull the scroll offset back from under the pointer.
 - A press on the timeline first takes the focus from whatever has it. The rows prevent the browser's own focus change, so without this a caption field would be removed before its blur saves it, and the last button clicked would keep `Space`.
 - The wheel listener is not passive, because it must stop the page from zooming. It takes one step per 100 px, so a trackpad's stream of small deltas does not run to the limit.
-- Rows measure their own box to find a time, so they work at any zoom. Anything inside `.timeline-scroll` that must stay on screen needs `position: sticky; left: 12px`, the scroller's padding (`SIDE_PAD`). `var(--timeline-view)` is the visible track's width.
+- Rows measure their own box to find a time, so they work at any zoom. Anything inside `.timeline-scroll` that must stay on screen needs `position: sticky` with a `left` that clears the row heads: `HEAD_WIDTH`, plus `SIDE_PAD` inside a lane. `var(--timeline-view)` is the visible track's width.
 - Rows that draw only what is visible use the `track` range from `onViewChange`, which allows for the side padding.
 
 ## Zooms
 
+- A new zoom starts as an area around the pointer at that moment, or the middle of the frame without a pointer track.
 - `viewAt` in `zooms.ts` and `zoom::view_at` must give the same result, or the export stops matching the preview. That covers the 0.3 s ease (half the zoom each when it is shorter than 0.6 s), the smoothstep, growth as `scale ^ strength`, and holding the view inside the frame. Zooms on one recording never overlap.
 - **Follow cursor** needs `<name>.cursor.json`. Rust smooths the path once (`CursorPath::load`) and gives the page the same points, rounded, that the export uses. The filter runs forward and then backward with a 0.25 s time constant, so the view neither lags nor leads.
 - The export decodes frames as large as the deepest zoom needs, up to the recording's own size (`ExportClip::decode_size`). `draw_view` averages up to 4×4 samples a pixel when it shrinks a frame, so fine text does not shimmer.
