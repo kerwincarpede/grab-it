@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { videoSrc } from "./api";
+import { soundStep } from "./soundStep";
 import type { HeardClip } from "./tracks";
 
-const SEEK_S = 0.15;
-const IN_STEP_S = 0.02;
-const MAX_NUDGE = 0.1;
+const PLACED_S = 0.01;
+const JUMP_MS = 500;
 const READY_AHEAD_MS = 5000;
 
 interface TrackAudioProps {
@@ -34,25 +34,42 @@ function ClipAudio({ clip, path, currentMs, playing }: { clip: HeardClip; path: 
   const ref = useRef<HTMLAudioElement>(null);
   const src = videoSrc(path);
 
+  const last = useRef({ ms: 0, offsetMs: 0, playing: false, seekedAt: -Infinity, ratedAt: -Infinity });
+
   useEffect(() => {
     const audio = ref.current;
     if (!audio) return;
+    const now = performance.now();
     const before = currentMs < clip.atMs;
     const inside = !before && currentMs < clip.atMs + (clip.endMs - clip.startMs);
+    const { current: was } = last;
+    const passed = currentMs - was.ms;
+    const offsetMs = clip.startMs - clip.atMs;
+    const jumped = !was.playing || was.offsetMs !== offsetMs || passed < 0 || passed > JUMP_MS;
+    Object.assign(was, { ms: currentMs, offsetMs, playing });
+    const rateTo = (rate: number) => {
+      if (audio.playbackRate === rate) return;
+      audio.playbackRate = rate;
+      was.ratedAt = now;
+    };
     try {
       if (!inside || !playing) {
         if (!audio.paused) audio.pause();
-        audio.playbackRate = 1;
+        rateTo(1);
       }
-      const target = before ? clip.startMs / 1000 : (clip.startMs + currentMs - clip.atMs) / 1000;
       if (!inside && !before) return;
-      const drift = audio.currentTime - target;
-      if (!playing || !inside || Math.abs(drift) > SEEK_S) {
-        if (Math.abs(drift) > IN_STEP_S / 2) audio.currentTime = target;
-      } else {
-        audio.playbackRate = Math.abs(drift) > IN_STEP_S ? 1 - Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, drift)) : 1;
+      const target = before ? clip.startMs / 1000 : (clip.startMs + currentMs - clip.atMs) / 1000;
+      const driftS = audio.currentTime - target;
+      if (!playing || !inside) {
+        if (Math.abs(driftS) > PLACED_S) audio.currentTime = target;
+        return;
       }
-      if (inside && playing && audio.paused) void audio.play()?.catch(() => undefined);
+      const step = soundStep({ driftS, rate: audio.playbackRate, jumped, sinceSeekMs: now - was.seekedAt, sinceRateMs: now - was.ratedAt });
+      if (step === "seek") {
+        audio.currentTime = target;
+        was.seekedAt = now;
+      } else rateTo(step);
+      if (audio.paused) void audio.play()?.catch(() => undefined);
     } catch {
     }
   }, [clip, currentMs, playing, src]);

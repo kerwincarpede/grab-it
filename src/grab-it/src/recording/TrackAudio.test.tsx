@@ -45,6 +45,8 @@ describe("TrackAudio", () => {
 
   it("while playing, nudges the rate for a small drift and seeks for a large one, then pauses at the clip's end", () => {
     let time = 1.5;
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
     let paused = true;
     vi.spyOn(HTMLMediaElement.prototype, "currentTime", "get").mockImplementation(() => time);
     const placed = vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockReturnValue(undefined);
@@ -56,12 +58,23 @@ describe("TrackAudio", () => {
     expect(audio).toMatchObject({ paused: false, playbackRate: 1 });
     time = 1.6;
     rerender(at(2550, true));
-    expect(audio.playbackRate).toBeCloseTo(0.95);
+    expect(audio.playbackRate).toBe(0.97);
     rerender(at(2700, true));
-    expect(audio.playbackRate).toBeCloseTo(1.1);
+    expect(audio.playbackRate).toBe(0.97);
+    clock += 300;
+    rerender(at(2700, true));
+    expect(audio.playbackRate).toBe(1.03);
     expect(placed).not.toHaveBeenCalled();
     rerender(at(3000, true));
     expect(placed).toHaveBeenLastCalledWith(2);
+    clock += 300;
+    rerender(at(3100, true));
+    expect(placed).toHaveBeenCalledTimes(1);
+    clock += 1000;
+    rerender(at(3200, true));
+    expect(placed).toHaveBeenCalledTimes(2);
+    rerender(at(2200, true));
+    expect(placed).toHaveBeenCalledTimes(3);
     expect(pause).not.toHaveBeenCalled();
     rerender(at(4000, true));
     expect(audio).toMatchObject({ paused: true, playbackRate: 1 });
