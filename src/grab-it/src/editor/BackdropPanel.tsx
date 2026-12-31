@@ -23,6 +23,7 @@ interface BackdropPanelProps {
   backdrop: Backdrop | null;
   start?: Backdrop | null;
   still?: boolean;
+  docked?: boolean;
   onPreview: (backdrop: Backdrop) => void;
   onCommit: (backdrop: Backdrop | null) => void;
   onPickImage: () => Promise<string | null>;
@@ -97,6 +98,7 @@ export default function BackdropPanel({
   backdrop,
   start,
   still = true,
+  docked = false,
   onPreview,
   onCommit,
   onPickImage,
@@ -105,7 +107,7 @@ export default function BackdropPanel({
   onPresetsChange,
 }: BackdropPanelProps) {
   const root = useRef<HTMLDivElement>(null);
-  usePanelPlace(root);
+  usePanelPlace(root, !docked);
   const current = backdrop ?? start ?? DEFAULT_BACKDROP;
   const settle = () => backdrop && onCommit(backdrop);
   const gradient = current.gradient ?? DEFAULT_GRADIENT;

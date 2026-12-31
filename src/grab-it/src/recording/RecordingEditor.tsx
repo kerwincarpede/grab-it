@@ -1955,6 +1955,7 @@ export default function RecordingEditor() {
                   <BackdropPanel
                     backdrop={backdrop}
                     still={false}
+                    docked
                     start={presets.lastBackdrop}
                     onPreview={setBackdropDraft}
                     onCommit={commitBackdrop}

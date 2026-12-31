@@ -443,6 +443,14 @@ describe("RecordingEditor", () => {
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, backdrop: expect.objectContaining({ fill: "sunset", aspect: "9:16" }) }));
   });
 
+  it("leaves the docked Backdrop panel where the side panel puts it", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    expect(screen.getByRole("dialog", { name: "Backdrop" })).not.toHaveAttribute("style");
+  });
+
   it.each(["Backdrop", "Captions"])("keeps the %s panel beside the preview until Esc, Close or its button closes it", async (name) => {
     mockBackend();
     render(<RecordingEditor />);
