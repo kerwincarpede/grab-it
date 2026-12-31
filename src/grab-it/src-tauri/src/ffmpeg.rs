@@ -3,7 +3,7 @@ use std::{
     fmt, fs,
     io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
+    process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio},
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -13,7 +13,6 @@ use std::{
 };
 
 use crate::{pixel_format::PixelFormat, rt::AppHandle};
-use image::RgbaImage;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
@@ -746,7 +745,6 @@ pub struct Video {
     child: Child,
     stdin: Option<ChildStdin>,
     stderr: Option<JoinHandle<String>>,
-    frame_size: (u32, u32),
     input_format: PixelFormat,
     frame_bytes: usize,
     output: PathBuf,
@@ -760,8 +758,17 @@ impl Video {
         output: &Path,
     ) -> FfmpegResult<Self> {
         let encoder = encoder.for_size(spec.output, || software_encoder(ffmpeg));
+        Self::spawn(ffmpeg, encode_args(encoder, spec, output), spec, output)
+    }
+
+    pub(crate) fn spawn(
+        ffmpeg: &Path,
+        args: Vec<OsString>,
+        spec: &VideoSpec,
+        output: &Path,
+    ) -> FfmpegResult<Self> {
         let mut child = command(ffmpeg)
-            .args(encode_args(encoder, spec, output))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -781,30 +788,10 @@ impl Video {
             child,
             stdin,
             stderr,
-            frame_size: spec.input,
             input_format: spec.input_format,
             frame_bytes: spec.input_format.frame_bytes(spec.input.0, spec.input.1),
             output: output.to_path_buf(),
         })
-    }
-
-    pub fn write(&mut self, frame: &RgbaImage) -> FfmpegResult<()> {
-        if self.input_format != PixelFormat::Rgba {
-            return Err(FfmpegError::Encode(format!(
-                "expected {} frame bytes, got RGBA image",
-                self.input_format.ffmpeg_name()
-            )));
-        }
-        if frame.dimensions() != self.frame_size {
-            return Err(FfmpegError::Encode(format!(
-                "a frame was {}×{}, not {}×{}",
-                frame.width(),
-                frame.height(),
-                self.frame_size.0,
-                self.frame_size.1
-            )));
-        }
-        self.write_raw(frame.as_raw())
     }
 
     pub fn write_raw(&mut self, bytes: &[u8]) -> FfmpegResult<()> {
@@ -1204,6 +1191,16 @@ impl FileProgress {
         let allowed = self.patience + Duration::from_secs(state.len / REWRITE_BYTES_PER_SEC);
         now.saturating_duration_since(self.changed_at) >= allowed
     }
+}
+
+pub(crate) fn text_of(stderr: Option<ChildStderr>) -> JoinHandle<String> {
+    thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_string(&mut text);
+        }
+        text
+    })
 }
 
 pub(crate) fn last_line(text: &str) -> Option<&str> {

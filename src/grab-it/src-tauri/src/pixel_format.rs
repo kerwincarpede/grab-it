@@ -164,6 +164,10 @@ impl FrameConverter {
 
     pub fn convert(&mut self, frame: &NativeFrame, out: &mut Vec<u8>) {
         debug_assert_eq!(frame.dimensions(), self.in_size);
+        self.convert_pixels(&frame.data, frame.order, out);
+    }
+
+    pub fn convert_pixels(&mut self, pixels: &[u8], order: ColorOrder, out: &mut Vec<u8>) {
         let needed = self.output_bytes();
         if out.len() != needed {
             out.resize(needed, 0);
@@ -174,22 +178,22 @@ impl FrameConverter {
             ScalePlan::Direct => {
                 let src_stride = in_w as usize * 4;
                 convert_1to1(
-                    &frame.data,
+                    pixels,
                     src_stride,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );
             }
             ScalePlan::Box2x => {
                 convert_2x_box(
-                    &frame.data,
+                    pixels,
                     in_w as usize,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );
@@ -200,7 +204,7 @@ impl FrameConverter {
                 scaled,
             } => {
                 scale_area(
-                    &frame.data,
+                    pixels,
                     in_w as usize,
                     out_w as usize,
                     x_spans,
@@ -212,7 +216,7 @@ impl FrameConverter {
                     out_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );
@@ -223,7 +227,7 @@ impl FrameConverter {
                 scaled,
             } => {
                 scale_bilinear(
-                    &frame.data,
+                    pixels,
                     in_w as usize,
                     in_h as usize,
                     out_w as usize,
@@ -236,7 +240,7 @@ impl FrameConverter {
                     out_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );

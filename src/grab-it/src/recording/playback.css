@@ -61,3 +61,51 @@ section.preview-notice {
     visibility: visible;
   }
 }
+
+.export-button {
+  position: relative;
+  display: flex;
+  gap: 1px;
+}
+
+.editor .export-button > .primary:first-child {
+  border-radius: var(--ed-radius) 0 0 var(--ed-radius);
+}
+
+.editor .export-button > .export-more {
+  min-width: 0;
+  padding: 0 6px;
+  border-radius: 0 var(--ed-radius) var(--ed-radius) 0;
+}
+
+.export-menu {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 6px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--ed-border);
+  border-radius: var(--ed-radius);
+  background: var(--ed-raised);
+  box-shadow: var(--ed-shadow);
+}
+
+.editor .export-menu button {
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  padding: 0 10px;
+}
+
+.export-size {
+  color: var(--ed-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.export-left {
+  color: var(--ed-muted);
+}

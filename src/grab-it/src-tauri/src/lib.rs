@@ -12,6 +12,7 @@ mod codes;
 mod commands;
 mod control;
 mod editor;
+mod export_frames;
 mod faces;
 mod feedback;
 mod ffmpeg;
@@ -20,6 +21,7 @@ mod frame_overlays;
 mod frames;
 #[cfg(target_os = "windows")]
 mod freeze;
+mod gif_export;
 mod guide_export;
 mod hotkeys;
 mod hub;
@@ -106,6 +108,7 @@ pub mod bench {
     pub use crate::pixel_format::{ColorOrder, FrameConverter, NativeFrame, PixelFormat};
     pub use crate::pointer::{CursorImage, draw_cursor};
     pub use crate::record::{Controls as RecordControls, record_gif, record_gif_paced};
+    pub use crate::recording_editor::{Composer, ExportPlan, export_silent_clip};
     #[cfg(target_os = "linux")]
     pub use crate::screen::capture_monitors_xcap;
     pub use crate::screen::{MonitorInfo, capture_monitor, capture_monitors, monitors};
@@ -115,6 +118,7 @@ pub mod bench {
     pub use crate::x11_shm::{
         ByteOrder, DISABLE_SHM_ENV, PixelLayout, X11ShmCapturer, decode_zpixmap,
     };
+    pub use crate::zoom::{View, draw_view};
 
     pub fn save_capture(
         save_folder: &Path,

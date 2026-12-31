@@ -58,6 +58,7 @@ export interface ExportPlan {
   removeNoise: boolean;
   overlays?: ExportOverlay[];
   audio?: ExportAudio[];
+  format?: "gif";
 }
 
 export interface ExportOverlay {
@@ -75,6 +76,7 @@ export interface ExportOverlayImage extends Omit<ExportOverlay, "bytes"> {
 }
 
 export interface ExportProgress {
+  stage: "frames" | "sound" | "gif";
   done: number;
   total: number;
 }

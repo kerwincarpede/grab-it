@@ -8,7 +8,7 @@ import { NoiseIcon } from "../app/icons";
 import { MAX_BACKDROP_PRESETS } from "../settings/api";
 import { chooseBackdropImage, saveBackdropPresetImage } from "../editor/api";
 import BackdropPanel from "../editor/BackdropPanel";
-import { BackdropIcon, CopyIcon, ExportIcon, FitIcon, RedoIcon, TrashIcon, UndoIcon, ZoomInIcon, ZoomOutIcon } from "../editor/icons";
+import { BackdropIcon, CopyIcon, FitIcon, RedoIcon, TrashIcon, UndoIcon, ZoomInIcon, ZoomOutIcon } from "../editor/icons";
 import { canRedo, canUndo, commit, initHistory, redo, undo, type History } from "../editor/history";
 import { BACKDROP_FILLS, type Backdrop } from "../editor/model";
 import { presetName } from "../editor/preferences";
@@ -99,6 +99,9 @@ import { addTrack, canSplitAt, clipPlaces, deleteTrackClip, exportAudio, flatten
 import RecordingVideo from "./RecordingVideo";
 import { chooseRecording, probeVideo, type SourceMeta } from "./sources";
 import { clampTrim, emptyEdits, formatTime, isWhole, parseEdits, serializeEdits, trimOf, type RecordingEdits, type Trim } from "./edits";
+import ExportButton from "./ExportButton";
+import { exportChoices, type ExportChoice } from "./exportChoices";
+import { exportShare, stageText, timeLeftMs, timeLeftText, type ExportFormat, type ExportStart } from "./exportProgress";
 import { exportLayers, paintUnderlay, recordingLayout } from "./layout";
 import { LoadingNotice, UnplayableNotice } from "./PreviewNotice";
 import { Seeker } from "./seeker";
@@ -302,6 +305,9 @@ export default function RecordingEditor() {
   const [captionsMessage, setCaptionsMessage] = useState<string | null>(null);
   const [model, setModel] = useState<TranscribeModel | null>(null);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("mp4");
+  const [exportStart, setExportStart] = useState<ExportStart | null>(null);
+  const [exportNowMs, setExportNowMs] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const exporting = progress !== null;
@@ -1501,16 +1507,25 @@ export default function RecordingEditor() {
     }
   };
 
-  const exportNow = async () => {
+  const showProgress = (next: ExportProgress, format: ExportFormat) => {
+    const nowMs = performance.now();
+    if (next.done > 0) setExportStart((start) => start ?? { atMs: nowMs, share: exportShare(next, format) });
+    setExportNowMs(nowMs);
+    setProgress(next);
+  };
+
+  const exportNow = async ({ format, maxSide }: ExportChoice) => {
     if (!videoSize || !layout || exporting || !canExport) return;
     pause();
     setMessage(null);
     setCancelError(null);
-    setProgress({ done: 0, total: 0 });
+    setExportFormat(format);
+    setExportStart(null);
+    setProgress({ stage: "frames", done: 0, total: 0 });
     let unlisten: (() => void) | null = null;
     try {
-      unlisten = await onExportProgress(setProgress).catch(() => null);
-      const shape = recordingLayout(videoSize, edits.backdrop);
+      unlisten = await onExportProgress((next) => showProgress(next, format)).catch(() => null);
+      const shape = recordingLayout(videoSize, edits.backdrop, maxSide);
       const layers = edits.backdrop ? await exportLayers(shape, edits.backdrop, sources()) : null;
       const picture = flattenPicture(tracks);
       const owners = zoomOwners(picture, allZooms, own);
@@ -1544,6 +1559,7 @@ export default function RecordingEditor() {
           videoHeight: shape.videoHeight,
           backdropBytes: 0,
           removeNoise,
+          ...(format === "gif" ? { format } : {}),
           ...(plannedAudio ? { audio: plannedAudio } : {}),
         },
         layers,
@@ -1575,8 +1591,11 @@ export default function RecordingEditor() {
   const fit =
     layout && currentMeta && currentSource !== own ? fitInside(currentMeta.width, currentMeta.height, layout.videoWidth, layout.videoHeight) : null;
   const fitStyle = fit && layout ? { left: share(fit.x, layout.videoWidth), top: share(fit.y, layout.videoHeight), width: share(fit.width, layout.videoWidth), height: share(fit.height, layout.videoHeight) } : { inset: 0 };
-  const percent = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
-  const status = exporting ? `Exporting… ${percent}%` : (message ?? saveText(saveStatus));
+  const exportedShare = progress ? exportShare(progress, exportFormat) : 0;
+  const percent = Math.floor(exportedShare * 100);
+  const exportText = progress ? `${stageText(progress.stage)} ${percent}%` : "";
+  const exportLeft = timeLeftText(timeLeftMs(exportStart, exportNowMs, exportedShare));
+  const status = exporting ? exportText : (message ?? saveText(saveStatus));
   const picking = selectedZoom?.focus.kind === "area" && !playing && !exporting && (!overlay || (shownAt && shown.owner.get(selectedZoom.id) === shownAt.index));
   const zoomLimit = maxZoom(timelineDuration, timelineWidth);
   const shownZoom = zoomFor(timelineScale, timelineDuration, timelineWidth);
@@ -1926,13 +1945,14 @@ export default function RecordingEditor() {
           </div>
         )}
         <div className="bar-group end">
-          <button type="button" className="primary" onClick={() => void exportNow()}
+          <ExportButton
+            choices={videoSize ? exportChoices(videoSize, edits.backdrop) : []}
+            durationMs={clipMs}
+            exporting={exporting}
             disabled={!videoSize || exporting || !canExport}
             title={missingSource ? `${missingSource} is missing, so the sequence cannot be exported` : "Save the edited recording beside the original"}
-          >
-            <ExportIcon />
-            {exporting ? "Exporting…" : "Export"}
-          </button>
+            onExport={(choice) => void exportNow(choice)}
+          />
         </div>
       </header>
       <div className="recording-stage-area">
@@ -2213,10 +2233,11 @@ export default function RecordingEditor() {
       )}
       {exporting && (
         <section className="recording-export-panel" aria-label="Video export">
-          <strong>Exporting… {percent}%</strong>
+          <strong>{exportText}</strong>
           <div className="recording-progress" role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
             <div style={{ width: `${percent}%` }} />
           </div>
+          {exportLeft && !cancelling && <span className="export-left">{exportLeft}</span>}
           <button type="button" className="text-button" disabled={!progress.total || cancelling} onClick={() => void stopExport()}>
             {cancelling ? "Cancelling…" : "Cancel"}
           </button>

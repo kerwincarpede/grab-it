@@ -377,6 +377,27 @@ describe("RecordingEditor", () => {
     expect(screen.queryByRole("status", { name: "Preview" })).not.toBeInTheDocument();
   });
 
+  it("exports a smaller video or a GIF from the menu, and names what it is doing", async () => {
+    const backend = mockBackend({ version: 1, trim: { startMs: 0, endMs: 6000 } });
+    render(<RecordingEditor />);
+    await loadVideo();
+    const now = vi.spyOn(performance, "now");
+    await press("Export size and format");
+    await user.click(screen.getByRole("menuitem", { name: /GIF/ }));
+    const { plan } = await exportCall(backend);
+    expect(plan).toMatchObject({ format: "gif", width: 1280, height: 720, videoWidth: 1280 });
+    now.mockReturnValue(1000);
+    await act(() => emit("recording-export-progress", { stage: "frames", done: 10, total: 100 }));
+    now.mockReturnValue(11_000);
+    await act(() => emit("recording-export-progress", { stage: "frames", done: 60, total: 100 }));
+    expect(screen.getByRole("region", { name: "Video export" })).toHaveTextContent("Exporting… 36%");
+    expect(screen.getByText("About 25 s left")).toBeInTheDocument();
+    await act(() => emit("recording-export-progress", { stage: "gif", done: 50, total: 100 }));
+    expect(screen.getByRole("region", { name: "Video export" })).toHaveTextContent("Writing the GIF… 80%");
+    await act(async () => backend.exported?.resolve("/shots/recordings/clip (edited).gif"));
+    expect(screen.getByRole("status")).toHaveTextContent("Exported clip (edited).gif");
+  });
+
   it("puts the recording on a backdrop, undoably with the keys, and shapes it 9:16", async () => {
     const backend = mockBackend();
     render(<RecordingEditor />);
@@ -521,9 +542,9 @@ describe("RecordingEditor", () => {
     });
     expect(body).toEqual([]);
 
-    await emit("recording-export-progress", { done: 135, total: 270 });
-    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Export progress" })).toHaveAttribute("aria-valuenow", "50"));
-    expect(screen.getByRole("status")).toHaveTextContent("Exporting… 50%");
+    await emit("recording-export-progress", { stage: "frames", done: 135, total: 270 });
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Export progress" })).toHaveAttribute("aria-valuenow", "47"));
+    expect(screen.getByRole("status")).toHaveTextContent("Exporting… 47%");
     expect(button("Exporting…")).toBeDisabled();
 
     backend.exported?.resolve("/shots/recordings/Grab-it 2026-03-07 09-05-01 (edited).mp4");
@@ -571,7 +592,7 @@ describe("RecordingEditor", () => {
     await press("Export");
     await exportCall(backend);
     refused = { recording_export_cancel: "ffmpeg is not answering" };
-    await act(() => emit("recording-export-progress", { done: 0, total: 100 }));
+    await act(() => emit("recording-export-progress", { stage: "frames", done: 0, total: 100 }));
     await press("Cancel");
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not cancel export: ffmpeg is not answering");
     refused = {};
