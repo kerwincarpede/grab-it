@@ -714,7 +714,7 @@ fn follow_pointer(app: &AppHandle, id: u64) {
 #[cfg(not(target_os = "macos"))]
 fn follow_pointer(_app: &AppHandle, _id: u64) {}
 
-fn trace(message: std::fmt::Arguments<'_>) {
+pub(crate) fn trace(message: std::fmt::Arguments<'_>) {
     static ON: OnceLock<bool> = OnceLock::new();
     if *ON.get_or_init(|| std::env::var_os("GRAB_IT_TRACE_OVERLAY").is_some()) {
         eprintln!("Grab-it overlay: {message}");
@@ -793,6 +793,8 @@ fn encode_bmp(image: &RgbaImage) -> Result<Vec<u8>, String> {
 fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
     capture::encode_png_fast(image).map_err(|err| err.to_string())
 }
+
+pub(crate) const TITLE: &str = "Grab-it capture";
 
 const READY_TIMEOUT: Duration = Duration::from_millis(if cfg!(target_os = "windows") {
     4000
@@ -926,7 +928,7 @@ fn create_window(
     let page = with_bench_flag(PAGE, bench_config().is_some());
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .e2e_browser_args()
-        .title("Grab-it capture")
+        .title(TITLE)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
