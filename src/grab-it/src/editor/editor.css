@@ -138,6 +138,12 @@
   gap: 2px;
 }
 
+.bar-group.segmented {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+
 .bar-group + .bar-group {
   padding-left: 10px;
   border-left: 1px solid var(--ed-border);

@@ -5,12 +5,14 @@ import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordingEditor from "./RecordingEditor";
+import { SIZE_WAIT_MS } from "./RecordingVideo";
 import { probeVideo } from "./sources";
+import { HEAD_WIDTH, SIDE_PAD } from "./Timeline";
 import { CAPTIONS_VERSION, TRACKS_VERSION } from "./edits";
 import type { AudioKind, BackdropPreset, Value } from "../app/bindings";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
 import { viewAt, viewTransform, type CursorPath, type Zoom } from "./zooms";
-import type { RecordingPauses } from "./api";
+import type { RecordingChoice, RecordingPauses, RecordingProbe } from "./api";
 import type { Transcript } from "./captions";
 
 const clipOptions = () => {
@@ -27,6 +29,8 @@ let subtitlesAt: string | null = null;
 const chooseExportFile = vi.fn<(name: string) => Promise<string | null>>(() => Promise.resolve(subtitlesAt));
 vi.mock("../app/exportDialog", () => ({ chooseExportFile: (name: string) => chooseExportFile(name) }));
 
+const VIEW = 100 + HEAD_WIDTH + SIDE_PAD * 2;
+
 const user = userEvent.setup({ delay: null });
 function button(name: string): HTMLElement {
   const labelled = Array.from(document.querySelectorAll("button")).filter((each) => (each.getAttribute("aria-label") ?? each.textContent?.trim()) === name);
@@ -41,9 +45,12 @@ const RECORDINGS = "/shots/recordings";
 const OWN = "Grab-it 2026-03-07 09-05-01.mp4";
 const OTHER = "Other take.mp4";
 const OTHER_PATH = "/shots/recordings/Other take.mp4";
+let probed: RecordingProbe | null = null;
 let refused: Partial<Record<"plugin:dialog|open" | "recording_export_cancel" | "recording_info" | "recording_save_edits" | "recording_save_subtitles" | "recording_transcribe" | "recording_transcribe_cancel" | "save_backdrop_preset_image" | "set_backdrop_presets", string>> = {};
 let storedPresets: BackdropPreset[] = [];
-let picked: string | null = null;
+let picked: string | null | Promise<string> = null;
+let presetImage: (path: string) => string | Promise<string> = (path) => path;
+let frame: () => ArrayBuffer | Promise<ArrayBuffer> = () => new ArrayBuffer(4);
 let gone: string[] = [];
 let separate: string[] = [];
 let silent: string[] = [];
@@ -56,6 +63,10 @@ let auditioned: (() => Promise<ArrayBuffer>) | null = null;
 let sourceAudio: Record<string, AudioKind[]> = {};
 const PEAKS = () => new Uint8Array(1200).fill(128).buffer;
 let waveform: (fileName: string, audio: number) => ArrayBuffer | Promise<ArrayBuffer> = PEAKS;
+
+const FILMSTRIP = () => new Uint8Array([4, 0, 0, 0, 255, 216]).buffer;
+let filmstrip: (fileName: string) => ArrayBuffer | Promise<ArrayBuffer> = FILMSTRIP;
+let choices: RecordingChoice[] = [];
 
 interface Noise {
   removeNoise?: boolean;
@@ -100,6 +111,7 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
       }),
       get_editor_preferences: () => ({ backdropPresets: storedPresets }),
       set_backdrop_presets: ({ presets }) => (storedPresets = presets),
+      save_backdrop_preset_image: ({ path }) => presetImage(path),
       recording_save_edits: () => null,
       recording_source: ({ fileName }) => source(fileName),
       recording_pick_source: ({ path }) => {
@@ -107,9 +119,13 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
         return source(path.slice(RECORDINGS.length + 1));
       },
       recording_export_cancel: () => undefined,
+      recording_probe: ({ fileName }) => probed ?? Promise.reject(`ffmpeg cannot read ${fileName}`),
       recording_pauses: ({ noiseDb }) => (typeof heard === "function" ? heard(noiseDb) : typeof heard === "string" ? Promise.reject(heard) : heard),
       recording_audition: () => (auditioned ? auditioned() : new ArrayBuffer(4)),
       recording_waveform: ({ fileName, audio }) => waveform(fileName, audio),
+      recording_filmstrip: ({ fileName }) => filmstrip(fileName),
+      recording_frame: () => frame(),
+      recording_choices: () => choices,
       recording_transcribe_model: () => ({ downloaded: false, bytes: 290_000_000 }),
       recording_transcript: ({ source }) => transcripts[source] ?? null,
       recording_transcribe: ({ source }) =>
@@ -172,6 +188,7 @@ function stubCanvas(pngs: number[][]) {
 afterEach(() => {
   vi.restoreAllMocks();
   picked = null;
+  probed = null;
   gone = [];
   separate = [];
   storedPresets = [];
@@ -180,6 +197,11 @@ afterEach(() => {
   auditioned = null;
   sourceAudio = {};
   waveform = PEAKS;
+  filmstrip = FILMSTRIP;
+  choices = [];
+  presetImage = (path) => path;
+  frame = () => new ArrayBuffer(4);
+  vi.unstubAllGlobals();
   spoken = {};
   transcripts = {};
   heldTranscribe = {};
@@ -247,17 +269,26 @@ function drag(element: Element, from: number, to: number) {
   fireEvent.pointerUp(element, { clientX: to });
 }
 
+function placeTimeline(width: number, height: number, left = 0): HTMLElement {
+  const ruler = screen.getByTestId("timeline-ruler");
+  for (const element of [ruler, screen.queryByTestId("trim-strip")]) if (element) placeAt(element, width, height, left);
+  return ruler;
+}
+
+async function addRecording() {
+  if (!screen.queryByRole("complementary", { name: "Add a recording" })) await press("Recording");
+  await press("Choose a file…");
+}
+
 function seekTo(x: number, width: number) {
-  const track = screen.getByTestId("timeline-track");
-  placeAt(track, width, 26);
-  tap(track, x);
+  tap(placeTimeline(width, 26), x);
 }
 
 function layOutTimeline(): HTMLElement {
   const scroller = screen.getByTestId("timeline-scroll");
-  Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 124 });
+  Object.defineProperty(scroller, "clientWidth", { configurable: true, value: VIEW });
   Object.defineProperty(scroller, "scrollLeft", { configurable: true, writable: true, value: 0 });
-  placeAt(scroller, 124, 80);
+  placeAt(scroller, VIEW, 80);
   fireEvent.scroll(scroller);
   return scroller;
 }
@@ -277,7 +308,11 @@ function holdFrames(): () => void {
   const frames: FrameRequestCallback[] = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-  return () => act(() => frames.splice(0).forEach((frame) => frame(0)));
+  let at = 0;
+  return () => act(() => {
+    at += 20;
+    frames.splice(0).forEach((frame) => frame(at));
+  });
 }
 
 const undoKeys = () => fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
@@ -337,8 +372,117 @@ describe("RecordingEditor", () => {
     render(<RecordingEditor />);
     const video = await loadVideo();
     fireEvent.error(video);
-    expect(screen.getByRole("status")).toHaveTextContent("The recording cannot be played.");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The recording cannot be played."));
     expect(button("Export")).toBeDisabled();
+  });
+
+  it("still edits and exports a recording ffmpeg reads but the player cannot, and says what to install", async () => {
+    probed = { durationMs: 9000, width: 1280, height: 720, install: "sudo apt install gstreamer1.0-libav" };
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeInTheDocument();
+    fireEvent.error(await previewVideo(OWN));
+    expect(await screen.findByRole("region", { name: "Preview" })).toHaveTextContent("sudo apt install gstreamer1.0-libav");
+    expect(screen.queryByRole("status", { name: "Preview" })).not.toBeInTheDocument();
+    expect(button("Play")).toBeDisabled();
+    expect(screen.getByRole("slider", { name: "Trim end" })).toHaveAttribute("aria-valuemax", "9000");
+    await press("Export");
+    expect((await exportCall(backend)).plan.clips).toEqual([expect.objectContaining({ source: OWN, startMs: 0, endMs: 9000, sourceWidth: 1280, sourceHeight: 720 })]);
+  });
+
+  it("treats a recording that plays without a picture as one it cannot play", async () => {
+    probed = { durationMs: 9000, width: 1280, height: 720, install: null };
+    mockBackend();
+    render(<RecordingEditor />);
+    const video = await previewVideo(OWN);
+    setVideoMetadata(video, 9, 0, 0);
+    vi.useFakeTimers();
+    fireEvent.canPlay(video);
+    act(() => vi.advanceTimersByTime(SIZE_WAIT_MS));
+    vi.useRealTimers();
+    expect(await screen.findByText("This recording can’t be played here")).toBeInTheDocument();
+    setVideoMetadata(video, 9, 1280, 720);
+    fireEvent(video, new Event("resize"));
+    await waitFor(() => expect(screen.queryByText("This recording can’t be played here")).not.toBeInTheDocument());
+  });
+
+  it("waits for a picture whose size comes just after the player says it can play", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    const video = await previewVideo(OWN);
+    setVideoMetadata(video, 12, 0, 0);
+    vi.useFakeTimers();
+    fireEvent.loadedMetadata(video);
+    fireEvent.canPlay(video);
+    setVideoMetadata(video, 12, 800, 1000);
+    fireEvent(video, new Event("resize"));
+    act(() => vi.advanceTimersByTime(SIZE_WAIT_MS * 2));
+    vi.useRealTimers();
+    expect(screen.queryByText("This recording can’t be played here")).not.toBeInTheDocument();
+    expect(await screen.findByText("Output 800×1000")).toBeInTheDocument();
+  });
+
+  it("shows a new caption at once, the only thing selected", async () => {
+    mockBackend(JOINED);
+    render(<RecordingEditor />);
+    await loadSequence();
+    await user.click(clipOptions()[0]);
+    const track = screen.getByTestId("caption-track");
+    placeAt(track, 1000, 26);
+    fireEvent.doubleClick(track, { clientX: 200 });
+    expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
+    expect(screen.getByTestId("caption-cue")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("caption-preview")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Caption text" }), { target: { value: "Typing" } });
+    expect(screen.getByTestId("caption-preview")).toBeInTheDocument();
+  });
+
+  it("keeps the playhead where it is when a split or a gap is undone", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    const time = screen.getByLabelText("Time");
+    tap(placeTimeline(120, 26), 60);
+    await press("Split");
+    tap(placeTimeline(120, 26), 90);
+    expect(time).toHaveTextContent("0:09.00 / 0:12.00");
+    await press("Undo");
+    expect(time).toHaveTextContent("0:09.00 / 0:12.00");
+    await press("Redo");
+    expect(time).toHaveTextContent("0:09.00 / 0:12.00");
+    await user.click(clipOptions()[1]);
+    await press("Leave gap");
+    tap(placeTimeline(120, 26), 80);
+    await press("Undo");
+    expect(time).toHaveTextContent("0:08.00 / 0:12.00");
+  });
+
+  it("says the recording is loading until it is ready", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    expect(await screen.findByRole("status", { name: "Preview" })).toHaveTextContent("Loading recording…");
+    await loadVideo();
+    expect(screen.queryByRole("status", { name: "Preview" })).not.toBeInTheDocument();
+  });
+
+  it("exports a smaller video or a GIF from the menu, and says how long is left", async () => {
+    const backend = mockBackend({ version: 1, trim: { startMs: 0, endMs: 6000 } });
+    render(<RecordingEditor />);
+    await loadVideo();
+    const now = vi.spyOn(performance, "now");
+    await press("Export size and format");
+    await user.click(screen.getByRole("menuitem", { name: /GIF.*640/ }));
+    const { plan } = await exportCall(backend);
+    expect(plan).toMatchObject({ format: "gif", width: 640, height: 360 });
+    now.mockReturnValue(1000);
+    await act(() => emit("recording-export-progress", { stage: "frames", done: 10, total: 100 }));
+    now.mockReturnValue(11_000);
+    await act(() => emit("recording-export-progress", { stage: "frames", done: 60, total: 100 }));
+    expect(screen.getByRole("status")).toHaveTextContent("Exporting… 60%");
+    expect(screen.getByText("About 10 s left")).toBeInTheDocument();
+    await act(async () => backend.exported?.resolve("/shots/recordings/clip (edited).gif"));
+    expect(screen.getByRole("status")).toHaveTextContent("Exported clip (edited).gif");
   });
 
   it("puts the recording on a backdrop, undoably with the keys, and shapes it 9:16", async () => {
@@ -369,24 +513,63 @@ describe("RecordingEditor", () => {
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, backdrop: expect.objectContaining({ fill: "sunset", aspect: "9:16" }) }));
   });
 
-  it.each(["Backdrop", "Captions"])("closes the %s panel with Esc or a click outside it", async (name) => {
+  it("leaves the docked Backdrop panel where the side panel puts it", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    expect(screen.getByRole("dialog", { name: "Backdrop" })).not.toHaveAttribute("style");
+  });
+
+  it.each(["Backdrop", "Captions"])("keeps the %s panel beside the preview until Esc, Close or its button closes it", async (name) => {
     mockBackend();
     render(<RecordingEditor />);
     await loadVideo();
     const opener = button(name);
     await user.click(opener);
     const panel = screen.getByRole("dialog", { name });
-    fireEvent.pointerDown(panel);
+    fireEvent.pointerDown(document.body);
     expect(panel).toBeInTheDocument();
+    expect(opener).toHaveAttribute("aria-expanded", "true");
     fireEvent.keyDown(panel, { key: "Escape" });
     expect(panel).not.toBeInTheDocument();
     await user.click(opener);
-    expect(screen.getByRole("dialog", { name })).toBeInTheDocument();
-    fireEvent.pointerDown(document.body);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
+    await user.click(opener);
+    await press("Close");
+    expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
+    await user.click(opener);
+    await user.click(opener);
     expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
   });
 
-  it("saves a custom backdrop colour when the panel is closed by a click outside it, and undoes it", async () => {
+  it.each(["zoom-segment", "caption-cue"])("closes the panel with Esc from a focused %s, then deselects it", async (id) => {
+    mockBackend({ version: CAPTIONS_VERSION, zooms: [AREA_ZOOM], captions: { burnIn: true, cues: [{ id: "q", startMs: 5000, endMs: 7000, text: "Hello" }] } } as unknown as Value);
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    const item = screen.getByTestId(id);
+    act(() => item.focus());
+    expect(item).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Backdrop" })).not.toBeInTheDocument();
+    expect(item).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{Escape}");
+    expect(item).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("shows one side panel at a time", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    for (const [name, title] of [["Backdrop", "Backdrop"], ["Captions", "Captions"], ["Suggest edits", "Suggested edits"], ["Recording", "Add a recording"]]) {
+      await press(name);
+      expect(screen.getAllByRole("complementary")).toEqual([screen.getByRole("complementary", { name: title })]);
+    }
+  });
+
+  it("saves a custom backdrop colour on a click outside the panel, and undoes it", async () => {
     const backend = mockBackend();
     render(<RecordingEditor />);
     await loadVideo();
@@ -401,7 +584,6 @@ describe("RecordingEditor", () => {
     expect(saved(backend)).toHaveLength(2);
     await press("Undo");
     await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: before } } }));
-    await press("Backdrop");
     expect(screen.getByLabelText("Gradient start colour")).toHaveValue(before);
     fireEvent.change(screen.getByLabelText("Gradient start colour"), { target: { value: "#654321" } });
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Backdrop" }), { key: "Escape" });
@@ -454,8 +636,99 @@ describe("RecordingEditor", () => {
     expect(backend.calls.some(({ cmd }) => cmd === "set_backdrop_presets")).toBe(false);
   });
 
+  const WALL = { fill: "image", image: "/pictures/wall.png", padding: 64, radius: 36, radiusUnit: "pt", shadow: true };
+  const slide = (name: string, value: string) => fireEvent.change(screen.getByRole("slider", { name }), { target: { value } });
+
+  it("keeps a backdrop change made while its preset's image is copied", async () => {
+    let copied: (path: string) => void = () => undefined;
+    presetImage = () => new Promise((resolve) => (copied = resolve));
+    const backend = mockBackend({ version: 1, backdrop: WALL });
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Save as preset");
+    slide("Padding", "120");
+    await act(async () => copied("/presets/wall.png"));
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { image: "/presets/wall.png", padding: 120 } }));
+    await press("Undo");
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { image: "/pictures/wall.png", padding: 120 } }));
+  });
+
+  it("leaves a fill chosen while a preset's image is copied", async () => {
+    let copied: (path: string) => void = () => undefined;
+    presetImage = () => new Promise((resolve) => (copied = resolve));
+    const backend = mockBackend({ version: 1, backdrop: WALL });
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Save as preset");
+    await press("Sunset gradient");
+    await act(async () => copied("/presets/wall.png"));
+    await waitFor(() => expect(backend.calls.some(({ cmd }) => cmd === "set_backdrop_presets")).toBe(true));
+    expect(lastSaved(backend)).toMatchObject({ backdrop: { fill: "sunset" } });
+  });
+
+  it("keeps a backdrop change made while a picture is chosen", async () => {
+    let choose: (path: string) => void = () => undefined;
+    picked = new Promise((resolve) => (choose = resolve));
+    const backend = mockBackend({ version: 1, backdrop: { ...WALL, fill: "ocean" } });
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Image");
+    slide("Padding", "120");
+    await act(async () => choose("/pictures/sea.png"));
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { fill: "image", image: "/pictures/sea.png", padding: 120 } }));
+  });
+
+  describe("exporting a Blurred capture backdrop", () => {
+    const BLURRED = { ...WALL, fill: "blur" };
+
+    async function openUnplayable() {
+      probed = { durationMs: 9000, width: 1280, height: 720, install: null };
+      stubCanvas([[1], [2]]);
+      const drawImage = vi.fn();
+      (document.createElement("canvas").getContext("2d") as unknown as { drawImage: typeof drawImage }).drawImage = drawImage;
+      const backend = mockBackend({ version: 1, trim: { startMs: 2000, endMs: 8000 }, backdrop: BLURRED });
+      render(<RecordingEditor />);
+      fireEvent.error(await previewVideo(OWN));
+      await screen.findByText("This recording can’t be played here");
+      fireEvent.keyDown(document.body, { key: "ArrowRight", shiftKey: true });
+      return { backend, drawImage };
+    }
+
+    it("takes the frame from ffmpeg when the player cannot show the recording", async () => {
+      const bitmap = { width: 640, height: 360 };
+      vi.stubGlobal("createImageBitmap", vi.fn(() => Promise.resolve(bitmap)));
+      const { backend, drawImage } = await openUnplayable();
+      drawImage.mockClear();
+      await press("Export");
+      await exportCall(backend);
+      expect(backend.calls.filter(({ cmd }) => cmd === "recording_frame").map(({ payload }) => payload)).toEqual([{ fileName: OWN, atMs: 3000 }]);
+      expect(drawImage).toHaveBeenCalledWith(bitmap, ...Array.from({ length: 8 }, () => expect.any(Number)));
+    });
+
+    it("says so, and exports nothing, when ffmpeg cannot read the frame", async () => {
+      frame = () => Promise.reject("ffmpeg cannot read it");
+      const { backend } = await openUnplayable();
+      await press("Export");
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Export failed: could not read the picture for the blurred backdrop: ffmpeg cannot read it"));
+      expect(backend.calls.some(({ cmd }) => cmd === "recording_export")).toBe(false);
+    });
+
+    it("uses the player's own frame when it has one", async () => {
+      stubCanvas([[1], [2]]);
+      const backend = mockBackend({ version: 1, backdrop: BLURRED });
+      render(<RecordingEditor />);
+      await loadVideo();
+      await press("Export");
+      await exportCall(backend);
+      expect(backend.calls.some(({ cmd }) => cmd === "recording_frame")).toBe(false);
+    });
+  });
+
   it("never writes over edits it cannot read", async () => {
-    const backend = mockBackend({ version: 7 });
+    const backend = mockBackend({ version: 99 });
     render(<RecordingEditor />);
     await loadVideo();
     expect(screen.getByRole("status")).toHaveTextContent("cannot be read");
@@ -485,9 +758,9 @@ describe("RecordingEditor", () => {
     });
     expect(body).toEqual([]);
 
-    await emit("recording-export-progress", { done: 135, total: 270 });
-    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Export progress" })).toHaveAttribute("aria-valuenow", "50"));
-    expect(screen.getByRole("status")).toHaveTextContent("Exporting… 50%");
+    await emit("recording-export-progress", { stage: "frames", done: 135, total: 270 });
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Export progress" })).toHaveAttribute("aria-valuenow", "47"));
+    expect(screen.getByRole("status")).toHaveTextContent("Exporting… 47%");
     expect(button("Exporting…")).toBeDisabled();
 
     backend.exported?.resolve("/shots/recordings/Grab-it 2026-03-07 09-05-01 (edited).mp4");
@@ -535,7 +808,7 @@ describe("RecordingEditor", () => {
     await press("Export");
     await exportCall(backend);
     refused = { recording_export_cancel: "ffmpeg is not answering" };
-    await act(() => emit("recording-export-progress", { done: 0, total: 100 }));
+    await act(() => emit("recording-export-progress", { stage: "frames", done: 0, total: 100 }));
     await press("Cancel");
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not cancel export: ffmpeg is not answering");
     refused = {};
@@ -556,35 +829,13 @@ describe("RecordingEditor", () => {
     expect(button("Export")).toBeEnabled();
   });
 
-  it("on Linux plays a blob of the whole file, fetched in ranges, and lets it go on close", async () => {
+  it("on Linux plays the file itself", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)");
-    const file = new Uint8Array(10).fill(7);
-    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      const from = Number(/bytes=(\d+)-/.exec(new Headers(init?.headers).get("Range") ?? "")?.[1]);
-      const to = Math.min(file.length, from + 6) - 1;
-      return new Response(file.slice(from, to + 1), { status: 206, headers: { "Content-Range": `bytes ${from}-${to}/${file.length}` } });
-    });
-    vi.stubGlobal("fetch", fetcher);
-    const created: Blob[] = [];
-    const createObjectURL = vi.fn((blob: Blob) => {
-      created.push(blob);
-      return "blob:tauri://localhost/recording-1";
-    });
-    const revokeObjectURL = vi.fn();
-    Object.assign(URL, { createObjectURL, revokeObjectURL });
     mockBackend();
-    const { unmount } = render(<RecordingEditor />);
+    render(<RecordingEditor />);
     const video = await loadVideo();
-    expect(video.getAttribute("src")).toBe("blob:tauri://localhost/recording-1");
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      `grab-it-video://localhost/${encodeURIComponent(PATH)}`,
-      `grab-it-video://localhost/${encodeURIComponent(PATH)}`,
-    ]);
-    expect(created[0].size).toBe(10);
-    expect(revokeObjectURL).not.toHaveBeenCalled();
-    unmount();
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:tauri://localhost/recording-1");
-    vi.unstubAllGlobals();
+    expect(video.getAttribute("src")).toBe(`file://${PATH.split("/").map(encodeURIComponent).join("/")}`);
+    expect(video).not.toHaveAttribute("crossorigin");
   });
 
   it("adds an area zoom at the playhead and picks its area on the preview, with the pointer or the arrow keys", async () => {
@@ -629,7 +880,7 @@ describe("RecordingEditor", () => {
     const count = saved(backend).length;
     const scale = screen.getByRole("slider", { name: "Zoom scale" });
     fireEvent.change(scale, { target: { value: "3" } });
-    expect(screen.getByText("3×")).toBeInTheDocument();
+    expect(screen.getByText("3×", { selector: "output" })).toBeInTheDocument();
     expect(saved(backend)).toHaveLength(count);
     fireEvent.pointerUp(scale);
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, zooms: [{ ...AREA_ZOOM, startMs: 3100, endMs: 8100, scale: 3 }] }));
@@ -668,6 +919,83 @@ describe("RecordingEditor", () => {
     expect(screen.queryByTestId("zoom-picker")).not.toBeInTheDocument();
     await press("Area");
     await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, zooms: [{ ...AREA_ZOOM, focus: { kind: "area", x: 0.25, y: 0.3 } }] }));
+  });
+
+  it.each([
+    { source: undefined, name: OWN, at: 80, follows: true },
+    { source: OTHER, name: OTHER, at: 10, follows: false },
+  ])("offers Follow cursor for the recording the zoom sits on, $name, wherever the playhead is", async ({ source, at, follows }) => {
+    mockBackend({ ...JOINED, zooms: [{ ...AREA_ZOOM, source }] } as unknown as Value, { fps: 60, points: [[0.2, 0.3]] });
+    render(<RecordingEditor />);
+    await loadSequence();
+    act(() => screen.getByTestId("zoom-segment").focus());
+    seekTo(at, 100);
+    act(() => screen.getByTestId("zoom-segment").focus());
+    expect((button("Follow cursor") as HTMLButtonElement).disabled).toBe(!follows);
+  });
+
+  it("keeps the labels of a clip, a zoom and a caption in view when the timeline is zoomed in", async () => {
+    mockBackend({
+      version: CAPTIONS_VERSION,
+      zooms: [{ ...AREA_ZOOM, startMs: 0, endMs: 12_000 }],
+      captions: { burnIn: true, cues: [{ id: "q", startMs: 0, endMs: 12_000, text: "Hello" }] },
+    } as unknown as Value);
+    render(<RecordingEditor />);
+    await loadVideo();
+    const scroller = layOutTimeline();
+    await press("Zoom in");
+    await press("Zoom in");
+    scroller.scrollLeft = 150;
+    fireEvent.scroll(scroller);
+    const name = screen.getByTestId("trim-strip").querySelector(".clip-name") as HTMLElement;
+    await waitFor(() => expect(parseFloat(name.style.left)).toBeGreaterThan(100));
+    for (const id of ["zoom-segment", "caption-cue"]) {
+      const label = screen.getByTestId(id).querySelector(".zoom-segment-label") as HTMLElement;
+      expect(parseFloat(label.style.marginLeft), id).toBeGreaterThan(100);
+      expect(parseFloat(label.style.marginRight), id).toBeGreaterThan(100);
+    }
+  });
+
+  it("shows a new caption's text on its cue while it is typed", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    const track = screen.getByTestId("caption-track");
+    placeAt(track, 1000, 26);
+    fireEvent.doubleClick(track, { clientX: 200 });
+    const cue = screen.getByTestId("caption-cue");
+    expect(cue).toHaveTextContent("…");
+    expect(cue).toHaveAccessibleName(/Empty caption/);
+    fireEvent.change(screen.getByRole("textbox", { name: "Caption text" }), { target: { value: "Typing" } });
+    expect(cue).toHaveTextContent("Typing");
+  });
+
+  it("pauses at a caption added while playing", async () => {
+    const { pause } = fakePlayback();
+    mockBackend();
+    render(<RecordingEditor />);
+    const video = await loadVideo();
+    await press("Play");
+    fireEvent.play(video);
+    pause.mockClear();
+    const track = screen.getByTestId("caption-track");
+    placeAt(track, 120, 26);
+    fireEvent.doubleClick(track, { clientX: 50 });
+    expect(pause).toHaveBeenCalled();
+    fireEvent.pause(video);
+    expect(button("Play")).toBeInTheDocument();
+    expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.00 /");
+    expect(screen.getByRole("textbox", { name: "Caption text" })).toHaveFocus();
+  });
+
+  it("marks every selected clip on Video 1", async () => {
+    mockBackend(JOINED);
+    render(<RecordingEditor />);
+    await loadSequence();
+    tap(clipOptions()[0], 0);
+    fireEvent.pointerDown(clipOptions()[1], { clientX: 0, shiftKey: true });
+    fireEvent.pointerUp(clipOptions()[1], { clientX: 0, shiftKey: true });
+    expect(clipOptions().map((clip) => clip.getAttribute("aria-selected"))).toEqual(["true", "true"]);
   });
 
   it("shows the zoom in the preview at its time", async () => {
@@ -760,8 +1088,7 @@ describe("RecordingEditor", () => {
     const backend = mockBackend();
     render(<RecordingEditor />);
     await loadVideo();
-    const track = screen.getByTestId("timeline-track");
-    placeAt(track, 120, 26);
+    const track = placeTimeline(120, 26);
     tap(track, 3);
     expect(button("Split")).toBeDisabled();
     fireEvent.keyDown(document.body, { key: "s" });
@@ -780,10 +1107,9 @@ describe("RecordingEditor", () => {
       }),
     );
     expect(clipOptions()).toHaveLength(2);
-    expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.0 / 0:12.0");
+    expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.00 / 0:12.00");
 
-    const joinedTrack = screen.getByTestId("timeline-track");
-    placeAt(joinedTrack, 120, 26);
+    const joinedTrack = placeTimeline(120, 26);
     tap(joinedTrack, 90);
     await press("Split");
     await waitFor(() => expect(clipOptions()).toHaveLength(3));
@@ -811,13 +1137,13 @@ describe("RecordingEditor", () => {
       const time = screen.getByLabelText("Time");
       playTo(video, 5);
       runFrames();
-      expect(time).toHaveTextContent("0:05.0 / 0:12.0");
+      expect(time).toHaveTextContent("0:03.00 / 0:07.00");
       expect(button("Pause")).toBeInTheDocument();
       playTo(video, 9.02);
       runFrames();
       fireEvent.pause(video);
       expect(video.currentTime).toBe(9);
-      expect(time).toHaveTextContent("0:09.0 / 0:12.0");
+      expect(time).toHaveTextContent("0:07.00 / 0:07.00");
       expect(button("Play")).toBeInTheDocument();
 
       space();
@@ -844,6 +1170,85 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toHaveLength(1);
     });
 
+    it("plays and pauses with Space after any click, without pressing what was clicked", async () => {
+      const { play } = fakePlayback();
+      mockBackend({ ...JOINED, zooms: [AREA_ZOOM] } as unknown as Value);
+      render(<RecordingEditor />);
+      const video = await loadSequence();
+      await user.click(screen.getByTestId("zoom-segment"));
+      const count = () => play.mock.calls.length;
+      const toggles = async (name: string, element: HTMLElement) => {
+        await user.click(element);
+        const checked = element instanceof HTMLInputElement ? element.checked : element.getAttribute("aria-pressed");
+        const before = count();
+        await user.keyboard(" ");
+        expect(count(), name).toBe(before + 1);
+        expect(element instanceof HTMLInputElement ? element.checked : element.getAttribute("aria-pressed"), name).toBe(checked);
+        fireEvent.play(video);
+        await user.keyboard(" ");
+        expect(count(), name).toBe(before + 1);
+        fireEvent.pause(video);
+      };
+      await toggles("Zoom scale", screen.getByRole("slider", { name: "Zoom scale" }));
+      for (const name of ["Lock Audio 1", "Zoom in", "Area", "Backdrop"]) await toggles(name, button(name));
+      const panelButton = within(screen.getByRole("dialog", { name: "Backdrop" })).getAllByRole("button")[0];
+      await toggles("a panel button", panelButton);
+    });
+
+    it("plays with Space after a menu opened with the mouse is closed with Esc", async () => {
+      const { play } = fakePlayback();
+      mockBackend();
+      render(<RecordingEditor />);
+      await loadVideo();
+      await press("Export size and format");
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(button("Export size and format")).toHaveFocus();
+      await user.keyboard(" ");
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+
+    it("presses a button reached with Tab when Space is pressed", async () => {
+      const { play } = fakePlayback();
+      mockBackend();
+      render(<RecordingEditor />);
+      await loadVideo();
+      const lock = button("Lock Audio 1");
+      for (let steps = 0; steps < 60 && document.activeElement !== lock; steps++) await user.tab();
+      expect(lock).toHaveFocus();
+      await user.keyboard(" ");
+      expect(button("Unlock Audio 1")).toHaveFocus();
+      expect(play).not.toHaveBeenCalled();
+    });
+
+    it("clears the selection with Esc", async () => {
+      mockBackend({ ...JOINED, zooms: [AREA_ZOOM] } as unknown as Value);
+      render(<RecordingEditor />);
+      await loadSequence();
+      await user.click(clipOptions()[0]);
+      expect(clipOptions()[0]).toHaveAttribute("aria-selected", "true");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
+      await user.click(screen.getByTestId("zoom-segment"));
+      expect(screen.getByRole("slider", { name: "Zoom scale" })).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("slider", { name: "Zoom scale" })).not.toBeInTheDocument();
+    });
+
+    it("moves a clicked trim handle with the arrows", async () => {
+      const backend = mockBackend();
+      render(<RecordingEditor />);
+      await loadVideo();
+      const handle = screen.getByRole("slider", { name: "Trim start" });
+      await user.click(handle);
+      expect(handle).toHaveFocus();
+      await user.keyboard("{ArrowRight}");
+      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, trim: { startMs: 100, endMs: 12_000 } }));
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:00.00 /");
+    });
+
     it("plays with Space after a click on the timeline, and deletes the chosen clip, whichever button was clicked last", async () => {
       const { play } = fakePlayback();
       const backend = mockBackend(JOINED);
@@ -855,11 +1260,8 @@ describe("RecordingEditor", () => {
       const undoButton = button("Undo");
       await user.click(undoButton);
       expect(undoButton).toHaveFocus();
-      space(undoButton);
-      expect(play).not.toHaveBeenCalled();
       const count = saved(backend).length;
-      const track = screen.getByTestId("timeline-track");
-      placeAt(track, 1000, 26);
+      const track = placeTimeline(1000, 26);
       await user.pointer([{ keys: "[MouseLeft]", target: track, coords: { clientX: 100 } }]);
       await user.keyboard(" ");
       expect(play).toHaveBeenCalledTimes(1);
@@ -894,8 +1296,7 @@ describe("RecordingEditor", () => {
     seekTo(20, 120);
     fireEvent.keyDown(document.body, { key: "s" });
     await waitFor(() => expect(clipOptions()).toHaveLength(2));
-    const joinedTrack = screen.getByTestId("timeline-track");
-    placeAt(joinedTrack, 120, 26);
+    const joinedTrack = placeTimeline(120, 26);
     tap(joinedTrack, 40);
     fireEvent.keyDown(document.body, { key: "s" });
     await waitFor(() => expect(clipOptions()).toHaveLength(3));
@@ -932,7 +1333,7 @@ describe("RecordingEditor", () => {
       await loadVideo();
       expect(toggle()).toBeEnabled();
       expect(toggle()).toHaveAttribute("aria-pressed", "false");
-      expect(toggle()).toHaveAttribute("title", "Remove background noise from the microphone when exporting. The preview plays as recorded.");
+      expect(toggle()).toHaveAttribute("title", "Remove noise on export");
 
       await user.click(toggle());
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, removeNoise: true }));
@@ -976,7 +1377,7 @@ describe("RecordingEditor", () => {
       await loadVideo();
       expect(toggle()).toBeDisabled();
       expect(toggle()).toHaveAttribute("aria-pressed", "false");
-      expect(toggle()).toHaveAttribute("title", "Only newer recordings with a microphone can remove background noise");
+      expect(toggle()).toHaveAttribute("title", "No separate microphone sound to clean");
       await press("Export");
       const { plan } = await exportCall(backend);
       expect(plan.removeNoise).toBe(false);
@@ -1045,7 +1446,7 @@ describe("RecordingEditor", () => {
       const content = screen.getByTestId("timeline-content");
       const lane = screen.getByRole("listbox", { name: "Audio track Audio 1" });
       expect(content).toContainElement(lane);
-      expect(content).toContainElement(screen.getByTestId("timeline-track"));
+      expect(content).toContainElement(screen.getByTestId("trim-strip"));
       const sound = screen.getByRole("option", { name: `${OWN}, 0:06.0 at 0:03.0` });
       expect(sound.style.left).toBe("25%");
       expect(sound.style.width).toBe("50%");
@@ -1059,15 +1460,15 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadVideo();
       const scroller = layOutTimeline();
-      fireEvent.wheel(scroller, { deltaY: -100, clientX: 37 });
+      fireEvent.wheel(scroller, { deltaY: -100, clientX: HEAD_WIDTH + SIDE_PAD + 25 });
       expect(zoomOf()).toBe("1");
-      fireEvent.wheel(scroller, { deltaY: -100, clientX: 37, ctrlKey: true });
+      fireEvent.wheel(scroller, { deltaY: -100, clientX: HEAD_WIDTH + SIDE_PAD + 25, ctrlKey: true });
       expect(zoomOf()).toBe("2");
       expect(scroller.scrollLeft).toBe(25);
-      fireEvent.wheel(scroller, { deltaY: -100, clientX: 37, metaKey: true });
+      fireEvent.wheel(scroller, { deltaY: -100, clientX: HEAD_WIDTH + SIDE_PAD + 25, metaKey: true });
       expect(zoomOf()).toBe("4");
       expect(scroller.scrollLeft).toBe(75);
-      fireEvent.wheel(scroller, { deltaY: 100, clientX: 37, ctrlKey: true });
+      fireEvent.wheel(scroller, { deltaY: 100, clientX: HEAD_WIDTH + SIDE_PAD + 25, ctrlKey: true });
       expect(zoomOf()).toBe("2");
       expect(scroller.scrollLeft).toBe(25);
     });
@@ -1077,17 +1478,17 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadVideo();
       const scroller = layOutTimeline();
-      fireEvent.wheel(scroller, { deltaY: -10, clientX: 37, ctrlKey: true });
+      fireEvent.wheel(scroller, { deltaY: -10, clientX: HEAD_WIDTH + SIDE_PAD + 25, ctrlKey: true });
       expect(zoomOf()).toBe("1");
-      for (let i = 0; i < 9; i++) fireEvent.wheel(scroller, { deltaY: -10, clientX: 37, ctrlKey: true });
+      for (let i = 0; i < 9; i++) fireEvent.wheel(scroller, { deltaY: -10, clientX: HEAD_WIDTH + SIDE_PAD + 25, ctrlKey: true });
       expect(zoomOf()).toBe("2");
-      fireEvent.wheel(scroller, { deltaY: -3, deltaMode: 1, clientX: 37, metaKey: true });
+      fireEvent.wheel(scroller, { deltaY: -3, deltaMode: 1, clientX: HEAD_WIDTH + SIDE_PAD + 25, metaKey: true });
       expect(zoomOf()).toBe("2");
-      fireEvent.wheel(scroller, { deltaY: -4, deltaMode: 1, clientX: 37, metaKey: true });
+      fireEvent.wheel(scroller, { deltaY: -4, deltaMode: 1, clientX: HEAD_WIDTH + SIDE_PAD + 25, metaKey: true });
       expect(zoomOf()).toBe("4");
-      fireEvent.wheel(scroller, { deltaY: 90, clientX: 37, ctrlKey: true });
+      fireEvent.wheel(scroller, { deltaY: 90, clientX: HEAD_WIDTH + SIDE_PAD + 25, ctrlKey: true });
       expect(zoomOf()).toBe("4");
-      fireEvent.wheel(scroller, { deltaY: 10, clientX: 37, ctrlKey: true });
+      fireEvent.wheel(scroller, { deltaY: 10, clientX: HEAD_WIDTH + SIDE_PAD + 25, ctrlKey: true });
       expect(zoomOf()).toBe("2");
     });
 
@@ -1097,10 +1498,9 @@ describe("RecordingEditor", () => {
       await loadVideo();
       layOutTimeline();
       await press("Zoom in");
-      const track = screen.getByTestId("timeline-track");
-      placeAt(track, 200, 26, -50);
+      const track = placeTimeline(200, 26, -50);
       tap(track, 100);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:09.0 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:09.00 / 0:12.00");
 
       const end = screen.getByRole("slider", { name: "Trim end" });
       drag(end, 150, 125);
@@ -1125,7 +1525,7 @@ describe("RecordingEditor", () => {
       const scroller = layOutTimeline();
       await press("Zoom in");
       await press("Zoom in");
-      const track = screen.getByTestId("timeline-track");
+      const track = screen.getByTestId("trim-strip");
       vi.spyOn(track, "getBoundingClientRect").mockImplementation(() => {
         const left = 12 - scroller.scrollLeft;
         return { left, top: 0, x: left, y: 0, width: 400, height: 40, right: left + 400, bottom: 40, toJSON: () => ({}) } as DOMRect;
@@ -1136,13 +1536,13 @@ describe("RecordingEditor", () => {
 
       playTo(video, 1.5);
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.5 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.50 / 0:12.00");
       expect(scroller.scrollLeft).toBe(0);
 
       fireEvent.pointerDown(track, { clientX: 107 });
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.8 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.85 / 0:12.00");
       fireEvent.pointerMove(track, { clientX: 111 });
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.9 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.97 / 0:12.00");
       fireEvent.pointerUp(track, { clientX: 111 });
       expect(scroller.scrollLeft).toBe(0);
 
@@ -1215,6 +1615,29 @@ describe("RecordingEditor", () => {
       expect(Number(zoomOf())).toBeCloseTo(2);
     });
 
+    it("draws a dragged clip at the pointer and a line where it will land", async () => {
+      const backend = mockBackend(JOINED);
+      render(<RecordingEditor />);
+      await loadSequence();
+      placeAt(screen.getByRole("listbox", { name: "Clips" }), 1000, 26);
+      const [first, second] = clipOptions();
+      fireEvent.pointerDown(second, { clientX: 700 });
+      fireEvent.pointerMove(second, { clientX: 701 });
+      expect(second).not.toHaveAttribute("data-dragged");
+      fireEvent.pointerMove(second, { clientX: 600 });
+      expect(second).toHaveAttribute("data-dragged", "true");
+      expect(second.style.transform).toBe("translateX(-100px)");
+      expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();
+      fireEvent.pointerMove(second, { clientX: 100 });
+      expect(second.style.transform).toBe("translateX(-400px)");
+      expect(screen.getByTestId("clip-lands").style.left).toBe("0%");
+      fireEvent.pointerUp(second, { clientX: 100 });
+      expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();
+      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [JOINED.clips[1], JOINED.clips[0]] }));
+      fireEvent.pointerDown(first, { clientX: 700 });
+      expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();
+    });
+
     it("trims and reorders clips at the pointer while zoomed, one undo step each", async () => {
       const backend = mockBackend(JOINED);
       render(<RecordingEditor />);
@@ -1272,14 +1695,14 @@ describe("RecordingEditor", () => {
       playTo(video, 12);
       Object.defineProperty(video, "paused", { configurable: true, value: true });
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:10.00");
       expect(scroller.scrollLeft).toBe(150);
       now = 1000;
       runFrames();
       expect(scroller.scrollLeft).toBe(150);
       now = 2500;
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.5 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.50 / 0:10.00");
       expect(scroller.scrollLeft).toBe(250);
     });
 
@@ -1292,11 +1715,11 @@ describe("RecordingEditor", () => {
       let offset = 0;
       const contentWidth = () => {
         const hold = screen.queryByTestId("timeline-hold");
-        return Math.max(Number(zoomOf()) * 100 + 24, hold ? parseFloat(hold.style.width) : 0);
+        return Math.max(Number(zoomOf()) * 100 + VIEW - 100, hold ? parseFloat(hold.style.width) : 0);
       };
       Object.defineProperty(scroller, "scrollLeft", {
         configurable: true,
-        get: () => (offset = Math.min(offset, Math.max(0, contentWidth() - 124))),
+        get: () => (offset = Math.min(offset, Math.max(0, contentWidth() - VIEW))),
         set: (value: number) => {
           offset = Math.max(0, value);
         },
@@ -1310,7 +1733,7 @@ describe("RecordingEditor", () => {
       scroller.scrollLeft = 1000;
       expect(scroller.scrollLeft).toBe(300);
       fireEvent.scroll(scroller);
-      expect(canvas().style.width).toBe("112px");
+      expect(canvas().style.width).toBe(`${100 + SIDE_PAD}px`);
       placeAt(screen.getByRole("listbox", { name: "Clips" }), 400, 26, -300);
       const edge = screen.getByRole("option", { name: `${OTHER}, 0:06.0` }).querySelector(".clip-edge.end") as HTMLElement;
       fireEvent.pointerDown(edge, { clientX: 100 });
@@ -1319,14 +1742,14 @@ describe("RecordingEditor", () => {
       expect(scroller.scrollLeft).toBe(300);
       const second = screen.getByRole("option", { name: new RegExp(`^${OTHER}, 0:04`) });
       expect(((parseFloat(second.style.left) + parseFloat(second.style.width)) / 100) * 350 - scroller.scrollLeft).toBeCloseTo(50);
-      await waitFor(() => expect(canvas().style.width).toBe("62px"));
-      expect(canvas()).toHaveAttribute("data-bars", "31");
+      await waitFor(() => expect(canvas().style.width).toBe(`${50 + SIDE_PAD}px`));
+      expect(canvas()).toHaveAttribute("data-bars", "33");
       fireEvent.pointerUp(edge, { clientX: 50 });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [JOINED.clips[0], { ...JOINED.clips[1], endMs: 4750 }] }));
       expect(screen.queryByTestId("timeline-hold")).not.toBeInTheDocument();
       expect(scroller.scrollLeft).toBe(250);
-      await waitFor(() => expect(canvas().style.width).toBe("112px"));
-      expect(canvas()).toHaveAttribute("data-bars", "56");
+      await waitFor(() => expect(canvas().style.width).toBe(`${100 + SIDE_PAD}px`));
+      expect(canvas()).toHaveAttribute("data-bars", "58");
     });
 
     it("keeps the chosen scale and the scroll offset when the view is resized", async () => {
@@ -1338,11 +1761,11 @@ describe("RecordingEditor", () => {
       await press("Zoom in");
       expect(zoomOf()).toBe("4");
       scroller.scrollLeft = 100;
-      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 224 });
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: VIEW + 100 });
       fireEvent.scroll(scroller);
       expect(zoomOf()).toBe("2");
       expect(scroller.scrollLeft).toBe(100);
-      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 124 });
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: VIEW });
       fireEvent.scroll(scroller);
       expect(zoomOf()).toBe("4");
       expect(scroller.scrollLeft).toBe(100);
@@ -1376,7 +1799,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadVideo();
       picked = OTHER_PATH;
-      await press("Recording");
+      await addRecording();
       await waitFor(() =>
         expect(lastSaved(backend)).toEqual({
           version: 2,
@@ -1395,25 +1818,124 @@ describe("RecordingEditor", () => {
       expect(clipOptions()).toHaveLength(0);
     });
 
+    describe("while it is still being read", () => {
+      async function startAdding(edits: Value | null = null, joined = false) {
+        let read: (meta: { durationMs: number; width: number; height: number }) => void = () => undefined;
+        vi.mocked(probeVideo).mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
+        const backend = mockBackend(edits);
+        render(<RecordingEditor />);
+        if (joined) await loadSequence(2);
+        else await loadVideo();
+        picked = OTHER_PATH;
+        await addRecording();
+        await waitFor(() => expect(vi.mocked(probeVideo)).toHaveBeenLastCalledWith(OTHER_PATH));
+        return { backend, finish: () => act(async () => read({ durationMs: 6000, width: 720, height: 720 })) };
+      }
+      const added = { id: expect.any(String), source: OTHER, startMs: 0, endMs: 6000 };
+      const own = { id: "own", source: OWN, startMs: 0, endMs: 12_000 };
+
+      it("keeps an unsettled backdrop change, the recording and the panel moved to", async () => {
+        const { backend, finish } = await startAdding();
+        await press("Backdrop");
+        await press("Custom gradient");
+        fireEvent.change(screen.getByLabelText("Gradient start colour"), { target: { value: "#123456" } });
+        await finish();
+        await waitFor(() => expect(clipOptions()).toHaveLength(2));
+        expect(lastSaved(backend)).toMatchObject({ clips: [own, added], backdrop: { gradient: { from: "#123456" } } });
+        expect(screen.getByRole("dialog", { name: "Backdrop" })).toBeInTheDocument();
+
+        undoKeys();
+        await waitFor(() => expect(clipOptions()).toHaveLength(0));
+        expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#123456" } } });
+      });
+
+      it("keeps a caption still being typed", async () => {
+        const { backend, finish } = await startAdding({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [{ id: "q", startMs: 2500, endMs: 3500, text: "Hello" }] } } as unknown as Value);
+        fireEvent.pointerDown(screen.getByTestId("caption-cue"));
+        fireEvent.pointerUp(screen.getByTestId("caption-cue"));
+        fireEvent.change(await screen.findByRole("textbox", { name: "Caption text" }), { target: { value: "Hello there" } });
+        await finish();
+        await waitFor(() => expect(clipOptions()).toHaveLength(2));
+        expect(lastSaved(backend)).toMatchObject({ clips: [own, added], captions: { cues: [{ text: "Hello there" }] } });
+      });
+
+      it("waits for a drag on the timeline to end, and keeps both", async () => {
+        const { backend, finish } = await startAdding(JOINED, true);
+        placeAt(screen.getByRole("listbox", { name: "Clips" }), 100, 40);
+        const edge = screen.getByRole("option", { name: `${OWN}, 0:04.0` }).querySelector(".clip-edge.end") as HTMLElement;
+        fireEvent.pointerDown(edge, { clientX: 40 });
+        fireEvent.pointerMove(edge, { clientX: 30, buttons: 1 });
+        await finish();
+        expect(saved(backend)).toEqual([]);
+        fireEvent.pointerUp(edge, { clientX: 30 });
+        await waitFor(() => expect(clipOptions()).toHaveLength(3));
+        expect(lastSaved(backend)).toMatchObject({ clips: [{ id: "a", endMs: 4000 }, added, { id: "b" }] });
+        expect(saved(backend)).toHaveLength(2);
+      });
+
+      it("keeps both when the window loses focus during a drag that then ends without moving", async () => {
+        const { backend, finish } = await startAdding(JOINED, true);
+        placeAt(screen.getByRole("listbox", { name: "Clips" }), 100, 40);
+        const edge = screen.getByRole("option", { name: `${OWN}, 0:04.0` }).querySelector(".clip-edge.end") as HTMLElement;
+        fireEvent.pointerDown(edge, { clientX: 40 });
+        fireEvent.pointerMove(edge, { clientX: 30, buttons: 1 });
+        fireEvent.blur(window);
+        await finish();
+        expect(saved(backend)).toEqual([]);
+        fireEvent.pointerUp(edge, { clientX: 30 });
+        await waitFor(() => expect(clipOptions()).toHaveLength(3));
+        expect((lastSaved(backend) as { clips: { endMs: number }[] }).clips[0].endMs).toBeLessThan(5000);
+      });
+
+      it("waits for a trim held by the keyboard, and keeps both", async () => {
+        const { backend, finish } = await startAdding();
+        const handle = screen.getByRole("slider", { name: "Trim start" });
+        act(() => handle.focus());
+        fireEvent.keyDown(handle, { key: "ArrowRight", code: "ArrowRight", shiftKey: true });
+        await finish();
+        expect(saved(backend)).toEqual([]);
+        fireEvent.keyUp(handle, { key: "ArrowRight", code: "ArrowRight", shiftKey: true });
+        await waitFor(() => expect(clipOptions()).toHaveLength(2));
+        expect(lastSaved(backend)).toMatchObject({ clips: [{ ...own, startMs: 1000 }, added] });
+        undoKeys();
+        await waitFor(() => expect(lastSaved(backend)).toMatchObject({ trim: { startMs: 1000 } }));
+        expect(clipOptions()).toHaveLength(0);
+      });
+
+      it("waits for a volume or a zoom scale held by the keyboard, and keeps both", async () => {
+        const edits = withTracks(JOINED.clips, [{ id: "s", source: OTHER, startMs: 0, endMs: 6000, atMs: 4000 }]) as unknown as Record<string, unknown>;
+        const { backend, finish } = await startAdding({ ...edits, zooms: [AREA_ZOOM] } as unknown as Value, true);
+        act(() => screen.getByTestId("zoom-segment").focus());
+        const scale = screen.getByRole("slider", { name: "Zoom scale" });
+        fireEvent.keyDown(scale, { key: "ArrowRight", code: "ArrowRight" });
+        fireEvent.change(scale, { target: { value: "3" } });
+        await finish();
+        expect(saved(backend)).toEqual([]);
+        fireEvent.blur(scale);
+        await waitFor(() => expect(clipOptions()).toHaveLength(3));
+        expect(lastSaved(backend)).toMatchObject({ zooms: [{ scale: 3 }] });
+      });
+    });
+
     it("says why a recording cannot be added, and changes nothing when none is chosen", async () => {
       const backend = mockBackend();
       render(<RecordingEditor />);
       await loadVideo();
-      const add = button("Recording");
-      await user.click(add);
+      const add = addRecording;
+      await add();
       await waitFor(() => expect(backend.calls.some(({ cmd }) => cmd === "plugin:dialog|open")).toBe(true));
       expect(screen.getByRole("status")).toBeEmptyDOMElement();
 
       picked = "/home/me/Downloads/Other take.mp4";
-      await user.click(add);
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not add Other take.mp4: Only recordings in the recordings folder can be added."));
+      await add();
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not add Other take.mp4: Only recordings in the recordings folder can be added."));
       vi.mocked(probeVideo).mockRejectedValueOnce(new Error("the recording cannot be played"));
       picked = OTHER_PATH;
-      await user.click(add);
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not add Other take.mp4: the recording cannot be played"));
+      await add();
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not add Other take.mp4: the recording cannot be played"));
       refused = { "plugin:dialog|open": "no portal" };
-      await user.click(add);
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not choose a recording: no portal"));
+      await add();
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not choose a recording: no portal"));
       expect(saved(backend)).toEqual([]);
       expect(backend.calls.some((call) => call.cmd === "recording_source")).toBe(false);
     });
@@ -1425,7 +1947,7 @@ describe("RecordingEditor", () => {
       const view = render(<RecordingEditor />);
       await loadVideo(own);
       picked = `${RECORDINGS}/${other}`;
-      await press("Recording");
+      await addRecording();
       const joined = await waitFor(() => {
         const edits = lastSaved(backend);
         expect(edits).toMatchObject({ version: 4, clips: [{ source: own }, { source: other }] });
@@ -1550,7 +2072,7 @@ describe("RecordingEditor", () => {
         playTo(first, 5);
         runFrames();
         expect(second).toBeVisible();
-        expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:10.0");
+        expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:10.00");
       };
       await handOver();
       const played = play.mock.calls.length;
@@ -1648,27 +2170,19 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toEqual([]);
     });
 
-    it("on Linux reuses both loaded players across repeated seeks and releases each URL when its source leaves", async () => {
+    it("on Linux reuses both loaded players across repeated seeks and drops one when its source leaves", async () => {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)");
-      const fetcher = vi.fn(async () => new Response(new Uint8Array(4), { status: 200 }));
-      vi.stubGlobal("fetch", fetcher);
-      let made = 0;
-      const createObjectURL = vi.fn(() => `blob:tauri://localhost/${++made}`);
-      const revokeObjectURL = vi.fn();
-      Object.assign(URL, { createObjectURL, revokeObjectURL });
       const { play, pause } = fakePlayback();
       mockBackend(JOINED);
-      const { unmount } = render(<StrictMode><RecordingEditor /></StrictMode>);
+      render(<StrictMode><RecordingEditor /></StrictMode>);
       const first = await loadSequence();
       const second = await previewVideo(OTHER);
-      const firstUrl = first.src;
-      const secondUrl = second.src;
-      expect(firstUrl).not.toBe(secondUrl);
+      expect(first.src).not.toBe(second.src);
       expect(second).not.toBeVisible();
       expect(second.hasAttribute("crossorigin")).toBe(false);
+      expect(second.currentTime).toBe(JOINED.clips[1].startMs / 1000);
 
-      const track = screen.getByTestId("timeline-track");
-      placeAt(track, 100, 26);
+      const track = placeTimeline(100, 26);
       const seekTo = (clientX: number) => {
         fireEvent.pointerDown(track, { clientX });
         fireEvent.pointerUp(track, { clientX });
@@ -1703,17 +2217,10 @@ describe("RecordingEditor", () => {
         expect(second.muted).toBe(false);
       }
       expect(screen.getByTestId("recording-stage").querySelectorAll("video")).toHaveLength(2);
-      expect(fetcher).toHaveBeenCalledTimes(2);
-      expect(createObjectURL).toHaveBeenCalledTimes(2);
-      expect(revokeObjectURL).not.toHaveBeenCalled();
       fireEvent.focus(screen.getByRole("option", { name: `${OTHER}, 0:06.0` }));
       fireEvent.keyDown(document.body, { key: "Delete" });
       expect(second).not.toBeInTheDocument();
       expect(first).toBeVisible();
-      expect(revokeObjectURL.mock.calls).toEqual([[secondUrl]]);
-      unmount();
-      expect(revokeObjectURL.mock.calls).toEqual([[secondUrl], [firstUrl]]);
-      vi.unstubAllGlobals();
     });
 
     it("duplicates the selected clip right after itself, with the button and Ctrl+D, one undo step each", async () => {
@@ -1772,7 +2279,7 @@ describe("RecordingEditor", () => {
       fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 3, clips: [JOINED.clips[0], { id: "g1", gapMs: 1500 }, JOINED.clips[1], third] }));
       expect(screen.getByRole("option", { name: "Gap, 0:01.5" })).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:13.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:13.50");
     });
 
     it("shows a recording's sound on Audio 1, linked to its picture, and unlinks it", async () => {
@@ -1783,7 +2290,7 @@ describe("RecordingEditor", () => {
       const sound = screen.getByRole("option", { name: `${OTHER}, 0:06.0 at 0:04.0, linked` });
       expect(sound).toHaveAttribute("data-linked", "true");
       expect(screen.getByRole("option", { name: `${OTHER}, 0:06.0` })).toHaveAttribute("data-linked", "true");
-      expect(button("Unlink")).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Unlink" })).not.toBeInTheDocument();
       tap(sound, 0);
       await press("Unlink");
       await savedWithTracks(backend);
@@ -1822,7 +2329,7 @@ describe("RecordingEditor", () => {
       placeAt(screen.getByRole("listbox", { name: "Video track Video 2" }), 100, 20);
       const clip = screen.getByRole("option", { name: `${OTHER}, 0:02.0 at 0:01.0` });
       drag(clip, 10, 45);
-      expect(screen.getByRole("status")).toHaveTextContent("It would overlap another clip on that track.");
+      expect(screen.getByRole("alert")).toHaveTextContent("It would overlap another clip on that track.");
       expect(saved(backend)).toEqual([]);
       expect(clip).toHaveAttribute("aria-label", `${OTHER}, 0:02.0 at 0:01.0`);
     });
@@ -1843,7 +2350,7 @@ describe("RecordingEditor", () => {
       fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
       expect(await screen.findByText(/linked clips on a locked track/)).toBeInTheDocument();
       await press("Unlink");
-      expect(screen.getByRole("status")).toHaveTextContent(/lock/i);
+      expect(screen.getByRole("alert")).toHaveTextContent(/lock/i);
       expect(sound).toHaveAttribute("data-linked", "true");
       expect(saved(backend)).toHaveLength(count);
     });
@@ -1855,14 +2362,14 @@ describe("RecordingEditor", () => {
       await user.click(screen.getByText("Track"));
       await user.click(screen.getByRole("menuitem", { name: "Add video track" }));
       const add = button("Recording");
-      await waitFor(() => expect(add).toHaveAttribute("title", expect.stringContaining("on Video 2")));
+      await waitFor(() => expect(add).toHaveAttribute("title", "Add a recording to Video 2"));
       await user.click(screen.getByText("Video 2"));
-      expect(add).toHaveAttribute("title", expect.stringContaining("after the clip under the playhead"));
+      expect(add).toHaveAttribute("title", "Add a recording");
       await user.click(screen.getByText("Video 2"));
-      expect(add).toHaveAttribute("title", expect.stringContaining("on Video 2"));
+      expect(add).toHaveAttribute("title", "Add a recording to Video 2");
       seekTo(20, 100);
       picked = OTHER_PATH;
-      await user.click(add);
+      await addRecording();
       await waitFor(() => expect(savedTracks(backend)).toHaveLength(4));
       const tracks = savedTracks(backend);
       expect(tracks.map((each) => each.name)).toEqual(["Video 2", "Video 1", "Audio 1", "Audio 2"]);
@@ -1877,14 +2384,14 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const first = await loadSequence(1);
       const second = await previewVideo(OTHER);
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("/ 0:06.0"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("/ 0:06.00"));
       seekTo(10, 60);
       expect(first).toBeVisible();
       seekTo(35, 60);
       await waitFor(() => expect(second).toBeVisible());
       second.currentTime = 0.5;
       fireEvent.timeUpdate(second);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.5 / 0:06.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.50 / 0:06.00");
       expect(second).toBeVisible();
       seekTo(50, 60);
       await waitFor(() => expect(second).toBeVisible());
@@ -1904,15 +2411,15 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const video = await loadVideo();
       seekTo(50, 120);
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.0 /"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.00 / 0:06.00"));
       await user.click(screen.getByText("Video 2"));
       picked = OTHER_PATH;
-      await press("Recording");
+      await addRecording();
       await waitFor(() => expect(savedTracks(backend)[0].clips).toEqual([expect.objectContaining({ source: OTHER, atMs: 3000 })]));
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.0 /"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.00 /"));
 
       await press("Undo");
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.0 /"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.00 / 0:06.00"));
       expect(video.currentTime).toBe(5);
     });
 
@@ -1920,8 +2427,7 @@ describe("RecordingEditor", () => {
       mockBackend(withOverlay([{ id: "c", source: OWN, startMs: 8000, endMs: 10_000, atMs: 1000 }], [{ id: "a", source: OWN, startMs: 0, endMs: 10_000 }]));
       render(<RecordingEditor />);
       const video = await showVideo(OWN);
-      const timeline = screen.getByTestId("timeline-track");
-      placeAt(timeline, 1000, 20);
+      const timeline = placeTimeline(1000, 20);
       tap(timeline, 200);
       expect(video.currentTime).toBe(9);
       const row = screen.getByRole("listbox", { name: "Video track Video 2" });
@@ -1929,7 +2435,7 @@ describe("RecordingEditor", () => {
       const clip = within(row).getByRole("option");
       drag(clip, 100, 400);
       expect(video.currentTime).toBe(2);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
     });
 
     it("clears locked selections, prevents Video 1 gestures, and keeps a refused join visible", async () => {
@@ -1948,8 +2454,8 @@ describe("RecordingEditor", () => {
       expect(clip.querySelector(".clip-edge")).toBeNull();
       picked = `${RECORDINGS}/Quiet take.mp4`;
       const before = video.currentTime;
-      await press("Recording");
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Video 1 is locked"));
+      await addRecording();
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Video 1 is locked"));
       expect(saved(backend)).toHaveLength(1);
       expect(video.currentTime).toBe(before);
       await press("Undo");
@@ -1967,7 +2473,7 @@ describe("RecordingEditor", () => {
       await user.click(screen.getByText("Track"));
       await user.click(screen.getByRole("menuitem", { name: "Add video track" }));
       picked = OTHER_PATH;
-      await press("Recording");
+      await addRecording();
       const row = screen.getByRole("listbox", { name: "Video track Video 2" });
       const clip = await within(row).findByRole("option");
       expect(clip).toHaveAttribute("aria-selected", "true");
@@ -1999,15 +2505,14 @@ describe("RecordingEditor", () => {
       drag(edge, 350, 390);
       expect(cues()).toEqual([expect.objectContaining({ startMs: 4500, endMs: 6900 })]);
       fireEvent.doubleClick(row, { clientX: 450 });
-      expect(screen.getByRole("status")).toHaveTextContent("Captions go on clips on Video 1");
+      expect(screen.getByRole("alert")).toHaveTextContent("Captions go on clips on Video 1");
     });
 
     it("does not add a zoom to an overlay copy when an earlier piece would own it", async () => {
       const backend = mockBackend(withOverlay([{ id: "c", source: OWN, startMs: 0, endMs: 4000, atMs: 4000 }], [{ id: "a", source: OWN, startMs: 0, endMs: 4000 }]));
       render(<RecordingEditor />);
       await showVideo(OWN);
-      const timeline = screen.getByTestId("timeline-track");
-      placeAt(timeline, 800, 20);
+      const timeline = placeTimeline(800, 20);
       tap(timeline, 450);
       const zoom = button("Zoom");
       expect(zoom).toBeDisabled();
@@ -2059,14 +2564,9 @@ describe("RecordingEditor", () => {
     it("adds and exports a zoom on an overlay-only tail in its source time", async () => {
       const backend = mockBackend(withOverlay([{ id: "c", source: OTHER, startMs: 1000, endMs: 6000, atMs: 4000 }], [JOINED.clips[0]]));
       render(<RecordingEditor />);
-      const first = await previewVideo(OWN);
-      const second = await previewVideo(OTHER);
-      setVideoMetadata(first, 12, 1920, 1080);
-      setVideoMetadata(second, 6, 720, 720);
-      fireEvent.loadedMetadata(first);
-      fireEvent.loadedMetadata(second);
-      const timeline = screen.getByTestId("timeline-track");
-      placeAt(timeline, 900, 20);
+      await showVideo(OWN);
+      await showVideo(OTHER);
+      const timeline = placeTimeline(900, 20);
       tap(timeline, 600);
       await press("Zoom");
       expect(lastSaved(backend)).toMatchObject({ zooms: [{ source: OTHER, startMs: 3000, endMs: 5000 }] });
@@ -2089,7 +2589,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const video = await showVideo(OWN);
       const row = screen.getByTestId("zoom-track");
-      const timeline = screen.getByTestId("timeline-track");
+      const timeline = screen.getByTestId("timeline-ruler");
       placeAt(row, 1000, 20);
       placeAt(timeline, 1000, 20);
       const edge = screen.getByTestId("zoom-edge-end");
@@ -2180,11 +2680,11 @@ describe("RecordingEditor", () => {
       const picture = screen.getByRole("option", { name: `${OTHER}, 0:06.0` });
       const first = screen.getByRole("option", { name: `${OWN}, 0:04.0` });
       fireEvent.focus(picture);
-      expect(button("Link")).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Link" })).not.toBeInTheDocument();
       fireEvent.pointerDown(first, { clientX: 0, shiftKey: true });
       fireEvent.pointerUp(first, { clientX: 0, shiftKey: true });
       await press("Link");
-      expect(screen.getByRole("status")).toHaveTextContent("Link needs two or more clips");
+      expect(screen.getByRole("alert")).toHaveTextContent("Link needs two or more clips");
       expect(saved(backend)).toEqual([]);
 
       fireEvent.focus(picture);
@@ -2310,12 +2810,13 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const video = await loadSequence();
       expect(video.muted).toBe(true);
+      expect(document.querySelector('audio[data-clip="s"]')).toBeNull();
+      await showVideo(OTHER);
       expect(document.querySelector('audio[data-clip="s"]')).not.toBeNull();
       placeAt(screen.getByRole("listbox", { name: "Audio track Audio 1" }), 1000, 22);
       const sound = screen.getByRole("option", { name: `${OTHER}, 0:06.0 at 0:04.0` });
       drag(sound, 400, 450);
       await waitFor(() => expect(screen.getByRole("option", { name: `${OTHER}, 0:06.0 at 0:04.5` })).toBeInTheDocument());
-      await showVideo(OTHER);
       await waitFor(() => expect(button("Export")).toBeEnabled());
       await press("Export");
       const { plan } = await exportCall(backend);
@@ -2331,7 +2832,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadSequence();
       picked = `${RECORDINGS}/${quiet}`;
-      await press("Recording");
+      await addRecording();
       await waitFor(() => expect(savedTracks(backend)[0]?.clips.some((clip) => clip.source === quiet)).toBe(true));
       const tracks = savedTracks(backend);
       expect(tracks[0].clips.find((clip) => clip.source === quiet)).not.toHaveProperty("link");
@@ -2344,14 +2845,14 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadSequence();
       seekTo(200, 1000);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
       const sound = screen.getByRole("option", { name: `${OTHER}, 0:03.0 at 0:00.0` });
       tap(sound, 0);
       fireEvent.keyDown(document.body, { key: "s" });
       const row = screen.getByRole("listbox", { name: "Audio track Audio 1" });
       await waitFor(() => expect(within(row).getAllByRole("option")).toHaveLength(2));
       expect(clipOptions()).toHaveLength(2);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
     });
 
     it("closes a gap with the sound after it", async () => {
@@ -2366,15 +2867,14 @@ describe("RecordingEditor", () => {
       expect(tracks[0].clips).toHaveLength(2);
     });
 
-    it("refuses to close a gap that unlinked sound lies over", async () => {
+    it("closes a gap that unlinked sound lies over, leaving the sound where it is", async () => {
       const backend = mockBackend(withTracks([JOINED.clips[0], GAP, JOINED.clips[1]], [{ id: "s", source: OTHER, startMs: 0, endMs: 2000, atMs: 3500 }]));
       render(<RecordingEditor />);
       await loadSequence(3);
       fireEvent.focus(screen.getByRole("option", { name: "Gap, 0:01.0" }));
       await press("Delete");
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/not linked/));
-      expect(saved(backend)).toEqual([]);
-      expect(clipOptions()).toHaveLength(3);
+      await waitFor(() => expect(savedTracks(backend)[0].clips).toHaveLength(2));
+      expect(savedTracks(backend)[1].clips[0].atMs).toBe(3500);
     });
 
     it("keeps sound playing over a gap, as the export mixes it", async () => {
@@ -2382,8 +2882,9 @@ describe("RecordingEditor", () => {
       mockBackend(withTracks([JOINED.clips[0], GAP, JOINED.clips[1]], [{ id: "s", source: OTHER, startMs: 0, endMs: 2000, atMs: 3500 }]));
       render(<RecordingEditor />);
       await loadSequence(3);
+      await showVideo(OTHER);
       seekTo(450, 1100);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.5 / 0:11.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.50 / 0:11.00");
       await press("Play");
       const audio = document.querySelector('audio[data-clip="s"]') as HTMLAudioElement;
       await waitFor(() => expect(play.mock.contexts).toContain(audio));
@@ -2445,7 +2946,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadSequence();
       const exportButton = button("Export");
-      await waitFor(() => expect(exportButton).toHaveAttribute("title", `${OTHER} is missing, so the sequence cannot be exported`));
+      await waitFor(() => expect(exportButton).toHaveAttribute("title", `${OTHER} is missing`));
       expect(exportButton).toBeDisabled();
     });
 
@@ -2453,8 +2954,7 @@ describe("RecordingEditor", () => {
       const backend = mockBackend(SOUND_OVER_GAP);
       render(<RecordingEditor />);
       await loadSequence();
-      const timeline = screen.getByTestId("timeline-track");
-      placeAt(timeline, 1000, 20);
+      const timeline = placeTimeline(1000, 20);
       tap(timeline, 700);
       expect(screen.getByTestId("recording-fit")).toHaveAttribute("data-gap", "true");
       expect(button("Split")).toBeEnabled();
@@ -2506,10 +3006,10 @@ describe("RecordingEditor", () => {
       expect(pause).toHaveBeenCalled();
       fireEvent.pause(video);
       expect(button("Pause")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:07.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:07.00");
       now = 500;
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.5 / 0:07.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.50 / 0:07.00");
       expect(play).toHaveBeenCalledTimes(1);
       now = 1100;
       runFrames();
@@ -2550,10 +3050,8 @@ describe("RecordingEditor", () => {
     it("proposes a cut at a pause, and recomputes it at once as the tuning changes, without listening again", async () => {
       const { backend } = await openSuggestions();
       const list = await screen.findByRole("list", { name: "Proposed cuts" });
-      expect(list).toHaveTextContent("Quiet pause with the pointer still");
-      expect(list).toHaveTextContent("0:03.2–0:05.7");
-      expect(list).toHaveTextContent("0:02.5");
-      expect(screen.getByText(/Microphone recorded on its own/)).toBeInTheDocument();
+      expect(within(list).getByRole("checkbox")).toHaveAccessibleName("Cut 0:03.2–0:05.7, Quiet pause with the pointer still");
+      expect(list).toHaveTextContent("0:03.2–0:05.72.5 sPreview");
       const slider = (name: string) => screen.getByRole("slider", { name });
       expect(slider("Threshold")).toBeEnabled();
       expect(slider("Threshold")).toHaveValue("-40");
@@ -2647,21 +3145,26 @@ describe("RecordingEditor", () => {
       runFrames();
       runFrames();
       expect(screen.getByText(skipped)).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.5 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.50 / 0:12.00");
       playTo(video, 7.8);
       runFrames();
       runFrames();
       expect(screen.queryByText(skipped)).not.toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.7 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.75 / 0:12.00");
     });
 
     it.each([
-      { sound: "not linked to its picture", edits: () => ownTracks(false), said: "1 cut is skipped: it overlaps a clip not linked to its picture.", alone: "it overlaps a clip not linked to its picture." },
-      { sound: "on a locked track", edits: () => ownTracks(true, "Audio 1", true), said: "1 cut is skipped to leave clips on locked tracks unchanged.", alone: "it would change a clip on a locked track." },
+      { sound: "not linked to its picture", edits: () => ownTracks(false), said: "1 skipped: it overlaps an unlinked clip.", alone: "it overlaps a clip not linked to its picture." },
+      { sound: "on a locked track", edits: () => ownTracks(true, "Audio 1", true), said: "1 skipped: it would change a locked track.", alone: "it would change a clip on a locked track." },
     ])("says a cut over sound $sound is skipped", async ({ edits, said, alone }) => {
       fakePlayback();
       await openSuggestions([PAUSE], edits());
       expect(await screen.findByText(said)).toBeInTheDocument();
+      const list = within(screen.getByRole("list", { name: "Proposed cuts" }));
+      expect(list.getByText("Skipped")).toBeInTheDocument();
+      expect(list.getByRole("checkbox")).not.toBeChecked();
+      expect(list.getByRole("checkbox")).toBeDisabled();
+      expect(button("Apply 0 cuts (0:00.0)")).toBeDisabled();
       await press("Preview 0:03.2–0:05.7");
       expect(screen.getByText(`Previewing one cut, which is skipped: ${alone}`)).toBeInTheDocument();
     });
@@ -2674,7 +3177,7 @@ describe("RecordingEditor", () => {
       await press("Suggest edits");
       expect(await screen.findByRole("button", { name: "Cleaned" })).toBeDisabled();
       expect(button("Original")).toBeEnabled();
-      expect(screen.getByText(/only the original can be played/)).toBeInTheDocument();
+      expect(button("Cleaned")).toHaveAttribute("title", "Mixed sound can’t be cleaned");
     });
 
     it("follows the pointer in a silent demonstration", async () => {
@@ -2685,8 +3188,8 @@ describe("RecordingEditor", () => {
       await loadVideo();
       await press("Suggest edits");
       const list = await screen.findByRole("list", { name: "Proposed cuts" });
-      expect(list).toHaveTextContent("Pointer idle");
-      expect(screen.getByText("This recording has no sound.")).toBeInTheDocument();
+      expect(within(list).getByRole("checkbox")).toHaveAccessibleName(/Pointer idle/);
+      expect(screen.getByText("Silent recording: cuts follow the pointer.")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Original" })).not.toBeInTheDocument();
       expect(screen.getByRole("slider", { name: "Threshold" })).toBeDisabled();
       expect(screen.getByRole("slider", { name: "Minimum cut" })).toBeEnabled();
@@ -2698,7 +3201,7 @@ describe("RecordingEditor", () => {
       await user.click(await screen.findByRole("button", { name: "Preview" }));
       expect(screen.getByText("2 clips, 0:09.5")).toBeInTheDocument();
       expect(button("Listen around 0:03.2–0:05.7")).toHaveTextContent(/^0:03\.2–0:05\.7$/);
-      expect(screen.getByRole("group", { name: "Audio audition" })).toHaveTextContent(/^Listen around 0:03\.2–0:05\.7/);
+      expect(screen.getByRole("group", { name: "Listen around 0:03.2–0:05.7" })).toBeInTheDocument();
       fireEvent.keyDown(document.body, { key: "s" });
       expect(screen.getByText("Stop the preview or apply the suggested cuts before editing.")).toBeInTheDocument();
       expect(button("Export")).toBeDisabled();
@@ -2711,6 +3214,32 @@ describe("RecordingEditor", () => {
       expect(pause).toHaveBeenCalled();
       expect(button("Play")).toBeInTheDocument();
       expect(saved(backend)).toEqual([]);
+    });
+
+    it("stays on the picture being previewed when the cuts are applied", async () => {
+      const { backend, video } = await openSuggestions();
+      await user.click(await screen.findByRole("button", { name: "Preview" }));
+      placeAt(screen.getByTestId("timeline-ruler"), 95, 26);
+      tap(screen.getByTestId("timeline-ruler"), 50);
+      expect(video.currentTime).toBe(7.5);
+      await press("Apply 1 cut (0:02.5)");
+      expect(saved(backend)).toHaveLength(1);
+      expect(video.currentTime).toBe(7.5);
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.00 / 0:09.50");
+      expect(screen.queryByRole("complementary", { name: "Suggested edits" })).not.toBeInTheDocument();
+    });
+
+    it("saves captions that finish transcribing during a preview", async () => {
+      holdTranscribe = [OWN];
+      const { backend } = await openSuggestions();
+      await press("Captions");
+      await press("Transcribe");
+      await waitFor(() => expect(heldTranscribe[OWN]).toBeDefined());
+      await press("Suggest edits");
+      await user.click(await screen.findByRole("button", { name: "Preview" }));
+      await act(async () => heldTranscribe[OWN].resolve({ version: 1, model: "whisper-base", language: "en", segments: [{ startMs: 500, endMs: 1500, text: "Hello", words: [{ text: "Hello", startMs: 500, endMs: 1500 }] }] }));
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([expect.objectContaining({ text: "Hello" })]));
+      expect(button("Stop preview")).toBeInTheDocument();
     });
 
     it("ends a preview with Esc from anywhere in the window, then closes the panel with Esc or Close", async () => {
@@ -2848,7 +3377,7 @@ describe("RecordingEditor", () => {
       await user.click(await screen.findByRole("button", { name: "Preview 0:03.2–0:05.7" }));
 
       expect(screen.getByText("2 clips, 0:09.5")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.2 / 0:09.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.25 / 0:09.50");
       expect(video.currentTime).toBe(1.25);
       expect(play).toHaveBeenCalled();
       expect(button("Stop preview of 0:03.2–0:05.7")).toBeInTheDocument();
@@ -2860,11 +3389,11 @@ describe("RecordingEditor", () => {
       expect(video.currentTime).toBe(5.75);
       playTo(video, 7.8);
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.3 / 0:09.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.30 / 0:09.50");
       runFrames();
       expect(pause).toHaveBeenCalled();
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.7 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.75 / 0:12.00");
       expect(button("Preview 0:03.2–0:05.7")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
       expect(saved(backend)).toEqual([]);
@@ -2890,14 +3419,13 @@ describe("RecordingEditor", () => {
       mockBackend(null, null, ["microphone"], { separateMicrophone: true });
       render(<RecordingEditor />);
       await loadVideo();
-      expect(screen.queryByRole("listbox", { name: "Clips" })).not.toBeInTheDocument();
       await press("Suggest edits");
       const first = await screen.findByRole("button", { name: "Proposed cut 0:03.2–0:05.7" });
       expect(first).toHaveAttribute("data-chosen", "true");
       expect(first).toHaveAttribute("data-focus", "true");
       expect(first.style.left).toBe(`${(3250 / 12_000) * 100}%`);
       expect(first.style.width).toBe(`${(2500 / 12_000) * 100}%`);
-      expect(screen.getByRole("listbox", { name: "Clips" })).toBeInTheDocument();
+      expect(screen.getByTestId("trim-strip")).toContainElement(first);
 
       const list = screen.getByRole("list", { name: "Proposed cuts" });
       await user.click(within(list).getAllByRole("checkbox")[1]);
@@ -2905,7 +3433,7 @@ describe("RecordingEditor", () => {
       expect(second).toHaveAttribute("data-chosen", "false");
       await user.click(second);
       expect(within(list).getAllByRole("listitem")[1]).toHaveAttribute("data-focus", "true");
-      expect(screen.getByRole("group", { name: "Audio audition" })).toHaveTextContent(/^Listen around 0:08\.2–0:09\.7/);
+      expect(screen.getByRole("group", { name: "Listen around 0:08.2–0:09.7" })).toBeInTheDocument();
       expect(second).toHaveAttribute("data-focus", "true");
       expect(first).not.toHaveAttribute("data-focus");
 
@@ -2915,7 +3443,6 @@ describe("RecordingEditor", () => {
       expect(button("Proposed cut 0:03.2–0:05.7")).toBeInTheDocument();
       await press("Close");
       expect(screen.queryByRole("button", { name: /^Proposed cut/ })).not.toBeInTheDocument();
-      expect(screen.queryByRole("listbox", { name: "Clips" })).not.toBeInTheDocument();
     });
 
     it("ends a cut's own preview when the sequence runs out before 2 s after the cut", async () => {
@@ -2935,17 +3462,14 @@ describe("RecordingEditor", () => {
       expect(button("Export")).toBeEnabled();
     });
 
-    it("shows a lone clip under the hatches without edges to trim or a body to drag", async () => {
+    it("trims a lone clip under the hatches", async () => {
       const { backend } = await openSuggestions();
       await screen.findByRole("button", { name: "Proposed cut 0:03.2–0:05.7" });
-      const track = screen.getByRole("listbox", { name: "Clips" });
-      expect(track.querySelector(".clip-edge")).toBeNull();
-      const clip = within(track).getByRole("option");
-      drag(clip, 10, 40);
-      expect(button("Proposed cut 0:03.2–0:05.7")).toBeInTheDocument();
-      expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
-      expect(saved(backend)).toEqual([]);
-      expect(screen.getByRole("slider", { name: "Trim end" })).toBeVisible();
+      placeTimeline(120, 48);
+      drag(screen.getByRole("slider", { name: "Trim start" }), 0, 10);
+      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, trim: { startMs: 1000, endMs: 12_000 } }));
+      const moved = await screen.findByRole("button", { name: "Proposed cut 0:02.2–0:04.7" });
+      expect(moved.style.left).toBe(`${(3250 / 12_000) * 100}%`);
     });
 
     it("previews an edge cut of a lone clip, kept with no padding, in the recording's own time", async () => {
@@ -2955,7 +3479,7 @@ describe("RecordingEditor", () => {
       fireEvent.change(await screen.findByRole("slider", { name: "Keep padding" }), { target: { value: "0" } });
       await press("Preview 0:00.0–0:02.0");
       expect(screen.getByText("Clip 0:10.0")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:00.00 / 0:10.00");
       expect(video.currentTime).toBe(2);
       expect(play).toHaveBeenCalled();
       fireEvent.play(video);
@@ -2963,7 +3487,7 @@ describe("RecordingEditor", () => {
       runFrames();
       runFrames();
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:12.00");
     });
 
     it("ends a cut's own preview on the clip it was proposed on, even a duplicated one", async () => {
@@ -2979,10 +3503,10 @@ describe("RecordingEditor", () => {
       const video = await loadSequence(2);
       await press("Suggest edits");
       await screen.findByRole("list", { name: "Proposed cuts" });
-      const previews = screen.getAllByRole("button", { name: /^Preview .*0:02\.2–0:03\.7$/ });
+      const previews = screen.getAllByRole("button", { name: /^Preview 0:0[28]\.2–0:0[39]\.7$/ });
       expect(previews).toHaveLength(2);
       await user.click(previews[1]);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.2 / 0:10.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.25 / 0:10.50");
       fireEvent.play(video);
       playTo(video, 2.3);
       runFrames();
@@ -2990,7 +3514,7 @@ describe("RecordingEditor", () => {
       playTo(video, 5.8);
       runFrames();
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:11.7 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:11.75 / 0:12.00");
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
     });
 
@@ -3085,16 +3609,16 @@ describe("RecordingEditor", () => {
       expect(canvas().style.width).toBe("100px");
       await press("Zoom in");
       expect(screen.getByTestId("timeline-content").dataset.zoom).toBe("2");
-      await waitFor(() => expect(canvas().style.width).toBe("112px"));
-      expect(canvas()).toHaveAttribute("data-bars", "56");
+      await waitFor(() => expect(canvas().style.width).toBe(`${100 + SIDE_PAD}px`));
+      expect(canvas()).toHaveAttribute("data-bars", "58");
       scroller.scrollLeft = 50;
       fireEvent.scroll(scroller);
-      await waitFor(() => expect(canvas().style.width).toBe("124px"));
-      expect(canvas()).toHaveAttribute("data-bars", "62");
+      await waitFor(() => expect(canvas().style.width).toBe(`${100 + SIDE_PAD * 2}px`));
+      expect(canvas()).toHaveAttribute("data-bars", "66");
       scroller.scrollLeft = 100;
       fireEvent.scroll(scroller);
-      await waitFor(() => expect(canvas().style.width).toBe("112px"));
-      expect(canvas()).toHaveAttribute("data-bars", "56");
+      await waitFor(() => expect(canvas().style.width).toBe(`${100 + SIDE_PAD}px`));
+      expect(canvas()).toHaveAttribute("data-bars", "58");
     });
 
     it("names mixed sound on its lane and in the status bar, with why it can only be edited together", async () => {
@@ -3102,7 +3626,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadVideo();
       expect(lanes()).toEqual(["Mixed sound waveform"]);
-      const why = "This recording's microphone and system sound are mixed into one track, so they can only be edited together.";
+      const why = "Microphone and system sound in one track";
       expect(within(lane("Mixed sound")).getByText("Mixed sound")).toHaveAttribute("title", why);
       expect(within(screen.getByRole("contentinfo")).getByText("Mixed sound")).toHaveAttribute("title", why);
     });
@@ -3170,7 +3694,6 @@ describe("RecordingEditor", () => {
       const status = await within(lane("Microphone")).findByText("Waveform unavailable");
       expect(status).toHaveAttribute("title", expect.stringContaining("ffmpeg is not ready yet"));
       expect(lane("Microphone")).toHaveAttribute("data-state", "failed");
-      expect(status.parentElement).toBe(within(lane("Microphone")).getByText("Microphone").parentElement);
       expect(status.closest(".waveform-view")).not.toBeNull();
 
       ready = true;
@@ -3186,10 +3709,10 @@ describe("RecordingEditor", () => {
       await loadVideo();
       const separator = screen.getByRole("separator", { name: "Waveform height" });
       const heights = () => [lane("Microphone").style.height, lane("System sound").style.height];
-      expect(separator).toHaveAttribute("aria-valuenow", "40");
-      expect(heights()).toEqual(["40px", "40px"]);
+      expect(separator).toHaveAttribute("aria-valuenow", "32");
+      expect(heights()).toEqual(["32px", "32px"]);
       fireEvent.keyDown(separator, { key: "ArrowDown" });
-      expect(heights()).toEqual(["48px", "48px"]);
+      expect(heights()).toEqual(["40px", "40px"]);
       for (let i = 0; i < 5; i++) fireEvent.keyDown(separator, { key: "ArrowUp" });
       expect(separator).toHaveAttribute("aria-valuenow", "24");
       fireEvent.keyDown(separator, { key: "End" });
@@ -3446,8 +3969,9 @@ describe("RecordingEditor", () => {
       drag(segment, 25, 45);
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [{ ...cue, startMs: 4000, endMs: 6000 }] } }));
 
-      act(() => screen.getByTestId("caption-cue").focus());
+      fireEvent.doubleClick(screen.getByTestId("caption-cue"));
       const field = screen.getByRole("textbox", { name: "Caption text" });
+      expect(field).toHaveFocus();
       fireEvent.change(field, { target: { value: "Oops" } });
       fireEvent.keyDown(field, { key: "Escape" });
       expect(field).toHaveValue("Hello");
@@ -3464,6 +3988,7 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [{ id: expect.any(String), startMs: 3000, endMs: 5000, text: "" }] } }));
       const added = screen.getByRole("textbox", { name: "Caption text" });
       expect(added).toHaveValue("");
+      expect(added).toHaveFocus();
       fireEvent.change(added, { target: { value: "New" } });
       fireEvent.blur(added);
       await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ id: expect.any(String), startMs: 3000, endMs: 5000, text: "New" }]));
@@ -3494,6 +4019,7 @@ describe("RecordingEditor", () => {
       await loadVideo();
       act(() => screen.getByTestId("caption-cue").focus());
       const field = screen.getByRole("textbox", { name: "Caption text" });
+      act(() => field.focus());
       fireEvent.change(field, { target: { value: "日本" } });
       fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
       fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
@@ -3525,9 +4051,9 @@ describe("RecordingEditor", () => {
       const track = screen.getByTestId("caption-track");
       placeAt(track, 500, 26);
       fireEvent.doubleClick(track, { clientX: 450 });
-      expect(screen.getByRole("status")).toHaveTextContent("Captions go on clips, not gaps.");
+      expect(screen.getByRole("alert")).toHaveTextContent("Captions go on clips, not gaps.");
       fireEvent.doubleClick(track, { clientX: 10 });
-      expect(screen.getByRole("status")).toHaveTextContent("There is no room for a caption there.");
+      expect(screen.getByRole("alert")).toHaveTextContent("There is no room for a caption there.");
       expect(saved(backend)).toEqual([]);
     });
 
@@ -3540,8 +4066,7 @@ describe("RecordingEditor", () => {
         "Caption “Hello”, 0:04.5 to 0:05.5",
       ]);
       expect(screen.queryByTestId("caption-preview")).not.toBeInTheDocument();
-      const timeline = screen.getByTestId("timeline-track");
-      placeAt(timeline, 80, 26);
+      const timeline = placeTimeline(80, 26);
       tap(timeline, 50);
       await waitFor(() => expect(screen.getByTestId("caption-preview")).toHaveAttribute("aria-label", "Hello"));
       tap(timeline, 30);
@@ -3635,5 +4160,254 @@ describe("RecordingEditor", () => {
       const { plan } = await exportCall(backend);
       expect(plan).not.toHaveProperty("overlays");
     });
+  });
+
+  describe("moving the playhead from the keyboard", () => {
+    const key = (name: string, init: KeyboardEventInit = {}, target: Element = document.body) => fireEvent.keyDown(target, { key: name, ...init });
+    const time = () => screen.getByLabelText("Time").textContent;
+
+    it("steps a frame, a second with Shift, and goes to the kept ends", async () => {
+      mockBackend({ version: 1, trim: { startMs: 2000, endMs: 9000 } });
+      render(<RecordingEditor />);
+      const video = await loadVideo();
+      key("ArrowRight");
+      expect(video.currentTime).toBeCloseTo(2.017);
+      key("ArrowRight");
+      expect(video.currentTime).toBeCloseTo(2.034);
+      key("ArrowLeft");
+      expect(video.currentTime).toBeCloseTo(2.017);
+      key("ArrowRight", { shiftKey: true });
+      expect(video.currentTime).toBeCloseTo(3.017);
+      key("ArrowLeft", { shiftKey: true });
+      key("ArrowLeft", { shiftKey: true });
+      expect(time()).toBe("0:00.00 / 0:07.00");
+      key("End");
+      expect(time()).toBe("0:07.00 / 0:07.00");
+      key("Home");
+      expect(video.currentTime).toBe(2);
+    });
+
+    it("pauses first, and leaves the arrows to a chosen zoom, a slider and a text field", async () => {
+      const { pause } = fakePlayback();
+      const backend = mockBackend({ version: 1, zooms: [AREA_ZOOM] });
+      render(<RecordingEditor />);
+      const video = await loadVideo();
+      await press("Play");
+      fireEvent.play(video);
+      key("ArrowRight", { shiftKey: true });
+      expect(pause).toHaveBeenCalled();
+      expect(button("Play")).toBeInTheDocument();
+      expect(time()).toBe("0:01.00 / 0:12.00");
+
+      const segment = screen.getByTestId("zoom-segment");
+      act(() => segment.focus());
+      key("ArrowRight", {}, segment);
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ startMs: 2100, endMs: 4100 }] }));
+      key("End", {}, screen.getByRole("slider", { name: "Zoom scale" }));
+      expect(time()).toBe("0:01.00 / 0:12.00");
+    });
+
+    it("steps through a joined sequence, across a cut", async () => {
+      mockBackend(JOINED);
+      render(<RecordingEditor />);
+      await loadSequence();
+      for (let i = 0; i < 5; i++) key("ArrowRight", { shiftKey: true });
+      expect(time()).toBe("0:05.00 / 0:10.00");
+      key("End");
+      expect(time()).toBe("0:10.00 / 0:10.00");
+    });
+
+    it("stops playback, so another recording it steps onto does not start by itself", async () => {
+      const { play } = fakePlayback();
+      mockBackend(JOINED);
+      render(<RecordingEditor />);
+      await loadSequence();
+      await press("Play");
+      play.mockClear();
+      key("End");
+      expect(button("Play")).toBeInTheDocument();
+      await showVideo(OTHER);
+      expect(play).not.toHaveBeenCalled();
+      expect(button("Play")).toBeInTheDocument();
+      expect(time()).toBe("0:10.00 / 0:10.00");
+    });
+  });
+
+  describe("the timeline's rows", () => {
+    it("labels each piece with its time in the recording, and names recordings only when there are several", async () => {
+      mockBackend({ version: 2, clips: [{ id: "a", source: OWN, startMs: 0, endMs: 4000 }, { id: "b", source: OWN, startMs: 6000, endMs: 7200 }] });
+      const { unmount } = render(<RecordingEditor />);
+      await loadSequence();
+      expect(clipOptions().map((clip) => clip.textContent)).toEqual(["0:00–0:04", "0:06.0–0:07.2"]);
+      unmount();
+      mockBackend(JOINED);
+      render(<RecordingEditor />);
+      await loadSequence();
+      expect(clipOptions().map((clip) => clip.textContent)).toEqual(["0:01–0:05 Grab-it 2026-03-07 09-05-01", "0:00–0:06 Other take"]);
+    });
+
+    it("marks the time along the ruler from the kept start", async () => {
+      mockBackend({ version: 1, trim: { startMs: 2000, endMs: 9000 } });
+      render(<RecordingEditor />);
+      await loadVideo();
+      const scroller = layOutTimeline();
+      const labels = () => Array.from(screen.getByTestId("ruler-ticks").querySelectorAll<HTMLElement>("[data-major]")).map((tick) => [tick.textContent, tick.style.left]);
+      expect(labels()).toEqual([["0:00", `${(2 / 12) * 100}%`]]);
+      await press("Zoom in");
+      await press("Zoom in");
+      scroller.scrollLeft = 150;
+      fireEvent.scroll(scroller);
+      expect(labels()).toEqual([["0:00", `${(2 / 12) * 100}%`], ["0:05", `${(7 / 12) * 100}%`]]);
+    });
+
+    it("shows pictures of the recording along the strip, and goes without when they cannot be read", async () => {
+      vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:film");
+      let ready = false;
+      filmstrip = () => (ready ? FILMSTRIP() : Promise.reject("ffmpeg is not ready yet"));
+      mockBackend();
+      render(<RecordingEditor />);
+      await loadVideo();
+      layOutTimeline();
+      expect(screen.queryByTestId("clip-film")).not.toBeInTheDocument();
+      ready = true;
+      await act(async () => emit("ffmpeg-status", { state: "ready", path: "/usr/bin/ffmpeg", encoder: "libx264" }));
+      const film = await screen.findByTestId("clip-film");
+      const tile = film.querySelector("span") as HTMLElement;
+      expect(tile.style.backgroundImage).toContain("blob:film");
+      expect(film.querySelectorAll("span")).toHaveLength(2);
+    });
+
+    it("draws a dragged sound clip on the track under the pointer, and warns where it cannot go", async () => {
+      const backend = mockBackend({
+        version: TRACKS_VERSION,
+        tracks: [
+          { id: "video-1", name: "Video 1", kind: "video", clips: [{ id: "a", source: OWN, startMs: 0, endMs: 10_000 }] },
+          { id: "audio-1", name: "Audio 1", kind: "audio", clips: [{ id: "s", source: OWN, startMs: 0, endMs: 3000, atMs: 0 }] },
+          { id: "audio-2", name: "Audio 2", kind: "audio", clips: [{ id: "t", source: OWN, startMs: 0, endMs: 3000, atMs: 6000 }] },
+        ],
+      } as unknown as Value);
+      render(<RecordingEditor />);
+      await showVideo(OWN);
+      const lane = (name: string) => screen.getByRole("listbox", { name: `Audio track ${name}` });
+      const row = (name: string) => lane(name).closest(".track-row") as HTMLElement;
+      placeAt(lane("Audio 1"), 1000, 26);
+      placeAt(row("Audio 1"), 1200, 26, 0, 100);
+      placeAt(row("Audio 2"), 1200, 26, 0, 130);
+      const clip = screen.getByRole("option", { name: `${OWN}, 0:03.0 at 0:00.0` });
+      fireEvent.pointerDown(clip, { clientX: 100, clientY: 110 });
+      fireEvent.pointerMove(clip, { clientX: 700, clientY: 140 });
+      expect(clip.style.transform).toBe("translateY(30px)");
+      expect(clip).toHaveAttribute("data-moving", "refused");
+      expect(row("Audio 2")).toHaveAttribute("data-drop", "refused");
+      fireEvent.pointerMove(clip, { clientX: 300, clientY: 140 });
+      expect(clip).toHaveAttribute("data-moving", "true");
+      expect(row("Audio 2")).toHaveAttribute("data-drop", "true");
+      expect(row("Audio 1")).not.toHaveAttribute("data-drop");
+      fireEvent.pointerUp(clip, { clientX: 300, clientY: 140 });
+      await waitFor(() => expect(savedTracks(backend)[2].clips.map(({ id, atMs }) => [id, atMs])).toEqual([["s", 2400], ["t", 6000]]));
+      expect(row("Audio 2")).not.toHaveAttribute("data-drop");
+    });
+  });
+
+  describe("volume", () => {
+    const soundPlan = async (backend: Backend) => {
+      await press("Export");
+      return (await exportCall(backend)).plan as { audio?: { atMs: number; gain?: number }[] };
+    };
+
+    it("turns one clip down, hears it in the preview as it is dragged, and exports it at that level", async () => {
+      const backend = mockBackend(JOINED, null, ["mixed"]);
+      const { container } = render(<RecordingEditor />);
+      await loadSequence();
+      await showVideo(OTHER);
+      const second = () => screen.getByRole("option", { name: `${OTHER}, 0:06.0 at 0:04.0, linked` });
+      tap(second(), 0);
+      const slider = screen.getByRole("slider", { name: "Clip volume" });
+      fireEvent.change(slider, { target: { value: "40" } });
+      const volumes = () => Array.from(container.querySelectorAll("audio")).map((audio) => audio.volume);
+      expect(volumes()).toEqual([1, 0.4]);
+      expect(saved(backend)).toEqual([]);
+      fireEvent.pointerUp(slider);
+      await waitFor(() => expect((lastSaved(backend) as SavedTracks).version).toBe(7));
+      expect(savedTracks(backend)[1].clips).toEqual([expect.not.objectContaining({ volume: expect.anything() }), expect.objectContaining({ volume: 40 })]);
+      expect(second()).toHaveTextContent("40%");
+      expect((await soundPlan(backend)).audio).toEqual([expect.not.objectContaining({ gain: expect.anything() }), expect.objectContaining({ atMs: 4000, gain: 0.4 })]);
+    });
+
+    it("mutes and sets a whole track from its name, and goes back to the older version when it is undone", async () => {
+      const backend = mockBackend(JOINED, null, ["mixed"]);
+      render(<RecordingEditor />);
+      await loadSequence();
+      await showVideo(OTHER);
+      await press("Mute Audio 1");
+      await waitFor(() => expect(savedTracks(backend)[1]).toMatchObject({ muted: true }));
+      expect((await soundPlan(backend)).audio).toEqual([]);
+      await act(async () => backend.exported?.resolve("/shots/recordings/out.mp4"));
+
+      await press("Unmute Audio 1");
+      await waitFor(() => expect(lastSaved(backend)).toEqual(JOINED));
+      await user.click(screen.getByText("Audio 1"));
+      const slider = screen.getByRole("slider", { name: "Audio 1 volume" });
+      fireEvent.change(slider, { target: { value: "50" } });
+      fireEvent.keyUp(slider);
+      await waitFor(() => expect(savedTracks(backend)[1]).toMatchObject({ volume: 50 }));
+      await user.click(screen.getByText("Audio 1"));
+      expect(screen.queryByRole("slider", { name: "Audio 1 volume" })).not.toBeInTheDocument();
+      await press("Undo");
+      await waitFor(() => expect(lastSaved(backend)).toEqual(JOINED));
+    });
+
+    it("sets the sound of the clip chosen on Video 1, but not on a locked track", async () => {
+      const backend = mockBackend(JOINED, null, ["mixed"]);
+      render(<RecordingEditor />);
+      await loadSequence();
+      fireEvent.focus(screen.getByRole("option", { name: `${OWN}, 0:04.0` }));
+      await press("Mute Clip");
+      await waitFor(() => expect(savedTracks(backend)[1].clips[0]).toMatchObject({ muted: true }));
+      expect(screen.getByRole("option", { name: `${OWN}, 0:04.0 at 0:00.0, linked` })).toHaveTextContent("Muted");
+      await press("Lock Audio 1");
+      expect(screen.getByRole("slider", { name: "Clip volume" })).toBeDisabled();
+    });
+  });
+
+  it("shows a refusal near the timeline for a while, and clears it at the next edit", async () => {
+    mockBackend({ version: 1, zooms: [AREA_ZOOM] });
+    render(<RecordingEditor />);
+    await loadVideo();
+    const track = screen.getByTestId("zoom-track");
+    placeAt(track, 120, 26);
+    fireEvent.doubleClick(track, { clientX: 30 });
+    expect(screen.getByRole("alert")).toHaveTextContent("There is no room for a zoom there.");
+    fireEvent.doubleClick(track, { clientX: 80 });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    vi.useFakeTimers();
+    try {
+      fireEvent.doubleClick(track, { clientX: 30 });
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(5000));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a new zoom on the pointer", async () => {
+    const points: [number, number][] = Array.from({ length: 121 }, () => [0.7, 0.3]);
+    const backend = mockBackend(null, { fps: 10, points });
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Zoom");
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ focus: { kind: "area", x: 0.7, y: 0.3 } }] }));
+  });
+
+  it("adds a recording picked from the Library's list", async () => {
+    choices = [{ id: 4, path: OTHER_PATH, source: OTHER, capturedAt: 0, durationMs: 6000, width: 720, height: 720, bytes: 10, editedAt: null, thumbStale: false }];
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Recording");
+    await user.click(await screen.findByRole("button", { name: /^Add .*, recorded .*, 0:06 long$/ }));
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ clips: [{ source: OWN }, { source: OTHER, endMs: 6000 }] }));
+    expect(screen.queryByRole("complementary", { name: "Add a recording" })).not.toBeInTheDocument();
   });
 });

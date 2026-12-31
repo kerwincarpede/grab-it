@@ -28,6 +28,8 @@ type ByteCommands = {
   library_save_thumbnail: (args: InvokeArgs) => null;
   recording_export: (args: InvokeArgs) => string;
   recording_audition: (args: { fileName: string; startMs: number; endMs: number; cleaned: boolean }) => ArrayBuffer;
+  recording_filmstrip: (args: { fileName: string }) => ArrayBuffer;
+  recording_frame: (args: { fileName: string; atMs: number }) => ArrayBuffer;
   recording_waveform: (args: { fileName: string; audio: number }) => ArrayBuffer;
   webcam_segment: (args: InvokeArgs) => ArrayBuffer;
 };

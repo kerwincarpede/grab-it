@@ -155,6 +155,10 @@ impl FrameConverter {
 
     pub fn convert(&mut self, frame: &NativeFrame, out: &mut Vec<u8>) {
         debug_assert_eq!(frame.dimensions(), self.in_size);
+        self.convert_pixels(&frame.data, frame.order, out);
+    }
+
+    pub fn convert_pixels(&mut self, pixels: &[u8], order: ColorOrder, out: &mut Vec<u8>) {
         let needed = self.output_bytes();
         if out.len() != needed {
             out.resize(needed, 0);
@@ -164,22 +168,22 @@ impl FrameConverter {
         match &mut self.plan {
             ScalePlan::Direct => {
                 convert_planes::<false>(
-                    &frame.data,
+                    pixels,
                     in_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );
             }
             ScalePlan::Box2x => {
                 convert_planes::<true>(
-                    &frame.data,
+                    pixels,
                     in_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );
@@ -190,7 +194,7 @@ impl FrameConverter {
                 scaled,
             } => {
                 scale_area(
-                    &frame.data,
+                    pixels,
                     in_w as usize,
                     out_w as usize,
                     x_spans,
@@ -202,7 +206,7 @@ impl FrameConverter {
                     out_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );
@@ -213,7 +217,7 @@ impl FrameConverter {
                 blended,
                 scaled,
             } => {
-                let row = |at: usize| &frame.data[at * in_w as usize * 4..][..in_w as usize * 4];
+                let row = |at: usize| &pixels[at * in_w as usize * 4..][..in_w as usize * 4];
                 for (out, step) in scaled.chunks_exact_mut(out_w as usize * 4).zip(&*down) {
                     let rows = [row(step.left), row(step.right)];
                     blend_rows(rows, step.weight, across, blended, out);
@@ -223,7 +227,7 @@ impl FrameConverter {
                     out_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
-                    frame.order,
+                    order,
                     self.target,
                     out,
                 );

@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef } from "react";
 import type { AudioKind } from "./api";
+import TimelineRow from "./TimelineRow";
 import { BAR_PX, layoutLane, type LaneSegment, type LaneView, type PeaksState } from "./waveform";
 
 interface WaveformLaneProps {
@@ -32,7 +33,7 @@ function WaveformLane({ kind, label, hint, segments, peaksOf, view, height }: Wa
     canvas.height = Math.round(height * scale);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = token(canvas, "--ed-raised", "#272b34");
+    ctx.fillStyle = token(canvas, "--ed-lane", "#1a1d23");
     for (const span of spans) ctx.fillRect(span.x, 0, span.width, height);
     const accent = token(canvas, "--ed-accent", "#4c8dff");
     const middle = height / 2;
@@ -47,23 +48,30 @@ function WaveformLane({ kind, label, hint, segments, peaksOf, view, height }: Wa
 
   const state = failed ? "failed" : loading ? "loading" : "ready";
   return (
-    <div className="waveform-lane" role="group" aria-label={`${label} waveform`} data-testid={`waveform-${kind}`} data-state={state} style={{ height }}>
+    <TimelineRow
+      className="waveform-row"
+      role="group"
+      aria-label={`${label} waveform`}
+      data-testid={`waveform-${kind}`}
+      data-state={state}
+      style={{ height }}
+      head={
+        <span className="track-name waveform-label" title={hint}>
+          {label}
+        </span>
+      }
+    >
       <div className="waveform-view" style={{ width }}>
         <canvas ref={canvasRef} className="waveform-canvas" data-bars={bars.length} style={{ width, height }} />
-        <div className="waveform-tags">
-          <span className="waveform-label" title={hint}>
-            {label}
+        {failed?.status === "failed" ? (
+          <span className="waveform-status" title={failed.error}>
+            Waveform unavailable
           </span>
-          {failed?.status === "failed" ? (
-            <span className="waveform-status" title={failed.error}>
-              Waveform unavailable
-            </span>
-          ) : (
-            loading && <span className="waveform-status waveform-placeholder">Reading sound…</span>
-          )}
-        </div>
+        ) : (
+          loading && <span className="waveform-status waveform-placeholder">Reading sound…</span>
+        )}
       </div>
-    </div>
+    </TimelineRow>
   );
 }
 

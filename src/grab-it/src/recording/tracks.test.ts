@@ -258,7 +258,7 @@ describe("tracks", () => {
     const shifted = expectTimeline(moveInTime(unlinkClips(defaultTimeline([a, b], sound), new Set(["b"])), "b-sound", 4100));
     const free = unlinkClips(shifted, new Set(["a"]));
     const refused = rippleDelete(free, "a");
-    expect(isRefusal(refused) && refused.refused).toMatch(/not linked/);
+    expect(isRefusal(refused) && refused.refused).toMatch(/isn’t linked/);
     const cut = expectTimeline(cutSpan(shifted, 1000, 2000, makeId));
     expect(cut.main.map((clip) => [clip.startMs, clip.endMs])).toEqual([[0, 1000], [2000, 4000], [1000, 3000]]);
     expect(audio(cut).map((clip) => clip.atMs)).toEqual([0, 1000, 3100]);
@@ -323,14 +323,32 @@ describe("tracks", () => {
     expect(linkClips(both, new Set(["a", "b-sound"]))).toBeNull();
   });
 
-  it("closes a gap on every track, refusing one under unlinked sound", () => {
+  it("closes a gap on every track, leaving unlinked sound over it where it is", () => {
     const withGap = defaultTimeline([a, { id: "g", source: "", startMs: 0, endMs: 1000, gap: true }, b], sound);
     const free = unlinkClips(withGap, new Set(["b"]));
     const closed = expectTimeline(rippleDelete(free, "g"));
     expect(closed.main.map((clip) => clip.id)).toEqual(["a", "b"]);
     expect(audio(closed).find((clip) => clip.id === "b-sound")!.atMs).toBe(4000);
     const over = expectTimeline(moveInTime(free, "b-sound", 4500));
-    expect(isRefusal(rippleDelete(over, "g"))).toBe(true);
+    const under = expectTimeline(rippleDelete(over, "g"));
+    expect(under.main.map((clip) => clip.id)).toEqual(["a", "b"]);
+    expect(audio(under).map((clip) => clip.atMs)).toEqual([0, 4500]);
+  });
+
+  it("deletes a duplicated clip over unlinked sound, moving only what came after it", () => {
+    ids = 0;
+    const copy = { ...a, id: "copy" };
+    const under: Track = { id: "audio-2", name: "Audio 2", kind: "audio", clips: [{ id: "music", source: "m.mp4", startMs: 0, endMs: 6000, atMs: 3000 }, { id: "late", source: "m.mp4", startMs: 0, endMs: 1000, atMs: 13_500 }] };
+    const timeline = defaultTimeline([a, copy, b], sound);
+    const next = expectTimeline(rippleDelete({ ...timeline, tracks: [...timeline.tracks, under] }, "copy"));
+    expect(next.main.map((clip) => clip.id)).toEqual(["a", "b"]);
+    expect(audio(next).map((clip) => clip.atMs)).toEqual([0, 4000]);
+    expect(next.tracks[2].clips.map((clip) => [clip.id, clip.startMs, clip.atMs])).toEqual([["music", 0, 3000], ["late", 0, 9500]]);
+  });
+
+  it("does not lift out the only recording left", () => {
+    const free = unlinkClips(defaultTimeline([a], sound), new Set(["a"]));
+    expect(rippleDelete(free, "a")).toEqual({ refused: "That would remove every clip." });
   });
 
   it("snaps within 8 px unless turned off", () => {

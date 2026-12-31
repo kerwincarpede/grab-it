@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject, type VideoHTMLAttributes } from "react";
-import { fetchRecording, playsFromBlob, videoSrc } from "./api";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, type RefObject, type VideoHTMLAttributes } from "react";
+import { onLinux, videoSrc } from "./api";
 
 interface RecordingVideoProps extends VideoHTMLAttributes<HTMLVideoElement> {
   source: string;
@@ -9,33 +9,22 @@ interface RecordingVideoProps extends VideoHTMLAttributes<HTMLVideoElement> {
   onReady: (video: HTMLVideoElement) => void;
   onFailure: (source: string, message: string) => void;
   silent?: boolean;
+  restAtMs?: number | null;
 }
 
-export default function RecordingVideo({ source, path, active, activeRef, onReady, onFailure, silent = false, ...events }: RecordingVideoProps) {
+export const CANNOT_PLAY = "The recording cannot be played.";
+export const SIZE_WAIT_MS = 1500;
+
+export default function RecordingVideo({ source, path, active, activeRef, onReady, onFailure, silent = false, restAtMs = null, ...events }: RecordingVideoProps) {
   const ref = useRef<HTMLVideoElement>(null);
-  const download = useRef<Promise<Blob> | null>(null);
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const fromBlob = playsFromBlob();
-  const src = fromBlob ? blobUrl : videoSrc(path);
+  const src = videoSrc(path);
+  const sizeWait = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(sizeWait.current), [src]);
 
-  useEffect(() => {
-    if (!fromBlob) return;
-    let closed = false;
-    let url: string | undefined;
-    download.current ??= fetchRecording(videoSrc(path));
-    download.current.then((blob) => {
-      if (closed) return;
-      url = URL.createObjectURL(blob);
-      setBlobUrl(url);
-    }).catch((err: unknown) => {
-      if (!closed) onFailure(source, `The recording cannot be played: ${err instanceof Error ? err.message : String(err)}`);
-    });
-    return () => {
-      closed = true;
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [fromBlob, path, source, onFailure]);
-
+  const sized = (video: HTMLVideoElement) => {
+    window.clearTimeout(sizeWait.current);
+    onReady(video);
+  };
   const activate = useEffectEvent(onReady);
   useLayoutEffect(() => {
     const video = ref.current;
@@ -48,7 +37,10 @@ export default function RecordingVideo({ source, path, active, activeRef, onRead
     };
   }, [active, activeRef, src]);
 
-  if (!src) return null;
+  useEffect(() => {
+    if (!active && restAtMs !== null && ref.current) ref.current.currentTime = restAtMs / 1000;
+  }, [active, restAtMs, src]);
+
   return (
     <video
       {...events}
@@ -58,13 +50,24 @@ export default function RecordingVideo({ source, path, active, activeRef, onRead
       hidden={!active}
       muted={!active || silent}
       src={src}
-      crossOrigin={fromBlob ? undefined : "anonymous"}
+      crossOrigin={onLinux() ? undefined : "anonymous"}
       preload="auto"
       playsInline
       onLoadedMetadata={(event) => onReady(event.currentTarget)}
       onLoadedData={(event) => onReady(event.currentTarget)}
-      onCanPlay={(event) => onReady(event.currentTarget)}
-      onError={() => onFailure(source, "The recording cannot be played.")}
+      onResize={(event) => event.currentTarget.videoWidth > 0 && sized(event.currentTarget)}
+      onCanPlay={(event) => {
+        const video = event.currentTarget;
+        if (video.videoWidth > 0) {
+          sized(video);
+          return;
+        }
+        window.clearTimeout(sizeWait.current);
+        sizeWait.current = window.setTimeout(() => {
+          if (video.videoWidth === 0) onFailure(source, CANNOT_PLAY);
+        }, SIZE_WAIT_MS);
+      }}
+      onError={() => onFailure(source, CANNOT_PLAY)}
     />
   );
 }

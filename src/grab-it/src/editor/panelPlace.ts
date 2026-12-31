@@ -21,11 +21,11 @@ export function placePanel(
   };
 }
 
-export function usePanelPlace(ref: RefObject<HTMLElement | null>) {
+export function usePanelPlace(ref: RefObject<HTMLElement | null>, floating = true) {
   useLayoutEffect(() => {
     const panel = ref.current;
     const anchor = panel?.parentElement;
-    if (!panel || !anchor) return;
+    if (!floating || !panel || !anchor) return;
     const place = () => {
       panel.style.transform = "";
       const opener = [...anchor.querySelectorAll('button[aria-expanded="true"]')].find((button) => !panel.contains(button)) ?? anchor;
@@ -44,5 +44,5 @@ export function usePanelPlace(ref: RefObject<HTMLElement | null>) {
       observer?.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [ref]);
+  }, [floating, ref]);
 }

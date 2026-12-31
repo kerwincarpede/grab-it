@@ -85,6 +85,12 @@ Keep a backup of both. Tauri's `APPLE_CERTIFICATE` import accepts only certifica
 
 The installers have no paid certificate, so Gatekeeper and SmartScreen warn when they are first opened.
 
+## Linux packages
+
+- WebKitGTK plays recordings through GStreamer, and its H.264 and AAC decoders are separate packages. On Debian and Ubuntu so is the H.264 parser (`gstreamer1.0-plugins-bad`), without which WebKit plays no H.264 even when a decoder is there. The `.deb` and `.rpm` name them under `recommends` in `tauri.conf.json`: `apt`, `dnf` and `zypper` install them with Grab-it. The `.rpm` lists Fedora's and openSUSE's names together, because a recommended package that does not exist is skipped.
+- They must not become `depends`. The updater installs with `dpkg -i` or `rpm -U`, which cannot fetch packages, so a new requirement would make updates fail on computers that lack it.
+- The AppImage uses the decoders of the computer it runs on. Do not turn on `bundleMediaFramework`: it copies the build machine's GStreamer plugins, including its GPL build of ffmpeg's libraries, and Grab-it does not distribute ffmpeg.
+
 ## ffmpeg builds
 
 Grab-it neither bundles nor hosts ffmpeg. It uses one that is already installed, or downloads a static LGPL build from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds). How the app finds and checks one is in [recording](architecture/recording.md).

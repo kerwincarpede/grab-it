@@ -18,10 +18,13 @@ import {
 } from "./model";
 import { usePanelPlace } from "./panelPlace";
 import type { SavedBackdrop } from "./preferences";
+import { useStable } from "./useStable";
 
 interface BackdropPanelProps {
   backdrop: Backdrop | null;
   start?: Backdrop | null;
+  still?: boolean;
+  docked?: boolean;
   onPreview: (backdrop: Backdrop) => void;
   onCommit: (backdrop: Backdrop | null) => void;
   onPickImage: () => Promise<string | null>;
@@ -95,6 +98,8 @@ function withBalance(backdrop: Backdrop, balance: boolean): Backdrop {
 export default function BackdropPanel({
   backdrop,
   start,
+  still = true,
+  docked = false,
   onPreview,
   onCommit,
   onPickImage,
@@ -103,7 +108,7 @@ export default function BackdropPanel({
   onPresetsChange,
 }: BackdropPanelProps) {
   const root = useRef<HTMLDivElement>(null);
-  usePanelPlace(root);
+  usePanelPlace(root, !docked);
   const current = backdrop ?? start ?? DEFAULT_BACKDROP;
   const settle = () => backdrop && onCommit(backdrop);
   const gradient = current.gradient ?? DEFAULT_GRADIENT;
@@ -157,9 +162,10 @@ export default function BackdropPanel({
     onPresetsChange((list) => list.map((preset) => (preset.id === id ? { ...preset, name } : preset)));
   const remove = (id: string) => onPresetsChange((list) => list.filter((preset) => preset.id !== id));
 
+  const placeImage = useStable((path: string) => onCommit({ ...current, fill: BACKDROP_FILLS.image, image: path }));
   const pickImage = async () => {
     const path = await onPickImage().catch(() => null);
-    if (path) onCommit({ ...current, fill: BACKDROP_FILLS.image, image: path });
+    if (path) placeImage(path);
   };
 
   return (
@@ -279,15 +285,17 @@ export default function BackdropPanel({
         />
       </div>
       {slider("Padding", current.padding, BACKDROP_MAX_PADDING, "px", (padding) => ({ ...current, padding }))}
-      <label className="backdrop-row check" title="Pads unevenly so a capture with empty margins looks centred">
-        <input
-          type="checkbox"
-          checked={backdrop?.balance ?? false}
-          disabled={!backdrop}
-          onChange={(event) => onCommit(withBalance(current, event.target.checked))}
-        />
-        <span>Balance</span>
-      </label>
+      {still && (
+        <label className="backdrop-row check" title="Pads unevenly so a capture with empty margins looks centred">
+          <input
+            type="checkbox"
+            checked={backdrop?.balance ?? false}
+            disabled={!backdrop}
+            onChange={(event) => onCommit(withBalance(current, event.target.checked))}
+          />
+          <span>Balance</span>
+        </label>
+      )}
       <div className="backdrop-row">
         <span>Aspect ratio</span>
         <div className="backdrop-aspects" role="group" aria-label="Aspect ratio">

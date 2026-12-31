@@ -9,7 +9,7 @@ sidebar:
 
 ![The Backdrop panel in the video editor, with a gradient behind the recording.](../../../assets/video-editor/backdrop.png)
 
-Click **Backdrop** to open its panel. Click outside it or press `Esc` to close it. The preview shows each change straight away, and **Undo** takes it back. Renaming or deleting a preset can't be undone.
+Click **Backdrop** to open its panel beside the preview. Click **Backdrop** again, or press `Esc`, to close it. The preview shows each change straight away, and **Undo** takes it back. Renaming or deleting a preset can't be undone.
 
 ## Fill
 
@@ -33,8 +33,6 @@ Picking a fill while the backdrop is off starts from the sizes of the last backd
 | **Aspect ratio** | **Auto** fits the backdrop to the video and its padding. **16:9**, **4:3**, **1:1** and **9:16** widen or heighten the backdrop to that shape, with the video in the middle. Use **9:16** for phone-shaped videos and **1:1** for square posts. |
 | **Corner radius** | How round the video's corners are, up to 80. |
 | **Shadow** | A soft shadow under the video, with its **Shadow size** and **Shadow strength**. |
-
-**Balance**, which centres a screenshot with uneven margins, has no effect on a recording.
 
 The status bar shows the size the export will have, like **Output 1920×1080**. An export's longer side is at most 1920 pixels, so a large recording on a backdrop is scaled down to fit, and both sides are rounded to even numbers, as MP4 needs.
 

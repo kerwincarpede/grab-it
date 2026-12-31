@@ -1,61 +1,59 @@
-import { useRef, useState, type PointerEvent } from "react";
+import { memo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import ClipFilm from "./ClipFilm";
 import { clipLength, clipStarts, isGap, toSource, trimClip, type Clip } from "./clips";
 import { formatTime } from "./edits";
-import type { ShownCut } from "./suggestions";
+import { hiddenPx, sourceName, type Filmstrip, type FilmView } from "./film";
+import { rangeLabel } from "./ruler";
+import type { SourceMeta } from "./sources";
 
 interface ClipTrackProps {
   clips: Clip[];
   durationMs: number;
-  sourceDuration: (source: string) => number;
+  meta: Record<string, SourceMeta>;
+  films: Record<string, Filmstrip>;
+  view: FilmView | null;
+  named: boolean;
   missing: ReadonlySet<string>;
-  selectedId: string | null;
+  selected: ReadonlySet<string>;
   onSelect: (id: string, adding?: boolean) => void;
   onTrimPreview: (clips: Clip[]) => void;
   onTrimCommit: (clips: Clip[]) => void;
   onMove: (id: string, to: number) => void;
-  offsetMs?: number;
-  cuts?: readonly ShownCut[];
-  focusedCutId?: string | null;
-  onFocusCut?: (id: string) => void;
-  editable?: boolean;
-  locked?: boolean;
+  locked: boolean;
+  children?: ReactNode;
 }
 
-type Drag = { kind: "start" | "end"; id: string; x: number; ms: number; width: number; durationMs: number } | { kind: "move"; id: string; moved: boolean };
+type Drag = { kind: "start" | "end"; id: string; x: number; ms: number; width: number; durationMs: number } | { kind: "move"; id: string; x: number; by: number; moved: boolean; to: number };
+
+const DRAG_FROM_PX = 3;
 
 const EDGES = ["start", "end"] as const;
 const NO_EDGES: readonly (typeof EDGES)[number][] = [];
 
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 
-const NO_CUTS: readonly ShownCut[] = [];
+export const MAIN_LANE_PX = 48;
 
-export default function ClipTrack({
+function ClipTrack({
   clips,
   durationMs,
-  sourceDuration,
+  meta,
+  films,
+  view,
+  named,
   missing,
-  selectedId,
+  selected,
   onSelect,
   onTrimPreview,
   onTrimCommit,
   onMove,
-  offsetMs = 0,
-  cuts = NO_CUTS,
-  focusedCutId = null,
-  onFocusCut,
-  editable = true,
-  locked = false,
+  locked,
+  children,
 }: ClipTrackProps) {
   const rowRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const moved = useRef<Clip[] | null>(null);
-  const starts = clipStarts(clips).map((start) => start + offsetMs);
-  const hatches = cuts.flatMap((cut) => {
-    const index = clips.findIndex((clip) => clip.id === cut.clipId && !isGap(clip) && cut.startMs >= clip.startMs && cut.endMs <= clip.endMs);
-    if (index < 0) return [];
-    return [{ cut, startMs: starts[index] + cut.startMs - clips[index].startMs }];
-  });
+  const trimmed = useRef<((latest: Clip[]) => Clip[]) | null>(null);
+  const starts = clipStarts(clips);
 
   const msAt = (clientX: number) => {
     const rect = rowRef.current?.getBoundingClientRect();
@@ -80,16 +78,24 @@ export default function ClipTrack({
   const move = (event: PointerEvent<HTMLElement>) => {
     if (!drag || locked) return;
     if (drag.kind === "move") {
-      if (!drag.moved) setDrag({ ...drag, moved: true });
+      const index = clips.findIndex((clip) => clip.id === drag.id);
+      const width = rowRef.current?.getBoundingClientRect().width ?? 0;
+      const pxPerMs = width / Math.max(1, durationMs);
+      const low = -(starts[index] ?? 0) * pxPerMs;
+      const high = low + width - (index < 0 ? 0 : clipLength(clips[index])) * pxPerMs;
+      const by = Math.min(high, Math.max(low, event.clientX - drag.x));
+      const target = toSource(clips, msAt(event.clientX));
+      if (drag.moved || Math.abs(event.clientX - drag.x) >= DRAG_FROM_PX) setDrag({ ...drag, by, moved: true, to: target?.index ?? drag.to });
       return;
     }
     if (drag.width <= 0) return;
     const clip = clips.find((each) => each.id === drag.id);
     if (!clip) return;
     const ms = drag.ms + ((event.clientX - drag.x) / drag.width) * drag.durationMs;
-    const next = trimClip(clips, drag.id, drag.kind, ms, sourceDuration(clip.source) || clip.endMs);
-    moved.current = next;
-    onTrimPreview(next);
+    const { id, kind } = drag;
+    const longest = (meta[clip.source] as SourceMeta | undefined)?.durationMs || clip.endMs;
+    trimmed.current = (latest) => trimClip(latest, id, kind, ms, longest);
+    onTrimPreview(trimmed.current(clips));
   };
 
   const end = (event: PointerEvent<HTMLElement>) => {
@@ -97,19 +103,25 @@ export default function ClipTrack({
     if (!locked && drag?.kind === "move" && drag.moved) {
       const target = toSource(clips, msAt(event.clientX));
       if (target) onMove(drag.id, target.index);
-    } else if (!locked && drag && drag.kind !== "move" && moved.current) {
-      onTrimCommit(moved.current);
+    } else if (!locked && drag && drag.kind !== "move" && trimmed.current) {
+      onTrimCommit(trimmed.current(clips));
     }
-    moved.current = null;
+    trimmed.current = null;
     setDrag(null);
   };
 
+  const dragged = drag?.kind === "move" && drag.moved ? drag : null;
+  const from = dragged ? clips.findIndex((clip) => clip.id === dragged.id) : -1;
+  const lands = !dragged || from < 0 || dragged.to === from ? null : dragged.to > from ? starts[dragged.to] + clipLength(clips[dragged.to]) : starts[dragged.to];
+
   return (
-    <div className="clip-track" ref={rowRef} role="listbox" aria-label="Clips" aria-orientation="horizontal">
+    <div className="clip-track" ref={rowRef} role="listbox" aria-label="Clips" aria-orientation="horizontal" aria-multiselectable="true">
       {clips.map((clip, index) => {
         const gap = isGap(clip);
-        const edges = gap || !editable ? NO_EDGES : EDGES;
+        const edges = gap || locked ? NO_EDGES : EDGES;
         const gone = !gap && missing.has(clip.source);
+        const film = gap || gone ? undefined : films[clip.source];
+        const size = meta[clip.source] as SourceMeta | undefined;
         const label = gap ? `Gap, ${formatTime(clipLength(clip))}` : `${clip.source}${gone ? " (missing)" : ""}, ${formatTime(clipLength(clip))}`;
         return (
           <div
@@ -118,21 +130,29 @@ export default function ClipTrack({
             role="option"
             tabIndex={locked ? -1 : 0}
             aria-disabled={locked || undefined}
-            aria-selected={clip.id === selectedId}
+            aria-selected={selected.has(clip.id)}
             aria-label={label}
-            title={!editable ? label : gap ? `${label}. Delete closes it` : `${label}. Drag to reorder; Alt+Left or Right moves it, Delete removes it, Shift+Delete leaves a gap`}
-            data-fixed={editable ? undefined : "true"}
+            title={gap ? label : `${gone ? "Missing: " : ""}${sourceName(clip.source)}, ${formatTime(clipLength(clip))}`}
+            data-fixed={locked ? "true" : undefined}
             data-missing={gone ? "true" : undefined}
             data-gap={gap ? "true" : undefined}
             data-linked={clip.link ? "true" : undefined}
-            style={{ left: percent(starts[index], durationMs), width: percent(clipLength(clip), durationMs) }}
-            onPointerDown={editable ? (event) => begin(event, { kind: "move", id: clip.id, moved: false }) : undefined}
+            data-dragged={dragged?.id === clip.id ? "true" : undefined}
+            style={{
+              left: percent(starts[index], durationMs),
+              width: percent(clipLength(clip), durationMs),
+              ...(dragged?.id === clip.id ? { transform: `translateX(${dragged.by}px)` } : {}),
+            }}
+            onPointerDown={locked ? undefined : (event) => begin(event, { kind: "move", id: clip.id, x: event.clientX, by: 0, moved: false, to: index })}
             onPointerMove={move}
             onPointerUp={end}
             onPointerCancel={end}
             onFocus={locked ? undefined : () => onSelect(clip.id)}
           >
-            <span className="clip-name">{gap ? "Gap" : gone ? `Missing: ${clip.source}` : clip.source}</span>
+            {film && size && view && (
+              <ClipFilm strip={film} aspect={size.width / size.height} height={MAIN_LANE_PX} atMs={starts[index]} startMs={clip.startMs} endMs={clip.endMs} sourceMs={size.durationMs} view={view} />
+            )}
+            <span className="clip-name" style={{ left: hiddenPx(starts[index], clipLength(clip), view) }}>{gap ? "Gap" : gone ? `Missing: ${sourceName(clip.source)}` : rangeLabel(clip.startMs, clip.endMs)}{named && !gap && !gone && <span className="clip-source"> {sourceName(clip.source)}</span>}</span>
             {edges.map((edge) => (
               <div
                 key={edge}
@@ -147,24 +167,10 @@ export default function ClipTrack({
           </div>
         );
       })}
-      {hatches.map(({ cut, startMs }) => {
-        const label = `Proposed cut ${formatTime(cut.startMs)}–${formatTime(cut.endMs)}${cut.chosen ? "" : ", not ticked"}`;
-        return (
-          <button
-            key={cut.id}
-            type="button"
-            className="clip-cut"
-            tabIndex={-1}
-            aria-label={label}
-            title={`${label}. Click to find it in Suggested edits`}
-            data-chosen={cut.chosen ? "true" : "false"}
-            data-focus={cut.id === focusedCutId ? "true" : undefined}
-            style={{ left: percent(startMs, durationMs), width: percent(cut.endMs - cut.startMs, durationMs) }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => onFocusCut?.(cut.id)}
-          />
-        );
-      })}
+      {lands !== null && <div className="clip-lands" data-testid="clip-lands" style={{ left: percent(lands, durationMs) }} />}
+      {children}
     </div>
   );
 }
+
+export default memo(ClipTrack);

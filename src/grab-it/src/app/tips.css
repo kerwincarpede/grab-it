@@ -1,0 +1,26 @@
+.tip {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
+  padding: 5px 8px;
+  border: 1px solid var(--ed-pressed);
+  border-radius: 6px;
+  background: var(--ed-raised);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  color: var(--ed-text);
+  font-size: 12.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.tip kbd {
+  flex: none;
+  color: var(--ed-muted);
+  font: inherit;
+}

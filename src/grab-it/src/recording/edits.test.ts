@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Track } from "./tracks";
-import { clampTrim, EDITS_VERSION, EditsError, formatTime, isWhole, MIN_CLIP_MS, parseEdits, serializeEdits, TRACKS_VERSION, trimOf, type RecordingEdits } from "./edits";
+import { clampTrim, EDITS_VERSION, EditsError, formatClock, formatTime, isWhole, MIN_CLIP_MS, parseEdits, serializeEdits, TRACKS_VERSION, trimOf, type RecordingEdits } from "./edits";
 
 const BACKDROP = { fill: "sunset", padding: 48, radius: 24, radiusUnit: "pt" as const, shadow: true, aspect: "9:16" as const };
 
@@ -107,5 +107,6 @@ describe("trimming", () => {
     expect(formatTime(0)).toBe("0:00.0");
     expect(formatTime(8250)).toBe("0:08.2");
     expect(formatTime(75_960)).toBe("1:15.9");
+    expect([0, 33.4, 8250, 75_960, -5].map(formatClock)).toEqual(["0:00.00", "0:00.03", "0:08.25", "1:15.96", "0:00.00"]);
   });
 });

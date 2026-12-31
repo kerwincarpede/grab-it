@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { commands, type AudioKind, type RecordingClipSource_Serialize, type RecordingInfo_Serialize, type RecordingPauses_Serialize, type TranscribeModel, type Value } from "../app/bindings";
+import { commands, type AudioKind, type RecordingChoice_Serialize, type RecordingClipSource_Serialize, type RecordingInfo_Serialize, type RecordingPauses_Serialize, type RecordingProbe_Serialize, type TranscribeModel, type Value } from "../app/bindings";
 import { chooseExportFile } from "../app/exportDialog";
 import type { SubtitleCue, Transcript } from "./captions";
 import type { SidecarEdits } from "./edits";
@@ -9,6 +9,8 @@ import type { CursorPath, Zoom } from "./zooms";
 export type RecordingInfo = Omit<RecordingInfo_Serialize, "cursor"> & { cursor: CursorPath | null };
 
 export type { AudioKind };
+
+export type RecordingProbe = RecordingProbe_Serialize;
 
 export type RecordingSource = Omit<RecordingClipSource_Serialize, "cursor"> & { cursor: CursorPath | null };
 
@@ -42,6 +44,7 @@ export interface ExportAudio {
   startMs: number;
   endMs: number;
   atMs: number;
+  gain?: number;
 }
 
 export interface ExportPlan {
@@ -56,6 +59,7 @@ export interface ExportPlan {
   removeNoise: boolean;
   overlays?: ExportOverlay[];
   audio?: ExportAudio[];
+  format?: "gif";
 }
 
 export interface ExportOverlay {
@@ -73,6 +77,7 @@ export interface ExportOverlayImage extends Omit<ExportOverlay, "bytes"> {
 }
 
 export interface ExportProgress {
+  stage: "frames" | "sound";
   done: number;
   total: number;
 }
@@ -89,32 +94,16 @@ export function recordingPickSource(path: string): Promise<RecordingSource> {
   return commands.recordingPickSource(path) as Promise<RecordingSource>;
 }
 
-export function videoSrc(path: string): string {
-  return convertFileSrc(path, VIDEO_SCHEME);
+export function recordingProbe(source: string): Promise<RecordingProbe> {
+  return commands.recordingProbe(source);
 }
 
-export function playsFromBlob(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
+export function onLinux(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
   return /\bLinux\b/.test(userAgent) && !/\bAndroid\b/.test(userAgent);
 }
 
-function contentRange(header: string | null): { from: number; to: number; total: number } | null {
-  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(header?.trim() ?? "");
-  return match ? { from: Number(match[1]), to: Number(match[2]), total: Number(match[3]) } : null;
-}
-
-export async function fetchRecording(url: string, fetcher: typeof fetch = fetch): Promise<Blob> {
-  const parts: ArrayBuffer[] = [];
-  let from = 0;
-  for (;;) {
-    const response = await fetcher(url, { headers: { Range: `bytes=${from}-` } });
-    if (response.status === 200 && from === 0) return new Blob([await response.arrayBuffer()], { type: "video/mp4" });
-    if (response.status !== 206) throw new Error(`could not read the recording (${response.status})`);
-    const range = contentRange(response.headers.get("Content-Range"));
-    if (!range || range.from !== from || range.to < from) throw new Error("the recording came back in the wrong pieces");
-    parts.push(await response.arrayBuffer());
-    from = range.to + 1;
-    if (from >= range.total) return new Blob(parts, { type: "video/mp4" });
-  }
+export function videoSrc(path: string): string {
+  return onLinux() ? `file://${path.split("/").map(encodeURIComponent).join("/")}` : convertFileSrc(path, VIDEO_SCHEME);
 }
 
 export async function saveEdits(edits: SidecarEdits): Promise<void> {
@@ -166,6 +155,22 @@ export const WAVEFORM_PEAKS_PER_SECOND = 100;
 export async function recordingWaveform(fileName: string, audio: number): Promise<Uint8Array> {
   const bytes = await invoke<ArrayBuffer>("recording_waveform", { fileName, audio });
   return new Uint8Array(bytes);
+}
+
+export async function recordingFilmstrip(fileName: string): Promise<{ count: number; image: Blob }> {
+  const bytes = await invoke<ArrayBuffer>("recording_filmstrip", { fileName });
+  return { count: new DataView(bytes).getUint32(0, true), image: new Blob([bytes.slice(4)], { type: "image/jpeg" }) };
+}
+
+export async function recordingFrame(fileName: string, atMs: number): Promise<Blob> {
+  const bytes = await invoke<ArrayBuffer>("recording_frame", { fileName, atMs: Math.max(0, Math.round(atMs)) });
+  return new Blob([bytes], { type: "image/jpeg" });
+}
+
+export type RecordingChoice = RecordingChoice_Serialize;
+
+export function recordingChoices(): Promise<RecordingChoice[]> {
+  return commands.recordingChoices();
 }
 
 export const TRANSCRIBE_PROGRESS_EVENT = "recording-transcribe-progress";

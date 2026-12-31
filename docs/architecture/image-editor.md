@@ -194,7 +194,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 - The bar is always one row of a fixed height, so the canvas never moves when the tool changes. The options for the tool have a slot of their own at the left, and everything after it stays put.
 - `barLayout` decides by the window's width what is in the bar, what is under **More**, and which buttons keep their labels. Within the slot, `useFold` measures the options and folds the colours, the longer options, or both, into a button each. It takes the first of `FOLDS` that fits, so a tool with long options, such as Magnify, folds those and keeps its colours.
-- `usePanelPlace` moves a panel left until it fits in the window and limits its height.
+- `usePanelPlace` moves a panel left until it fits in the window and limits its height. The video editor docks the Backdrop panel at the side, so it passes `docked` to leave the panel where the layout puts it.
 
 ### Added images
 

@@ -1,10 +1,14 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { formatTime } from "./edits";
+import { hiddenEnds, type FilmView } from "./film";
+import TimelineRow from "./TimelineRow";
 import { MIN_ZOOM_MS, moveZoom, removeZoom, resizeZoom, zoomLabel, type Zoom } from "./zooms";
 
 interface ZoomTrackProps {
   durationMs: number;
+  originMs: number;
   zooms: Zoom[];
+  view: FilmView | null;
   selectedId: string | null;
   room?: (id: string) => { low: number; high: number };
   canPlace?: (zoom: Zoom) => boolean;
@@ -21,15 +25,15 @@ interface Drag {
   id: string;
   kind: DragKind;
   fromMs: number;
-  base: Zoom[];
-  moved: Zoom[] | null;
+  from: Zoom;
+  moved: Zoom | null;
 }
 
 const KEY_STEP_MS = 100;
 
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 
-export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlace, onSelect, onPreview, onCommit, onAdd, onSeek }: ZoomTrackProps) {
+function ZoomTrack({ durationMs, originMs, zooms, view, selectedId, room, canPlace, onSelect, onPreview, onCommit, onAdd, onSeek }: ZoomTrackProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -48,7 +52,7 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
     event.currentTarget.setPointerCapture?.(event.pointerId);
     event.currentTarget.closest<HTMLElement>(".zoom-segment")?.focus();
     onSelect(zoom.id);
-    drag.current = { id: zoom.id, kind, fromMs: msAt(event.clientX), base: zooms, moved: null };
+    drag.current = { id: zoom.id, kind, fromMs: msAt(event.clientX), from: zoom, moved: null };
     setDragging(true);
   };
 
@@ -64,17 +68,19 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
     return candidate && canPlace?.(candidate) === false ? base : next;
   };
 
+  const placed = (zoom: Zoom) => zooms.map((each) => (each.id === zoom.id ? zoom : each));
+
   const move = (event: PointerEvent<HTMLElement>) => {
     const current = drag.current;
     if (!current) return;
     const ms = msAt(event.clientX);
-    const zoom = current.base.find((each) => each.id === current.id);
-    if (!zoom) return;
-    const next = editSpan(current.base, zoom, current.kind, current.kind === "move" ? zoom.startMs + ms - current.fromMs : ms);
-    current.moved = next;
+    const zoom = current.from;
+    const next = editSpan(placed(zoom), zoom, current.kind, current.kind === "move" ? zoom.startMs + ms - current.fromMs : ms);
     onPreview(next);
     const changed = next.find((each) => each.id === current.id);
-    if (changed) onSeek(current.kind === "end" ? changed.endMs : changed.startMs);
+    if (!changed) return;
+    current.moved = changed;
+    onSeek(current.kind === "end" ? changed.endMs : changed.startMs);
   };
 
   const endDrag = (event: PointerEvent<HTMLElement>) => {
@@ -82,7 +88,7 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
     const current = drag.current;
     drag.current = null;
     setDragging(false);
-    if (current?.moved) onCommit(current.moved);
+    if (current?.moved) onCommit(placed(current.moved));
   };
 
   const keys = (zoom: Zoom) => (event: KeyboardEvent<HTMLElement>) => {
@@ -101,9 +107,6 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
         onCommit(next);
         return;
       }
-      case "Escape":
-        onSelect(null);
-        return;
     }
   };
 
@@ -113,12 +116,12 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
   };
 
   return (
+    <TimelineRow className="zoom-row" head={<span className="track-name">Zooms</span>}>
     <div
       ref={trackRef}
       className="zoom-track"
       data-testid="zoom-track"
       data-dragging={dragging ? "true" : undefined}
-      title="Double-click to add a zoom"
       onDoubleClick={addAt}
       onPointerDown={(event) => event.target === event.currentTarget && onSelect(null)}
       onPointerMove={move}
@@ -128,7 +131,8 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
       {zooms.length === 0 && <span className="zoom-track-hint">Double-click to add a zoom</span>}
       {zooms.map((zoom) => {
         const selected = zoom.id === selectedId;
-        const label = `${zoomLabel(zoom)}, ${formatTime(zoom.startMs)} to ${formatTime(zoom.endMs)}`;
+        const hidden = hiddenEnds(zoom.startMs, zoom.endMs - zoom.startMs, view);
+        const label = `${zoomLabel(zoom)}, ${formatTime(zoom.startMs - originMs)} to ${formatTime(zoom.endMs - originMs)}`;
         return (
           <div
             key={zoom.id}
@@ -145,13 +149,16 @@ export default function ZoomTrack({ durationMs, zooms, selectedId, room, canPlac
             onKeyDown={keys(zoom)}
           >
             <div className="zoom-edge start" data-testid="zoom-edge-start" onPointerDown={(event) => startDrag(event, zoom, "start")} />
-            <span className="zoom-segment-label">
-              {zoom.scale}× {zoom.focus.kind === "cursor" ? "Cursor" : "Area"}
+            <span className="zoom-segment-label" style={{ marginLeft: hidden.start, marginRight: hidden.end }}>
+              {zoom.scale}×<span className="zoom-segment-kind"> {zoom.focus.kind === "cursor" ? "Cursor" : "Area"}</span>
             </span>
             <div className="zoom-edge end" data-testid="zoom-edge-end" onPointerDown={(event) => startDrag(event, zoom, "end")} />
           </div>
         );
       })}
     </div>
+    </TimelineRow>
   );
 }
+
+export default memo(ZoomTrack);

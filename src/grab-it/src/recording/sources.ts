@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { fetchRecording, playsFromBlob, videoSrc } from "./api";
+import { videoSrc } from "./api";
 
 export interface SourceMeta {
   durationMs: number;
@@ -19,7 +19,6 @@ export async function chooseRecording(folder: string): Promise<string | null> {
 }
 
 export async function probeVideo(path: string): Promise<SourceMeta> {
-  const blobUrl = playsFromBlob() ? URL.createObjectURL(await fetchRecording(videoSrc(path))) : null;
   const video = document.createElement("video");
   video.preload = "metadata";
   video.muted = true;
@@ -31,10 +30,9 @@ export async function probeVideo(path: string): Promise<SourceMeta> {
         else resolve({ durationMs, width: video.videoWidth, height: video.videoHeight });
       };
       video.onerror = () => reject(new Error("the recording cannot be played"));
-      video.src = blobUrl ?? videoSrc(path);
+      video.src = videoSrc(path);
     });
   } finally {
     video.removeAttribute("src");
-    if (blobUrl) URL.revokeObjectURL(blobUrl);
   }
 }

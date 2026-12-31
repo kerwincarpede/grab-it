@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
-    process::{Child, ChildStderr, ChildStdout, Stdio},
+    process::{Child, ChildStdout, Stdio},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -14,6 +14,7 @@ use std::{
 };
 
 use image::RgbaImage;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{
@@ -27,6 +28,7 @@ use crate::{
     capture::sidecar_path,
     commands::{SettingsState, lock},
     editor::percent_decode,
+    export_frames::{self, FrameWriter, Output},
     ffmpeg::{self, Video, VideoSpec},
     media::is_month_folder,
     quick::{self, QuickItem},
@@ -36,9 +38,11 @@ use crate::{
 };
 
 pub const VIDEO_SCHEME: &str = "grab-it-video";
-pub const EDITS_VERSION: u64 = TRACKS_VERSION;
+pub const EDITS_VERSION: u64 = VOLUME_VERSION;
 pub const CAPTIONS_VERSION: u64 = 5;
 pub const TRACKS_VERSION: u64 = 6;
+pub const VOLUME_VERSION: u64 = 7;
+const FULL_VOLUME: f64 = 100.0;
 pub const EDITS_SUFFIX: &str = ".edits.json";
 pub const EXPORT_PLAN_HEADER: &str = "x-recording-export";
 pub const EXPORT_PROGRESS_EVENT: &str = "recording-export-progress";
@@ -115,6 +119,11 @@ impl RecordingEditorState {
             .get(label)
             .cloned()
             .ok_or_else(|| "this window is not an editor".to_owned())
+    }
+
+    pub(crate) fn joinable(&self, label: &str) -> Result<impl Fn(&Path) -> Option<String>, String> {
+        let root = self.recording_for(label)?.recordings_folder;
+        Ok(move |path: &Path| recording_reference(&root, path).map(|found| found.source))
     }
 
     pub(crate) fn source_for(&self, label: &str, source: &str) -> Result<PathBuf, String> {
@@ -232,6 +241,9 @@ pub fn validate_edits(value: &Value) -> Result<(), String> {
     validate_captions(value.get("captions"), version)?;
     match value.get("tracks") {
         None | Some(Value::Null) => {}
+        Some(Value::Array(tracks)) if version >= VOLUME_VERSION => {
+            tracks.iter().try_for_each(validate_track_sound)?;
+        }
         Some(Value::Array(_)) if version >= TRACKS_VERSION => {}
         Some(Value::Array(_)) => {
             return Err(format!("tracks need edits version {TRACKS_VERSION}"));
@@ -247,6 +259,32 @@ pub fn validate_edits(value: &Value) -> Result<(), String> {
                 _ => Err("the trim needs a startMs before its endMs".to_owned()),
             }
         }
+    }
+}
+
+fn validate_track_sound(track: &Value) -> Result<(), String> {
+    validate_sound(track)?;
+    ["clips", "hidden"]
+        .into_iter()
+        .filter_map(|key| track.get(key).and_then(Value::as_array))
+        .flatten()
+        .try_for_each(validate_sound)
+}
+
+fn validate_sound(value: &Value) -> Result<(), String> {
+    if !matches!(value.get("muted"), None | Some(Value::Bool(_))) {
+        return Err("muted must be true or false".to_owned());
+    }
+    match value.get("volume") {
+        None => Ok(()),
+        Some(volume)
+            if volume
+                .as_f64()
+                .is_some_and(|percent| (0.0..=FULL_VOLUME).contains(&percent)) =>
+        {
+            Ok(())
+        }
+        Some(_) => Err("a volume must be from 0 to 100".to_owned()),
     }
 }
 
@@ -419,7 +457,7 @@ fn export_fps(ffmpeg: &Path, video: &Path) -> u32 {
         .unwrap_or(DEFAULT_FPS)
 }
 
-pub fn edited_path(original: &Path) -> PathBuf {
+pub fn edited_path(original: &Path, format: ExportFormat) -> PathBuf {
     let stem = original
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -427,11 +465,11 @@ pub fn edited_path(original: &Path) -> PathBuf {
     let mut counter = 1;
     loop {
         let name = match counter {
-            1 => format!("{stem} (edited).mp4"),
-            n => format!("{stem} (edited {n}).mp4"),
+            1 => format!("{stem} (edited).{}", format.extension()),
+            n => format!("{stem} (edited {n}).{}", format.extension()),
         };
         let path = original.with_file_name(name);
-        if unused(&path) {
+        if unused(&path.with_extension(ExportFormat::Mp4.extension())) {
             return path;
         }
         counter += 1;
@@ -1026,6 +1064,25 @@ pub struct ExportPlan {
     pub overlays: Vec<ExportOverlay>,
     #[serde(default)]
     pub audio: Option<Vec<ExportAudio>>,
+    #[serde(default)]
+    pub format: ExportFormat,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    #[default]
+    Mp4,
+    Gif,
+}
+
+impl ExportFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Gif => "gif",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1123,13 +1180,19 @@ fn frame_ms(index: u64, fps: u32) -> u64 {
     index * 1000 / u64::from(fps.max(1))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportAudio {
     pub source: String,
     pub start_ms: u64,
     pub end_ms: u64,
     pub at_ms: u64,
+    #[serde(default = "full_gain")]
+    pub gain: f32,
+}
+
+fn full_gain() -> f32 {
+    1.0
 }
 
 impl ExportPlan {
@@ -1169,6 +1232,20 @@ impl ExportPlan {
         {
             return Err("an audio clip has an empty or backwards time range".to_owned());
         }
+        if self
+            .audio
+            .iter()
+            .flatten()
+            .any(|clip| !(0.0..=1.0).contains(&clip.gain))
+        {
+            return Err("an audio clip's volume must be from 0 to 1".to_owned());
+        }
+        if self.format == ExportFormat::Gif && self.duration_ms() > MAX_GIF_MS {
+            return Err(format!(
+                "a GIF can be up to {} seconds long",
+                MAX_GIF_MS / 1000
+            ));
+        }
         Ok(())
     }
 
@@ -1189,9 +1266,52 @@ impl ExportPlan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportStage {
+    Frames,
+    Sound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ExportProgress {
+    pub stage: ExportStage,
     pub done: u64,
     pub total: u64,
+}
+
+const GIF_FPS: u32 = 10;
+const MAX_GIF_MS: u64 = 60_000;
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
+
+struct Reporter<F> {
+    progress: F,
+    last: Option<(ExportStage, u64, Instant)>,
+}
+
+impl<F: FnMut(ExportProgress)> Reporter<F> {
+    fn new(progress: F) -> Self {
+        Self {
+            progress,
+            last: None,
+        }
+    }
+
+    fn report(&mut self, stage: ExportStage, done: u64, total: u64) {
+        let percent = (done * 100).checked_div(total).unwrap_or(100);
+        let now = Instant::now();
+        let known = self.last.is_some_and(|(was, shown, at)| {
+            was == stage && shown == percent && now.duration_since(at) < PROGRESS_EVERY
+        });
+        if known {
+            return;
+        }
+        self.last = Some((stage, percent, now));
+        (self.progress)(ExportProgress {
+            stage,
+            done: done.min(total),
+            total,
+        });
+    }
 }
 
 fn seconds(ms: u64) -> String {
@@ -1253,6 +1373,7 @@ pub enum SoundFrom<'a> {
 pub struct ClipSound<'a> {
     pub start_ms: u64,
     pub end_ms: u64,
+    pub gain: f32,
     pub from: SoundFrom<'a>,
 }
 
@@ -1262,11 +1383,13 @@ impl<'a> ClipSound<'a> {
             ExportEntry::Clip(clip) => Self {
                 start_ms: clip.start_ms,
                 end_ms: clip.end_ms,
+                gain: 1.0,
                 from,
             },
             ExportEntry::Gap(gap) => Self {
                 start_ms: 0,
                 end_ms: gap.gap_ms,
+                gain: 1.0,
                 from: SoundFrom::Silence,
             },
         }
@@ -1344,8 +1467,13 @@ pub fn push_clip_sound(
                 }
                 _ => trim(0),
             };
+            let volume = if clip.gain == 1.0 {
+                String::new()
+            } else {
+                format!("volume={},", clip.gain)
+            };
             filters.push(format!(
-                "{sound}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
+                "{sound}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,{volume}\
                  apad,atrim=duration={}[a{index}]",
                 seconds(clip.duration_ms())
             ));
@@ -1361,6 +1489,12 @@ pub fn push_clip_sound(
 pub struct PlacedSound<'a> {
     pub at_ms: u64,
     pub sound: ClipSound<'a>,
+}
+
+impl PlacedSound<'_> {
+    fn is_heard(&self) -> bool {
+        self.sound.gain > 0.0 && !matches!(self.sound.from, SoundFrom::Silence)
+    }
 }
 
 const SAMPLES_PER_MS: u64 = 48;
@@ -1385,6 +1519,7 @@ pub fn clip_sound_args(clip: &ClipSound<'_>) -> Option<Vec<OsString>> {
     let after_seek = ClipSound {
         start_ms: clip.start_ms - seek_ms,
         end_ms: clip.end_ms - seek_ms,
+        gain: clip.gain,
         from: clip.from,
     };
     push_clip_sound(&mut filters, &after_seek, Some(0), 0);
@@ -1428,16 +1563,6 @@ pub fn mux_sound_args(video: &Path, output: &Path) -> Vec<OsString> {
     }
     args.push(output.as_os_str().to_owned());
     args
-}
-
-fn text_of(stderr: Option<ChildStderr>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(mut stderr) = stderr {
-            let _ = stderr.read_to_string(&mut text);
-        }
-        text
-    })
 }
 
 #[derive(Default)]
@@ -1505,7 +1630,7 @@ impl PlayingSound {
             .spawn()
             .map_err(|err| format!("could not start ffmpeg: {err}"))?;
         let stdout = child.stdout.take();
-        let said = text_of(child.stderr.take());
+        let said = ffmpeg::text_of(child.stderr.take());
         decoders.running.push((index, child));
         let at = placed.at_ms * SAMPLES_PER_MS;
         Ok(Some(Self {
@@ -1608,7 +1733,9 @@ fn add_sound(
     duration_ms: u64,
     output: &Path,
     cancelled: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
+    let total = (duration_ms * SAMPLES_PER_MS).div_ceil(BLOCK_SAMPLES);
     let mut muxer = ffmpeg::command(ffmpeg_path)
         .args(mux_sound_args(video, output))
         .stdin(Stdio::piped())
@@ -1616,7 +1743,7 @@ fn add_sound(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("could not start ffmpeg: {err}"))?;
-    let said = text_of(muxer.stderr.take());
+    let said = ffmpeg::text_of(muxer.stderr.take());
     let stdin = muxer.stdin.take();
     let decoders = Mutex::new(Decoders::default());
     let blocks = AtomicU64::new(0);
@@ -1637,6 +1764,7 @@ fn add_sound(
             let done = blocks.load(Ordering::Relaxed);
             if done != moved.0 {
                 moved = (done, Instant::now());
+                progress(done, total);
             }
             stalled = moved.1.elapsed() >= MIX_STALL_TIMEOUT;
             if stalled || cancelled.load(Ordering::Relaxed) {
@@ -1683,10 +1811,35 @@ fn black(width: u32, height: u32) -> Vec<u8> {
     [0u8, 0, 0, 255].repeat(width as usize * height as usize)
 }
 
+const ROWS_PER_JOB: usize = 16;
+
 pub struct Composer {
     backdrop: RgbaImage,
     mask: Vec<u8>,
+    solid: Vec<(usize, usize)>,
     plan: ExportPlan,
+}
+
+fn solid_run(mask: &[u8]) -> (usize, usize) {
+    let is_solid = |&alpha: &u8| alpha == 255;
+    let start = mask.iter().position(is_solid).unwrap_or(mask.len());
+    let length = mask[start..].iter().take_while(|alpha| is_solid(alpha));
+    (start, start + length.count())
+}
+
+fn blend_through(mask: &[u8], over: &[u8], under: &mut [u8]) {
+    let pixels = under.as_chunks_mut::<4>().0.iter_mut();
+    for ((below, above), &alpha) in pixels.zip(over.as_chunks::<4>().0).zip(mask) {
+        if alpha == 0 {
+            continue;
+        }
+        let alpha = u32::from(alpha);
+        for channel in 0..3 {
+            let (above, under) = (u32::from(above[channel]), u32::from(below[channel]));
+            below[channel] = ((above * alpha + under * (255 - alpha) + 127) / 255) as u8;
+        }
+        below[3] = 255;
+    }
 }
 
 impl Composer {
@@ -1698,46 +1851,49 @@ impl Composer {
                 plan.width, plan.height
             ));
         }
-        let mask = mask.pixels().map(|pixel| pixel.0[3]).collect();
+        let (x, y) = (plan.x as usize, plan.y as usize);
+        let (width, rows) = (plan.video_width as usize, plan.video_height as usize);
+        let mask: Vec<u8> = mask
+            .rows()
+            .skip(y)
+            .take(rows)
+            .flat_map(|row| row.skip(x).take(width).map(|pixel| pixel.0[3]))
+            .collect();
         Ok(Self {
             backdrop,
+            solid: mask.chunks_exact(width).map(solid_run).collect(),
             mask,
             plan: plan.clone(),
         })
     }
 
-    pub fn compose(&self, frame: &[u8]) -> RgbaImage {
-        let mut out = self.backdrop.clone();
-        let (width, vw, vh) = (
-            self.plan.width as usize,
-            self.plan.video_width as usize,
-            self.plan.video_height as usize,
-        );
-        let (ox, oy) = (self.plan.x as usize, self.plan.y as usize);
-        let pixels: &mut [u8] = &mut out;
-        for row in 0..vh {
-            let out_row = (oy + row) * width + ox;
-            for col in 0..vw {
-                let alpha = u32::from(self.mask[out_row + col]);
-                if alpha == 0 {
-                    continue;
+    pub fn compose_into(&self, frame: &[u8], out: &mut RgbaImage) {
+        let line = self.plan.width as usize * 4;
+        let (left, top) = (self.plan.x as usize * 4, self.plan.y as usize);
+        let video_width = self.plan.video_width as usize;
+        let pixels: &mut [u8] = out;
+        pixels
+            .par_chunks_mut(line * ROWS_PER_JOB)
+            .zip(self.backdrop.par_chunks(line * ROWS_PER_JOB))
+            .enumerate()
+            .for_each(|(job, (lines, unders))| {
+                let rows = lines.chunks_exact_mut(line).zip(unders.chunks_exact(line));
+                for (at, (out, under)) in rows.enumerate() {
+                    let row = (job * ROWS_PER_JOB + at).wrapping_sub(top);
+                    let Some(&(start, end)) = self.solid.get(row) else {
+                        out.copy_from_slice(under);
+                        continue;
+                    };
+                    let over = &frame[row * video_width * 4..(row + 1) * video_width * 4];
+                    let mask = &self.mask[row * video_width..(row + 1) * video_width];
+                    let (from, to) = (left + start * 4, left + end * 4);
+                    out[..from].copy_from_slice(&under[..from]);
+                    out[from..to].copy_from_slice(&over[start * 4..end * 4]);
+                    out[to..].copy_from_slice(&under[to..]);
+                    blend_through(&mask[..start], over, &mut out[left..from]);
+                    blend_through(&mask[end..], &over[end * 4..], &mut out[to..]);
                 }
-                let src = (row * vw + col) * 4;
-                let dst = (out_row + col) * 4;
-                if alpha == 255 {
-                    pixels[dst..dst + 3].copy_from_slice(&frame[src..src + 3]);
-                } else {
-                    for channel in 0..3 {
-                        let under = u32::from(pixels[dst + channel]);
-                        let over = u32::from(frame[src + channel]);
-                        pixels[dst + channel] =
-                            ((over * alpha + under * (255 - alpha) + 127) / 255) as u8;
-                    }
-                }
-                pixels[dst + 3] = 255;
-            }
-        }
-        out
+            });
     }
 }
 
@@ -1836,7 +1992,7 @@ fn decode_clip(
     fps: u32,
     first_sample_tick: u128,
     count: u64,
-    mut frame: impl FnMut(&[u8], u64) -> Result<(), String>,
+    frame: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = ffmpeg::command(ffmpeg_path)
         .args(decode_args(input, clip, fps, first_sample_tick, count))
@@ -1845,34 +2001,17 @@ fn decode_clip(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("could not start ffmpeg: {err}"))?;
-    let stderr = decoder.stderr.take().map(|mut stderr| {
-        thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text);
-            text
-        })
-    });
-    let mut stdout = decoder.stdout.take().ok_or("ffmpeg gave no frames")?;
+    let said = ffmpeg::text_of(decoder.stderr.take());
+    let stdout = decoder.stdout.take().ok_or("ffmpeg gave no frames")?;
     let (width, height) = clip.decode_size();
-    let mut buffer = vec![0; width as usize * height as usize * 4];
-    let mut done: u64 = 0;
-    let decoded = loop {
-        match stdout.read_exact(&mut buffer) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break Ok(()),
-            Err(err) => break Err(format!("could not read the frames: {err}")),
-        }
-        if let Err(err) = frame(&buffer, done) {
-            break Err(err);
-        }
-        done += 1;
-    };
-    drop(stdout);
+    let frame_bytes = width as usize * height as usize * 4;
+    let decoded = export_frames::read_frames(stdout, frame_bytes, frame);
+    if decoded.is_err() {
+        let _ = decoder.kill();
+    }
     let status = ffmpeg::wait_for(&mut decoder, Duration::from_secs(10));
-    let said = stderr
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
-    decoded?;
+    let said = said.join().unwrap_or_default();
+    let done = decoded?;
     match status {
         Some(status) if status.success() => Ok(done),
         _ => Err(format!(
@@ -1919,6 +2058,7 @@ fn export_sound<'a>(
                 sound: ClipSound {
                     start_ms: clip.start_ms,
                     end_ms: clip.end_ms,
+                    gain: clip.gain,
                     from,
                 },
             })
@@ -1930,7 +2070,7 @@ fn render(
     ready: &ffmpeg::Ready,
     job: ExportJob<'_>,
     cancelled: &AtomicBool,
-    mut progress: impl FnMut(ExportProgress),
+    progress: impl FnMut(ExportProgress),
 ) -> Result<(), String> {
     check_cancelled(cancelled)?;
     let ExportJob {
@@ -1955,38 +2095,40 @@ fn render(
     if composer.is_none() && (plan.video_width, plan.video_height) != (plan.width, plan.height) {
         return Err("an export without a backdrop must be the video's size".to_owned());
     }
+    let format = plan.format;
     let silent = sidecar_path(output, EXPORTING_SUFFIX);
     let result = (|| -> Result<(), String> {
-        let spec = VideoSpec {
-            input: (plan.width, plan.height),
-            input_format: crate::pixel_format::PixelFormat::Rgba,
-            output: (plan.width, plan.height),
-            fps,
-            bits_per_pixel,
+        let size = (plan.width, plan.height);
+        let frames = match format {
+            ExportFormat::Mp4 => {
+                let spec = VideoSpec {
+                    input: size,
+                    input_format: ready.encoder.pixel_format(),
+                    output: size,
+                    fps,
+                    bits_per_pixel,
+                };
+                let video = Video::start(&ready.path, ready.encoder, &spec, &silent)
+                    .map_err(|err| err.to_string())?;
+                Output::video(video, size, spec.input_format)
+            }
+            ExportFormat::Gif => Output::gif(&silent, fps)?,
         };
-        let mut video = Video::start(&ready.path, ready.encoder, &spec, &silent)
-            .map_err(|err| err.to_string())?;
+        let crew = export_frames::crew()?;
+        let mut writer = FrameWriter::new(frames, size);
         let total = plan.frames(fps);
         let video_box = (plan.video_width, plan.video_height);
         let mut done: u64 = 0;
-        let mut last_percent = None;
-        let gap_frame = || -> Result<RgbaImage, String> {
-            let boxed = black(plan.video_width, plan.video_height);
+        let mut reporter = Reporter::new(progress);
+        let mut show = |shown: &[u8], done: u64| -> Result<(), String> {
+            let ms = frame_ms(done, fps);
+            let mut canvas = writer.canvas();
             match &composer {
-                Some(composer) => Ok(composer.compose(&boxed)),
-                None => RgbaImage::from_raw(plan.width, plan.height, boxed)
-                    .ok_or_else(|| "a frame was the wrong size".to_owned()),
+                Some(composer) => crew.install(|| composer.compose_into(shown, &mut canvas)),
+                None => canvas.copy_from_slice(shown),
             }
-        };
-        let mut report = |done: u64| {
-            let percent = (done * 100).checked_div(total).unwrap_or(100);
-            if last_percent != Some(percent) {
-                last_percent = Some(percent);
-                progress(ExportProgress {
-                    done: done.min(total),
-                    total,
-                });
-            }
+            draw_overlays(&mut canvas, &mut overlays, ms)?;
+            writer.write(canvas)
         };
         let mut end_ms = 0;
         for (entry, source) in plan.clips.iter().zip(&sources) {
@@ -1999,19 +2141,12 @@ fn render(
             let (clip, source) = match (entry, source) {
                 (ExportEntry::Clip(clip), Some(source)) => (clip, source),
                 (ExportEntry::Gap(_), _) => {
-                    let frame = gap_frame()?;
+                    let empty = black(plan.video_width, plan.video_height);
                     for _ in 0..count {
                         check_cancelled(cancelled)?;
-                        let ms = frame_ms(done, fps);
-                        if overlays.iter().any(|overlay| overlay.shows_at(ms)) {
-                            let mut covered = frame.clone();
-                            draw_overlays(&mut covered, &mut overlays, ms)?;
-                            video.write(&covered).map_err(|err| err.to_string())?;
-                        } else {
-                            video.write(&frame).map_err(|err| err.to_string())?;
-                        }
+                        show(&empty, done)?;
                         done += 1;
-                        report(done);
+                        reporter.report(ExportStage::Frames, done, total);
                     }
                     continue;
                 }
@@ -2035,28 +2170,23 @@ fn render(
                 + (u128::from(first_frame) * TICKS_PER_FRAME - u128::from(start_ms) * ticks_per_ms);
             let mut render = |buffer: &[u8], index: u64| {
                 check_cancelled(cancelled)?;
-                let mut shown: &[u8] = if clip.zooms.is_empty() {
-                    buffer
-                } else {
-                    let ms = (first_sample + u128::from(index) * TICKS_PER_FRAME) as f64
-                        / ticks_per_ms as f64;
-                    let view: View = zoom::view_at(&clip.zooms, ms, source.cursor.as_ref());
-                    zoom::draw_view(buffer, decoded_size, view, &mut zoomed, clip_size);
-                    &zoomed
-                };
+                let ms = (first_sample + u128::from(index) * TICKS_PER_FRAME) as f64
+                    / ticks_per_ms as f64;
+                let view = zoom::view_at(&clip.zooms, ms, source.cursor.as_ref());
+                let mut shown = buffer;
+                if view != View::FULL || decoded_size != clip_size {
+                    crew.install(|| {
+                        zoom::draw_view(buffer, decoded_size, view, &mut zoomed, clip_size);
+                    });
+                    shown = &zoomed;
+                }
                 if !fills {
                     place_in_box(shown, clip, &mut boxed, plan.video_width);
                     shown = &boxed;
                 }
-                let mut frame = match &composer {
-                    Some(composer) => composer.compose(shown),
-                    None => RgbaImage::from_raw(plan.width, plan.height, shown.to_vec())
-                        .ok_or("a frame was the wrong size")?,
-                };
-                draw_overlays(&mut frame, &mut overlays, frame_ms(done, fps))?;
-                video.write(&frame).map_err(|err| err.to_string())?;
+                show(shown, done)?;
                 done += 1;
-                report(done);
+                reporter.report(ExportStage::Frames, done, total);
                 Ok(())
             };
             let frames = decode_clip(
@@ -2077,10 +2207,13 @@ fn render(
             debug_assert_eq!(done, first_frame + count);
         }
         check_cancelled(cancelled)?;
-        let finished = video.finish_cancellable(|| cancelled.load(Ordering::Relaxed));
+        let finished = writer.finish(|| cancelled.load(Ordering::Relaxed));
         check_cancelled(cancelled)?;
-        finished.map_err(|err| err.to_string())?;
-        check_cancelled(cancelled)?;
+        finished?;
+        if format == ExportFormat::Gif || !sound.iter().any(PlacedSound::is_heard) {
+            return fs::rename(&silent, output)
+                .map_err(|err| format!("could not save the export: {err}"));
+        }
         let mux = add_sound(
             &ready.path,
             &silent,
@@ -2088,6 +2221,7 @@ fn render(
             plan.duration_ms(),
             output,
             cancelled,
+            &mut |done, total| reporter.report(ExportStage::Sound, done, total),
         );
         check_cancelled(cancelled)?;
         mux.map_err(|err| format!("could not add the sound: {err}"))
@@ -2097,6 +2231,48 @@ fn render(
         let _ = fs::remove_file(output);
     }
     result
+}
+
+#[cfg(feature = "bench")]
+pub fn export_silent_clip(
+    ffmpeg_path: &Path,
+    encoder: ffmpeg::Encoder,
+    input: &Path,
+    plan: ExportPlan,
+    layers: Option<(RgbaImage, RgbaImage)>,
+    fps: u32,
+    output: &Path,
+) -> Result<(), String> {
+    plan.check()?;
+    let sources = plan
+        .clips
+        .iter()
+        .map(|entry| {
+            entry.clip().map(|_| ClipSource {
+                path: input.to_path_buf(),
+                cursor: None,
+                has_audio: false,
+                remove_noise: false,
+                kept: None,
+            })
+        })
+        .collect();
+    let job = ExportJob {
+        output,
+        plan,
+        sources,
+        audio_sources: Vec::new(),
+        layers,
+        overlays: Vec::new(),
+        fps,
+        bits_per_pixel: 0.1,
+        noise_model: None,
+    };
+    let ready = ffmpeg::Ready {
+        path: ffmpeg_path.to_path_buf(),
+        encoder,
+    };
+    render(&ready, job, &AtomicBool::new(false), |_| {})
 }
 
 #[tauri::command]
@@ -2212,7 +2388,10 @@ fn export(
 ) -> Result<PathBuf, String> {
     plan.keep_audible_placements();
     let original = &recording.path;
-    let fps = export_fps(&ready.path, original);
+    let fps = match plan.format {
+        ExportFormat::Mp4 => export_fps(&ready.path, original),
+        ExportFormat::Gif => GIF_FPS,
+    };
     let report = |progress: ExportProgress| {
         let _ = app.emit_to(
             EventTarget::webview_window(label),
@@ -2223,6 +2402,7 @@ fn export(
     report(ExportProgress {
         done: 0,
         total: plan.frames(fps),
+        stage: ExportStage::Frames,
     });
     let (layers, overlays) = read_body(body, &plan)?;
     let bits_per_pixel = app
@@ -2236,7 +2416,8 @@ fn export(
     } else {
         None
     };
-    let output = edited_path(original);
+    let format = plan.format;
+    let output = edited_path(original, format);
     let duration_ms = plan.duration_ms();
     let job = ExportJob {
         output: &output,
@@ -2262,7 +2443,10 @@ fn export(
             path: output.clone(),
             duration_ms,
             bytes,
-            format: RecordingFormat::Mp4,
+            format: match format {
+                ExportFormat::Mp4 => RecordingFormat::Mp4,
+                ExportFormat::Gif => RecordingFormat::Gif,
+            },
             fallback: None,
         },
     );
@@ -2646,6 +2830,7 @@ mod tests {
         let sound = ClipSound {
             start_ms: 500,
             end_ms: 9500,
+            gain: 1.0,
             from: SoundFrom::Kept {
                 kept: &kept,
                 noise_model: None,
@@ -2676,7 +2861,57 @@ mod tests {
                 start_ms: 0,
                 end_ms: 1000,
                 at_ms: 500,
+                gain: 1.0,
             }])
+        );
+    }
+
+    #[test]
+    fn an_audio_clips_gain_must_be_from_nothing_to_full() {
+        for (gain, valid) in [
+            (0.0, true),
+            (0.36, true),
+            (1.0, true),
+            (-0.1, false),
+            (1.01, false),
+            (f32::NAN, false),
+        ] {
+            let mut plan = plan();
+            plan.audio = Some(vec![ExportAudio {
+                source: "a.mp4".to_owned(),
+                start_ms: 0,
+                end_ms: 500,
+                at_ms: 0,
+                gain,
+            }]);
+            assert_eq!(plan.check().is_ok(), valid, "{gain}");
+        }
+    }
+
+    #[test]
+    fn a_quieter_clip_is_scaled_after_its_sounds_are_mixed() {
+        let kept = KeptSound {
+            file: PathBuf::from("/rec/clip.sound.m4a"),
+            system: true,
+        };
+        let sound = ClipSound {
+            start_ms: 0,
+            end_ms: 1000,
+            gain: 0.25,
+            from: SoundFrom::Kept {
+                kept: &kept,
+                noise_model: None,
+            },
+        };
+        let mut filters = Vec::new();
+        push_clip_sound(&mut filters, &sound, Some(0), 0);
+        assert!(
+            filters[2].ends_with(
+                "aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.25,\
+                 apad,atrim=duration=1.000[a0]"
+            ),
+            "{}",
+            filters[2]
         );
     }
 
@@ -2689,6 +2924,7 @@ mod tests {
                 start_ms: 500,
                 end_ms,
                 at_ms: 0,
+                gain: 1.0,
             }]);
             assert_eq!(
                 plan.check(),
@@ -2706,6 +2942,7 @@ mod tests {
             start_ms: 0,
             end_ms: 1000,
             at_ms: end_ms,
+            gain: 1.0,
         };
         plan.audio = Some(vec![
             at_end.clone(),
@@ -2760,6 +2997,7 @@ mod tests {
             remove_noise: false,
             overlays: Vec::new(),
             audio: None,
+            format: ExportFormat::Mp4,
         }
     }
 
@@ -2890,8 +3128,10 @@ mod tests {
         let expected = frames_until(end_ms - start_ms, output_fps);
         let mut done = 0;
         render(&ready, job(cut.clone(), 0), &cancelled, |progress| {
-            assert_eq!(progress.total, expected);
-            done = progress.done;
+            if progress.stage == ExportStage::Frames {
+                assert_eq!(progress.total, expected);
+                done = progress.done;
+            }
         })
         .unwrap();
         assert_eq!(done, expected);
@@ -2918,6 +3158,8 @@ mod tests {
             assert!(last[1] > 200 && last[0] < 40, "last pixel: {last:?}");
         };
         ends_on_last_frame(expected);
+        let exported = ffmpeg::probe_file_cancellable(&ready.path, &output, || false);
+        assert_eq!(exported.audio, audio_tail);
         fs::remove_file(&output).unwrap();
 
         if audio_tail {
@@ -3046,6 +3288,7 @@ mod tests {
                     sound: ClipSound {
                         start_ms: start_ms + 300,
                         end_ms: start_ms + 500,
+                        gain: 1.0,
                         from: SoundFrom::Video(&input),
                     },
                 }
@@ -3064,7 +3307,16 @@ mod tests {
             &silent,
         );
         let cancelled = AtomicBool::new(false);
-        add_sound(&ffmpeg, &silent, &sounds, 40_000, &output, &cancelled).unwrap();
+        add_sound(
+            &ffmpeg,
+            &silent,
+            &sounds,
+            40_000,
+            &output,
+            &cancelled,
+            &mut |_, _| {},
+        )
+        .unwrap();
         let samples = samples_of(&ffmpeg, &output);
         assert!(
             samples.len().abs_diff(40_000 * 48) <= 2048,
@@ -3113,6 +3365,7 @@ mod tests {
             sound: ClipSound {
                 start_ms,
                 end_ms,
+                gain: 1.0,
                 from: SoundFrom::Video(&short),
             },
         };
@@ -3123,7 +3376,16 @@ mod tests {
             placed(5000, 0, 4000),
         ];
         let cancelled = AtomicBool::new(false);
-        add_sound(&ffmpeg, &silent, &sounds, 6000, &output, &cancelled).unwrap();
+        add_sound(
+            &ffmpeg,
+            &silent,
+            &sounds,
+            6000,
+            &output,
+            &cancelled,
+            &mut |_, _| {},
+        )
+        .unwrap();
         let samples = samples_of(&ffmpeg, &output);
         let near = |from_ms, to_ms, wanted: f32| {
             let heard = loudness(&samples, from_ms, to_ms);
@@ -3135,9 +3397,120 @@ mod tests {
         near(3100, 4900, 0.0);
         near(5100, 5900, 0.141);
 
+        let mut quieter = [placed(1000, 0, 2000), placed(3000, 0, 2000)];
+        quieter[0].sound.gain = 0.5;
+        quieter[1].sound.gain = 0.0;
+        add_sound(
+            &ffmpeg,
+            &silent,
+            &quieter,
+            6000,
+            &output,
+            &cancelled,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        let samples = samples_of(&ffmpeg, &output);
+        for (from_ms, to_ms, wanted) in [(1100, 2900, 0.0707), (3100, 4900, 0.0)] {
+            let heard = loudness(&samples, from_ms, to_ms);
+            assert!((heard - wanted).abs() < 0.005, "{from_ms} ms: {heard}");
+        }
+
         fs::write(&short, b"not sound").unwrap();
-        let broken = add_sound(&ffmpeg, &silent, &sounds, 6000, &output, &cancelled);
+        let broken = add_sound(
+            &ffmpeg,
+            &silent,
+            &sounds,
+            6000,
+            &output,
+            &cancelled,
+            &mut |_, _| {},
+        );
         assert!(broken.unwrap_err().contains("Invalid data"));
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_exports_a_gif_with_its_own_palette() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = ffmpeg::Ready {
+            path: std::env::var_os(ffmpeg::FFMPEG_ENV)
+                .map_or_else(|| "ffmpeg".into(), PathBuf::from),
+            encoder: ffmpeg::X264,
+        };
+        let input = dir.path().join("clip.mp4");
+        let made = std::process::Command::new(&ready.path)
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=320x180:rate=30:duration=2")
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let clip = ExportClip {
+            source_width: 320,
+            source_height: 180,
+            width: 160,
+            height: 90,
+            start_ms: 500,
+            end_ms: 1500,
+            ..clip()
+        };
+        let output = dir.path().join("edited.gif");
+        let job = ExportJob {
+            output: &output,
+            plan: ExportPlan {
+                clips: vec![clip.into(), ExportEntry::Gap(ExportGap { gap_ms: 500 })],
+                width: 160,
+                height: 90,
+                video_width: 160,
+                video_height: 90,
+                x: 0,
+                y: 0,
+                backdrop_bytes: 0,
+                format: ExportFormat::Gif,
+                ..plan()
+            },
+            sources: vec![
+                Some(ClipSource {
+                    path: input,
+                    cursor: None,
+                    has_audio: false,
+                    remove_noise: false,
+                    kept: None,
+                }),
+                None,
+            ],
+            audio_sources: vec![],
+            layers: None,
+            overlays: Vec::new(),
+            fps: GIF_FPS,
+            bits_per_pixel: 0.1,
+            noise_model: None,
+        };
+        let mut stages = Vec::new();
+        render(&ready, job, &AtomicBool::new(false), |progress| {
+            stages.push(progress.stage);
+            assert_eq!(progress.total, 15);
+        })
+        .unwrap();
+        assert_eq!(stages.first(), Some(&ExportStage::Frames));
+        assert_eq!(stages.last(), Some(&ExportStage::Frames));
+        let reader = std::io::BufReader::new(fs::File::open(&output).unwrap());
+        let decoder = image::codecs::gif::GifDecoder::new(reader).unwrap();
+        let frames = image::AnimationDecoder::into_frames(decoder)
+            .collect_frames()
+            .unwrap();
+        assert_eq!(frames[0].buffer().dimensions(), (160, 90));
+        let shown_ms: u32 = frames
+            .iter()
+            .map(|frame| {
+                let (ms, parts) = frame.delay().numer_denom_ms();
+                ms / parts
+            })
+            .sum();
+        assert_eq!(shown_ms, 1500);
+        assert!(!sidecar_path(&output, EXPORTING_SUFFIX).exists());
     }
 
     #[test]
@@ -3364,6 +3737,7 @@ esac
                 remove_noise: false,
                 overlays: Vec::new(),
                 audio: None,
+                format: ExportFormat::Mp4,
             },
             sources: vec![source],
             audio_sources: vec![],
@@ -3373,6 +3747,107 @@ esac
             bits_per_pixel: 0.1,
             noise_model: None,
         }
+    }
+
+    #[test]
+    fn a_gif_is_named_like_the_video_and_kept_to_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("clip.mp4");
+        let first = edited_path(&video, ExportFormat::Gif);
+        assert_eq!(first, dir.path().join("clip (edited).gif"));
+        fs::write(&first, b"gif").unwrap();
+        for (format, name) in [
+            (ExportFormat::Gif, "clip (edited 2).gif"),
+            (ExportFormat::Mp4, "clip (edited 2).mp4"),
+        ] {
+            assert_eq!(edited_path(&video, format), dir.path().join(name));
+        }
+
+        let lasting = |ms: u64, format| ExportPlan {
+            clips: vec![
+                ExportClip {
+                    start_ms: 0,
+                    end_ms: ms,
+                    ..clip()
+                }
+                .into(),
+            ],
+            format,
+            ..plan()
+        };
+        assert_eq!(lasting(60_000, ExportFormat::Gif).check(), Ok(()));
+        assert_eq!(lasting(60_001, ExportFormat::Mp4).check(), Ok(()));
+        assert_eq!(
+            lasting(60_001, ExportFormat::Gif).check(),
+            Err("a GIF can be up to 60 seconds long".to_owned())
+        );
+    }
+
+    #[test]
+    fn sound_is_heard_unless_it_is_muted_or_there_is_none() {
+        let path = PathBuf::from("clip.mp4");
+        let heard = |gain, from| {
+            PlacedSound {
+                at_ms: 0,
+                sound: ClipSound {
+                    start_ms: 0,
+                    end_ms: 1000,
+                    gain,
+                    from,
+                },
+            }
+            .is_heard()
+        };
+        assert!(heard(0.1, SoundFrom::Video(&path)));
+        assert!(!heard(0.0, SoundFrom::Video(&path)));
+        assert!(!heard(1.0, SoundFrom::Silence));
+    }
+
+    #[test]
+    fn a_plan_names_its_format_or_means_an_mp4() {
+        let read = |extra: &str| {
+            let text = format!(
+                r#"{{"clips":[],"width":2,"height":2,"x":0,"y":0,"videoWidth":2,"videoHeight":2,"backdropBytes":0{extra}}}"#
+            );
+            serde_json::from_str::<ExportPlan>(&text).map(|plan| plan.format)
+        };
+        assert_eq!(read("").unwrap(), ExportFormat::Mp4);
+        assert_eq!(read(r#","format":"gif""#).unwrap(), ExportFormat::Gif);
+        assert!(read(r#","format":"webm""#).is_err());
+        let progress = ExportProgress {
+            stage: ExportStage::Sound,
+            done: 1,
+            total: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            serde_json::json!({ "stage": "sound", "done": 1, "total": 2 })
+        );
+    }
+
+    #[test]
+    fn progress_is_reported_when_its_percentage_or_stage_changes() {
+        let mut reported = Vec::new();
+        let mut reporter = Reporter::new(|progress: ExportProgress| {
+            reported.push((progress.stage, progress.done));
+        });
+        for done in [1, 2, 3, 100] {
+            reporter.report(ExportStage::Frames, done, 300);
+        }
+        reporter.report(ExportStage::Sound, 1, 300);
+        reporter.report(ExportStage::Sound, 400, 300);
+        reporter.report(ExportStage::Sound, 0, 0);
+        assert_eq!(
+            reported,
+            [
+                (ExportStage::Frames, 1),
+                (ExportStage::Frames, 3),
+                (ExportStage::Frames, 100),
+                (ExportStage::Sound, 1),
+                (ExportStage::Sound, 300),
+                (ExportStage::Sound, 0),
+            ]
+        );
     }
 
     #[cfg(unix)]
@@ -3386,9 +3861,8 @@ esac
             let cancelled = AtomicBool::new(false);
             let mut frames = Vec::new();
             let result = render(&ready, fixture_job(&output, gap), &cancelled, |progress| {
-                assert!(silent.is_file());
                 frames.push(progress.done);
-                cancelled.store(true, Ordering::Relaxed);
+                cancel_when_created(&silent, &cancelled);
             });
             assert_eq!(result, Err("Export cancelled".into()));
             assert_eq!(frames, [1]);
@@ -3442,6 +3916,7 @@ esac
                 start_ms: 0,
                 end_ms: 1000,
                 at_ms: 0,
+                gain: 1.0,
             }]),
             ..plan()
         };
@@ -3489,7 +3964,22 @@ esac
         let start = std::time::Instant::now();
         thread::scope(|scope| {
             scope.spawn(|| cancel_when_created(&output, &cancelled));
-            let result = render(&ready, fixture_job(&output, true), &cancelled, |_| {});
+            let mut job = fixture_job(&output, true);
+            job.plan.audio = Some(vec![ExportAudio {
+                source: "clip.mp4".to_owned(),
+                start_ms: 0,
+                end_ms: 1000,
+                at_ms: 0,
+                gain: 1.0,
+            }]);
+            job.audio_sources.push(ClipSource {
+                path: dir.path().join("clip.mp4"),
+                cursor: None,
+                has_audio: true,
+                remove_noise: false,
+                kept: None,
+            });
+            let result = render(&ready, job, &cancelled, |_| {});
             assert_eq!(result, Err("Export cancelled".into()));
         });
         assert!(start.elapsed() < Duration::from_secs(20));
@@ -3620,6 +4110,46 @@ esac
         assert!(validate_edits(&json!({ "version": TRACKS_VERSION, "tracks": {} })).is_err());
     }
 
+    #[test]
+    fn edits_hold_volumes_from_volume_version() {
+        let tracks = |version: u64, audio: Value| {
+            json!({ "version": version, "tracks": [
+                { "id": "audio-1", "name": "Audio 1", "kind": "audio", "clips": [audio] },
+            ] })
+        };
+        let clip = |key: &str, value: Value| {
+            let mut clip =
+                json!({ "id": "s1", "source": "a.mp4", "startMs": 0, "endMs": 4000, "atMs": 0 });
+            clip[key] = value;
+            clip
+        };
+        let track = |key: &str, value: Value| {
+            let mut edits = tracks(VOLUME_VERSION, clip("atMs", json!(0)));
+            edits["tracks"][0][key] = value;
+            edits
+        };
+        for (key, value, valid) in [
+            ("volume", json!(0), true),
+            ("volume", json!(62.5), true),
+            ("volume", json!(100), true),
+            ("volume", json!(101), false),
+            ("volume", json!(-1), false),
+            ("volume", json!("50"), false),
+            ("muted", json!(true), true),
+            ("muted", json!("yes"), false),
+        ] {
+            let on_clip = tracks(VOLUME_VERSION, clip(key, value.clone()));
+            assert_eq!(validate_edits(&on_clip).is_ok(), valid, "{key} {value}");
+            assert_eq!(
+                validate_edits(&track(key, value.clone())).is_ok(),
+                valid,
+                "track {key} {value}"
+            );
+        }
+        let unknown_before = tracks(TRACKS_VERSION, clip("volume", json!("loud")));
+        assert!(validate_edits(&unknown_before).is_ok());
+    }
+
     fn heard_at(path: &str, kept: Option<KeptSound>) -> ClipSource {
         ClipSource {
             path: PathBuf::from(path),
@@ -3637,6 +4167,7 @@ esac
             start_ms: 0,
             end_ms: 2000,
             at_ms,
+            gain: 0.5,
         };
         let plan = ExportPlan {
             remove_noise: true,
@@ -3816,14 +4347,14 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let video = dir.path().join("Grab-it 2026-03-07 09-05-01.mp4");
         fs::write(&video, b"video").unwrap();
-        let first = edited_path(&video);
+        let first = edited_path(&video, ExportFormat::Mp4);
         assert_eq!(
             first,
             dir.path().join("Grab-it 2026-03-07 09-05-01 (edited).mp4")
         );
         fs::write(&first, b"edited").unwrap();
         assert_eq!(
-            edited_path(&video),
+            edited_path(&video, ExportFormat::Mp4),
             dir.path()
                 .join("Grab-it 2026-03-07 09-05-01 (edited 2).mp4")
         );
@@ -3847,10 +4378,15 @@ esac
             crate::capture::annotations_path(&first),
             first.with_extension("gif"),
         ] {
-            assert_eq!(edited_path(&video), first);
+            assert_eq!(edited_path(&video, ExportFormat::Mp4), first);
             fs::create_dir_all(left.parent().unwrap()).unwrap();
             fs::write(&left, b"old").unwrap();
-            assert_eq!(edited_path(&video), next, "{}", left.display());
+            assert_eq!(
+                edited_path(&video, ExportFormat::Mp4),
+                next,
+                "{}",
+                left.display()
+            );
             fs::remove_file(&left).unwrap();
         }
     }
@@ -4292,7 +4828,8 @@ esac
         mask.put_pixel(2, 1, Rgba([255, 255, 255, 128]));
         let composer = Composer::new(backdrop, &mask, &plan).unwrap();
         let red = [255, 0, 0, 255].repeat(4);
-        let out = composer.compose(&red);
+        let mut out = RgbaImage::from_pixel(4, 2, Rgba([9, 9, 9, 9]));
+        composer.compose_into(&red, &mut out);
         assert_eq!(out.get_pixel(0, 0), &Rgba([0, 0, 200, 255]));
         assert_eq!(out.get_pixel(1, 0), &Rgba([255, 0, 0, 255]));
         assert_eq!(out.get_pixel(2, 0), &Rgba([255, 0, 0, 255]));
