@@ -122,8 +122,8 @@
     --hairline: #24262b;
     --switch-off: #34373e;
     --seg-track: #17181b;
-    --seg-on: #24262b;
-    --seg-on-shadow: none;
+    --seg-on: #34373e;
+    --seg-on-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
     --pop: #17181b;
     --pop-edge: #2a2c31;
     --float: rgb(12 13 16 / 90%);
