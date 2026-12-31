@@ -78,9 +78,14 @@ function ClipTrack({
   const move = (event: PointerEvent<HTMLElement>) => {
     if (!drag || locked) return;
     if (drag.kind === "move") {
-      const by = event.clientX - drag.x;
+      const index = clips.findIndex((clip) => clip.id === drag.id);
+      const width = rowRef.current?.getBoundingClientRect().width ?? 0;
+      const pxPerMs = width / Math.max(1, durationMs);
+      const low = -(starts[index] ?? 0) * pxPerMs;
+      const high = low + width - (index < 0 ? 0 : clipLength(clips[index])) * pxPerMs;
+      const by = Math.min(high, Math.max(low, event.clientX - drag.x));
       const target = toSource(clips, msAt(event.clientX));
-      if (drag.moved || Math.abs(by) >= DRAG_FROM_PX) setDrag({ ...drag, by, moved: true, to: target?.index ?? drag.to });
+      if (drag.moved || Math.abs(event.clientX - drag.x) >= DRAG_FROM_PX) setDrag({ ...drag, by, moved: true, to: target?.index ?? drag.to });
       return;
     }
     if (drag.width <= 0) return;

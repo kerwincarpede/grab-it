@@ -426,6 +426,9 @@ describe("RecordingEditor", () => {
     expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
     expect(screen.getByTestId("caption-cue")).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("caption-preview")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Caption text" }), { target: { value: "Typing" } });
+    expect(screen.getByTestId("caption-preview")).toBeInTheDocument();
   });
 
   it("keeps the playhead where it is when a split or a gap is undone", async () => {
@@ -1359,6 +1362,7 @@ describe("RecordingEditor", () => {
       expect(second.style.transform).toBe("translateX(-100px)");
       expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();
       fireEvent.pointerMove(second, { clientX: 100 });
+      expect(second.style.transform).toBe("translateX(-400px)");
       expect(screen.getByTestId("clip-lands").style.left).toBe("0%");
       fireEvent.pointerUp(second, { clientX: 100 });
       expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();

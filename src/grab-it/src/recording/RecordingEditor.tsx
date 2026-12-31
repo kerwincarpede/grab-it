@@ -434,6 +434,7 @@ export default function RecordingEditor() {
     : savedShowings;
   const selectedShowing = showings.find((each) => each.key === selectedCueKey) ?? null;
   const playheadCue = showingAt(showings, currentMs);
+  const playheadText = (playheadCue && playheadCue.key === selectedCueKey ? cueTextDraft : null) ?? playheadCue?.cue.text ?? "";
   const sequenceSources = [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))];
   const trim = useMemo(
     () => (joined ? { startMs: 0, endMs: timelineDuration } : suggestPreview ? { startMs: clips[0].startMs, endMs: clips[0].endMs } : (trimDraft ?? savedTrim)),
@@ -1938,8 +1939,8 @@ export default function RecordingEditor() {
                 />
               )}
               </div>
-              {playheadCue && layout && !onGap && playheadCue.cue.text.trim() && (
-                <CaptionPreview text={playheadCue.cue.text} style={captionStyle} width={layout.videoWidth} height={layout.videoHeight} />
+              {layout && !onGap && playheadText.trim() && (
+                <CaptionPreview text={playheadText} style={captionStyle} width={layout.videoWidth} height={layout.videoHeight} />
               )}
             </div>
           </div>
