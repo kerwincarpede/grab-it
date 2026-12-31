@@ -43,7 +43,7 @@ export function bandWindow(points: number[], reach: number, size: { width: numbe
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-export function findTextBand(pixels: Pixels, area: Rect, middle: number, near = area.height / 8): Band | null {
+export function inkIn(pixels: Pixels, area: Rect): (x: number, y: number) => boolean {
   const { data, width } = pixels;
   const at = (x: number, y: number) => (y * width + x) * 4;
   const counts = new Map<number, number>();
@@ -62,13 +62,18 @@ export function findTextBand(pixels: Pixels, area: Rect, middle: number, near = 
     }
   }
   const [br, bg, bb] = [data[background], data[background + 1], data[background + 2]];
+  return (x, y) => {
+    const i = at(x, y);
+    return Math.abs(data[i] - br) + Math.abs(data[i + 1] - bg) + Math.abs(data[i + 2] - bb) >= INK_DIFFERENCE;
+  };
+}
+
+export function findTextBand(pixels: Pixels, area: Rect, middle: number, near = area.height / 8): Band | null {
+  const isInk = inkIn(pixels, area);
   const ink: boolean[] = [];
   for (let y = area.y; y < area.y + area.height; y += 1) {
     let found = false;
-    for (let x = area.x; x < area.x + area.width && !found; x += 1) {
-      const i = at(x, y);
-      found = Math.abs(data[i] - br) + Math.abs(data[i + 1] - bg) + Math.abs(data[i + 2] - bb) >= INK_DIFFERENCE;
-    }
+    for (let x = area.x; x < area.x + area.width && !found; x += 1) found = isInk(x, y);
     ink.push(found);
   }
   const centre = Math.min(ink.length - 1, Math.max(0, Math.round(middle) - area.y));

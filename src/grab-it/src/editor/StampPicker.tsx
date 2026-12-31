@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { FoldPanel } from "./Fold";
 import { PICKER_SECTIONS, pickLabel, stampDef, stampPick } from "./stamps";
 import { contrastColor } from "./tools";
 
@@ -76,7 +77,7 @@ export default function StampPicker({ value, color, onPick }: StampPickerProps) 
         <span className="stamp-name">{label}</span>
       </button>
       {open && (
-        <div className="stamp-panel" role="dialog" aria-label="Stamps">
+        <FoldPanel className="stamp-panel" label="Stamps">
           {PICKER_SECTIONS.map((section) => (
             <div key={section.label} className="stamp-section" role="group" aria-label={section.label}>
               <span className="stamp-section-label">{section.label}</span>
@@ -100,7 +101,7 @@ export default function StampPicker({ value, color, onPick }: StampPickerProps) 
               </div>
             </div>
           ))}
-        </div>
+        </FoldPanel>
       )}
     </div>
   );

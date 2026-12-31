@@ -61,13 +61,14 @@ export interface BoxShape extends Stroked, Rect {
   fill?: boolean;
 }
 
-export type BlurMode = "pixelate" | "blur";
+export type BlurMode = "pixelate" | "blur" | "solid";
 
 export interface BlurShape extends Rect {
   id: string;
   type: "blur";
   pixelSize: number;
-  mode?: BlurMode;
+  mode?: Exclude<BlurMode, "solid">;
+  solid?: boolean;
 }
 
 export interface SpotlightShape extends Rect {
@@ -87,6 +88,7 @@ export interface TextShape {
   y: number;
   text: string;
   fontSize: number;
+  lineHeight?: number;
   background?: boolean;
   textStyle?: TextStyle;
 }
@@ -219,6 +221,7 @@ export interface Style {
   background?: boolean;
   textStyle?: TextStyle;
   blurMode?: BlurMode;
+  blurStrength?: number;
   zoom?: number;
   lens?: "round" | "square";
   lensLine?: boolean;
@@ -233,13 +236,17 @@ export const STEP_RADII = [10, 12, 14, 16, 20, 24, 30, 36, 48];
 export const DEFAULT_STEP_RADIUS = 20;
 export const STAMP_SIZES = [24, 32, 40, 48, 64, 80, 96, 128, 160];
 export const DEFAULT_STAMP_SIZE = 48;
+export const BLUR_STRENGTHS = [8, 12, 16, 24, 32, 48, 64, 96, 128, 192];
+export const DEFAULT_PIXEL_SIZE = 12;
+export const HIGHLIGHTER_COLOR = "#ffd60a";
+export const SOLID_COVER = "#1f2328";
 export const DEFAULT_STYLE: Style = { color: COLORS[0], strokeWidth: DEFAULT_STROKE_WIDTH };
 
 export type Widths = Partial<Record<Tool, number>>;
 
 export interface WidthKind {
   label: string;
-  preview: "stroke" | "text" | "step" | "stamp";
+  preview: "stroke" | "text" | "step" | "stamp" | "strength";
   presets: number[];
   fallback: number;
 }
@@ -248,6 +255,8 @@ const STROKE_KIND: WidthKind = { label: "Width", preview: "stroke", presets: STR
 const FONT_KIND: WidthKind = { label: "Text size", preview: "text", presets: FONT_SIZES, fallback: DEFAULT_FONT_SIZE };
 const STEP_KIND: WidthKind = { label: "Badge size", preview: "step", presets: STEP_RADII, fallback: DEFAULT_STEP_RADIUS };
 const STAMP_KIND: WidthKind = { label: "Stamp size", preview: "stamp", presets: STAMP_SIZES, fallback: DEFAULT_STAMP_SIZE };
+
+const STRENGTH_KIND: WidthKind = { label: "Strength", preview: "strength", presets: BLUR_STRENGTHS, fallback: DEFAULT_PIXEL_SIZE };
 
 export function widthKind(tool: Tool | ShapeType): WidthKind | null {
   switch (tool) {
@@ -266,6 +275,8 @@ export function widthKind(tool: Tool | ShapeType): WidthKind | null {
       return STEP_KIND;
     case "stamp":
       return STAMP_KIND;
+    case "blur":
+      return STRENGTH_KIND;
     default:
       return null;
   }

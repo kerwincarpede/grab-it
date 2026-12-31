@@ -42,6 +42,7 @@ export const SOURCES: { source: RecordingSource; label: string; icon: ReactNode;
 export interface RecordingOptions {
   recording: RecordingSettings | null;
   microphones: Microphone[];
+  microphoneNote: string | null;
   cameras: Camera[];
   refreshingCameras: boolean;
   refreshCameras: () => void;
@@ -53,6 +54,7 @@ export interface RecordingOptions {
 export function useRecordingOptions(enabled: boolean, preload = false): RecordingOptions {
   const [recording, setLocal] = useState<RecordingSettings | null>(null);
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
+  const [microphoneNote, setMicrophoneNote] = useState<string | null>(null);
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [refreshingCameras, setRefreshingCameras] = useState(false);
   const [system, setSystem] = useState(false);
@@ -79,7 +81,9 @@ export function useRecordingOptions(enabled: boolean, preload = false): Recordin
     let cancelled = false;
     listMicrophones()
       .then((listed) => {
-        if (!cancelled) setMicrophones(listed);
+        if (cancelled) return;
+        setMicrophones(listed.microphones);
+        setMicrophoneNote(listed.note ?? null);
       })
       .catch(() => {
       });
@@ -123,5 +127,5 @@ export function useRecordingOptions(enabled: boolean, preload = false): Recordin
       .finally(() => setRefreshingCameras(false));
   }
 
-  return { recording, microphones, cameras, refreshingCameras, refreshCameras, system, error, save };
+  return { recording, microphones, microphoneNote, cameras, refreshingCameras, refreshCameras, system, error, save };
 }

@@ -13,4 +13,5 @@ Drag a box around what matters. Everything **outside** it is dimmed, so the eye 
 
 - Add as many spotlights as you like: everything outside all of them is dimmed, and where they overlap the shade never doubles up.
 - Only the screenshot is dimmed. Arrows, text and badges stay bright, even outside the spotlight.
-- Spotlight has no colour or width. Move and resize it like any shape.
+- Spotlight has no colour or width.
+- What's inside a spotlight stays free to click and draw on. To move a spotlight, drag its edge, or pick **Select** and click its edge, then drag it from anywhere inside.

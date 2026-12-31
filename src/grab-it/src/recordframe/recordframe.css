@@ -32,6 +32,10 @@
   border-radius: calc(var(--rf-radius) + 1px);
 }
 
+.recordframe[data-solid="true"] .recordframe-edge {
+  border-style: solid;
+}
+
 .recordframe-corner {
   position: absolute;
   box-sizing: border-box;

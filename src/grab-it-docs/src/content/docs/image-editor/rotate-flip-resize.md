@@ -7,7 +7,7 @@ sidebar:
 
 ## Rotate and flip
 
-The top bar's turn and flip buttons:
+The turn and flip buttons are under **More** (**⋯**) in the top bar, or in the bar itself when the window is wide enough:
 
 | Button | Key | What it does |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ Each turn or flip is one step you can undo. The flip buttons stay highlighted wh
 
 ## Resize
 
-**Resize** changes the size of what you copy and export. Click it and set:
+**Resize**, beside them, changes the size of what you copy and export. Click it and set:
 
 - a **Width** or **Height** in pixels: the other follows, since the aspect ratio stays locked,
 - a **Percent**, from 10% to 400%,

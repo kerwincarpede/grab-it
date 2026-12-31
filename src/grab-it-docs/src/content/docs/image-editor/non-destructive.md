@@ -19,6 +19,8 @@ To pick up where you left off, open the capture again from the [Library](/grab-i
 
 `Ctrl/⌘ + Z` undoes, and `Ctrl/⌘ + Shift + Z` or `Ctrl/⌘ + Y` redoes, up to 200 steps back. The top bar has **Undo** and **Redo** buttons too. Each drawing, move, style change, crop, cut, turn, backdrop change and resize is one step.
 
+Undo everything in a capture you've just started on, and it counts as unedited again.
+
 ## What stays unchanged
 
 - **The screenshot file** itself, and the copy that went to your clipboard when you took it.

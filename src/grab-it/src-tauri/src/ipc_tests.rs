@@ -261,7 +261,16 @@ fn get_settings_returns_the_settings_shape() {
     assert_eq!(
         keys(&settings["hotkeys"]),
         [
-            "allInOne", "colour", "library", "region", "screen", "scroll", "steps", "text",
+            "allInOne",
+            "colour",
+            "library",
+            "recordPause",
+            "recordStop",
+            "region",
+            "screen",
+            "scroll",
+            "steps",
+            "text",
             "window",
         ]
     );

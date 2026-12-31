@@ -1,8 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { emit } from "@tauri-apps/api/event";
 import { mockCommands } from "../test/mockCommands";
 import { describe, expect, it, vi } from "vitest";
 import StepsBar from "./StepsBar";
+import { STEPS_TAKEN_EVENT } from "./api";
 
 function backend(fail = false) {
   return mockCommands(
@@ -25,6 +27,17 @@ describe("StepsBar", () => {
     expect(stop).toBeDisabled();
     await userEvent.click(stop);
     expect(calls.filter((call) => call.cmd === "steps_bar_stop")).toHaveLength(1);
+  });
+
+  it("counts the steps as they are taken", async () => {
+    mockCommands({ steps_bar_taken: () => 1 }, { shouldMockEvents: true, otherwise: () => null });
+    render(<StepsBar />);
+    expect(screen.getByRole("status")).toHaveTextContent("0 steps");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("1 step"));
+    await act(() => emit(STEPS_TAKEN_EVENT, 3));
+    expect(screen.getByRole("status")).toHaveTextContent("3 steps");
+    await act(() => emit(STEPS_TAKEN_EVENT, 2));
+    expect(screen.getByRole("status")).toHaveTextContent("3 steps");
   });
 
   it("can be pressed again when stopping failed", async () => {

@@ -33,9 +33,12 @@ export function onQuickChanged(handler: (shown: QuickShown) => void): Promise<Un
   return listen<QuickShown>(QUICK_CHANGED_EVENT, (event) => handler(event.payload));
 }
 
+export const UNDO_SECONDS = 6;
+
 export function dismissAfter(item: QuickItem, seconds = 8): number | null {
   if (item.kind === "working") return null;
   if (item.kind === "text" && item.tidy?.state === "working") return null;
+  if (item.kind === "deleted") return UNDO_SECONDS * 1000;
   if (seconds <= 0) return null;
   if (item.kind === "error") return Math.max(seconds, 10) * 1000;
   if (item.kind === "recorded") return Math.max(seconds, 12) * 1000;

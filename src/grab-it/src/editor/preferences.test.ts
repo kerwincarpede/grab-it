@@ -34,10 +34,10 @@ describe("editor preferences", () => {
         color: "red",
         highlighterColor: "yellow",
         tool: "lasso",
-        widths: { arrow: 6, blur: 12, lasso: 3, line: 0, rect: 9999, ellipse: Number.NaN },
+        widths: { arrow: 6, blur: 24, spotlight: 5, lasso: 3, line: 0, rect: 9999, ellipse: Number.NaN },
         blurMode: "swirl",
       }),
-    ).toEqual({ ...DEFAULT_CHOICES, widths: { arrow: 6 } });
+    ).toEqual({ ...DEFAULT_CHOICES, widths: { arrow: 6, blur: 24 } });
   });
 
   it("remembers an Outline or Shadow text style, with Pill winning over it", () => {

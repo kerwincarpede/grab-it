@@ -21,6 +21,7 @@ pub struct InputEvent {
 pub enum InputKind {
     Click,
     Keys(String),
+    Typed { character: char, label: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +210,31 @@ impl KeyStyle {
         parts.push(name);
         Some(parts.join(" "))
     }
+
+    fn typed(self, held: &Held, key: Key, legend: Option<Legend>) -> Option<char> {
+        let shortcut = [
+            Modifier::Meta,
+            Modifier::Control,
+            Modifier::Alt,
+            Modifier::AltGr,
+        ];
+        if shortcut.into_iter().any(|modifier| held.is_down(modifier)) {
+            return None;
+        }
+        if key == Key::Space {
+            return Some(' ');
+        }
+        let name = legend.and_then(printed);
+        let mut name = match &name {
+            Some(printed) => printed.as_str(),
+            None => self.key_name(key)?,
+        }
+        .chars();
+        let character = name.next().filter(|_| name.next().is_none())?;
+        let writes = character.is_alphanumeric() || character.is_ascii_punctuation();
+        let known = character.is_alphabetic() || !held.is_down(Modifier::Shift);
+        (writes && known).then_some(character)
+    }
 }
 
 fn printed(legend: Legend) -> Option<String> {
@@ -312,10 +338,15 @@ impl Collector {
             }
             EventType::KeyRelease(key) if modifier(key).is_some() => self.held.release(key),
             EventType::KeyPress(key) if self.keys && !secure_input => {
-                if let Some(label) = self.style.label(&self.held, key, (self.legend)(key)) {
+                let legend = (self.legend)(key);
+                if let Some(label) = self.style.label(&self.held, key, legend) {
+                    let kind = match self.style.typed(&self.held, key, legend) {
+                        Some(character) => InputKind::Typed { character, label },
+                        None => InputKind::Keys(label),
+                    };
                     self.events.push(InputEvent {
                         at,
-                        kind: InputKind::Keys(label),
+                        kind,
                         position: None,
                     });
                 }
@@ -453,7 +484,7 @@ mod tests {
             .take()
             .into_iter()
             .filter_map(|event| match event.kind {
-                InputKind::Keys(label) => Some(label),
+                InputKind::Keys(label) | InputKind::Typed { label, .. } => Some(label),
                 InputKind::Click => None,
             })
             .collect()
@@ -632,12 +663,50 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                InputKind::Keys("H".into()),
-                InputKind::Keys("I".into()),
+                InputKind::Typed {
+                    character: 'H',
+                    label: "H".into(),
+                },
+                InputKind::Typed {
+                    character: 'I',
+                    label: "I".into(),
+                },
                 InputKind::Click,
-                InputKind::Keys("⇧ W".into()),
+                InputKind::Typed {
+                    character: 'W',
+                    label: "⇧ W".into(),
+                },
             ]
         );
+    }
+
+    #[test]
+    fn only_plain_typing_can_be_joined_into_words() {
+        let mut collector = Collector::new(false, true, KeyStyle::Mac, us);
+        for keys in [
+            &[Key::KeyH][..],
+            &[Key::ShiftLeft, Key::KeyI],
+            &[Key::Space],
+            &[Key::Num4],
+            &[Key::ShiftLeft, Key::Num4],
+            &[Key::ControlLeft, Key::KeyC],
+            &[Key::MetaLeft, Key::KeyV],
+            &[Key::Return],
+            &[Key::LeftArrow],
+            &[Key::F5],
+        ] {
+            press(&mut collector, keys, false);
+        }
+        let typed: Vec<_> = collector
+            .take()
+            .into_iter()
+            .map(|event| match event.kind {
+                InputKind::Typed { character, .. } => Some(character),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed[..4], [Some('H'), Some('I'), Some(' '), Some('4')]);
+        assert_eq!(typed[4..], [None; 6]);
     }
 
     #[test]

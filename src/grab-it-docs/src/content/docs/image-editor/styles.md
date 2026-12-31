@@ -5,13 +5,13 @@ sidebar:
   order: 2
 ---
 
-The left of the top bar shows the style for the tool you're using. Change it with nothing selected and it applies to what you draw next; change it with a shape selected and that shape changes too. Editing an existing [highlight](/grab-it/image-editor/highlighter/) with **Select** changes only that highlight, leaving your highlighter defaults alone.
+The left of the top bar shows the style for the tool you're using. In a narrow window, the colours fold into one button, and so do longer options. Change it with nothing selected and it applies to what you draw next; change it with a shape selected and that shape changes too. Editing an existing [highlight](/grab-it/image-editor/highlighter/) with **Select** changes only that highlight, leaving your highlighter defaults alone.
 
 ## Colour
 
 Seven swatches, in order: red, orange, green, blue, purple, black and white. Press `1` to `7` to pick one from the keyboard. After them come your favourites, then **+**, the colour picker and the eyedropper.
 
-The [Highlighter](/grab-it/image-editor/highlighter/) keeps its own colour, separate from the other drawing tools, falling back to your drawing colour until you pick one with it.
+The [Highlighter](/grab-it/image-editor/highlighter/) keeps its own colour, separate from the other drawing tools. It starts out yellow.
 
 - **Favourites:** pick any colour, then click **+** to keep it as a swatch after the seven. You can keep up to 8, in every capture. Right-click a favourite to remove it. **+** does nothing for one of the seven or a colour you've already saved. `1` to `7` always pick the seven.
 - **Colour picker:** the round swatch after **+** opens a picker for any other colour.
@@ -32,6 +32,7 @@ The button after the colours sets how big the tool draws. Click it for a preview
 | Text, Callout | **Text size** | 12, 16, 20, 24, 30, 36, 48, 64, 96 | 30 |
 | Step | **Badge size** | 10, 12, 14, 16, 20, 24, 30, 36, 48 | 20 |
 | Stamp | **Stamp size** | 24, 32, 40, 48, 64, 80, 96, 128, 160 | 48 |
+| Blur | **Strength** | 8, 12, 16, 24, 32, 48, 64, 96, 128, 192 | 12, or more for larger text |
 
 **Each tool keeps its own size.** A thick highlighter doesn't make your arrows thick. The [highlighter](/grab-it/image-editor/highlighter/) draws wider than its width so it covers a line of text, and adds your chosen width to highlights fitted to text.
 
@@ -44,7 +45,7 @@ Some tools have one more option in the top bar:
 | Rectangle, Ellipse | **Fill** | Fills the shape with its colour, see-through |
 | Text | **Plain**, **Pill**, **Outline**, **Shadow** | How the text is drawn; see [Text styles](/grab-it/image-editor/text/#text-styles) |
 | Callout | **Text background** | Fills the bubble with its colour instead of white |
-| Blur | **Pixelate** / **Smooth** | Blocks of colour, or a soft blur |
+| Blur | **Pixelate**, **Smooth**, **Solid** | Blocks of colour, a soft blur, or a plain cover |
 | Stamp | The stamp button | Which stamp to drop: an icon, a pointer, a key or an emoji |
 | Crop | **Free**, **Original**, **16:9**, **4:3**, **1:1**, **9:16** | The crop's shape |
 

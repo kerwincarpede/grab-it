@@ -74,13 +74,14 @@ export const commands = {
 	recordBarReset: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_bar_reset", undefined, options),
 	recordBarRemember: (centre: CssPoint, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_bar_remember", { centre }, options),
 	stepsBarStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("steps_bar_stop", undefined, options),
+	stepsBarTaken: (options?: InvokeOptions) => __TAURI_INVOKE<number>("steps_bar_taken", undefined, options),
 	timerBarCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_cancel", undefined, options),
 	timerBarStartNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_start_now", undefined, options),
 	knownCameras: (options?: InvokeOptions) => __TAURI_INVOKE<Camera[]>("known_cameras", undefined, options),
 	rememberCameras: (cameras: Camera[], options?: InvokeOptions) => __TAURI_INVOKE<null>("remember_cameras", { cameras }, options),
 	ffmpegStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FfmpegStatus_Serialize>("ffmpeg_status", undefined, options),
 	ffmpegRetry: (options?: InvokeOptions) => __TAURI_INVOKE<FfmpegStatus_Serialize>("ffmpeg_retry", undefined, options),
-	recordingMicrophones: (options?: InvokeOptions) => __TAURI_INVOKE<MicrophoneInfo[]>("recording_microphones", undefined, options),
+	recordingMicrophones: (options?: InvokeOptions) => __TAURI_INVOKE<MicrophoneListing_Serialize>("recording_microphones", undefined, options),
 	recordingSystemAudio: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("recording_system_audio", undefined, options),
 	setupLevelStart: (microphone: string | null, owner: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("setup_level_start", { microphone, owner }, options),
 	setupLevelStop: (owner: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("setup_level_stop", { owner }, options),
@@ -442,6 +443,7 @@ export type EditorPreferences_Deserialize = {
 	showPointer?: boolean | null,
 	backdropPresets?: BackdropPreset[],
 	favoriteColors?: string[],
+	windowSize?: [number, number] | null,
 };
 
 export type EditorPreferences_Serialize = {
@@ -459,6 +461,7 @@ export type EditorPreferences_Serialize = {
 	showPointer?: boolean,
 	backdropPresets?: BackdropPreset[],
 	favoriteColors?: string[],
+	windowSize?: [number, number],
 };
 
 export type EditorStepped = "moved" | "focused" | "stayed";
@@ -548,6 +551,8 @@ export type Hotkeys_Deserialize = {
 	library: string,
 	steps?: string,
 	scroll?: string,
+	recordPause?: string,
+	recordStop?: string,
 };
 
 export type Hotkeys_Serialize = {
@@ -560,6 +565,8 @@ export type Hotkeys_Serialize = {
 	library: string,
 	steps: string,
 	scroll: string,
+	recordPause: string,
+	recordStop: string,
 };
 
 export type HubActivity = {
@@ -605,6 +612,18 @@ export type MicrophoneInfo = {
 	id: string,
 	name: string,
 	isDefault: boolean,
+};
+
+export type MicrophoneListing = MicrophoneListing_Serialize | MicrophoneListing_Deserialize;
+
+export type MicrophoneListing_Deserialize = {
+	microphones: MicrophoneInfo[],
+	note?: string | null,
+};
+
+export type MicrophoneListing_Serialize = {
+	microphones: MicrophoneInfo[],
+	note: string | null,
 };
 
 export type MutedInput = "microphone" | "system";
@@ -766,13 +785,13 @@ export type Preferences_Serialize = {
 	toolbarTick: boolean,
 };
 
-export type QuickAction = "copy" | "edit" | "pin" | "reveal" | "open" | "delete" | "close" | "copyOriginal" | "copyText" | "openLink";
+export type QuickAction = "copy" | "edit" | "pin" | "reveal" | "open" | "delete" | "undo" | "close" | "copyOriginal" | "copyText" | "openLink";
 
 export type QuickItem = QuickItem_Serialize | QuickItem_Deserialize;
 
-export type QuickItem_Deserialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string | null; tidy?: TextTidy_Deserialize | null } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string | null };
+export type QuickItem_Deserialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string | null; tidy?: TextTidy_Deserialize | null } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "deleted"; fileName: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string | null };
 
-export type QuickItem_Serialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string; tidy?: TextTidy_Serialize } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string };
+export type QuickItem_Serialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string; tidy?: TextTidy_Serialize } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "deleted"; fileName: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string };
 
 export type RecordingAudio = "none" | "microphone" | "system" | "both";
 
@@ -883,6 +902,7 @@ export type RecordingSettings = RecordingSettings_Serialize | RecordingSettings_
 export type RecordingSettings_Deserialize = {
 	format?: RecordingFormat,
 	quality?: RecordingQuality,
+	size?: RecordingSize,
 	fps?: number,
 	showCursor?: boolean,
 	showClicks?: boolean,
@@ -904,6 +924,7 @@ export type RecordingSettings_Deserialize = {
 export type RecordingSettings_Serialize = {
 	format: RecordingFormat,
 	quality: RecordingQuality,
+	size: RecordingSize,
 	fps: number,
 	showCursor: boolean,
 	showClicks: boolean,
@@ -921,6 +942,8 @@ export type RecordingSettings_Serialize = {
 	countdown: number,
 	source: RecordingSource,
 };
+
+export type RecordingSize = "standard" | "full";
 
 export type RecordingSource = "region" | "window" | "screen";
 
@@ -1375,13 +1398,14 @@ export type MockCommandHandlers = {
     recordBarReset: () => void | Promise<void>,
     recordBarRemember: (args: { centre: CssPoint }) => null | Promise<null>,
     stepsBarStop: () => void | Promise<void>,
+    stepsBarTaken: () => number | Promise<number>,
     timerBarCancel: () => void | Promise<void>,
     timerBarStartNow: () => void | Promise<void>,
     knownCameras: () => Camera[] | Promise<Camera[]>,
     rememberCameras: (args: { cameras: Camera[] }) => null | Promise<null>,
     ffmpegStatus: () => FfmpegStatus_Serialize | Promise<FfmpegStatus_Serialize>,
     ffmpegRetry: () => FfmpegStatus_Serialize | Promise<FfmpegStatus_Serialize>,
-    recordingMicrophones: () => MicrophoneInfo[] | Promise<MicrophoneInfo[]>,
+    recordingMicrophones: () => MicrophoneListing_Serialize | Promise<MicrophoneListing_Serialize>,
     recordingSystemAudio: () => boolean | Promise<boolean>,
     setupLevelStart: (args: { microphone: string | null; owner: string }) => null | Promise<null>,
     setupLevelStop: (args: { owner: string }) => void | Promise<void>,
@@ -1577,6 +1601,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "record_bar_reset": return mockCommandHandler(mockHandlers.recordBarReset, "record_bar_reset", args);
             case "record_bar_remember": return mockCommandHandler(mockHandlers.recordBarRemember, "record_bar_remember", args);
             case "steps_bar_stop": return mockCommandHandler(mockHandlers.stepsBarStop, "steps_bar_stop", args);
+            case "steps_bar_taken": return mockCommandHandler(mockHandlers.stepsBarTaken, "steps_bar_taken", args);
             case "timer_bar_cancel": return mockCommandHandler(mockHandlers.timerBarCancel, "timer_bar_cancel", args);
             case "timer_bar_start_now": return mockCommandHandler(mockHandlers.timerBarStartNow, "timer_bar_start_now", args);
             case "known_cameras": return mockCommandHandler(mockHandlers.knownCameras, "known_cameras", args);

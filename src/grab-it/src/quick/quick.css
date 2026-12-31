@@ -1,3 +1,8 @@
+:root:has(.quick),
+:root:has(.quick) body {
+  background: #101113;
+}
+
 .quick {
   --q-bg: #101113;
   --q-surface: #17181b;
@@ -49,17 +54,24 @@
   margin: 8px 8px 0;
 }
 
+.quick-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 26px;
+  margin: 8px 8px 0 10px;
+}
+
 .quick .quick-copy-text {
-  position: absolute;
-  bottom: 8px;
-  left: 8px;
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 5px;
-  padding: 3px 10px 3px 8px;
+  height: 24px;
+  padding: 0 9px 0 7px;
   font-size: 11.5px;
   font-weight: 600;
-  background: rgb(16 17 19 / 82%);
+  background: var(--q-fill);
   border: 1px solid var(--q-border);
   border-radius: 7px;
 }
@@ -70,7 +82,7 @@
 }
 
 .quick .quick-copy-text:hover:not(:disabled) {
-  background: var(--q-surface);
+  background: var(--q-fill-hover);
   border-color: var(--q-border-strong);
 }
 
@@ -104,32 +116,23 @@
 }
 
 .quick-size {
-  position: absolute;
-  right: 8px;
-  bottom: 8px;
-  padding: 1px 7px;
+  margin-left: auto;
+  overflow: hidden;
   color: var(--q-muted);
-  font-size: 11px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  background: rgb(16 17 19 / 82%);
-  border-radius: 6px;
+  white-space: nowrap;
 }
 
 .quick-badge {
-  position: absolute;
-  top: 8px;
-  left: 8px;
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
-  padding: 2px 9px 2px 6px;
+  margin-right: 2px;
   color: var(--q-success);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  background: rgb(16 17 19 / 82%);
-  border: 1px solid rgb(63 207 142 / 30%);
-  border-radius: 7px;
-  pointer-events: none;
 }
 
 .quick-badge svg {
@@ -159,14 +162,14 @@
   border-color: var(--q-border-strong);
 }
 
-.quick-capture .quick-close {
-  top: 14px;
-  right: 14px;
+.quick .quick-head .quick-close:not(:hover) {
+  background: transparent;
+  border-color: transparent;
 }
 
-.quick-recorded .quick-badge {
-  top: 14px;
-  left: 14px;
+.quick .quick-head .quick-close {
+  position: static;
+  flex: none;
 }
 
 .quick-play {
@@ -281,8 +284,43 @@
 .quick-message {
   flex-direction: row;
   align-items: center;
-  gap: 16px;
-  padding: 20px 44px 20px 20px;
+  gap: 14px;
+  padding: 14px 46px 14px 16px;
+}
+
+.quick-deleted {
+  flex-direction: row;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 46px 12px 16px;
+}
+
+.quick-deleted .quick-body {
+  flex: 1;
+}
+
+.quick-deleted .quick-detail span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.quick .quick-undo {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px 0 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--q-fill-hover);
+  border: 1px solid var(--q-border-strong);
+  border-radius: 7px;
+}
+
+.quick .quick-undo:hover:not(:disabled) {
+  background: rgb(255 255 255 / 14%);
 }
 
 .quick-text {
@@ -306,7 +344,7 @@
 }
 
 .quick-colour .quick-title {
-  font-size: 22px;
+  font-size: 18px;
 }
 
 .quick-detail {
@@ -331,8 +369,8 @@
 
 .quick-swatch {
   flex: none;
-  width: 88px;
-  height: 88px;
+  width: 64px;
+  height: 64px;
   border-radius: 10px;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
 }

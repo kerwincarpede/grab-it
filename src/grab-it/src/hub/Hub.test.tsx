@@ -81,8 +81,8 @@ describe("Hub", () => {
       ["Screen", "screen"],
       ["Record", "record"],
       ["Scrolling capture", "scroll"],
-      ["Grab text", "text"],
-      ["Pick colour", "colour"],
+      ["Capture text", "text"],
+      ["Pick a colour", "colour"],
       ["Step capture", "steps"],
       ["Repeat last region", "repeat"],
     ];

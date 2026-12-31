@@ -324,11 +324,11 @@ export function ChooserToolbar({
   const hasTargets = mode === "capture" || mode === "record";
   const pickedTarget = recording ? source : hasTargets ? tool : null;
 
-  function modeButton({ mode: each, label, icon, hotkey, use }: ModeInfo) {
+  function modeButton({ mode: each, label, title, icon, hotkey, use }: ModeInfo) {
     const key = each === "capture" ? 1 : TOOLS.findIndex((info) => info.tool === each) + 1;
     const picked = each === mode;
     const tip = {
-      name: label,
+      name: title ?? label,
       keyLabel: each === "capture" ? "1–3" : String(key),
       global: hotkey ? globals[hotkey] : undefined,
       use: each === "record" && recording ? `${use} Press ${key} again for screenshots.` : use,
@@ -390,7 +390,7 @@ export function ChooserToolbar({
 
   const timerButton =
     showTimer && !recording ? (
-      <Tipped tip={{ name: "Timer", keyLabel: String(TIMER_KEY), use: "Waits off, 3, 5 or 10 s before capturing." }}>
+      <Tipped tip={{ name: "Timer", keyLabel: String(TIMER_KEY), use: "Waits 3, 5 or 10 s, then captures. Press again to change it." }}>
         {(describedBy) => (
           <button
             type="button"

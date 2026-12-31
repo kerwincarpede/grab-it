@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -453,11 +453,16 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static TAKEN: AtomicU32 = AtomicU32::new(0);
 static GUIDE_WRITE: Mutex<()> = Mutex::new(());
 static OPEN_GUIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn is_running() -> bool {
     lock(&SESSION).is_some()
+}
+
+pub fn taken() -> u32 {
+    TAKEN.load(Ordering::SeqCst)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,6 +514,7 @@ fn begin(app: &AppHandle) {
         return actions::report_failure(app, &err);
     }
     tray::reset_hover();
+    TAKEN.store(0, Ordering::SeqCst);
     let stop = Arc::new(AtomicBool::new(false));
     let stopped_by_click = Arc::new(AtomicBool::new(false));
     let thread = {
@@ -713,7 +719,11 @@ fn run(
                         let _ = jobs.send(job);
                     }
                     Ok(_) => {}
-                    Err(err) => eprintln!("Grab-it: could not save a step: {err}"),
+                    Err(err) => {
+                        eprintln!("Grab-it: could not save a step: {err}");
+                        let steps = TAKEN.fetch_sub(1, Ordering::SeqCst) - 1;
+                        crate::steps_bar::taken(&app, steps);
+                    }
                 }
             }
         })
@@ -744,6 +754,8 @@ fn run(
             match grab(position, event.at, last.as_ref()) {
                 Ok(Some((step, grabbed))) => {
                     last = Some(step);
+                    let steps = TAKEN.fetch_add(1, Ordering::SeqCst) + 1;
+                    crate::steps_bar::taken(app, steps);
                     held.push_back(Held {
                         at: event.at,
                         shell: grabbed.shell,

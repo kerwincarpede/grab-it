@@ -43,7 +43,7 @@ fn frame(c: &mut Criterion) {
                 BatchSize::LargeInput,
             );
         });
-        let mut converter = FrameConverter::new(size, video_size(size), PixelFormat::Yuv420p);
+        let mut converter = FrameConverter::new(size, video_size(size, 1920), PixelFormat::Yuv420p);
         let mut out = Vec::new();
         group.bench_function(format!("{name} yuv420p convert (after)"), |b| {
             b.iter(|| {
@@ -78,7 +78,7 @@ fn pipe(c: &mut Criterion) {
     group.throughput(Throughput::Elements(PIPE_FRAMES as u64));
     for (name, size) in SIZES {
         let source = screen_bgra(size);
-        let output_size = video_size(size);
+        let output_size = video_size(size, 1920);
         group.bench_function(format!("{name} rgba (before)"), |b| {
             let spec = VideoSpec {
                 input: size,

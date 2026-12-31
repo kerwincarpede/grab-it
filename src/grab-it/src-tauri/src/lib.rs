@@ -10,6 +10,7 @@ mod cli;
 mod clipboard_sound;
 mod codes;
 mod commands;
+mod compositor;
 mod control;
 mod editor;
 mod editor_size;
@@ -22,6 +23,7 @@ mod frame_overlays;
 mod frames;
 #[cfg(target_os = "windows")]
 mod freeze;
+mod gif_writer;
 mod guide_export;
 mod hotkeys;
 mod hub;
@@ -42,6 +44,7 @@ mod panel;
 mod permissions;
 mod pin;
 mod pixel_format;
+mod pixel_rows;
 mod pointer;
 #[cfg(target_os = "linux")]
 mod portal;
@@ -75,6 +78,10 @@ mod update;
 mod waveform;
 mod webcam;
 mod windows;
+#[cfg(target_os = "linux")]
+mod x11_focus;
+#[cfg(target_os = "linux")]
+mod x11_hotkeys;
 #[cfg(target_os = "linux")]
 mod x11_shm;
 #[cfg(target_os = "linux")]
@@ -267,9 +274,8 @@ pub fn run() {
             app.manage(library::open_for_app(&data_dir));
 
             let handle = app.handle();
-            if uses_hotkey_plugin() {
-                handle.plugin(hotkeys::plugin())?;
-            }
+            #[cfg(not(target_os = "linux"))]
+            handle.plugin(hotkeys::plugin())?;
             hotkeys::start(handle, &hotkeys);
             autostart::repair(handle);
             ocr::start(handle, ocr::models_dir(&app.path().resource_dir()?));
@@ -307,21 +313,18 @@ pub fn run() {
         eprintln!("Grab-it: could not return to {}: {err}", dir.display());
     }
 
-    app.run(|app, event| {
-        #[cfg(not(target_os = "macos"))]
-        let _ = app;
-        match event {
-            RunEvent::ExitRequested {
-                code: None, api, ..
-            } => api.prevent_exit(),
-            #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => {
-                if let Err(err) = windows::reopen(app) {
-                    eprintln!("Grab-it: {err}");
-                }
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
+        RunEvent::Exit => quick::settle_deletion(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            if let Err(err) = windows::reopen(app) {
+                eprintln!("Grab-it: {err}");
             }
-            _ => {}
         }
+        _ => {}
     });
 }
 
@@ -459,6 +462,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             record_bar::record_bar_reset,
             record_bar::record_bar_remember,
             steps_bar::steps_bar_stop,
+            steps_bar::steps_bar_taken,
             timer_bar::timer_bar_cancel,
             timer_bar::timer_bar_start_now,
             webcam::known_cameras,
@@ -613,17 +617,6 @@ fn permissions_need_welcome(app: &AppHandle) -> bool {
     {
         let _ = app;
         false
-    }
-}
-
-fn uses_hotkey_plugin() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        !portal::is_wayland()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        true
     }
 }
 

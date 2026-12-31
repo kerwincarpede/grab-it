@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-In the [image editor](/grab-it/image-editor/), **Annotate with AI** marks up a capture the way you describe it. Type something like *Box the provider controls, point an arrow at Test connection and label it*, then press **Suggest** (or ⌘/Ctrl+Enter).
+In the [image editor](/grab-it/image-editor/), **Annotate with AI**, under **More** (**⋯**) in the top bar, marks up a capture the way you describe it. Type something like *Box the provider controls, point an arrow at Test connection and label it*, then press **Suggest** (or ⌘/Ctrl+Enter). It shows only while AI is turned on in **Settings → AI integration**.
 
 ## Preview, then apply
 

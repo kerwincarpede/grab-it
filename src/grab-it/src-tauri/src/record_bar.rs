@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     path::PathBuf,
     sync::{
@@ -22,9 +22,12 @@ use crate::{capture::Rect, record::BarStatus, screen::MonitorInfo};
 pub const LABEL: &str = "record-bar";
 pub const RECORD_BAR_EVENT: &str = "record-bar-status";
 const MEMORY_FILE: &str = "record-bar.json";
-const INITIAL_SIZE: (f64, f64) = (300.0, 70.0);
+const INITIAL_SIZE: (f64, f64) = (432.0, 70.0);
+const INITIAL_SOLID_SIZE: (f64, f64) = (412.0, 50.0);
+const SOLID: tauri::webview::Color = tauri::webview::Color(16, 17, 19, 255);
 const GAP: f64 = 12.0;
 const OWN_MOVE: Duration = Duration::from_millis(300);
+const PLACES_KEPT: usize = 8;
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,8 +345,58 @@ pub fn clear_of(
                 && moved.bottom() <= work.bottom()
                 && !moved.overlaps(&recorded)
         })
-        .min_by_key(|&(x, y)| (x - position.0).abs() + (y - position.1).abs())
+        .min_by_key(|&(x, y)| {
+            let beside = y == position.1;
+            (beside, (x - position.0).abs() + (y - position.1).abs())
+        })
         .unwrap_or(position)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Home {
+    display: Display,
+    spot: Option<Spot>,
+    recorded: Option<Area>,
+}
+
+impl Home {
+    fn place(&self, size: (u32, u32)) -> (i32, i32) {
+        let position = position_at(self.spot, size, &self.display);
+        match self.recorded {
+            Some(recorded) => clear_of(
+                position,
+                size,
+                recorded,
+                self.display.work,
+                self.display.scale,
+            ),
+            None => position,
+        }
+    }
+}
+
+fn opens_up(pill: Area, extra: u32, recorded: Option<Area>, work: Area) -> bool {
+    let below = Area {
+        y: pill.bottom(),
+        height: extra,
+        ..pill
+    };
+    let above = Area {
+        y: pill.y - extra as i32,
+        ..below
+    };
+    let free = |side: Area| {
+        side.y >= work.y
+            && side.bottom() <= work.bottom()
+            && recorded.is_none_or(|recorded| !side.overlaps(&recorded))
+    };
+    let prefers_up = pill.centre().1 > work.centre().1;
+    let (first, second) = if prefers_up {
+        (above, below)
+    } else {
+        (below, above)
+    };
+    prefers_up != (free(second) && !free(first))
 }
 
 #[derive(Debug, Default)]
@@ -352,6 +405,28 @@ struct Layout {
     menu: Option<u32>,
     up: bool,
     placed_at: Option<Instant>,
+    placed: VecDeque<(i32, i32)>,
+    home: Option<Home>,
+    dragged: bool,
+}
+
+impl Layout {
+    fn note_place(&mut self, position: (i32, i32), now: Instant) {
+        self.placed_at = Some(now);
+        self.placed.push_back(position);
+        if self.placed.len() > PLACES_KEPT {
+            self.placed.pop_front();
+        }
+    }
+
+    fn placed_itself(&self, (x, y): (i32, i32), now: Instant) -> bool {
+        self.placed_at
+            .is_some_and(|at| now.saturating_duration_since(at) < OWN_MOVE)
+            || self
+                .placed
+                .iter()
+                .any(|&(left, top)| (left - x).abs() <= 1 && (top - y).abs() <= 1)
+    }
 }
 
 #[derive(Default)]
@@ -459,9 +534,14 @@ fn pill_size(app: &AppHandle, display: &Display) -> (u32, u32) {
         .pill
         .unwrap_or_else(|| {
             let scale = valid_scale(display.scale);
+            let (width, height) = if crate::compositor::is_running() {
+                INITIAL_SIZE
+            } else {
+                INITIAL_SOLID_SIZE
+            };
             (
-                (INITIAL_SIZE.0 * scale).round() as u32,
-                (INITIAL_SIZE.1 * scale).round() as u32,
+                (width * scale).round() as u32,
+                (height * scale).round() as u32,
             )
         })
 }
@@ -473,7 +553,7 @@ fn place(
     size: (u32, u32),
     scale: f64,
 ) {
-    lock(&app.state::<RecordBarState>().layout).placed_at = Some(Instant::now());
+    lock(&app.state::<RecordBarState>().layout).note_place(position, Instant::now());
     let position = PhysicalPosition::new(position.0, position.1);
     let size = PhysicalSize::new(size.0, size.1);
     let _ = crate::overlay::place_window(window, position, size, scale);
@@ -506,28 +586,45 @@ pub fn show(
         eprintln!("Grab-it: no display to show the recording toolbar on");
         return;
     };
-    let size = pill_size(app, display);
-    let mut position = position_at(memory.spots.get(&display.key).copied(), size, display);
-    if !cfg!(any(target_os = "macos", target_os = "windows"))
-        && display.key == recorded_key
-        && let Some(recorded) = recorded
-    {
+    let is_recorded =
+        !cfg!(any(target_os = "macos", target_os = "windows")) && display.key == recorded_key;
+    let area = recorded.filter(|_| is_recorded).map(|recorded| {
         let (origin, area) = crate::webcam::screen_area(
             rect,
             image_size,
             (recorded.position().x, recorded.position().y),
             (recorded.size().width, recorded.size().height),
         );
-        let area = Area {
+        Area {
             x: origin.0,
             y: origin.1,
             width: area.0,
             height: area.1,
-        };
-        position = clear_of(position, size, area, display.work, display.scale);
+        }
+    });
+    let home = Home {
+        display: display.clone(),
+        spot: memory.spots.get(&display.key).copied(),
+        recorded: area,
+    };
+    let size = pill_size(app, display);
+    let position = home.place(size);
+    {
+        let state = app.state::<RecordBarState>();
+        let mut layout = lock(&state.layout);
+        layout.home = Some(home);
+        layout.dragged = false;
     }
     if let Err(err) = create(app, display, position, size) {
         eprintln!("Grab-it: could not show the recording toolbar: {err}");
+    }
+}
+
+fn page_url(see_through: bool) -> &'static str {
+    if see_through {
+        "index.html#/recordbar"
+    } else {
+        "index.html#/recordbar?solid=1"
     }
 }
 
@@ -538,24 +635,30 @@ fn create(
     size: (u32, u32),
 ) -> tauri::Result<()> {
     let scale = valid_scale(display.scale);
-    let window =
-        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#/recordbar".into()))
-            .e2e_browser_args()
-            .title("Grab-it recording")
-            .inner_size(f64::from(size.0) / scale, f64::from(size.1) / scale)
-            .decorations(false)
-            .transparent(true)
-            .resizable(cfg!(target_os = "linux"))
-            .min_inner_size(1.0, 1.0)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .visible_on_all_workspaces(true)
-            .content_protected(true)
-            .focused(false)
-            .accept_first_mouse(true)
-            .shadow(false)
-            .visible(false)
-            .build()?;
+    let see_through = crate::compositor::is_running();
+    let url = page_url(see_through);
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()));
+    let builder = if see_through {
+        builder.transparent(true)
+    } else {
+        builder.background_color(SOLID)
+    };
+    let window = builder
+        .e2e_browser_args()
+        .title("Grab-it recording")
+        .inner_size(f64::from(size.0) / scale, f64::from(size.1) / scale)
+        .decorations(false)
+        .resizable(cfg!(target_os = "linux"))
+        .min_inner_size(1.0, 1.0)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible_on_all_workspaces(true)
+        .content_protected(true)
+        .focused(false)
+        .accept_first_mouse(true)
+        .shadow(false)
+        .visible(false)
+        .build()?;
     place(app, &window, position, size, scale);
     let handle = app.clone();
     window.on_window_event(move |event| {
@@ -569,11 +672,11 @@ fn create(
 fn moved(app: &AppHandle, position: PhysicalPosition<i32>) {
     let state = app.state::<RecordBarState>();
     let size = {
-        let layout = lock(&state.layout);
-        let own = layout.placed_at.is_some_and(|at| at.elapsed() < OWN_MOVE);
-        if own || layout.menu.is_some() {
+        let mut layout = lock(&state.layout);
+        if layout.placed_itself((position.x, position.y), Instant::now()) || layout.menu.is_some() {
             return;
         }
+        layout.dragged = true;
         layout.pill
     };
     let generation = state.saves.fetch_add(1, Ordering::SeqCst) + 1;
@@ -628,10 +731,7 @@ pub fn close(app: &AppHandle) {
     {
         eprintln!("Grab-it: could not close the recording toolbar: {err}");
     }
-    let state = app.state::<RecordBarState>();
-    let mut layout = lock(&state.layout);
-    layout.menu = None;
-    layout.up = false;
+    *lock(&app.state::<RecordBarState>().layout) = Layout::default();
 }
 
 fn pill_area(app: &AppHandle, window: &WebviewWindow) -> Option<(Area, Display)> {
@@ -733,16 +833,32 @@ pub fn record_bar_fit(
         .get_webview_window(LABEL)
         .ok_or("the recording toolbar is not open")?;
     let (bar, display) = pill_area(&app, &window).ok_or("the recording toolbar is off screen")?;
+    let (home, dragged) = {
+        let state = app.state::<RecordBarState>();
+        let layout = lock(&state.layout);
+        (layout.home.clone(), layout.dragged)
+    };
+    let resting = home.as_ref().filter(|_| !dragged);
+    let display = resting.map_or(display, |home| home.display.clone());
     let scale = valid_scale(display.scale);
     let physical = |points: f64| (points.max(1.0) * scale).round() as u32;
     let pill = (physical(width), physical(height));
-    let anchored = if pill == (bar.width, bar.height) {
-        (bar.x, bar.y)
-    } else {
-        position_at(Some(spot_of(bar, &display)), pill, &display)
+    let anchored = match resting {
+        Some(home) => home.place(pill),
+        None if pill == (bar.width, bar.height) => (bar.x, bar.y),
+        None => position_at(Some(spot_of(bar, &display)), pill, &display),
     };
     let menu = menu.map(physical);
-    let up = menu.is_some() && bar.centre().1 > display.work.centre().1;
+    let placed = Area {
+        x: anchored.0,
+        y: anchored.1,
+        width: pill.0,
+        height: pill.1,
+    };
+    let recorded = home
+        .filter(|home| home.display.key == display.key)
+        .and_then(|home| home.recorded);
+    let up = menu.is_some_and(|menu| opens_up(placed, menu, recorded, display.work));
     {
         let state = app.state::<RecordBarState>();
         let mut layout = lock(&state.layout);
@@ -810,12 +926,24 @@ pub fn record_bar_reset(app: AppHandle) {
     let Some((bar, display)) = pill_area(&app, &window) else {
         return;
     };
-    let (menu, up) = {
+    let (menu, up, home) = {
         let state = app.state::<RecordBarState>();
-        let layout = lock(&state.layout);
-        (layout.menu, layout.up)
+        let mut layout = lock(&state.layout);
+        let recorded = layout
+            .home
+            .take()
+            .filter(|home| home.display.key == display.key)
+            .and_then(|home| home.recorded);
+        let home = Home {
+            display: display.clone(),
+            spot: None,
+            recorded,
+        };
+        layout.home = Some(home.clone());
+        layout.dragged = false;
+        (layout.menu, layout.up, home)
     };
-    let position = position_at(None, (bar.width, bar.height), &display);
+    let position = home.place((bar.width, bar.height));
     let size = window
         .outer_size()
         .map(|size| (size.width, size.height))
@@ -850,6 +978,69 @@ mod tests {
     fn opens_at_the_top_centre_without_a_saved_spot() {
         let built_in = display("eDP-1", WORK, 1.0);
         assert_eq!(position_at(None, (300, 60), &built_in), (810, 37));
+    }
+
+    #[test]
+    fn a_move_grab_it_made_is_never_taken_for_a_drag_however_late_it_is_reported() {
+        let start = Instant::now();
+        let late = start + Duration::from_secs(5);
+        let mut layout = Layout::default();
+        assert!(!layout.placed_itself((754, 12), start));
+        layout.note_place((754, 601), start);
+        layout.note_place((754, 12), start);
+        assert!(layout.placed_itself((300, 300), start + Duration::from_millis(100)));
+        assert!(layout.placed_itself((754, 601), late));
+        assert!(layout.placed_itself((754, 13), late));
+        assert!(!layout.placed_itself((700, 13), late));
+    }
+
+    #[test]
+    fn stays_centred_and_clear_of_the_area_whatever_its_size() {
+        let mut home = Home {
+            display: display("eDP-1", WORK, 1.0),
+            spot: None,
+            recorded: None,
+        };
+        for width in [70, 300, 470] {
+            let (x, _) = home.place((width, 70));
+            assert_eq!(x + width as i32 / 2, 960);
+        }
+        home.recorded = Some(Area {
+            x: 600,
+            y: 90,
+            width: 700,
+            height: 500,
+        });
+        assert_eq!(home.place((300, 50)), (810, 37));
+        assert_eq!(home.place((300, 70)), (810, 602));
+        assert_eq!(home.place((470, 70)), (725, 602));
+    }
+
+    #[test]
+    fn the_menu_opens_on_the_side_that_is_not_recorded() {
+        let pill = |y| Area {
+            x: 800,
+            y,
+            width: 300,
+            height: 60,
+        };
+        let recorded = Area {
+            x: 600,
+            y: 400,
+            width: 700,
+            height: 300,
+        };
+        assert!(!opens_up(pill(100), 200, None, WORK));
+        assert!(opens_up(pill(900), 170, None, WORK));
+        assert!(opens_up(pill(328), 200, Some(recorded), WORK));
+        assert!(!opens_up(pill(712), 200, Some(recorded), WORK));
+        assert!(!opens_up(pill(100), 400, Some(recorded), WORK));
+    }
+
+    #[test]
+    fn the_page_is_told_when_nothing_can_be_seen_through() {
+        assert_eq!(page_url(true), "index.html#/recordbar");
+        assert_eq!(page_url(false), "index.html#/recordbar?solid=1");
     }
 
     #[test]

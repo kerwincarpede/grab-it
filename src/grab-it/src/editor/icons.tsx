@@ -275,3 +275,18 @@ export const ResizeIcon = () => (
     <path d="M13 3h8v8M21 3l-8 8" />
   </Icon>
 );
+
+export const MoreIcon = () => (
+  <Icon>
+    <circle cx="5" cy="12" r="1.2" fill="currentColor" />
+    <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+    <circle cx="19" cy="12" r="1.2" fill="currentColor" />
+  </Icon>
+);
+
+export const PrivateIcon = () => (
+  <Icon>
+    <path d="M10.6 5.6A9.6 9.6 0 0112 5.5c5 0 8.3 4.2 9.5 6.5a16 16 0 01-2.7 3.6M6.4 7.4A15.6 15.6 0 002.5 12c1.2 2.3 4.5 6.5 9.5 6.5a9.3 9.3 0 005-1.5" />
+    <path d="M9.9 9.9a3 3 0 004.2 4.2M3.5 3.5l17 17" />
+  </Icon>
+);

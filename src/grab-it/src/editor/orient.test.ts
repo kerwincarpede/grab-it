@@ -175,7 +175,7 @@ describe("upright text", () => {
   it("shows its top-left corner where it was placed", () => {
     for (const o of ALL) {
       const shown = { x: 120, y: 80 };
-      const corner = textCorner(shown, "Look", 20, size, o);
+      const corner = textCorner(shown, { text: "Look", fontSize: 20 }, size, o);
       const placed = shownTextCorner({ ...corner, text: "Look", fontSize: 20 }, size, o);
       expect(placed.x).toBeCloseTo(shown.x);
       expect(placed.y).toBeCloseTo(shown.y);
@@ -183,7 +183,7 @@ describe("upright text", () => {
   });
 
   it("is the text's own corner when nothing is turned", () => {
-    expect(textCorner({ x: 5, y: 6 }, "Hi", 30, size, IDENTITY)).toEqual({ x: 5, y: 6 });
+    expect(textCorner({ x: 5, y: 6 }, { text: "Hi", fontSize: 30 }, size, IDENTITY)).toEqual({ x: 5, y: 6 });
     expect(shownTextCorner({ x: 5, y: 6, text: "Hi", fontSize: 30 }, size, IDENTITY)).toEqual({ x: 5, y: 6 });
   });
 });

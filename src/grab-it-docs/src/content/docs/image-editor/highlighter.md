@@ -7,9 +7,9 @@ sidebar:
 
 **Key: `H`**
 
-Drag over text to highlight it, like a highlighter pen. Pick orange or green from the colours for the classic look, or choose yellow from the colour picker on the last swatch.
+Drag over text to highlight it, like a highlighter pen. It starts out yellow; pick any other colour from the top bar.
 
-The highlighter keeps its own colour and **Width** between strokes, after switching tools and when you reopen the editor. Until you pick a colour with the highlighter, it uses your drawing colour. Selecting an existing highlight shows its own colour and width; changing it with **Select** leaves your defaults for new highlights alone.
+The highlighter keeps its own colour and **Width** between strokes, after switching tools and when you reopen the editor. Selecting an existing highlight shows its own colour and width; changing it with **Select** leaves your defaults for new highlights alone.
 
 ![An orange highlighter stroke over a line of text.](../../../assets/image-editor/highlighter.png)
 

@@ -804,6 +804,8 @@ fn reveal(window: &WebviewWindow) -> tauri::Result<()> {
     if !window.is_visible()? {
         #[cfg(target_os = "macos")]
         set_window_opaque(window, false)?;
+        #[cfg(target_os = "linux")]
+        crate::x11_focus::ask(window)?;
         window.show()?;
         #[cfg(target_os = "macos")]
         crate::panel::focus(window)?;

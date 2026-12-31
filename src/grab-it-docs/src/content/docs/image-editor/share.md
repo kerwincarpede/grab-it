@@ -5,17 +5,17 @@ sidebar:
   order: 32
 ---
 
-The right of the top bar has everything for getting your work out of the editor. Each one uses the finished image: your annotations, crop, turn, backdrop and size, all applied.
+The right of the top bar has everything for getting your work out of the editor. **Pin**, **Copy** and **Export…** use the finished image: your annotations, crop, turn, backdrop and size, all applied.
 
 | Button | Key | What it does |
 | --- | --- | --- |
 | **Pin** | | Floats the finished image above your other windows |
 | **Copy** | `Ctrl/⌘ + C` | Copies the finished image, as a PNG |
 | | `Ctrl/⌘ + Enter` | Copies and closes the editor in one go |
-| **Copy text** | | Copies the text in the screenshot (shown once the [Library](/grab-it/library/) has read it) |
-| **Export…** | | Saves the finished image as a file |
+| **Export…** | `Ctrl/⌘ + S` | Saves the finished image as a file |
+| **Copy text** | | Copies the text in the screenshot. It's under **More** (**⋯**), once the [Library](/grab-it/library/) has read the text |
 
-The status bar confirms each one, for example *"Copied to the clipboard."*
+The status bar confirms each one, for example *"Copied to the clipboard."* After an export, hover over the message to see the whole path.
 
 ## Export
 

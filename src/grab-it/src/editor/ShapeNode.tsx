@@ -1,23 +1,27 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { memo, useEffect, useRef, type ReactNode } from "react";
 import type Konva from "konva";
 import { Circle, Ellipse, Group, Image as KonvaImage, Label, Line, Path, Rect, Shape as KonvaShape, Tag, Text } from "react-konva";
-import { COLORS, FILL_OPACITY, SPOTLIGHT_DIM, type BlurShape, type CalloutShape, type Rect as Box, type Shape, type StampShape, type TextShape, type TextStyle } from "./model";
+import { COLORS, FILL_OPACITY, SOLID_COVER, type BlurShape, type CalloutShape, type Point, type Rect as Box, type Shape, type StampShape, type TextShape, type TextStyle } from "./model";
 import { arrowGeometry } from "./arrowStyles";
 import { pixelateFilter, smoothFilter } from "./blurFilters";
 import { calloutBubble, calloutOutline, calloutWedge, labelPadding, labelRadius } from "./callout";
 import { roundedRectPath } from "./flatten";
 import type { CaptureImage } from "./cut";
+import SpotlightDim from "./SpotlightDim";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
 import { displaySize, groupTransform, isIdentity, orientationOf, textSize, uprightTransform, type Orientation } from "./orient";
 import { KEYCAP_FONT, stampBox, stampDef, type IconPart } from "./stamps";
-import { contrastColor, curvePoints, normalizeRect, overlaps, textLook, textShadowColor, wholePixels, withAlpha, type NodeTransform } from "./tools";
+import { blurMode, contrastColor, curvePoints, normalizeRect, overlaps, textLook, textShadowColor, wholePixels, withAlpha, type NodeTransform } from "./tools";
 
 interface ShapeNodeProps {
   shape: Shape;
   image: CaptureImage | null;
   step?: number;
   editable: boolean;
-  onSelect: (id: string) => void;
+  hitBand?: number;
+  hidden?: boolean;
+  drafting?: boolean;
+  onSelect: (id: string, add: boolean) => void;
   onChange: (id: string, transform: NodeTransform) => void;
   onMove?: (id: string, transform: NodeTransform) => void;
   onEditText: (id: string) => void;
@@ -26,6 +30,9 @@ interface ShapeNodeProps {
   assets?: ReadonlyMap<string, HTMLImageElement>;
   dim?: Box[];
 }
+
+const NO_DIM: Box[] = [];
+const HIT_WIDTH = 12;
 
 function takeTransform(node: Konva.Node, shape: Shape): NodeTransform {
   const transform: NodeTransform = { x: node.x(), y: node.y(), scaleX: node.scaleX(), scaleY: node.scaleY() };
@@ -57,35 +64,63 @@ function textLookProps(shape: Pick<TextShape, "color" | "fontSize" | "background
   }
 }
 
-function BlurNode({ shape, image, dim, common }: { shape: BlurShape; image: CaptureImage | null; dim: Box[]; common: object }) {
+let scratch: HTMLCanvasElement | null = null;
+
+function roughBlur(shape: BlurShape, image: CaptureImage, box: Box) {
+  return (ctx: Konva.Context) => {
+    const width = Math.max(1, Math.round(box.width / shape.pixelSize));
+    const height = Math.max(1, Math.round(box.height / shape.pixelSize));
+    scratch ??= document.createElement("canvas");
+    scratch.width = width;
+    scratch.height = height;
+    scratch.getContext("2d")?.drawImage(image, box.x, box.y, box.width, box.height, 0, 0, width, height);
+    ctx.save();
+    ctx.setAttr("imageSmoothingEnabled", blurMode(shape) === "blur");
+    ctx.drawImage(scratch, 0, 0, width, height, box.x - shape.x, box.y - shape.y, box.width, box.height);
+    ctx.restore();
+  };
+}
+
+function BlurCover({ shape, image, box, at }: { shape: BlurShape; image: CaptureImage; box: Box; at: Point }) {
   const ref = useRef<Konva.Image>(null);
-  const rect = normalizeRect(shape);
-  const box = image ? wholePixels(rect, image) : null;
-  const smooth = shape.mode === "blur";
+  const smooth = blurMode(shape) === "blur";
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
     node.cache({ pixelRatio: 1 });
     node.getLayer()?.batchDraw();
-  }, [image, box?.x, box?.y, box?.width, box?.height, shape.pixelSize, smooth]);
+  }, [image, box.x, box.y, box.width, box.height, shape.pixelSize, smooth]);
+  return (
+    <KonvaImage
+      ref={ref}
+      image={image}
+      x={at.x}
+      y={at.y}
+      width={box.width}
+      height={box.height}
+      crop={box}
+      filters={[smooth ? smoothFilter : pixelateFilter]}
+      pixelSize={shape.pixelSize}
+      blurRadius={shape.pixelSize}
+    />
+  );
+}
+
+function BlurNode({ shape, image, dim, common, drafting }: { shape: BlurShape; image: CaptureImage | null; dim: Box[]; common: object; drafting: boolean }) {
   if (!image) return null;
+  const rect = normalizeRect(shape);
+  const box = wholePixels(rect, image);
+  const at = box ? { x: box.x - rect.x, y: box.y - rect.y } : { x: 0, y: 0 };
+  const cover = () => {
+    if (!box) return null;
+    if (shape.solid) return <Rect name="solid-cover" {...at} width={box.width} height={box.height} fill={SOLID_COVER} />;
+    if (drafting) return <KonvaShape name="blur-draft" listening={false} sceneFunc={roughBlur({ ...shape, ...rect }, image, box)} />;
+    return <BlurCover shape={shape} image={image} box={box} at={at} />;
+  };
   return (
     <Group {...common} x={rect.x} y={rect.y}>
       <Rect width={rect.width} height={rect.height} fill="transparent" />
-      {box && (
-        <KonvaImage
-          ref={ref}
-          image={image}
-          x={box.x - rect.x}
-          y={box.y - rect.y}
-          width={box.width}
-          height={box.height}
-          crop={box}
-          filters={[smooth ? smoothFilter : pixelateFilter]}
-          pixelSize={shape.pixelSize}
-          blurRadius={shape.pixelSize}
-        />
-      )}
+      {cover()}
       {box && <SpotlightDim dim={overlaps(dim, box).map((part) => ({ ...part, x: part.x - rect.x, y: part.y - rect.y }))} />}
     </Group>
   );
@@ -172,47 +207,32 @@ function StampNode({ shape, stampImages, common, upright, onEditText }: {
   );
 }
 
-export function SpotlightDim({ dim }: { dim: Box[] }) {
-  if (dim.length === 0) return null;
-  return (
-    <KonvaShape
-      name="spotlight-dim"
-      listening={false}
-      fill={`rgba(0, 0, 0, ${SPOTLIGHT_DIM})`}
-      sceneFunc={(ctx, node) => {
-        ctx.beginPath();
-        for (const rect of dim) ctx.rect(rect.x, rect.y, rect.width, rect.height);
-        ctx.fillShape(node);
-      }}
-    />
-  );
-}
-
 interface LabelText {
   text: string;
   fontSize: number;
+  lineHeight?: number;
   color: string;
   background?: boolean;
   textStyle?: TextStyle;
 }
 
 function labelNode(label: LabelText, props: object = {}) {
-  const { text, fontSize, color, background } = label;
+  const { text, fontSize, lineHeight = 1, color, background } = label;
   if (background) {
     const padding = labelPadding(fontSize);
     return (
       <Label {...props} offsetX={padding} offsetY={padding}>
         <Tag fill={color} cornerRadius={labelRadius(fontSize)} />
-        <Text text={text} fontSize={fontSize} fontStyle="bold" fill={contrastColor(color)} padding={padding} />
+        <Text text={text} fontSize={fontSize} lineHeight={lineHeight} fontStyle="bold" fill={contrastColor(color)} padding={padding} />
       </Label>
     );
   }
-  return <Text {...props} text={text} fontSize={fontSize} fontStyle="bold" fill={color} {...textLookProps(label)} />;
+  return <Text {...props} text={text} fontSize={fontSize} lineHeight={lineHeight} fontStyle="bold" fill={color} {...textLookProps(label)} />;
 }
 
 function uprightLabel(label: LabelText, upright: ReturnType<typeof uprightTransform> | null) {
   if (!upright) return labelNode(label);
-  const box = textSize(label.text, label.fontSize);
+  const box = textSize(label.text, label.fontSize, label.lineHeight);
   return (
     <Group x={box.width / 2} y={box.height / 2} offsetX={box.width / 2} offsetY={box.height / 2} {...upright}>
       {labelNode(label)}
@@ -242,15 +262,16 @@ function calloutScene(shape: CalloutShape, bubble: Box) {
   };
 }
 
-export default function ShapeNode({ shape, image, step, editable, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = [] }: ShapeNodeProps) {
+function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden = false, drafting = false, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = NO_DIM }: ShapeNodeProps) {
   const upright = orientation && !isIdentity(orientation) ? uprightTransform(orientation) : null;
   const common = {
     id: shape.id,
     name: "annotation",
     draggable: editable,
     listening: editable,
-    onMouseDown: () => onSelect(shape.id),
-    onTap: () => onSelect(shape.id),
+    visible: !hidden,
+    onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => onSelect(shape.id, event.evt.shiftKey),
+    onTap: () => onSelect(shape.id, false),
     onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => {
       const node = event.target;
       onMove?.(shape.id, { x: node.x(), y: node.y(), scaleX: 1, scaleY: 1 });
@@ -265,7 +286,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
   switch (shape.type) {
     case "arrow": {
       const { parts, centreline } = arrowGeometry(shape);
-      const hitWidth = Math.max(12, shape.strokeWidth);
+      const hitWidth = Math.max(hitBand, shape.strokeWidth);
       return (
         <Group {...common}>
           {editable && centreline && <Path data={centreline} stroke="transparent" strokeWidth={1} hitStrokeWidth={hitWidth} />}
@@ -289,7 +310,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
           strokeWidth={shape.strokeWidth}
           lineCap="round"
           lineJoin="round"
-          hitStrokeWidth={Math.max(12, shape.strokeWidth)}
+          hitStrokeWidth={Math.max(hitBand, shape.strokeWidth)}
         />
       );
     case "freehand":
@@ -302,7 +323,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
           lineCap="round"
           lineJoin="round"
           tension={0.4}
-          hitStrokeWidth={Math.max(12, shape.strokeWidth)}
+          hitStrokeWidth={Math.max(hitBand, shape.strokeWidth)}
         />
       );
     case "highlighter":
@@ -313,6 +334,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
           stroke={shape.color}
           strokeWidth={shape.strokeWidth}
           opacity={0.4}
+          hitStrokeWidth={Math.max(hitBand, shape.strokeWidth)}
           lineCap="round"
           lineJoin="round"
           tension={0.4}
@@ -327,7 +349,9 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
           {...rect}
           stroke={shape.color}
           strokeWidth={shape.strokeWidth}
+          hitStrokeWidth={Math.max(hitBand, shape.strokeWidth)}
           fill={shape.fill ? withAlpha(shape.color, FILL_OPACITY) : undefined}
+          fillEnabled={Boolean(shape.fill)}
         />
       );
     }
@@ -344,7 +368,9 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
           offsetY={-rect.height / 2}
           stroke={shape.color}
           strokeWidth={shape.strokeWidth}
+          hitStrokeWidth={Math.max(hitBand, shape.strokeWidth)}
           fill={shape.fill ? withAlpha(shape.color, FILL_OPACITY) : undefined}
+          fillEnabled={Boolean(shape.fill)}
         />
       );
     }
@@ -361,7 +387,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
       );
     }
     case "blur":
-      return <BlurNode shape={shape} image={image} dim={dim} common={common} />;
+      return <BlurNode shape={shape} image={image} dim={dim} common={common} drafting={drafting} />;
     case "image": {
       const element = assets?.get(shape.src);
       const box = normalizeRect(shape);
@@ -377,7 +403,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
       return element ? <KonvaImage {...common} image={element} {...box} /> : <Rect {...common} {...box} fill="transparent" />;
     }
     case "spotlight":
-      return <Rect {...common} {...normalizeRect(shape)} fill="transparent" />;
+      return <Rect {...common} {...normalizeRect(shape)} fillEnabled={false} stroke="transparent" strokeWidth={1} hitStrokeWidth={hitBand} />;
     case "text":
       if (upright) {
         return (
@@ -400,7 +426,7 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
             strokeWidth={calloutOutline(shape.fontSize)}
             sceneFunc={calloutScene(shape, bubble)}
           />
-          {uprightLabel({ text: shape.text, fontSize: shape.fontSize, color: filled ? contrastColor(shape.color) : shape.color }, upright)}
+          {uprightLabel({ text: shape.text, fontSize: shape.fontSize, lineHeight: shape.lineHeight, color: filled ? contrastColor(shape.color) : shape.color }, upright)}
         </Group>
       );
     }
@@ -430,3 +456,5 @@ export default function ShapeNode({ shape, image, step, editable, onSelect, onCh
       return <StampNode shape={shape} stampImages={stampImages} common={common} upright={upright} onEditText={onEditText} />;
   }
 }
+
+export default memo(ShapeNode);

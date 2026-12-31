@@ -69,6 +69,7 @@ interface Backend {
   ffmpegRetryError?: string;
   rememberedCameras?: unknown;
   microphones: Microphone[];
+  microphoneNote: string | null;
   systemSound: boolean;
   saveFolder: string;
   saveLayout: SaveLayout;
@@ -112,6 +113,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
     ffmpeg: { state: "ready", path: "/usr/bin/ffmpeg", encoder: "libopenh264" },
     ffmpegAfterRetry: { state: "downloading", downloaded: 0, total: 0 },
     microphones: [],
+    microphoneNote: null,
     systemSound: true,
     retention: { ...DEFAULT_RETENTION },
     usage: {
@@ -214,7 +216,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         backend.ffmpeg = backend.ffmpegAfterRetry;
         return backend.ffmpeg;
       },
-      recording_microphones: () => backend.microphones,
+      recording_microphones: () => ({ microphones: backend.microphones, note: backend.microphoneNote }),
       remember_cameras: ({ cameras }) => {
         backend.rememberedCameras = cameras;
         return null;
@@ -293,7 +295,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
       },
       set_hotkeys: ({ hotkeys }) => {
         guard();
-        backend.hotkeys = { ...hotkeys, steps: hotkeys.steps ?? DEFAULT_HOTKEYS.steps, scroll: hotkeys.scroll ?? "" };
+        backend.hotkeys = { ...DEFAULT_HOTKEYS, ...hotkeys, steps: hotkeys.steps ?? DEFAULT_HOTKEYS.steps, scroll: hotkeys.scroll ?? "" };
         return { settings: settings(), warnings: backend.hotkeyWarnings };
       },
       hotkey_problems: () => backend.hotkeyProblems,
@@ -1282,6 +1284,7 @@ describe("SettingsWindow recording", () => {
     let saved: RecordingSettings = DEFAULT_RECORDING;
     const steps: [change: () => Promise<void>, Partial<RecordingSettings>][] = [
       [() => user.click(choice("Medium")), { quality: "medium" }],
+      [() => user.click(choice("Full size")), { size: "full" }],
       [() => user.click(choice("60 fps")), { fps: 60 }],
       [() => user.click(cursor), { showCursor: false }],
       [() => user.click(clicks), { showClicks: true }],
@@ -1443,6 +1446,13 @@ describe("SettingsWindow recording", () => {
     expect(noise).toBeDisabled();
     expect(noise).not.toBeChecked();
     expect(screen.getByText("Choose a microphone under Audio first.")).toBeInTheDocument();
+  });
+
+  it("says why no microphone was found", async () => {
+    const microphoneNote = "No microphones found. Your sound server is not running.";
+    await openPage("recording", { recording: { ...DEFAULT_RECORDING, audio: "microphone" }, microphoneNote });
+    expect(await screen.findByText(microphoneNote)).toBeInTheDocument();
+    expect(optionsOf(microphone()!)).toEqual(["System default"]);
   });
 
   it("keeps a chosen microphone that is not connected", async () => {

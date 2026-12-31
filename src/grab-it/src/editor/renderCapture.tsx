@@ -10,7 +10,8 @@ import { groupTransform, orientedCanvas } from "./orient";
 import { pointerBox, pointerImageSource, pointerSprite, pointerState } from "./pointer";
 import { renderPlan } from "./render";
 import { parseAnnotations } from "./sidecar";
-import ShapeNode, { SpotlightDim } from "./ShapeNode";
+import ShapeNode from "./ShapeNode";
+import SpotlightDim from "./SpotlightDim";
 import { spotlightDim, stepNumbers } from "./tools";
 import { loadStampImages } from "./useStampImage";
 
@@ -130,7 +131,7 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, part
     const drawn = layer as Konva.Layer | null;
     if (!drawn) throw new Error("could not draw the capture");
     drawn.draw();
-    return await flatten(drawn, doc, size, plan.view, "png", {
+    return await flatten(drawn, doc, size, "png", {
       scale: plan.captureScale,
       capture: { image: shown, area: shown === image ? plan.blurArea : plan.shownBlurArea },
       image: fill,

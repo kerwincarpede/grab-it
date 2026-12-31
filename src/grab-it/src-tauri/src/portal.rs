@@ -201,6 +201,7 @@ fn shortcut_id(action: HotkeyAction) -> Option<&'static str> {
         HotkeyAction::Capture(
             Action::Monitor(_) | Action::Repeat | Action::Record | Action::Scroll,
         ) => None,
+        HotkeyAction::PauseRecording | HotkeyAction::StopRecording => None,
         HotkeyAction::Library => Some("open-library"),
     }
 }
@@ -216,6 +217,8 @@ fn description(action: HotkeyAction) -> &'static str {
         HotkeyAction::Capture(Action::Record) => "Record the screen",
         HotkeyAction::Capture(Action::Steps) => "Start or stop a step capture",
         HotkeyAction::Capture(Action::Scroll) => "Scrolling capture",
+        HotkeyAction::PauseRecording => "Pause or resume a recording",
+        HotkeyAction::StopRecording => "Stop a recording",
         HotkeyAction::Library => "Open the Grab-it library",
     }
 }
@@ -287,7 +290,7 @@ mod tests {
     #[test]
     fn shortcut_ids_round_trip() {
         for (action, _, _) in Hotkeys::default().entries() {
-            if action == HotkeyAction::Capture(Action::Scroll) {
+            if action.may_be_empty() {
                 assert_eq!(shortcut_id(action), None);
                 continue;
             }

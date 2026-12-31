@@ -12,6 +12,10 @@ Paths are under `src/grab-it/`.
 | `src-tauri/src/save_dialog.rs`, `src/app/exportDialog.ts` | The export dialog that the image editor, Library and guide share |
 | `src-tauri/src/faces.rs` | Face detection for Blur private details |
 | `src/editor/EditorWindow.tsx` | The window: the Konva stage, pointer and keyboard handling, the live preview, output actions |
+| `src/editor/view.ts` | Fitting, zooming and panning, telling a mouse wheel from a trackpad, and the hit band |
+| `src/editor/selection.ts` | What a marquee touches, and every change to a set of shapes |
+| `src/editor/barLayout.ts`, `useFold.ts`, `Fold.tsx`, `panelPlace.ts` | Keeping the top bar on one row, and its panels inside the window |
+| `src/editor/draftStyle.ts`, `TextDraftBox.tsx` | The box that text is typed in |
 | `src/editor/model.ts` | The document types (`Annotations`, `Shape`, `Backdrop`, `Cut`), presets and `canvasBounds` |
 | `src/editor/sidecar.ts` | Parsing and serializing the sidecar |
 | `src/editor/useAnnotations.ts`, `history.ts` | Loading, undo and redo, autosave |
@@ -19,9 +23,11 @@ Paths are under `src/grab-it/`.
 | `src/editor/orient.ts` | Rotation, mirroring, scale, and conversion between capture pixels and display space |
 | `src/editor/cut.ts` | Cut-out strips: the joined image, and moving shapes through cuts |
 | `src/editor/ShapeNode.tsx` | Every annotation as a Konva node, for the editor and `renderCapture` |
+| `src/editor/ShapeInside.tsx` | What Select can grab inside an unfilled box or a picked spotlight |
 | `src/editor/flatten.ts` | Export area, backdrop layout and painting, resampling, encoding |
 | `src/editor/render.ts`, `renderCapture.tsx` | Rendering a saved capture with its edits, without an editor window |
 | `src/editor/redact.ts` | Finding private details and words in OCR boxes |
+| `src/editor/cover.ts` | How strong a blur must be to hide the text under it |
 | `src/editor/preferences.ts`, `useEditorPreferences.ts` | The remembered tool, styles, widths, presets and favourite colours |
 | `src/editor/aiAnnotate.ts`, `AiAnnotatePanel.tsx` | Previewing and applying AI suggestions |
 | `src/editor/arrowStyles.ts`, `stamps.ts`, `callout.ts`, `magnify.ts`, `pointer.ts` | Geometry of the more complex shapes and of the captured pointer |
@@ -33,6 +39,8 @@ Paths are under `src/grab-it/`.
 
 - Each editor window is labelled `editor-<n>` and runs the `#/editor` route. `EditorState` maps the label to the capture it shows, and every command finds its capture from the calling window's label, never from a path the page sends.
 - `windows::show_editor` brings an existing editor to the front rather than opening a second one on the same capture. `EditorState::label_for` compares canonical paths, because the save folder's spelling and the library's canonical path can differ (symlinks, `..`, `\\?\` on Windows).
+- A new editor opens at 1200 × 800, or at the size the last one was left at (`editor.windowSize`), held to the work area of the monitor it opens on. Only a size the user chose is remembered: never a maximised, minimised, full-screen or screen-filling one, nor one that was only held to a small screen. Only the size is kept, so a monitor that has gone cannot place a window out of reach.
+- A second editor opens 28 px down and right of the last one, and starts again at the corner when it would not fit. Where the desktop places windows itself (Wayland), it is left alone.
 - An editor reads its sidecar once and does not reload it. Two editors on one capture, or another writer changing the sidecar of an open capture, would overwrite each other. Deleting or renaming a capture destroys its editor first, for the same reason.
 - **Previous capture** and **Next capture** step through images in Library order (`Library::neighbour_image`), ignoring the Library window's search and filters. The order of a step matters:
   1. `freeze` stops edits and writes the pending one. If that write fails, the editor stays on the capture with the edit.
@@ -52,7 +60,7 @@ Paths are under `src/grab-it/`.
 - **Optional fields are written only when set**, and absent always means the behaviour from before the field existed. Turning an option off deletes its field, so a plain shape matches one saved by an older version.
 - **`doc.shapes` is the drawing order**, back to front. Step badges are numbered by their order in it, except those with their own `number`, which are neither renumbered nor counted. When reordering swaps two counted badges, `reorderShape` stamps an `order` on the badges so each keeps its number. Guides set `number`; see [capture](capture.md).
 - **The guide owns a badge's `number`.** A guide can renumber a capture while the editor has it open, so `editor_save_annotations` keeps the number already in the sidecar, and `useAnnotations` takes new numbers into its whole undo history when the Library changes.
-- **The presence of the sidecar marks a capture as edited** for the Library's thumbnails, Copy and clean-up, so do not write one without a change.
+- **The presence of the sidecar marks a capture as edited** for the Library's thumbnails, Copy and clean-up, so do not write one without a change. When a capture opened without a sidecar is undone back to where it started, `saveAnnotations(null)` removes the sidecar and its thumbnail (`clear_annotations`).
 - Rust writes the sidecar to a temporary file and renames it, then emits `LIBRARY_CHANGED_EVENT` so the Library and hub redraw the thumbnail.
 
 Shapes whose stored fields are not obvious:
@@ -61,15 +69,19 @@ Shapes whose stored fields are not obvious:
 | --- | --- |
 | `arrow`, `line` | `points` holds the two ends. `control` is an optional quadratic control point. An arrow's `arrowStyle` names a preset, and absent or unknown means Classic. An Elbow's `elbow` (`axis`, `at`) places its middle segment, which is centred when absent. |
 | `highlighter` | `strokeWidth` is the drawn thickness, not the width picked (`highlighterWidth`). `band` is the height of the text line it was fitted to, kept so restyling keeps the fit. |
-| `text`, `callout` | `x`, `y` is the corner of the text, not of its pill or bubble, so changing the look does not move it. `background` wins over `textStyle`. A callout's `tail` is where its tip points. |
+| `text`, `callout` | `x`, `y` is the corner of the text, not of its pill or bubble, so changing the look does not move it. `background` wins over `textStyle`. A callout's `tail` is where its tip points. `text` may hold line breaks; `lineHeight` is then written with it. |
+| `blur` | `pixelSize` is the strength, in capture pixels, of both Pixelate and Smooth. `mode` is absent for Pixelate and `"blur"` for Smooth. Solid is `solid: true` beside the others. |
 | `magnify` | A square `width` × `height` box; `spot` is the centre of the enlarged pixels and `zoom` is a whole number from 2 to 6. |
 | `image` | `src` is a plain file name in `<name>.assets/`, never a path. |
 | `stamp` | `x`, `y` is the centre, `size` the longer side, and `rotation` degrees clockwise. Only icons and the keycap have `color`, and only the keycap has `label`. |
 
+Solid is a field of its own, not a third `mode`, because an older build drops a blur whose `mode` it does not know, and would then show what the blur hid. It keeps a field it does not know and draws the blur pixelated. For the same reason the lines of a text stay in the one `text` field, which an older build draws as Konva breaks it.
+
 ### History and saving
 
 - An undo step is a whole document, and `commit` ignores a document identical by reference. Operations therefore return the same object when nothing changed (`restyleShape`, `withPointer`, `reorderShape`); breaking that adds empty undo steps and needless saves.
-- Drags on the canvas preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `cropEdit`) and commit once when released.
+- Drags on the canvas preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `draggedBy`, `cropEdit`) and commit once when released.
+- A run of nudges also goes through `preview`, and settles as one undo step once the arrow keys rest.
 - The colour pickers and the Backdrop panel's sliders change the document as they go, through `preview`. The first preview adds an undo step and the next ones replace it, until `settle` or any other edit ends the run. A colour picker does not say when it closes, and its panel can go before it loses focus, so an unsaved preview could be lost.
 - A crop is held to the canvas when the document is read (`cropInside`), not when a shape is deleted. Undo of a deleted image therefore gives the whole crop back.
 - `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
@@ -97,13 +109,16 @@ Sizes "in points" use the capture's `scaleFactor` from `meta.json`. Captures too
 
 The edits apply in a fixed order: cuts, annotations, crop, rotation and mirroring, backdrop, then `scale`.
 
-- **The stage has three layers**: the backdrop, the content, and the handles with the crop outline. The content layer draws the joined image, the captured pointer, the spotlight shade, then `doc.shapes`.
-- **Copy, Pin and Export render the live content layer** (`flatten` calls `layer.toCanvas` with a pixel ratio of `1 / view.scale`). Whatever is on that layer is exported, so put handles and guides on the third layer. The callout guide line and the faded AI suggestions are on the content layer and are included in a Copy made while they show.
+- **The stage has four layers**: the backdrop, the content, the shape being drawn, and the handles with the crop outline. The shape being drawn has a layer of its own so that a move redraws that shape alone, not the capture and every other shape. `ShapeNode` is memoized for the same reason, so give it stable callbacks (`useStable`). Keep every function and list on the content layer's nodes stable too, `sceneFunc` and `clipFunc` above all: a new one is a change to Konva, and one change repaints the whole layer. The content layer draws the joined image, the captured pointer, the spotlight shade, then `doc.shapes`.
+- **Copy, Pin and Export render the live content layer** (`flatten` calls `layer.toCanvas`). It puts the stage at 1:1 for the draw and back afterwards, all in one task, so nothing shows. Undoing the zoom with a pixel ratio of `1 / view.scale` leaves a rounding error, and the webview draws text on whole pixels, so a baseline halfway between two moved by a pixel with the window's size. Whatever is on that layer is exported, so put handles and guides on the last layer. The callout guide line and the faded AI suggestions are on the content layer and are included in a Copy made while they show.
+- The content layer is clipped to what will be exported, so nothing shows in the editor that Export would leave out. With Crop or Cut out picked it shows the whole canvas instead, with the crop's outside dimmed.
+- The capture is drawn with hard pixels once one of its pixels covers two on screen (`CaptureNode`), and smoothed below that. This changes only the view.
 - `render` first waits for `assetsReady` and `stampsReady`, which resolve only after React has committed the loaded images to the layer. A missing or unreadable image counts as finished and draws nothing.
 - **The preview and the export draw the backdrop separately.** The preview uses Konva nodes and the export uses `composeBackdrop`. They agree because both use `backdropLayout`, `backdropPaint` and `blurredBackdrop`. Change those shared functions rather than one side.
 - `BlurNode` applies its filter by caching the node in an effect, because Konva filters work only on a cached node. Before that effect runs the node shows unblurred pixels, so an off-screen render must wait for a frame and redraw before it flattens, as `renderCapture` does.
 - Blur and Magnify read the joined image, not what is drawn on the stage. A blur draws nothing past the capture's edges, so it cannot hide part of an added image there, and a lens shows its spot unblurred even when a blur covers that spot.
 - A blur must be as solid as the capture under it, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` puts back each pixel's own alpha after the filter, which would otherwise spread the clear pixels of a jagged join or a rounded window corner.
+- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release.
 - `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only. A blur is drawn above the shade, so `BlurNode` shades its own part again (`dim`).
 
 ### Backdrop
@@ -140,6 +155,11 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 ### Pointer and keyboard
 
 - The text box opens on mouse up, because the default action of mouse down would blur it straight away. `Enter` and the blur it causes both commit, so `committedDraft` guards against saving the same text twice.
+- The text box shows the draft in the shape's own font, size, colour and style at the view's scale, and the shape being edited is hidden meanwhile, so nothing jumps on `Enter`. `draftStyle` must follow what `ShapeNode` draws.
+- Hit bands are 12 to 17 screen pixels wide at any zoom (`hitBandAt`). The band changes in steps, because each new value renders every shape again.
+- Spotlights and unfilled rectangles and ellipses are hit on their edge only, so what is inside stays free to draw on. With Select, `ShapeInside` takes clicks and drags inside the unfilled ones, and inside a spotlight once it is picked. These insides lie under every shape and under the pointer, so whatever else is there comes first, and the smallest lies on top (`insides`).
+- Every selection is a list of ids. `selection.ts` applies a change to all of them and returns the same document when nothing changed, so a set takes one undo step. Handles show for a single shape only; a set shows outlines.
+- A mouse wheel zooms and a trackpad's two-finger scroll pans; a pinch arrives as a wheel event with `ctrlKey`. The webview does not say which device it was, so `wheelGesture` judges the first event by its size (a mouse turns in whole notches of 120) and keeps that answer until the wheel rests for 250 ms.
 - Konva leaves a dragged node under the pointer, and react-konva reapplies `x` and `y` only when they change. Code that snaps a drag must set the node's position itself, as `LineHandles` and `placeCropBox` do. `takeTransform` resets scale, and position for point shapes, for the same reason.
 - The drawing tools can also select and move shapes. Drags with `⌘`/`Ctrl` or `⌥`/`Alt` draw a rectangle or an arrow instead, so `suppressDrag` turns the node's own drag off until mouse up. With Crop and Cut out, `⌥`/`Alt` turns snapping off.
 - Konva hears the mouse only over the stage. While something is drawn, listeners on `window` follow the pointer and finish the drag when it is let go outside the canvas.
@@ -157,6 +177,12 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - Zigzag and torn teeth are cut out of the parts that are kept, never out of the strip: `cutAnnotations` has already dropped any blur that hid it. `cutShift` stays the same, since saved shapes depend on it, so the gap drawn is `CUT_GAP` plus `CUT_DEPTH`.
 - A torn edge is drawn from its saved `seed`, so it looks the same in the preview, the export and later sessions.
 - `validCuts` leaves out cuts that do not fit the image. The editor and `renderCapture` must both use it, or shapes land in different places.
+
+### The top bar
+
+- The bar is always one row of a fixed height, so the canvas never moves when the tool changes. The options for the tool have a slot of their own at the left, and everything after it stays put.
+- `barLayout` decides by the window's width what is in the bar, what is under **More**, and which buttons keep their labels. Within the slot, `useFold` measures the options and folds first the colours, then the longer options, into a button each.
+- `usePanelPlace` moves a panel left until it fits in the window and limits its height.
 
 ### Added images
 
@@ -179,8 +205,22 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 - `findDetails` matches emails, phone numbers, Luhn-checked card numbers and street addresses against the capture's OCR word boxes. `editor_words` returns the boxes the Library stored, or reads them now (see [library](library.md)). Clicking a word with the Blur tool uses the same boxes to blur it everywhere.
 - Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Each kind is looked for in what the ones before it left: emails, then dates and times, which are nothing private, then cards, then phone numbers. A card is tried at every group of digits in a run, since a quantity, expiry date or security code often stands beside it; inside a longer run its groups must have at least 4 digits, except the last, so that a row of small numbers rarely passes for one. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
-- Results become ordinary `blur` shapes in one undo step, each grown by `BLUR_PADDING` so the edges of letters are covered. Turning the button off removes only the blurs it added.
+- A match that reads as a sum of money, such as `R 12 450.00`, is not a phone number (`isAmount`).
+- Results become ordinary `blur` shapes in one undo step, each grown by `coverMargin`. OCR boxes are tight and are read from a smaller copy of a large capture, so on a 5K one they miss the tops of the letters by several pixels, and the margin has to grow with the text. Turning the button off removes only the blurs it added.
+- Text and faces are looked for separately. When one of them fails, what the other found is still blurred, and `privateReport` names what was not checked. That message stays longer than others (`WARNING_MS`), with the reason in its tooltip.
 - Everything runs on the computer. Keep it that way.
+
+### Strength
+
+A fixed strength does not hide large text: 12 px blocks leave the 60 px letters of a 5K capture readable. `coverStrength` therefore gives a blur at least a share of the text's height (`COVER_SHARE`), and never less than the strength picked. Smooth needs about three times the share of Pixelate, because letters stay readable long after they look soft. The shares were found by reading exports of a 5120 × 2880 capture at 100%; check them the same way when you change them.
+
+- The height of a detail or a clicked word comes from its OCR box with the margin added, since the box alone is tighter than the letters. For a blur drawn by hand, `imageTextHeight` looks for the tallest line of text under it.
+- `coverChanged` does the same for a blur dragged or stretched over larger text, or switched to another style. One that stays on the same text keeps the strength the user gave it.
+- Faces have no text height, so theirs goes by the shorter side of the face (`FACE_SHARE`).
+- Solid keeps a `pixelSize` that hides the text, because an older build draws it pixelated.
+- The strength is saved per shape, so blurs made before this keep the look they had.
+
+### Faces
 
 Faces come from `faces.rs`, which runs the [UltraFace](https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB) RFB-320 model (MIT) with rten, loaded on first use:
 

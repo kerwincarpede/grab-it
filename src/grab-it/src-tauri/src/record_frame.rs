@@ -2,10 +2,13 @@ use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBu
 
 use crate::rt::AppHandle;
 use crate::windows::E2eBrowserArgs;
-use crate::{capture::Rect, screen::MonitorInfo, settings::RecordingSource};
+use crate::{capture::Rect, compositor::Strip, screen::MonitorInfo, settings::RecordingSource};
 
 pub const LABEL: &str = "record-frame";
 const MARGIN: f64 = 6.0;
+const BRACKET: i32 = 3;
+const BRACKET_LENGTH: i32 = 16;
+const NUMBER_ACROSS: i32 = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
@@ -60,13 +63,146 @@ pub fn frame_around(origin: (i32, i32), size: (u32, u32), margin: u32) -> ((i32,
     )
 }
 
-fn page_url(shape: Shape, margin: f64, protected: bool) -> String {
+fn page_url(shape: Shape, margin: f64, protected: bool, see_through: bool) -> String {
     format!(
-        "index.html#/recordframe?shape={}&margin={}&protected={}",
+        "index.html#/recordframe?shape={}&margin={}&protected={}{}",
         shape.as_str(),
         margin,
-        if protected { 1 } else { 0 }
+        if protected { 1 } else { 0 },
+        if see_through { "" } else { "&solid=1" }
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Outline {
+    shape: Shape,
+    size: (i32, i32),
+    margin: i32,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Outline {
+    fn strips(self, number: bool) -> Vec<Strip> {
+        let mut strips = Vec::new();
+        if self.shape != Shape::Screen {
+            strips.extend(self.edge());
+        }
+        if self.shape != Shape::Screen || number {
+            strips.extend(self.brackets());
+        }
+        if number {
+            strips.extend(self.disc());
+        }
+        strips
+    }
+
+    fn edge(self) -> [Strip; 4] {
+        let (width, height) = self.size;
+        let at = self.margin - 1;
+        let (across, down) = (width - 2 * at, height - 2 * at);
+        [
+            (at, at, across, 1),
+            (at, height - at - 1, across, 1),
+            (at, at, 1, down),
+            (width - at - 1, at, 1, down),
+        ]
+    }
+
+    fn brackets(self) -> [Strip; 8] {
+        let (width, height) = self.size;
+        let at = (self.margin - BRACKET).max(0);
+        let (right, bottom) = (width - at, height - at);
+        [
+            (at, at, BRACKET_LENGTH, BRACKET),
+            (at, at, BRACKET, BRACKET_LENGTH),
+            (right - BRACKET_LENGTH, at, BRACKET_LENGTH, BRACKET),
+            (right - BRACKET, at, BRACKET, BRACKET_LENGTH),
+            (at, bottom - BRACKET, BRACKET_LENGTH, BRACKET),
+            (at, bottom - BRACKET_LENGTH, BRACKET, BRACKET_LENGTH),
+            (
+                right - BRACKET_LENGTH,
+                bottom - BRACKET,
+                BRACKET_LENGTH,
+                BRACKET,
+            ),
+            (
+                right - BRACKET,
+                bottom - BRACKET_LENGTH,
+                BRACKET,
+                BRACKET_LENGTH,
+            ),
+        ]
+    }
+
+    fn disc(self) -> Vec<Strip> {
+        let (width, height) = self.size;
+        let across = (width.min(height) * 2 / 5).min(NUMBER_ACROSS);
+        let radius = f64::from(across) / 2.0;
+        let (left, top) = ((width - across) / 2, (height - across) / 2);
+        (0..across)
+            .map(|row| {
+                let from_middle = f64::from(row) + 0.5 - radius;
+                let half = (radius * radius - from_middle * from_middle)
+                    .max(0.0)
+                    .sqrt();
+                let inset = (radius - half).ceil() as i32;
+                (left + inset, top + row, across - 2 * inset, 1)
+            })
+            .filter(|(_, _, width, _)| *width > 0)
+            .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+struct CutOut {
+    outline: Outline,
+    number: bool,
+    loaded: bool,
+}
+
+#[cfg(target_os = "linux")]
+static CUT_OUT: std::sync::Mutex<Option<CutOut>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+fn cut_out(app: &AppHandle, change: impl FnOnce(&mut CutOut)) {
+    let handle = app.clone();
+    {
+        let mut current = CUT_OUT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(cut_out) = current.as_mut() else {
+            return;
+        };
+        change(cut_out);
+    }
+    if let Err(err) = app.run_on_main_thread(move || shape_window(&handle)) {
+        eprintln!("Grab-it: could not shape the recorded area's outline: {err}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn shape_window(app: &AppHandle) {
+    let cut_out = *CUT_OUT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (Some(cut_out), Some(window)) = (cut_out, app.get_webview_window(LABEL)) else {
+        return;
+    };
+    let strips = if cut_out.loaded {
+        cut_out.outline.strips(cut_out.number)
+    } else {
+        Vec::new()
+    };
+    crate::compositor::cut(&window, &strips);
+}
+
+pub fn hide_number(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    cut_out(app, |cut_out| cut_out.number = false);
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
 }
 
 pub fn show(
@@ -75,12 +211,15 @@ pub fn show(
     image_size: (u32, u32),
     rect: Rect,
     shape: Shape,
+    number: bool,
 ) {
     if let Some(window) = app.get_webview_window(LABEL) {
+        #[cfg(target_os = "linux")]
+        cut_out(app, |cut_out| cut_out.number = number);
         let _ = crate::windows::show_without_focus(&window);
         return;
     }
-    if let Err(err) = create(app, monitor, image_size, rect, shape) {
+    if let Err(err) = create(app, monitor, image_size, rect, shape, number) {
         eprintln!("Grab-it: could not show the recorded area's outline: {err}");
     }
 }
@@ -91,6 +230,7 @@ fn create(
     image_size: (u32, u32),
     rect: Rect,
     shape: Shape,
+    number: bool,
 ) -> tauri::Result<()> {
     let placements = app.available_monitors().unwrap_or_default();
     let (origin, size) = crate::overlay::placement_for(monitor, &placements);
@@ -104,7 +244,25 @@ fn create(
     let margin = margin_px(shape, scale);
     let (position, frame_size) = frame_around(area_origin, area_size, margin);
     let protected = cfg!(any(target_os = "macos", target_os = "windows"));
-    let url = page_url(shape, f64::from(margin) / scale, protected);
+    let see_through = crate::compositor::is_running();
+    let url = page_url(shape, f64::from(margin) / scale, protected, see_through);
+    #[cfg(target_os = "linux")]
+    {
+        *CUT_OUT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = (!see_through).then(|| CutOut {
+            outline: Outline {
+                shape,
+                size: (
+                    (f64::from(frame_size.0) / scale).round() as i32,
+                    (f64::from(frame_size.1) / scale).round() as i32,
+                ),
+                margin: (f64::from(margin) / scale).round() as i32,
+            },
+            number,
+            loaded: false,
+        });
+    }
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
         .e2e_browser_args()
         .title("Grab-it recorded area")
@@ -114,7 +272,8 @@ fn create(
         )
         .decorations(false)
         .transparent(true)
-        .resizable(false)
+        .resizable(cfg!(target_os = "linux"))
+        .min_inner_size(1.0, 1.0)
         .always_on_top(true)
         .skip_taskbar(true)
         .visible_on_all_workspaces(true)
@@ -122,6 +281,15 @@ fn create(
         .focused(false)
         .shadow(false)
         .visible(false)
+        .on_page_load(|window, payload| {
+            #[cfg(target_os = "linux")]
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                cut_out(window.app_handle(), |cut_out| cut_out.loaded = true);
+                let _ = window.set_ignore_cursor_events(true);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = (window, payload);
+        })
         .build()?;
     crate::overlay::place_window(
         &window,
@@ -129,6 +297,10 @@ fn create(
         PhysicalSize::new(frame_size.0, frame_size.1),
         scale,
     )?;
+    #[cfg(target_os = "linux")]
+    cut_out(app, |cut_out| cut_out.number = number);
+    #[cfg(not(target_os = "linux"))]
+    let _ = number;
     #[cfg(target_os = "windows")]
     window.set_ignore_cursor_events(true)?;
     crate::windows::show_without_focus(&window)?;
@@ -210,6 +382,51 @@ mod tests {
         );
     }
 
+    fn covered(strips: &[Strip], x: i32, y: i32) -> bool {
+        strips.iter().any(|&(left, top, width, height)| {
+            (left..left + width).contains(&x) && (top..top + height).contains(&y)
+        })
+    }
+
+    #[test]
+    fn without_a_compositor_only_the_outline_and_the_number_are_covered() {
+        let outline = Outline {
+            shape: Shape::Region,
+            size: (412, 312),
+            margin: 6,
+        };
+        let counting = outline.strips(true);
+        let recording = outline.strips(false);
+        for strips in [&counting, &recording] {
+            for (x, y) in [(5, 5), (200, 5), (406, 306), (3, 3), (18, 4), (408, 295)] {
+                assert!(covered(strips, x, y), "{x},{y}");
+            }
+            for (x, y) in [(0, 0), (6, 60), (30, 30), (405, 150)] {
+                assert!(!covered(strips, x, y), "{x},{y}");
+            }
+        }
+        assert!(covered(&counting, 206, 156));
+        assert!(!covered(&counting, 206 - 60, 156 - 60));
+        assert!(!covered(&recording, 206, 156));
+        let recorded = |x: i32, y: i32| (6..406).contains(&x) && (6..306).contains(&y);
+        for &(left, top, width, height) in &recording {
+            assert!(!recorded(left, top) && !recorded(left + width - 1, top + height - 1));
+        }
+    }
+
+    #[test]
+    fn a_whole_display_is_covered_only_while_it_counts_down() {
+        let outline = Outline {
+            shape: Shape::Screen,
+            size: (1920, 1080),
+            margin: 0,
+        };
+        assert!(outline.strips(false).is_empty());
+        let counting = outline.strips(true);
+        assert!(covered(&counting, 0, 0) && covered(&counting, 1919, 1079));
+        assert!(covered(&counting, 960, 540) && !covered(&counting, 960, 100));
+    }
+
     #[test]
     fn the_margin_grows_with_the_scale_and_is_none_round_a_display() {
         assert_eq!(margin_px(Shape::Region, 1.0), 6);
@@ -221,12 +438,12 @@ mod tests {
     #[test]
     fn the_page_is_told_the_shape_margin_and_protection() {
         assert_eq!(
-            page_url(Shape::Window, 6.0, true),
+            page_url(Shape::Window, 6.0, true, true),
             "index.html#/recordframe?shape=window&margin=6&protected=1"
         );
         assert_eq!(
-            page_url(Shape::Screen, 0.0, false),
-            "index.html#/recordframe?shape=screen&margin=0&protected=0"
+            page_url(Shape::Screen, 0.0, false, false),
+            "index.html#/recordframe?shape=screen&margin=0&protected=0&solid=1"
         );
     }
 

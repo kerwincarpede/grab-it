@@ -155,7 +155,7 @@ const isQuarterTurned = (rotation: Rotation) => rotation === 90 || rotation === 
 
 function labelStart(shape: TextShape | CalloutShape, axis: "x" | "y", rotation: Rotation): number {
   if (!isQuarterTurned(rotation)) return shape[axis];
-  const { width, height } = textSize(shape.text, shape.fontSize);
+  const { width, height } = textSize(shape.text, shape.fontSize, shape.lineHeight);
   return axis === "x" ? shape.x + (width - height) / 2 : shape.y + (height - width) / 2;
 }
 
@@ -164,7 +164,7 @@ function mapLabel(shape: TextShape | CalloutShape, axis: "x" | "y", map: (value:
   return start === shape[axis] ? map(start) : shape[axis] + map(start) - start;
 }
 
-function extent(shape: Shape, axis: "x" | "y", rotation: Rotation): [number, number] {
+export function extent(shape: Shape, axis: "x" | "y", rotation: Rotation): [number, number] {
   const i = axis === "x" ? 0 : 1;
   switch (shape.type) {
     case "arrow":
@@ -183,7 +183,7 @@ function extent(shape: Shape, axis: "x" | "y", rotation: Rotation): [number, num
       return [Math.min(...values), Math.max(...values)];
     }
     case "text": {
-      const box = textSize(shape.text, shape.fontSize);
+      const box = textSize(shape.text, shape.fontSize, shape.lineHeight);
       const start = labelStart(shape, axis, rotation);
       return [start, start + ((axis === "x") !== isQuarterTurned(rotation) ? box.width : box.height)];
     }

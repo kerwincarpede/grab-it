@@ -321,6 +321,7 @@ mod platform {
     pub struct Pointer {
         conn: RustConnection,
         cursor: Option<CursorImage>,
+        serial: Option<u32>,
     }
 
     impl Pointer {
@@ -328,11 +329,16 @@ mod platform {
             let (conn, _) = x11rb::connect(None).ok()?;
             conn.xfixes_query_version(4, 0).ok()?.reply().ok()?;
             conn.flush().ok()?;
-            Some(Self { conn, cursor: None })
+            Some(Self {
+                conn,
+                cursor: None,
+                serial: None,
+            })
         }
 
         pub fn position(&mut self) -> Option<(f64, f64)> {
             let reply = self.conn.xfixes_get_cursor_image().ok()?.reply().ok()?;
+            self.serial = Some(reply.cursor_serial);
             self.cursor = Some(CursorImage {
                 width: u32::from(reply.width),
                 height: u32::from(reply.height),
@@ -340,6 +346,10 @@ mod platform {
                 argb: reply.cursor_image,
             });
             Some((f64::from(reply.x), f64::from(reply.y)))
+        }
+
+        pub fn serial(&self) -> Option<u32> {
+            self.serial
         }
 
         pub fn draw(&mut self, frame: &mut NativeFrame, at: (i32, i32)) {

@@ -5,8 +5,8 @@ export const labelPadding = (fontSize: number) => fontSize * 0.35;
 export const labelRadius = (fontSize: number) => fontSize * 0.4;
 export const calloutOutline = (fontSize: number) => Math.max(2, fontSize / 12);
 
-export function calloutBubble(label: { text: string; fontSize: number }, rotation: Rotation = 0): Rect {
-  const box = textSize(label.text, label.fontSize);
+export function calloutBubble(label: { text: string; fontSize: number; lineHeight?: number }, rotation: Rotation = 0): Rect {
+  const box = textSize(label.text, label.fontSize, label.lineHeight);
   const padding = labelPadding(label.fontSize);
   const across = box.width + padding * 2;
   const down = box.height + padding * 2;
