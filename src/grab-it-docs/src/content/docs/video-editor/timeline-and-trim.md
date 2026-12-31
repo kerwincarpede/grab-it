@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Under the preview are the play button, the time (`0:04.2 / 0:31.7`, to a tenth of a second) and the timeline. The time counts from the start of the part you keep.
+Under the preview are the play button, the time (`0:04.25 / 0:31.70`, to a hundredth of a second) and the timeline. The time counts from the start of the part you keep.
 
 The ruler along the top marks the time, and shows finer steps as you zoom in. **Video 1** shows pictures from the recording, so you can see where things happen. Each piece on the timeline is labelled with the stretch of its recording it plays, like **0:10–0:18**.
 
