@@ -36,6 +36,8 @@ pub struct Hotkeys {
     pub record_pause: String,
     #[serde(default = "default_record_stop")]
     pub record_stop: String,
+    #[serde(default)]
+    pub record: String,
 }
 
 pub fn default_steps() -> String {
@@ -103,6 +105,7 @@ impl Default for Hotkeys {
                 scroll: String::new(),
                 record_pause: default_record_pause(),
                 record_stop: default_record_stop(),
+                record: String::new(),
             }
         } else {
             Self {
@@ -117,6 +120,7 @@ impl Default for Hotkeys {
                 scroll: String::new(),
                 record_pause: default_record_pause(),
                 record_stop: default_record_stop(),
+                record: String::new(),
             }
         }
     }
@@ -210,6 +214,7 @@ impl Hotkeys {
             (&mut self.scroll, &defaults.scroll),
             (&mut self.record_pause, &defaults.record_pause),
             (&mut self.record_stop, &defaults.record_stop),
+            (&mut self.record, &defaults.record),
         ] {
             if is_erase_key(current) && free(default) {
                 current.clone_from(default);
@@ -229,7 +234,7 @@ impl Hotkeys {
             > 1
     }
 
-    pub fn entries(&self) -> [(HotkeyAction, &'static str, &str); 11] {
+    pub fn entries(&self) -> [(HotkeyAction, &'static str, &str); 12] {
         use HotkeyAction::{Capture, Library, PauseRecording, StopRecording};
         [
             (
@@ -253,6 +258,7 @@ impl Hotkeys {
                 "Scrolling capture",
                 self.scroll.as_str(),
             ),
+            (Capture(Action::Record), "Record", self.record.as_str()),
             (
                 PauseRecording,
                 "Pause or resume recording",
@@ -275,6 +281,7 @@ impl Hotkeys {
             scroll: self.scroll.trim().to_owned(),
             record_pause: self.record_pause.trim().to_owned(),
             record_stop: self.record_stop.trim().to_owned(),
+            record: self.record.trim().to_owned(),
         };
         let mut seen: Vec<(Shortcut, &str)> = Vec::new();
         for (action, name, accelerator) in trimmed.entries() {
@@ -323,7 +330,8 @@ pub type BindingLabels = BTreeMap<String, String>;
 
 impl HotkeyAction {
     pub fn may_be_empty(self) -> bool {
-        self == Self::Capture(Action::Scroll) || self.only_while_recording()
+        matches!(self, Self::Capture(Action::Scroll | Action::Record))
+            || self.only_while_recording()
     }
 
     fn only_while_recording(self) -> bool {
@@ -340,6 +348,7 @@ impl HotkeyAction {
             Self::Capture(Action::Colour) => Some("colour"),
             Self::Capture(Action::Steps) => Some("steps"),
             Self::Capture(Action::Scroll) => Some("scroll"),
+            Self::Capture(Action::Record) => Some("record"),
             Self::Library => Some("library"),
             Self::PauseRecording => Some("recordPause"),
             Self::StopRecording => Some("recordStop"),
@@ -981,6 +990,29 @@ mod tests {
         old.as_object_mut().unwrap().remove("scroll");
         let loaded: Hotkeys = serde_json::from_value(old).unwrap();
         assert_eq!(loaded.scroll, "");
+    }
+
+    #[test]
+    fn record_has_no_hotkey_until_one_is_chosen_and_old_settings_still_load() {
+        let defaults = Hotkeys::default();
+        assert_eq!(defaults.record, "");
+        assert_eq!(defaults.validated().unwrap().record, "");
+        let mut old = serde_json::to_value(&defaults).unwrap();
+        old.as_object_mut().unwrap().remove("record");
+        assert_eq!(serde_json::from_value::<Hotkeys>(old).unwrap(), defaults);
+        let chosen = Hotkeys {
+            record: " Ctrl+Alt+R ".into(),
+            ..defaults
+        };
+        let chosen = chosen.validated().unwrap();
+        let (action, name, keys) = chosen
+            .entries()
+            .into_iter()
+            .find(|(action, _, _)| *action == HotkeyAction::Capture(Action::Record))
+            .unwrap();
+        assert_eq!((name, keys), ("Record", "Ctrl+Alt+R"));
+        assert_eq!(action.binding_key(), Some("record"));
+        assert!(!action.only_while_recording());
     }
 
     #[test]

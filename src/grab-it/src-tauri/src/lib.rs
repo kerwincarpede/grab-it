@@ -76,6 +76,8 @@ mod waveform;
 mod webcam;
 mod windows;
 #[cfg(target_os = "linux")]
+mod x11_damage;
+#[cfg(target_os = "linux")]
 mod x11_focus;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;

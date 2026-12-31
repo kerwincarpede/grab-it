@@ -133,16 +133,16 @@ Settings from an earlier version are kept: a provider you had on stays on, with 
 
 ## Hotkeys
 
-**Capture hotkeys** lists **Capture & record…**, **Region**, **Window**, **Screen**, **Capture text**, **Pick a colour**, **Open library**, **Step capture**, **Scrolling capture**, **Pause or resume recording** and **Stop recording**. Click a field and press the new keys; `Tab` moves to the next field as usual. While a field has focus your hotkeys are paused, so pressing one records it instead of taking a capture.
+**Capture hotkeys** lists **Capture & record…**, **Region**, **Window**, **Screen**, **Capture text**, **Pick a colour**, **Open library**, **Step capture**, **Scrolling capture**, **Record**, **Pause or resume recording** and **Stop recording**. Click a field and press the new keys; `Tab` moves to the next field as usual. While a field has focus your hotkeys are paused, so pressing one records it instead of taking a capture.
 
-Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen`, `Pause`, `ScrollLock` or a function key. **Scrolling capture** and the two recording hotkeys can have none: press `Backspace` in the field, or **Clear**. The recording hotkeys are taken only while you record.
+Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen`, `Pause`, `ScrollLock` or a function key. **Scrolling capture**, **Record** and the pause and stop hotkeys can have none: press `Backspace` in the field, or **Clear**. **Scrolling capture** and **Record** have none until you choose one. The pause and stop hotkeys are taken only while you record.
 
 If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works.
 
 The defaults for each system are in [Keyboard shortcuts](/grab-it/reference/keyboard-shortcuts/).
 
 :::note[Linux on Wayland]
-Your desktop binds Grab-it's hotkeys. After changing them, restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings. The two recording hotkeys aren't offered, as Grab-it can't record on Wayland.
+Your desktop binds Grab-it's hotkeys. After changing them, restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings. The recording hotkeys aren't offered, as Grab-it can't record on Wayland.
 :::
 
 ## Where settings are kept

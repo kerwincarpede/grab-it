@@ -17,7 +17,7 @@ From left to right it shows:
 - **⋯**, which opens the menu,
 - and a red **Stop**.
 
-Rest the pointer on a button to see what it does, and its shortcut if it has one.
+Rest the pointer on a button to see what it does, and its shortcut if it has one. On Linux (X11) no tip shows where it would end up in the video.
 
 ## From the keyboard
 
@@ -25,7 +25,7 @@ Two shortcuts work in any app while you record, so you never have to reach for t
 
 | Action | Windows & Linux | macOS |
 | --- | --- | --- |
-| Pause or resume | `Alt + Shift + P` | `⌃ ⌘ P` |
+| Pause or resume; during the countdown, start at once | `Alt + Shift + P` | `⌃ ⌘ P` |
 | Stop and save | `Alt + Shift + S` | `⌃ ⌘ S` |
 
 Grab-it takes these keys only while a recording runs and gives them back when it ends. Change or clear them in [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys). `Esc` never stops or throws away a recording.
@@ -67,7 +67,7 @@ Once you've recorded ten seconds or more, **Restart** and **Discard** ask first:
 
 With a [countdown](/grab-it/recording/options/#countdown) on, the toolbar shows **Recording in** and the seconds left before the first frame, beside a red ring that empties as each second goes.
 
-- Click **Start now** to skip the rest of the countdown and start recording at once.
+- Click **Start now**, or press the [Pause shortcut](#from-the-keyboard), to skip the rest of the countdown and start recording at once.
 - Click **✕** (Cancel recording), or press the [Stop shortcut](#from-the-keyboard), to stop without recording anything.
 
 ## Move it

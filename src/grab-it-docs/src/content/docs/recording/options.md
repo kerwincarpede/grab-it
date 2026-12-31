@@ -23,6 +23,8 @@ Wide recordings are scaled down, keeping their shape, so HiDPI recordings stay a
 
 To keep small text sharp on a larger display, set **Settings → Recording → Size** to **Full size**. An MP4 is then only scaled down above 3840 pixels wide (4K). It makes bigger files and more work for your computer.
 
+If your computer can't save the frames as fast as they come, some time is left out of the video. The Quick Access card then says how many seconds are missing and what to try, such as **30 fps** or **Up to 1080p**.
+
 An MP4 needs ffmpeg. Grab-it uses one already on your computer, or downloads one in the background (on macOS, Settings asks you to install Homebrew's). Until ffmpeg is ready, a recording is saved as a GIF and its card says why; **Settings → Recording** shows the progress.
 
 **Settings → Recording → Quality** (Low, Medium or High, High by default) sets how sharp an MP4 is, and so how big. It applies to [exports from the video editor](/grab-it/video-editor/export/) too.

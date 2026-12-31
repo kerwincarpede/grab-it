@@ -264,6 +264,7 @@ fn get_settings_returns_the_settings_shape() {
             "allInOne",
             "colour",
             "library",
+            "record",
             "recordPause",
             "recordStop",
             "region",

@@ -3,6 +3,12 @@
   background: #101113;
 }
 
+:root.quick-clear,
+:root.quick-clear body {
+  color-scheme: light;
+  background: transparent;
+}
+
 .quick {
   --q-bg: #101113;
   --q-surface: #17181b;
@@ -205,11 +211,11 @@
   transform: translate(-50%, -50%) scale(1.06);
 }
 
-.quick-note {
+.quick .quick-note {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 6px 8px 0;
+  margin: 4px 10px 0;
   color: var(--q-warning);
   font-size: 11.5px;
 }
@@ -221,9 +227,10 @@
 }
 
 .quick-note span {
+  display: -webkit-box;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .quick-actions {

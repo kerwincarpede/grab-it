@@ -14,6 +14,7 @@ Start a recording in any of these ways:
 - click the Grab-it icon in the menu bar or tray and choose **Record**,
 - in the Library, open **More captures** and choose **Record** or **Capture & record…**,
 - press the Capture & record… shortcut and pick **Record** (or press `6`),
+- press your own **Record** shortcut, once you've chosen one in [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys); pressed again while a recording runs, it stops it,
 - or start Grab-it with `--open record`, for example from a script.
 
 The screen freezes, as it does for a screenshot. Record on its own shows the recording setup toolbar at the top. In Capture & record…, Record stays in that toolbar instead: there's no second toolbar.
@@ -46,7 +47,7 @@ A thin dashed red outline with corner brackets marks what is being recorded. It 
 
 On Windows and macOS the recording toolbar and the outline are left out of the video. On Linux (X11) the toolbar can't be hidden from it, so if it would sit on the area it opens just outside it instead.
 
-Some Linux desktops, such as i3 or Openbox, can't draw see-through windows unless a compositor like picom runs. Recording works there too: the outline is cut down to its lines and the toolbar has square corners.
+Some Linux desktops, such as i3 or Openbox, can't draw see-through windows unless a compositor like picom runs. Recording works there too: the outline is cut down to its lines, and the toolbar has no shadow.
 
 ## Stop
 

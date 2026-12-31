@@ -529,7 +529,12 @@ pub fn record_pause(paused: bool, app: AppHandle) {
 }
 
 pub fn toggle_pause(app: &AppHandle) {
-    if let Some(session) = session(app) {
+    let Some(session) = session(app) else {
+        return;
+    };
+    if session.status().phase == Phase::Countdown {
+        record_start_now(app.clone());
+    } else {
         record_pause(!session.controls.paused(), app.clone());
     }
 }
@@ -663,10 +668,13 @@ pub struct Pacer {
     fps: u64,
     frames: u64,
     dropped: u64,
+    missed: u64,
     gaps: Vec<Gap>,
 }
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
+const MISSED_SHARE: u64 = 50;
+const SLEPT_SECONDS: u64 = 10;
 
 impl Pacer {
     pub fn new(fps: u32) -> Self {
@@ -674,6 +682,7 @@ impl Pacer {
             fps: u64::from(fps.max(1)),
             frames: 0,
             dropped: 0,
+            missed: 0,
             gaps: Vec::new(),
         }
     }
@@ -696,6 +705,9 @@ impl Pacer {
             });
         }
         self.dropped += dropped;
+        if dropped < self.fps * SLEPT_SECONDS {
+            self.missed += dropped;
+        }
         repeats
     }
 
@@ -726,6 +738,12 @@ impl Pacer {
 
     pub fn duration(&self) -> Duration {
         self.at(self.frames)
+    }
+
+    fn missing_seconds(&self) -> Option<u64> {
+        let noticed = self.missed * MISSED_SHARE > self.frames + self.missed;
+        let seconds = self.at(self.missed).as_secs_f64().round() as u64;
+        (noticed && seconds > 0).then_some(seconds)
     }
 
     fn at(&self, frames: u64) -> Duration {
@@ -1226,6 +1244,22 @@ fn join_notes(ended_early: Option<String>, note: Option<String>) -> Option<Strin
     }
 }
 
+fn too_slow_note(seconds: u64, fps: u32, width: u32) -> String {
+    let missing = if seconds == 1 {
+        "1 second is".to_owned()
+    } else {
+        format!("{seconds} seconds are")
+    };
+    let smaller = crate::settings::RecordingSize::Standard.max_width();
+    let fix = match (fps > 30, width > smaller) {
+        (true, true) => "Try 30 fps or Up to 1080p.",
+        (true, false) => "Try 30 fps.",
+        (false, true) => "Try Up to 1080p.",
+        (false, false) => "Try a smaller area, or close other apps.",
+    };
+    format!("Your computer couldn't keep up, so {missing} missing. {fix}")
+}
+
 fn no_sound(why: &str) -> String {
     format!("Saved without sound: {why}.")
 }
@@ -1461,7 +1495,10 @@ fn record_mp4(
     };
     track.audio = Some(if muxed.is_ok() { sources } else { Vec::new() });
     let stopped = stopped.into_iter().next().filter(|_| muxed.is_ok());
-    let note = final_note(&failed, kept, muxed).or(stopped);
+    let too_slow = pacer
+        .missing_seconds()
+        .map(|seconds| too_slow_note(seconds, spec.fps, output_size.0));
+    let note = join_notes(too_slow, final_note(&failed, kept, muxed).or(stopped));
     if let Err(err) = track.save(path) {
         eprintln!("Grab-it: no pointer sidecar: {err}");
     }
@@ -2048,6 +2085,49 @@ mod tests {
         }
         assert_eq!(pacer.next_frame_at(), Duration::from_secs(3600));
         assert_eq!(pacer.duration(), Duration::from_secs(17) / 30);
+    }
+
+    #[test]
+    fn time_the_encoder_lost_is_told_once_it_matters_but_a_pause_is_not() {
+        let write = |pacer: &mut Pacer, at: u64| {
+            for _ in 0..pacer.wrote_frame(Duration::from_millis(at)) {
+                pacer.repeated();
+            }
+        };
+        let mut slow = Pacer::new(60);
+        for turn in 1..=70 {
+            write(&mut slow, turn * 100);
+        }
+        assert_eq!(slow.missing_seconds(), None);
+        write(&mut slow, 7_600);
+        assert_eq!(slow.missing_seconds(), None);
+        for turn in 1..=6 {
+            write(&mut slow, 7_600 + turn * 1_500);
+        }
+        assert_eq!(slow.missing_seconds(), Some(6));
+        assert_eq!(slow.duration().as_secs() + 6, 16);
+
+        let mut paused = Pacer::new(30);
+        paused.wrote_frame(Duration::ZERO);
+        paused.resume(Duration::from_secs(20));
+        paused.wrote_frame(Duration::from_secs(20));
+        assert_eq!(paused.missing_seconds(), None);
+
+        let mut slept = Pacer::new(30);
+        write(&mut slept, 0);
+        write(&mut slept, 3_600_000);
+        assert_eq!(slept.missing_seconds(), None);
+
+        assert_eq!(
+            too_slow_note(6, 60, 3840),
+            "Your computer couldn't keep up, so 6 seconds are missing. Try 30 fps or Up to 1080p."
+        );
+        assert_eq!(
+            too_slow_note(1, 30, 3840),
+            "Your computer couldn't keep up, so 1 second is missing. Try Up to 1080p."
+        );
+        assert!(too_slow_note(2, 60, 1920).ends_with("Try 30 fps."));
+        assert!(too_slow_note(2, 30, 1280).contains("a smaller area"));
     }
 
     #[test]

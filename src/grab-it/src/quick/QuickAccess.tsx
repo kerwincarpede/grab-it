@@ -451,7 +451,6 @@ function QuickAccess() {
             }}
             onDragStart={(event) => event.preventDefault()}
             aria-label={`Play ${item.fileName}`}
-            title="Click to play, or drag to share the recording"
             onClick={(event) => {
               if (suppressClick.current === current?.generation) {
                 event.preventDefault();
@@ -467,8 +466,7 @@ function QuickAccess() {
           </button>
         </div>
         <div className="quick-body quick-recording-details quick-drag-source"
-          onPointerDown={beginDrag} onDragStart={(event) => event.preventDefault()}
-          title="Drag to share this recording">
+          onPointerDown={beginDrag} onDragStart={(event) => event.preventDefault()}>
           <p className="quick-detail">{item.fileName}</p>
         </div>
         {item.fallback && (

@@ -1,5 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { commands, type BarLayout, type BarStatus_Serialize, type MutedInput, type Phase } from "../app/bindings";
+import { commands, type BarExtra, type BarLayout, type BarStatus_Serialize, type MutedInput, type Phase } from "../app/bindings";
 
 export const RECORD_BAR_EVENT = "record-bar-status";
 
@@ -9,7 +9,7 @@ export type BarStatus = BarStatus_Serialize;
 
 export type { MutedInput };
 
-export type { BarLayout };
+export type { BarExtra, BarLayout };
 
 export function recordedMs(status: BarStatus, now: number): number {
   if (status.startedAt === null) return 0;
@@ -85,8 +85,8 @@ export function discardRecording(): Promise<void> {
   return commands.recordDiscard();
 }
 
-export function fitBar(width: number, height: number, menu: number | null): Promise<BarLayout> {
-  return commands.recordBarFit(width, height, menu);
+export function fitBar(width: number, height: number, extra: BarExtra | null): Promise<BarLayout> {
+  return commands.recordBarFit(width, height, extra);
 }
 
 export function resetBarPosition(): Promise<void> {
