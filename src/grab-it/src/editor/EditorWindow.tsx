@@ -83,6 +83,7 @@ import {
   PrivateIcon,
   EyedropperIcon,
   FillIcon,
+  FitCanvasIcon,
   FitIcon,
   FlipHorizontalIcon,
   FlipVerticalIcon,
@@ -131,7 +132,6 @@ import {
   type TextShape,
   type Tool,
   type Widths,
-  canvasBounds,
   cropInside,
   DEFAULT_PIXEL_SIZE,
   isGrown,
@@ -253,6 +253,8 @@ import { useBackdropImage } from "./useBackdropImage";
 import { loadAssetImage, useAssetImages } from "./useAssetImages";
 import { useStampImages } from "./useStampImage";
 import WidthControl from "./WidthControl";
+import Outside from "./Outside";
+import { docCanvas, drawnBox, isOutside, reachesOut, withFitCanvas } from "./canvas";
 import Fold, { FoldPanel, FoldValue } from "./Fold";
 import { barLayout, FOLDS } from "./barLayout";
 import { useFold, useWindowWidth } from "./useFold";
@@ -580,7 +582,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const doc = useMemo(() => {
     if (!capture) return storedDoc;
     const cuts = validCuts(capture, storedDoc.cuts);
-    const crop = storedDoc.crop ? cropInside(storedDoc.crop, canvasBounds(joinedSize(capture, cuts), storedDoc.shapes)) : storedDoc.crop;
+    const crop = storedDoc.crop ? cropInside(storedDoc.crop, docCanvas(joinedSize(capture, cuts), storedDoc)) : storedDoc.crop;
     const cutsFit = cuts.length === (storedDoc.cuts?.length ?? 0);
     return cutsFit && crop === storedDoc.crop ? storedDoc : { ...storedDoc, ...(cutsFit ? {} : { cuts }), crop };
   }, [capture, storedDoc]);
@@ -664,6 +666,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const nudgeRun = useRef<number | null>(null);
   const [nudging, setNudging] = useState(false);
   const edgePress = useRef<EdgePress | null>(null);
+  const draftRef = useRef<Konva.Layer>(null);
 
   const restoreChoices = useCallback((choices: EditorChoices) => {
     setTool(choices.tool);
@@ -733,7 +736,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   });
 
   const imageSize = useMemo(() => (image ? { width: image.width, height: image.height } : null), [image]);
-  const canvas = useMemo(() => (imageSize ? canvasBounds(imageSize, doc.shapes) : null), [imageSize, doc.shapes]);
+  const { shapes: docShapes, fitCanvas, rotation: docRotation } = doc;
+  const canvas = useMemo(
+    () => (imageSize ? docCanvas(imageSize, { shapes: docShapes, fitCanvas, rotation: docRotation }) : null),
+    [imageSize, docShapes, fitCanvas, docRotation],
+  );
   const grown = Boolean(canvas && imageSize && isGrown(canvas, imageSize));
   const { images: stampImages, ready: stampsReady } = useStampImages(doc.shapes);
   const { images: assetImages, seed: seedAssetImage, ready: assetsReady } = useAssetImages(doc.shapes);
@@ -2112,8 +2119,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     : pickedIds.length > 1
       ? pickedShapes.map(drag)
       : [];
+  const visibleArea = tool === "crop" || tool === "cut" ? canvas : (doc.crop ?? canvas);
+  const fadedIds = draft
+    ? [draft.id]
+    : selectedId
+      ? [selectedId]
+      : visibleArea && pickedIds.length > 0
+        ? placed.filter((shape) => pickedSet.has(shape.id) && reachesOut(shape, visibleArea, rotation)).map((shape) => shape.id)
+        : [];
   const selectedBox = pointerSelected && sprite && capturePointer ? pointerBox(sprite, capturePointer) : selected ? shapeBox(selected, rotation) : null;
   const handlePadding = selectedBox ? handleGap(selectedBox, currentView.scale) : 0;
+  const outOfSight = Boolean(selected && visibleArea && isOutside(drawnBox(selected, rotation), visibleArea));
   const tailShown = tailBase && tailing?.id === tailBase.id ? tailing : tailBase;
   const calloutPreview = (() => {
     const shownCorner = calloutDrag?.end ?? (textDraft?.tail ? textDraft.at : null);
@@ -2182,6 +2198,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     [window.innerWidth, optionsFor, favorites?.length ?? 0, Boolean(doc.crop), tool === "arrow", shownBlur].join("|"),
   );
 
+  const cropHoldsCanvas = Boolean(doc.crop) && !doc.fitCanvas;
   const extras = (
     <>
       <div className="bar-group" role="group" aria-label="Order">
@@ -2238,6 +2255,14 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       </div>
       <div className="bar-group" role="group" aria-label="Capture">
         <ExtraButton label="Resize" icon={<ResizeIcon />} disabled={!image} open={panel === "resize"} on={outputScale !== 1} onClick={() => togglePanel("resize")} />
+        <ExtraButton
+          label="Fit canvas"
+          title={cropHoldsCanvas ? "Reset the crop to fit the canvas to annotations" : "Fit canvas to annotations: make room for what lies past the edge"}
+          icon={<FitCanvasIcon />}
+          disabled={!image || cropHoldsCanvas}
+          pressed={Boolean(doc.fitCanvas)}
+          onClick={() => commit(withFitCanvas(doc, !doc.fitCanvas))}
+        />
         {stored && hasShotText(stored.text) && (
           <ExtraButton label="Copy text" title="Copy the text in the capture" icon={<CopyTextIcon />} onClick={() => void copyText()} />
         )}
@@ -2507,10 +2532,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   type="button"
                   className="icon-button"
                   aria-label="More"
-                  title="More: order, pointer, rotate and resize"
+                  title="More: order, pointer, rotate, resize and fit canvas"
                   aria-haspopup="dialog"
                   aria-expanded={panel === "more"}
-                  data-on={outputScale !== 1 || (aiPreview && aiPreview.length > 0) ? "true" : undefined}
+                  data-on={outputScale !== 1 || doc.fitCanvas || (aiPreview && aiPreview.length > 0) ? "true" : undefined}
                   onClick={() => togglePanel("more")}
                 >
                   <MoreIcon />
@@ -2806,7 +2831,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   )}
                 </Group>
               </Layer>
-              <Layer name="draft" listening={false} clipFunc={clipToArea}>
+              <Layer ref={draftRef} name="draft" listening={false} clipFunc={clipToArea}>
                 {draft && !inPlace && (
                   <Group {...groupAttrs}>
                     <ShapeNode
@@ -2824,6 +2849,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                 )}
               </Layer>
               <Layer>
+                {frame && fadedIds.length > 0 && (
+                  <Outside ids={fadedIds} area={frame.area} radius={frame.layout?.radius ?? 0} content={contentRef} draft={draftRef} />
+                )}
                 {crop && cropShown && canvas && (tool === "crop" || tool === "cut") && (
                   <>
                   <Group name="oriented-crop" {...groupAttrs}>
@@ -2880,6 +2908,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   shiftBehavior={selected?.type === "stamp" ? "none" : selected?.type === "image" ? "inverted" : "default"}
                   ignoreStroke
                   padding={handlePadding}
+                  shouldOverdrawWholeArea={outOfSight}
                   flipEnabled={selected?.type !== "magnify" && selected?.type !== "callout" && selected?.type !== "image" && selected?.type !== "stamp" && !pointerSelected}
                   keepRatio={pointerSelected || keepsRatio(selected)}
                   enabledAnchors={pointerSelected ? CORNER_ANCHORS : anchorsFor(selected)}

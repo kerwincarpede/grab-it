@@ -17,6 +17,8 @@ Paths are under `src/grab-it/`.
 | `src/editor/barLayout.ts`, `useFold.ts`, `Fold.tsx`, `panelPlace.ts` | Keeping the top bar on one row, and its panels inside the window |
 | `src/editor/draftStyle.ts`, `TextDraftBox.tsx` | The box that text is typed in |
 | `src/editor/model.ts` | The document types (`Annotations`, `Shape`, `Backdrop`, `Cut`), presets and `canvasBounds` |
+| `src/editor/canvas.ts` | `docCanvas`: how big the picture is, and what of the drawing lies past it |
+| `src/editor/Outside.tsx`, `outsideScene.ts` | The faded view of what lies past the canvas |
 | `src/editor/sidecar.ts` | Parsing and serializing the sidecar |
 | `src/editor/useAnnotations.ts`, `history.ts` | Loading, undo and redo, autosave |
 | `src/editor/tools.ts` | Pure shape and crop operations: drawing, resizing, restyling, snapping |
@@ -52,7 +54,7 @@ Paths are under `src/grab-it/`.
 
 ## The document
 
-`<name>.annotations.json` holds one `Annotations` object: `version` (1), `shapes`, `crop`, and the optional `cuts`, `backdrop`, `rotation`, `flipX`, `flipY`, `scale` and `pointer`. The original PNG is never written. The compatibility rules are in [saved data](../standards/saved-data.md).
+`<name>.annotations.json` holds one `Annotations` object: `version` (1), `shapes`, `crop`, and the optional `cuts`, `backdrop`, `rotation`, `flipX`, `flipY`, `scale`, `pointer` and `fitCanvas`. The original PNG is never written. The compatibility rules are in [saved data](../standards/saved-data.md).
 
 - **Two validators.** Rust (`validate_annotations`) checks only the version and that `shapes` is a list. `parseAnnotations` checks everything else.
 - **An unknown version or unreadable file is an error**, and `useAnnotations` writes nothing until a document has loaded, so such a file is never overwritten.
@@ -103,7 +105,8 @@ That scale is the capture's `scaleFactor` from `meta.json`. Captures too old to 
 
 ### The canvas
 
-- The canvas is the smallest box around the capture and every `image` shape (`canvasBounds`). It is derived and never saved. Other shapes do not grow it.
+- The canvas is the smallest box around the capture and every `image` shape (`canvasBounds`). It is derived and never saved. Other shapes grow it only when the document has `fitCanvas: true`, which **Fit canvas** sets. Always ask `docCanvas`, not `canvasBounds`, how big the picture is.
+- `drawnBox` measures a shape as it is drawn, with its stroke, arrow head, pill, outline or shadow. Blurs and spotlights take no room, because they draw nothing past the capture. A crop wins over `fitCanvas`, so the button is greyed out while there is one. An older build ignores the field and exports without the extra room; saving there drops it and keeps every shape.
 - Display space stays anchored on the capture, so the canvas may start at a negative `x` or `y`. Crop helpers take their `Bounds` from it, and `withCaptureBorders` adds the capture's own edges as snap lines once the canvas has grown.
 - Without a crop, the whole canvas is exported, and what nothing covers stays transparent.
 
@@ -112,7 +115,7 @@ That scale is the capture's `scaleFactor` from `meta.json`. Captures too old to 
 The edits apply in a fixed order: cuts, annotations, crop, rotation and mirroring, backdrop, then `scale`.
 
 - **The stage has four layers**: the backdrop, the content, the shape being drawn, and the handles with the crop outline. The shape being drawn has a layer of its own so that a move redraws that shape alone, not the capture and every other shape. `ShapeNode` is memoized for the same reason, so give it stable callbacks (`useStable`). Keep every function and list on the content layer's nodes stable too, `sceneFunc` and `clipFunc` above all: a new one is a change to Konva, and one change repaints the whole layer. The content layer draws the joined image, the captured pointer, the spotlight shade, then `doc.shapes`.
-- **Copy, Pin and Export render the live content layer** (`flatten` calls `layer.toCanvas`). It puts the stage at 1:1 for the draw and back afterwards, all in one task, so nothing shows. Undoing the zoom with a pixel ratio of `1 / view.scale` leaves a rounding error, and the webview draws text on whole pixels, so a baseline halfway between two moved by a pixel with the window's size. Whatever is on that layer is exported, so put handles and guides on the last layer. The callout guide line and the faded AI suggestions are on the content layer and are included in a Copy made while they show.
+- **Copy, Pin and Export render the live content layer** (`flatten` calls `layer.toCanvas`). It puts the stage at 1:1 for the draw and back afterwards, all in one task, so nothing shows. Undoing the zoom with a pixel ratio of `1 / view.scale` leaves a rounding error, and the webview draws text on whole pixels, so a baseline halfway between two moved by a pixel with the window's size. Whatever is on that layer is exported, so put handles and guides on the last layer. The parts of shapes past the canvas are drawn faded by `Outside`, which is on the last layer for that reason: it draws the live nodes again, clipped to what the content layer leaves out. The callout guide line and the faded AI suggestions are on the content layer and are included in a Copy made while they show.
 - The content layer is clipped to what will be exported, so nothing shows in the editor that Export would leave out. With Crop or Cut out picked it shows the whole canvas instead, with the crop's outside dimmed.
 - The capture is drawn with hard pixels once one of its pixels covers two on screen (`CaptureNode`), and smoothed below that. This changes only the view.
 - `render` first waits for `assetsReady` and `stampsReady`, which resolve only after React has committed the loaded images to the layer. A missing or unreadable image counts as finished and draws nothing.

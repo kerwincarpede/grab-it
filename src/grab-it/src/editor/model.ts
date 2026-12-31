@@ -197,6 +197,7 @@ export interface Annotations {
   flipY?: boolean;
   scale?: number;
   pointer?: PointerEdit;
+  fitCanvas?: boolean;
 }
 
 export interface PointerEdit {

@@ -24,7 +24,7 @@ Images and annotations are drawn in the order you added them, the newest on top.
 
 ## The canvas grows to fit
 
-Move an image past the edge of the screenshot and the canvas grows to take it in. It always fits the screenshot and every image, and shrinks again as you move them back. The status bar shows the canvas's size; hover over it to see the screenshot's own. Copy and export put out the whole canvas, unless you [crop](/grab-it/image-editor/crop/) it.
+Move an image past the edge of the screenshot and the canvas grows to take it in. It always fits the screenshot and every image, and shrinks again as you move them back. Annotations grow it only with [Fit canvas](/grab-it/image-editor/rotate-flip-resize/#fit-canvas) on. The status bar shows the canvas's size; hover over it to see the screenshot's own. Copy and export put out the whole canvas, unless you [crop](/grab-it/image-editor/crop/) it.
 
 The rest of the editor works on the whole canvas too:
 

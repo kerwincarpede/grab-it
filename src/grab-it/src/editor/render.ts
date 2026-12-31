@@ -1,4 +1,5 @@
-import { BACKDROP_FILLS, canvasBounds, isGrown, type Annotations, type Rect } from "./model";
+import { BACKDROP_FILLS, isGrown, type Annotations, type Rect } from "./model";
+import { docCanvas } from "./canvas";
 import { displaySize, isIdentity, orientationOf, orientRect, type Orientation } from "./orient";
 import { blurArea, fallbackScale, type View } from "./flatten";
 
@@ -19,7 +20,7 @@ export interface RenderPlan {
 
 export function renderPlan(doc: Annotations, size: { width: number; height: number }, scaleFactor?: number | null): RenderPlan {
   const orientation = orientationOf(doc);
-  const canvas = canvasBounds(size, doc.shapes);
+  const canvas = docCanvas(size, doc);
   const shownCanvas = orientRect(canvas, size, orientation);
   const crop = doc.crop ?? canvas;
   const backdrop = doc.backdrop ?? null;

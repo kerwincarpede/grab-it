@@ -276,6 +276,13 @@ export const ResizeIcon = () => (
   </Icon>
 );
 
+export const FitCanvasIcon = () => (
+  <Icon>
+    <rect x="8" y="8" width="8" height="8" rx="1" />
+    <path d="M12 5V2M12 22v-3M5 12H2M22 12h-3M10.5 3.5L12 2l1.5 1.5M10.5 20.5L12 22l1.5-1.5M3.5 10.5L2 12l1.5 1.5M20.5 10.5L22 12l-1.5 1.5" />
+  </Icon>
+);
+
 export const MoreIcon = () => (
   <Icon>
     <circle cx="5" cy="12" r="1.2" fill="currentColor" />

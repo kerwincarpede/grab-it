@@ -11,7 +11,7 @@ export function toggled(ids: readonly string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((kept) => kept !== id) : [...ids, id];
 }
 
-const grow = (rect: Rect, by: number): Rect => ({ x: rect.x - by, y: rect.y - by, width: rect.width + by * 2, height: rect.height + by * 2 });
+export const grow = (rect: Rect, by: number): Rect => ({ x: rect.x - by, y: rect.y - by, width: rect.width + by * 2, height: rect.height + by * 2 });
 
 export function shapeBox(shape: Shape, rotation: Rotation = 0): Rect {
   const [left, right] = extent(shape, "x", rotation);
@@ -23,7 +23,7 @@ export function outlineBox(shape: Shape, rotation: Rotation, gap: number): Rect 
   return grow(shapeBox(shape, rotation), gap + ("strokeWidth" in shape ? shape.strokeWidth / 2 : 0));
 }
 
-function linePath(shape: LineShape): number[] {
+export function linePath(shape: LineShape): number[] {
   const [x0, y0, x1, y1] = shape.points;
   if (isElbow(shape)) {
     const { axis, at } = elbowRoute(shape);

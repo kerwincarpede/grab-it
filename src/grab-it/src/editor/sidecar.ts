@@ -198,6 +198,7 @@ export function parseAnnotations(value: unknown): Annotations {
     ...(backdrop ? { backdrop } : {}),
     ...orientationFields(doc),
     ...pointerField(doc.pointer),
+    ...(doc.fitCanvas === true ? { fitCanvas: true } : {}),
   };
 }
 
@@ -237,5 +238,6 @@ export function serializeAnnotations(doc: Annotations): Annotations {
     ...(doc.backdrop ? { backdrop: doc.backdrop } : {}),
     ...orientationFields(doc),
     ...pointerField(doc.pointer),
+    ...(doc.fitCanvas === true ? { fitCanvas: true } : {}),
   };
 }

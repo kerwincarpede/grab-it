@@ -20,6 +20,10 @@ A selected shape shows handles:
 
 On a small shape the handles stand clear of it, so there is always room to drag the shape itself.
 
+## Past the edge
+
+What reaches past the edge of the screenshot is left out when you copy or export. While you work, that part shows faded, so you can see it and drag it back. To keep it in the picture instead, turn on [Fit canvas](/grab-it/image-editor/rotate-flip-resize/#fit-canvas).
+
 ## Select several
 
 - **`Shift`-click** a shape to add it to the selection, or to take it out.

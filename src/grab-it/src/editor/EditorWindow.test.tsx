@@ -2155,6 +2155,28 @@ describe("EditorWindow", () => {
     await waitFor(() => expect(order()).toEqual(["a1", "t1", "s1", "s2"]));
   });
 
+  it("fits the canvas around shapes past the edge when asked, and back", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 380, y: 100, width: 100, height: 50 };
+    const saved = mockEditor({ version: 1, shapes: [past], crop: null });
+    await ready();
+    const fit = () => barButton("Fit canvas");
+    expect(screen.getByText("400×300")).toBeInTheDocument();
+    expect(fit()).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(fit());
+    expect(screen.getByText("482×300")).toBeInTheDocument();
+    await waitFor(() => expect(last(saved)).toMatchObject({ fitCanvas: true, crop: null }));
+    fireEvent.click(fit());
+    expect(screen.getByText("400×300")).toBeInTheDocument();
+    await waitFor(() => expect(last(saved)).not.toHaveProperty("fitCanvas"));
+  });
+
+  it("keeps a crop as it is, and says to reset it before fitting the canvas", async () => {
+    mockEditor({ ...sidecar, crop: { x: 10, y: 10, width: 100, height: 100 } });
+    await ready();
+    expect(barButton("Fit canvas")).toBeDisabled();
+    expect(barButton("Fit canvas")).toHaveAttribute("title", "Reset the crop to fit the canvas to annotations");
+  });
+
   it("shows the selected shape's colour in the bar, ringing the custom swatch for one of its own", async () => {
     const shape = (id: string, color: string, x: number): Shape => ({ id, type: "rect", color, strokeWidth: 4, x, y: 20, width: 80, height: 80 });
     mockEditor({ version: 1, shapes: [shape("green", "#30a46c", 10), shape("own", "#12A594", 200)], crop: null });
@@ -2198,6 +2220,24 @@ describe("EditorWindow", () => {
     press("a1", [50, 40]);
     await pass(AUTOSAVE_DELAY_MS + 100);
     expect(last(saved)?.shapes).toHaveLength(5);
+  });
+
+  it("stands the handles off a small shape, and lets one wholly past the edge be dragged back", async () => {
+    const small: Shape = { id: "small", type: "rect", color: "#e5484d", strokeWidth: 2, x: 20, y: 20, width: 20, height: 20 };
+    const big: Shape = { ...small, id: "big", x: 100, width: 200, height: 200 };
+    mockEditor({ version: 1, shapes: [small, big, { ...big, id: "gone", x: 900 }], crop: null });
+    await ready();
+    const handles = () => document.querySelector('[data-konva="Transformer"]');
+    select("small");
+    expect(handles()).toHaveAttribute("data-padding", "12");
+    expect(handles()).not.toHaveAttribute("data-overdraw");
+    select("big");
+    expect(handles()).toHaveAttribute("data-padding", "0");
+    expect(document.querySelector('[data-name="outside"]')).not.toBeNull();
+    select("gone");
+    expect(handles()).toHaveAttribute("data-overdraw", "true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector('[data-name="outside"]')).toBeNull();
   });
 
   it("shows coarse blurs while a set is nudged, and filters them once it rests", async () => {

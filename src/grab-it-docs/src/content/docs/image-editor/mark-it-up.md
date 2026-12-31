@@ -8,7 +8,7 @@ sidebar:
 Click **Annotate** and the editor opens, with your screenshot in the middle.
 
 - **The tool rail**, on the left, has every tool. Hover one to see its key.
-- **The top bar** has the colour and options for the tool you're using, then Undo, Redo and Delete, **More** (**⋯**), **Backdrop**, **Blur private details**, and finally **Pin**, **Copy** and **Export…**. **More** has the drawing order, the pointer, the turn and flip buttons, **Resize**, **Copy text** and **Annotate with AI**. In a wide window, all of these are in the bar itself.
+- **The top bar** has the colour and options for the tool you're using, then Undo, Redo and Delete, **More** (**⋯**), **Backdrop**, **Blur private details**, and finally **Pin**, **Copy** and **Export…**. **More** has the drawing order, the pointer, the turn and flip buttons, **Fit canvas**, **Resize**, **Copy text** and **Annotate with AI**. In a wide window, all of these are in the bar itself.
 - **The status bar**, at the bottom, has the arrows to the previous and next capture. It shows the file name, the capture's size, the crop and output sizes when they differ, whether your edits are saved, and the zoom.
 
 The editor opens at the size you left it, or smaller if your screen is.
