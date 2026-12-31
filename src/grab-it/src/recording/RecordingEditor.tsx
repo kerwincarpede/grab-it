@@ -2356,31 +2356,33 @@ export default function RecordingEditor() {
           soundEndMs={sequenceDuration(picture)}
         />
       </Timeline>
-      {exporting && (
-        <section className="recording-export-panel" aria-label="Video export">
-          <strong>{exportText}</strong>
-          <div className="recording-progress" role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-            <div style={{ width: `${percent}%` }} />
-          </div>
-          {exportLeft && !cancelling && <span className="export-left">{exportLeft}</span>}
-          <button type="button" className="text-button" disabled={!progress.total || cancelling} onClick={() => void stopExport()}>
-            {cancelling ? "Cancelling…" : "Cancel"}
-          </button>
-          {cancelError && <span role="alert">{cancelError}</span>}
-        </section>
-      )}
-      <footer className="editor-status">
+      <footer className="editor-status" data-exporting={exporting ? "true" : undefined}>
         <span>{info?.fileName ?? "Loading…"}</span>
-        {durationMs > 0 && (joined ? <span>{clips.length} clips, {formatTime(clipMs)}</span> : <span>Clip {formatTime(clipMs)}</span>)}
-        {info && <SoundSources audio={info.audio} />}
-        {layout && (
-          <span>
-            Output {layout.width}×{layout.height}
-          </span>
+        {!exporting && (
+          <>
+            {durationMs > 0 && (joined ? <span>{clips.length} clips, {formatTime(clipMs)}</span> : <span>Clip {formatTime(clipMs)}</span>)}
+            {info && <SoundSources audio={info.audio} />}
+            {layout && (
+              <span>
+                Output {layout.width}×{layout.height}
+              </span>
+            )}
+          </>
         )}
         <span className="status-message" role="status">
           {status}
         </span>
+        {exporting && (
+          <section className="recording-export-panel" aria-label="Video export">
+            <div className="recording-progress" role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+              <div style={{ width: `${percent}%` }} />
+            </div>
+            {cancelError ? <span role="alert">{cancelError}</span> : exportLeft && !cancelling && <span className="export-left">{exportLeft}</span>}
+            <button type="button" disabled={!progress.total || cancelling} onClick={() => void stopExport()}>
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </button>
+          </section>
+        )}
       </footer>
     </main>
   );

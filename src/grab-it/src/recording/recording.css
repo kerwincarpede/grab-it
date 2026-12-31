@@ -252,21 +252,49 @@
   background: rgba(255, 255, 255, 0.25);
 }
 
-.recording-export-panel {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 10px 16px;
-  background: var(--ed-surface);
+.recording-editor .editor-status[data-exporting] > .status-message {
+  flex: none;
   color: var(--ed-text);
-  font-variant-numeric: tabular-nums;
+}
+
+.editor-status > .recording-export-panel {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.recording-export-panel > button {
+  height: 20px;
+  margin-right: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ed-text);
+  font: inherit;
+}
+
+.recording-export-panel > button:hover:not(:disabled) {
+  background: var(--ed-raised);
+}
+
+.recording-export-panel > button:disabled {
+  color: var(--ed-muted);
+}
+
+.recording-export-panel > [role="alert"] {
+  overflow: hidden;
+  color: var(--ed-danger);
+  text-overflow: ellipsis;
 }
 
 .recording-progress {
   flex: 1;
-  height: 10px;
-  border-radius: 5px;
+  height: 4px;
+  min-width: 60px;
+  border-radius: 2px;
   overflow: hidden;
   background: var(--ed-raised);
 }

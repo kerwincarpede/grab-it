@@ -409,7 +409,7 @@ describe("RecordingEditor", () => {
     await act(() => emit("recording-export-progress", { stage: "frames", done: 10, total: 100 }));
     now.mockReturnValue(11_000);
     await act(() => emit("recording-export-progress", { stage: "frames", done: 60, total: 100 }));
-    expect(screen.getByRole("region", { name: "Video export" })).toHaveTextContent("Exporting… 60%");
+    expect(screen.getByRole("status")).toHaveTextContent("Exporting… 60%");
     expect(screen.getByText("About 10 s left")).toBeInTheDocument();
     await act(async () => backend.exported?.resolve("/shots/recordings/clip (edited).gif"));
     expect(screen.getByRole("status")).toHaveTextContent("Exported clip (edited).gif");

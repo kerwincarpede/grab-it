@@ -35,7 +35,7 @@ When it's done, the status bar says **Exported** and the file name, and the Quic
 - Only the part between the [trim handles](/grab-it/video-editor/timeline-and-trim/#trim), or, once you [join recordings](/grab-it/video-editor/join-recordings/), each clip's kept part, in order.
 - The [backdrop](/grab-it/video-editor/backdrop/), at the size the status bar shows as **Output**, or the smaller size you chose.
 - The [zooms](/grab-it/video-editor/zooms/), eased exactly as in the preview.
-- The recording's sound, trimmed to match, with background noise removed from the microphone when [Remove background noise](#remove-background-noise) is on. Joined clips each bring their own sound, and a recording without any is silent for its clip.
+- The recording's sound, trimmed to match, with background noise removed from the microphone when [Remove background noise](#remove-background-noise) is on. Joined clips each bring their own sound, at the volume you gave it, and a recording without any is silent for its clip. If nothing in the video has sound, or it is all muted, the MP4 has no sound track.
 
 It keeps the frame rate of the recording you opened, and uses the **Quality** in **Settings → Recording**.
 
@@ -49,7 +49,7 @@ With joined recordings, the one choice applies to every clip that keeps its micr
 
 ## Progress
 
-Playback pauses during export. The panel under the timeline shows a progress bar, what Grab-it is doing and, once it can tell, about how long is left. You can use the rest of Grab-it while the editor works.
+Playback pauses during export. The status bar shows a progress bar, what Grab-it is doing and, once it can tell, about how long is left. You can use the rest of Grab-it while the editor works.
 
 Click **Cancel** to stop the export. Grab-it removes the unfinished file and the status bar says **Export cancelled**. You can keep editing or export again.
 
