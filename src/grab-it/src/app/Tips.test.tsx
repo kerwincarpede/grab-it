@@ -88,6 +88,26 @@ describe("Tips", () => {
     expect(screen.getByText("icon").parentElement).not.toHaveAttribute("title");
   });
 
+  it("leaves out a title that only repeats the label, unless the label is cut short", () => {
+    render(
+      <main>
+        <Tips />
+        <button type="button" title="Split">
+          <span>Split</span>
+        </button>
+      </main>,
+    );
+    const label = screen.getByText("Split");
+    fireEvent.pointerOver(label);
+    wait();
+    expect(shown()).toBeNull();
+    fireEvent.pointerOut(label, { relatedTarget: null });
+    Object.defineProperties(label, { clientWidth: { value: 10 }, scrollWidth: { value: 40 } });
+    fireEvent.pointerOver(label);
+    wait();
+    expect(shown()).toBe("Split");
+  });
+
   it("shows for the keyboard, and not for touch or a drag", () => {
     show();
     const track = screen.getByText("Track");

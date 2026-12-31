@@ -21,6 +21,14 @@ describe("ExportButton", () => {
     expect(onExport).toHaveBeenCalledWith(choices[0]);
   });
 
+  it("names its arrow, or says why it is held back", () => {
+    const { rerender } = render(<ExportButton choices={choices} durationMs={12_000} exporting={false} disabled={false} title="Save" onExport={vi.fn()} />);
+    const arrow = screen.getByRole("button", { name: "Export size and format" });
+    expect(arrow).toHaveAttribute("title", "Size and format");
+    rerender(<ExportButton choices={choices} durationMs={12_000} exporting={false} disabled title="Nothing to export" onExport={vi.fn()} />);
+    expect(arrow).toHaveAttribute("title", "Nothing to export");
+  });
+
   it("offers smaller sizes and two GIFs, and closes once one is chosen", () => {
     const onExport = show();
     openMenu();

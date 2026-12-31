@@ -16,6 +16,13 @@ function isCovered(owner: Element): boolean {
   return menu !== null && !menu.contains(owner);
 }
 
+function repeatsLabel(owner: Element, title: string): boolean {
+  let label = owner;
+  if (label.textContent?.trim() !== title) return false;
+  for (let inner: Element | undefined = label; inner; inner = [...label.children].find((child) => child.textContent?.trim() === title)) label = inner;
+  return label.scrollWidth <= label.clientWidth || label.clientWidth === 0;
+}
+
 export default function Tips() {
   const [shown, setShown] = useState<Shown | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -70,7 +77,7 @@ export default function Tips() {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const text = title();
-        if (text && from.isConnected && !isCovered(from)) setShown({ title: text, owner: from, pointerX: atPointer ? pointerX : null });
+        if (text && from.isConnected && !isCovered(from) && !repeatsLabel(from, text)) setShown({ title: text, owner: from, pointerX: atPointer ? pointerX : null });
       }, TIP_DELAY_MS);
     };
 

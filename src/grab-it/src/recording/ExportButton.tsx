@@ -58,6 +58,7 @@ export default function ExportButton({ choices, durationMs, exporting, disabled,
         ref={togglerRef}
         className="primary export-more"
         aria-label="Export size and format"
+        title={disabled ? title : "Size and format"}
         aria-haspopup="menu"
         aria-expanded={shown}
         disabled={disabled}
