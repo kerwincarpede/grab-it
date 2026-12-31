@@ -128,7 +128,6 @@ function CaptionTrack({ durationMs, originMs, showings, selectedKey, onSelect, r
       className="caption-track"
       data-testid="caption-track"
       data-dragging={dragging ? "true" : undefined}
-      title="Double-click to add a caption"
       onDoubleClick={addAt}
       onPointerDown={(event) => event.target === event.currentTarget && onSelect(null)}
       onPointerMove={move}
@@ -148,7 +147,7 @@ function CaptionTrack({ durationMs, originMs, showings, selectedKey, onSelect, r
             tabIndex={0}
             aria-label={label}
             aria-pressed={selected}
-            title={`${label}. Double-click to edit its text`}
+            title={cueLabel(showing.cue)}
             style={{ left: percent(showing.startMs, durationMs), width: percent(showing.endMs - showing.startMs, durationMs) }}
             onPointerDown={(event) => startDrag(event, showing, "move")}
             onFocus={() => onSelect(showing.key)}

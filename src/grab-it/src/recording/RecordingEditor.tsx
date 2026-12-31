@@ -4,6 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
 import "./recording.css";
 import { isComposing } from "../app/composing";
+import { tip } from "../app/tip";
+import Tips from "../app/Tips";
 import { NoiseIcon } from "../app/icons";
 import { MAX_BACKDROP_PRESETS } from "../settings/api";
 import { chooseBackdropImage, saveBackdropPresetImage } from "../editor/api";
@@ -48,6 +50,7 @@ import {
   duplicateClip,
   fitInside,
   insertClip,
+  keepPlace,
   isGap,
   movedIndex,
   leaveGap,
@@ -105,7 +108,7 @@ import TrackRows from "./TrackRows";
 import { addTrack, canSplitAt, clipPlaces, deleteTrackClip, exportAudio, flattenPicture, hasOverlay, heardClips, isLockedClip, isMain, isRefusal, linkClips, linkedIds, lockTrack, mainTrack, moveInTime, needsTracks, placeRecording, reconcile, removeTrack, renameTrack, rippleDelete, setClipSound, setTrackSound, shiftUnlinked, splitAt, timelineOf, trackOf, unlinkClips, withTimeline, type Timeline as Tracks, type TrackKind } from "./tracks";
 import RecordingVideo from "./RecordingVideo";
 import { chooseRecording, probeVideo, type SourceMeta } from "./sources";
-import { clampTrim, emptyEdits, formatTime, isWhole, parseEdits, serializeEdits, trimOf, type RecordingEdits, type Trim } from "./edits";
+import { clampTrim, emptyEdits, formatClock, formatTime, isWhole, parseEdits, serializeEdits, trimOf, type RecordingEdits, type Trim } from "./edits";
 import ExportButton from "./ExportButton";
 import { exportChoices, type ExportChoice } from "./exportChoices";
 import { exportShare, stageText, timeLeftMs, timeLeftText, type ExportFormat, type ExportStart } from "./exportProgress";
@@ -121,7 +124,6 @@ import VolumeControl from "./VolumeControl";
 import type { Sound } from "./volume";
 import Timeline, { type TimelineView } from "./Timeline";
 import { maxZoom, stepScale, zoomFor, type TimelineScale } from "./timelineZoom";
-import { isMacPlatform } from "../settings/accelerator";
 import ZoomAreaPicker from "./ZoomAreaPicker";
 import ZoomTrack from "./ZoomTrack";
 import WaveformLanes from "./WaveformLanes";
@@ -179,8 +181,6 @@ function isEditingText(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement && !["range", "checkbox", "radio", "button", "color", "file"].includes(target.type);
 }
 
-const ZOOM_WHEEL = isMacPlatform() ? "⌘ + scroll" : "Ctrl + scroll";
-
 function keptOf(edits: RecordingEdits, durationMs: number): Trim {
   const only = edits.tracks && edits.clips?.length === 1 ? edits.clips[0] : null;
   return only && !isGap(only) ? { startMs: only.startMs, endMs: only.endMs } : trimOf(edits, durationMs);
@@ -211,12 +211,11 @@ function sourceNear(clips: Clip[], index: number): string | null {
   return null;
 }
 
+const TICK_MS = 12;
+
 const LOCKED_CLIP = "That clip's track is locked. Unlock it first.";
 
-const NOISE_USE = "Remove background noise from the microphone when exporting. The preview plays as recorded.";
-const NOISE_UNAVAILABLE = "Only newer recordings with a microphone can remove background noise";
-
-const MIXED_SOUND_HINT = "This recording's microphone and system sound are mixed into one track, so they can only be edited together.";
+const MIXED_SOUND_HINT = "Microphone and system sound in one track";
 
 const SOURCE_NAMES: Record<AudioKind, string> = {
   microphone: "Microphone",
@@ -853,14 +852,12 @@ export default function RecordingEditor() {
       const nextTracks = timelineOf(next.present, nextClips, hasAudio);
       keepSelectable(nextTracks);
       const nextOverlay = hasOverlay(nextTracks);
+      const place = keepPlace(nextClips, at, playheadSeqMs, sequenceDuration(pictureOf(nextClips, nextTracks)));
       if (isJoined(nextClips, own) || nextOverlay) {
-        const index = at ? nextClips.findIndex((clip) => clip.id === at.clip.id) : -1;
-        if (index >= 0 && at) seek(timelineMs(nextClips, own, index, at.sourceMs, nextOverlay), nextClips, nextTracks);
-        else seek(timelineMs(nextClips, own, 0, nextClips[0].startMs, nextOverlay), nextClips, nextTracks);
+        seek(place, nextClips, nextTracks);
       } else {
         const kept = keptOf(next.present, durationMs);
-        const ms = !joined ? currentMs : at && !isGap(at.clip) && at.clip.source === own ? at.sourceMs : nextClips[0].startMs;
-        seek(Math.min(Math.max(ms, kept.startMs), kept.endMs), nextClips, nextTracks);
+        seek(Math.min(Math.max(nextClips[0].startMs + place, kept.startMs), kept.endMs), nextClips, nextTracks);
       }
     }
   };
@@ -971,9 +968,7 @@ export default function RecordingEditor() {
       return;
     }
     if (!commitZooms([...zooms, pointedAt(added.zoom, ms)])) return;
-    setSelectedClipId(null);
-    setTrackSelection(new Set());
-    setSelectedCueKey(null);
+    clearOthers("zoom");
     setSelectedZoomId(added.zoom.id);
     seek(Math.min(Math.max(added.zoom.startMs + 1, trim.startMs), trim.endMs));
   };
@@ -1116,7 +1111,13 @@ export default function RecordingEditor() {
       }
       return true;
     };
-    const step = () => {
+    let tickedAt = -Infinity;
+    const step = (frameAt: number) => {
+      const tick = (ms: number) => {
+        if (frameAt - tickedAt < TICK_MS) return;
+        tickedAt = frameAt;
+        setCurrentMs(ms);
+      };
       const stop = stopRef.current;
       if (stop && playRef.current.ms >= stop.atMs) {
         stop.end();
@@ -1137,7 +1138,7 @@ export default function RecordingEditor() {
         const end = start + clipLength(gapNow.at.clip);
         if (ms < end) {
           playRef.current = { ...gapNow, ms };
-          setCurrentMs(ms);
+          tick(ms);
         } else if (!enter(video, gapNow.at.index, end)) {
           return;
         }
@@ -1165,7 +1166,7 @@ export default function RecordingEditor() {
           }
           if (!enter(video, index, clipStarts(now.clips)[index + 1])) return;
         } else {
-          setCurrentMs(toSequence(now.clips, index, ms));
+          tick(toSequence(now.clips, index, ms));
         }
         frame = requestAnimationFrame(step);
         return;
@@ -1177,7 +1178,7 @@ export default function RecordingEditor() {
         stopRef.current?.end();
         return;
       }
-      setCurrentMs(ms);
+      tick(ms);
       frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
@@ -1208,6 +1209,7 @@ export default function RecordingEditor() {
     if (duration > 0 && width > 0 && height > 0 && (known?.durationMs !== duration || known.width !== width || known.height !== height)) {
       setMeta((previous) => ({ ...previous, [source]: { durationMs: duration, width, height } }));
     }
+    if (width > 0 && unplayable.has(source)) setUnplayable((given) => new Map([...given].filter(([each]) => each !== source)));
     if (video !== videoRef.current) return;
     const pending = pendingRef.current;
     if (pending && pending.source !== source) return;
@@ -1449,9 +1451,9 @@ export default function RecordingEditor() {
     const cue: Cue = tagCue({ id: newCueId(), startMs: startMs - offset, endMs: endMs - offset, text: "" }, target.clip.source, own);
     if (!commitCaptions({ ...captions, cues: [...captions.cues, cue] })) return;
     const clip = clips[target.index];
+    clearOthers("cue");
     setSelectedCueKey(joined ? `${cue.id}@${clip.id}` : cue.id);
-    setSelectedZoomId(null);
-    setSelectedClipId(null);
+    if (!playing) seek(Math.min(Math.max(startMs, trim.startMs), trim.endMs));
     setCueTextDraft("");
     setCaptionFocus((count) => count + 1);
   };
@@ -1712,6 +1714,7 @@ export default function RecordingEditor() {
   if (loadError) {
     return (
       <main className="editor recording-editor">
+      <Tips />
         <p className="recording-error" role="alert">
           Could not open the recording: {loadError}
         </p>
@@ -1763,12 +1766,13 @@ export default function RecordingEditor() {
 
   return (
     <main className="editor recording-editor">
+      <Tips />
       <header className="editor-topbar">
         <div className="bar-group">
-          <button type="button" className="icon-button" onClick={undoEdit} disabled={(!canUndo(history) && !suggestPreview) || exporting} aria-label="Undo" title="Undo (Ctrl+Z)">
+          <button type="button" className="icon-button" onClick={undoEdit} disabled={(!canUndo(history) && !suggestPreview) || exporting} aria-label="Undo" title={tip("Undo", "Mod+Z")}>
             <UndoIcon />
           </button>
-          <button type="button" className="icon-button" onClick={redoEdit} disabled={!canRedo(history) || suggestPreview !== null || exporting} aria-label="Redo" title="Redo (Ctrl+Shift+Z)">
+          <button type="button" className="icon-button" onClick={redoEdit} disabled={!canRedo(history) || suggestPreview !== null || exporting} aria-label="Redo" title={tip("Redo", "Mod+Shift+Z")}>
             <RedoIcon />
           </button>
         </div>
@@ -1779,7 +1783,7 @@ export default function RecordingEditor() {
             aria-expanded={panel === "recordings"}
             onClick={() => togglePanel("recordings")}
             disabled={!canOpenPanels || readOnly}
-            title={targetTrack ? `Place a recording on ${targetTrack.name} at the playhead` : "Join another recording after the clip under the playhead"}
+            title={targetTrack ? `Add a recording to ${targetTrack.name}` : "Add a recording"}
           >
             <AddClipIcon />
             <span className="bar-label">Recording</span>
@@ -1790,7 +1794,7 @@ export default function RecordingEditor() {
             className="text-button"
             onClick={splitAtPlayhead}
             disabled={!canSplitHere}
-            title={canSplitHere ? "Split the clip at the playhead (S)" : "Move the playhead at least half a second inside a clip to split it"}
+            title={canSplitHere ? tip("Split", "S") : "Too near a clip’s edge to split"}
           >
             <SplitIcon />
             <span className="bar-label">Split</span>
@@ -1800,7 +1804,7 @@ export default function RecordingEditor() {
             className="text-button"
             onClick={() => addZoomAt(currentMs)}
             disabled={!canAddZoom || exporting}
-            title={canAddZoom ? "Zoom in from the playhead" : onGap ? "Move the playhead onto a clip to add a zoom" : "Move the playhead clear of the other zooms to add one"}
+            title={canAddZoom ? "Add a zoom" : onGap ? "No clip here to zoom" : "No room for a zoom here"}
           >
             <ZoomInIcon />
             <span className="bar-label">Zoom</span>
@@ -1813,7 +1817,7 @@ export default function RecordingEditor() {
             aria-expanded={suggestOpen}
             onClick={() => togglePanel("suggest")}
             disabled={!canOpenPanels || readOnly || durationMs <= 0}
-            title="Propose cuts where the recording pauses, to preview and apply together"
+            title="Find pauses to cut"
           >
             <CutsIcon />
             <span className="bar-label">Suggest edits</span>
@@ -1824,7 +1828,7 @@ export default function RecordingEditor() {
             aria-expanded={panel === "captions"}
             data-on={captions.cues.length > 0 ? "true" : undefined}
             disabled={!canOpenPanels}
-            title="Transcribe the recording, and choose how its captions look"
+            title="Captions"
             onClick={() => {
               if (panel !== "captions") {
                 transcribeModel()
@@ -1843,7 +1847,7 @@ export default function RecordingEditor() {
             aria-expanded={panel === "backdrop"}
             data-on={backdrop ? "true" : undefined}
             disabled={exporting}
-            title="Put the recording on a background"
+            title="Backdrop"
             onClick={() => {
               if (panel !== "backdrop") presets.refresh();
               togglePanel("backdrop");
@@ -1858,7 +1862,7 @@ export default function RecordingEditor() {
             aria-label="Remove background noise"
             aria-pressed={canRemoveNoise && removeNoise}
             disabled={!canRemoveNoise || exporting}
-            title={canRemoveNoise ? NOISE_USE : NOISE_UNAVAILABLE}
+            title={!canRemoveNoise ? "No separate microphone sound to clean" : removeNoise ? "Noise is removed on export" : "Remove noise on export"}
             onClick={toggleRemoveNoise}
           >
             <NoiseIcon size={18} />
@@ -1870,7 +1874,7 @@ export default function RecordingEditor() {
             durationMs={clipMs}
             exporting={exporting}
             disabled={!videoSize || exporting || !canExport}
-            title={missingSource ? `${missingSource} is missing, so the sequence cannot be exported` : "Save the edited recording beside the original"}
+            title={missingSource ? `${missingSource} is missing` : "Export beside the original"}
             onExport={(choice) => void exportNow(choice)}
           />
         </div>
@@ -2036,7 +2040,7 @@ export default function RecordingEditor() {
                     type="button"
                     className="text-button"
                     disabled={savedSubtitles.length === 0 || exporting}
-                    title={savedSubtitles.length === 0 ? "Add captions to save them as subtitles" : "Save the captions as an SRT or WebVTT file"}
+                    title={savedSubtitles.length === 0 ? "No captions to save" : "Save as SRT or WebVTT"}
                     onClick={() => void saveSubtitlesNow()}
                   >
                     Save subtitles…
@@ -2087,11 +2091,11 @@ export default function RecordingEditor() {
       </div>
       <div className="recording-transport">
         <div className="transport-play">
-          <button type="button" className="icon-button" onClick={toggle} disabled={!videoSize || unplayable.has(currentSource)} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause (Space)" : "Play (Space)"}>
+          <button type="button" className="icon-button" onClick={toggle} disabled={!videoSize || unplayable.has(currentSource)} aria-label={playing ? "Pause" : "Play"} title={tip(playing ? "Pause" : "Play", "Space")}>
             {playing ? <PauseIcon /> : <PlayIcon />}
           </button>
           <span className="recording-time" aria-label="Time">
-            <span>{formatTime(Math.min(Math.max(currentMs - trim.startMs, 0), clipMs))}</span> / {formatTime(clipMs)}
+            <span>{formatClock(Math.min(Math.max(currentMs - trim.startMs, 0), clipMs))}</span> / {formatClock(clipMs)}
           </span>
         </div>
         <div className="transport-selection">
@@ -2113,7 +2117,7 @@ export default function RecordingEditor() {
                   if (event.key === "Escape") setCueTextDraft(null);
                 }}
               />
-              <button type="button" className="icon-button" aria-label="Delete caption" title="Delete caption" onClick={() => deleteShowing(selectedShowing.key)} disabled={exporting}>
+              <button type="button" className="icon-button" aria-label="Delete caption" title={tip("Delete caption", "Delete")} onClick={() => deleteShowing(selectedShowing.key)} disabled={exporting}>
                 <TrashIcon />
               </button>
             </div>
@@ -2128,7 +2132,7 @@ export default function RecordingEditor() {
                   aria-pressed={selectedZoom.focus.kind === "cursor"}
                   onClick={() => setZoomFocus(selectedZoom, "cursor")}
                   disabled={exporting || (!cursor && selectedZoom.focus.kind !== "cursor")}
-                  title={cursor ? "Follow the pointer, smoothed" : "This recording has no pointer track"}
+                  title={cursor ? undefined : "This recording has no pointer track"}
                 >
                   Follow cursor
                 </button>
@@ -2149,7 +2153,7 @@ export default function RecordingEditor() {
                 />
                 <output>{selectedZoom.scale}×</output>
               </label>
-              <button type="button" className="icon-button" aria-label="Delete zoom" title="Delete zoom (Delete)" onClick={() => deleteZoom(selectedZoom)} disabled={exporting}>
+              <button type="button" className="icon-button" aria-label="Delete zoom" title={tip("Delete zoom", "Delete")} onClick={() => deleteZoom(selectedZoom)} disabled={exporting}>
                 <TrashIcon />
               </button>
             </div>
@@ -2158,7 +2162,7 @@ export default function RecordingEditor() {
               {selectedClip && (
                 <div className="bar-group" role="group" aria-label={isGap(selectedClip) ? "Gap" : `Clip ${selectedClip.source}`}>
                   {!isGap(selectedClip) && (
-                    <button type="button" className="text-button" onClick={duplicateSelectedClip} disabled={exporting} title="Copy the clip right after itself (Ctrl+D)">
+                    <button type="button" className="text-button" onClick={duplicateSelectedClip} disabled={exporting} title={tip("Duplicate", "Mod+D")}>
                       <CopyIcon />
                       <span className="bar-label">Duplicate</span>
                     </button>
@@ -2168,7 +2172,7 @@ export default function RecordingEditor() {
                     className="text-button"
                     onClick={removeSelectedClip}
                     disabled={exporting || !canRemove(clips, selectedClip.id)}
-                    title={canRemove(clips, selectedClip.id) ? (isGap(selectedClip) ? "Close the gap (Delete)" : "Delete the clip and close the gap it leaves (Delete)") : "The last clip cannot be deleted"}
+                    title={canRemove(clips, selectedClip.id) ? tip(isGap(selectedClip) ? "Close the gap" : "Delete and close up", "Delete") : "The last clip cannot be deleted"}
                   >
                     <TrashIcon />
                     <span className="bar-label">Delete</span>
@@ -2179,7 +2183,7 @@ export default function RecordingEditor() {
                       className="text-button"
                       onClick={leaveGapForSelected}
                       disabled={exporting || !canRemove(clips, selectedClip.id)}
-                      title={canRemove(clips, selectedClip.id) ? "Delete the clip and leave a gap of its length (Shift+Delete)" : "The last clip cannot be deleted"}
+                      title={canRemove(clips, selectedClip.id) ? tip("Delete and leave a gap", "Shift+Delete") : "The last clip cannot be deleted"}
                     >
                       <GapIcon />
                       <span className="bar-label">Leave gap</span>
@@ -2202,18 +2206,18 @@ export default function RecordingEditor() {
               )}
               {(canLink || canUnlink) && (
                 <div className="bar-group" role="group" aria-label="Links">
-                  <button type="button" className="text-button" onClick={linkChosen} disabled={!canLink || exporting} title="Link the selected clips so they are edited together">
+                  <button type="button" className="text-button" onClick={linkChosen} disabled={!canLink || exporting} title="Edit these clips together">
                     <LinkIcon />
                     <span className="bar-label">Link</span>
                   </button>
-                  <button type="button" className="text-button" onClick={unlinkChosen} disabled={!canUnlink || exporting} title="Unlink the selected clips, so the sound can move on its own">
+                  <button type="button" className="text-button" onClick={unlinkChosen} disabled={!canUnlink || exporting} title="Edit these clips on their own">
                     <UnlinkIcon />
                     <span className="bar-label">Unlink</span>
                   </button>
                 </div>
               )}
               {canDeleteExtra && (
-                <button type="button" className="icon-button" aria-label="Delete track clip" title="Delete the clip and its linked clips (Delete)" onClick={removeExtraClip} disabled={exporting}>
+                <button type="button" className="icon-button" aria-label="Delete track clip" title={tip("Delete", "Delete")} onClick={removeExtraClip} disabled={exporting}>
                   <TrashIcon />
                 </button>
               )}
@@ -2227,7 +2231,7 @@ export default function RecordingEditor() {
             onClick={() => setTimelineScale(stepScale(timelineScale, -1, timelineDuration, timelineWidth))}
             disabled={shownZoom <= 1}
             aria-label="Zoom out"
-            title={`Zoom the timeline out (${ZOOM_WHEEL})`}
+            title={tip("Zoom out", "Mod+Scroll")}
           >
             <ZoomOutIcon />
           </button>
@@ -2237,11 +2241,11 @@ export default function RecordingEditor() {
             onClick={() => setTimelineScale(stepScale(timelineScale, 1, timelineDuration, timelineWidth))}
             disabled={shownZoom >= zoomLimit}
             aria-label="Zoom in"
-            title={`Zoom the timeline in (${ZOOM_WHEEL})`}
+            title={tip("Zoom in", "Mod+Scroll")}
           >
             <ZoomInIcon />
           </button>
-          <button type="button" className="icon-button" onClick={() => setTimelineScale(null)} disabled={shownZoom <= 1} aria-label="Fit" title="Fit the whole timeline in view">
+          <button type="button" className="icon-button" onClick={() => setTimelineScale(null)} disabled={shownZoom <= 1} aria-label="Fit" title="Fit the timeline">
             <FitIcon />
           </button>
         </div>
@@ -2361,7 +2365,7 @@ export default function RecordingEditor() {
         <span>{info?.fileName ?? "Loading…"}</span>
         {!exporting && (
           <>
-            {durationMs > 0 && (joined ? <span>{clips.length} clips, {formatTime(clipMs)}</span> : <span>Clip {formatTime(clipMs)}</span>)}
+            {durationMs > 0 && (joined ? <span>{clips.length} {clips.length === 1 ? "clip" : "clips"}, {formatTime(clipMs)}</span> : <span>Clip {formatTime(clipMs)}</span>)}
             {info && <SoundSources audio={info.audio} />}
             {layout && (
               <span>

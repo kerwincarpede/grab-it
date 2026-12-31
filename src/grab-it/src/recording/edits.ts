@@ -139,3 +139,9 @@ export function formatTime(ms: number): string {
   const seconds = Math.floor(tenths / 10);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${tenths % 10}`;
 }
+
+export function formatClock(ms: number): string {
+  const hundredths = Math.max(0, Math.floor(ms / 10 + 1e-6));
+  const seconds = Math.floor(hundredths / 100);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${String(hundredths % 100).padStart(2, "0")}`;
+}

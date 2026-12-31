@@ -122,7 +122,6 @@ function ZoomTrack({ durationMs, originMs, zooms, selectedId, room, canPlace, on
       className="zoom-track"
       data-testid="zoom-track"
       data-dragging={dragging ? "true" : undefined}
-      title="Double-click to add a zoom"
       onDoubleClick={addAt}
       onPointerDown={(event) => event.target === event.currentTarget && onSelect(null)}
       onPointerMove={move}

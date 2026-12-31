@@ -13,11 +13,18 @@ interface RecordingVideoProps extends VideoHTMLAttributes<HTMLVideoElement> {
 }
 
 export const CANNOT_PLAY = "The recording cannot be played.";
+export const SIZE_WAIT_MS = 1500;
 
 export default function RecordingVideo({ source, path, active, activeRef, onReady, onFailure, silent = false, restAtMs = null, ...events }: RecordingVideoProps) {
   const ref = useRef<HTMLVideoElement>(null);
   const src = videoSrc(path);
+  const sizeWait = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(sizeWait.current), [src]);
 
+  const sized = (video: HTMLVideoElement) => {
+    window.clearTimeout(sizeWait.current);
+    onReady(video);
+  };
   const activate = useEffectEvent(onReady);
   useLayoutEffect(() => {
     const video = ref.current;
@@ -48,9 +55,17 @@ export default function RecordingVideo({ source, path, active, activeRef, onRead
       playsInline
       onLoadedMetadata={(event) => onReady(event.currentTarget)}
       onLoadedData={(event) => onReady(event.currentTarget)}
+      onResize={(event) => event.currentTarget.videoWidth > 0 && sized(event.currentTarget)}
       onCanPlay={(event) => {
-        if (event.currentTarget.videoWidth === 0) onFailure(source, CANNOT_PLAY);
-        else onReady(event.currentTarget);
+        const video = event.currentTarget;
+        if (video.videoWidth > 0) {
+          sized(video);
+          return;
+        }
+        window.clearTimeout(sizeWait.current);
+        sizeWait.current = window.setTimeout(() => {
+          if (video.videoWidth === 0) onFailure(source, CANNOT_PLAY);
+        }, SIZE_WAIT_MS);
       }}
       onError={() => onFailure(source, CANNOT_PLAY)}
     />

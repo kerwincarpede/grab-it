@@ -3,7 +3,7 @@ import { laneAt } from "./clipDrag";
 import ClipFilm from "./ClipFilm";
 import { clipLength } from "./clips";
 import { formatTime } from "./edits";
-import { sourceName, type Filmstrip, type FilmView } from "./film";
+import { hiddenPx, sourceName, type Filmstrip, type FilmView } from "./film";
 import { rangeLabel } from "./ruler";
 import type { SourceMeta } from "./sources";
 import TimelineRow from "./TimelineRow";
@@ -141,13 +141,7 @@ function TrackRow({
               aria-disabled={track.locked ? true : undefined}
               aria-selected={selected.has(clip.id)}
               aria-label={text}
-              title={
-                moving
-                  ? undefined
-                  : track.locked
-                    ? `${text}. ${track.name} is locked`
-                    : `${text}. ${clip.link ? "Unlink to move it on its own" : "Drag to move, or onto another track of its kind; Shift turns off snapping"}; Shift-click adds to the selection`
-              }
+              title={`${sourceName(clip.source)}, ${formatTime(clipLength(clip))}`}
               data-linked={clip.link ? "true" : undefined}
               data-past-end={past ? "true" : undefined}
               data-quiet={heard.gain === 0 ? "true" : undefined}
@@ -173,7 +167,7 @@ function TrackRow({
                   view={view}
                 />
               )}
-              <span className="clip-name">
+              <span className="clip-name" style={{ left: past ? 0 : hiddenPx(offsetMs + at, shownMs, view) }}>
                 {rangeLabel(clip.startMs, clip.endMs)}
                 {named && <span className="clip-source"> {sourceName(clip.source)}</span>}
               </span>

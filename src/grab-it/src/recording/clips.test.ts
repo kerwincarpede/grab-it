@@ -12,6 +12,7 @@ import {
   clipStarts,
   fitInside,
   insertClip,
+  keepPlace,
   moveClip,
   parseClips,
   removeClip,
@@ -185,5 +186,37 @@ describe("clips", () => {
     expect(fitInside(1920, 1080, 960, 540)).toEqual({ x: 0, y: 0, width: 960, height: 540 });
     expect(fitInside(1280, 1024, 960, 540)).toEqual({ x: 142, y: 0, width: 676, height: 540 });
     expect(fitInside(1080, 1920, 1920, 1080)).toEqual({ x: 656, y: 0, width: 608, height: 1080 });
+  });
+});
+
+describe("keepPlace", () => {
+  const a = { id: "a", source: "a.mp4", startMs: 0, endMs: 10_000 };
+  const b = { id: "b", source: "b.mp4", startMs: 0, endMs: 4000 };
+  const first = { ...a, endMs: 6000 };
+  const second = { ...a, id: "s", startMs: 6000 };
+  const at = (clip: typeof a, sourceMs: number) => ({ index: 0, clip, sourceMs });
+
+  it("stays on the same moment of the same clip", () => {
+    expect(keepPlace([b, a], at(a, 3000), 3000)).toBe(7000);
+  });
+
+  it("finds the moment in the clip that plays it now", () => {
+    expect(keepPlace([a], at(second, 8000), 8000)).toBe(8000);
+    expect(keepPlace([first, second], at(a, 8000), 8000)).toBe(8000);
+  });
+
+  it("picks the nearest of several clips playing the moment", () => {
+    expect(keepPlace([{ ...a, id: "x" }, { ...a, id: "y" }], at(a, 2000), 11_000)).toBe(12_000);
+  });
+
+  it("goes to the edge of a clip that no longer reaches the moment", () => {
+    expect(keepPlace([first], at(a, 8000), 8000)).toBe(6000);
+  });
+
+  it("keeps the time when the clip is gone, or was a gap", () => {
+    expect(keepPlace([b], at(a, 3000), 3000)).toBe(3000);
+    expect(keepPlace([b], at(a, 9000), 9000)).toBe(4000);
+    expect(keepPlace([b, a], { index: 0, clip: gapOf("g", 2000), sourceMs: 500 }, 5000)).toBe(5000);
+    expect(keepPlace([b], null, 9000, 12_000)).toBe(9000);
   });
 });

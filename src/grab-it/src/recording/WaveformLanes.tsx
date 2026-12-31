@@ -160,7 +160,7 @@ function WaveformLanes({ clips, joined, durationMs, trim, audioOf, nameOf, hintO
         aria-valuemin={MIN_LANE_HEIGHT}
         aria-valuemax={MAX_LANE_HEIGHT}
         aria-valuenow={height}
-        title="Drag to change the waveforms' height"
+        title="Waveform height"
         tabIndex={0}
         onPointerDown={startResize}
         onPointerMove={resize}

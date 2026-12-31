@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FolderIcon } from "../app/icons";
 import { useInView, useThumbnail } from "../library/thumbnails";
 import { recordingChoices, type RecordingChoice } from "./api";
+import { sourceName } from "./film";
 import { rulerLabel } from "./ruler";
 
 interface RecordingPickerProps {
@@ -26,16 +27,16 @@ function Choice({ choice, own, busy, onPick }: { choice: RecordingChoice; own: b
         ref={ref}
         type="button"
         className="recording-choice"
-        aria-label={`Add the recording from ${date}${length ? `, ${length} long` : ""}${own ? ", the one you are editing" : ""}`}
-        title={choice.source}
+        aria-label={`Add ${sourceName(choice.source)}, recorded ${date}${length ? `, ${length} long` : ""}${own ? ", the one you are editing" : ""}`}
+        title={sourceName(choice.source)}
         disabled={busy !== null}
         aria-busy={busy === choice.path}
         onClick={() => onPick(choice.path)}
       >
         <span className="recording-choice-picture">{url && <img src={url} alt="" />}</span>
         <span className="recording-choice-text">
-          <span>{date}</span>
-          <span className="recording-choice-detail">{[length, own ? "This recording" : null].filter(Boolean).join(" · ")}</span>
+          <span>{sourceName(choice.source)}</span>
+          <span className="recording-choice-detail">{[length, own ? "This recording" : date].filter(Boolean).join(" · ")}</span>
         </span>
       </button>
     </li>

@@ -21,6 +21,7 @@ import {
   type CutTuning,
   type PauseSound,
   type ShownCut,
+  type SkipReason,
 } from "./suggestions";
 
 const AUDITION_CONTEXT_MS = 2000;
@@ -28,6 +29,11 @@ const PREVIEW_LEAD_MS = 2000;
 const CUT_PREVIEW_CONTEXT_MS = 2000;
 
 const seconds = (ms: number) => `${Number((ms / 1000).toFixed(2))} s`;
+
+const SKIPPED: Record<SkipReason, string> = {
+  overlap: "Skipped: it overlaps a clip not linked to its picture",
+  locked: "Skipped: it would change a clip on a locked track",
+};
 
 const heardKey = (source: string, noiseDb: number) => `${noiseDb} ${source}`;
 
@@ -50,8 +56,8 @@ export interface SuggestEditsPanelProps {
   focusRequest?: { id: string } | null;
 }
 
-function cutWith(clips: Clip[], tracks: Track[] | undefined, cuts: readonly CutProposal[]): { timeline: { main: Clip[]; tracks?: Track[] }; skipped: number; locked: number } {
-  return tracks ? applyTimelineCuts({ main: clips, tracks }, cuts) : { timeline: { main: applyCuts(clips, cuts) }, skipped: 0, locked: 0 };
+function cutWith(clips: Clip[], tracks: Track[] | undefined, cuts: readonly CutProposal[]): { timeline: { main: Clip[]; tracks?: Track[] }; skipped: ReadonlyMap<string, SkipReason> } {
+  return tracks ? applyTimelineCuts({ main: clips, tracks }, cuts) : { timeline: { main: applyCuts(clips, cuts) }, skipped: new Map() };
 }
 
 type Heard = { pauses: RecordingPauses } | { error: string };
@@ -66,7 +72,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
   const [dropped, setDropped] = useState<ReadonlySet<string>>(() => new Set());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [previewCutId, setPreviewCutId] = useState<string | null>(null);
-  const [previewSkipped, setPreviewSkipped] = useState<"locked" | "overlap" | null>(null);
+  const [previewSkipped, setPreviewSkipped] = useState<SkipReason | null>(null);
   const [audition, setAudition] = useState<{ cutId: string; cleaned: boolean; url: string } | null>(null);
   const [auditionBusy, setAuditionBusy] = useState<string | null>(null);
   const [auditionError, setAuditionError] = useState<{ cutId: string; text: string } | null>(null);
@@ -126,10 +132,15 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
   });
   const selected = useMemo(() => proposals.filter((cut) => !dropped.has(cut.id) && isValidCut(clips, cut)), [proposals, dropped, clips]);
   const applied = useMemo(() => cutWith(clips, tracks, selected), [clips, tracks, selected]);
+  const made = selected.filter((cut) => !applied.skipped.has(cut.id));
+  const skippedFor = (reason: SkipReason) => [...applied.skipped.values()].filter((each) => each === reason).length;
+  const overlapping = skippedFor("overlap");
+  const onLocked = skippedFor("locked");
   const focus = proposals.find((cut) => cut.id === focusId) ?? selected[0] ?? proposals[0] ?? null;
   const focusSound = focus ? heardNow(focus.source) : undefined;
   const focusPauses = focusSound && "pauses" in focusSound ? focusSound.pauses : null;
   const ownSound = sounds[own] as PauseSound | undefined;
+  const soundHint = ownSound ? soundLabel(ownSound) : null;
   const thresholdOff = sources.length > 0 && sources.every((source) => sounds[source] === "system" || sounds[source] === "silent");
 
   const focusedId = focus?.id ?? null;
@@ -174,8 +185,8 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
   };
 
   const startPreview = () => {
-    if (selected.length === 0) return;
-    const first = Math.min(...selected.map((cut) => cutSequenceMs(clips, cut) ?? 0));
+    if (made.length === 0) return;
+    const first = Math.min(...made.map((cut) => cutSequenceMs(clips, cut) ?? 0));
     setPreviewCutId(null);
     setPreviewSkipped(null);
     onPreview(applied.timeline.main, Math.max(0, first - PREVIEW_LEAD_MS), undefined, undefined, applied.timeline.tracks);
@@ -189,7 +200,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
     setPreviewCutId(cut.id);
     const returnMs = Math.min(at + (cut.endMs - cut.startMs) + CUT_PREVIEW_CONTEXT_MS, sequenceDuration(clips));
     const single = cutWith(clips, tracks, [cut]);
-    const skipped = single.locked ? "locked" : single.skipped ? "overlap" : null;
+    const skipped = single.skipped.get(cut.id) ?? null;
     setPreviewSkipped(skipped);
     onPreview(single.timeline.main, Math.max(0, at - CUT_PREVIEW_CONTEXT_MS), skipped ? returnMs : at + CUT_PREVIEW_CONTEXT_MS, returnMs, single.timeline.tracks);
   };
@@ -209,7 +220,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
   };
 
   const apply = () => {
-    if (selected.length === 0) return;
+    if (made.length === 0) return;
     onApply(applied.timeline.main, applied.timeline.tracks);
     onClose();
   };
@@ -265,7 +276,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
       aria-label="Suggested edits"
     >
       <div className="suggest-tuning" role="group" aria-label="Tuning">
-        <label title={thresholdOff ? "This recording has no voice to pause: its cuts follow the pointer" : "How quiet sound must be to count as a pause. Listens again when let go"}>
+        <label title={thresholdOff ? "No voice to listen for" : "Quieter than this counts as a pause"}>
           <span>Threshold</span>
           <input
             type="range"
@@ -283,7 +294,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
           />
           <output>{noiseDraft} dB</output>
         </label>
-        <label title="The shortest stretch proposed for a cut, after its padding is kept">
+        <label title="Shortest cut to suggest">
           <span>Minimum cut</span>
           <input
             type="range"
@@ -297,7 +308,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
           />
           <output>{seconds(tuning.minCutMs)}</output>
         </label>
-        <label title="How much of a pause is kept at each end of a cut, so speech is never clipped">
+        <label title="Pause kept at each end of a cut">
           <span>Keep padding</span>
           <input
             type="range"
@@ -322,79 +333,78 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
         {!loading && proposals.length === 0 && errors.length === 0 && <p>No pauses long enough to cut were found.</p>}
         {proposals.length > 0 && (
           <ul className="suggest-list" aria-label="Proposed cuts" ref={listRef}>
-            {proposals.map((cut) => (
-              <li key={cut.id} data-focus={focus?.id === cut.id ? "true" : undefined}>
-                <label>
-                  <input type="checkbox" checked={selected.some((each) => each.id === cut.id)} onChange={() => toggle(cut)} />
-                  <span className="suggest-reason">{reasonLabel(cut.reason)}</span>
-                </label>
-                <button type="button" className="suggest-range" onClick={() => focusOn(cut.id)} aria-label={`Listen around ${range(cut)}`}>
-                  {range(cut)}
-                </button>
-                <span className="suggest-length" title={cut.source}>{formatTime(cut.endMs - cut.startMs)}</span>
-                {previewing && previewCutId === cut.id ? (
-                  <button type="button" className="text-button" onClick={stopPreview} aria-label={`Stop preview of ${range(cut)}`}>
-                    Stop
+            {proposals.map((cut) => {
+              const skipped = applied.skipped.get(cut.id);
+              return (
+                <li key={cut.id} data-focus={focus?.id === cut.id ? "true" : undefined} title={reasonLabel(cut.reason)}>
+                  <input type="checkbox" aria-label={`Cut ${range(cut)}, ${reasonLabel(cut.reason)}`} checked={selected.some((each) => each.id === cut.id)} onChange={() => toggle(cut)} />
+                  <button type="button" className="suggest-range" onClick={() => focusOn(cut.id)} aria-label={`Listen around ${range(cut)}`}>
+                    {range(cut)}
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => previewCut(cut)}
-                    disabled={!isValidCut(clips, cut)}
-                    aria-label={`Preview ${range(cut)}`}
-                    title="Play from 2 s before this cut to 2 s after it, with the pause skipped"
-                  >
-                    Preview
-                  </button>
-                )}
-              </li>
-            ))}
+                  {skipped ? (
+                    <span className="suggest-length skipped" title={SKIPPED[skipped]}>
+                      Skipped
+                    </span>
+                  ) : (
+                    <span className="suggest-length">{seconds(cut.endMs - cut.startMs)}</span>
+                  )}
+                  {previewing && previewCutId === cut.id ? (
+                    <button type="button" className="text-button" onClick={stopPreview} aria-label={`Stop preview of ${range(cut)}`}>
+                      Stop
+                    </button>
+                  ) : (
+                    <button type="button" className="text-button" onClick={() => previewCut(cut)} disabled={!isValidCut(clips, cut)} aria-label={`Preview ${range(cut)}`}>
+                      Preview
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
-      {proposals.length > 0 && (
-        <div className="suggest-actions">
-          {previewing ? (
-            <button type="button" className="text-button" onClick={stopPreview}>
-              Stop preview
-            </button>
-          ) : (
-            <button type="button" className="text-button" onClick={startPreview} disabled={selected.length === 0} title="Play the sequence with the chosen cuts, without changing it">
-              Preview
-            </button>
+      {(proposals.length > 0 || soundHint) && (
+        <div className="suggest-foot">
+          {proposals.length > 0 && (
+            <div className="suggest-actions">
+              {previewing ? (
+                <button type="button" className="text-button" onClick={stopPreview}>
+                  Stop preview
+                </button>
+              ) : (
+                <button type="button" className="text-button" onClick={startPreview} disabled={made.length === 0} title="Play it with the chosen cuts">
+                  Preview
+                </button>
+              )}
+              <button type="button" className="text-button primary" onClick={apply} disabled={made.length === 0}>
+                Apply {made.length} {made.length === 1 ? "cut" : "cuts"} ({formatTime(cutsLength(made))})
+              </button>
+              {!previewing && onLocked > 0 && (
+                <span role="status" className="suggest-skips">
+                  {onLocked} skipped: {onLocked === 1 ? "it" : "they"} would change a locked track.
+                </span>
+              )}
+              {!previewing && overlapping > 0 && (
+                <span role="status" className="suggest-skips">
+                  {overlapping} skipped: {overlapping === 1 ? "it overlaps" : "they overlap"} an unlinked clip.
+                </span>
+              )}
+              {previewing && (
+                <span role="status">
+                  {previewCutId
+                    ? previewSkipped === "locked"
+                      ? "Previewing one cut, which is skipped: it would change a clip on a locked track."
+                      : previewSkipped === "overlap"
+                        ? "Previewing one cut, which is skipped: it overlaps a clip not linked to its picture."
+                        : "Previewing one cut."
+                    : "Previewing: press Play to hear the chosen cuts."}
+                </span>
+              )}
+            </div>
           )}
-          <button type="button" className="text-button primary" onClick={apply} disabled={selected.length === 0}>
-            Apply {selected.length} {selected.length === 1 ? "cut" : "cuts"} ({formatTime(cutsLength(selected))})
-          </button>
-          {applied.locked > 0 && (
-            <p className="suggest-hint">{applied.locked} {applied.locked === 1 ? "cut is" : "cuts are"} skipped to leave clips on locked tracks unchanged.</p>
-          )}
-          {applied.skipped > 0 && (
-            <span role="status">
-              {applied.skipped} {applied.skipped === 1 ? "cut is" : "cuts are"} skipped: {applied.skipped === 1 ? "it overlaps" : "they overlap"} a clip not linked to its picture.
-            </span>
-          )}
-          {previewing && (
-            <span role="status">
-              {previewCutId
-                ? previewSkipped === "locked"
-                  ? "Previewing one cut, which is skipped: it would change a clip on a locked track."
-                  : previewSkipped === "overlap"
-                    ? "Previewing one cut, which is skipped: it overlaps a clip not linked to its picture."
-                    : "Previewing one cut."
-                : "Previewing: press Play to hear the chosen cuts."}
-            </span>
-          )}
-        </div>
-      )}
-      {focus && (
-        <div className="suggest-audition" role="group" aria-label="Audio audition">
-          <span>Listen around {range(focus)}</span>
-          {focusPauses?.sound === "silent" || focusPauses?.sound === undefined ? (
-            <span>{focusPauses ? "This recording has no sound." : ""}</span>
-          ) : (
-            <>
+          {focus && focusPauses && focusPauses.sound !== "silent" && (
+            <div className="suggest-audition" role="group" aria-label={`Listen around ${range(focus)}`}>
+              <span>{range(focus)}</span>
               <button type="button" className="text-button" aria-pressed={shownAudition?.cleaned === false} disabled={auditionBusy !== null} onClick={() => void listen(false)}>
                 Original
               </button>
@@ -403,7 +413,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
                 className="text-button"
                 aria-pressed={shownAudition?.cleaned === true}
                 disabled={auditionBusy !== null || !focusPauses.canClean}
-                title={focusPauses.canClean ? "As the export removes background noise" : "The microphone was recorded together with other sound, so it cannot be cleaned"}
+                title={focusPauses.canClean ? "With background noise removed" : "Mixed sound can’t be cleaned"}
                 onClick={() => void listen(true)}
               >
                 Cleaned
@@ -413,14 +423,14 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
                   Stop
                 </button>
               )}
-            </>
+              {auditionBusy === focus.id && <span role="status">Preparing…</span>}
+              {auditionError?.cutId === focus.id && <span role="alert">{auditionError.text}</span>}
+              {shownAudition && <audio ref={audioRef} src={shownAudition.url} autoPlay aria-label={shownAudition.cleaned ? "Cleaned audio" : "Original audio"} />}
+            </div>
           )}
-          {auditionBusy === focus.id && <span role="status">Preparing…</span>}
-          {auditionError?.cutId === focus.id && <span role="alert">{auditionError.text}</span>}
-          {shownAudition && <audio ref={audioRef} src={shownAudition.url} autoPlay aria-label={shownAudition.cleaned ? "Cleaned audio" : "Original audio"} />}
+          {soundHint && <p className="suggest-sound">{soundHint}</p>}
         </div>
       )}
-      {ownSound && <p className="suggest-sound">{soundLabel(ownSound)}</p>}
     </section>
   );
 }

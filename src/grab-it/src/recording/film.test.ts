@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filmTiles, sourceName } from "./film";
+import { filmTiles, hiddenPx, sourceName } from "./film";
 
 const clip = { atMs: 0, startMs: 0, endMs: 10_000, sourceMs: 10_000 };
 
@@ -29,5 +29,21 @@ describe("a clip's pictures", () => {
 
   it("names a recording without its month folder and extension", () => {
     expect(sourceName("2026-03/2026-03-07 09-05-01.mp4")).toBe("2026-03-07 09-05-01");
+  });
+});
+
+describe("hiddenPx", () => {
+  const view = { startMs: 4000, endMs: 6000, width: 1000 };
+
+  it("is the part of a clip left of the view, leaving room for its label", () => {
+    expect(hiddenPx(3000, 10_000, view)).toBe(500);
+    expect(hiddenPx(4500, 1000, view)).toBe(0);
+    expect(hiddenPx(3000, 1100, view)).toBe(478);
+    expect(hiddenPx(3990, 20, view)).toBe(0);
+  });
+
+  it("is nothing before the timeline has a size", () => {
+    expect(hiddenPx(0, 1000, null)).toBe(0);
+    expect(hiddenPx(0, 1000, { startMs: 0, endMs: 0, width: 0 })).toBe(0);
   });
 });

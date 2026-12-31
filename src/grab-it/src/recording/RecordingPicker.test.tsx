@@ -36,10 +36,10 @@ describe("RecordingPicker", () => {
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:thumb");
   });
 
-  it("lists recordings with their picture, date and length, and picks one", async () => {
+  it("lists recordings with their picture, name, length and date, and picks one", async () => {
     const { onPick, onBrowse } = show([choice(1, "own.mp4", 32_000), choice(2, "2026-03/other.mp4", 65_000), choice(3, "old.mp4", null)]);
     const items = await screen.findAllByRole("listitem");
-    expect(items.map((item) => item.textContent)).toEqual([expect.stringMatching(/2026.*0:32 · This recording$/), expect.stringMatching(/2026.*1:05$/), expect.stringMatching(/2026/)]);
+    expect(items.map((item) => item.textContent)).toEqual(["own0:32 · This recording", expect.stringMatching(/^other1:05 · .*2026/), expect.stringMatching(/^old.*2026/)]);
     await vi.waitFor(() => expect(items[1].querySelector("img")).toHaveAttribute("src", "blob:thumb"));
     await userEvent.click(screen.getByRole("button", { name: /, 1:05 long$/ }));
     expect(onPick).toHaveBeenCalledWith("/shots/recordings/2026-03/other.mp4");

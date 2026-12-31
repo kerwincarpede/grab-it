@@ -66,7 +66,7 @@ export default function ZoomAreaPicker({ scale, x, y, onPreview, onCommit }: Zoo
       role="group"
       tabIndex={0}
       aria-label="Zoom area: drag to move it, or use the arrow keys"
-      title="Drag to choose the area to zoom in on"
+      title="Area to zoom in on"
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}

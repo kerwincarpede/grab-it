@@ -2,7 +2,7 @@ import { memo, useRef, useState, type PointerEvent, type ReactNode } from "react
 import ClipFilm from "./ClipFilm";
 import { clipLength, clipStarts, isGap, toSource, trimClip, type Clip } from "./clips";
 import { formatTime } from "./edits";
-import { sourceName, type Filmstrip, type FilmView } from "./film";
+import { hiddenPx, sourceName, type Filmstrip, type FilmView } from "./film";
 import { rangeLabel } from "./ruler";
 import type { SourceMeta } from "./sources";
 
@@ -23,7 +23,9 @@ interface ClipTrackProps {
   children?: ReactNode;
 }
 
-type Drag = { kind: "start" | "end"; id: string; x: number; ms: number; width: number; durationMs: number } | { kind: "move"; id: string; moved: boolean };
+type Drag = { kind: "start" | "end"; id: string; x: number; ms: number; width: number; durationMs: number } | { kind: "move"; id: string; x: number; by: number; moved: boolean; to: number };
+
+const DRAG_FROM_PX = 3;
 
 const EDGES = ["start", "end"] as const;
 const NO_EDGES: readonly (typeof EDGES)[number][] = [];
@@ -76,7 +78,9 @@ function ClipTrack({
   const move = (event: PointerEvent<HTMLElement>) => {
     if (!drag || locked) return;
     if (drag.kind === "move") {
-      if (!drag.moved) setDrag({ ...drag, moved: true });
+      const by = event.clientX - drag.x;
+      const target = toSource(clips, msAt(event.clientX));
+      if (drag.moved || Math.abs(by) >= DRAG_FROM_PX) setDrag({ ...drag, by, moved: true, to: target?.index ?? drag.to });
       return;
     }
     if (drag.width <= 0) return;
@@ -100,6 +104,10 @@ function ClipTrack({
     setDrag(null);
   };
 
+  const dragged = drag?.kind === "move" && drag.moved ? drag : null;
+  const from = dragged ? clips.findIndex((clip) => clip.id === dragged.id) : -1;
+  const lands = !dragged || from < 0 || dragged.to === from ? null : dragged.to > from ? starts[dragged.to] + clipLength(clips[dragged.to]) : starts[dragged.to];
+
   return (
     <div className="clip-track" ref={rowRef} role="listbox" aria-label="Clips" aria-orientation="horizontal">
       {clips.map((clip, index) => {
@@ -118,13 +126,18 @@ function ClipTrack({
             aria-disabled={locked || undefined}
             aria-selected={clip.id === selectedId}
             aria-label={label}
-            title={locked ? label : gap ? `${label}. Delete closes it` : `${label}. Drag to reorder; Alt+Left or Right moves it, Delete removes it, Shift+Delete leaves a gap`}
+            title={gap ? label : `${gone ? "Missing: " : ""}${sourceName(clip.source)}, ${formatTime(clipLength(clip))}`}
             data-fixed={locked ? "true" : undefined}
             data-missing={gone ? "true" : undefined}
             data-gap={gap ? "true" : undefined}
             data-linked={clip.link ? "true" : undefined}
-            style={{ left: percent(starts[index], durationMs), width: percent(clipLength(clip), durationMs) }}
-            onPointerDown={locked ? undefined : (event) => begin(event, { kind: "move", id: clip.id, moved: false })}
+            data-dragged={dragged?.id === clip.id ? "true" : undefined}
+            style={{
+              left: percent(starts[index], durationMs),
+              width: percent(clipLength(clip), durationMs),
+              ...(dragged?.id === clip.id ? { transform: `translateX(${dragged.by}px)` } : {}),
+            }}
+            onPointerDown={locked ? undefined : (event) => begin(event, { kind: "move", id: clip.id, x: event.clientX, by: 0, moved: false, to: index })}
             onPointerMove={move}
             onPointerUp={end}
             onPointerCancel={end}
@@ -133,7 +146,7 @@ function ClipTrack({
             {film && size && view && (
               <ClipFilm strip={film} aspect={size.width / size.height} height={MAIN_LANE_PX} atMs={starts[index]} startMs={clip.startMs} endMs={clip.endMs} sourceMs={size.durationMs} view={view} />
             )}
-            <span className="clip-name">{gap ? "Gap" : gone ? `Missing: ${sourceName(clip.source)}` : rangeLabel(clip.startMs, clip.endMs)}{named && !gap && !gone && <span className="clip-source"> {sourceName(clip.source)}</span>}</span>
+            <span className="clip-name" style={{ left: hiddenPx(starts[index], clipLength(clip), view) }}>{gap ? "Gap" : gone ? `Missing: ${sourceName(clip.source)}` : rangeLabel(clip.startMs, clip.endMs)}{named && !gap && !gone && <span className="clip-source"> {sourceName(clip.source)}</span>}</span>
             {edges.map((edge) => (
               <div
                 key={edge}
@@ -148,6 +161,7 @@ function ClipTrack({
           </div>
         );
       })}
+      {lands !== null && <div className="clip-lands" data-testid="clip-lands" style={{ left: percent(lands, durationMs) }} />}
       {children}
     </div>
   );

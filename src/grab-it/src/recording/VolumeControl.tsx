@@ -29,7 +29,7 @@ export default function VolumeControl({ label, sound, disabled, onPreview, onCom
         className="icon-button"
         aria-pressed={muted}
         aria-label={`${muted ? "Unmute" : "Mute"} ${label}`}
-        title={muted ? "Muted: click to hear it" : "Mute"}
+        title={muted ? "Unmute" : "Mute"}
         disabled={disabled}
         onClick={() => onCommit({ muted: !muted })}
       >

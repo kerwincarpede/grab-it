@@ -15,11 +15,6 @@ export interface TrackHeadProps {
   onSelect: (trackId: string) => void;
 }
 
-function hintFor(track: Track): string {
-  if (isMain(track)) return "Double-click to rename";
-  return track.kind === "video" ? "Click to place recordings here; double-click to rename" : "Click to set its volume; double-click to rename";
-}
-
 export default function TrackHead({ track, selected, onRename, onLock, onSound, onRemove, onSelect }: TrackHeadProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const cancelled = useRef(false);
@@ -57,7 +52,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
     <>
       <span
         className="track-name"
-        title={`${track.name}. ${hintFor(track)}`}
+        title={track.name}
         data-selected={selected ? "true" : undefined}
         onClick={main ? undefined : () => onSelect(track.id)}
         onDoubleClick={() => {
@@ -68,7 +63,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
         {track.name}
       </span>
       {!main && track.clips.length === 0 && track.id !== FIRST_AUDIO_ID && (
-        <button type="button" className="head-button" aria-label={`Remove ${track.name}`} title="Remove this empty track" onClick={() => onRemove(track.id)}>
+        <button type="button" className="head-button" aria-label={`Remove ${track.name}`} title="Remove track" onClick={() => onRemove(track.id)}>
           <CloseIcon size={14} />
         </button>
       )}
@@ -78,7 +73,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
           className="head-button"
           aria-pressed={muted}
           aria-label={`${muted ? "Unmute" : "Mute"} ${track.name}`}
-          title={muted ? "Muted: click to hear this track" : "Mute this track"}
+          title={muted ? "Unmute" : "Mute"}
           onClick={() => onSound(track.id, { muted: !muted })}
         >
           {muted ? <SpeakerOffIcon size={14} /> : <SpeakerIcon size={14} />}
@@ -89,7 +84,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
         className="head-button"
         aria-pressed={track.locked === true}
         aria-label={`${track.locked ? "Unlock" : "Lock"} ${track.name}`}
-        title={track.locked ? "Locked: edits leave this track alone" : "Lock this track"}
+        title={track.locked ? "Unlock" : "Lock"}
         onClick={() => onLock(track.id, !track.locked)}
       >
         {track.locked ? <LockIcon /> : <UnlockIcon />}

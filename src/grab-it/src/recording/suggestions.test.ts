@@ -205,9 +205,10 @@ describe("applyCuts", () => {
 });
 
 describe("soundLabel", () => {
-  it("tells isolated, mixed and silent recordings apart", () => {
-    expect(soundLabel("microphone")).toMatch(/Original and Cleaned/);
-    expect(soundLabel("mixed")).toMatch(/only the original/);
+  it("says why a recording with no voice is cut by its pointer", () => {
+    expect(soundLabel("microphone")).toBeNull();
+    expect(soundLabel("mixed")).toBeNull();
+    expect(soundLabel("system")).toMatch(/pointer/);
     expect(soundLabel("silent")).toMatch(/Silent/);
   });
 });
@@ -220,7 +221,7 @@ describe("applyTimelineCuts", () => {
 
   it("cuts the linked sound with the picture", () => {
     const { timeline, skipped } = applyTimelineCuts(defaultTimeline([a], () => true), [cut("1", 1000, 2000), cut("2", 5000, 6000)], makeId);
-    expect(skipped).toBe(0);
+    expect(skipped.size).toBe(0);
     expect(timeline.main.map((clip) => [clip.startMs, clip.endMs])).toEqual([[0, 1000], [2000, 5000], [6000, 10_000]]);
     const sound = timeline.tracks[1].clips;
     expect(sound.map((clip) => [clip.startMs, clip.endMs, clip.atMs])).toEqual([[0, 1000, 0], [2000, 5000, 1000], [6000, 10_000, 4000]]);
@@ -230,12 +231,12 @@ describe("applyTimelineCuts", () => {
     const base = defaultTimeline([a], () => true);
     const free = unlinkClips(base, new Set(["a"]));
     const { timeline, skipped } = applyTimelineCuts(free, [cut("1", 1000, 2000)], makeId);
-    expect(skipped).toBe(1);
+    expect([...skipped]).toEqual([["1", "overlap"]]);
     expect(timeline).toBe(free);
   });
 
-  it("counts cuts that would change a locked track, making none of them", () => {
+  it("names cuts that would change a locked track, making none of them", () => {
     const base = lockTrack(defaultTimeline([a], () => true), FIRST_AUDIO_ID, true);
-    expect(applyTimelineCuts(base, [cut("1", 1000, 2000), cut("2", 5000, 6000)], makeId)).toEqual({ timeline: base, skipped: 0, locked: 2 });
+    expect(applyTimelineCuts(base, [cut("1", 1000, 2000), cut("2", 5000, 6000)], makeId)).toEqual({ timeline: base, skipped: new Map([["1", "locked"], ["2", "locked"]]) });
   });
 });

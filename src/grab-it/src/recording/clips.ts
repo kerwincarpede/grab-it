@@ -113,6 +113,22 @@ export function toSequence(clips: Clip[], index: number, sourceMs: number): numb
   return clipStarts(clips)[index] + clamp(sourceMs, clip.startMs, clip.endMs) - clip.startMs;
 }
 
+export function keepPlace(next: Clip[], at: ClipAt | null, ms: number, endMs = sequenceDuration(next)): number {
+  if (at && !isGap(at.clip)) {
+    const starts = clipStarts(next);
+    const plays = next.flatMap((clip, index) => {
+      if (isGap(clip) || clip.source !== at.clip.source || at.sourceMs < clip.startMs || at.sourceMs > clip.endMs) return [];
+      return [{ id: clip.id, ms: starts[index] + at.sourceMs - clip.startMs }];
+    });
+    const same = plays.find((each) => each.id === at.clip.id);
+    if (same) return same.ms;
+    if (plays.length > 0) return plays.reduce((best, each) => (Math.abs(each.ms - ms) < Math.abs(best.ms - ms) ? each : best)).ms;
+    const index = next.findIndex((clip) => clip.id === at.clip.id);
+    if (index >= 0) return toSequence(next, index, at.sourceMs);
+  }
+  return clamp(ms, 0, endMs);
+}
+
 export const zoomOnSource = (zoom: Zoom, source: string, own: string) => (zoom.source ?? own) === source;
 
 export function zoomsIn(zooms: Zoom[], clip: Clip, own: string): Zoom[] {

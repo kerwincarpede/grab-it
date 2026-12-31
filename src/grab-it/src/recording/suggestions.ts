@@ -159,20 +159,21 @@ export function applyCuts(clips: readonly Clip[], cuts: readonly CutProposal[], 
   return mergeGaps(next);
 }
 
-export function applyTimelineCuts(timeline: Timeline, cuts: readonly CutProposal[], makeId: () => string = newClipId): { timeline: Timeline; skipped: number; locked: number } {
+export type SkipReason = "overlap" | "locked";
+
+export function applyTimelineCuts(timeline: Timeline, cuts: readonly CutProposal[], makeId: () => string = newClipId): { timeline: Timeline; skipped: ReadonlyMap<string, SkipReason> } {
   let next = timeline;
-  let skipped = 0;
-  let locked = 0;
+  const skipped = new Map<string, SkipReason>();
   const placed = cuts.map((cut) => ({ cut, at: cutSequenceMs(timeline.main, cut) })).filter((each) => each.at !== null) as { cut: CutProposal; at: number }[];
   for (const { cut } of placed.sort((a, b) => b.at - a.at)) {
     const at = cutSequenceMs(next.main, cut);
     if (at === null) continue;
     const result = cutSpan(next, at, at + clipLength(cut), makeId);
     if (!isRefusal(result)) next = result;
-    else if (result.overlap) skipped += 1;
-    else if (result.locked) locked += 1;
+    else if (result.overlap) skipped.set(cut.id, "overlap");
+    else if (result.locked) skipped.set(cut.id, "locked");
   }
-  return { timeline: next, skipped, locked };
+  return { timeline: next, skipped };
 }
 
 export function cutSequenceMs(clips: readonly Clip[], cut: CutPlace): number | null {
@@ -189,16 +190,14 @@ export function inTimelineOrder(clips: readonly Clip[], cuts: readonly CutPropos
 
 export const cutsLength = (cuts: readonly Span[]) => cuts.reduce((sum, cut) => sum + clipLength(cut), 0);
 
-export function soundLabel(sound: PauseSound): string {
+export function soundLabel(sound: PauseSound): string | null {
   switch (sound) {
-    case "microphone":
-      return "Microphone recorded on its own: Original and Cleaned can be compared.";
-    case "mixed":
-      return "Microphone not recorded on its own: only the original can be played.";
     case "system":
       return "System sound only: cuts follow the pointer.";
     case "silent":
       return "Silent recording: cuts follow the pointer.";
+    default:
+      return null;
   }
 }
 

@@ -5,6 +5,7 @@ import { mockConvertFileSrc, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordingEditor from "./RecordingEditor";
+import { SIZE_WAIT_MS } from "./RecordingVideo";
 import { probeVideo } from "./sources";
 import { HEAD_WIDTH, SIDE_PAD } from "./Timeline";
 import { CAPTIONS_VERSION, TRACKS_VERSION } from "./edits";
@@ -300,7 +301,11 @@ function holdFrames(): () => void {
   const frames: FrameRequestCallback[] = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-  return () => act(() => frames.splice(0).forEach((frame) => frame(0)));
+  let at = 0;
+  return () => act(() => {
+    at += 20;
+    frames.splice(0).forEach((frame) => frame(at));
+  });
 }
 
 const undoKeys = () => fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
@@ -384,8 +389,63 @@ describe("RecordingEditor", () => {
     render(<RecordingEditor />);
     const video = await previewVideo(OWN);
     setVideoMetadata(video, 9, 0, 0);
+    vi.useFakeTimers();
     fireEvent.canPlay(video);
+    act(() => vi.advanceTimersByTime(SIZE_WAIT_MS));
+    vi.useRealTimers();
     expect(await screen.findByText("This recording can’t be played here")).toBeInTheDocument();
+    setVideoMetadata(video, 9, 1280, 720);
+    fireEvent(video, new Event("resize"));
+    await waitFor(() => expect(screen.queryByText("This recording can’t be played here")).not.toBeInTheDocument());
+  });
+
+  it("waits for a picture whose size comes just after the player says it can play", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    const video = await previewVideo(OWN);
+    setVideoMetadata(video, 12, 0, 0);
+    vi.useFakeTimers();
+    fireEvent.loadedMetadata(video);
+    fireEvent.canPlay(video);
+    setVideoMetadata(video, 12, 800, 1000);
+    fireEvent(video, new Event("resize"));
+    act(() => vi.advanceTimersByTime(SIZE_WAIT_MS * 2));
+    vi.useRealTimers();
+    expect(screen.queryByText("This recording can’t be played here")).not.toBeInTheDocument();
+    expect(await screen.findByText("Output 800×1000")).toBeInTheDocument();
+  });
+
+  it("shows a new caption at once, the only thing selected", async () => {
+    mockBackend(JOINED);
+    render(<RecordingEditor />);
+    await loadSequence();
+    await user.click(clipOptions()[0]);
+    const track = screen.getByTestId("caption-track");
+    placeAt(track, 1000, 26);
+    fireEvent.doubleClick(track, { clientX: 200 });
+    expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
+    expect(screen.getByTestId("caption-cue")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
+  });
+
+  it("keeps the playhead where it is when a split or a gap is undone", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    const time = screen.getByLabelText("Time");
+    tap(placeTimeline(120, 26), 60);
+    await press("Split");
+    tap(placeTimeline(120, 26), 90);
+    expect(time).toHaveTextContent("0:09.00 / 0:12.00");
+    await press("Undo");
+    expect(time).toHaveTextContent("0:09.00 / 0:12.00");
+    await press("Redo");
+    expect(time).toHaveTextContent("0:09.00 / 0:12.00");
+    await user.click(clipOptions()[1]);
+    await press("Leave gap");
+    tap(placeTimeline(120, 26), 80);
+    await press("Undo");
+    expect(time).toHaveTextContent("0:08.00 / 0:12.00");
   });
 
   it("says the recording is loading until it is ready", async () => {
@@ -402,9 +462,9 @@ describe("RecordingEditor", () => {
     await loadVideo();
     const now = vi.spyOn(performance, "now");
     await press("Export size and format");
-    await user.click(screen.getByRole("menuitem", { name: /GIF/ }));
+    await user.click(screen.getByRole("menuitem", { name: /GIF.*640/ }));
     const { plan } = await exportCall(backend);
-    expect(plan).toMatchObject({ format: "gif", width: 1280, height: 720, videoWidth: 1280 });
+    expect(plan).toMatchObject({ format: "gif", width: 640, height: 360 });
     now.mockReturnValue(1000);
     await act(() => emit("recording-export-progress", { stage: "frames", done: 10, total: 100 }));
     now.mockReturnValue(11_000);
@@ -854,7 +914,7 @@ describe("RecordingEditor", () => {
       }),
     );
     expect(clipOptions()).toHaveLength(2);
-    expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.0 / 0:12.0");
+    expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.00 / 0:12.00");
 
     const joinedTrack = placeTimeline(120, 26);
     tap(joinedTrack, 90);
@@ -884,13 +944,13 @@ describe("RecordingEditor", () => {
       const time = screen.getByLabelText("Time");
       playTo(video, 5);
       runFrames();
-      expect(time).toHaveTextContent("0:03.0 / 0:07.0");
+      expect(time).toHaveTextContent("0:03.00 / 0:07.00");
       expect(button("Pause")).toBeInTheDocument();
       playTo(video, 9.02);
       runFrames();
       fireEvent.pause(video);
       expect(video.currentTime).toBe(9);
-      expect(time).toHaveTextContent("0:07.0 / 0:07.0");
+      expect(time).toHaveTextContent("0:07.00 / 0:07.00");
       expect(button("Play")).toBeInTheDocument();
 
       space();
@@ -1003,7 +1063,7 @@ describe("RecordingEditor", () => {
       await loadVideo();
       expect(toggle()).toBeEnabled();
       expect(toggle()).toHaveAttribute("aria-pressed", "false");
-      expect(toggle()).toHaveAttribute("title", "Remove background noise from the microphone when exporting. The preview plays as recorded.");
+      expect(toggle()).toHaveAttribute("title", "Remove noise on export");
 
       await user.click(toggle());
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, removeNoise: true }));
@@ -1047,7 +1107,7 @@ describe("RecordingEditor", () => {
       await loadVideo();
       expect(toggle()).toBeDisabled();
       expect(toggle()).toHaveAttribute("aria-pressed", "false");
-      expect(toggle()).toHaveAttribute("title", "Only newer recordings with a microphone can remove background noise");
+      expect(toggle()).toHaveAttribute("title", "No separate microphone sound to clean");
       await press("Export");
       const { plan } = await exportCall(backend);
       expect(plan.removeNoise).toBe(false);
@@ -1170,7 +1230,7 @@ describe("RecordingEditor", () => {
       await press("Zoom in");
       const track = placeTimeline(200, 26, -50);
       tap(track, 100);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:09.0 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:09.00 / 0:12.00");
 
       const end = screen.getByRole("slider", { name: "Trim end" });
       drag(end, 150, 125);
@@ -1206,13 +1266,13 @@ describe("RecordingEditor", () => {
 
       playTo(video, 1.5);
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.5 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.50 / 0:12.00");
       expect(scroller.scrollLeft).toBe(0);
 
       fireEvent.pointerDown(track, { clientX: 107 });
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.8 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.85 / 0:12.00");
       fireEvent.pointerMove(track, { clientX: 111 });
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.9 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.97 / 0:12.00");
       fireEvent.pointerUp(track, { clientX: 111 });
       expect(scroller.scrollLeft).toBe(0);
 
@@ -1285,6 +1345,28 @@ describe("RecordingEditor", () => {
       expect(Number(zoomOf())).toBeCloseTo(2);
     });
 
+    it("draws a dragged clip at the pointer and a line where it will land", async () => {
+      const backend = mockBackend(JOINED);
+      render(<RecordingEditor />);
+      await loadSequence();
+      placeAt(screen.getByRole("listbox", { name: "Clips" }), 1000, 26);
+      const [first, second] = clipOptions();
+      fireEvent.pointerDown(second, { clientX: 700 });
+      fireEvent.pointerMove(second, { clientX: 701 });
+      expect(second).not.toHaveAttribute("data-dragged");
+      fireEvent.pointerMove(second, { clientX: 600 });
+      expect(second).toHaveAttribute("data-dragged", "true");
+      expect(second.style.transform).toBe("translateX(-100px)");
+      expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();
+      fireEvent.pointerMove(second, { clientX: 100 });
+      expect(screen.getByTestId("clip-lands").style.left).toBe("0%");
+      fireEvent.pointerUp(second, { clientX: 100 });
+      expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();
+      await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [JOINED.clips[1], JOINED.clips[0]] }));
+      fireEvent.pointerDown(first, { clientX: 700 });
+      expect(screen.queryByTestId("clip-lands")).not.toBeInTheDocument();
+    });
+
     it("trims and reorders clips at the pointer while zoomed, one undo step each", async () => {
       const backend = mockBackend(JOINED);
       render(<RecordingEditor />);
@@ -1342,14 +1424,14 @@ describe("RecordingEditor", () => {
       playTo(video, 12);
       Object.defineProperty(video, "paused", { configurable: true, value: true });
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:10.00");
       expect(scroller.scrollLeft).toBe(150);
       now = 1000;
       runFrames();
       expect(scroller.scrollLeft).toBe(150);
       now = 2500;
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.5 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.50 / 0:10.00");
       expect(scroller.scrollLeft).toBe(250);
     });
 
@@ -1620,7 +1702,7 @@ describe("RecordingEditor", () => {
         playTo(first, 5);
         runFrames();
         expect(second).toBeVisible();
-        expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:10.0");
+        expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:10.00");
       };
       await handOver();
       const played = play.mock.calls.length;
@@ -1827,7 +1909,7 @@ describe("RecordingEditor", () => {
       fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 3, clips: [JOINED.clips[0], { id: "g1", gapMs: 1500 }, JOINED.clips[1], third] }));
       expect(screen.getByRole("option", { name: "Gap, 0:01.5" })).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:13.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:13.50");
     });
 
     it("shows a recording's sound on Audio 1, linked to its picture, and unlinks it", async () => {
@@ -1910,11 +1992,11 @@ describe("RecordingEditor", () => {
       await user.click(screen.getByText("Track"));
       await user.click(screen.getByRole("menuitem", { name: "Add video track" }));
       const add = button("Recording");
-      await waitFor(() => expect(add).toHaveAttribute("title", expect.stringContaining("on Video 2")));
+      await waitFor(() => expect(add).toHaveAttribute("title", "Add a recording to Video 2"));
       await user.click(screen.getByText("Video 2"));
-      expect(add).toHaveAttribute("title", expect.stringContaining("after the clip under the playhead"));
+      expect(add).toHaveAttribute("title", "Add a recording");
       await user.click(screen.getByText("Video 2"));
-      expect(add).toHaveAttribute("title", expect.stringContaining("on Video 2"));
+      expect(add).toHaveAttribute("title", "Add a recording to Video 2");
       seekTo(20, 100);
       picked = OTHER_PATH;
       await addRecording();
@@ -1932,14 +2014,14 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const first = await loadSequence(1);
       const second = await previewVideo(OTHER);
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("/ 0:06.0"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("/ 0:06.00"));
       seekTo(10, 60);
       expect(first).toBeVisible();
       seekTo(35, 60);
       await waitFor(() => expect(second).toBeVisible());
       second.currentTime = 0.5;
       fireEvent.timeUpdate(second);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.5 / 0:06.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.50 / 0:06.00");
       expect(second).toBeVisible();
       seekTo(50, 60);
       await waitFor(() => expect(second).toBeVisible());
@@ -1959,15 +2041,15 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const video = await loadVideo();
       seekTo(50, 120);
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.0 / 0:06.0"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.00 / 0:06.00"));
       await user.click(screen.getByText("Video 2"));
       picked = OTHER_PATH;
       await addRecording();
       await waitFor(() => expect(savedTracks(backend)[0].clips).toEqual([expect.objectContaining({ source: OTHER, atMs: 3000 })]));
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.0 /"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.00 /"));
 
       await press("Undo");
-      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.0 / 0:06.0"));
+      await waitFor(() => expect(screen.getByLabelText("Time")).toHaveTextContent("0:03.00 / 0:06.00"));
       expect(video.currentTime).toBe(5);
     });
 
@@ -1983,7 +2065,7 @@ describe("RecordingEditor", () => {
       const clip = within(row).getByRole("option");
       drag(clip, 100, 400);
       expect(video.currentTime).toBe(2);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
     });
 
     it("clears locked selections, prevents Video 1 gestures, and keeps a refused join visible", async () => {
@@ -2393,14 +2475,14 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadSequence();
       seekTo(200, 1000);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
       const sound = screen.getByRole("option", { name: `${OTHER}, 0:03.0 at 0:00.0` });
       tap(sound, 0);
       fireEvent.keyDown(document.body, { key: "s" });
       const row = screen.getByRole("listbox", { name: "Audio track Audio 1" });
       await waitFor(() => expect(within(row).getAllByRole("option")).toHaveLength(2));
       expect(clipOptions()).toHaveLength(2);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:02.00 / 0:10.00");
     });
 
     it("closes a gap with the sound after it", async () => {
@@ -2433,7 +2515,7 @@ describe("RecordingEditor", () => {
       await loadSequence(3);
       await showVideo(OTHER);
       seekTo(450, 1100);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.5 / 0:11.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.50 / 0:11.00");
       await press("Play");
       const audio = document.querySelector('audio[data-clip="s"]') as HTMLAudioElement;
       await waitFor(() => expect(play.mock.contexts).toContain(audio));
@@ -2495,7 +2577,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadSequence();
       const exportButton = button("Export");
-      await waitFor(() => expect(exportButton).toHaveAttribute("title", `${OTHER} is missing, so the sequence cannot be exported`));
+      await waitFor(() => expect(exportButton).toHaveAttribute("title", `${OTHER} is missing`));
       expect(exportButton).toBeDisabled();
     });
 
@@ -2555,10 +2637,10 @@ describe("RecordingEditor", () => {
       expect(pause).toHaveBeenCalled();
       fireEvent.pause(video);
       expect(button("Pause")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:07.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:07.00");
       now = 500;
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.5 / 0:07.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.50 / 0:07.00");
       expect(play).toHaveBeenCalledTimes(1);
       now = 1100;
       runFrames();
@@ -2599,10 +2681,8 @@ describe("RecordingEditor", () => {
     it("proposes a cut at a pause, and recomputes it at once as the tuning changes, without listening again", async () => {
       const { backend } = await openSuggestions();
       const list = await screen.findByRole("list", { name: "Proposed cuts" });
-      expect(list).toHaveTextContent("Quiet pause with the pointer still");
-      expect(list).toHaveTextContent("0:03.2–0:05.7");
-      expect(list).toHaveTextContent("0:02.5");
-      expect(screen.getByText(/Microphone recorded on its own/)).toBeInTheDocument();
+      expect(within(list).getByRole("checkbox")).toHaveAccessibleName("Cut 0:03.2–0:05.7, Quiet pause with the pointer still");
+      expect(list).toHaveTextContent("0:03.2–0:05.72.5 sPreview");
       const slider = (name: string) => screen.getByRole("slider", { name });
       expect(slider("Threshold")).toBeEnabled();
       expect(slider("Threshold")).toHaveValue("-40");
@@ -2696,21 +2776,23 @@ describe("RecordingEditor", () => {
       runFrames();
       runFrames();
       expect(screen.getByText(skipped)).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.5 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.50 / 0:12.00");
       playTo(video, 7.8);
       runFrames();
       runFrames();
       expect(screen.queryByText(skipped)).not.toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.7 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.75 / 0:12.00");
     });
 
     it.each([
-      { sound: "not linked to its picture", edits: () => ownTracks(false), said: "1 cut is skipped: it overlaps a clip not linked to its picture.", alone: "it overlaps a clip not linked to its picture." },
-      { sound: "on a locked track", edits: () => ownTracks(true, "Audio 1", true), said: "1 cut is skipped to leave clips on locked tracks unchanged.", alone: "it would change a clip on a locked track." },
+      { sound: "not linked to its picture", edits: () => ownTracks(false), said: "1 skipped: it overlaps an unlinked clip.", alone: "it overlaps a clip not linked to its picture." },
+      { sound: "on a locked track", edits: () => ownTracks(true, "Audio 1", true), said: "1 skipped: it would change a locked track.", alone: "it would change a clip on a locked track." },
     ])("says a cut over sound $sound is skipped", async ({ edits, said, alone }) => {
       fakePlayback();
       await openSuggestions([PAUSE], edits());
       expect(await screen.findByText(said)).toBeInTheDocument();
+      expect(within(screen.getByRole("list", { name: "Proposed cuts" })).getByText("Skipped")).toBeInTheDocument();
+      expect(button("Apply 0 cuts (0:00.0)")).toBeDisabled();
       await press("Preview 0:03.2–0:05.7");
       expect(screen.getByText(`Previewing one cut, which is skipped: ${alone}`)).toBeInTheDocument();
     });
@@ -2723,7 +2805,7 @@ describe("RecordingEditor", () => {
       await press("Suggest edits");
       expect(await screen.findByRole("button", { name: "Cleaned" })).toBeDisabled();
       expect(button("Original")).toBeEnabled();
-      expect(screen.getByText(/only the original can be played/)).toBeInTheDocument();
+      expect(button("Cleaned")).toHaveAttribute("title", "Mixed sound can’t be cleaned");
     });
 
     it("follows the pointer in a silent demonstration", async () => {
@@ -2734,8 +2816,8 @@ describe("RecordingEditor", () => {
       await loadVideo();
       await press("Suggest edits");
       const list = await screen.findByRole("list", { name: "Proposed cuts" });
-      expect(list).toHaveTextContent("Pointer idle");
-      expect(screen.getByText("This recording has no sound.")).toBeInTheDocument();
+      expect(within(list).getByRole("checkbox")).toHaveAccessibleName(/Pointer idle/);
+      expect(screen.getByText("Silent recording: cuts follow the pointer.")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Original" })).not.toBeInTheDocument();
       expect(screen.getByRole("slider", { name: "Threshold" })).toBeDisabled();
       expect(screen.getByRole("slider", { name: "Minimum cut" })).toBeEnabled();
@@ -2747,7 +2829,7 @@ describe("RecordingEditor", () => {
       await user.click(await screen.findByRole("button", { name: "Preview" }));
       expect(screen.getByText("2 clips, 0:09.5")).toBeInTheDocument();
       expect(button("Listen around 0:03.2–0:05.7")).toHaveTextContent(/^0:03\.2–0:05\.7$/);
-      expect(screen.getByRole("group", { name: "Audio audition" })).toHaveTextContent(/^Listen around 0:03\.2–0:05\.7/);
+      expect(screen.getByRole("group", { name: "Listen around 0:03.2–0:05.7" })).toBeInTheDocument();
       fireEvent.keyDown(document.body, { key: "s" });
       expect(screen.getByText("Stop the preview or apply the suggested cuts before editing.")).toBeInTheDocument();
       expect(button("Export")).toBeDisabled();
@@ -2897,7 +2979,7 @@ describe("RecordingEditor", () => {
       await user.click(await screen.findByRole("button", { name: "Preview 0:03.2–0:05.7" }));
 
       expect(screen.getByText("2 clips, 0:09.5")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.2 / 0:09.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:01.25 / 0:09.50");
       expect(video.currentTime).toBe(1.25);
       expect(play).toHaveBeenCalled();
       expect(button("Stop preview of 0:03.2–0:05.7")).toBeInTheDocument();
@@ -2909,11 +2991,11 @@ describe("RecordingEditor", () => {
       expect(video.currentTime).toBe(5.75);
       playTo(video, 7.8);
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.3 / 0:09.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.30 / 0:09.50");
       runFrames();
       expect(pause).toHaveBeenCalled();
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.7 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:07.75 / 0:12.00");
       expect(button("Preview 0:03.2–0:05.7")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
       expect(saved(backend)).toEqual([]);
@@ -2953,7 +3035,7 @@ describe("RecordingEditor", () => {
       expect(second).toHaveAttribute("data-chosen", "false");
       await user.click(second);
       expect(within(list).getAllByRole("listitem")[1]).toHaveAttribute("data-focus", "true");
-      expect(screen.getByRole("group", { name: "Audio audition" })).toHaveTextContent(/^Listen around 0:08\.2–0:09\.7/);
+      expect(screen.getByRole("group", { name: "Listen around 0:08.2–0:09.7" })).toBeInTheDocument();
       expect(second).toHaveAttribute("data-focus", "true");
       expect(first).not.toHaveAttribute("data-focus");
 
@@ -2999,7 +3081,7 @@ describe("RecordingEditor", () => {
       fireEvent.change(await screen.findByRole("slider", { name: "Keep padding" }), { target: { value: "0" } });
       await press("Preview 0:00.0–0:02.0");
       expect(screen.getByText("Clip 0:10.0")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:00.0 / 0:10.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:00.00 / 0:10.00");
       expect(video.currentTime).toBe(2);
       expect(play).toHaveBeenCalled();
       fireEvent.play(video);
@@ -3007,7 +3089,7 @@ describe("RecordingEditor", () => {
       runFrames();
       runFrames();
       expect(screen.getByText("Clip 0:12.0")).toBeInTheDocument();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.0 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.00 / 0:12.00");
     });
 
     it("ends a cut's own preview on the clip it was proposed on, even a duplicated one", async () => {
@@ -3026,7 +3108,7 @@ describe("RecordingEditor", () => {
       const previews = screen.getAllByRole("button", { name: /^Preview 0:0[28]\.2–0:0[39]\.7$/ });
       expect(previews).toHaveLength(2);
       await user.click(previews[1]);
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.2 / 0:10.5");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:06.25 / 0:10.50");
       fireEvent.play(video);
       playTo(video, 2.3);
       runFrames();
@@ -3034,7 +3116,7 @@ describe("RecordingEditor", () => {
       playTo(video, 5.8);
       runFrames();
       runFrames();
-      expect(screen.getByLabelText("Time")).toHaveTextContent("0:11.7 / 0:12.0");
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:11.75 / 0:12.00");
       expect(screen.queryByRole("button", { name: "Stop preview" })).not.toBeInTheDocument();
     });
 
@@ -3146,7 +3228,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadVideo();
       expect(lanes()).toEqual(["Mixed sound waveform"]);
-      const why = "This recording's microphone and system sound are mixed into one track, so they can only be edited together.";
+      const why = "Microphone and system sound in one track";
       expect(within(lane("Mixed sound")).getByText("Mixed sound")).toHaveAttribute("title", why);
       expect(within(screen.getByRole("contentinfo")).getByText("Mixed sound")).toHaveAttribute("title", why);
     });
@@ -3700,9 +3782,9 @@ describe("RecordingEditor", () => {
       expect(video.currentTime).toBeCloseTo(3.017);
       key("ArrowLeft", { shiftKey: true });
       key("ArrowLeft", { shiftKey: true });
-      expect(time()).toBe("0:00.0 / 0:07.0");
+      expect(time()).toBe("0:00.00 / 0:07.00");
       key("End");
-      expect(time()).toBe("0:07.0 / 0:07.0");
+      expect(time()).toBe("0:07.00 / 0:07.00");
       key("Home");
       expect(video.currentTime).toBe(2);
     });
@@ -3717,14 +3799,14 @@ describe("RecordingEditor", () => {
       key("ArrowRight", { shiftKey: true });
       expect(pause).toHaveBeenCalled();
       expect(button("Play")).toBeInTheDocument();
-      expect(time()).toBe("0:01.0 / 0:12.0");
+      expect(time()).toBe("0:01.00 / 0:12.00");
 
       const segment = screen.getByTestId("zoom-segment");
       act(() => segment.focus());
       key("ArrowRight", {}, segment);
       await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ startMs: 2100, endMs: 4100 }] }));
       key("End", {}, screen.getByRole("slider", { name: "Zoom scale" }));
-      expect(time()).toBe("0:01.0 / 0:12.0");
+      expect(time()).toBe("0:01.00 / 0:12.00");
     });
 
     it("steps through a joined sequence, across a cut", async () => {
@@ -3732,9 +3814,9 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadSequence();
       for (let i = 0; i < 5; i++) key("ArrowRight", { shiftKey: true });
-      expect(time()).toBe("0:05.0 / 0:10.0");
+      expect(time()).toBe("0:05.00 / 0:10.00");
       key("End");
-      expect(time()).toBe("0:10.0 / 0:10.0");
+      expect(time()).toBe("0:10.00 / 0:10.00");
     });
 
     it("stops playback, so another recording it steps onto does not start by itself", async () => {
@@ -3749,7 +3831,7 @@ describe("RecordingEditor", () => {
       await showVideo(OTHER);
       expect(play).not.toHaveBeenCalled();
       expect(button("Play")).toBeInTheDocument();
-      expect(time()).toBe("0:10.0 / 0:10.0");
+      expect(time()).toBe("0:10.00 / 0:10.00");
     });
   });
 
@@ -3926,7 +4008,7 @@ describe("RecordingEditor", () => {
     render(<RecordingEditor />);
     await loadVideo();
     await press("Recording");
-    await user.click(await screen.findByRole("button", { name: /^Add the recording from .*, 0:06 long$/ }));
+    await user.click(await screen.findByRole("button", { name: /^Add .*, recorded .*, 0:06 long$/ }));
     await waitFor(() => expect(lastSaved(backend)).toMatchObject({ clips: [{ source: OWN }, { source: OTHER, endMs: 6000 }] }));
     expect(screen.queryByRole("complementary", { name: "Add a recording" })).not.toBeInTheDocument();
   });

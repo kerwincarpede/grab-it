@@ -104,7 +104,7 @@ export default function TrimStrip({ durationMs, trim, trimmable, onSeek, onTrimP
         aria-valuemax={Math.round(durationMs)}
         aria-valuenow={at}
         aria-valuetext={formatTime(at)}
-        title={`${label}: ${formatTime(at)} of the recording`}
+        title={`${label}, ${formatTime(at)}`}
         style={{ left: percent(at, durationMs) }}
         onPointerDown={(event) => start(event, edge)}
         onPointerMove={drag}

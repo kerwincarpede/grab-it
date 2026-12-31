@@ -213,7 +213,6 @@ export default function Timeline({
               ref={rulerRef}
               className="ruler"
               data-testid="timeline-ruler"
-              title="Click or drag to move the playhead"
               onPointerDown={startScrub}
               onPointerMove={(event) => scrubbing && scrubTo(event.clientX)}
               onPointerUp={endScrub}

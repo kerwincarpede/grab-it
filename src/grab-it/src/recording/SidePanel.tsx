@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { tip } from "../app/tip";
 import { CloseIcon } from "../app/icons";
 
 interface SidePanelProps {
@@ -21,7 +22,7 @@ export default function SidePanel({ title, onEscape, onClose, children }: SidePa
     >
       <header>
         <h2>{title}</h2>
-        <button type="button" className="icon-button" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+        <button type="button" className="icon-button" aria-label="Close" title={tip("Close", "Esc")} onClick={onClose}>
           <CloseIcon size={16} />
         </button>
       </header>

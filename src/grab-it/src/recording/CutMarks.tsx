@@ -27,7 +27,7 @@ export default function CutMarks({ clips, durationMs, offsetMs, cuts, focusedId,
         className="clip-cut"
         tabIndex={-1}
         aria-label={label}
-        title={`${label}. Click to find it in Suggested edits`}
+        title={`Cut ${formatTime(startMs)}–${formatTime(startMs + lengthMs)}`}
         data-chosen={cut.chosen ? "true" : "false"}
         data-focus={cut.id === focusedId ? "true" : undefined}
         style={{ left: `${((startMs + offsetMs) / durationMs) * 100}%`, width: `${(lengthMs / durationMs) * 100}%` }}
