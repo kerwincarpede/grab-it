@@ -53,7 +53,7 @@ export async function chooseBackdropImage(): Promise<string | null> {
   return typeof picked === "string" ? picked : null;
 }
 
-export async function saveAnnotations(annotations: Annotations): Promise<void> {
+export async function saveAnnotations(annotations: Annotations | null): Promise<void> {
   await commands.editorSaveAnnotations(annotations as unknown as Value);
 }
 

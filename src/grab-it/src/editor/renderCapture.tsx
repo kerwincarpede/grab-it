@@ -10,7 +10,8 @@ import { groupTransform, orientedCanvas } from "./orient";
 import { pointerBox, pointerImageSource, pointerSprite, pointerState } from "./pointer";
 import { renderPlan } from "./render";
 import { parseAnnotations } from "./sidecar";
-import ShapeNode, { SpotlightDim } from "./ShapeNode";
+import ShapeNode from "./ShapeNode";
+import SpotlightDim from "./SpotlightDim";
 import { spotlightDim, stepNumbers } from "./tools";
 import { loadStampImages } from "./useStampImage";
 

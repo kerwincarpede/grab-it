@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { usePanelPlace } from "./panelPlace";
 import { MAX_SCALE, MIN_SCALE, scaledSize, scaleFrom } from "./orient";
 
 interface ResizePanelProps {
@@ -20,6 +21,8 @@ function scaleFor(output: ResizePanelProps["output"], field: Field, value: strin
 }
 
 export default function ResizePanel({ output, scale, onCommit }: ResizePanelProps) {
+  const root = useRef<HTMLDivElement>(null);
+  usePanelPlace(root);
   const [draft, setDraft] = useState<{ field: Field; value: string } | null>(null);
   const pending = draft ? scaleFor(output, draft.field, draft.value) : null;
   const shownScale = pending ?? scale;
@@ -50,7 +53,7 @@ export default function ResizePanel({ output, scale, onCommit }: ResizePanelProp
   );
 
   return (
-    <div className="backdrop-panel resize-panel" role="dialog" aria-label="Resize">
+    <div ref={root} className="backdrop-panel resize-panel" role="dialog" aria-label="Resize">
       {field("width", "Width", "px")}
       {field("height", "Height", "px")}
       {field("percent", "Percent", "%")}

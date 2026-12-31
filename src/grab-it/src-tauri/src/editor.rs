@@ -253,6 +253,17 @@ pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> 
         .map_err(|err| format!("could not save annotations: {err}"))
 }
 
+pub fn clear_annotations(png: &Path) -> Result<(), String> {
+    match fs::remove_file(annotations_path(png)) {
+        Ok(()) => {
+            let _ = fs::remove_file(crate::library::thumb_path(png));
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("could not clear annotations: {err}")),
+    }
+}
+
 fn keep_guide_numbers(png: &Path, annotations: &mut Value) {
     let Ok(Some(saved)) = read_annotations(png) else {
         return;
@@ -465,8 +476,12 @@ pub fn editor_save_annotations(
     state: State<'_, EditorState>,
 ) -> Result<(), String> {
     let path = state.path_for(window.label())?;
-    keep_guide_numbers(&path, &mut annotations);
-    write_annotations(&path, &annotations)?;
+    if annotations.is_null() {
+        clear_annotations(&path)?;
+    } else {
+        keep_guide_numbers(&path, &mut annotations);
+        write_annotations(&path, &annotations)?;
+    }
     let _ = window.emit(crate::library::LIBRARY_CHANGED_EVENT, ());
     Ok(())
 }
@@ -1006,6 +1021,22 @@ mod tests {
         assert!(!dir.path().join("shot.annotations.json.tmp").exists());
         assert_eq!(read_annotations(&png), Ok(Some(doc)));
         assert_eq!(fs::read(&png).unwrap(), b"png");
+    }
+
+    #[test]
+    fn clearing_removes_the_sidecar_and_its_thumbnail_and_leaves_the_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        fs::write(&png, b"png").unwrap();
+        write_annotations(&png, &json!({"version": 1, "shapes": []})).unwrap();
+        let thumb = crate::library::thumb_path(&png);
+        fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+        fs::write(&thumb, b"edited").unwrap();
+        clear_annotations(&png).unwrap();
+        assert_eq!(read_annotations(&png), Ok(None));
+        assert!(!thumb.exists());
+        assert_eq!(fs::read(&png).unwrap(), b"png");
+        assert_eq!(clear_annotations(&png), Ok(()));
     }
 
     #[test]

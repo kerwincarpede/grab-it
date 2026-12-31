@@ -122,6 +122,32 @@ describe("annotations sidecar", () => {
     expect(parsed).toEqual({ version: 1, shapes: [doc.shapes[0]], crop: null });
   });
 
+  it("keeps a Solid blur and text of several lines", () => {
+    const written: Annotations = {
+      version: 1,
+      shapes: [
+        { id: "b", type: "blur", x: 0, y: 0, width: 40, height: 20, pixelSize: 33, solid: true },
+        { id: "t", type: "text", color: "#e5484d", x: 1, y: 2, text: "One\nTwo", fontSize: 24, lineHeight: 1.25 },
+        { id: "c", type: "callout", color: "#e5484d", x: 1, y: 2, text: "One\nTwo", fontSize: 24, lineHeight: 1.25, tail: { x: 9, y: 90 } },
+      ],
+      crop: null,
+    };
+    expect(reopen(written)).toEqual(written);
+  });
+
+  it("reads a blur and a text from before them without adding anything", () => {
+    const old: Annotations = {
+      version: 1,
+      shapes: [
+        { id: "b", type: "blur", x: 0, y: 0, width: 40, height: 20, pixelSize: 12 },
+        { id: "m", type: "blur", x: 0, y: 0, width: 40, height: 20, pixelSize: 12, mode: "blur" },
+        { id: "t", type: "text", color: "#e5484d", x: 1, y: 2, text: "One", fontSize: 24 },
+      ],
+      crop: null,
+    };
+    expect(reopen(old)).toEqual(old);
+  });
+
   it("reopens all arrow styles and falls back to Classic for an unrecognised preset", () => {
     const base = { id: "a", type: "arrow" as const, color: "#e5484d", strokeWidth: 4, points: [10, 20, 130, 80] };
     const shapes = ARROW_STYLES.map(({ id }) => ({

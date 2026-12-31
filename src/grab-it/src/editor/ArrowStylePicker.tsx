@@ -30,8 +30,9 @@ function ArrowPreview({ style, compact = false }: { style: ArrowStyle; compact?:
   );
 }
 
-export default function ArrowStylePicker({ value, onPick }: {
+export default function ArrowStylePicker({ value, compact = false, onPick }: {
   value: ArrowStyle;
+  compact?: boolean;
   onPick: (style: ArrowStyle) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -103,7 +104,7 @@ export default function ArrowStylePicker({ value, onPick }: {
         onClick={() => setOpen(!open)}
       >
         <ArrowPreview style={value} compact />
-        <span>Style</span>
+        {!compact && <span>Style</span>}
       </button>
       {open && (
         <div

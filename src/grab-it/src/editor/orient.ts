@@ -170,7 +170,13 @@ export function orientedCanvas(source: CanvasImageSource, area: Rect, size: Size
 
 let measuring: CanvasRenderingContext2D | null | undefined;
 
-export function textSize(text: string, fontSize: number): Size {
+export const LINE_HEIGHT = 1.25;
+
+export function lineHeightFields(text: string): { lineHeight?: number } {
+  return text.includes("\n") ? { lineHeight: LINE_HEIGHT } : {};
+}
+
+export function textSize(text: string, fontSize: number, lineHeight = 1): Size {
   if (measuring === undefined) {
     try {
       measuring = document.createElement("canvas").getContext("2d");
@@ -178,24 +184,28 @@ export function textSize(text: string, fontSize: number): Size {
       measuring = null;
     }
   }
-  let width = text.length * fontSize * 0.6;
-  if (measuring) {
-    measuring.font = `bold ${fontSize}px Arial`;
-    width = measuring.measureText(text).width;
-  }
-  return { width, height: fontSize };
+  const context = measuring;
+  if (context) context.font = `bold ${fontSize}px Arial`;
+  const lines = text.split("\n");
+  const width = Math.max(...lines.map((line) => (context ? context.measureText(line).width : line.length * fontSize * 0.6)));
+  return { width, height: fontSize * lineHeight * lines.length };
 }
 
-export function shownTextCorner(shape: { x: number; y: number; text: string; fontSize: number }, size: Size, o: Orientation): Point {
+export function shownTextCorner(shape: { x: number; y: number; text: string; fontSize: number; lineHeight?: number }, size: Size, o: Orientation): Point {
   if (isIdentity(o)) return { x: shape.x, y: shape.y };
-  const box = textSize(shape.text, shape.fontSize);
+  const box = textSize(shape.text, shape.fontSize, shape.lineHeight);
   const centre = toDisplay({ x: shape.x + box.width / 2, y: shape.y + box.height / 2 }, size, o);
   return { x: centre.x - box.width / 2, y: centre.y - box.height / 2 };
 }
 
-export function textCorner(shown: Point, text: string, fontSize: number, size: Size, o: Orientation): Point {
+export function textCorner(
+  shown: Point,
+  { text, fontSize, lineHeight }: { text: string; fontSize: number; lineHeight?: number },
+  size: Size,
+  o: Orientation,
+): Point {
   if (isIdentity(o)) return { x: shown.x, y: shown.y };
-  const box = textSize(text, fontSize);
+  const box = textSize(text, fontSize, lineHeight);
   const centre = toCapture({ x: shown.x + box.width / 2, y: shown.y + box.height / 2 }, size, o);
   return { x: centre.x - box.width / 2, y: centre.y - box.height / 2 };
 }

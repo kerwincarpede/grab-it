@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { isMacPlatform } from "../settings/accelerator";
+import { FoldPanel } from "./Fold";
 import { nearestPreset, type WidthKind } from "./model";
 import { StampPreview } from "./StampPicker";
 
@@ -42,20 +44,23 @@ export default function WidthControl({ kind, value, color, onChange }: WidthCont
         aria-label={kind.label}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={`${kind.label}: ${value}px ([ and ], or ⌥-scroll)`}
+        title={`${kind.label}: ${value}px ([ and ], or ${isMacPlatform() ? "⌥" : "Alt"} + scroll)`}
         onClick={() => setOpen(!open)}
       >
         <span className="width-line" style={{ height: Math.max(1, Math.min(value, 8)) }} />
         <span className="width-value">{value}px</span>
       </button>
       {open && (
-        <div className="width-panel" role="dialog" aria-label={kind.label}>
+        <FoldPanel className="width-panel" label={kind.label}>
           <div className="width-preview" data-testid="width-preview" data-width={value}>
             {kind.preview === "stroke" && <span className="width-preview-line" style={{ height: shown, background: color }} />}
             {kind.preview === "text" && (
               <span className="width-preview-text" style={{ fontSize: shown, color }}>
                 Aa
               </span>
+            )}
+            {kind.preview === "strength" && (
+              <span className="width-preview-strength" style={{ backgroundSize: `${shown * 2}px ${shown * 2}px` }} />
             )}
             {kind.preview === "stamp" && (
               <span className="width-preview-stamp">
@@ -82,7 +87,8 @@ export default function WidthControl({ kind, value, color, onChange }: WidthCont
             />
             <output>{value}px</output>
           </label>
-        </div>
+          {kind.preview === "strength" && <p className="resize-note">New blurs get stronger when the text under them needs it.</p>}
+        </FoldPanel>
       )}
     </div>
   );

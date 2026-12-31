@@ -7,6 +7,7 @@ import {
   emptyAnnotations,
   FONT_SIZES,
   nearestPreset,
+  BLUR_STRENGTHS,
   STAMP_SIZES,
   STEP_RADII,
   STROKE_WIDTHS,
@@ -545,7 +546,16 @@ describe("style options", () => {
   it("switches the blur mode, leaving an unchanged blur alone", () => {
     expect(restyleShape(blur, { blurMode: "blur" })).toMatchObject({ mode: "blur" });
     expect(restyleShape(blur, { blurMode: "pixelate" })).toBe(blur);
-    expect(restyleShape({ ...blur, mode: "blur" }, { blurMode: "pixelate" })).toMatchObject({ mode: "pixelate" });
+    expect(restyleShape({ ...blur, mode: "blur" }, { blurMode: "pixelate" })).toEqual(blur);
+    const solid = restyleShape({ ...blur, mode: "blur" }, { blurMode: "solid" });
+    expect(solid).toEqual({ ...blur, solid: true });
+    expect(restyleShape(solid, { blurMode: "solid" })).toBe(solid);
+    expect(restyleShape(solid, { blurMode: "blur" })).toEqual({ ...blur, mode: "blur" });
+  });
+
+  it("changes a blur's strength", () => {
+    expect(restyleShape(blur, { blurStrength: 32 })).toEqual({ ...blur, pixelSize: 32 });
+    expect(restyleShape(blur, { blurStrength: blur.pixelSize })).toBe(blur);
   });
 
   it("never restyles a spotlight", () => {
@@ -683,7 +693,8 @@ describe("per-tool widths", () => {
     expect(widthKind("step")?.presets).toBe(STEP_RADII);
     expect(widthKind("stamp")).toMatchObject({ label: "Stamp size", presets: STAMP_SIZES });
     expect(widthKind("magnify")).toMatchObject({ label: "Width", presets: STROKE_WIDTHS });
-    expect(widthKind("blur")).toBeNull();
+    expect(widthKind("blur")).toMatchObject({ label: "Strength", presets: BLUR_STRENGTHS });
+    expect(widthKind("spotlight")).toBeNull();
     expect(widthKind("select")).toBeNull();
   });
 

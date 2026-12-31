@@ -66,6 +66,7 @@ export function useAnnotations() {
   const saved = useRef<Annotations | null>(null);
   const pending = useRef<Annotations | null>(null);
   const frozen = useRef(false);
+  const untouched = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,6 +75,7 @@ export function useAnnotations() {
         if (cancelled) return;
         const doc = parseAnnotations(next.annotations);
         saved.current = doc;
+        untouched.current = next.annotations === null || next.annotations === undefined ? JSON.stringify(serializeAnnotations(doc)) : null;
         setInfo(next);
         dispatch({ type: "load", doc });
       })
@@ -123,7 +125,10 @@ export function useAnnotations() {
     saved.current = doc;
     setStatus("saving");
     writing.current = writing.current
-      .then(() => saveAnnotations(serializeAnnotations(doc)))
+      .then(() => {
+        const written = serializeAnnotations(doc);
+        return saveAnnotations(untouched.current !== null && JSON.stringify(written) === untouched.current ? null : written);
+      })
       .then(
         () => {
           warned.current = false;
@@ -182,7 +187,13 @@ export function useAnnotations() {
   const commitDoc = useCallback((doc: Annotations) => edit({ type: "commit", doc }), [edit]);
   const previewDoc = useCallback((doc: Annotations) => edit({ type: "preview", doc }), [edit]);
   const settleDoc = useCallback(() => edit({ type: "settle" }), [edit]);
-  const adoptDoc = useCallback((doc: Annotations) => edit({ type: "load", doc }), [edit]);
+  const adoptDoc = useCallback(
+    (doc: Annotations) => {
+      untouched.current = null;
+      edit({ type: "load", doc });
+    },
+    [edit],
+  );
   const undoDoc = useCallback(() => edit({ type: "undo" }), [edit]);
   const redoDoc = useCallback(() => edit({ type: "redo" }), [edit]);
   const freeze = useCallback((): Promise<boolean> => {
