@@ -52,7 +52,7 @@ export const commands = {
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
 	windowPositionIgnored: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("window_position_ignored", undefined, options),
 	pinInfo: (options?: InvokeOptions) => __TAURI_INVOKE<PinInfo>("pin_info", undefined, options),
-	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PinSize>("pin_zoom", { factor }, options),
+	pinZoom: (factor: number | null, around: PinPoint, options?: InvokeOptions) => __TAURI_INVOKE<PinSize>("pin_zoom", { factor, around }, options),
 	pinLock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_lock", undefined, options),
 	pinNudge: (dx: number | null, dy: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_nudge", { dx, dy }, options),
 	pinCopy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_copy", undefined, options),
@@ -739,6 +739,11 @@ export type PinInfo = {
 	shown: PinSize,
 };
 
+export type PinPoint = {
+	x: number | null,
+	y: number | null,
+};
+
 export type PinSize = {
 	width: number,
 	height: number,
@@ -986,6 +991,7 @@ export type ScrollBarState_Deserialize = {
 	autoScrolling: boolean,
 	message?: string | null,
 	saving: boolean,
+	enterFinishes: boolean,
 	preview?: string | null,
 };
 
@@ -999,6 +1005,7 @@ export type ScrollBarState_Serialize = {
 	autoScrolling: boolean,
 	message: string | null,
 	saving: boolean,
+	enterFinishes: boolean,
 	preview: string | null,
 };
 
@@ -1347,7 +1354,7 @@ export type MockCommandHandlers = {
     quickDrag: (args: { generation: number }) => null | Promise<null>,
     windowPositionIgnored: () => boolean | Promise<boolean>,
     pinInfo: () => PinInfo | Promise<PinInfo>,
-    pinZoom: (args: { factor: number | null }) => PinSize | Promise<PinSize>,
+    pinZoom: (args: { factor: number | null; around: PinPoint }) => PinSize | Promise<PinSize>,
     pinLock: () => null | Promise<null>,
     pinNudge: (args: { dx: number | null; dy: number | null }) => null | Promise<null>,
     pinCopy: () => null | Promise<null>,
