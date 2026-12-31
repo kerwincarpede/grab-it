@@ -25,7 +25,7 @@ export interface ToolInfo {
 export const TARGETS: ToolInfo[] = [
   { tool: "region", label: "Region", icon: <RegionIcon />, hotkey: "region", use: "Drag an area, or click a window." },
   { tool: "window", label: "Window", icon: <WindowIcon />, hotkey: "window", use: "Click a window, or press Enter for the one under the pointer." },
-  { tool: "screen", label: "Screen", icon: <ScreenIcon />, hotkey: "screen", use: "Click, or press Enter, to capture every monitor." },
+  { tool: "screen", label: "Screen", icon: <ScreenIcon />, hotkey: "screen", use: "Captures every monitor straight away." },
 ];
 export const TOOL_ITEMS: ToolInfo[] = [
   { tool: "text", label: "Text", title: "Capture text", icon: <TextIcon />, hotkey: "text", use: "Drag over text or a code to copy it." },

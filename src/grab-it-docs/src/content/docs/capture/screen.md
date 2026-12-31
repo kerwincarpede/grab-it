@@ -19,6 +19,6 @@ On Wayland, where Grab-it may not be able to list your monitors, the submenu sho
 
 ## From Capture & record…
 
-**Screen** in the [Capture & record…](/grab-it/capture/all-in-one/) toolbar (key `3`) outlines each monitor. Click anywhere, or press `Enter`, to capture them all as they were frozen.
+**Screen** in the [Capture & record…](/grab-it/capture/all-in-one/) toolbar (key `3`) captures every monitor as it was frozen, the moment you pick it.
 
 Want to wait a moment first? **Timed capture → Screen in 5 seconds** in the tray menu does just that. See [Timed capture](/grab-it/capture/timed/).

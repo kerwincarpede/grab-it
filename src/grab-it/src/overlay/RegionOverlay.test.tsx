@@ -851,21 +851,13 @@ describe("RegionOverlay", () => {
       );
     });
 
-    it("captures every monitor in Screen, which only switches the target until then", async () => {
-      const { calls, overlay } = await openOverlay({ allInOne: true });
+    it("captures every monitor as soon as Screen is picked", async () => {
+      const { calls } = await openOverlay({ allInOne: true });
 
       const button = screen.getByRole("button", { name: "Screen" });
       fireEvent.mouseDown(button, { button: 0 });
       fireEvent.mouseUp(button, { button: 0 });
       fireEvent.click(button);
-      expect(button).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByTestId("overlay-screen")).toBeInTheDocument();
-      expect(last(calls)).toEqual({
-        cmd: "overlay_choose",
-        payload: { choice: { intent: "capture", mode: "screen", delaySeconds: 0, scrollByHand: false } },
-      });
-      expect(finishes(calls)).toHaveLength(0);
-      click(overlay, [150, 150]);
       await waitFor(() =>
         expect(last(calls)).toEqual({
           cmd: "overlay_finish",
@@ -899,8 +891,6 @@ describe("RegionOverlay", () => {
       fireEvent.click(timer);
 
       press("3");
-      expect(screen.getByTestId("overlay-confirm")).toHaveAccessibleName("Capture in 5 s");
-      press("Enter");
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "screen" },
@@ -2827,15 +2817,7 @@ describe("scrolling capture", () => {
           },
           "Copied the window · Saved",
         ],
-        [
-          "every screen",
-          {},
-          () => {
-            press("3");
-            press("Enter");
-          },
-          "Copied every screen · Saved",
-        ],
+        ["every screen", {}, () => press("3"), "Copied every screen · Saved"],
         [
           "text",
           {},

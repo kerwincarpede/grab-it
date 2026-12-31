@@ -377,7 +377,7 @@ export function ChooserToolbar({
             data-picked={picked ? "true" : "false"}
             aria-label={label}
             aria-describedby={describedBy}
-            aria-pressed={picked}
+            aria-pressed={each === "screen" && !target ? undefined : picked}
             aria-keyshortcuts={String(key)}
             onClick={() => (target ? onSource(target.source) : onTool(each))}
           >

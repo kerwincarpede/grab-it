@@ -44,7 +44,7 @@ Click a mode or target, or press its number while the chooser is open. You can s
 | --- | --- | --- |
 | `1` | **Capture → Region** | Drag a region, or click a window ([Region](/grab-it/capture/region/)) |
 | `2` | **Capture → Window** | Click a window, or press `Enter` for the one under the pointer ([Window](/grab-it/capture/window/)) |
-| `3` | **Capture → Screen** | Click anywhere, or press `Enter`, to capture every monitor as it was frozen ([Screen and monitor](/grab-it/capture/screen/)) |
+| `3` | **Capture → Screen** | Captures every monitor straight away, as it was frozen ([Screen and monitor](/grab-it/capture/screen/)) |
 | `4` | **Text** | Drag over text or a code to copy it ([Text and codes](/grab-it/capture/text-and-codes/)) |
 | `5` | **Colour** | Click a pixel, or press `Enter`, to copy the colour under the pointer ([Pick a colour](/grab-it/capture/colour/)) |
 | `6` | **Record** | Choose what to record and start a recording (see below) |
