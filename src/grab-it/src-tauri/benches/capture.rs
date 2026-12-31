@@ -241,7 +241,7 @@ fn bench_record_video(c: &mut Criterion) {
         let spec = VideoSpec {
             input: (1920, 1080),
             input_format: PixelFormat::Rgba,
-            output: video_size((1920, 1080)),
+            output: video_size((1920, 1080), 1920),
             fps: 60,
             bits_per_pixel: 0.2,
         };

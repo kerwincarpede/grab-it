@@ -10,10 +10,7 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
-use image::{
-    Delay, Frame, RgbaImage,
-    codecs::gif::{GifEncoder, Repeat},
-};
+use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
@@ -25,13 +22,14 @@ use crate::{
     commands::{SettingsState, lock},
     ffmpeg::{self, FileProgress, FileState, Video, VideoSpec},
     frame_overlays::Overlays,
-    frames::{self, FrameSource, Grabbed, NativeGrab},
+    frames::{self, FrameSource, NativeGrab},
+    gif_writer::GifWriter,
     media::SaveDestination,
     pixel_format::FrameConverter,
     quick::{self, QuickItem},
     recording_editor::RecordingEditorState,
     screen::MonitorInfo,
-    settings::{RecordingFormat, RecordingSettings},
+    settings::{RecordingFormat, RecordingSettings, Removal},
 };
 
 pub const RECORDINGS_DIR: &str = "recordings";
@@ -46,7 +44,6 @@ const CANCEL_PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) const CLOSING: &str = "Grab-it is about to close.";
 pub const MAX_DURATION: Duration = Duration::from_secs(60);
 const MAX_WIDTH: u32 = 1280;
-const QUANTISER_SPEED: i32 = 10;
 
 const PAUSE_POLL: Duration = Duration::from_millis(20);
 
@@ -531,6 +528,12 @@ pub fn record_pause(paused: bool, app: AppHandle) {
     });
 }
 
+pub fn toggle_pause(app: &AppHandle) {
+    if let Some(session) = session(app) {
+        record_pause(!session.controls.paused(), app.clone());
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum MutedInput {
@@ -928,6 +931,7 @@ fn start_session(
         return Err(err);
     }
     crate::tray::set_recording(app, true);
+    crate::hotkeys::hold_recording(app);
 
     let mp4 = format == RecordingFormat::Mp4;
     let microphone = mp4 && recording.audio.microphone();
@@ -989,6 +993,7 @@ fn start_session(
         image_size,
         rect,
         crate::record_frame::shape_for(rect, image_size, recording.source),
+        recording.countdown > 0,
     );
     if recording.show_webcam {
         crate::webcam::open(app, monitor, image_size, rect, &recording);
@@ -1012,6 +1017,7 @@ fn start_session(
             let result = if counted {
                 let number_gone = (NUMBER_IS_RECORDED && !countdown.is_zero()).then(|| {
                     session.update(&handle, |status| status.countdown_ends_at = None);
+                    crate::record_frame::hide_number(&handle);
                     Instant::now()
                 });
                 std::thread::sleep(settle_left(
@@ -1073,6 +1079,7 @@ fn start_session(
                 None
             };
             crate::webcam::close(&handle);
+            crate::hotkeys::release_recording(&handle);
             *handle.state::<RecordState>().lock() = None;
             crate::tray::set_recording(&handle, false);
             let restart = controls.restart.load(Ordering::SeqCst);
@@ -1087,7 +1094,7 @@ fn start_session(
                     Err("the recording was stopped before it began".to_owned())
                 }
                 Some(Ok(_)) if discard => {
-                    remove_recording(&path);
+                    discard_recording(&path, &crate::storage::remove_files);
                     Err(if restart {
                         "the recording was restarted from its toolbar".to_owned()
                     } else {
@@ -1161,6 +1168,7 @@ fn start_session(
         crate::webcam::close(app);
         crate::record_bar::close(app);
         crate::record_frame::close(app);
+        crate::hotkeys::release_recording(app);
         *state.lock() = None;
         crate::tray::set_recording(app, false);
         let message = format!("could not start recording: {err}");
@@ -1198,6 +1206,14 @@ fn remove_recording(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(cursor_path(path));
     let _ = fs::remove_file(sound_path(path));
+}
+
+fn discard_recording(path: &Path, remove: &crate::storage::RemoveFiles) {
+    let files = [path.to_path_buf(), cursor_path(path), sound_path(path)];
+    if let Err(err) = remove(&files, Removal::Trash) {
+        eprintln!("Grab-it: could not move the recording to the Trash: {err}");
+        remove_recording(path);
+    }
 }
 
 const AREA_CHANGED: &str = "the recorded area changed size";
@@ -1284,7 +1300,7 @@ fn record_mp4(
     };
     let mut had_overlay = overlays.apply_native(&mut frame, pointer, Instant::now());
     let grabbed_size = frame.dimensions();
-    let output_size = ffmpeg::video_size(grabbed_size);
+    let output_size = ffmpeg::video_size(grabbed_size, recording.size.max_width());
     let target_format = ready.encoder.pixel_format();
     let spec = VideoSpec {
         input: output_size,
@@ -1356,6 +1372,7 @@ fn record_mp4(
             }) if next.dimensions() == grabbed_size => {
                 had_overlay = overlays.apply_native(&mut next, new_ptr, Instant::now());
                 converter.convert(&next, &mut encoded_frame);
+                source.recycle(next);
                 pointer = new_ptr;
                 last_generation = generation;
             }
@@ -1487,41 +1504,51 @@ pub fn record_gif_paced(
     interval: Duration,
 ) -> Result<Duration, String> {
     let file = File::create(path).map_err(|err| format!("could not create the file: {err}"))?;
-    let mut encoder = GifEncoder::new_with_speed(BufWriter::new(file), QUANTISER_SPEED);
-    encoder
-        .set_repeat(Repeat::Infinite)
-        .map_err(|err| err.to_string())?;
+    let mut writer = GifWriter::new(BufWriter::new(file));
+    let mut last = LastGrab::default();
 
     let mut started = Instant::now();
     let mut pending: Option<(RgbaImage, Instant)> = None;
     let mut total = Duration::ZERO;
     loop {
         let grabbed_at = Instant::now();
-        let frame = match grab(source, overlays) {
-            Ok(frame) => Some(frame),
+        let frame = match grab(source, overlays, &mut last) {
+            Ok(frame) => frame,
             Err(err) if pending.is_none() => return Err(err),
-            Err(_) if source.interrupted() => None,
+            Err(_) if source.interrupted() => {
+                last = LastGrab::default();
+                None
+            }
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
                 break;
             }
         };
-        if let Some(frame) = frame {
-            if let Some((previous, since)) = pending.as_ref() {
-                if frame.dimensions() != previous.dimensions() {
+        pending = match (pending, frame) {
+            (None, frame) => frame.map(|frame| (frame, grabbed_at)),
+            (Some((previous, since)), frame) => {
+                if frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.dimensions() != previous.dimensions())
+                {
                     controls.end_early(AREA_CHANGED, AREA_CHANGED);
+                    pending = Some((previous, since));
                     break;
                 }
-                let elapsed = grabbed_at.saturating_duration_since(*since);
-                if frame.as_raw() == previous.as_raw() && elapsed < MAX_COALESCED_DELAY {
-                } else if let Some((previous, _)) = pending.take() {
-                    total += write_frame(&mut encoder, previous, elapsed)?;
-                    pending = Some((frame, grabbed_at));
+                let elapsed = grabbed_at.saturating_duration_since(since);
+                match frame.filter(|frame| *frame != previous) {
+                    Some(frame) => {
+                        total += writer.write(previous, elapsed)?;
+                        Some((frame, grabbed_at))
+                    }
+                    None if elapsed >= MAX_COALESCED_DELAY => {
+                        total += writer.write(previous.clone(), elapsed)?;
+                        Some((previous, grabbed_at))
+                    }
+                    None => Some((previous, since)),
                 }
-            } else {
-                pending = Some((frame, grabbed_at));
             }
-        }
+        };
 
         if controls.paused() {
             let paused = controls.wait_while_paused();
@@ -1541,8 +1568,9 @@ pub fn record_gif_paced(
     }
     if let Some((last, since)) = pending {
         let shown = since.elapsed().max(FRAME_INTERVAL);
-        total += write_frame(&mut encoder, last, shown)?;
+        total += writer.write(last, shown)?;
     }
+    writer.finish()?;
     Ok(total)
 }
 
@@ -1593,36 +1621,43 @@ fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
     RgbaImage::from_raw(dst_w, dst_h, out).expect("buffer size matches dst_w * dst_h * 4")
 }
 
-fn grab(source: &mut dyn FrameSource, overlays: &mut Overlays) -> Result<RgbaImage, String> {
-    let Grabbed {
-        image: mut cropped,
-        pointer,
-    } = source.grab()?;
-    overlays.apply(&mut cropped, pointer, Instant::now());
-    let size = frame_size(cropped.dimensions());
-    Ok(if size == cropped.dimensions() {
-        cropped
-    } else {
-        downscale_rgba(&cropped, size.0, size.1)
-    })
+#[derive(Default)]
+struct LastGrab {
+    generation: Option<u64>,
+    had_overlay: bool,
 }
 
-fn write_frame(
-    encoder: &mut GifEncoder<BufWriter<File>>,
-    image: RgbaImage,
-    shown: Duration,
-) -> Result<Duration, String> {
-    let delay = Delay::from_saturating_duration(shown);
-    let frame = Frame::from_parts(image, 0, 0, delay);
-    encoder
-        .encode_frame(frame)
-        .map_err(|err| format!("could not write a frame: {err}"))?;
-    Ok(Duration::from(delay))
+fn grab(
+    source: &mut dyn FrameSource,
+    overlays: &mut Overlays,
+    last: &mut LastGrab,
+) -> Result<Option<RgbaImage>, String> {
+    let reuse = last
+        .generation
+        .filter(|_| !last.had_overlay && !overlays.may_draw());
+    let (mut frame, pointer, generation) = match source.grab_native(reuse)? {
+        NativeGrab::Unchanged { .. } => return Ok(None),
+        NativeGrab::Frame {
+            frame,
+            pointer,
+            generation,
+        } => (frame, pointer, generation),
+    };
+    last.had_overlay = overlays.apply_native(&mut frame, pointer, Instant::now());
+    last.generation = generation;
+    let size = frame_size(frame.dimensions());
+    let image = frame.into_rgba();
+    Ok(Some(if size == image.dimensions() {
+        image
+    } else {
+        downscale_rgba(&image, size.0, size.1)
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frames::Grabbed;
     use image::{AnimationDecoder, Rgba, codecs::gif::GifDecoder};
 
     fn app_with_a_recording() -> (tauri::App<crate::rt::Rt>, Arc<Session>) {
@@ -2180,7 +2215,7 @@ mod tests {
 
     #[test]
     fn the_pointer_is_saved_for_every_frame_in_video_pixels() {
-        let output = ffmpeg::video_size((1001, 600));
+        let output = ffmpeg::video_size((1001, 600), 1920);
         let spec = VideoSpec {
             input: output,
             input_format: crate::pixel_format::PixelFormat::Yuv420p,
@@ -2238,22 +2273,17 @@ mod tests {
 
     #[test]
     fn frames_play_back_for_as_long_as_they_were_shown() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("clip.gif");
-        let mut encoder = GifEncoder::new_with_speed(
-            BufWriter::new(File::create(&path).unwrap()),
-            QUANTISER_SPEED,
-        );
-        encoder.set_repeat(Repeat::Infinite).unwrap();
+        let mut bytes = Vec::new();
+        let mut writer = GifWriter::new(&mut bytes);
         let red = RgbaImage::from_pixel(4, 3, Rgba([255, 0, 0, 255]));
         let blue = RgbaImage::from_pixel(4, 3, Rgba([0, 0, 255, 255]));
-        let first = write_frame(&mut encoder, red, Duration::from_millis(100)).unwrap();
-        let second = write_frame(&mut encoder, blue, Duration::from_millis(250)).unwrap();
-        drop(encoder);
+        let first = writer.write(red, Duration::from_millis(100)).unwrap();
+        let second = writer.write(blue, Duration::from_millis(250)).unwrap();
+        writer.finish().unwrap();
         assert_eq!(first, Duration::from_millis(100));
         assert_eq!(second, Duration::from_millis(250));
 
-        let decoder = GifDecoder::new(std::io::BufReader::new(File::open(&path).unwrap())).unwrap();
+        let decoder = GifDecoder::new(std::io::Cursor::new(bytes)).unwrap();
         let frames = decoder.into_frames().collect_frames().unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].buffer().dimensions(), (4, 3));
@@ -2262,6 +2292,25 @@ mod tests {
             Duration::from_millis(250)
         );
         assert_eq!(frames[1].buffer().get_pixel(0, 0), &Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn a_discarded_recording_goes_to_the_trash_or_is_deleted_where_there_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        let files = [path.clone(), cursor_path(&path), sound_path(&path)];
+        for file in &files {
+            fs::write(file, b"x").unwrap();
+        }
+        let asked = Mutex::new(Vec::new());
+        discard_recording(&path, &|files, removal| {
+            asked.lock().unwrap().push((files.to_vec(), removal));
+            Ok(())
+        });
+        assert_eq!(*asked.lock().unwrap(), [(files.to_vec(), Removal::Trash)]);
+        assert!(path.exists());
+        discard_recording(&path, &|_, _| Err(std::io::Error::other("no Trash")));
+        assert!(files.iter().all(|file| !file.exists()));
     }
 
     #[test]

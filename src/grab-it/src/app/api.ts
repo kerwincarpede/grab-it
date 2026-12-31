@@ -22,7 +22,7 @@ export function onNavigate(handler: (view: MainView) => void): Promise<UnlistenF
 
 export type CaptureKind = "allInOne" | "region" | "window" | "screen" | "monitor" | "repeat" | "record" | "text" | "colour" | "steps" | "scroll";
 
-export type BindingLabels = Partial<Record<CaptureKind | "library", string>>;
+export type BindingLabels = Partial<Record<CaptureKind | "library" | "recordPause" | "recordStop", string>>;
 
 export function effectiveHotkeys(): Promise<BindingLabels> {
   return commands.effectiveHotkeys();

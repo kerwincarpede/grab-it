@@ -22,6 +22,21 @@ export function countdownLeft(status: BarStatus, now: number): number {
   return Math.max(1, Math.ceil((status.countdownEndsAt - now) / 1000));
 }
 
+const PAST_THE_SECOND_MS = 10;
+
+export function untilNextSecond(status: BarStatus, now: number): number | null {
+  if (status.phase === "countdown" && status.countdownEndsAt !== null) {
+    const left = status.countdownEndsAt - now;
+    return left > 0 ? (left % 1000 || 1000) + PAST_THE_SECOND_MS : null;
+  }
+  if (status.phase !== "recording" || status.pausedAt !== null || status.startedAt === null) return null;
+  return 1000 - (recordedMs(status, now) % 1000) + PAST_THE_SECOND_MS;
+}
+
+export function isSolid(hash: string): boolean {
+  return new URLSearchParams(hash.split("?")[1] ?? "").get("solid") === "1";
+}
+
 export function formatClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);

@@ -10,6 +10,7 @@ mod cli;
 mod clipboard_sound;
 mod codes;
 mod commands;
+mod compositor;
 mod control;
 mod editor;
 mod faces;
@@ -20,6 +21,7 @@ mod frame_overlays;
 mod frames;
 #[cfg(target_os = "windows")]
 mod freeze;
+mod gif_writer;
 mod guide_export;
 mod hotkeys;
 mod hub;
@@ -40,6 +42,7 @@ mod panel;
 mod permissions;
 mod pin;
 mod pixel_format;
+mod pixel_rows;
 mod pointer;
 #[cfg(target_os = "linux")]
 mod portal;

@@ -399,7 +399,7 @@ function QuickAccess() {
         <header className="quick-head">
           <span className="quick-badge" role="status">
             <Icon>{ICONS.check}</Icon>
-            {what} saved
+            {flash ?? `${what} saved`}
           </span>
           <span className="quick-size">
             {formatElapsed(item.durationMs)} · {formatBytes(item.bytes)}
@@ -409,10 +409,21 @@ function QuickAccess() {
         <div className="quick-stage">
           <button
             type="button"
-            className="quick-preview"
+            className="quick-preview quick-drag-source"
+            onPointerDown={beginDrag}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") suppressClick.current = null;
+            }}
+            onDragStart={(event) => event.preventDefault()}
             aria-label={`Play ${item.fileName}`}
-            title={item.path}
-            onClick={() => run("open")}
+            title="Click to play, or drag to share the recording"
+            onClick={(event) => {
+              if (suppressClick.current === current?.generation) {
+                event.preventDefault();
+                return;
+              }
+              run("open");
+            }}
           >
             {thumbnail && <img src={thumbnail} alt="" draggable={false} />}
             <span className="quick-play" aria-hidden="true">
@@ -437,15 +448,18 @@ function QuickAccess() {
           </p>
         ) : (
           <div className="quick-actions" role="toolbar" aria-label="Recording actions">
+            <button type="button" onClick={() => run("copy", "Copied")} title="Copy the file, to paste it in a chat or a folder">
+              <Icon>{ICONS.copy}</Icon>
+              Copy
+            </button>
             {video && (
               <button type="button" onClick={() => run("edit")} title="Trim it and put it on a backdrop">
                 <Icon>{ICONS.edit}</Icon>
                 Edit
               </button>
             )}
-            <button type="button" onClick={() => run("reveal")} title={item.fileName}>
+            <button type="button" className="icon-only" aria-label="Show in folder" title="Show in folder" onClick={() => run("reveal")}>
               <Icon>{ICONS.folder}</Icon>
-              Show in folder
             </button>
             <button
               type="button"

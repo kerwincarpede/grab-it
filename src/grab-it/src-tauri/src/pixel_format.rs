@@ -1,6 +1,8 @@
 use image::RgbaImage;
 use rayon::prelude::*;
 
+use crate::pixel_rows::{Across, Planes, Rows, blend_rows, convert_rows};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
     Rgba,
@@ -102,18 +104,6 @@ impl NativeFrame {
     }
 }
 
-#[inline(always)]
-fn rgb_to_y(r: i32, g: i32, b: i32) -> u8 {
-    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
-}
-
-#[inline(always)]
-fn rgb_to_uv(r: i32, g: i32, b: i32) -> (u8, u8) {
-    let u = (((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128) as u8;
-    let v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
-    (u, v)
-}
-
 enum ScalePlan {
     Direct,
     Box2x,
@@ -123,8 +113,9 @@ enum ScalePlan {
         scaled: Vec<u8>,
     },
     Bilinear {
-        x_map: Vec<(usize, usize, u32)>,
-        y_map: Vec<(usize, usize, u32)>,
+        across: Vec<Across>,
+        down: Vec<Across>,
+        blended: Vec<u16>,
         scaled: Vec<u8>,
     },
 }
@@ -168,14 +159,13 @@ impl FrameConverter {
         if out.len() != needed {
             out.resize(needed, 0);
         }
-        let (in_w, in_h) = self.in_size;
+        let (in_w, _) = self.in_size;
         let (out_w, out_h) = self.out_size;
         match &mut self.plan {
             ScalePlan::Direct => {
-                let src_stride = in_w as usize * 4;
-                convert_1to1(
+                convert_planes::<false>(
                     &frame.data,
-                    src_stride,
+                    in_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
                     frame.order,
@@ -184,9 +174,9 @@ impl FrameConverter {
                 );
             }
             ScalePlan::Box2x => {
-                convert_2x_box(
+                convert_planes::<true>(
                     &frame.data,
-                    in_w as usize,
+                    in_w as usize * 4,
                     out_w as usize,
                     out_h as usize,
                     frame.order,
@@ -207,7 +197,7 @@ impl FrameConverter {
                     y_spans,
                     scaled,
                 );
-                convert_1to1(
+                convert_planes::<false>(
                     scaled,
                     out_w as usize * 4,
                     out_w as usize,
@@ -218,20 +208,17 @@ impl FrameConverter {
                 );
             }
             ScalePlan::Bilinear {
-                x_map,
-                y_map,
+                across,
+                down,
+                blended,
                 scaled,
             } => {
-                scale_bilinear(
-                    &frame.data,
-                    in_w as usize,
-                    in_h as usize,
-                    out_w as usize,
-                    x_map,
-                    y_map,
-                    scaled,
-                );
-                convert_1to1(
+                let row = |at: usize| &frame.data[at * in_w as usize * 4..][..in_w as usize * 4];
+                for (out, step) in scaled.chunks_exact_mut(out_w as usize * 4).zip(&*down) {
+                    let rows = [row(step.left), row(step.right)];
+                    blend_rows(rows, step.weight, across, blended, out);
+                }
+                convert_planes::<false>(
                     scaled,
                     out_w as usize * 4,
                     out_w as usize,
@@ -276,37 +263,32 @@ fn build_scale_plan(in_size: (u32, u32), out_size: (u32, u32)) -> ScalePlan {
             scaled,
         }
     } else {
-        let max_x = in_w.saturating_sub(1) as usize;
-        let max_y = in_h.saturating_sub(1) as usize;
-        let x_map = (0..out_w as usize)
-            .map(|dx| {
-                let sx = ((dx as f64 + 0.5) * f64::from(in_w) / f64::from(out_w) - 0.5)
-                    .clamp(0.0, max_x as f64);
-                let x0 = sx.floor() as usize;
-                let x1 = (x0 + 1).min(max_x);
-                let fx = ((sx - x0 as f64) * 256.0).round() as u32;
-                (x0 * 4, x1 * 4, fx)
-            })
-            .collect();
-        let y_map = (0..out_h as usize)
-            .map(|dy| {
-                let sy = ((dy as f64 + 0.5) * f64::from(in_h) / f64::from(out_h) - 0.5)
-                    .clamp(0.0, max_y as f64);
-                let y0 = sy.floor() as usize;
-                let y1 = (y0 + 1).min(max_y);
-                let fy = ((sy - y0 as f64) * 256.0).round() as u32;
-                (y0, y1, fy)
-            })
-            .collect();
         ScalePlan::Bilinear {
-            x_map,
-            y_map,
+            across: steps(in_w, out_w),
+            down: steps(in_h, out_h),
+            blended: vec![0; in_w as usize * 4],
             scaled,
         }
     }
 }
 
-fn convert_1to1(
+fn steps(from: u32, to: u32) -> Vec<Across> {
+    let last = from.saturating_sub(1) as usize;
+    (0..to)
+        .map(|at| {
+            let source = ((f64::from(at) + 0.5) * f64::from(from) / f64::from(to) - 0.5)
+                .clamp(0.0, last as f64);
+            let left = source.floor() as usize;
+            Across {
+                left,
+                right: (left + 1).min(last),
+                weight: ((source - left as f64) * 256.0).round() as u32,
+            }
+        })
+        .collect()
+}
+
+fn convert_planes<const HALVED: bool>(
     src: &[u8],
     src_stride: usize,
     width: usize,
@@ -315,179 +297,50 @@ fn convert_1to1(
     target: PixelFormat,
     out: &mut [u8],
 ) {
-    match (order, target) {
-        (ColorOrder::Bgra, PixelFormat::Yuv420p) => {
-            convert_1to1_impl::<true, false>(src, src_stride, width, height, out);
+    let nv12 = target == PixelFormat::Nv12;
+    let convert = match (order, nv12) {
+        (ColorOrder::Bgra, false) => convert_rows::<true, false, HALVED>,
+        (ColorOrder::Bgra, true) => convert_rows::<true, true, HALVED>,
+        (ColorOrder::Rgba, false) => convert_rows::<false, false, HALVED>,
+        (ColorOrder::Rgba, true) => convert_rows::<false, true, HALVED>,
+    };
+    let row_bytes = width * if HALVED { 8 } else { 4 };
+    let row = |at: usize| &src[at * src_stride..][..row_bytes];
+    let rows = |pair: usize| {
+        if HALVED {
+            let at = pair * 4;
+            Rows {
+                top: [row(at), row(at + 1)],
+                bottom: [row(at + 2), row(at + 3)],
+            }
+        } else {
+            let (top, bottom) = (row(pair * 2), row(pair * 2 + 1));
+            Rows {
+                top: [top; 2],
+                bottom: [bottom; 2],
+            }
         }
-        (ColorOrder::Bgra, PixelFormat::Nv12) => {
-            convert_1to1_impl::<true, true>(src, src_stride, width, height, out);
-        }
-        (ColorOrder::Rgba, PixelFormat::Yuv420p) => {
-            convert_1to1_impl::<false, false>(src, src_stride, width, height, out);
-        }
-        (ColorOrder::Rgba, PixelFormat::Nv12) => {
-            convert_1to1_impl::<false, true>(src, src_stride, width, height, out);
-        }
-        _ => unreachable!("FrameConverter only outputs Yuv420p or Nv12"),
-    }
-}
-
-fn for_each_chroma_row<const NV12: bool>(
-    out: &mut [u8],
-    width: usize,
-    height: usize,
-    row: impl Fn(usize, &mut [u8], &mut [u8], &mut [u8], &mut [u8]) + Sync,
-) {
-    let (y_plane, chroma) = out.split_at_mut(width * height);
-    let y_rows = y_plane.par_chunks_mut(width * 2);
-    if NV12 {
-        y_rows
-            .zip(chroma.par_chunks_mut(width))
-            .enumerate()
-            .for_each(|(cy, (ys, uv))| {
-                let (y0, y1) = ys.split_at_mut(width);
-                row(cy, y0, y1, uv, &mut []);
-            });
+    };
+    let (luma, chroma) = out.split_at_mut(width * height);
+    let half = width / 2;
+    let (first, second) = if nv12 {
+        chroma.split_at_mut(width * (height / 2))
     } else {
-        let cw = width / 2;
-        let (u, v) = chroma.split_at_mut(cw * (height / 2));
-        y_rows
-            .zip(u.par_chunks_mut(cw))
-            .zip(v.par_chunks_mut(cw))
-            .enumerate()
-            .for_each(|(cy, ((ys, u), v))| {
-                let (y0, y1) = ys.split_at_mut(width);
-                row(cy, y0, y1, u, v);
-            });
-    }
-}
-
-#[inline(always)]
-fn put_chroma<const NV12: bool>(cx: usize, rgb: (i32, i32, i32), c0: &mut [u8], c1: &mut [u8]) {
-    let (u, v) = rgb_to_uv(rgb.0, rgb.1, rgb.2);
-    if NV12 {
-        c0[cx * 2] = u;
-        c0[cx * 2 + 1] = v;
-    } else {
-        c0[cx] = u;
-        c1[cx] = v;
-    }
-}
-
-#[inline(always)]
-fn rgb_at<const BGRA: bool>(row: &[u8], at: usize) -> (i32, i32, i32) {
-    let (r, b) = if BGRA { (at + 2, at) } else { (at, at + 2) };
-    (i32::from(row[r]), i32::from(row[at + 1]), i32::from(row[b]))
-}
-
-fn convert_1to1_impl<const BGRA: bool, const NV12: bool>(
-    src: &[u8],
-    src_stride: usize,
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-) {
-    let cw = width / 2;
-    for_each_chroma_row::<NV12>(out, width, height, |cy, y0, y1, c0, c1| {
-        let top = cy * 2 * src_stride;
-        let row0 = &src[top..top + width * 4];
-        let row1 = &src[top + src_stride..top + src_stride + width * 4];
-        for cx in 0..cw {
-            let p = cx * 8;
-            let a = rgb_at::<BGRA>(row0, p);
-            let b = rgb_at::<BGRA>(row0, p + 4);
-            let c = rgb_at::<BGRA>(row1, p);
-            let d = rgb_at::<BGRA>(row1, p + 4);
-            y0[cx * 2] = rgb_to_y(a.0, a.1, a.2);
-            y0[cx * 2 + 1] = rgb_to_y(b.0, b.1, b.2);
-            y1[cx * 2] = rgb_to_y(c.0, c.1, c.2);
-            y1[cx * 2 + 1] = rgb_to_y(d.0, d.1, d.2);
-            let avg = |s: i32| (s + 2) >> 2;
-            let rgb = (
-                avg(a.0 + b.0 + c.0 + d.0),
-                avg(a.1 + b.1 + c.1 + d.1),
-                avg(a.2 + b.2 + c.2 + d.2),
-            );
-            put_chroma::<NV12>(cx, rgb, c0, c1);
-        }
-    });
-}
-
-fn convert_2x_box(
-    src: &[u8],
-    in_width: usize,
-    out_width: usize,
-    out_height: usize,
-    order: ColorOrder,
-    target: PixelFormat,
-    out: &mut [u8],
-) {
-    match (order, target) {
-        (ColorOrder::Bgra, PixelFormat::Yuv420p) => {
-            convert_2x_box_impl::<true, false>(src, in_width, out_width, out_height, out);
-        }
-        (ColorOrder::Bgra, PixelFormat::Nv12) => {
-            convert_2x_box_impl::<true, true>(src, in_width, out_width, out_height, out);
-        }
-        (ColorOrder::Rgba, PixelFormat::Yuv420p) => {
-            convert_2x_box_impl::<false, false>(src, in_width, out_width, out_height, out);
-        }
-        (ColorOrder::Rgba, PixelFormat::Nv12) => {
-            convert_2x_box_impl::<false, true>(src, in_width, out_width, out_height, out);
-        }
-        _ => unreachable!("FrameConverter only outputs Yuv420p or Nv12"),
-    }
-}
-
-#[inline(always)]
-fn sum_2x2<const BGRA: bool>(top: &[u8], bottom: &[u8], at: usize) -> (i32, i32, i32) {
-    let a = rgb_at::<BGRA>(top, at);
-    let b = rgb_at::<BGRA>(top, at + 4);
-    let c = rgb_at::<BGRA>(bottom, at);
-    let d = rgb_at::<BGRA>(bottom, at + 4);
-    (
-        a.0 + b.0 + c.0 + d.0,
-        a.1 + b.1 + c.1 + d.1,
-        a.2 + b.2 + c.2 + d.2,
-    )
-}
-
-fn convert_2x_box_impl<const BGRA: bool, const NV12: bool>(
-    src: &[u8],
-    in_width: usize,
-    out_width: usize,
-    out_height: usize,
-    out: &mut [u8],
-) {
-    let src_stride = in_width * 4;
-    let row_bytes = out_width * 8;
-    let cw = out_width / 2;
-    for_each_chroma_row::<NV12>(out, out_width, out_height, |cy, y0, y1, c0, c1| {
-        let row = |k: usize| {
-            let start = (cy * 4 + k) * src_stride;
-            &src[start..start + row_bytes]
+        chroma.split_at_mut(half * (height / 2))
+    };
+    let mut second = second.chunks_exact_mut(half);
+    let pairs = luma
+        .chunks_exact_mut(width * 2)
+        .zip(first.chunks_exact_mut(if nv12 { width } else { half }));
+    for (pair, (luma, first)) in pairs.enumerate() {
+        let (top, bottom) = luma.split_at_mut(width);
+        let mut planes = Planes {
+            top,
+            bottom,
+            chroma: [first, second.next().unwrap_or_default()],
         };
-        let (s0, s1, s2, s3) = (row(0), row(1), row(2), row(3));
-        for cx in 0..cw {
-            let p = cx * 16;
-            let a = sum_2x2::<BGRA>(s0, s1, p);
-            let b = sum_2x2::<BGRA>(s0, s1, p + 8);
-            let c = sum_2x2::<BGRA>(s2, s3, p);
-            let d = sum_2x2::<BGRA>(s2, s3, p + 8);
-            let avg = |s: i32| (s + 2) >> 2;
-            y0[cx * 2] = rgb_to_y(avg(a.0), avg(a.1), avg(a.2));
-            y0[cx * 2 + 1] = rgb_to_y(avg(b.0), avg(b.1), avg(b.2));
-            y1[cx * 2] = rgb_to_y(avg(c.0), avg(c.1), avg(c.2));
-            y1[cx * 2 + 1] = rgb_to_y(avg(d.0), avg(d.1), avg(d.2));
-            let avg16 = |s: i32| (s + 8) >> 4;
-            let rgb = (
-                avg16(a.0 + b.0 + c.0 + d.0),
-                avg16(a.1 + b.1 + c.1 + d.1),
-                avg16(a.2 + b.2 + c.2 + d.2),
-            );
-            put_chroma::<NV12>(cx, rgb, c0, c1);
-        }
-    });
+        convert(rows(pair), &mut planes);
+    }
 }
 
 fn scale_area(
@@ -527,43 +380,20 @@ fn scale_area(
         });
 }
 
-fn scale_bilinear(
-    src: &[u8],
-    in_width: usize,
-    in_height: usize,
-    out_width: usize,
-    x_map: &[(usize, usize, u32)],
-    y_map: &[(usize, usize, u32)],
-    dst: &mut [u8],
-) {
-    if in_width == 0 || in_height == 0 {
-        return;
-    }
-    let src_stride = in_width * 4;
-    let dst_stride = out_width * 4;
-    dst.par_chunks_mut(dst_stride)
-        .zip(y_map.par_iter())
-        .for_each(|(dst_row, &(y0, y1, fy))| {
-            let inv_fy = 256 - fy;
-            let row0 = &src[y0 * src_stride..(y0 + 1) * src_stride];
-            let row1 = &src[y1 * src_stride..(y1 + 1) * src_stride];
-            for (dx, &(x0, x1, fx)) in x_map.iter().enumerate() {
-                let inv_fx = 256 - fx;
-                let out = &mut dst_row[dx * 4..dx * 4 + 4];
-                for c in 0..3 {
-                    let top = u32::from(row0[x0 + c]) * inv_fx + u32::from(row0[x1 + c]) * fx;
-                    let bot = u32::from(row1[x0 + c]) * inv_fx + u32::from(row1[x1 + c]) * fx;
-                    out[c] = ((top * inv_fy + bot * fy + 32_768) >> 16) as u8;
-                }
-                out[3] = 255;
-            }
-        });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;
+
+    fn rgb_to_y(r: i32, g: i32, b: i32) -> u8 {
+        (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8
+    }
+
+    fn rgb_to_uv(r: i32, g: i32, b: i32) -> (u8, u8) {
+        let u = (((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128) as u8;
+        let v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
+        (u, v)
+    }
 
     fn solid_native(width: u32, height: u32, order: ColorOrder, rgb: [u8; 3]) -> NativeFrame {
         let [c0, c1, c2] = order.arrange(rgb);
@@ -746,8 +576,44 @@ mod tests {
     }
 
     #[test]
+    fn scaling_between_sizes_matches_a_naive_bilinear_reference() {
+        let ((in_w, in_h), (out_w, out_h)) = ((130usize, 74usize), (98usize, 56usize));
+        let source = patterned_rgb(in_w, in_h);
+        let (across, down) = (
+            steps(in_w as u32, out_w as u32),
+            steps(in_h as u32, out_h as u32),
+        );
+        let scaled: Vec<[i32; 3]> = down
+            .iter()
+            .flat_map(|y| across.iter().map(move |x| (x, y)))
+            .map(|(x, y)| {
+                [0, 1, 2].map(|c| {
+                    let at = |px: usize, py: usize| source[py * in_w + px][c] as u32;
+                    let mix =
+                        |py: usize| at(x.left, py) * (256 - x.weight) + at(x.right, py) * x.weight;
+                    let sum = mix(y.left) * (256 - y.weight) + mix(y.right) * y.weight;
+                    ((sum + 32_768) >> 16) as i32
+                })
+            })
+            .collect();
+        let mut out = Vec::new();
+        FrameConverter::new(
+            (in_w as u32, in_h as u32),
+            (out_w as u32, out_h as u32),
+            PixelFormat::Yuv420p,
+        )
+        .convert(&bgra_frame(&source, in_w as u32, in_h as u32), &mut out);
+        assert_eq!(out, reference_i420(&scaled, out_w, out_h));
+    }
+
+    #[test]
     fn every_pixel_matches_a_naive_reference_on_the_direct_and_2x_paths() {
-        let (w, h) = (34, 22);
+        for (w, h) in [(34, 22), (2, 2), (64, 4), (100, 6)] {
+            matches_the_reference(w, h);
+        }
+    }
+
+    fn matches_the_reference(w: usize, h: usize) {
         let pixels = patterned_rgb(w, h);
         let mut out = Vec::new();
         FrameConverter::new(

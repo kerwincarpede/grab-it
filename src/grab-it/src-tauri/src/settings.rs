@@ -523,6 +523,23 @@ impl RecordingQuality {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingSize {
+    #[default]
+    Standard,
+    Full,
+}
+
+impl RecordingSize {
+    pub fn max_width(self) -> u32 {
+        match self {
+            Self::Standard => 1920,
+            Self::Full => 3840,
+        }
+    }
+}
+
 pub const RECORDING_FPS: [u32; 2] = [30, 60];
 
 pub const RECORDING_COUNTDOWNS: [u32; 4] = [0, 3, 5, 10];
@@ -614,6 +631,7 @@ pub enum RecordingSource {
 pub struct RecordingSettings {
     pub format: RecordingFormat,
     pub quality: RecordingQuality,
+    pub size: RecordingSize,
     pub fps: u32,
     pub show_cursor: bool,
     pub show_clicks: bool,
@@ -637,6 +655,7 @@ impl Default for RecordingSettings {
         Self {
             format: RecordingFormat::default(),
             quality: RecordingQuality::default(),
+            size: RecordingSize::default(),
             fps: RECORDING_FPS[0],
             show_cursor: true,
             show_clicks: false,
@@ -668,6 +687,9 @@ impl RecordingSettings {
             quality: field("quality")
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or(defaults.quality),
+            size: field("size")
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or(defaults.size),
             fps: field("fps")
                 .and_then(|v| serde_json::from_value::<u32>(v).ok())
                 .filter(|fps| RECORDING_FPS.contains(fps))
@@ -923,6 +945,10 @@ struct StoredHotkeys {
     library: Option<String>,
     steps: Option<String>,
     scroll: Option<String>,
+    #[serde(rename = "recordPause")]
+    record_pause: Option<String>,
+    #[serde(rename = "recordStop")]
+    record_stop: Option<String>,
 }
 
 impl StoredHotkeys {
@@ -932,8 +958,12 @@ impl StoredHotkeys {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or(default)
         };
+        let maybe_empty = |stored: Option<String>, default: String| {
+            stored.map_or(default, |value| value.trim().to_owned())
+        };
         let fallback = defaults.clone();
-        let stored = Hotkeys {
+        let came_later = [self.record_pause.is_none(), self.record_stop.is_none()];
+        let mut stored = Hotkeys {
             all_in_one: pick(self.all_in_one, defaults.all_in_one),
             region: pick(self.region, defaults.region),
             window: pick(self.window, defaults.window),
@@ -942,11 +972,16 @@ impl StoredHotkeys {
             colour: pick(self.colour, defaults.colour),
             library: pick(self.library, defaults.library),
             steps: pick(self.steps, defaults.steps),
-            scroll: self
-                .scroll
-                .map(|value| value.trim().to_owned())
-                .unwrap_or(defaults.scroll),
+            scroll: maybe_empty(self.scroll, defaults.scroll),
+            record_pause: maybe_empty(self.record_pause, defaults.record_pause),
+            record_stop: maybe_empty(self.record_stop, defaults.record_stop),
         };
+        if came_later[0] && stored.repeats(&stored.record_pause) {
+            stored.record_pause.clear();
+        }
+        if came_later[1] && stored.repeats(&stored.record_stop) {
+            stored.record_stop.clear();
+        }
         stored.without_erase_keys(&fallback)
     }
 }
@@ -1803,6 +1838,7 @@ mod tests {
             recording: RecordingSettings {
                 format: RecordingFormat::Gif,
                 quality: RecordingQuality::Low,
+                size: RecordingSize::Full,
                 fps: 60,
                 show_cursor: false,
                 show_clicks: true,
@@ -2086,6 +2122,7 @@ mod tests {
                 "webcamBackgroundColor": "#202124",
                 "webcamBlur": 50,
                 "countdown": 0,
+                "size": "standard",
                 "source": "region",
             })
         );
@@ -2209,6 +2246,7 @@ mod tests {
                 "webcamBackgroundColor": "#202124",
                 "webcamBlur": 50,
                 "countdown": 0,
+                "size": "standard",
                 "source": "region",
             })
         );
@@ -2761,6 +2799,44 @@ mod tests {
                 "Ctrl+Alt+Shift+PrintScreen"
             }
         );
+    }
+
+    #[test]
+    fn recording_hotkeys_fill_in_unless_their_keys_are_taken_or_cleared() {
+        let load = |hotkeys: serde_json::Value| {
+            let stored: StoredHotkeys = serde_json::from_value(hotkeys).unwrap();
+            stored.merge_onto(Hotkeys::default())
+        };
+        let defaults = Hotkeys::default();
+        let old = load(serde_json::json!({ "region": "Ctrl+Shift+R" }));
+        assert_eq!(old.record_pause, defaults.record_pause);
+        assert_eq!(old.record_stop, defaults.record_stop);
+
+        let taken = load(serde_json::json!({ "region": defaults.record_stop }));
+        assert_eq!(taken.region, defaults.record_stop);
+        assert_eq!(taken.record_stop, "");
+        assert_eq!(taken.record_pause, defaults.record_pause);
+        assert!(taken.validated().is_ok());
+
+        let chosen = load(serde_json::json!({ "recordPause": "", "recordStop": " F9 " }));
+        assert_eq!(chosen.record_pause, "");
+        assert_eq!(chosen.record_stop, "F9");
+    }
+
+    #[test]
+    fn the_recording_size_is_standard_until_chosen_and_when_unreadable() {
+        let size = |value: serde_json::Value| RecordingSettings::from_stored(value).size;
+        assert_eq!(size(serde_json::json!({})), RecordingSize::Standard);
+        assert_eq!(
+            size(serde_json::json!({ "size": "huge" })),
+            RecordingSize::Standard
+        );
+        assert_eq!(
+            size(serde_json::json!({ "size": "full" })),
+            RecordingSize::Full
+        );
+        assert_eq!(RecordingSize::Standard.max_width(), 1920);
+        assert_eq!(RecordingSize::Full.max_width(), 3840);
     }
 
     #[test]

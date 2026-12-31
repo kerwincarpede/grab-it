@@ -81,7 +81,7 @@ export const commands = {
 	rememberCameras: (cameras: Camera[], options?: InvokeOptions) => __TAURI_INVOKE<null>("remember_cameras", { cameras }, options),
 	ffmpegStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FfmpegStatus_Serialize>("ffmpeg_status", undefined, options),
 	ffmpegRetry: (options?: InvokeOptions) => __TAURI_INVOKE<FfmpegStatus_Serialize>("ffmpeg_retry", undefined, options),
-	recordingMicrophones: (options?: InvokeOptions) => __TAURI_INVOKE<MicrophoneInfo[]>("recording_microphones", undefined, options),
+	recordingMicrophones: (options?: InvokeOptions) => __TAURI_INVOKE<MicrophoneListing_Serialize>("recording_microphones", undefined, options),
 	recordingSystemAudio: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("recording_system_audio", undefined, options),
 	setupLevelStart: (microphone: string | null, owner: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("setup_level_start", { microphone, owner }, options),
 	setupLevelStop: (owner: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("setup_level_stop", { owner }, options),
@@ -550,6 +550,8 @@ export type Hotkeys_Deserialize = {
 	library: string,
 	steps?: string,
 	scroll?: string,
+	recordPause?: string,
+	recordStop?: string,
 };
 
 export type Hotkeys_Serialize = {
@@ -562,6 +564,8 @@ export type Hotkeys_Serialize = {
 	library: string,
 	steps: string,
 	scroll: string,
+	recordPause: string,
+	recordStop: string,
 };
 
 export type HubActivity = {
@@ -607,6 +611,18 @@ export type MicrophoneInfo = {
 	id: string,
 	name: string,
 	isDefault: boolean,
+};
+
+export type MicrophoneListing = MicrophoneListing_Serialize | MicrophoneListing_Deserialize;
+
+export type MicrophoneListing_Deserialize = {
+	microphones: MicrophoneInfo[],
+	note?: string | null,
+};
+
+export type MicrophoneListing_Serialize = {
+	microphones: MicrophoneInfo[],
+	note: string | null,
 };
 
 export type MutedInput = "microphone" | "system";
@@ -857,6 +873,7 @@ export type RecordingSettings = RecordingSettings_Serialize | RecordingSettings_
 export type RecordingSettings_Deserialize = {
 	format?: RecordingFormat,
 	quality?: RecordingQuality,
+	size?: RecordingSize,
 	fps?: number,
 	showCursor?: boolean,
 	showClicks?: boolean,
@@ -878,6 +895,7 @@ export type RecordingSettings_Deserialize = {
 export type RecordingSettings_Serialize = {
 	format: RecordingFormat,
 	quality: RecordingQuality,
+	size: RecordingSize,
 	fps: number,
 	showCursor: boolean,
 	showClicks: boolean,
@@ -895,6 +913,8 @@ export type RecordingSettings_Serialize = {
 	countdown: number,
 	source: RecordingSource,
 };
+
+export type RecordingSize = "standard" | "full";
 
 export type RecordingSource = "region" | "window" | "screen";
 
@@ -1356,7 +1376,7 @@ export type MockCommandHandlers = {
     rememberCameras: (args: { cameras: Camera[] }) => null | Promise<null>,
     ffmpegStatus: () => FfmpegStatus_Serialize | Promise<FfmpegStatus_Serialize>,
     ffmpegRetry: () => FfmpegStatus_Serialize | Promise<FfmpegStatus_Serialize>,
-    recordingMicrophones: () => MicrophoneInfo[] | Promise<MicrophoneInfo[]>,
+    recordingMicrophones: () => MicrophoneListing_Serialize | Promise<MicrophoneListing_Serialize>,
     recordingSystemAudio: () => boolean | Promise<boolean>,
     setupLevelStart: (args: { microphone: string | null; owner: string }) => null | Promise<null>,
     setupLevelStop: (args: { owner: string }) => void | Promise<void>,

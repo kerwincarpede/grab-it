@@ -31,6 +31,7 @@ const options = (shape: FrameOptions["shape"], isProtected = false): FrameOption
   shape,
   margin: shape === "screen" ? 0 : 6,
   protected: isProtected,
+  solid: false,
 });
 
 afterEach(() => {
@@ -44,17 +45,19 @@ describe("frameOptions", () => {
       shape: "window",
       margin: 7.5,
       protected: true,
+      solid: false,
     });
-    expect(frameOptions("#/recordframe?shape=screen&margin=0&protected=0")).toEqual({
+    expect(frameOptions("#/recordframe?shape=screen&margin=0&protected=0&solid=1")).toEqual({
       shape: "screen",
       margin: 0,
       protected: false,
+      solid: true,
     });
   });
 
   it("is a region with no margin when the hash says nothing it knows", () => {
-    expect(frameOptions("#/recordframe")).toEqual({ shape: "region", margin: 0, protected: false });
-    expect(frameOptions("#/recordframe?shape=star&margin=-4")).toEqual({ shape: "region", margin: 0, protected: false });
+    expect(frameOptions("#/recordframe")).toEqual({ shape: "region", margin: 0, protected: false, solid: false });
+    expect(frameOptions("#/recordframe?shape=star&margin=-4")).toEqual({ shape: "region", margin: 0, protected: false, solid: false });
   });
 });
 
@@ -84,13 +87,13 @@ describe("RecordFrame", () => {
   });
 
   it("counts down in the middle, and drops the number as the countdown runs out", () => {
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     render(<RecordFrame options={options("region")} status={countdown()} />);
     const count = () => screen.queryByTestId("recordframe-count");
     expect(count()).toHaveTextContent("3");
-    act(() => void vi.advanceTimersByTime(1_000));
+    act(() => void vi.advanceTimersByTime(1_100));
     expect(count()).toHaveTextContent("2");
-    act(() => void vi.advanceTimersByTime(1_500));
+    for (let second = 0; second < 2; second += 1) act(() => void vi.advanceTimersByTime(1_010));
     expect(count()).not.toBeInTheDocument();
   });
 

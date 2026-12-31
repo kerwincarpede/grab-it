@@ -4,6 +4,7 @@ use std::{
 };
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+#[cfg(any(test, feature = "bench"))]
 use image::RgbaImage;
 
 use crate::{
@@ -15,6 +16,8 @@ use crate::{
 pub const RING_FADE: Duration = Duration::from_millis(500);
 pub const LABEL_HOLD: Duration = Duration::from_millis(1500);
 pub const LABEL_FADE: Duration = Duration::from_millis(250);
+const WORD_PAUSE: Duration = Duration::from_millis(1000);
+const WORD_LENGTH: usize = 24;
 
 const RING_START: f32 = 14.0;
 const RING_END: f32 = 26.0;
@@ -70,7 +73,23 @@ struct Ring {
 #[derive(Debug, Clone, PartialEq)]
 struct Label {
     text: String,
+    typed: String,
     at: Instant,
+}
+
+impl Label {
+    fn type_on(&mut self, character: char, at: Instant) -> bool {
+        if self.typed.is_empty() || at.saturating_duration_since(self.at) >= WORD_PAUSE {
+            return false;
+        }
+        if self.typed.chars().count() == WORD_LENGTH {
+            self.typed.remove(0);
+        }
+        self.typed.push(character);
+        self.text = self.typed.trim_start().to_owned();
+        self.at = at;
+        !self.text.is_empty()
+    }
 }
 
 struct CachedLabel {
@@ -115,6 +134,7 @@ impl Overlays {
         overlays
     }
 
+    #[cfg(test)]
     pub fn apply(&mut self, frame: &mut RgbaImage, pointer: Option<(i32, i32)>, now: Instant) {
         if let Some(input) = &self.input {
             let events = input.take();
@@ -148,6 +168,7 @@ impl Overlays {
         if let Some(input) = &self.input {
             input.take();
         }
+        self.label = None;
     }
 
     pub fn may_draw(&self) -> bool {
@@ -160,6 +181,9 @@ impl Overlays {
         for event in events {
             match event.kind {
                 InputKind::Click => {
+                    if let Some(label) = &mut self.label {
+                        label.typed.clear();
+                    }
                     if let Some(centre) = pointer {
                         self.rings.push(Ring {
                             at: event.at,
@@ -168,12 +192,30 @@ impl Overlays {
                     }
                 }
                 InputKind::Keys(text) => {
-                    self.label = Some(Label { text, at: event.at });
+                    self.label = Some(Label {
+                        text,
+                        typed: String::new(),
+                        at: event.at,
+                    });
+                }
+                InputKind::Typed { character, label } => {
+                    let joined = self
+                        .label
+                        .as_mut()
+                        .is_some_and(|shown| shown.type_on(character, event.at));
+                    if !joined {
+                        self.label = Some(Label {
+                            text: label,
+                            typed: character.to_string(),
+                            at: event.at,
+                        });
+                    }
                 }
             }
         }
     }
 
+    #[cfg(any(test, feature = "bench"))]
     pub fn draw(&mut self, frame: &mut RgbaImage, now: Instant) {
         let (width, height) = frame.dimensions();
         self.draw_canvas(
@@ -588,6 +630,50 @@ mod tests {
         let mut frame = black(200, 120);
         overlays.apply(&mut frame, Some((50, 50)), now);
         assert_eq!(changed(&frame), 0);
+    }
+
+    #[test]
+    fn typed_letters_join_into_words_until_a_pause_a_shortcut_or_a_click() {
+        let start = Instant::now();
+        let typed = |character: char, after: u64| InputEvent {
+            at: start + ms(after),
+            kind: InputKind::Typed {
+                character,
+                label: if character == ' ' {
+                    "Space".into()
+                } else {
+                    character.to_string()
+                },
+            },
+            position: None,
+        };
+        let mut overlays = Overlays::none();
+        let mut shown = |events: Vec<InputEvent>| {
+            overlays.add(events, None);
+            overlays.label.as_ref().unwrap().text.clone()
+        };
+        assert_eq!(shown(vec![typed('H', 0)]), "H");
+        assert_eq!(shown(vec![typed('I', 200), typed(' ', 400)]), "HI ");
+        assert_eq!(shown(vec![typed('A', 600)]), "HI A");
+        assert_eq!(shown(vec![typed('B', 1600)]), "B");
+        let keys = InputEvent {
+            at: start + ms(1700),
+            kind: InputKind::Keys("Ctrl C".into()),
+            position: None,
+        };
+        assert_eq!(shown(vec![keys]), "Ctrl C");
+        assert_eq!(shown(vec![typed('D', 1800)]), "D");
+        let click = InputEvent {
+            at: start + ms(1850),
+            kind: InputKind::Click,
+            position: None,
+        };
+        assert_eq!(shown(vec![click, typed('E', 1900)]), "E");
+        let long = (0..40).map(|i| typed(if i < 30 { 'X' } else { 'Y' }, 2000 + i));
+        let label = shown(long.collect());
+        assert_eq!(label, format!("{}{}", "X".repeat(14), "Y".repeat(10)));
+        assert_eq!(shown(vec![typed(' ', 9000)]), "Space");
+        assert_eq!(shown(vec![typed('Z', 9100)]), "Z");
     }
 
     #[test]

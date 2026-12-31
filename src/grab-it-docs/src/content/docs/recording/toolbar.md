@@ -17,7 +17,18 @@ From left to right it shows:
 - **⋯**, which opens the menu,
 - and a red **Stop**.
 
-When the toolbar has the focus, `Enter` stops and saves and `Space` pauses or resumes. `Esc` never stops or throws away a recording.
+Rest the pointer on a button to see what it does, and its shortcut if it has one.
+
+## From the keyboard
+
+Two shortcuts work in any app while you record, so you never have to reach for the toolbar:
+
+| Action | Windows & Linux | macOS |
+| --- | --- | --- |
+| Pause or resume | `Alt + Shift + P` | `⌃ ⌘ P` |
+| Stop and save | `Alt + Shift + S` | `⌃ ⌘ S` |
+
+Grab-it takes these keys only while a recording runs and gives them back when it ends. Change or clear them in [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys). `Esc` never stops or throws away a recording.
 
 ## Mute
 
@@ -31,7 +42,7 @@ Click **Pause** to stop recording for a while, for example while you set up the 
 
 ## Stop
 
-Click **Stop** to finish and save the recording. You can also press the Capture & record… shortcut again if that's how you started it, or choose **Stop recording** in the tray menu. A paused recording stops straight away.
+Click **Stop** to finish and save the recording. You can also press the [Stop shortcut](#from-the-keyboard) or the Capture & record… shortcut, or choose **Stop recording** in the tray menu. A paused recording stops straight away.
 
 The toolbar shows **Saving…** until the file is done, then the Quick Access card shows the recording. See [Record your screen](/grab-it/recording/record/#stop).
 
@@ -44,9 +55,11 @@ Click **⋯** for the rest:
 | **Microphone** | Turn the microphone on or off. Shown when you record one. |
 | **System sound** | Turn the system sound on or off. Shown when you record it. |
 | **Webcam** | Show or hide the webcam bubble. It works even if you started without it. |
-| **Restart** | Throw away what you've recorded so far and start again on the same area, with the countdown if you have one. What you muted stays muted, and a hidden webcam stays hidden. |
-| **Discard** | Throw the recording away and stop. Nothing is saved. |
+| **Restart** | Move what you've recorded so far to the Trash and start again on the same area, with the countdown if you have one. What you muted stays muted, and a hidden webcam stays hidden. |
+| **Discard** | Stop, and move the recording to the Trash instead of saving it. |
 | **Move back to the top** | Put the toolbar back at the top centre of the screen. |
+
+Once you've recorded ten seconds or more, **Restart** and **Discard** ask first: click again to go ahead. A recording you didn't mean to discard is still in your computer's Trash (the Recycle Bin on Windows).
 
 **Restart** isn't available during the countdown. Once the toolbar says **Saving…**, the menu can't be opened.
 
@@ -54,8 +67,8 @@ Click **⋯** for the rest:
 
 With a [countdown](/grab-it/recording/options/#countdown) on, the toolbar shows **Recording in** and the seconds left before the first frame, beside a red ring that empties as each second goes.
 
-- Click **Start now**, or press `Enter`, to skip the rest of the countdown and start recording at once.
-- Click **✕** (Cancel recording), or press `Esc`, to stop without recording anything.
+- Click **Start now** to skip the rest of the countdown and start recording at once.
+- Click **✕** (Cancel recording), or press the [Stop shortcut](#from-the-keyboard), to stop without recording anything.
 
 ## Move it
 
@@ -64,5 +77,5 @@ Drag the toolbar by any part that isn't a button. Grab-it remembers where you le
 Moving the setup toolbar before you start (by its grip) sets where the recording toolbar opens, too. The grip is there only when Record is started on its own (the tray's **Record** or `--open record`), not from the Capture & record… toolbar.
 
 :::note
-On Linux (X11), the toolbar can't be hidden from the recording. If it would sit on the area you're recording, Grab-it moves it just outside when it opens. Move it clear of the area yourself if you drag it back in.
+On Linux (X11), the toolbar can't be hidden from the recording. If it would sit on the area you're recording, Grab-it keeps it just outside, unless you drag it back in. When you record a whole display there's no outside: drag it to another display, or stop with the shortcut.
 :::

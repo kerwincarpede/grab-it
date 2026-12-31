@@ -15,6 +15,8 @@ export function testSettings(overrides: Partial<Settings_Serialize> = {}): Setti
       library: "Alt+Shift+PrintScreen",
       steps: "Ctrl+Alt+Shift+PrintScreen",
       scroll: "",
+      recordPause: "Alt+Shift+P",
+      recordStop: "Alt+Shift+S",
     },
     afterCapture: "quickAccess",
     copyToClipboard: true,

@@ -150,12 +150,11 @@
   background: #ff4d4f;
   border-radius: 50%;
   transition: background 240ms;
-  animation: bar-pulse 1.6s ease-in-out infinite;
+  animation: bar-pulse 1.6s steps(1) infinite;
 }
 
 .bar-dot[data-tone="capture"] {
   background: #2f81f7;
-  animation-name: bar-pulse-blue;
 }
 
 .bar-dot[data-paused="true"] {
@@ -210,11 +209,16 @@
 
 .bar-stack {
   display: inline-grid;
+  align-items: center;
 }
 
 .bar-stack > * {
   grid-area: 1 / 1;
   transition: opacity 180ms, transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.bar-stack svg {
+  display: block;
 }
 
 .bar-stack > [data-shown="false"] {
@@ -223,29 +227,12 @@
 }
 
 @keyframes bar-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 0 0 rgb(255 77 79 / 45%);
-  }
-
-  50% {
-    opacity: 0.45;
-    box-shadow: 0 0 0 5px rgb(255 77 79 / 0%);
-  }
-}
-
-@keyframes bar-pulse-blue {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 0 0 rgb(47 129 247 / 45%);
-  }
-
-  50% {
-    opacity: 0.45;
-    box-shadow: 0 0 0 5px rgb(47 129 247 / 0%);
-  }
+  0% { opacity: 1; }
+  45% { opacity: 0.8; }
+  52% { opacity: 0.55; }
+  59% { opacity: 0.4; }
+  86% { opacity: 0.6; }
+  93% { opacity: 0.8; }
 }
 
 @keyframes bar-roll {

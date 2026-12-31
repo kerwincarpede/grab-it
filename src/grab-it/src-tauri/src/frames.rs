@@ -20,11 +20,9 @@ pub enum NativeGrab {
         pointer: Option<(i32, i32)>,
         generation: Option<u64>,
     },
-    #[cfg_attr(
-        not(any(target_os = "windows", target_os = "macos", test)),
-        allow(dead_code)
-    )]
-    Unchanged { pointer: Option<(i32, i32)> },
+    Unchanged {
+        pointer: Option<(i32, i32)>,
+    },
 }
 
 pub trait FrameSource {
@@ -37,6 +35,7 @@ pub trait FrameSource {
             generation: None,
         })
     }
+    fn recycle(&mut self, _frame: NativeFrame) {}
     fn settle(&mut self, _timeout: Duration) -> bool {
         true
     }
@@ -110,6 +109,10 @@ impl<R: FnMut() -> Reopened> FrameSource for Lasting<R> {
         let grabbed = self.source.grab_native(reuse_generation)?;
         self.interruption = None;
         Ok(grabbed)
+    }
+
+    fn recycle(&mut self, frame: NativeFrame) {
+        self.source.recycle(frame);
     }
 
     fn interrupted(&mut self) -> bool {
@@ -506,6 +509,9 @@ mod x11 {
         fallback_monitor: xcap::Monitor,
         use_fallback: bool,
         moved: bool,
+        drawn: Option<((f64, f64), Option<u32>)>,
+        generation: u64,
+        buffer: Vec<u8>,
     }
 
     impl ShmSource {
@@ -542,6 +548,9 @@ mod x11 {
                 fallback_monitor,
                 use_fallback: false,
                 moved: false,
+                drawn: None,
+                generation: 0,
+                buffer: Vec::new(),
             })
         }
 
@@ -557,19 +566,27 @@ mod x11 {
                 .map_err(|err| format!("could not capture the recorded area: {err}"))
         }
 
-        fn grab_frame(&mut self) -> Result<NativeFrame, String> {
+        fn read(&mut self, may_reuse: bool) -> Result<Option<NativeFrame>, String> {
+            let buffer = std::mem::take(&mut self.buffer);
+            let read = self.capturer.read_root_rect(self.root_rect)?;
+            if may_reuse && !read.changed {
+                self.buffer = buffer;
+                return Ok(None);
+            }
+            read.into_frame(buffer).map(Some)
+        }
+
+        fn grab_frame(&mut self, may_reuse: bool) -> Result<Option<NativeFrame>, String> {
             if self.use_fallback {
-                return self.grab_fallback();
+                return self.grab_fallback().map(Some);
             }
             self.moved |= self.capturer.take_randr_change();
             if self.moved {
                 self.refresh_bounds()?;
                 self.moved = false;
             }
-            match self.capturer.capture_root_rect_native(self.root_rect) {
-                Ok(frame) => Ok(frame),
-                Err(err) => self.recover_or_fallback(err),
-            }
+            self.read(may_reuse)
+                .or_else(|err| self.recover_or_fallback(err).map(Some))
         }
 
         fn refresh_bounds(&mut self) -> Result<(), String> {
@@ -590,7 +607,7 @@ mod x11 {
                 if updated != self.root_rect {
                     self.monitor_origin = (monitor_rect.x, monitor_rect.y);
                     self.root_rect = updated;
-                    if let Ok(frame) = self.capturer.capture_root_rect_native(self.root_rect) {
+                    if let Ok(Some(frame)) = self.read(false) {
                         return Ok(frame);
                     }
                 }
@@ -619,22 +636,34 @@ mod x11 {
             }
         }
 
-        fn grab_native(&mut self, _reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
-            let mut frame = self.grab_frame()?;
-            let (origin, scale, rect, show) =
-                (self.monitor_origin, self.scale, self.rect, self.show_cursor);
-            let pointer = self.pointer.as_mut().and_then(|pointer| {
-                let at = pointer_in_frame(pointer.position()?, origin, scale, rect);
-                if show {
-                    pointer.draw(&mut frame, at);
-                }
-                Some(at)
+        fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            let position = self.pointer.as_mut().and_then(Pointer::position);
+            let serial = self.pointer.as_ref().and_then(Pointer::serial);
+            let drawn = position
+                .filter(|_| self.show_cursor)
+                .map(|position| (position, serial));
+            let may_reuse = reuse_generation == Some(self.generation) && drawn == self.drawn;
+            let frame = self.grab_frame(may_reuse)?;
+            let at = position.map(|position| {
+                pointer_in_frame(position, self.monitor_origin, self.scale, self.rect)
             });
+            let Some(mut frame) = frame else {
+                return Ok(NativeGrab::Unchanged { pointer: at });
+            };
+            if let (true, Some(pointer), Some(at)) = (self.show_cursor, self.pointer.as_mut(), at) {
+                pointer.draw(&mut frame, at);
+            }
+            self.drawn = drawn;
+            self.generation += 1;
             Ok(NativeGrab::Frame {
                 frame,
-                pointer,
-                generation: None,
+                pointer: at,
+                generation: Some(self.generation),
             })
+        }
+
+        fn recycle(&mut self, frame: NativeFrame) {
+            self.buffer = frame.data;
         }
     }
 }

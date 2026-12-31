@@ -18,6 +18,7 @@ import {
   RECORDING_FORMATS,
   RECORDING_FPS,
   RECORDING_QUALITIES,
+  RECORDING_SIZES,
   ffmpegStatus,
   WEBCAM_BACKGROUNDS,
   WEBCAM_SHAPES,
@@ -297,6 +298,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
   const showsRecording = shows("recording");
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
+  const [microphoneNote, setMicrophoneNote] = useState<string | null>(null);
   const [systemSound, setSystemSound] = useState<boolean | null>(null);
   const ffmpegReady = ffmpeg?.state === "ready";
   const [cameras, setCameras] = useState<Camera[]>([]);
@@ -447,8 +449,10 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     if (!showsRecording) return;
     let cancelled = false;
     listMicrophones()
-      .then((list) => {
-        if (!cancelled && Array.isArray(list)) setMicrophones(list);
+      .then((listing) => {
+        if (cancelled || !Array.isArray(listing?.microphones)) return;
+        setMicrophones(listing.microphones);
+        setMicrophoneNote(listing.note ?? null);
       })
       .catch(() => {
       });
@@ -1000,6 +1004,28 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 </div>
                 <div className="row is-stacked">
                   <span className="row-text">
+                    <span className="row-title" id="recording-size-heading">
+                      Size
+                    </span>
+                    <span className="row-hint">Full size keeps the detail of a larger display, up to 4K, and makes bigger files.</span>
+                  </span>
+                  <fieldset className="segmented" aria-labelledby="recording-size-heading" disabled={busy || settings === null}>
+                    {RECORDING_SIZES.map((choice) => (
+                      <label key={choice.value}>
+                        <input
+                          type="radio"
+                          name="recording-size"
+                          value={choice.value}
+                          checked={recording.size === choice.value}
+                          onChange={() => void changeRecording({ size: choice.value })}
+                        />
+                        {choice.title}
+                      </label>
+                    ))}
+                  </fieldset>
+                </div>
+                <div className="row is-stacked">
+                  <span className="row-text">
                     <span className="row-title" id="recording-fps-heading">
                       Frame rate
                     </span>
@@ -1052,7 +1078,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                   <label className="row-title" htmlFor="recording-microphone">
                     Microphone
                   </label>
-                  <span className="row-hint">System default follows the input chosen in your sound settings.</span>
+                  <span className="row-hint">{microphoneNote ?? "System default follows the input chosen in your sound settings."}</span>
                 </span>
                 <select
                   id="recording-microphone"

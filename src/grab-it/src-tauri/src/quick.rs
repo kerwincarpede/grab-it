@@ -743,6 +743,9 @@ pub async fn quick_action(
             dismiss(&app, generation);
         }
         (QuickAction::Copy, QuickItem::Capture { path, .. }) => copy_capture(&app, path)?,
+        (QuickAction::Copy, QuickItem::Recorded { path, .. }) => {
+            crate::file_clipboard::copy_files(&app, std::slice::from_ref(path))?;
+        }
         (QuickAction::Copy, QuickItem::Text { text, .. })
         | (
             QuickAction::CopyOriginal,
