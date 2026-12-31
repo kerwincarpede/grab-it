@@ -1,5 +1,6 @@
 use std::{fs, path::Path};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::record::cursor_path;
@@ -209,6 +210,85 @@ fn round_point(value: f64) -> f64 {
     (value * 100_000.0).round() / 100_000.0
 }
 
+const ROWS_PER_JOB: usize = 16;
+
+struct Taps {
+    count: usize,
+    first: Vec<usize>,
+    weights: Vec<f32>,
+}
+
+impl Taps {
+    fn new(start: f64, step: f64, length: u32, source: u32) -> Self {
+        let source = source as usize;
+        let samples = step.ceil().clamp(1.0, 4.0) as usize;
+        let reach = step * (samples - 1) as f64 / samples as f64;
+        let count = (reach.ceil() as usize + 2).min(source);
+        let max = (source - 1) as f64;
+        let mut first = Vec::with_capacity(length as usize);
+        let mut weights = vec![0.0; length as usize * count];
+        for (index, weights) in weights.chunks_exact_mut(count).enumerate() {
+            let at = |sample: usize| {
+                let within = (sample as f64 + 0.5) / samples as f64;
+                (start + (index as f64 + within) * step - 0.5).clamp(0.0, max)
+            };
+            let from = (at(0).floor() as usize).min(source - count);
+            for sample in 0..samples {
+                let place = at(sample);
+                let whole = place.floor();
+                let share = (place - whole) as f32;
+                let near = whole as usize - from;
+                weights[near] += (1.0 - share) / samples as f32;
+                if share > 0.0 {
+                    weights[near + 1] += share / samples as f32;
+                }
+            }
+            first.push(from);
+        }
+        Self {
+            count,
+            first,
+            weights,
+        }
+    }
+
+    fn of(&self, index: usize) -> (usize, &[f32]) {
+        let at = index * self.count;
+        (self.first[index], &self.weights[at..at + self.count])
+    }
+}
+
+fn blend_rows(rows: &[u8], stride: usize, weights: &[f32], blended: &mut [f32]) {
+    blended.fill(0.0);
+    for (row, &weight) in rows.chunks(stride).zip(weights) {
+        if weight == 0.0 {
+            continue;
+        }
+        for (sum, &value) in blended.iter_mut().zip(row) {
+            *sum += weight * f32::from(value);
+        }
+    }
+}
+
+fn blend_columns(blended: &[f32], columns: &Taps, left: usize, line: &mut [u8]) {
+    let pixels = line.as_chunks_mut::<4>().0.iter_mut();
+    let taps = columns
+        .first
+        .iter()
+        .zip(columns.weights.chunks_exact(columns.count));
+    for (pixel, (&first, weights)) in pixels.zip(taps) {
+        let from = (first - left) * 4;
+        let near = blended[from..from + columns.count * 4].as_chunks::<4>().0;
+        let mut sum = [0.5f32; 4];
+        for (value, &weight) in near.iter().zip(weights) {
+            for channel in 0..4 {
+                sum[channel] += value[channel] * weight;
+            }
+        }
+        *pixel = [sum[0] as u8, sum[1] as u8, sum[2] as u8, 255];
+    }
+}
+
 pub fn draw_view(
     frame: &[u8],
     (width, height): (u32, u32),
@@ -217,44 +297,27 @@ pub fn draw_view(
     (out_width, out_height): (u32, u32),
 ) {
     let [left, top, view_w, view_h] = view.rect(f64::from(width), f64::from(height));
-    let step_x = view_w / f64::from(out_width);
-    let step_y = view_h / f64::from(out_height);
-    let taps_x = step_x.ceil().clamp(1.0, 4.0) as usize;
-    let taps_y = step_y.ceil().clamp(1.0, 4.0) as usize;
-    let (w, h) = (width as usize, height as usize);
-    let (max_x, max_y) = (f64::from(width) - 1.0, f64::from(height) - 1.0);
-    let sample = |x: f64, y: f64, sum: &mut [f64; 3]| {
-        let x = x.clamp(0.0, max_x);
-        let y = y.clamp(0.0, max_y);
-        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
-        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-        let (fx, fy) = (x - x0 as f64, y - y0 as f64);
-        let at =
-            |px: usize, py: usize, channel: usize| f64::from(frame[(py * w + px) * 4 + channel]);
-        for (channel, total) in sum.iter_mut().enumerate() {
-            let upper = at(x0, y0, channel) * (1.0 - fx) + at(x1, y0, channel) * fx;
-            let lower = at(x0, y1, channel) * (1.0 - fx) + at(x1, y1, channel) * fx;
-            *total += upper * (1.0 - fy) + lower * fy;
-        }
-    };
-    let taps = (taps_x * taps_y) as f64;
-    for row in 0..out_height as usize {
-        for col in 0..out_width as usize {
-            let mut sum = [0.0; 3];
-            for ty in 0..taps_y {
-                let y = top + (row as f64 + (ty as f64 + 0.5) / taps_y as f64) * step_y - 0.5;
-                for tx in 0..taps_x {
-                    let x = left + (col as f64 + (tx as f64 + 0.5) / taps_x as f64) * step_x - 0.5;
-                    sample(x, y, &mut sum);
-                }
+    let columns = Taps::new(left, view_w / f64::from(out_width), out_width, width);
+    let rows = Taps::new(top, view_h / f64::from(out_height), out_height, height);
+    let left = columns.first.iter().copied().min().unwrap_or(0);
+    let right = columns.first.iter().copied().max().unwrap_or(0) + columns.count;
+    let stride = width as usize * 4;
+    let line_bytes = out_width as usize * 4;
+    out.par_chunks_mut(line_bytes * ROWS_PER_JOB)
+        .enumerate()
+        .for_each(|(job, lines)| {
+            let mut blended = vec![0.0; (right - left) * 4];
+            for (at, line) in lines.chunks_exact_mut(line_bytes).enumerate() {
+                let (first, weights) = rows.of(job * ROWS_PER_JOB + at);
+                blend_rows(
+                    &frame[first * stride + left * 4..],
+                    stride,
+                    weights,
+                    &mut blended,
+                );
+                blend_columns(&blended, &columns, left, line);
             }
-            let dst = (row * out_width as usize + col) * 4;
-            for channel in 0..3 {
-                out[dst + channel] = (sum[channel] / taps).round().clamp(0.0, 255.0) as u8;
-            }
-            out[dst + 3] = 255;
-        }
-    }
+        });
 }
 
 #[cfg(test)]
@@ -450,5 +513,108 @@ mod tests {
         };
         draw_view(&frame, (4, 2), view, &mut out, (2, 2));
         assert!(out.chunks(4).all(|pixel| pixel == blue));
+    }
+
+    fn sampled_view(
+        frame: &[u8],
+        (width, height): (u32, u32),
+        view: View,
+        out: &mut [u8],
+        (out_width, out_height): (u32, u32),
+    ) {
+        let [left, top, view_w, view_h] = view.rect(f64::from(width), f64::from(height));
+        let step_x = view_w / f64::from(out_width);
+        let step_y = view_h / f64::from(out_height);
+        let taps_x = step_x.ceil().clamp(1.0, 4.0) as usize;
+        let taps_y = step_y.ceil().clamp(1.0, 4.0) as usize;
+        let (w, h) = (width as usize, height as usize);
+        let (max_x, max_y) = (f64::from(width) - 1.0, f64::from(height) - 1.0);
+        let sample = |x: f64, y: f64, sum: &mut [f64; 3]| {
+            let x = x.clamp(0.0, max_x);
+            let y = y.clamp(0.0, max_y);
+            let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+            let at = |px: usize, py: usize, channel: usize| {
+                f64::from(frame[(py * w + px) * 4 + channel])
+            };
+            for (channel, total) in sum.iter_mut().enumerate() {
+                let upper = at(x0, y0, channel) * (1.0 - fx) + at(x1, y0, channel) * fx;
+                let lower = at(x0, y1, channel) * (1.0 - fx) + at(x1, y1, channel) * fx;
+                *total += upper * (1.0 - fy) + lower * fy;
+            }
+        };
+        let taps = (taps_x * taps_y) as f64;
+        for row in 0..out_height as usize {
+            for col in 0..out_width as usize {
+                let mut sum = [0.0; 3];
+                for ty in 0..taps_y {
+                    let y = top + (row as f64 + (ty as f64 + 0.5) / taps_y as f64) * step_y - 0.5;
+                    for tx in 0..taps_x {
+                        let x =
+                            left + (col as f64 + (tx as f64 + 0.5) / taps_x as f64) * step_x - 0.5;
+                        sample(x, y, &mut sum);
+                    }
+                }
+                let dst = (row * out_width as usize + col) * 4;
+                for channel in 0..3 {
+                    out[dst + channel] = (sum[channel] / taps).round().clamp(0.0, 255.0) as u8;
+                }
+                out[dst + 3] = 255;
+            }
+        }
+    }
+
+    fn picture((width, height): (u32, u32)) -> Vec<u8> {
+        (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let mixed = (x * 73 + y * 151 + x * y * 7) % 256;
+                [mixed as u8, (x * 255 / width) as u8, (y * 3) as u8, 255]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_view_is_drawn_as_the_average_of_its_samples() {
+        let source = (97, 61);
+        let frame = picture(source);
+        let views = [
+            View::FULL,
+            View {
+                scale: 1.3,
+                x: 0.45,
+                y: 0.6,
+            },
+            View {
+                scale: 4.0,
+                x: 0.875,
+                y: 0.125,
+            },
+        ];
+        for size in [(97, 61), (90, 57), (48, 30), (20, 13), (160, 100), (2, 2)] {
+            for view in views {
+                let bytes = size.0 as usize * size.1 as usize * 4;
+                let (mut drawn, mut expected) = (vec![0; bytes], vec![0; bytes]);
+                draw_view(&frame, source, view, &mut drawn, size);
+                sampled_view(&frame, source, view, &mut expected, size);
+                let furthest = drawn
+                    .iter()
+                    .zip(&expected)
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max();
+                assert!(furthest <= Some(1), "{size:?} {view:?}: {furthest:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_view_at_its_own_size_is_left_as_it_is() {
+        for source in [(97, 61), (1, 1), (2, 1), (640, 2)] {
+            let frame = picture(source);
+            let mut drawn = vec![0; frame.len()];
+            draw_view(&frame, source, View::FULL, &mut drawn, source);
+            assert_eq!(drawn, frame, "{source:?}");
+        }
     }
 }
