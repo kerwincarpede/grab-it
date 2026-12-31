@@ -635,6 +635,7 @@ describe("SettingsWindow hotkeys", () => {
     await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
 
     expect(await screen.findByText("Hotkeys updated.")).toBe(screen.getByRole("status"));
+    expect(screen.getByRole("status")).toHaveClass("status-hotkeys-saved");
     expect(payloadsOf(backend, "set_hotkeys")).toEqual([{ hotkeys: { ...DEFAULT_HOTKEYS, region: "Ctrl+Shift+R" } }]);
     expect(screen.getByRole("button", { name: "Save hotkeys" })).toBeDisabled();
   });
@@ -651,11 +652,15 @@ describe("SettingsWindow hotkeys", () => {
   });
 
   it("shows hotkeys the system would not register", async () => {
-    await openPage("hotkeys", { hotkeyWarnings: ["Region hotkey `F9` could not be registered: taken"] });
+    const taken = "Region hotkey F9 is already used by another app.";
+    const advice = "Close that app and press Save hotkeys to try again, or pick other keys.";
+    await openPage("hotkeys", { hotkeyWarnings: [taken, advice] });
     await user.click(field("Region"));
     await user.keyboard("[F9]");
     await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
-    expect(await screen.findByText("Region hotkey `F9` could not be registered: taken")).toBeInTheDocument();
+    const shown = await screen.findByText(`${taken} ${advice}`);
+    expect(shown).toHaveClass("status-warning");
+    expect(shown).not.toHaveClass("status-hotkeys-saved");
   });
 
   it("shows why hotkeys were rejected and keeps the draft", async () => {
