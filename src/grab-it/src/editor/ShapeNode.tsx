@@ -5,7 +5,7 @@ import { COLORS, FILL_OPACITY, SOLID_COVER, type BlurShape, type CalloutShape, t
 import { arrowGeometry } from "./arrowStyles";
 import { pixelateFilter, smoothFilter } from "./blurFilters";
 import { calloutBubble, calloutOutline, calloutWedge, labelPadding, labelRadius } from "./callout";
-import { roundedRectPath } from "./flatten";
+import { ADDED_IMAGE, ROUNDED, roundedRectPath, type Clip } from "./flatten";
 import type { CaptureImage } from "./cut";
 import SpotlightDim from "./SpotlightDim";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
@@ -29,6 +29,7 @@ interface ShapeNodeProps {
   stampImages?: ReadonlyMap<string, HTMLImageElement>;
   assets?: ReadonlyMap<string, HTMLImageElement>;
   dim?: Box[];
+  round?: Clip;
 }
 
 const NO_DIM: Box[] = [];
@@ -262,7 +263,7 @@ function calloutScene(shape: CalloutShape, bubble: Box) {
   };
 }
 
-function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden = false, drafting = false, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = NO_DIM }: ShapeNodeProps) {
+function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden = false, drafting = false, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = NO_DIM, round }: ShapeNodeProps) {
   const upright = orientation && !isIdentity(orientation) ? uprightTransform(orientation) : null;
   const common = {
     id: shape.id,
@@ -387,20 +388,31 @@ function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden =
       );
     }
     case "blur":
-      return <BlurNode shape={shape} image={image} dim={dim} common={common} drafting={drafting} />;
+      return (
+        <Group name={ROUNDED} clipFunc={round}>
+          <BlurNode shape={shape} image={image} dim={dim} common={common} drafting={drafting} />
+        </Group>
+      );
     case "image": {
       const element = assets?.get(shape.src);
       const box = normalizeRect(shape);
       const own = orientationOf(shape);
-      if (element && !isIdentity(own)) {
-        const size = displaySize(box, own);
-        return (
-          <Group {...common} x={box.x} y={box.y}>
-            <KonvaImage image={element} {...size} {...groupTransform(size, own)} />
-          </Group>
-        );
-      }
-      return element ? <KonvaImage {...common} image={element} {...box} /> : <Rect {...common} {...box} fill="transparent" />;
+      const named = { ...common, name: `annotation ${ADDED_IMAGE}` };
+      const size = displaySize(box, own);
+      const drawn = !element ? (
+        <Rect {...named} {...box} fill="transparent" />
+      ) : isIdentity(own) ? (
+        <KonvaImage {...named} image={element} {...box} />
+      ) : (
+        <Group {...named} x={box.x} y={box.y}>
+          <KonvaImage image={element} {...size} {...groupTransform(size, own)} />
+        </Group>
+      );
+      return (
+        <Group name={ROUNDED} clipFunc={round}>
+          {drawn}
+        </Group>
+      );
     }
     case "spotlight":
       return <Rect {...common} {...normalizeRect(shape)} fillEnabled={false} stroke="transparent" strokeWidth={1} hitStrokeWidth={hitBand} />;

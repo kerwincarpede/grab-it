@@ -3,6 +3,7 @@ import type { MouseEvent, ReactNode } from "react";
 interface ExtraButtonProps {
   label: string;
   title?: string;
+  keys?: string;
   icon: ReactNode;
   onClick: (event: MouseEvent) => void;
   disabled?: boolean;
@@ -11,7 +12,7 @@ interface ExtraButtonProps {
   on?: boolean;
 }
 
-export default function ExtraButton({ label, title = label, icon, onClick, disabled, pressed, open, on }: ExtraButtonProps) {
+export default function ExtraButton({ label, title = label, keys, icon, onClick, disabled, pressed, open, on }: ExtraButtonProps) {
   return (
     <button
       type="button"
@@ -27,6 +28,7 @@ export default function ExtraButton({ label, title = label, icon, onClick, disab
     >
       {icon}
       <span className="fold-label">{label}</span>
+      {keys && <kbd className="fold-keys">{keys}</kbd>}
     </button>
   );
 }

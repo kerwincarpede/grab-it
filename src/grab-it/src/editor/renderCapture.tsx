@@ -5,7 +5,7 @@ import { Group, Image as KonvaImage, Layer, Stage } from "react-konva";
 import { backdropImage, type CapturedPointer } from "./api";
 import { docCanvas } from "./canvas";
 import { hasCutGaps, joinedImage, joinedSize, validCuts } from "./cut";
-import { flatten, measureBorders } from "./flatten";
+import { flatten, measureBorders, ROUNDED } from "./flatten";
 import { cropInside, type Shape } from "./model";
 import { groupTransform, orientedCanvas } from "./orient";
 import { pointerBox, pointerImageSource, pointerSprite, pointerState } from "./pointer";
@@ -102,11 +102,17 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, part
             }}
           >
             <Group {...groupTransform(size, plan.orientation)}>
-              <KonvaImage name="capture" image={image} />
+              <Group name={ROUNDED}>
+                <KonvaImage name="capture" image={image} />
+              </Group>
               {captured && pointer && pointerImage && (
                 <KonvaImage name="captured-pointer" image={pointerImage} {...pointerBox(pointerSprite(captured, pointer, plan.captureScale), pointer)} />
               )}
-              {spotlights.length > 0 && <SpotlightDim dim={dim} />}
+              {spotlights.length > 0 && (
+                <Group name={ROUNDED}>
+                  <SpotlightDim dim={dim} />
+                </Group>
+              )}
               {doc.shapes.map((shape) => (
                 <ShapeNode
                   key={shape.id}
@@ -139,6 +145,7 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, part
       borders,
       seeThrough: hasCutGaps(doc.cuts),
       canvas: plan.canvas,
+      picture: plan.picture,
     });
   } finally {
     root.unmount();

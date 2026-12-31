@@ -11,10 +11,13 @@ describe("the top bar", () => {
   });
 
   it("folds the colours first, then the tool's options, only when they do not fit", () => {
-    expect(nextFold(FOLDS.none, 400, 400)).toBe(FOLDS.none);
-    expect(nextFold(FOLDS.none, 401, 400)).toBe(FOLDS.colours);
-    expect(nextFold(FOLDS.colours, 401, 400)).toBe(FOLDS.options);
-    expect(nextFold(FOLDS.options, 401, 400)).toBe(FOLDS.options);
+    expect(nextFold(0, 400, 400)).toBe(0);
+    expect([0, 1, 2, 3].map((fold) => FOLDS[nextFold(fold, 401, 400)])).toEqual([
+      { colours: true, options: false },
+      { colours: false, options: true },
+      { colours: true, options: true },
+      { colours: true, options: true },
+    ]);
   });
 });
 

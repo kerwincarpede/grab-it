@@ -14,12 +14,12 @@ export function useWindowWidth(): number {
 export function useFold(key: string) {
   const slot = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [fitted, setFitted] = useState<{ key: string; fold: number }>({ key, fold: FOLDS.none });
-  const fold = fitted.key === key ? fitted.fold : FOLDS.none;
+  const [fitted, setFitted] = useState<{ key: string; fold: number }>({ key, fold: 0 });
+  const fold = fitted.key === key ? fitted.fold : 0;
   useLayoutEffect(() => {
     if (!slot.current || !content.current) return;
     const next = nextFold(fold, content.current.offsetWidth, slot.current.clientWidth);
     if (next !== fold) setFitted({ key, fold: next });
   }, [key, fold]);
-  return { slot, content, fold };
+  return { slot, content, folded: FOLDS[fold] };
 }

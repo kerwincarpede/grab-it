@@ -9,7 +9,7 @@ import EditorWindow from "./EditorWindow";
 import type { BackdropPreset, EditorPreferences } from "../settings/api";
 import type { OcrLine, ShotText } from "../library/api";
 import type { CapturedPointer, EditorStepped, Neighbour } from "./api";
-import type { Annotations, Shape } from "./model";
+import type { Annotations, Backdrop, Shape } from "./model";
 import type { AnnotateOutcome } from "./aiAnnotate";
 import { PREFERENCES_DELAY_MS } from "./preferences";
 import { AUTOSAVE_DELAY_MS } from "./useAnnotations";
@@ -47,6 +47,8 @@ vi.mock("react-konva", async () => {
       onDblClick,
       x,
       y,
+      width,
+      height,
       points,
       data,
       bezier,
@@ -76,6 +78,8 @@ vi.mock("react-konva", async () => {
       onDblClick?: () => void;
       x?: number;
       y?: number;
+      width?: number;
+      height?: number;
       points?: number[];
       data?: string;
       bezier?: boolean;
@@ -106,6 +110,8 @@ vi.mock("react-konva", async () => {
           "data-visible": visible === undefined ? undefined : String(visible),
           "data-x": x,
           "data-y": y,
+          "data-width": width,
+          "data-height": height,
           "data-points": points?.join(" "),
           "data-path": data,
           "data-bezier": bezier === undefined ? undefined : String(bezier),
@@ -160,6 +166,8 @@ vi.mock("react-konva", async () => {
       ref,
       () => ({
         findOne: () => undefined,
+        find: () => [],
+        drawHit: () => undefined,
         getChildren: () => [],
         on: () => undefined,
         off: () => undefined,
@@ -590,7 +598,7 @@ beforeEach(() => {
   textBands.asked = [];
   Object.assign(transformTo, { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 });
   vi.stubGlobal("Image", LoadedImage);
-  window.innerWidth = 1600;
+  window.innerWidth = 1700;
   URL.createObjectURL = vi.fn(() => "blob:capture");
   URL.revokeObjectURL = vi.fn();
 });
@@ -970,13 +978,13 @@ describe("EditorWindow", () => {
       fireEvent.mouseDown(node() as Element);
       Object.assign(pointerAt, { x: 900, y: -140 });
       fireEvent(node() as Element, new MouseEvent("drag", { bubbles: true }));
-      expect(placed.at).toEqual({ x: 398, y: -3 });
+      expect(placed.at).toEqual({ x: 394, y: -3 });
       fireEvent(node() as Element, new MouseEvent("dragend", { bubbles: true }));
-      expect(placed.at).toEqual({ x: 398, y: -3 });
-      await waitFor(() => expect(last(saved)?.pointer).toEqual({ shown: true, x: 400, y: 0, scale: 1 }));
+      expect(placed.at).toEqual({ x: 394, y: -3 });
+      await waitFor(() => expect(last(saved)?.pointer).toEqual({ shown: true, x: 396, y: 0, scale: 1 }));
       fireEvent.keyDown(window, { key: "ArrowUp" });
       fireEvent.keyDown(window, { key: "ArrowLeft" });
-      await waitFor(() => expect(last(saved)?.pointer).toMatchObject({ x: 399, y: 0 }));
+      await waitFor(() => expect(last(saved)?.pointer).toMatchObject({ x: 395, y: 0 }));
     });
 
     it("swaps for a built-in look that points at the same place, and back", async () => {
@@ -2163,7 +2171,7 @@ describe("EditorWindow", () => {
     expect(screen.getByText("400×300")).toBeInTheDocument();
     expect(fit()).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(fit());
-    expect(screen.getByText("482×300")).toBeInTheDocument();
+    expect(screen.getByText("490×300")).toBeInTheDocument();
     await waitFor(() => expect(last(saved)).toMatchObject({ fitCanvas: true, crop: null }));
     fireEvent.click(fit());
     expect(screen.getByText("400×300")).toBeInTheDocument();
@@ -2220,6 +2228,70 @@ describe("EditorWindow", () => {
     press("a1", [50, 40]);
     await pass(AUTOSAVE_DELAY_MS + 100);
     expect(last(saved)?.shapes).toHaveLength(5);
+  });
+
+  it("offers Fit canvas once an edit leaves a shape past the edge", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 300, y: 100, width: 98, height: 50 };
+    const saved = mockEditor({ version: 1, shapes: [past], crop: null });
+    await ready();
+    const offer = () => document.querySelector(".status-action");
+    expect(offer()).toBeNull();
+    select("r1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(offer()).toBeNull();
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    expect(screen.getByRole("status")).toHaveTextContent("Past the edge is left out");
+    fireEvent.click(offer() as Element);
+    expect(offer()).toBeNull();
+    await waitFor(() => expect(last(saved)).toMatchObject({ fitCanvas: true }));
+    expect(screen.getByText("419×300")).toBeInTheDocument();
+    expect(document.querySelector('[data-name="canvas-edge"]')).not.toBeNull();
+  });
+
+  it("does not mention what already lay past the edge, nor go on about it", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 380, y: 100, width: 100, height: 50 };
+    mockEditor({ version: 1, shapes: [past], crop: null });
+    await ready();
+    const offer = () => document.querySelector(".status-action");
+    expect(offer()).toBeNull();
+    vi.useFakeTimers();
+    select("r1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(offer()).not.toBeNull();
+    act(() => void vi.advanceTimersByTime(13000));
+    expect(offer()).toBeNull();
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(offer()).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("shows the keys in the More menu, and closes it after Fit canvas only", async () => {
+    window.innerWidth = 1200;
+    mockEditor();
+    await ready();
+    fireEvent.click(barButton("More"));
+    select("s1");
+    const menu = screen.getByRole("dialog", { name: "More" });
+    const keysOf = (name: string) => within(menu).getByRole("button", { name }).querySelector("kbd")?.textContent;
+    expect(keysOf("Bring to front")).toBe("Ctrl+Alt+Shift+]");
+    expect(keysOf("Send backward")).toBe("Ctrl+Alt+[");
+    fireEvent.click(within(menu).getByRole("button", { name: "Bring to front" }));
+    expect(menu).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole("button", { name: "Fit canvas" }));
+    expect(menu).not.toBeInTheDocument();
+  });
+
+  it("rounds and shadows the capture alone when annotations grow the canvas", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 380, y: 100, width: 100, height: 50 };
+    const backdrop: Backdrop = { fill: "#ffffff", padding: 20, radius: 10, shadow: true };
+    mockEditor({ version: 1, shapes: [past], crop: null, backdrop, fitCanvas: true });
+    await ready();
+    const plate = document.querySelector('[data-konva="Rect"][data-shadow="#000000"]');
+    expect(plate).toHaveAttribute("data-width", "400");
+    expect(plate).toHaveAttribute("data-height", "300");
+    expect(document.querySelector('[data-name="backdrop-shadow"]')).toBeNull();
+    expect(document.querySelector('[data-name="canvas-edge"]')).toBeNull();
+    expect(screen.getByText("Output 530×340")).toBeInTheDocument();
   });
 
   it("stands the handles off a small shape, and lets one wholly past the edge be dragged back", async () => {

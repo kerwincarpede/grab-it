@@ -17,7 +17,7 @@ Paths are under `src/grab-it/`.
 | `src/editor/barLayout.ts`, `useFold.ts`, `Fold.tsx`, `panelPlace.ts` | Keeping the top bar on one row, and its panels inside the window |
 | `src/editor/draftStyle.ts`, `TextDraftBox.tsx` | The box that text is typed in |
 | `src/editor/model.ts` | The document types (`Annotations`, `Shape`, `Backdrop`, `Cut`), presets and `canvasBounds` |
-| `src/editor/canvas.ts` | `docCanvas`: how big the picture is, and what of the drawing lies past it |
+| `src/editor/canvas.ts` | `docCanvas`: how big the canvas is, `pictureIn`: where the pictures on it lie, and what of the drawing lies past it |
 | `src/editor/Outside.tsx`, `outsideScene.ts` | The faded view of what lies past the canvas |
 | `src/editor/sidecar.ts` | Parsing and serializing the sidecar |
 | `src/editor/useAnnotations.ts`, `history.ts` | Loading, undo and redo, autosave |
@@ -105,9 +105,11 @@ That scale is the capture's `scaleFactor` from `meta.json`. Captures too old to 
 
 ### The canvas
 
-- The canvas is the smallest box around the capture and every `image` shape (`canvasBounds`). It is derived and never saved. Other shapes grow it only when the document has `fitCanvas: true`, which **Fit canvas** sets. Always ask `docCanvas`, not `canvasBounds`, how big the picture is.
+- The canvas is the smallest box around the capture and every `image` shape (`canvasBounds`). It is derived and never saved. Other shapes grow it only when the document has `fitCanvas: true`, which **Fit canvas** sets. Always ask `docCanvas`, not `canvasBounds`, how big the canvas is. It adds a margin (`fitMargin`) on the sides that annotations grow, and none on the others.
 - `drawnBox` measures a shape as it is drawn, with its stroke, arrow head, pill, outline or shadow. Blurs and spotlights take no room, because they draw nothing past the capture. A crop wins over `fitCanvas`, so the button is greyed out while there is one. An older build ignores the field and exports without the extra room; saving there drops it and keeps every shape.
 - Display space stays anchored on the capture, so the canvas may start at a negative `x` or `y`. Crop helpers take their `Bounds` from it, and `withCaptureBorders` adds the capture's own edges as snap lines once the canvas has grown.
+- With `fitCanvas`, the **picture** is smaller than the canvas: it is the capture and the added images, held to the crop (`pictureIn`). The backdrop's corners and shadow belong to the picture. Without `fitCanvas` the two are the same.
+- Without a backdrop, a thin outline marks a canvas that reaches past the capture, since clear room looks like the empty window. It is on the backdrop layer, which is never exported.
 - Without a crop, the whole canvas is exported, and what nothing covers stays transparent.
 
 ## Rendering
@@ -132,6 +134,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - `fill` is a gradient or mesh ID, a hex colour, or one of `BACKDROP_FILLS`. An `image` fill stores an absolute path, and a file that has moved leaves the plain underlay showing.
 - **Balance** shares the padding unevenly so the content inside the capture's plain border looks centred. `plainBorders` counts rows first and then measures columns only between them, so a title bar does not hide a side margin. Balance is off when the exported area reaches past the capture.
 - **The shadow has three forms.** An opaque plate casts it for an ordinary capture. With zigzag or torn cuts, the image itself casts it, so the backdrop shows through the gaps. When the area reaches past the capture (`reachesPast`), a black silhouette with the content's own alpha casts it (`shadowPlate`). The silhouette is drawn out of sight with its shadow offset back (`shadowShift`); otherwise it would darken see-through pixels and give clear areas a shadow.
+- **With `fitCanvas`, only pictures are rounded and cast a shadow.** The capture, the spotlight's shade, blurs and added images each sit in a group named `rounded`, clipped to the picture's corners in the editor and, for the export, by `withRounding`. Annotations are outside those groups, so the corners do not cut them. `composeBackdrop` gets the picture's place as `fitted`, and a silhouette is drawn from the pictures alone (`drawPictures`). Without `fitCanvas` the whole area is rounded and casts the shadow, as it was before the field existed.
+- `shadowShift` must take the right-hand edge of what casts the shadow, not its width. With only the width, part of the silhouette showed beside a picture on a wide backdrop.
 - The blurred fill samples only the capture's part of the area (`blurArea`). Where the webview has no canvas `filter`, it shrinks the image hard and stretches it back.
 
 ### Rendering without an editor
@@ -186,7 +190,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 ### The top bar
 
 - The bar is always one row of a fixed height, so the canvas never moves when the tool changes. The options for the tool have a slot of their own at the left, and everything after it stays put.
-- `barLayout` decides by the window's width what is in the bar, what is under **More**, and which buttons keep their labels. Within the slot, `useFold` measures the options and folds first the colours, then the longer options, into a button each.
+- `barLayout` decides by the window's width what is in the bar, what is under **More**, and which buttons keep their labels. Within the slot, `useFold` measures the options and folds the colours, the longer options, or both, into a button each. It takes the first of `FOLDS` that fits, so a tool with long options, such as Magnify, folds those and keeps its colours.
 - `usePanelPlace` moves a panel left until it fits in the window and limits its height.
 
 ### Added images
@@ -204,7 +208,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 ### The captured pointer
 
-`meta.json` keeps the mouse pointer apart from the pixels; see [capture](capture.md). The sidecar's `pointer` (`shown`, `x`, `y`, `scale`, `look`) is written only once the user changes it. Until then `pointerState` takes the captured place, moves it through the cuts, and shows it when **Show the pointer in new captures** is on. `x`, `y` is the hot spot, so a different `look` points at the same place. A cut that removes the hot spot hides the pointer, and restoring strips does not show an edited pointer again. Dragging and nudging hold the hot spot to the canvas (`pointerInside`), since the pointer cannot be found again once it is out of the picture.
+`meta.json` keeps the mouse pointer apart from the pixels; see [capture](capture.md). The sidecar's `pointer` (`shown`, `x`, `y`, `scale`, `look`) is written only once the user changes it. Until then `pointerState` takes the captured place, moves it through the cuts, and shows it when **Show the pointer in new captures** is on. `x`, `y` is the hot spot, so a different `look` points at the same place. A cut that removes the hot spot hides the pointer, and restoring strips does not show an edited pointer again. Dragging and nudging keep half of the pointer on the canvas (`pointerInside`), since it cannot be found again once it is out of the picture. One that was captured nearer the edge than that is not moved in.
 
 ## Blur private details
 

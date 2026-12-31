@@ -1,6 +1,6 @@
 import { arrowGeometry, type ArrowPart } from "./arrowStyles";
 import { calloutOutline, labelPadding } from "./callout";
-import { canvasBounds, type Annotations, type LineShape, type Rect, type Rotation, type Shape } from "./model";
+import { canvasBounds, cropInside, type Annotations, type LineShape, type Rect, type Rotation, type Shape } from "./model";
 import { grow, linePath, shapeBox } from "./selection";
 import { textLook } from "./tools";
 
@@ -74,13 +74,23 @@ export function drawnBox(shape: Shape, rotation: Rotation = 0): Rect {
 const holds = (area: Rect, box: Rect) =>
   box.x >= area.x && box.y >= area.y && box.x + box.width <= area.x + area.width && box.y + box.height <= area.y + area.height;
 
+export const leaves = (box: Rect, area: Rect) => !holds(area, box);
+
 export function reachesOut(shape: Shape, area: Rect, rotation: Rotation = 0): boolean {
   if (shape.type === "arrow" && holds(area, grow(shapeBox(shape), shape.strokeWidth * 5 + 10))) return false;
-  return !holds(area, drawnBox(shape, rotation));
+  return leaves(drawnBox(shape, rotation), area);
 }
 
 export function isOutside(box: Rect, area: Rect): boolean {
   return box.x >= area.x + area.width || box.y >= area.y + area.height || box.x + box.width <= area.x || box.y + box.height <= area.y;
+}
+
+const MARGIN_SHARE = 0.02;
+const MIN_MARGIN = 8;
+const MAX_MARGIN = 48;
+
+export function fitMargin(size: Size): number {
+  return Math.round(Math.min(MAX_MARGIN, Math.max(MIN_MARGIN, Math.min(size.width, size.height) * MARGIN_SHARE)));
 }
 
 export function docCanvas(size: Size, doc: Pick<Annotations, "shapes" | "fitCanvas" | "rotation">): Rect {
@@ -89,9 +99,22 @@ export function docCanvas(size: Size, doc: Pick<Annotations, "shapes" | "fitCanv
   const all = doc.shapes
     .filter((shape) => shape.type !== "blur" && shape.type !== "spotlight")
     .reduce((box, shape) => union(box, drawnBox(shape, doc.rotation)), canvas);
-  const x = Math.floor(all.x);
-  const y = Math.floor(all.y);
-  return { x, y, width: Math.ceil(all.x + all.width) - x, height: Math.ceil(all.y + all.height) - y };
+  const margin = fitMargin(size);
+  const near = (drawn: number, held: number) => (drawn < held ? Math.floor(drawn - margin) : held);
+  const far = (drawn: number, held: number) => (drawn > held ? Math.ceil(drawn + margin) : held);
+  const x = near(all.x, canvas.x);
+  const y = near(all.y, canvas.y);
+  return {
+    x,
+    y,
+    width: far(all.x + all.width, canvas.x + canvas.width) - x,
+    height: far(all.y + all.height, canvas.y + canvas.height) - y,
+  };
+}
+
+export function pictureIn(size: Size, doc: Pick<Annotations, "shapes" | "fitCanvas" | "crop">, canvas: Rect): Rect | null {
+  const area = doc.crop ?? canvas;
+  return doc.fitCanvas ? cropInside(area, canvasBounds(size, doc.shapes)) : area;
 }
 
 export function withFitCanvas(doc: Annotations, on: boolean): Annotations {

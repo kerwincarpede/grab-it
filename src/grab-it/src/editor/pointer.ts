@@ -122,11 +122,21 @@ export function transformPointer(
   };
 }
 
-export function pointerInside(pointer: PointerEdit, area: Rect): PointerEdit {
+const SHOWN_SHARE = 0.5;
+
+function heldAt(at: number, from: number, start: number, end: number, hot: number, size: number): number {
+  const shown = size * SHOWN_SHARE;
+  const least = Math.max(start, Math.min(start + hot - size + shown, from));
+  const most = Math.min(end, Math.max(end + hot - shown, from));
+  return Math.min(most, Math.max(least, at));
+}
+
+export function pointerInside(sprite: PointerSprite, pointer: PointerEdit, from: PointerEdit, area: Rect): PointerEdit {
+  const { scale } = pointer;
   return {
     ...pointer,
-    x: Math.min(area.x + area.width, Math.max(area.x, pointer.x)),
-    y: Math.min(area.y + area.height, Math.max(area.y, pointer.y)),
+    x: Math.round(heldAt(pointer.x, from.x, area.x, area.x + area.width, sprite.hotX * scale, sprite.width * scale)),
+    y: Math.round(heldAt(pointer.y, from.y, area.y, area.y + area.height, sprite.hotY * scale, sprite.height * scale)),
   };
 }
 

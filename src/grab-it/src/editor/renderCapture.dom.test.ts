@@ -90,8 +90,8 @@ describe("renderCapture", () => {
     const past = { id: "r", type: "rect" as const, color: "#e5484d", strokeWidth: 4, x: -30, y: 10, width: 60, height: 40 };
     expect((await render({ ...emptyAnnotations(), shapes: [past] })).canvas).toEqual({ x: 0, y: 0, width: 400, height: 200 });
     const fitted = await render({ ...emptyAnnotations(), shapes: [past], fitCanvas: true });
-    expect(fitted.canvas).toEqual({ x: -32, y: 0, width: 432, height: 200 });
-    expect(fitted.stage).toEqual({ x: 32, y: 0 });
+    expect(fitted.canvas).toEqual({ x: -40, y: 0, width: 440, height: 200 });
+    expect(fitted.stage).toEqual({ x: 40, y: 0 });
   });
 
   it("still draws the rest when an added image is missing", async () => {

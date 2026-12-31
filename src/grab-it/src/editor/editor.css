@@ -252,7 +252,7 @@
 .editor .more-panel .icon-button {
   justify-content: flex-start;
   gap: 10px;
-  width: 190px;
+  width: 264px;
   height: 30px;
   padding: 0 10px;
 }
@@ -261,6 +261,17 @@
   display: inline;
   flex: 1;
   text-align: left;
+}
+
+.fold-keys {
+  display: none;
+}
+
+.more-panel .fold-keys {
+  display: inline;
+  color: var(--ed-muted);
+  font: inherit;
+  font-size: 11px;
 }
 
 .swatch-shown {
@@ -913,6 +924,14 @@
   .editor .swatch:hover:not(:disabled) {
     transform: none;
   }
+}
+
+.editor-status .status-action {
+  height: 20px;
+  margin-left: -8px;
+  padding: 0 8px;
+  color: var(--ed-text);
+  font-size: 12px;
 }
 
 .status-zoom {

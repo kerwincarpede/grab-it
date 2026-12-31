@@ -34,10 +34,11 @@ Resize scales the whole result, backdrop included. While it's set, the **Resize*
 
 ## Fit canvas
 
-A label or an arrow often needs more room than the screenshot has. Draw it past the edge and that part shows faded, because it would be left out. Click **Fit canvas**, under **More** (**⋯**) or in the bar itself, and the canvas grows to take in everything you've drawn. It keeps fitting as you move things, and shrinks back when you turn it off.
+A label or an arrow often needs more room than the screenshot has. Draw it past the edge and that part shows faded, because it would be left out. Click **Fit canvas**, under **More** (**⋯**) or in the bar itself, and the canvas grows to take in everything you've drawn, with a small margin around it. It keeps fitting as you move things, and shrinks back when you turn it off.
 
 - It starts off, and is kept with that screenshot only.
-- The added room stays transparent in a PNG and white in a JPEG. With a [backdrop](/grab-it/image-editor/backdrop/), the backdrop shows through there.
+- The added room stays transparent in a PNG and white in a JPEG. A thin line in the editor shows where the canvas ends; it's never copied or exported.
+- With a [backdrop](/grab-it/image-editor/backdrop/), the backdrop shows through the added room. The screenshot keeps its own rounded corners and shadow, and what you've drawn past it lies straight on the backdrop.
 - [Blur](/grab-it/image-editor/blur/) and [Spotlight](/grab-it/image-editor/spotlight/) add no room, since they only act on the screenshot.
 - A [crop](/grab-it/image-editor/crop/) decides the size itself, so the button is greyed out until you reset the crop.
 

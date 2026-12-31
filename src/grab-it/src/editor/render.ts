@@ -1,5 +1,5 @@
 import { BACKDROP_FILLS, isGrown, type Annotations, type Rect } from "./model";
-import { docCanvas } from "./canvas";
+import { docCanvas, pictureIn } from "./canvas";
 import { displaySize, isIdentity, orientationOf, orientRect, type Orientation } from "./orient";
 import { blurArea, fallbackScale, type View } from "./flatten";
 
@@ -7,6 +7,7 @@ export interface RenderPlan {
   stage: { width: number; height: number };
   view: View;
   canvas: Rect;
+  picture?: Rect | null;
   orientation: Orientation;
   oriented: boolean;
   captureScale: number;
@@ -28,6 +29,7 @@ export function renderPlan(doc: Annotations, size: { width: number; height: numb
     stage: { width: shownCanvas.width, height: shownCanvas.height },
     view: { scale: 1, x: -shownCanvas.x || 0, y: -shownCanvas.y || 0 },
     canvas,
+    ...(doc.fitCanvas ? { picture: pictureIn(size, doc, canvas) } : {}),
     orientation,
     oriented: !isIdentity(orientation),
     captureScale: scaleFactor && Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : fallbackScale(),

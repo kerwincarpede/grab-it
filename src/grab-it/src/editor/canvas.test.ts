@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { docCanvas, drawnBox, isOutside, reachesOut, withFitCanvas } from "./canvas";
+import { docCanvas, drawnBox, fitMargin, isOutside, pictureIn, reachesOut, withFitCanvas } from "./canvas";
 import type { ArrowStyle } from "./arrowStyles";
 import { emptyAnnotations, type LineShape, type Rect, type Shape } from "./model";
 
@@ -17,10 +17,24 @@ describe("docCanvas", () => {
     expect(docCanvas(size, doc([], true))).toEqual(capture);
   });
 
-  it("fits what a shape draws, stroke and all, in whole pixels", () => {
-    expect(docCanvas(size, doc([rect], true))).toEqual({ x: -22, y: 0, width: 118, height: 112 });
+  it("fits what a shape draws, stroke and all, in whole pixels, with a small margin on the sides that grow", () => {
+    expect(docCanvas(size, doc([rect], true))).toEqual({ x: -30, y: 0, width: 126, height: 120 });
     const step: Shape = { id: "s", type: "step", color: "#e5484d", x: 96, y: 10, radius: 20 };
-    expect(docCanvas(size, doc([step], true))).toEqual({ x: 0, y: -11, width: 117, height: 75 });
+    expect(docCanvas(size, doc([step], true))).toEqual({ x: 0, y: -19, width: 125, height: 83 });
+  });
+
+  it("keeps the margin in proportion to the capture", () => {
+    expect([size, { width: 1600, height: 1000 }, { width: 5120, height: 2880 }].map(fitMargin)).toEqual([8, 20, 48]);
+  });
+
+  it("tells the capture and added images from the room for annotations", () => {
+    const image: Shape = { id: "i", type: "image", src: "a.png", x: 90, y: 0, width: 40, height: 40 };
+    const picture = (of: ReturnType<typeof doc>) => pictureIn(size, of, docCanvas(size, of));
+    expect(picture(doc([rect], true))).toEqual(capture);
+    expect(picture(doc([rect, image], true))).toEqual({ x: 0, y: 0, width: 130, height: 64 });
+    expect(picture(doc([rect, image]))).toEqual({ x: 0, y: 0, width: 130, height: 64 });
+    expect(picture({ ...doc([rect], true), crop: { x: -20, y: 10, width: 60, height: 90 } })).toEqual({ x: 0, y: 10, width: 40, height: 54 });
+    expect(picture({ ...doc([rect], true), crop: { x: -20, y: 70, width: 60, height: 20 } })).toBeNull();
   });
 
   it("takes no room for a blur or spotlight, which draw nothing past the capture", () => {

@@ -20,7 +20,7 @@ An added image is selected, moved and deleted like anything you've drawn (see [S
 - **Drag a corner** to resize it. It keeps its shape; hold `Shift` to stretch it.
 - **Duplicate it** with `Ctrl/⌘ + D`, and delete it with `Delete` or the trash button.
 
-Images and annotations are drawn in the order you added them, the newest on top. To change that, select one and click **Bring forward** or **Send backward** under **More** (**⋯**) in the top bar, or press `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [`. Hold `Shift` as well to go all the way to the front or back. This works for any annotation, not only images. Added images always sit above the screenshot itself.
+Images and annotations are drawn in the order you added them, the newest on top. To change that, select one and click **Bring forward** or **Send backward** under **More** (**⋯**) in the top bar, or press `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [`. To go all the way, click **Bring to front** or **Send to back**, or hold `Shift` with the same keys. This works for any annotation, not only images. Added images always sit above the screenshot itself.
 
 ## The canvas grows to fit
 
