@@ -44,6 +44,7 @@ import {
 } from "./api";
 import {
   advanceDrag,
+  arrowDelta,
   clampedDelta,
   contains,
   cutoutPath,
@@ -62,6 +63,7 @@ import {
   labelTransform,
   monitorToCss,
   moveTo,
+  nudgeBox,
   resizeBox,
   snapToImage,
   clipToView,
@@ -82,8 +84,8 @@ import Loupe from "./Loupe";
 import { benchMark, benchSwitch, runBench, setupBench } from "./bench";
 import RecordSetup, { ChipMenu, RecordOptionsFields } from "./RecordSetup";
 import ScrollGuide from "./ScrollGuide";
-import { nextGuideEdge, showsGuide, type GuideEdge } from "./guidePlace";
-import { startLabelY, type Blocker } from "./scrollStart";
+import { guideBox, nextGuideSpot, showsGuide, type GuideRoom, type GuideSpot } from "./guidePlace";
+import { startLabelY } from "./scrollStart";
 import { useAccessibility } from "./useAccessibility";
 import { nextCountdown } from "./recordOptions";
 import { ChooserToolbar, Fold, SizeFields } from "./ChooserToolbar";
@@ -126,9 +128,8 @@ const HINT_HEIGHT = 50;
 export const HINT_FADE_MS = 2000;
 export const HINT_NEAR = 120;
 const SETUP_EDGE = 40;
-const SCROLL_GUIDE_HEIGHT = 360;
+const SCROLL_GUIDE_HEIGHT = 110;
 const SCROLL_GUIDE_WIDTH = 440;
-const SCROLL_GUIDE_EDGES = 34;
 const SCROLL_GUIDE_BOTTOM = 24;
 const SCROLL_GUIDE_TOP_GAP = 8;
 const SCROLL_START_INSET = 16;
@@ -141,6 +142,7 @@ const RECORD_ROOM = 434;
 const MIC_LEVEL_MS = 80;
 
 let setupStarts = 0;
+const HANDLE_REACH = 8;
 const PAGE_ID = Math.random().toString(36).slice(2);
 
 const CONFIRM_LABELS: Record<OverlayIntent, string> = {
@@ -257,13 +259,13 @@ function SelectionFrame({ box, label, placement, handles = false }: SelectionFra
   );
 }
 
-const SIZE_CHIP_ROOM = 40;
+const SIZE_CHIP_ROOM = 34;
 
 function sizeChipTransform(box: Box, view: Size): string {
   const bottom = box.y + box.height;
   return bottom + SIZE_CHIP_ROOM > view.height
     ? `translate3d(${box.x + 8}px, ${bottom - 8}px, 0) translate(0, -100%)`
-    : `translate3d(${box.x}px, ${bottom + 8}px, 0)`;
+    : `translate3d(${box.x}px, ${bottom + 6}px, 0)`;
 }
 
 function SizeChip({
@@ -360,8 +362,9 @@ function RegionOverlay() {
   const [timer, setTimer] = useState(0);
   const [scrollByHand, setScrollByHand] = useState(false);
   const guideWrap = useRef<HTMLDivElement>(null);
-  const [guideBand, setGuideBand] = useState<Blocker | null>(null);
-  const [guideEdge, setGuideEdge] = useState<GuideEdge>("bottom");
+  const [guideSize, setGuideSize] = useState<Size | null>(null);
+  const [guideSpot, setGuideSpot] = useState<GuideSpot>("bottom");
+  const [guideOpen, setGuideOpen] = useState(false);
   const [pointerOn, setPointerOn] = useState<boolean | null>(null);
   const [heldElsewhere, setHeldElsewhere] = useState(false);
   const toldHeld = useRef<string | null>(null);
@@ -868,7 +871,23 @@ function RegionOverlay() {
     };
   }, []);
 
+  function nudgeHeld(event: KeyboardEvent): boolean {
+    const target = event.target;
+    const elsewhere =
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      (target instanceof HTMLElement && target.closest('input, [role="toolbar"], [role="menu"], [role="radiogroup"]'));
+    if (!held || !adjustable || elsewhere || drag || grab) return false;
+    const delta = arrowDelta(event.key, event.shiftKey);
+    if (!delta) return false;
+    event.preventDefault();
+    setPicked(nudgeBox(held, delta, { scale, image: imageBounds, resize: event.altKey, ratio: ratioValue }));
+    return true;
+  }
+
   const onToolKey = useEffectEvent((event: KeyboardEvent) => {
+    if (nudgeHeld(event)) return;
     if (
       event.key === "Tab" &&
       !allInOne &&
@@ -931,7 +950,8 @@ function RegionOverlay() {
     return (
       (toolbar.current?.contains(target) ?? false) ||
       (sizePanel.current?.contains(target) ?? false) ||
-      (setup.current?.contains(target) ?? false)
+      (setup.current?.contains(target) ?? false) ||
+      (guideWrap.current?.contains(target) ?? false)
     );
   }
 
@@ -1081,14 +1101,21 @@ function RegionOverlay() {
     };
   }
 
-  const captured = dragging ? imageSize(selection, scale, imageBounds) : null;
+  const adjusting =
+    held !== null &&
+    source !== "window" &&
+    source !== "screen" &&
+    pointer !== null &&
+    (grab ? grab.handle === "move" : !drag && distanceTo(held, pointer) <= HANDLE_REACH);
+  const measured = dragging ? selection : grabbing ? held : null;
+  const captured = measured ? imageSize(measured, scale, imageBounds) : null;
   const label = captured
     ? `${captured.width} × ${captured.height}`
     : hovered?.window.title || hovered?.window.appName;
   const placement = highlight
     ? labelPlacement(
         highlight,
-        dragging ? SIZE_LABEL : held ? (allInOne && intent !== "record" ? SIZE_LABEL : SIZE_CHIP) : TITLE_LABEL,
+        active ? SIZE_LABEL : held ? (allInOne && intent !== "record" ? SIZE_LABEL : SIZE_CHIP) : TITLE_LABEL,
         view,
       )
     : null;
@@ -1108,27 +1135,17 @@ function RegionOverlay() {
       : "top";
   const guideTop = top + (allInOne && toolbarEdge === "top" ? TOOLBAR_ROOM : 0);
   const guideBottom = SCROLL_GUIDE_BOTTOM + (allInOne && toolbarEdge === "bottom" ? TOOLBAR_ROOM : 0);
-  const guideHeight = guideBand ? guideBand.bottom - guideBand.top : SCROLL_GUIDE_HEIGHT;
-  const guideWidth = guideBand
-    ? guideBand.right - guideBand.left
-    : Math.min(SCROLL_GUIDE_WIDTH, view.width - 32) + SCROLL_GUIDE_EDGES;
-  const guideLeft = (view.width - guideWidth) / 2;
-  const guideBands: Record<GuideEdge, Blocker> = {
-    top: {
-      top: guideTop + SCROLL_GUIDE_TOP_GAP,
-      bottom: guideTop + SCROLL_GUIDE_TOP_GAP + guideHeight,
-      left: guideLeft,
-      right: guideLeft + guideWidth,
-    },
-    bottom: {
-      top: view.height - guideBottom - guideHeight,
-      bottom: view.height - guideBottom,
-      left: guideLeft,
-      right: guideLeft + guideWidth,
-    },
+  const guideRoom: GuideRoom = {
+    view,
+    size: guideSize ?? { width: Math.min(SCROLL_GUIDE_WIDTH, view.width - 32), height: SCROLL_GUIDE_HEIGHT },
+    top: guideTop + SCROLL_GUIDE_TOP_GAP,
+    bottom: guideBottom,
   };
-  const placedGuide = intent === "scroll" ? nextGuideEdge(guideEdge, grab ? null : held, guideBands) : guideEdge;
-  if (placedGuide !== guideEdge) setGuideEdge(placedGuide);
+  const guideArea = grab ? grab.box : held;
+  const placedGuide =
+    intent === "scroll" && !grab ? nextGuideSpot(guideSpot, guideArea, guideRoom) : guideSpot;
+  if (placedGuide !== guideSpot) setGuideSpot(placedGuide);
+  const guideAt = guideBox(placedGuide, guideArea, guideRoom);
   const showGuide =
     intent === "scroll" &&
     info !== null &&
@@ -1138,7 +1155,9 @@ function RegionOverlay() {
     intent === "scroll" && held
       ? startLabelY(held.y, held.x + SCROLL_START_INSET, [
           ...(allInOne && toolbarEdge === "top" ? [{ top, bottom: top + TOOLBAR_ROOM, left: 0, right: view.width }] : []),
-          ...(guideBand ? [guideBand] : []),
+          ...(showGuide
+            ? [{ top: guideAt.y, bottom: guideAt.y + guideAt.height, left: guideAt.x, right: guideAt.x + guideAt.width }]
+            : []),
         ])
       : null;
   const showSetup =
@@ -1227,36 +1246,15 @@ function RegionOverlay() {
     };
   }, [fadesHint, showHint, hintMode, hintAt.top, hintAt.left, view.width, view.height]);
 
+  const guideStage = held ? "adjust" : "choose";
   useLayoutEffect(() => {
     const rect = guideWrap.current?.firstElementChild?.getBoundingClientRect();
-    const next = rect && rect.height > 0 ? { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right } : null;
-    setGuideBand((current) =>
-      current === next ||
-      (current &&
-        next &&
-        current.top === next.top &&
-        current.bottom === next.bottom &&
-        current.left === next.left &&
-        current.right === next.right)
-        ? current
-        : next,
+    if (!rect || rect.height === 0) return;
+    const { width, height } = rect;
+    setGuideSize((current) =>
+      current && current.width === width && current.height === height ? current : { width, height },
     );
-  }, [
-    intent,
-    info,
-    dragging,
-    held?.y,
-    held?.height,
-    scrollByHand,
-    accessibility,
-    view.width,
-    view.height,
-    top,
-    showGuide,
-    placedGuide,
-    guideTop,
-    guideBottom,
-  ]);
+  }, [showGuide, guideStage, guideOpen, scrollManual, accessibility, view.width]);
 
   return (
     <div
@@ -1338,7 +1336,7 @@ function RegionOverlay() {
         <SelectionFrame box={selection} label={label ?? ""} placement={placement} />
       )}
       {held && !dragging && placement && source !== "screen" && (
-        <SelectionFrame box={held} placement={placement} handles={source === null || source === "region"} />
+        <SelectionFrame box={held} label={grabbing ? label : undefined} placement={placement} handles={source === null || source === "region"} />
       )}
       {intent === "scroll" && held && startAt && !dragging && isDrag(held) && (
         <>
@@ -1385,7 +1383,7 @@ function RegionOverlay() {
           {nameTag}
         </span>
       )}
-      {sizeChip && held && !dragging && placement && heldSize && (
+      {sizeChip && held && !active && placement && heldSize && (
         <div ref={sizePanel}>
           {allInOne ? (
             <SizeChip
@@ -1422,7 +1420,7 @@ function RegionOverlay() {
           </span>
         </div>
       )}
-      {canDrag && pointer && !active && !overBar && (
+      {canDrag && pointer && !active && !adjusting && !overBar && (
         <>
           <div
             className="overlay-guide overlay-guide-x"
@@ -1441,6 +1439,7 @@ function RegionOverlay() {
       {!windowMode &&
         !screenSource &&
         pointer &&
+        !adjusting &&
         !overBar &&
         !(windows && image === null) &&
         !benchSwitch("noloupe") && (
@@ -1524,14 +1523,18 @@ function RegionOverlay() {
       {showGuide && (
         <div ref={guideWrap}>
           <ScrollGuide
-            stage={held ? "adjust" : "choose"}
+            stage={guideStage}
             byHand={scrollByHand}
             onByHand={chooseWhoScrolls}
             accessibility={accessibility}
-            edge={placedGuide}
-            top={guideTop}
-            bottom={guideBottom}
-            onStart={confirmHeld}
+            open={guideOpen}
+            onOpen={setGuideOpen}
+            spot={placedGuide}
+            at={
+              placedGuide === "top"
+                ? { left: guideAt.x, top: guideAt.y }
+                : { left: guideAt.x, bottom: view.height - guideAt.y - guideAt.height }
+            }
             onDocs={openDocs}
           />
         </div>
@@ -1570,9 +1573,11 @@ function RegionOverlay() {
               )}
               {canDrag && (
                 <>
-                  <li>
-                    <kbd>Shift</kbd> Square
-                  </li>
+                  {intent !== "text" && (
+                    <li>
+                      <kbd>Shift</kbd> Square
+                    </li>
+                  )}
                   <li>
                     <kbd>Space</kbd> Move
                   </li>

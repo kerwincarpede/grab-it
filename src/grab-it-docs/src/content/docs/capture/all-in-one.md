@@ -65,8 +65,8 @@ In **Region** and **Text**, a region you drag doesn't capture when you let go. I
 
 | To | Do this |
 | --- | --- |
-| Resize it | Drag a handle on any corner or edge |
-| Move it | Drag inside it |
+| Resize it | Drag a handle on any corner or edge, or press `Alt` (`⌥`) and an arrow key |
+| Move it | Drag inside it, or press an arrow key (hold `Shift` for bigger steps) |
 | Start over | Drag anywhere outside it |
 | Pick a window instead | Click outside it to let it go, then click a window |
 | Capture it | Press `Enter`, or the **Capture** button in the toolbar (**Copy text** in Text mode) |
@@ -75,7 +75,7 @@ In **Region** and **Text**, a region you drag doesn't capture when you let go. I
 
 ### Size and ratio
 
-A chip under the selection's bottom-left corner shows its size, such as *1552 × 700 px*, in the pixels the capture will have, so on a Retina or high-DPI screen it's the real image size, not the size in points.
+A chip under the selection's bottom-left corner shows its size, such as *1552 × 700 px*, in the pixels the capture will have, so on a Retina or high-DPI screen it's the real image size, not the size in points. While you drag, the size shows above the selection instead, so you can see what lies below it.
 
 ### Ratio locks
 

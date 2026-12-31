@@ -12,7 +12,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `commands.rs` | The settings commands, and what each applies at once (zoom, Dock icon, hotkeys, rescans) |
 | `keychain.rs` | The AI endpoint's key in the system's credential store |
 | `autostart.rs` | Start at sign-in: the switch, and repairing an entry whose app has moved |
-| `hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
+| `hotkeys.rs`, `x11_hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
 | `printscreen.rs`, `app/PrintScreenNotice.tsx` | The clash with Snipping Tool on Windows |
 | `permissions.rs`, `welcome/PermissionsPage.tsx` | The macOS permissions |
 | `storage.rs`, `settings/StorageSection.tsx` | Retention and cleanup |
@@ -71,6 +71,7 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 - A global shortcut takes its keys from every app, so a new one needs `Ctrl`, `Alt` or `Super`/`⌘`, unless it is PrintScreen, Pause, ScrollLock or a function key. Insert is refused, because it switches overtyping and `Shift+Insert` pastes. `refuse_new_typing_keys` looks only at shortcuts that changed, so an old one saved without a modifier keeps working and does not block other changes.
 - Earlier versions saved Backspace or Delete when someone tried to clear a field. `without_erase_keys` puts those back to the default when the file is read, unless another shortcut already uses it.
 - `apply` unregisters everything, then registers each shortcut on its own, so one that another app holds gives a warning and does not cost the others. `effective_hotkeys` and `effective-hotkeys-changed` report only those that were registered, and the tray and overlay show those.
+- **X11 shortcuts are held by `x11_hotkeys.rs`, not by the plugin.** The `global-hotkey` crate never flushes when it lets go of a key, so `Esc` stayed taken in every app after a scrolling capture, and it looks for presses only every 50 ms. `Grabs` waits for the server on its own connection and answers a press at once. A release is followed by a round trip, so the key is free when the call returns. Windows, macOS and Wayland are unchanged.
 - `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page shows them, and **Save hotkeys** then works without a change, to try again.
 - While a shortcut field has focus, all shortcuts are unregistered, because the system would swallow the keys the user wants to record. They come back when focus leaves the fields, and also when the main window is destroyed, which sends no blur.
 - `acceleratorFromEvent` uses the physical key (`code`), so a shortcut does not depend on the keyboard layout.

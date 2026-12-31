@@ -2264,6 +2264,7 @@ dependencies = [
  "flate2",
  "fs4",
  "futures-util",
+ "gdkx11",
  "gtk",
  "image",
  "interprocess",
@@ -2317,6 +2318,7 @@ dependencies = [
  "windows 0.61.3",
  "x11rb",
  "xcap",
+ "xkeysym",
  "zip",
 ]
 

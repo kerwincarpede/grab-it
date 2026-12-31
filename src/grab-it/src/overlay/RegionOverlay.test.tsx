@@ -462,6 +462,49 @@ describe("RegionOverlay", () => {
     expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
   });
 
+  it("puts the loupe and the guide lines away over a held area, and back for a drag or outside it", async () => {
+    const { overlay } = await openOverlay({ allInOne: true });
+    const shown = () => [screen.queryByTestId("overlay-loupe") !== null, screen.queryByTestId("overlay-guide-x") !== null];
+    drag(overlay, [200, 200], [500, 400]);
+    point(overlay, [300, 300]);
+    expect(shown()).toEqual([false, false]);
+    point(overlay, [505, 300]);
+    expect(shown()).toEqual([false, false]);
+    point(overlay, [600, 600]);
+    expect(shown()).toEqual([true, true]);
+    pull(overlay, [300, 300], [320, 300]);
+    expect(shown()).toEqual([false, false]);
+    expect(screen.getByTestId("overlay-size")).toHaveTextContent("300 × 200");
+    expect(screen.queryByTestId("overlay-size-panel")).not.toBeInTheDocument();
+    release(overlay, [320, 300]);
+    const handle = overlay.querySelector<HTMLElement>('[data-handle="se"]') as HTMLElement;
+    fireEvent.mouseDown(handle, { button: 0, clientX: 520, clientY: 400 });
+    point(overlay, [560, 450]);
+    expect(shown()).toEqual([true, false]);
+  });
+
+  it("moves a held area with the arrow keys, and resizes it with Alt", async () => {
+    const { calls, overlay } = await openOverlay({ allInOne: true });
+    drag(overlay, [200, 200], [500, 400]);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyDown(window, { key: "ArrowDown", shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowDown", shiftKey: true, repeat: true });
+    fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
+    fireEvent.keyDown(window, { key: "ArrowLeft", ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId("overlay-timer"), { key: "ArrowUp" });
+    expect(screen.getByTestId("overlay-size")).toHaveTextContent("299 × 200");
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    const { rect } = (finishes(calls)[0].payload as { selection: { rect: { x: number; y: number } } }).selection;
+    expect([Math.round(rect.x), Math.round(rect.y)]).toEqual([201, 220]);
+  });
+
+  it("leaves the arrow keys alone without a held area", async () => {
+    const { overlay } = await openOverlay({ allInOne: true });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(overlay).toHaveAttribute("data-selected", "false");
+  });
+
   it("clears the guide lines and loupe when the pointer leaves for another display", async () => {
     const { overlay } = await openOverlay();
 
@@ -739,7 +782,7 @@ describe("RegionOverlay", () => {
       expect(tip("Capture")).toHaveTextContent(/^Capture\s*1–3/);
       expect(tip("Capture")).toHaveTextContent(/Ctrl\+Shift\+2 from anywhere/);
       expect(tip("Record")).toHaveTextContent(/^Record\s*6/);
-      expect(tip("Scroll")).toHaveTextContent(/^Scroll\s*7/);
+      expect(tip("Scroll")).toHaveTextContent(/^Scrolling capture\s*7/);
       expect(tip("Timer off")).toHaveTextContent(/^Timer\s*8/);
       expect(tip("Cancel")).toHaveTextContent(/^Cancel\s*Esc/);
       for (const button of buttons) {
@@ -1704,15 +1747,16 @@ describe("RegionOverlay", () => {
       expect(rect.height).toBeCloseTo(360, 2);
     });
 
-    it("ends a handle grab released over the size chip", async () => {
+    it("puts the size chip away while a handle is held, and back after", async () => {
       const { overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });
 
       drag(overlay, [100, 50], [300, 250]);
-      const chip = screen.getByTestId("overlay-size-panel");
       fireEvent.mouseDown(screen.getByTestId("overlay-handle-se"), { button: 0, clientX: 300, clientY: 250 });
       point(overlay, [400, 300]);
-      fireEvent.mouseUp(chip, { button: 0, clientX: 400, clientY: 300 });
+      expect(screen.queryByTestId("overlay-size-panel")).not.toBeInTheDocument();
+      expect(screen.getByTestId("overlay-size")).toHaveTextContent("300 × 250");
+      release(overlay, [400, 300]);
       expect(overlay).toHaveAttribute("data-dragging", "false");
       point(overlay, [600, 600]);
       expect(screen.getByTestId("overlay-size-width")).toHaveValue("300");
@@ -2154,14 +2198,13 @@ describe("scrolling capture", () => {
   it("guides the setup and sends who scrolls", async () => {
     const { calls } = await openOverlay({ allInOne: true });
     press("7");
-    expect(guide()).toHaveTextContent("Click a window or drag over an area");
+    expect(guide()).toHaveTextContent("Click a window or drag over the part that scrolls");
+    fireEvent.click(screen.getByRole("button", { name: "How it works" }));
     expect(guide()).toHaveTextContent(/Hands off the mouse and trackpad/);
     fireEvent.click(screen.getByRole("radio", { name: "Me" }));
     const overlay = screen.getByTestId("overlay");
     drag(overlay, [100, 100], [400, 400]);
-    expect(within(guide() as HTMLElement).getAllByRole("listitem").find((item) => item.getAttribute("aria-current") === "step")).toHaveTextContent(
-      "Trim the edges",
-    );
+    expect(guide()).toHaveTextContent("Trim the edges if you like, then press Enter");
     press("Enter");
     await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(true) }));
   });
@@ -2200,21 +2243,6 @@ describe("scrolling capture", () => {
     expect(y).toBeGreaterThanOrEqual(58 + 12);
   });
 
-  it("keeps the guide's title in the panel's colour under a light appearance", async () => {
-    mockOverlay({ allInOne: true });
-    render(
-      <>
-        <style>{`h2 { color: #16181c; } ${overlayStyles}`}</style>
-        <RegionOverlay />
-      </>,
-    );
-    await ready();
-    press("7");
-    const title = screen.getByRole("heading", { name: "Scrolling capture" });
-    expect(getComputedStyle(title).color).not.toBe("rgb(22, 24, 28)");
-    expect(getComputedStyle(title).color).toBe(getComputedStyle(title.closest("aside") as HTMLElement).color);
-  });
-
   it("starts with Enter straight after choosing who scrolls", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const { calls, overlay } = await openOverlay(IN_SCROLL);
@@ -2222,15 +2250,6 @@ describe("scrolling capture", () => {
     await user.click(within(guide() as HTMLElement).getByRole("radio", { name: "Me" }));
     await user.keyboard("{Enter}");
     await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(true) }));
-  });
-
-  it("starts the held area from the guide's Start scrolling", async () => {
-    const { calls, overlay } = await openOverlay({ allInOne: true });
-    press("7");
-    expect(overlay).toHaveAttribute("data-intent", "scroll");
-    drag(overlay, [100, 100], [400, 400]);
-    fireEvent.click(within(guide() as HTMLElement).getByRole("button", { name: /Start scrolling/ }));
-    await waitFor(() => expect(finishes(calls)[0]?.payload).toMatchObject({ choice: scrolling(false) }));
   });
 
   it("shows the guide only on the display the pointer is on", async () => {
@@ -2365,18 +2384,25 @@ describe("scrolling capture", () => {
     expect(guide()).not.toBeInTheDocument();
   });
 
-  it("keeps the guide in place while the area is adjusted, and moves it once if the area ends up under it", async () => {
+  it("keeps the guide clear of the area, in place while the area is adjusted", async () => {
     const { overlay } = await openOverlay(IN_SCROLL);
-    expect(guide()).toHaveAttribute("data-edge", "bottom");
+    expect(guide()).toHaveAttribute("data-spot", "bottom");
     drag(overlay, [20, 120], [200, 740]);
-    expect(guide()).toHaveAttribute("data-edge", "bottom");
+    expect(guide()).toHaveAttribute("data-spot", "bottom");
     click(overlay, [600, 30]);
     drag(overlay, [100, 520], [900, 740]);
-    expect(guide()).toHaveAttribute("data-edge", "top");
+    expect(guide()).toHaveAttribute("data-spot", "top");
     pull(overlay, [500, 600], [500, 200]);
-    expect(guide()).toHaveAttribute("data-edge", "top");
+    expect(guide()).toHaveAttribute("data-spot", "top");
     release(overlay, [500, 200]);
-    expect(guide()).toHaveAttribute("data-edge", "bottom");
+    expect(guide()).toHaveAttribute("data-spot", "bottom");
+  });
+
+  it("puts the guide inside an area that fills the screen, above its bottom handles", async () => {
+    const { overlay } = await openOverlay(IN_SCROLL);
+    drag(overlay, [20, 60], [980, 760]);
+    expect(guide()).toHaveAttribute("data-spot", "inside");
+    expect(guide()).toHaveStyle({ bottom: "96px" });
   });
 
   it("opens the docs page from the guide, which closes the overlay", async () => {
@@ -2386,7 +2412,8 @@ describe("scrolling capture", () => {
       },
     });
     press("7");
-    fireEvent.click(screen.getByRole("link", { name: "How scrolling capture works" }));
+    fireEvent.click(screen.getByRole("button", { name: "How it works" }));
+    fireEvent.click(screen.getByRole("link", { name: "Read the guide" }));
     await waitFor(() => expect(calls.map(({ cmd }) => cmd).slice(-2)).toEqual(["overlay_scroll_docs", "overlay_cancel"]));
     expect(finishes(calls)).toHaveLength(0);
   });

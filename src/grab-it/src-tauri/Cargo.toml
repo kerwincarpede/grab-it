@@ -76,6 +76,8 @@ gtk = "0.18"
 ashpd = { version = "0.12", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
 x11rb = { version = "0.13", features = ["randr", "shm", "xfixes", "xkb"] }
+xkeysym = "0.2"
+gdkx11 = "0.18"
 libc = "0.2"
 webkit2gtk = "2.0"
 alsa = "0.11"

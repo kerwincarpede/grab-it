@@ -124,7 +124,8 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 ### The queue
 
 - One thread (`grab-it-ocr`) reads waiting captures, newest first and one at a time. It waits while a capture overlay is open, so that it does not take the processor from the selection. After each capture it wakes the AI queue.
-- `TextOcr` holds a second engine for immediate reads (`read_now`), so that Capture text never waits behind a long queue.
+- `TextOcr` holds the one engine. The queue and immediate reads (`read_now`) use it at the same time, so that Capture text never waits behind a long queue.
+- **The engine is let go after a quiet minute** (`QUIET`), because it and its buffers keep hundreds of megabytes: five captures of a dense table left 613 MB in use for good, and 190 MB with this. `wait` times the minute from the last use, and `read_now` wakes the thread so that its own reads count. On Linux `release` also calls `malloc_trim`, or glibc keeps the freed memory.
 - The ocrs models are loaded before either path reads anything, even where a system engine will do the work. If they cannot be loaded, OCR fails on every platform: the Library says so, and the next capture tries again.
 - `store_text` stores the plain text before it decodes codes. Release builds abort on a panic, so a capture that crashes the decoder is by then marked as read and does not crash Grab-it again on every launch.
 - Code values are then appended to the text, one per line, so that search and **Copy text** include them.

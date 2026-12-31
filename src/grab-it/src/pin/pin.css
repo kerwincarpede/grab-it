@@ -11,9 +11,19 @@
   inset: 0;
   overflow: hidden;
   background: rgb(16 18 22 / var(--pin-opacity));
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 22%);
+  container-type: inline-size;
   cursor: grab;
   user-select: none;
+}
+
+.pin::after {
+  position: absolute;
+  inset: 0;
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 62%),
+    inset 0 0 0 2px rgb(255 255 255 / 34%);
+  pointer-events: none;
+  content: "";
 }
 
 .pin:active {
@@ -55,8 +65,13 @@
 }
 
 .pin-bar button {
-  min-width: 26px;
-  padding: 3px 8px;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-width: 28px;
+  padding: 0 6px;
   color: #eef0f5;
   font-size: 12px;
   white-space: nowrap;
@@ -69,11 +84,54 @@
   background: rgb(255 255 255 / 14%);
 }
 
+.pin-bar button:focus-visible {
+  outline: 2px solid #8b9cf4;
+  outline-offset: -2px;
+}
+
+.pin-label {
+  display: none;
+}
+
+@container (min-width: 460px) {
+  .pin-label {
+    display: inline;
+  }
+}
+
+.pin-fade {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  height: 26px;
+  padding: 0 6px;
+  color: #eef0f5;
+}
+
 .pin-opacity {
-  width: 72px;
-  margin: 0 6px;
+  width: 64px;
+  margin: 0;
   accent-color: #8b9cf4;
   cursor: pointer;
+}
+
+@container (max-width: 289px) {
+  .pin-fade {
+    padding: 0 4px;
+  }
+
+  .pin-fade svg {
+    display: none;
+  }
+
+  .pin-opacity {
+    width: 40px;
+  }
+
+  .pin-bar button {
+    min-width: 26px;
+    padding: 0 5px;
+  }
 }
 
 .pin-message {

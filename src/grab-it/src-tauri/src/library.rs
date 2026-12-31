@@ -2139,6 +2139,22 @@ fn companion_files(path: &Path, kind: ShotKind, thumb: &Path) -> Vec<PathBuf> {
     extras
 }
 
+fn loose_files(path: &Path) -> Vec<PathBuf> {
+    let kind = ShotKind::of_recording(path).unwrap_or(ShotKind::Image);
+    let thumb = thumb_path(path);
+    let mut files = vec![path.to_path_buf()];
+    if kind == ShotKind::Gif && path.with_extension("mp4").is_file() {
+        return files;
+    }
+    files.push(capture::assets_dir(path));
+    files.extend(
+        companion_files(path, kind, &thumb)
+            .into_iter()
+            .filter(|companion| *companion != thumb),
+    );
+    files
+}
+
 fn own_files(shot: &Shot) -> Vec<PathBuf> {
     if shot.kind == ShotKind::Gif && shot.path.with_extension("mp4").is_file() {
         vec![shot.thumb_path.clone()]
@@ -2921,13 +2937,33 @@ pub fn library_delete(
     Ok(())
 }
 
-fn close_editor(app: &AppHandle, path: &Path) {
+pub(crate) fn close_editor(app: &AppHandle, path: &Path) {
     let editor = app.state::<EditorState>().label_for(path).or_else(|| {
         app.state::<crate::recording_editor::RecordingEditorState>()
             .label_for(path)
     });
     if let Some(window) = editor.and_then(|label| app.get_webview_window(&label)) {
         let _ = window.destroy();
+    }
+}
+
+pub(crate) fn move_to_trash(app: &AppHandle, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    close_editor(app, path);
+    let state = app.state::<LibraryState>();
+    let known = state.lock().id_for_path(path).map_err(to_message)?;
+    match known {
+        Some(id) => {
+            state
+                .trash(id, &crate::storage::remove_files)
+                .map_err(to_message)?;
+            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+            Ok(())
+        }
+        None => crate::storage::remove_files(&loose_files(path), crate::settings::Removal::Trash)
+            .map_err(|err| err.to_string()),
     }
 }
 
@@ -5379,6 +5415,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_file_outside_the_library_goes_with_its_sidecars_and_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let png = folder.join("shot.png");
+        assert_eq!(
+            loose_files(&png),
+            [
+                png.clone(),
+                capture::assets_dir(&png),
+                capture::meta_path(&png),
+                capture::annotations_path(&png),
+            ]
+        );
+        let mp4 = folder.join("clip.mp4");
+        let with_mp4 = loose_files(&mp4);
+        for sidecar in [
+            crate::record::cursor_path(&mp4),
+            crate::record::sound_path(&mp4),
+            crate::recording_editor::edits_path(&mp4),
+            crate::transcribe::transcript_path(&mp4),
+        ] {
+            assert!(with_mp4.contains(&sidecar), "{}", sidecar.display());
+        }
+        assert!(!with_mp4.contains(&thumb_path(&mp4)));
+        let gif = folder.join("clip.gif");
+        assert!(loose_files(&gif).len() > 1);
+        fs::write(&mp4, b"mp4").unwrap();
+        assert_eq!(loose_files(&gif), [gif]);
+    }
     #[test]
     fn trash_moves_the_file_and_sidecars_deletes_the_thumbnail_and_drops_the_row() {
         let dir = TempDir::new().unwrap();

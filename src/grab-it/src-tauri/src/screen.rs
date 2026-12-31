@@ -609,11 +609,15 @@ pub fn desktop() -> Desktop {
     }
 }
 
+fn own_is_ordinary(title: &str) -> bool {
+    title == "Grab-it" || title.contains(" - Grab-it ")
+}
+
 #[cfg(not(target_os = "macos"))]
 fn windows_from(all: &[Window], own_pid: u32) -> Vec<WindowInfo> {
     shown_windows(all)
         .into_iter()
-        .filter(|(pid, _)| *pid != Some(own_pid))
+        .filter(|(pid, info)| *pid != Some(own_pid) || own_is_ordinary(&info.title))
         .map(|(_, info)| info)
         .collect()
 }
@@ -706,7 +710,7 @@ fn pickable(listed: Vec<ListedWindow>, own_pid: u32) -> Vec<WindowInfo> {
         .filter(|window| {
             window.layer == 0
                 && window.alpha > 0.0
-                && window.pid != own_pid
+                && (window.pid != own_pid || own_is_ordinary(&window.title))
                 && window.is_app
                 && window.rect.width > 0
                 && window.rect.height > 0
@@ -1035,7 +1039,23 @@ mod tests {
     }
 
     #[test]
-    fn only_ordinary_visible_windows_of_other_apps_are_pickable() {
+    fn grab_its_library_editors_and_guide_are_ordinary_windows() {
+        for title in [
+            "Grab-it",
+            "2026-12-31 13-44-52.png - Grab-it Editor",
+            "Grab-it plan.png - Grab-it Editor",
+            "clip.mp4 - Grab-it Recording Editor",
+            "Steps - Grab-it Guide",
+        ] {
+            assert!(own_is_ordinary(title), "{title}");
+        }
+        for title in ["", "Grab-it capture", "Grab-it pin", "Grab-it Quick Access"] {
+            assert!(!own_is_ordinary(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn only_ordinary_visible_windows_are_pickable() {
         let mut clear = listed(4, 20, 0, "Ghost");
         clear.alpha = 0.0;
         let mut empty = listed(5, 20, 0, "Empty");
@@ -1043,10 +1063,13 @@ mod tests {
         let mut border = listed(8, 60, 0, "borders");
         border.title = String::new();
         border.is_app = false;
+        let mut library = listed(9, 10, 0, "Grab-it");
+        library.title = "Grab-it".into();
         let windows = [
             border,
             listed(1, 30, 25, "Control Center"),
             listed(2, 10, 0, "Grab-it"),
+            library,
             listed(3, 20, 0, "Safari"),
             clear,
             empty,
@@ -1057,7 +1080,7 @@ mod tests {
             .iter()
             .map(|w| w.id)
             .collect();
-        assert_eq!(ids, vec![3, 7]);
+        assert_eq!(ids, vec![9, 3, 7]);
     }
 
     #[test]
