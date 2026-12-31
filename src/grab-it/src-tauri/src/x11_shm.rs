@@ -489,6 +489,30 @@ pub struct X11ShmCapturer {
     root_depth: u8,
     shm_version: (u16, u16),
     segment: Option<ShmSegment>,
+    spare: Option<ShmSegment>,
+    holds: Option<Rect>,
+}
+
+pub struct RootRead<'a> {
+    pixels: &'a [u8],
+    rect: Rect,
+    layout: PixelLayout,
+    pub changed: bool,
+}
+
+impl RootRead<'_> {
+    pub fn into_frame(self, mut buffer: Vec<u8>) -> Result<NativeFrame, String> {
+        let Rect { width, height, .. } = self.rect;
+        if !is_bgrx32(self.layout) {
+            return decode_zpixmap(self.pixels, width, height, self.layout)
+                .map(NativeFrame::from_rgba);
+        }
+        let total = width as usize * height as usize * 4;
+        buffer.clear();
+        buffer.extend_from_slice(&self.pixels[..total]);
+        NativeFrame::from_raw(width, height, ColorOrder::Bgra, buffer)
+            .ok_or_else(|| "could not build a BGRA frame from X11 SHM pixels".to_owned())
+    }
 }
 
 impl X11ShmCapturer {
@@ -533,6 +557,8 @@ impl X11ShmCapturer {
             screen_num,
             shm_version: (version.major_version, version.minor_version),
             segment: None,
+            spare: None,
+            holds: None,
         })
     }
 
@@ -596,20 +622,28 @@ impl X11ShmCapturer {
             .map_err(ShmError::into_message)
     }
 
-    pub fn capture_root_rect_native(&mut self, rect: Rect) -> Result<NativeFrame, String> {
+    pub fn read_root_rect(&mut self, rect: Rect) -> Result<RootRead<'_>, String> {
+        let held = self.holds.take();
+        std::mem::swap(&mut self.segment, &mut self.spare);
         let (layout, written) = self.shm_get_image(rect).map_err(ShmError::into_message)?;
+        self.holds = Some(rect);
         let pixels = &self.segment_bytes().map_err(ShmError::into_message)?[..written];
-        if is_bgrx32(layout) {
-            let total = rect.width as usize * rect.height as usize * 4;
-            return NativeFrame::from_raw(
-                rect.width,
-                rect.height,
-                ColorOrder::Bgra,
-                pixels[..total].to_vec(),
-            )
-            .ok_or_else(|| "could not build a BGRA frame from X11 SHM pixels".to_owned());
-        }
-        decode_zpixmap(pixels, rect.width, rect.height, layout).map(NativeFrame::from_rgba)
+        let before = self
+            .spare
+            .as_ref()
+            .filter(|_| held == Some(rect))
+            .and_then(|spare| spare.as_slice().get(..written));
+        Ok(RootRead {
+            changed: before != Some(pixels),
+            pixels,
+            rect,
+            layout,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn capture_root_rect_native(&mut self, rect: Rect) -> Result<NativeFrame, String> {
+        self.read_root_rect(rect)?.into_frame(Vec::new())
     }
 
     fn capture_root_rect_inner(&mut self, rect: Rect) -> Result<RgbaImage, ShmError> {
@@ -631,6 +665,7 @@ impl X11ShmCapturer {
     }
 
     fn shm_get_image(&mut self, rect: Rect) -> Result<(PixelLayout, usize), ShmError> {
+        self.holds = None;
         let x = i16::try_from(rect.x)
             .map_err(|_| ShmError::Transient("capture x exceeds X11 i16 range".to_owned()))?;
         let y = i16::try_from(rect.y)
@@ -858,6 +893,8 @@ impl X11ShmCapturer {
 
 impl Drop for X11ShmCapturer {
     fn drop(&mut self) {
+        self.detach_current();
+        self.segment = self.spare.take();
         self.detach_current();
     }
 }
@@ -1348,6 +1385,15 @@ mod tests {
             grown_seg_id
         );
         assert_eq!(small_again.as_raw(), small_img.as_raw());
+
+        assert!(capturer.read_root_rect(small).expect("read small").changed);
+        assert!(!capturer.read_root_rect(small).expect("read again").changed);
+        paint(&capturer.conn, capturer.root, 0x0000_ff00, 60, 60, 1, 1);
+        assert!(capturer.read_root_rect(small).expect("read paint").changed);
+        assert!(!capturer.read_root_rect(small).expect("read still").changed);
+        paint(&capturer.conn, capturer.root, 0x00e0_2030, 60, 60, 1, 1);
+        capturer.capture_root_rect(small).expect("read in between");
+        assert!(capturer.read_root_rect(small).expect("read after").changed);
 
         let out_of_bounds = Rect {
             x: root_size.0 as i32 - 10,

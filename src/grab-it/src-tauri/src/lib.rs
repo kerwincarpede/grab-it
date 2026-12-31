@@ -40,6 +40,7 @@ mod panel;
 mod permissions;
 mod pin;
 mod pixel_format;
+mod pixel_rows;
 mod pointer;
 #[cfg(target_os = "linux")]
 mod portal;

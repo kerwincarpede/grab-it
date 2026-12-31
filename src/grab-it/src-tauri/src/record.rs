@@ -1356,6 +1356,7 @@ fn record_mp4(
             }) if next.dimensions() == grabbed_size => {
                 had_overlay = overlays.apply_native(&mut next, new_ptr, Instant::now());
                 converter.convert(&next, &mut encoded_frame);
+                source.recycle(next);
                 pointer = new_ptr;
                 last_generation = generation;
             }
