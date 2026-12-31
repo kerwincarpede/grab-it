@@ -685,6 +685,7 @@ fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
     };
     let mut width = 0;
     let mut held = 0;
+    let mut thumb_moved = false;
     for x in (w.saturating_sub(BAR_WIDEST.min(w / 4))..w).rev() {
         let (stayed, moved) = (differs(x, 0), differs(x, m.offset));
         if stayed > moved || stayed * 2 > (to - from.min(to)) as usize {
@@ -693,9 +694,10 @@ fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
         if moved > stayed {
             held += 1;
             width = w - x;
+            thumb_moved |= stayed > 0;
         }
     }
-    if held < BAR_NARROWEST {
+    if held < BAR_NARROWEST || !thumb_moved {
         return None;
     }
     let track = (w - width..w)
@@ -1348,6 +1350,24 @@ pub(crate) mod tests {
                 Rgba([240, 240, 245, 255]),
                 "row {y}"
             );
+        }
+    }
+    #[test]
+    fn a_fixed_sidebar_on_the_right_is_not_taken_for_a_scrollbar() {
+        let mirrored = |offset: u32| imageops::flip_horizontal(&docs(offset));
+        let mut s = Stitcher::new(mirrored(0));
+        for step in 1..=3 {
+            assert!(s.push(mirrored(step * 40)));
+        }
+        let w = s.image.width();
+        for y in 120..s.image.height() {
+            for x in 0..20 {
+                assert_eq!(
+                    *s.image.get_pixel(w - 1 - x, y),
+                    Rgba([240, 240, 245, 255]),
+                    "row {y}, {x} from the right"
+                );
+            }
         }
     }
     fn margin(v: u32, x: u32) -> Rgba<u8> {
