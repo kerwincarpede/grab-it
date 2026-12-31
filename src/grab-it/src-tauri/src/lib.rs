@@ -442,6 +442,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             hub::hub_activity,
             save_dialog::choose_export_file,
             quick::quick_info,
+            quick::quick_hovered,
             quick::quick_action,
             quick::quick_drag,
             windows::window_position_ignored,

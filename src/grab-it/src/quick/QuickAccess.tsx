@@ -14,6 +14,7 @@ import {
   quickAction,
   quickInfo,
   quickDrag,
+  quickHovered,
   quickThumbnail,
   type QuickAction,
   type QuickItem,
@@ -148,7 +149,6 @@ function QuickAccess() {
   const pendingDrag = useRef<{ x: number; y: number; pointer: number; target: QuickShown } | null>(null);
   const suppressClick = useRef<number | null>(null);
   const [shown, setShown] = useState(0);
-  const card = useRef<HTMLElement>(null);
   const swapping = useRef(false);
   const settling = useRef<number | undefined>(undefined);
   const busy = useRef(false);
@@ -158,12 +158,12 @@ function QuickAccess() {
 
   const show = useCallback((next: QuickShown | null) => {
     busy.current = false;
-    window.clearTimeout(settling.current);
-    settling.current = swapping.current
-      ? window.setTimeout(() => {
-          settling.current = undefined;
-        }, SECOND_CLICK_MS)
-      : undefined;
+    if (swapping.current) {
+      window.clearTimeout(settling.current);
+      settling.current = window.setTimeout(() => {
+        settling.current = undefined;
+      }, SECOND_CLICK_MS);
+    }
     swapping.current = false;
     pendingDrag.current = null;
     suppressClick.current = null;
@@ -287,12 +287,21 @@ function QuickAccess() {
 
   useEffect(() => {
     if (!hovered) return;
+    let stopped = false;
     const check = () => {
-      if (!card.current?.matches(":hover")) setHovered(false);
+      quickHovered()
+        .then((over) => {
+          if (!stopped && !over) setHovered(false);
+        })
+        .catch(() => {
+        });
     };
     check();
     const timer = window.setInterval(check, HOVER_CHECK_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
   }, [hovered, shown]);
 
   const lifetime = item ? dismissAfter(item, current?.seconds ?? 8) : null;
@@ -315,7 +324,7 @@ function QuickAccess() {
       style={{ animationDuration: `${lifetime}ms`, animationPlayState: paused ? "paused" : "running" }}
     />
   );
-  const hover = { ref: card, onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) };
+  const hover = { onMouseMove: () => setHovered(true), onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) };
 
   if (!item) {
     return (

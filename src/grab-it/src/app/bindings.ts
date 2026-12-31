@@ -48,6 +48,7 @@ export const commands = {
 	hubActivity: (options?: InvokeOptions) => __TAURI_INVOKE<HubActivity>("hub_activity", undefined, options),
 	chooseExportFile: (options: SaveDialog_Deserialize, _options?: InvokeOptions) => __TAURI_INVOKE<string | null>("choose_export_file", { options }, _options),
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
+	quickHovered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("quick_hovered", undefined, options),
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
 	windowPositionIgnored: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("window_position_ignored", undefined, options),
@@ -1350,6 +1351,7 @@ export type MockCommandHandlers = {
     hubActivity: () => HubActivity | Promise<HubActivity>,
     chooseExportFile: (args: { options: SaveDialog_Deserialize }) => string | null | Promise<string | null>,
     quickInfo: () => Shown_Serialize | null | Promise<Shown_Serialize | null>,
+    quickHovered: () => boolean | Promise<boolean>,
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
     windowPositionIgnored: () => boolean | Promise<boolean>,
@@ -1552,6 +1554,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "hub_activity": return mockCommandHandler(mockHandlers.hubActivity, "hub_activity", args);
             case "choose_export_file": return mockCommandHandler(mockHandlers.chooseExportFile, "choose_export_file", args);
             case "quick_info": return mockCommandHandler(mockHandlers.quickInfo, "quick_info", args);
+            case "quick_hovered": return mockCommandHandler(mockHandlers.quickHovered, "quick_hovered", args);
             case "quick_action": return mockCommandHandler(mockHandlers.quickAction, "quick_action", args);
             case "quick_drag": return mockCommandHandler(mockHandlers.quickDrag, "quick_drag", args);
             case "window_position_ignored": return mockCommandHandler(mockHandlers.windowPositionIgnored, "window_position_ignored", args);
