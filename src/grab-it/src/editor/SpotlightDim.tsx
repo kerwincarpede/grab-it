@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { Shape as KonvaShape } from "react-konva";
 import { SPOTLIGHT_DIM, type Rect as Box } from "./model";
 
-export default function SpotlightDim({ dim }: { dim: Box[] }) {
+function SpotlightDim({ dim }: { dim: Box[] }) {
   if (dim.length === 0) return null;
   return (
     <KonvaShape
@@ -16,3 +17,5 @@ export default function SpotlightDim({ dim }: { dim: Box[] }) {
     />
   );
 }
+
+export default memo(SpotlightDim);

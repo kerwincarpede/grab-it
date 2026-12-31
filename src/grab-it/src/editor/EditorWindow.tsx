@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type Konva from "konva";
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect as KonvaRect, Stage, Transformer } from "react-konva";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -384,7 +384,7 @@ function usePointerImage(src: string | null) {
 
 const LOOK_LABELS: Record<PointerLook, string> = { arrow: "Arrow", hand: "Hand", text: "Text" };
 
-function PaintNode({
+const PaintNode = memo(function PaintNode({
   layer,
   bounds,
   blurred,
@@ -432,7 +432,7 @@ function PaintNode({
         />
       ) : null;
   }
-}
+});
 
 function useSize(ref: RefObject<HTMLDivElement | null>) {
   const [size, setSize] = useState({ width: 800, height: 600 });
@@ -481,6 +481,7 @@ const LINE_HANDLE = "line-handle";
 const LINE_HANDLE_RADIUS = 6;
 const HANDLE_COLOR = "rgb(0, 161, 255)";
 const OUTLINE_GAP = 3;
+const NO_SNAPS: number[] = [];
 
 function LineHandles({
   shape,
@@ -759,6 +760,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const layout = backdropLayout(area, backdrop, captureScale, borders);
     return { area, bounds: { x: area.x - layout.x, y: area.y - layout.y, width: layout.width, height: layout.height }, layout };
   }, [imageSize, canvas, backdrop, tool, doc.crop, captureScale, rotation, flipX, flipY, borders]);
+  const clipToArea = useMemo(() => {
+    if (!frame) return undefined;
+    const { area, layout } = frame;
+    return (ctx: Konva.Context) => roundedRectPath(ctx, area, layout?.radius ?? 0);
+  }, [frame]);
+  const paint = useMemo(() => (frame?.layout && backdrop ? backdropPaint(backdrop, frame.layout) : []), [frame, backdrop]);
   const shownCapture = useMemo(() => {
     if (!image || !imageSize || backdrop?.fill !== BACKDROP_FILLS.blur) return image;
     const o = { rotation, flipX, flipY };
@@ -2056,7 +2063,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const hitBand = hitBandAt(currentView.scale);
   const framed = frame?.layout ? { area: frame.area, bounds: frame.bounds, layout: frame.layout } : null;
   const output = outputBase ? scaledSize(outputBase, outputScale) : null;
-  const paint = framed && backdrop ? backdropPaint(backdrop, framed.layout) : [];
 
   const boxOptions = optionsFor === "rect" || optionsFor === "ellipse";
   const fillOn = lead?.type === "rect" || lead?.type === "ellipse" ? Boolean(lead.fill) : Boolean(style.fill);
@@ -2103,8 +2109,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const { slot, content: slotContent, fold } = useFold(
     [window.innerWidth, optionsFor, favorites?.length ?? 0, Boolean(doc.crop), tool === "arrow", shownBlur].join("|"),
   );
-  const clip = frame ? { area: frame.area, radius: frame.layout?.radius ?? 0 } : null;
-  const clipToArea = clip ? (ctx: Konva.Context) => roundedRectPath(ctx, clip.area, clip.radius) : undefined;
 
   const extras = (
     <>
@@ -2809,7 +2813,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                 <Transformer
                   ref={transformerRef}
                   rotateEnabled={selected?.type === "stamp"}
-                  rotationSnaps={selected?.type === "stamp" && shiftHeld ? ROTATION_SNAPS : []}
+                  rotationSnaps={selected?.type === "stamp" && shiftHeld ? ROTATION_SNAPS : NO_SNAPS}
                   rotationSnapTolerance={7.5}
                   shiftBehavior={selected?.type === "stamp" ? "none" : selected?.type === "image" ? "inverted" : "default"}
                   ignoreStroke
