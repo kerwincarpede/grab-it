@@ -25,7 +25,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | `edits.ts` | Reading and writing the edits sidecar |
 | `clips.ts` | The sequence of clips and gaps, and conversion between sequence and recording time |
 | `tracks.ts` | Tracks, links, ripple edits, snapping and the flattened picture |
-| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts`, `volume.ts`, `film.ts`, `ruler.ts`, `clipDrag.ts` | The logic of each feature, without React |
+| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts`, `volume.ts`, `film.ts`, `ruler.ts`, `clipDrag.ts`, `openOrder.ts` | The logic of each feature, without React |
 | `Timeline.tsx` | The scroller, the ruler, the playhead and the timeline's zoom |
 | `TimelineRow.tsx`, `TrackRows.tsx`, `TrackRow.tsx`, `TrackHead.tsx`, `ClipTrack.tsx`, `TrimStrip.tsx`, `ZoomTrack.tsx`, `CaptionTrack.tsx`, `WaveformLanes.tsx` | The rows the timeline scrolls, each a name on the left and a lane |
 | `SidePanel.tsx`, `SuggestEditsPanel.tsx`, `RecordingPicker.tsx` | The panels docked beside the preview |
@@ -48,6 +48,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 - WebKitGTK's player loads only `http`, `https` and `blob:` URLs. On Linux (`playsFromBlob`) the page therefore fetches the whole file a range at a time (`fetchRecording`) and plays a blob. This needs the scheme's CORS preflight and its exposed `Content-Range` header.
 - On macOS `lib.rs` replies on the main thread. WebKit raises an exception that quits the app when a reply made on another thread reaches a request the player has cancelled, which it often does on play and seek.
 - The preview keeps one `RecordingVideo` for each recording and leaves it mounted, paused and hidden while another is on show. WebKitGTK does not reliably show a recording again in a new element or from a new URL. For the same reason the players are rendered in sorted order, because moving a playing element in the DOM can reset its pipeline, and `.recording-video[hidden]` uses `visibility` rather than `display: none`.
+- The players open one at a time, the one on show first and the separate sound last (`openOrder.ts`). Several GStreamer pipelines starting together can deadlock WebKitGTK's page.
 
 ## Edits sidecar
 
@@ -138,16 +139,16 @@ Rules for changing it:
 - When the sound differs from the default arrangement (`needsTracks`), the videos are muted and `TrackAudio` plays each audio clip in its own element. It nudges the playback rate for a drift under 0.15 s and seeks beyond that. On Linux clips of one recording share one blob.
 
 - A clip's level is its own volume times its track's (`gainOf`), linear and at most 1. The preview sets it on the clip's `<audio>` element and the export passes it to ffmpeg as `gain`, so both sound the same. Louder than recorded is not offered, because an `<audio>` element cannot play it.
-- `TrackAudio` opens a clip's sound five seconds before the playhead reaches it, then keeps it. Opening every clip's sound with the editor started one GStreamer pipeline a clip at once on Linux, which was slow and could hang the window.
+- `TrackAudio` opens a clip's sound five seconds before the playhead reaches it, then keeps it. A long sequence would otherwise start a player for every clip as the editor opens.
 
 ## Timeline rows
 
 - Every row is a `TimelineRow`: a head `HEAD_WIDTH` wide that stays on the left, and a lane inset by `SIDE_PAD` on both sides. The scroller moves both ways, with the ruler held at the top. Nothing else may set a lane's inset, or its times stop lining up with the ruler's.
 - The editor renders on every frame while playing. The rows are therefore memoised, take their handlers from `rows` in `RecordingEditor.tsx` (`useStable` gives each one identity), and never receive the playhead. Only the playhead's own elements move, by `transform`. Pass a row a new object or function each render and it draws on every frame again.
 - Video 1 shows a `TrimStrip` for one clip of the opened recording and a `ClipTrack` for anything else.
-- `recording_filmstrip` returns a tile count and one JPEG strip: a tile for every 3 s, at most 24, each taken from the keyframe nearest its moment. Strips are made one at a time and cached in `filmstrips/` like the waveforms. `filmTiles` draws only the tiles in view.
+- `recording_filmstrip` returns a tile count and one JPEG strip: a tile for every 3 s, at most 24, each taken from the keyframe before its moment. The filter resets that frame's time (`setpts`), because ffmpeg otherwise drops a frame from before the seek point. Strips are made one at a time and cached in `filmstrips/` like the waveforms. `filmTiles` draws only the tiles in view.
 - The ruler counts from the start of the kept part, as the time beside the play button does.
-- A dragged track clip is drawn over the track under the pointer (`laneAt`). `placeOn` decides whether it could land there, and decides again when it is let go.
+- A dragged track clip is drawn over the track under the pointer (`laneAt`). `moveInTime` decides whether it could land there, and decides again when it is let go.
 
 ## Panels and keys
 
