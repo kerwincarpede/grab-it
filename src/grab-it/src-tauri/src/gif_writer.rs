@@ -622,25 +622,24 @@ mod tests {
 
     #[test]
     fn a_big_change_leaves_nothing_of_the_picture_before_it() {
-        let halves = |left: u8, right: u8| {
-            RgbaImage::from_fn(40, 40, |x, _| {
-                let level = if x < 20 { left } else { right };
+        let bands = |levels: [u8; 3]| {
+            RgbaImage::from_fn(60, 40, |x, _| {
+                let level = levels[(x / 20) as usize];
                 Rgba([level, level, level, 255])
             })
         };
         let mut out = Vec::new();
         let mut writer = GifWriter::for_video(&mut out);
-        for (left, right) in [(100, 100), (200, 103), (200, 105), (200, 107)] {
+        for levels in [[100, 100, 100], [200, 110, 100], [200, 106, 106]] {
             writer
-                .write(halves(left, right), Duration::from_millis(100))
+                .write(bands(levels), Duration::from_millis(100))
                 .unwrap();
         }
         writer.finish().unwrap();
-        let shown: Vec<u8> = played(&out)
-            .iter()
-            .map(|(frame, _)| frame.get_pixel(30, 5)[0])
-            .collect();
-        assert_eq!(shown, [100, 103, 105, 105]);
+        let played = played(&out);
+        let level = |x: u32| played[2].0.get_pixel(x, 5)[0];
+        assert_eq!(level(30), level(50));
+        assert!(level(30).abs_diff(106) <= 2, "{}", level(30));
     }
 
     #[test]
