@@ -41,7 +41,7 @@ It is in the app data directory:
 Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `SettingsOnDisk`. The last one lists every field, so a setting left out there works until the next restart. Then add the setter and command, run `npm run bindings`, and update `settings/api.ts`. The compatibility rules are in [saved-data.md](../standards/saved-data.md).
 
 - `set_preferences` takes `ai`, `regionToolbar` and `toolbarTick` as optional and keeps the current value when one is absent. A page that does not know a field therefore cannot reset it. `notice_pending` is the backend's: a page cannot set it.
-- `set_editor_preferences` never changes the automatic backdrop, the pointer switch, the backdrop presets or the favourite colours. Each has its own command, because several editors save at the same time.
+- `set_editor_preferences` never changes the automatic backdrop, the pointer switch, the backdrop presets, the favourite colours or the editor's window size. Each has its own command, because several editors save at the same time.
 
 ### Values with a story
 

@@ -441,6 +441,7 @@ export type EditorPreferences_Deserialize = {
 	showPointer?: boolean | null,
 	backdropPresets?: BackdropPreset[],
 	favoriteColors?: string[],
+	windowSize?: [number, number] | null,
 };
 
 export type EditorPreferences_Serialize = {
@@ -458,6 +459,7 @@ export type EditorPreferences_Serialize = {
 	showPointer?: boolean,
 	backdropPresets?: BackdropPreset[],
 	favoriteColors?: string[],
+	windowSize?: [number, number],
 };
 
 export type EditorStepped = "moved" | "focused" | "stayed";

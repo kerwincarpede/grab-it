@@ -272,6 +272,8 @@ pub struct EditorPreferences {
     pub backdrop_presets: Vec<BackdropPreset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorite_colors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<(u32, u32)>,
 }
 
 pub const MAX_BACKDROP_PRESETS: usize = 24;
@@ -381,6 +383,9 @@ impl EditorPreferences {
                     keep_favorite_colors(colors.iter().filter_map(serde_json::Value::as_str))
                 })
                 .unwrap_or_default(),
+            window_size: value
+                .get("windowSize")
+                .and_then(|size| serde_json::from_value(size.clone()).ok()),
         }
     }
 }
@@ -1466,6 +1471,7 @@ impl SettingsStore {
                 show_pointer: self.current.editor.show_pointer,
                 backdrop_presets: self.current.editor.backdrop_presets.clone(),
                 favorite_colors: self.current.editor.favorite_colors.clone(),
+                window_size: self.current.editor.window_size,
                 ..editor
             },
             ..self.current.clone()
@@ -1473,6 +1479,22 @@ impl SettingsStore {
         save(&self.path, &next)?;
         self.current = next;
         Ok(self.current.editor.clone())
+    }
+
+    pub fn set_editor_window_size(&mut self, size: (u32, u32)) -> Result<(), SettingsError> {
+        if self.current.editor.window_size == Some(size) {
+            return Ok(());
+        }
+        let next = Settings {
+            editor: EditorPreferences {
+                window_size: Some(size),
+                ..self.current.editor.clone()
+            },
+            ..self.current.clone()
+        };
+        save(&self.path, &next)?;
+        self.current = next;
+        Ok(())
     }
 
     pub fn set_backdrop_presets(
@@ -3637,6 +3659,7 @@ mod tests {
             show_pointer: None,
             backdrop_presets: Vec::new(),
             favorite_colors: Vec::new(),
+            window_size: None,
         }
     }
 
@@ -3776,6 +3799,29 @@ mod tests {
         let loaded = load(&path, defaults(&dir)).unwrap();
         assert_eq!(loaded.editor.backdrop, None);
         assert_eq!(loaded.editor.auto_backdrop, Some(true));
+    }
+
+    #[test]
+    fn the_editor_size_is_remembered_and_kept_by_the_editor() {
+        let dir = TempDir::new().unwrap();
+        let path = settings_path(&dir);
+        let mut store = open_store(path.clone(), defaults(&dir));
+        assert_eq!(store.get().editor.window_size, None);
+
+        store.set_editor_window_size((1400, 900)).unwrap();
+        store.set_editor_window_size((1400, 900)).unwrap();
+        let saved = store.set_editor_preferences(editor_preferences()).unwrap();
+        assert_eq!(saved.window_size, Some((1400, 900)));
+        let loaded = load(&path, defaults(&dir)).unwrap();
+        assert_eq!(loaded.editor.window_size, Some((1400, 900)));
+
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        json["editor"]["windowSize"] = "wide".into();
+        fs::write(&path, json.to_string()).unwrap();
+        let loaded = load(&path, defaults(&dir)).unwrap();
+        assert_eq!(loaded.editor.window_size, None);
+        assert_eq!(loaded.editor.color, editor_preferences().color);
     }
 
     #[test]
