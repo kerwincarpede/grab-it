@@ -21,10 +21,10 @@ describe("ExportButton", () => {
     expect(onExport).toHaveBeenCalledWith(choices[0]);
   });
 
-  it("offers smaller sizes and a GIF, and closes once one is chosen", () => {
+  it("offers smaller sizes and two GIFs, and closes once one is chosen", () => {
     const onExport = show();
     openMenu();
-    expect(items().map((item) => item.textContent)).toEqual(["MP41920×1080", "MP41280×720", "MP4720×406", "GIF1280×720"]);
+    expect(items().map((item) => item.textContent)).toEqual(["MP41920×1080", "MP41280×720", "MP4720×406", "GIF1280×720", "GIF640×360"]);
     fireEvent.click(items()[3]);
     expect(onExport).toHaveBeenCalledWith(choices[3]);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();

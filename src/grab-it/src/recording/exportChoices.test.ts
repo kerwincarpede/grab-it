@@ -4,8 +4,8 @@ import { exportChoices, fitsGif } from "./exportChoices";
 describe("exportChoices", () => {
   const sizes = (width: number, height: number) => exportChoices({ width, height }, null).map((choice) => `${choice.format} ${choice.width}×${choice.height}`);
 
-  it("offers the full size first, two smaller ones, and a GIF", () => {
-    expect(sizes(1920, 1080)).toEqual(["mp4 1920×1080", "mp4 1280×720", "mp4 720×406", "gif 1280×720"]);
+  it("offers the full size first, two smaller ones, and two GIFs", () => {
+    expect(sizes(1920, 1080)).toEqual(["mp4 1920×1080", "mp4 1280×720", "mp4 720×406", "gif 1280×720", "gif 640×360"]);
   });
 
   it("leaves out sizes a small recording does not reach", () => {

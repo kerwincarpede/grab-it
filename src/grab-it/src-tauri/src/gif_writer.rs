@@ -14,6 +14,9 @@ const FAR_OFF: u32 = 400;
 const FEW_FAR_OFF: f64 = 0.002;
 const SHORTEST_DELAY: u64 = 2;
 const VIDEO_NOISE: u32 = 48;
+const FINE_NOISE: u32 = 12;
+const MOVING_PART: usize = 4;
+const SETTLED_PART: usize = 100;
 
 type Rgb = [u8; 3];
 
@@ -238,6 +241,7 @@ struct Canvas<W: Write> {
     shared: Palette,
     own: Option<Palette>,
     noise: u32,
+    unsettled: bool,
 }
 
 pub struct GifWriter<W: Write> {
@@ -335,7 +339,30 @@ impl<W: Write> Canvas<W> {
             shared,
             own: None,
             noise,
+            unsettled: false,
         })
+    }
+
+    fn changed_in(&mut self, image: &RgbaImage, width: usize) -> Vec<usize> {
+        let changed = changed_pixels(self.source.as_raw(), image.as_raw(), width, self.noise);
+        if self.noise <= FINE_NOISE {
+            return changed;
+        }
+        let pixels = self.shown.len();
+        if changed.len() > pixels / MOVING_PART {
+            self.unsettled = true;
+            return (0..pixels).collect();
+        }
+        if !self.unsettled {
+            return changed;
+        }
+        let finer = changed_pixels(self.source.as_raw(), image.as_raw(), width, FINE_NOISE);
+        self.unsettled = finer.len() > pixels / SETTLED_PART;
+        if self.unsettled {
+            finer
+        } else {
+            (0..pixels).collect()
+        }
     }
 
     fn change_to(&mut self, image: RgbaImage, delay: u16) -> Result<(), String> {
@@ -343,7 +370,7 @@ impl<W: Write> Canvas<W> {
             return Err("the recorded area changed size".to_owned());
         }
         let width = image.width() as usize;
-        let changed = changed_pixels(self.source.as_raw(), image.as_raw(), width, self.noise);
+        let changed = self.changed_in(&image, width);
         let colours: Vec<Rgb> = changed
             .iter()
             .map(|&at| colour_at(image.as_raw(), at))
@@ -591,6 +618,29 @@ mod tests {
                 .iter()
                 .all(|frame| (frame.width, frame.height) == (1, 1))
         );
+    }
+
+    #[test]
+    fn a_big_change_leaves_nothing_of_the_picture_before_it() {
+        let halves = |left: u8, right: u8| {
+            RgbaImage::from_fn(40, 40, |x, _| {
+                let level = if x < 20 { left } else { right };
+                Rgba([level, level, level, 255])
+            })
+        };
+        let mut out = Vec::new();
+        let mut writer = GifWriter::for_video(&mut out);
+        for (left, right) in [(100, 100), (200, 103), (200, 105), (200, 107)] {
+            writer
+                .write(halves(left, right), Duration::from_millis(100))
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let shown: Vec<u8> = played(&out)
+            .iter()
+            .map(|(frame, _)| frame.get_pixel(30, 5)[0])
+            .collect();
+        assert_eq!(shown, [100, 103, 105, 105]);
     }
 
     #[test]
