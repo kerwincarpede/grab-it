@@ -36,9 +36,11 @@ use crate::{
 };
 
 pub const VIDEO_SCHEME: &str = "grab-it-video";
-pub const EDITS_VERSION: u64 = TRACKS_VERSION;
+pub const EDITS_VERSION: u64 = VOLUME_VERSION;
 pub const CAPTIONS_VERSION: u64 = 5;
 pub const TRACKS_VERSION: u64 = 6;
+pub const VOLUME_VERSION: u64 = 7;
+const FULL_VOLUME: f64 = 100.0;
 pub const EDITS_SUFFIX: &str = ".edits.json";
 pub const EXPORT_PLAN_HEADER: &str = "x-recording-export";
 pub const EXPORT_PROGRESS_EVENT: &str = "recording-export-progress";
@@ -115,6 +117,11 @@ impl RecordingEditorState {
             .get(label)
             .cloned()
             .ok_or_else(|| "this window is not an editor".to_owned())
+    }
+
+    pub(crate) fn joinable(&self, label: &str) -> Result<impl Fn(&Path) -> Option<String>, String> {
+        let root = self.recording_for(label)?.recordings_folder;
+        Ok(move |path: &Path| recording_reference(&root, path).map(|found| found.source))
     }
 
     pub(crate) fn source_for(&self, label: &str, source: &str) -> Result<PathBuf, String> {
@@ -232,6 +239,9 @@ pub fn validate_edits(value: &Value) -> Result<(), String> {
     validate_captions(value.get("captions"), version)?;
     match value.get("tracks") {
         None | Some(Value::Null) => {}
+        Some(Value::Array(tracks)) if version >= VOLUME_VERSION => {
+            tracks.iter().try_for_each(validate_track_sound)?;
+        }
         Some(Value::Array(_)) if version >= TRACKS_VERSION => {}
         Some(Value::Array(_)) => {
             return Err(format!("tracks need edits version {TRACKS_VERSION}"));
@@ -247,6 +257,32 @@ pub fn validate_edits(value: &Value) -> Result<(), String> {
                 _ => Err("the trim needs a startMs before its endMs".to_owned()),
             }
         }
+    }
+}
+
+fn validate_track_sound(track: &Value) -> Result<(), String> {
+    validate_sound(track)?;
+    ["clips", "hidden"]
+        .into_iter()
+        .filter_map(|key| track.get(key).and_then(Value::as_array))
+        .flatten()
+        .try_for_each(validate_sound)
+}
+
+fn validate_sound(value: &Value) -> Result<(), String> {
+    if !matches!(value.get("muted"), None | Some(Value::Bool(_))) {
+        return Err("muted must be true or false".to_owned());
+    }
+    match value.get("volume") {
+        None => Ok(()),
+        Some(volume)
+            if volume
+                .as_f64()
+                .is_some_and(|percent| (0.0..=FULL_VOLUME).contains(&percent)) =>
+        {
+            Ok(())
+        }
+        Some(_) => Err("a volume must be from 0 to 100".to_owned()),
     }
 }
 
@@ -1123,13 +1159,19 @@ fn frame_ms(index: u64, fps: u32) -> u64 {
     index * 1000 / u64::from(fps.max(1))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportAudio {
     pub source: String,
     pub start_ms: u64,
     pub end_ms: u64,
     pub at_ms: u64,
+    #[serde(default = "full_gain")]
+    pub gain: f32,
+}
+
+fn full_gain() -> f32 {
+    1.0
 }
 
 impl ExportPlan {
@@ -1168,6 +1210,14 @@ impl ExportPlan {
             .any(|clip| clip.end_ms <= clip.start_ms)
         {
             return Err("an audio clip has an empty or backwards time range".to_owned());
+        }
+        if self
+            .audio
+            .iter()
+            .flatten()
+            .any(|clip| !(0.0..=1.0).contains(&clip.gain))
+        {
+            return Err("an audio clip's volume must be from 0 to 1".to_owned());
         }
         Ok(())
     }
@@ -1253,6 +1303,7 @@ pub enum SoundFrom<'a> {
 pub struct ClipSound<'a> {
     pub start_ms: u64,
     pub end_ms: u64,
+    pub gain: f32,
     pub from: SoundFrom<'a>,
 }
 
@@ -1262,11 +1313,13 @@ impl<'a> ClipSound<'a> {
             ExportEntry::Clip(clip) => Self {
                 start_ms: clip.start_ms,
                 end_ms: clip.end_ms,
+                gain: 1.0,
                 from,
             },
             ExportEntry::Gap(gap) => Self {
                 start_ms: 0,
                 end_ms: gap.gap_ms,
+                gain: 1.0,
                 from: SoundFrom::Silence,
             },
         }
@@ -1344,8 +1397,13 @@ pub fn push_clip_sound(
                 }
                 _ => trim(0),
             };
+            let volume = if clip.gain == 1.0 {
+                String::new()
+            } else {
+                format!("volume={},", clip.gain)
+            };
             filters.push(format!(
-                "{sound}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
+                "{sound}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,{volume}\
                  apad,atrim=duration={}[a{index}]",
                 seconds(clip.duration_ms())
             ));
@@ -1385,6 +1443,7 @@ pub fn clip_sound_args(clip: &ClipSound<'_>) -> Option<Vec<OsString>> {
     let after_seek = ClipSound {
         start_ms: clip.start_ms - seek_ms,
         end_ms: clip.end_ms - seek_ms,
+        gain: clip.gain,
         from: clip.from,
     };
     push_clip_sound(&mut filters, &after_seek, Some(0), 0);
@@ -1919,6 +1978,7 @@ fn export_sound<'a>(
                 sound: ClipSound {
                     start_ms: clip.start_ms,
                     end_ms: clip.end_ms,
+                    gain: clip.gain,
                     from,
                 },
             })
@@ -2646,6 +2706,7 @@ mod tests {
         let sound = ClipSound {
             start_ms: 500,
             end_ms: 9500,
+            gain: 1.0,
             from: SoundFrom::Kept {
                 kept: &kept,
                 noise_model: None,
@@ -2676,7 +2737,57 @@ mod tests {
                 start_ms: 0,
                 end_ms: 1000,
                 at_ms: 500,
+                gain: 1.0,
             }])
+        );
+    }
+
+    #[test]
+    fn an_audio_clips_gain_must_be_from_nothing_to_full() {
+        for (gain, valid) in [
+            (0.0, true),
+            (0.36, true),
+            (1.0, true),
+            (-0.1, false),
+            (1.01, false),
+            (f32::NAN, false),
+        ] {
+            let mut plan = plan();
+            plan.audio = Some(vec![ExportAudio {
+                source: "a.mp4".to_owned(),
+                start_ms: 0,
+                end_ms: 500,
+                at_ms: 0,
+                gain,
+            }]);
+            assert_eq!(plan.check().is_ok(), valid, "{gain}");
+        }
+    }
+
+    #[test]
+    fn a_quieter_clip_is_scaled_after_its_sounds_are_mixed() {
+        let kept = KeptSound {
+            file: PathBuf::from("/rec/clip.sound.m4a"),
+            system: true,
+        };
+        let sound = ClipSound {
+            start_ms: 0,
+            end_ms: 1000,
+            gain: 0.25,
+            from: SoundFrom::Kept {
+                kept: &kept,
+                noise_model: None,
+            },
+        };
+        let mut filters = Vec::new();
+        push_clip_sound(&mut filters, &sound, Some(0), 0);
+        assert!(
+            filters[2].ends_with(
+                "aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.25,\
+                 apad,atrim=duration=1.000[a0]"
+            ),
+            "{}",
+            filters[2]
         );
     }
 
@@ -2689,6 +2800,7 @@ mod tests {
                 start_ms: 500,
                 end_ms,
                 at_ms: 0,
+                gain: 1.0,
             }]);
             assert_eq!(
                 plan.check(),
@@ -2706,6 +2818,7 @@ mod tests {
             start_ms: 0,
             end_ms: 1000,
             at_ms: end_ms,
+            gain: 1.0,
         };
         plan.audio = Some(vec![
             at_end.clone(),
@@ -3046,6 +3159,7 @@ mod tests {
                     sound: ClipSound {
                         start_ms: start_ms + 300,
                         end_ms: start_ms + 500,
+                        gain: 1.0,
                         from: SoundFrom::Video(&input),
                     },
                 }
@@ -3113,6 +3227,7 @@ mod tests {
             sound: ClipSound {
                 start_ms,
                 end_ms,
+                gain: 1.0,
                 from: SoundFrom::Video(&short),
             },
         };
@@ -3134,6 +3249,16 @@ mod tests {
         near(2100, 2900, 0.283);
         near(3100, 4900, 0.0);
         near(5100, 5900, 0.141);
+
+        let mut quieter = [placed(1000, 0, 2000), placed(3000, 0, 2000)];
+        quieter[0].sound.gain = 0.5;
+        quieter[1].sound.gain = 0.0;
+        add_sound(&ffmpeg, &silent, &quieter, 6000, &output, &cancelled).unwrap();
+        let samples = samples_of(&ffmpeg, &output);
+        for (from_ms, to_ms, wanted) in [(1100, 2900, 0.0707), (3100, 4900, 0.0)] {
+            let heard = loudness(&samples, from_ms, to_ms);
+            assert!((heard - wanted).abs() < 0.005, "{from_ms} ms: {heard}");
+        }
 
         fs::write(&short, b"not sound").unwrap();
         let broken = add_sound(&ffmpeg, &silent, &sounds, 6000, &output, &cancelled);
@@ -3442,6 +3567,7 @@ esac
                 start_ms: 0,
                 end_ms: 1000,
                 at_ms: 0,
+                gain: 1.0,
             }]),
             ..plan()
         };
@@ -3620,6 +3746,46 @@ esac
         assert!(validate_edits(&json!({ "version": TRACKS_VERSION, "tracks": {} })).is_err());
     }
 
+    #[test]
+    fn edits_hold_volumes_from_volume_version() {
+        let tracks = |version: u64, audio: Value| {
+            json!({ "version": version, "tracks": [
+                { "id": "audio-1", "name": "Audio 1", "kind": "audio", "clips": [audio] },
+            ] })
+        };
+        let clip = |key: &str, value: Value| {
+            let mut clip =
+                json!({ "id": "s1", "source": "a.mp4", "startMs": 0, "endMs": 4000, "atMs": 0 });
+            clip[key] = value;
+            clip
+        };
+        let track = |key: &str, value: Value| {
+            let mut edits = tracks(VOLUME_VERSION, clip("atMs", json!(0)));
+            edits["tracks"][0][key] = value;
+            edits
+        };
+        for (key, value, valid) in [
+            ("volume", json!(0), true),
+            ("volume", json!(62.5), true),
+            ("volume", json!(100), true),
+            ("volume", json!(101), false),
+            ("volume", json!(-1), false),
+            ("volume", json!("50"), false),
+            ("muted", json!(true), true),
+            ("muted", json!("yes"), false),
+        ] {
+            let on_clip = tracks(VOLUME_VERSION, clip(key, value.clone()));
+            assert_eq!(validate_edits(&on_clip).is_ok(), valid, "{key} {value}");
+            assert_eq!(
+                validate_edits(&track(key, value.clone())).is_ok(),
+                valid,
+                "track {key} {value}"
+            );
+        }
+        let unknown_before = tracks(TRACKS_VERSION, clip("volume", json!("loud")));
+        assert!(validate_edits(&unknown_before).is_ok());
+    }
+
     fn heard_at(path: &str, kept: Option<KeptSound>) -> ClipSource {
         ClipSource {
             path: PathBuf::from(path),
@@ -3637,6 +3803,7 @@ esac
             start_ms: 0,
             end_ms: 2000,
             at_ms,
+            gain: 0.5,
         };
         let plan = ExportPlan {
             remove_noise: true,

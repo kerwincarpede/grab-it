@@ -114,6 +114,7 @@ export const commands = {
 	recordingSaveEdits: (edits: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("recording_save_edits", { edits }, options),
 	recordingSource: (fileName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingClipSource_Serialize>("recording_source", { fileName }, options),
 	recordingPickSource: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingClipSource_Serialize>("recording_pick_source", { path }, options),
+	recordingChoices: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingChoice_Serialize[]>("recording_choices", undefined, options),
 	recordingSaveSubtitles: (path: string, cues: SubtitleCue[], options?: InvokeOptions) => __TAURI_INVOKE<null>("recording_save_subtitles", { path, cues }, options),
 	recordingPauses: (fileName: string, noiseDb: number, options?: InvokeOptions) => __TAURI_INVOKE<RecordingPauses_Serialize>("recording_pauses", { fileName, noiseDb }, options),
 	recordingTranscribeModel: (options?: InvokeOptions) => __TAURI_INVOKE<TranscribeModel>("recording_transcribe_model", undefined, options),
@@ -775,6 +776,34 @@ export type QuickItem_Serialize = { kind: "capture"; path: string; fileName: str
 
 export type RecordingAudio = "none" | "microphone" | "system" | "both";
 
+export type RecordingChoice = RecordingChoice_Serialize | RecordingChoice_Deserialize;
+
+export type RecordingChoice_Deserialize = {
+	id: number,
+	path: string,
+	source: string,
+	capturedAt: number,
+	durationMs?: number | null,
+	width: number,
+	height: number,
+	bytes?: number | null,
+	editedAt?: number | null,
+	thumbStale: boolean,
+};
+
+export type RecordingChoice_Serialize = {
+	id: number,
+	path: string,
+	source: string,
+	capturedAt: number,
+	durationMs: number | null,
+	width: number,
+	height: number,
+	bytes: number | null,
+	editedAt: number | null,
+	thumbStale: boolean,
+};
+
 export type RecordingClipSource = RecordingClipSource_Serialize | RecordingClipSource_Deserialize;
 
 export type RecordingClipSource_Deserialize = {
@@ -1386,6 +1415,7 @@ export type MockCommandHandlers = {
     recordingSaveEdits: (args: { edits: Value }) => null | Promise<null>,
     recordingSource: (args: { fileName: string }) => RecordingClipSource_Serialize | Promise<RecordingClipSource_Serialize>,
     recordingPickSource: (args: { path: string }) => RecordingClipSource_Serialize | Promise<RecordingClipSource_Serialize>,
+    recordingChoices: () => RecordingChoice_Serialize[] | Promise<RecordingChoice_Serialize[]>,
     recordingSaveSubtitles: (args: { path: string; cues: SubtitleCue[] }) => null | Promise<null>,
     recordingPauses: (args: { fileName: string; noiseDb: number }) => RecordingPauses_Serialize | Promise<RecordingPauses_Serialize>,
     recordingTranscribeModel: () => TranscribeModel | Promise<TranscribeModel>,
@@ -1587,6 +1617,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "recording_save_edits": return mockCommandHandler(mockHandlers.recordingSaveEdits, "recording_save_edits", args);
             case "recording_source": return mockCommandHandler(mockHandlers.recordingSource, "recording_source", args);
             case "recording_pick_source": return mockCommandHandler(mockHandlers.recordingPickSource, "recording_pick_source", args);
+            case "recording_choices": return mockCommandHandler(mockHandlers.recordingChoices, "recording_choices", args);
             case "recording_save_subtitles": return mockCommandHandler(mockHandlers.recordingSaveSubtitles, "recording_save_subtitles", args);
             case "recording_pauses": return mockCommandHandler(mockHandlers.recordingPauses, "recording_pauses", args);
             case "recording_transcribe_model": return mockCommandHandler(mockHandlers.recordingTranscribeModel, "recording_transcribe_model", args);

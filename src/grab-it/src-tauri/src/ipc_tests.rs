@@ -3009,6 +3009,57 @@ fn recording_waveform_refuses_unknown_sources_and_waits_for_ffmpeg() {
 }
 
 #[test]
+fn recording_filmstrip_refuses_unknown_sources_and_waits_for_ffmpeg() {
+    use crate::recording_editor::RecordingEditorState;
+    let h = Harness::new();
+    let recordings = h.default_save_folder().join(RECORDINGS_DIR);
+    let own = recordings.join("clip.mp4");
+    fs::create_dir_all(&recordings).unwrap();
+    fs::write(&own, b"video bytes").unwrap();
+    h.app
+        .state::<RecordingEditorState>()
+        .register(LABEL, &own, &recordings)
+        .unwrap();
+
+    assert!(
+        h.err("recording_filmstrip", json!({ "fileName": "../clip.mp4" }))
+            .contains("is not a recording")
+    );
+    assert!(
+        h.err("recording_filmstrip", json!({ "fileName": "clip.mp4" }))
+            .contains("ffmpeg is not ready yet")
+    );
+}
+
+#[test]
+fn recording_choices_lists_the_librarys_recordings_that_can_be_joined() {
+    use crate::recording_editor::RecordingEditorState;
+    let h = Harness::new();
+    let save_folder = h.default_save_folder();
+    let recordings = save_folder.join(RECORDINGS_DIR);
+    let own = recordings.join("2026-03").join("clip.mp4");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, b"video bytes").unwrap();
+    let elsewhere = save_folder.join("elsewhere.mp4");
+    fs::write(&elsewhere, b"video bytes").unwrap();
+    assert!(!h.err("recording_choices", json!({})).is_empty());
+
+    h.app
+        .state::<RecordingEditorState>()
+        .register(LABEL, &own, &recordings)
+        .unwrap();
+    assert_eq!(h.ok("recording_choices", json!({})), json!([]));
+    library::record_recording(h.app.handle(), &elsewhere, 4000);
+    library::record_recording(h.app.handle(), &own, 12_000);
+
+    let listed = h.ok("recording_choices", json!({}));
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["source"], "2026-03/clip.mp4");
+    assert_eq!(listed[0]["durationMs"], 12_000);
+}
+
+#[test]
 fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
     use crate::overlay::OverlayState;
     let h = Harness::new();

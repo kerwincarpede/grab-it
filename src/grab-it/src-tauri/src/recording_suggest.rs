@@ -306,6 +306,7 @@ pub async fn recording_audition(
         let clip = ClipSound {
             start_ms,
             end_ms,
+            gain: 1.0,
             from,
         };
         let output = audition_path();
@@ -485,6 +486,7 @@ size=N/A time=00:00:09.00
         let clip = ClipSound {
             start_ms: 1_000,
             end_ms: 3_500,
+            gain: 1.0,
             from: SoundFrom::Kept {
                 kept: &kept,
                 noise_model: Some(Path::new("/res/bd.rnnn")),
@@ -514,6 +516,7 @@ size=N/A time=00:00:09.00
         let clip = ClipSound {
             start_ms: 0,
             end_ms: 500,
+            gain: 1.0,
             from: SoundFrom::Video(video),
         };
         let args = text(&audition_args(&clip, Path::new("/tmp/a.wav")));

@@ -20,6 +20,10 @@ pub const WAVEFORMS_DIR: &str = "waveforms";
 const PEAKS_TIMEOUT: Duration = Duration::from_secs(300);
 const CACHE_MAGIC: &[u8; 8] = b"GIWAVE01";
 
+fn peaks_cache(dir: PathBuf) -> MediaCache {
+    MediaCache::new(dir, CACHE_MAGIC, "peaks")
+}
+
 pub fn peaks_args(file: &Path, stream: usize) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-nostats", "-loglevel", "error", "-i"]
         .into_iter()
@@ -142,13 +146,19 @@ pub fn decode_peaks(ffmpeg_path: &Path, file: &Path, stream: usize) -> Result<Ve
 }
 
 #[derive(Debug, Clone)]
-pub struct PeaksCache {
+pub struct MediaCache {
     dir: PathBuf,
+    magic: &'static [u8; 8],
+    extension: &'static str,
 }
 
-impl PeaksCache {
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+impl MediaCache {
+    pub fn new(dir: PathBuf, magic: &'static [u8; 8], extension: &'static str) -> Self {
+        Self {
+            dir,
+            magic,
+            extension,
+        }
     }
 
     pub fn entry(&self, file: &Path, stream: usize) -> Option<PathBuf> {
@@ -169,17 +179,17 @@ impl PeaksCache {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        Some(self.dir.join(format!("{name}.peaks")))
+        Some(self.dir.join(format!("{name}.{}", self.extension)))
     }
 
     pub fn load(&self, entry: &Path) -> Option<Vec<u8>> {
         let bytes = fs::read(entry).ok()?;
         bytes
-            .strip_prefix(CACHE_MAGIC.as_slice())
+            .strip_prefix(self.magic.as_slice())
             .map(<[u8]>::to_vec)
     }
 
-    pub fn store(&self, entry: &Path, peaks: &[u8]) {
+    pub fn store(&self, entry: &Path, content: &[u8]) {
         if fs::create_dir_all(&self.dir).is_err() {
             return;
         }
@@ -189,8 +199,8 @@ impl PeaksCache {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut bytes = CACHE_MAGIC.to_vec();
-        bytes.extend_from_slice(peaks);
+        let mut bytes = self.magic.to_vec();
+        bytes.extend_from_slice(content);
         if fs::write(&partial, bytes).is_err() || fs::rename(&partial, entry).is_err() {
             let _ = fs::remove_file(&partial);
         }
@@ -198,7 +208,7 @@ impl PeaksCache {
 }
 
 pub fn cached_peaks(
-    cache: Option<&PeaksCache>,
+    cache: Option<&MediaCache>,
     source: &AudioSource,
     compute: impl FnOnce(&Path, usize) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
@@ -236,7 +246,7 @@ pub async fn recording_waveform(
         .path()
         .app_cache_dir()
         .ok()
-        .map(|dir| PeaksCache::new(dir.join(WAVEFORMS_DIR)));
+        .map(|dir| peaks_cache(dir.join(WAVEFORMS_DIR)));
     tauri::async_runtime::spawn_blocking(move || {
         let sources = audio_sources(&path, Some(&ready.path));
         let source = source_at(&sources, audio)?;
@@ -261,7 +271,7 @@ mod tests {
         peaks.finish()
     }
 
-    fn cached(cache: &PeaksCache, file: &Path, stream: usize) -> Option<Vec<u8>> {
+    fn cached(cache: &MediaCache, file: &Path, stream: usize) -> Option<Vec<u8>> {
         cache.load(&cache.entry(file, stream)?)
     }
 
@@ -331,7 +341,7 @@ mod tests {
     #[test]
     fn cached_peaks_are_not_computed_again() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PeaksCache::new(dir.path().join(WAVEFORMS_DIR));
+        let cache = peaks_cache(dir.path().join(WAVEFORMS_DIR));
         let source = sound_in(dir.path());
         let computed = Cell::new(0);
         let compute = |_: &Path, _: usize| {
@@ -357,7 +367,7 @@ mod tests {
     #[test]
     fn a_changed_sound_file_is_read_again() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PeaksCache::new(dir.path().join(WAVEFORMS_DIR));
+        let cache = peaks_cache(dir.path().join(WAVEFORMS_DIR));
         let source = sound_in(dir.path());
         cache.store(&cache.entry(&source.file, 0).unwrap(), &[9, 9]);
         fs::write(&source.file, b"longer sound").unwrap();
@@ -369,7 +379,7 @@ mod tests {
     #[test]
     fn a_sound_file_changed_while_it_is_read_is_read_again() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PeaksCache::new(dir.path().join(WAVEFORMS_DIR));
+        let cache = peaks_cache(dir.path().join(WAVEFORMS_DIR));
         let source = sound_in(dir.path());
         let changing = |file: &Path, _: usize| {
             fs::write(file, b"sound recorded on").unwrap();
@@ -386,7 +396,7 @@ mod tests {
     #[test]
     fn each_write_goes_through_its_own_partial_file() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PeaksCache::new(dir.path().join(WAVEFORMS_DIR));
+        let cache = peaks_cache(dir.path().join(WAVEFORMS_DIR));
         let source = sound_in(dir.path());
         let entry = cache.entry(&source.file, 0).unwrap();
         fs::create_dir_all(entry.parent().unwrap()).unwrap();
@@ -408,7 +418,7 @@ mod tests {
     #[test]
     fn an_unreadable_entry_is_computed_again() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PeaksCache::new(dir.path().join(WAVEFORMS_DIR));
+        let cache = peaks_cache(dir.path().join(WAVEFORMS_DIR));
         let source = sound_in(dir.path());
         let entry = cache.entry(&source.file, 0).unwrap();
         fs::create_dir_all(entry.parent().unwrap()).unwrap();
@@ -431,7 +441,7 @@ mod tests {
     #[test]
     fn a_failure_is_not_cached() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PeaksCache::new(dir.path().join(WAVEFORMS_DIR));
+        let cache = peaks_cache(dir.path().join(WAVEFORMS_DIR));
         let source = sound_in(dir.path());
         assert!(cached_peaks(Some(&cache), &source, |_, _| Err("no".into())).is_err());
         assert_eq!(cached(&cache, &source.file, 0), None);

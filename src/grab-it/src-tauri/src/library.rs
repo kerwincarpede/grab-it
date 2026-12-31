@@ -649,6 +649,15 @@ impl Library {
         })
     }
 
+    pub fn videos(&self) -> LibraryResult<Vec<Shot>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {SHOT_COLUMNS} FROM shots s WHERE s.missing = 0 AND s.kind = 'video'
+             ORDER BY s.captured_at DESC, s.id DESC"
+        ))?;
+        let shots = stmt.query_map([], shot_from_row)?;
+        Ok(shots.collect::<Result<_, _>>()?)
+    }
+
     pub fn id_for_path(&self, png: &Path) -> LibraryResult<Option<i64>> {
         let lookup = |path: &Path| {
             self.conn

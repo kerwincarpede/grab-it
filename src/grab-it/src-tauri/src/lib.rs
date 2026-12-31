@@ -12,10 +12,12 @@ mod codes;
 mod commands;
 mod control;
 mod editor;
+mod editor_size;
 mod faces;
 mod feedback;
 mod ffmpeg;
 mod file_clipboard;
+mod filmstrip;
 mod frame_overlays;
 mod frames;
 #[cfg(target_os = "windows")]
@@ -49,6 +51,7 @@ mod record;
 mod record_bar;
 mod record_frame;
 mod recording_editor;
+mod recording_picker;
 mod recording_suggest;
 mod rt;
 mod save_dialog;
@@ -380,6 +383,7 @@ byte_commands![
     recording_editor::recording_export,
     recording_suggest::recording_audition,
     waveform::recording_waveform,
+    filmstrip::recording_filmstrip,
     steps::guide_image,
     steps::guide_asset_image,
     webcam::webcam_segment,
@@ -495,6 +499,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             recording_editor::recording_save_edits,
             recording_editor::recording_source,
             recording_editor::recording_pick_source,
+            recording_picker::recording_choices,
             recording_editor::recording_save_subtitles,
             recording_suggest::recording_pauses,
             transcribe::recording_transcribe_model,
