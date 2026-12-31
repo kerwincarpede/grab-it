@@ -2853,6 +2853,14 @@ fn library_annotations_say_whether_an_unchanged_pointer_shows() {
 }
 
 #[test]
+fn library_annotations_give_a_capture_without_a_scale_the_windows_own() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let read = h.ok("library_annotations", json!({ "id": seeded.plain }));
+    assert_eq!(read["scaleFactor"], 1.0);
+}
+
+#[test]
 fn editor_asset_image_reads_only_the_captures_own_images() {
     let h = Harness::new();
     let seeded = h.seed();

@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, functions::FunctionFlags, par
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
-use crate::rt::AppHandle;
+use crate::rt::{AppHandle, WebviewWindow};
 use crate::{
     capture::{self, CaptureMeta, ORIGINALS_DIR},
     commands::{SettingsState, lock},
@@ -3169,13 +3169,21 @@ pub fn shot_annotations(png: &Path, show_pointer: bool) -> Result<ShotAnnotation
 
 #[tauri::command(async)]
 #[specta::specta]
-pub fn library_annotations(id: i64, app: AppHandle) -> Result<ShotAnnotations, String> {
+pub fn library_annotations(
+    id: i64,
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<ShotAnnotations, String> {
     let show_pointer = lock(&app.state::<SettingsState>())
         .get()
         .editor
         .show_pointer
         .unwrap_or(false);
-    shot_annotations(&existing_image(&app, id)?, show_pointer)
+    let mut saved = shot_annotations(&existing_image(&app, id)?, show_pointer)?;
+    if saved.scale_factor.is_none() {
+        saved.scale_factor = capture::valid_scale(window.scale_factor().ok());
+    }
+    Ok(saved)
 }
 
 #[tauri::command(async)]
