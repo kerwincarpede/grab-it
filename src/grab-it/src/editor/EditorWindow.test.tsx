@@ -9,7 +9,7 @@ import EditorWindow from "./EditorWindow";
 import type { BackdropPreset, EditorPreferences } from "../settings/api";
 import type { OcrLine, ShotText } from "../library/api";
 import type { CapturedPointer, EditorStepped, Neighbour } from "./api";
-import type { Annotations, Shape } from "./model";
+import type { Annotations, Backdrop, Shape } from "./model";
 import type { AnnotateOutcome } from "./aiAnnotate";
 import { PREFERENCES_DELAY_MS } from "./preferences";
 import { AUTOSAVE_DELAY_MS } from "./useAnnotations";
@@ -39,11 +39,16 @@ vi.mock("react-konva", async () => {
       name,
       text,
       enabledAnchors,
+      padding,
+      shouldOverdrawWholeArea,
       draggable,
+      visible,
       onMouseDown,
       onDblClick,
       x,
       y,
+      width,
+      height,
       points,
       data,
       bezier,
@@ -65,11 +70,16 @@ vi.mock("react-konva", async () => {
       name?: string;
       text?: string;
       enabledAnchors?: string[];
+      padding?: number;
+      shouldOverdrawWholeArea?: boolean;
       draggable?: boolean;
-      onMouseDown?: () => void;
+      visible?: boolean;
+      onMouseDown?: (event: unknown) => void;
       onDblClick?: () => void;
       x?: number;
       y?: number;
+      width?: number;
+      height?: number;
       points?: number[];
       data?: string;
       bezier?: boolean;
@@ -94,9 +104,14 @@ vi.mock("react-konva", async () => {
           "data-name": name,
           "data-text": text,
           "data-anchors": enabledAnchors?.join(" "),
+          "data-padding": padding,
+          "data-overdraw": shouldOverdrawWholeArea ? "true" : undefined,
           "data-draggable": draggable === undefined ? undefined : String(draggable),
+          "data-visible": visible === undefined ? undefined : String(visible),
           "data-x": x,
           "data-y": y,
+          "data-width": width,
+          "data-height": height,
           "data-points": points?.join(" "),
           "data-path": data,
           "data-bezier": bezier === undefined ? undefined : String(bezier),
@@ -109,7 +124,7 @@ vi.mock("react-konva", async () => {
           "data-stroke": stroke,
           "data-shadow": shadowColor,
           "data-fill": fill,
-          onMouseDown: id ? () => onMouseDown?.() : undefined,
+          onMouseDown: onMouseDown ? (event: { nativeEvent: MouseEvent }) => onMouseDown({ evt: event.nativeEvent }) : undefined,
           onDoubleClick: onDblClick ? () => onDblClick() : undefined,
           onTransitionEnd: onTransformEnd ? () => onTransformEnd(transformEvent()) : undefined,
           onDrag: onDragMove ? (event: { nativeEvent: MouseEvent }) => onDragMove(dragEvent(event.nativeEvent)) : undefined,
@@ -151,6 +166,11 @@ vi.mock("react-konva", async () => {
       ref,
       () => ({
         findOne: () => undefined,
+        find: () => [],
+        drawHit: () => undefined,
+        getChildren: () => [],
+        on: () => undefined,
+        off: () => undefined,
         toCanvas: (area: { x: number; y: number; width: number; height: number; pixelRatio: number }) => {
           layerRenders.areas.push(area);
           return document.createElement("canvas");
@@ -215,8 +235,10 @@ vi.mock("react-konva", async () => {
           draggable: (value?: boolean) => (value === undefined ? draggable : ((draggable = value), undefined)),
         };
       }
-      if (!(element instanceof Element) || !element.closest("[data-id]")) return stage;
+      if (!(element instanceof Element) || !element.closest('[data-id], [data-name~="annotation"]')) return stage;
+      const id = element.closest("[data-id]")?.getAttribute("data-id") ?? "";
       return {
+        id: () => id,
         getStage: () => stage,
         getParent: () => null,
         getClassName: () => "Shape",
@@ -282,7 +304,7 @@ vi.mock("./flatten", async (original) => ({
     flattened.measured.push(args);
     return MEASURED_BORDERS;
   },
-  flatten: async (_layer: unknown, doc: unknown, _image: unknown, _view: unknown, _format: unknown, options: unknown) => {
+  flatten: async (_layer: unknown, doc: unknown, _image: unknown, _format: unknown, options: unknown) => {
     flattened.calls.push(doc);
     flattened.options.push(options);
     return new Uint8Array([1, 2, 3]);
@@ -329,8 +351,9 @@ interface PreferencesMock {
   favorites?: string[][];
   words?: OcrLine[] | Error | Promise<OcrLine[]>;
   asset?: Promise<ArrayBuffer>;
-  faces?: { x: number; y: number; width: number; height: number }[];
+  faces?: { x: number; y: number; width: number; height: number }[] | Error;
   pointer?: CapturedPointer;
+  ai?: "off" | "idle";
   annotate?: (AnnotateOutcome | Error | Promise<AnnotateOutcome>)[];
   steps?: StepsMock;
   exportTo?: string | null;
@@ -453,6 +476,7 @@ function mockEditor(
       },
       editor_faces: (payload) => {
         record("editor_faces", payload);
+        if (preferences.faces instanceof Error) throw preferences.faces;
         return preferences.faces ?? [];
       },
       editor_annotate: (payload) => {
@@ -461,6 +485,7 @@ function mockEditor(
         if (answer instanceof Error) throw answer;
         return answer;
       },
+      ai_status: () => ({ state: preferences.ai ?? "idle", done: 0, total: 0, error: null, provider: "claudeCode", current: null }),
       hub_open: (payload) => {
         record("hub_open", payload);
         return null;
@@ -534,6 +559,7 @@ function namedButton(bar: string, name: string): HTMLButtonElement {
   return named[0];
 }
 const barButton = (name: string) => namedButton("Style and actions", name);
+const statusButton = (name: string) => within(screen.getByRole("group", { name: "Captures" })).getByRole("button", { name });
 const toolButton = (name: string) => namedButton("Annotation tools", name);
 const shapeNode = (id: string) => document.querySelector(`[data-id="${id}"]`) as Element;
 const select = (id: string) => {
@@ -572,6 +598,7 @@ beforeEach(() => {
   textBands.asked = [];
   Object.assign(transformTo, { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 });
   vi.stubGlobal("Image", LoadedImage);
+  window.innerWidth = 1700;
   URL.createObjectURL = vi.fn(() => "blob:capture");
   URL.revokeObjectURL = vi.fn();
 });
@@ -607,13 +634,14 @@ describe("EditorWindow", () => {
     await waitFor(() => expect(barButton("Colour #0090ff")).toHaveAttribute("aria-pressed", "true"));
 
     fireEvent.click(toolButton("Highlighter"));
-    expect(barButton("Colour #0090ff")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Colour #0090ff")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByLabelText("Custom colour")).toHaveValue("#ffd60a");
+    expect(barButton("Width")).toHaveTextContent("4pt");
 
     fireEvent.click(barButton("Colour #f5a524"));
     fireEvent.keyDown(window, { key: "[" });
     fireEvent.keyDown(window, { key: "[" });
-    expect(barButton("Width")).toHaveTextContent("2px");
+    expect(barButton("Width")).toHaveTextContent("2pt");
     textBands.band = { top: 50, bottom: 64 };
     drag([10, 57], [110, 57]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(1));
@@ -630,11 +658,11 @@ describe("EditorWindow", () => {
 
     fireEvent.click(toolButton("Arrow"));
     expect(barButton("Colour #0090ff")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
 
     fireEvent.click(toolButton("Highlighter"));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     textBands.band = null;
     drag([10, 120], [110, 120]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(2));
@@ -644,7 +672,7 @@ describe("EditorWindow", () => {
     fireEvent.click(toolButton("Select"));
     fireEvent.mouseDown(shapeNode(firstId));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.click(barButton("Colour #e5484d"));
     fireEvent.keyDown(window, { key: "]" });
     fireEvent.keyDown(window, { key: "]" });
@@ -652,11 +680,11 @@ describe("EditorWindow", () => {
       expect(last(saved)!.shapes.find((s) => s.id === firstId)).toMatchObject({ color: "#e5484d", strokeWidth: 26, band: 14 }),
     );
     expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("12px");
+    expect(barButton("Width")).toHaveTextContent("12pt");
 
     fireEvent.mouseDown(shapeNode(secondId));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.keyDown(window, { key: "[" });
     fireEvent.keyDown(window, { key: "[" });
     fireEvent.keyDown(window, { key: "[" });
@@ -666,7 +694,7 @@ describe("EditorWindow", () => {
 
     fireEvent.click(toolButton("Highlighter"));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     drag([10, 160], [110, 160]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(3));
     expect(last(saved)!.shapes[2]).toMatchObject({ type: "highlighter", color: "#30a46c", strokeWidth: 24 });
@@ -688,7 +716,7 @@ describe("EditorWindow", () => {
     await waitFor(() => {
       expect(toolButton("Highlighter")).toHaveAttribute("aria-pressed", "true");
       expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-      expect(barButton("Width")).toHaveTextContent("6px");
+      expect(barButton("Width")).toHaveTextContent("6pt");
     });
     drag([10, 40], [110, 40]);
     await waitFor(() => expect(last(reopenedSaved)?.shapes).toHaveLength(1));
@@ -700,7 +728,7 @@ describe("EditorWindow", () => {
     mockEditor(sidecar, calls);
     await ready();
     fireEvent.click(barButton("Export…"));
-    expect(await screen.findByText("Exported to /desktop/edited.png")).toBeInTheDocument();
+    expect(await screen.findByText("Exported to edited.png")).toHaveAttribute("title", "/desktop/edited.png");
     expect(calls.find(({ cmd }) => cmd === "choose_export_file")?.payload).toMatchObject({
       options: { defaultPath: "/exports/shot annotated.png" },
     });
@@ -942,6 +970,23 @@ describe("EditorWindow", () => {
       await waitFor(() => expect(node()).toHaveAttribute("data-x", "118"));
     });
 
+    it("keeps its hot spot on the canvas, however far it is dragged or nudged", async () => {
+      const saved = mockEditor(null, [], { pointer, stored: { showPointer: true } });
+      await ready();
+      await waitFor(() => expect(node()).not.toBeNull());
+      fireEvent.click(toolButton("Select"));
+      fireEvent.mouseDown(node() as Element);
+      Object.assign(pointerAt, { x: 900, y: -140 });
+      fireEvent(node() as Element, new MouseEvent("drag", { bubbles: true }));
+      expect(placed.at).toEqual({ x: 394, y: -3 });
+      fireEvent(node() as Element, new MouseEvent("dragend", { bubbles: true }));
+      expect(placed.at).toEqual({ x: 394, y: -3 });
+      await waitFor(() => expect(last(saved)?.pointer).toEqual({ shown: true, x: 396, y: 0, scale: 1 }));
+      fireEvent.keyDown(window, { key: "ArrowUp" });
+      fireEvent.keyDown(window, { key: "ArrowLeft" });
+      await waitFor(() => expect(last(saved)?.pointer).toMatchObject({ x: 395, y: 0 }));
+    });
+
     it("swaps for a built-in look that points at the same place, and back", async () => {
       const saved = mockEditor(null, [], { pointer, scaleFactor: 2 });
       await ready();
@@ -1010,6 +1055,351 @@ describe("EditorWindow", () => {
     expect(saved).toEqual([]);
   });
 
+  describe("several annotations at once", () => {
+    const outlines = () => document.querySelectorAll('[data-name="picked-outline"]').length;
+    const add = (id: string) => fireEvent.mouseDown(shapeNode(id), { shiftKey: true });
+
+    it("adds to the selection with Shift and drags the set as one undo step", async () => {
+      const saved = mockEditor();
+      await ready();
+      select("a1");
+      add("s1");
+      expect(outlines()).toBe(2);
+      expect(document.querySelector('[data-name~="line-handle"]')).not.toBeInTheDocument();
+
+      Object.assign(pointerAt, { x: 60, y: 45 });
+      fireEvent.drag(shapeNode("s1"));
+      fireEvent.dragEnd(shapeNode("s1"));
+      await waitFor(() => expect(saved).toHaveLength(1));
+      expect(saved[0].shapes[0]).toMatchObject({ points: [20, 5, 110, 75] });
+      expect(saved[0].shapes[2]).toMatchObject({ x: 60, y: 45 });
+      expect(saved[0].shapes[1]).toEqual(sidecar.shapes[1]);
+      expect(outlines()).toBe(2);
+
+      fireEvent.click(barButton("Undo"));
+      expect(barButton("Undo")).toBeDisabled();
+
+      add("s1");
+      expect(outlines()).toBe(0);
+      expect(lineHandle("start")).toBeInTheDocument();
+    });
+
+    it("keeps the set while it is pressed, and picks one shape on a plain click", async () => {
+      mockEditor();
+      await ready();
+      select("a1");
+      add("s1");
+      fireEvent.mouseDown(shapeNode("a1"));
+      expect(outlines()).toBe(2);
+      fireEvent.mouseUp(stage());
+      expect(outlines()).toBe(0);
+      expect(lineHandle("start")).toBeInTheDocument();
+    });
+
+    it("picks what a marquee touches, and more with Shift", async () => {
+      mockEditor();
+      await ready();
+      fireEvent.click(toolButton("Select"));
+      Object.assign(pointerAt, { x: 30, y: 30 });
+      fireEvent.mouseDown(stage());
+      Object.assign(pointerAt, { x: 120, y: 90 });
+      fireEvent.mouseMove(stage());
+      expect(document.querySelector('[data-name="marquee"]')).toBeInTheDocument();
+      expect(outlines()).toBe(3);
+      fireEvent.mouseUp(stage());
+      expect(document.querySelector('[data-name="marquee"]')).not.toBeInTheDocument();
+      expect(outlines()).toBe(3);
+
+      drag([15, 195], [40, 240], { shiftKey: true });
+      expect(outlines()).toBe(4);
+      clickAt(300, 290);
+      expect(outlines()).toBe(0);
+      expect(barButton("Delete")).toBeDisabled();
+    });
+
+    it("selects all, then nudges, recolours, reorders, duplicates and deletes the set", async () => {
+      const saved = mockEditor();
+      await ready();
+      fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+      expect(outlines()).toBe(4);
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      fireEvent.click(barButton("Colour #0090ff"));
+      await waitFor(() => expect(saved.length).toBeGreaterThan(0));
+      expect(last(saved)!.shapes.map((shape) => ("color" in shape ? shape.color : ""))).toEqual(Array(4).fill("#0090ff"));
+      expect(last(saved)!.shapes[2]).toMatchObject({ x: 52, y: 50 });
+      expect(barButton("Bring forward")).toBeDisabled();
+      fireEvent.click(barButton("Undo"));
+      fireEvent.click(barButton("Undo"));
+      expect(barButton("Undo")).toBeDisabled();
+
+      fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+      expect(shapeIds()).toHaveLength(8);
+      expect(outlines()).toBe(4);
+      fireEvent.keyDown(window, { key: "Delete" });
+      expect(shapeIds()).toEqual(["a1", "t1", "s1", "s2"]);
+      fireEvent.click(barButton("Undo"));
+      fireEvent.click(barButton("Undo"));
+      expect(barButton("Undo")).toBeDisabled();
+    });
+
+    it("selects all from a tool that has no selection", async () => {
+      mockEditor();
+      await ready();
+      fireEvent.click(toolButton("Crop"));
+      fireEvent.keyDown(window, { key: "a", metaKey: true });
+      expect(toolButton("Select")).toHaveAttribute("aria-pressed", "true");
+      expect(outlines()).toBe(4);
+    });
+  });
+
+  it("makes a run of nudges one undo step, and starts another after a pause", async () => {
+    mockEditor();
+    await ready();
+    select("s1");
+    for (let i = 0; i < 4; i += 1) fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(shapeNode("s1")).toHaveAttribute("data-y", "54");
+    await pass(1100);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.click(barButton("Undo"));
+    expect(shapeNode("s1")).toHaveAttribute("data-y", "54");
+    fireEvent.click(barButton("Undo"));
+    expect(shapeNode("s1")).toHaveAttribute("data-y", "50");
+    expect(barButton("Undo")).toBeDisabled();
+  });
+
+  it("removes the sidecar when the first edit is undone, and writes it again after the next", async () => {
+    const saved = mockEditor(null);
+    await ready();
+    drag([10, 10], [90, 60]);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    fireEvent.click(barButton("Undo"));
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved[1]).toBeNull();
+    fireEvent.click(barButton("Redo"));
+    await waitFor(() => expect(saved).toHaveLength(3));
+    expect(saved[2].shapes).toHaveLength(1);
+  });
+
+  it("keeps an empty sidecar that was there before", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null });
+    await ready();
+    drag([10, 10], [90, 60]);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    fireEvent.click(barButton("Undo"));
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved[1]).toMatchObject({ version: 1, shapes: [] });
+  });
+
+  it("types several lines with Shift+Enter in the text's own size and colour, hiding the text it edits", async () => {
+    const saved = mockEditor();
+    await ready();
+    fireEvent.click(toolButton("Select"));
+    fireEvent.doubleClick(shapeNode("t1"));
+    const box = screen.getByRole("textbox", { name: "Text" });
+    expect(box).toHaveValue("Click here");
+    expect(box).toHaveStyle({ color: "#1f2328" });
+    expect(shapeNode("t1")).toHaveAttribute("data-visible", "false");
+
+    expect(fireEvent.keyDown(box, { key: "Enter", shiftKey: true })).toBe(true);
+    fireEvent.change(box, { target: { value: "Click\nhere" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(screen.queryByRole("textbox", { name: "Text" })).not.toBeInTheDocument();
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes[1]).toMatchObject({ x: 20, y: 200, text: "Click\nhere", lineHeight: 1.25 });
+    expect(shapeNode("t1")).toHaveAttribute("data-visible", "true");
+
+    fireEvent.doubleClick(shapeNode("t1"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Click" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Text" }), { key: "Enter" });
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved[1].shapes[1]).not.toHaveProperty("lineHeight");
+  });
+
+  it("draws inside a spotlight, and moves a selected one from its inside with Select", async () => {
+    const saved = mockEditor({ version: 1, shapes: [{ id: "l1", type: "spotlight", x: 50, y: 50, width: 200, height: 150 }], crop: null });
+    await ready();
+    const grip = () => document.querySelector('[data-name~="shape-inside"]');
+    select("l1");
+    expect(grip()).toBeInTheDocument();
+    Object.assign(pointerAt, { x: 70, y: 60 });
+    fireEvent.drag(grip()!);
+    fireEvent.dragEnd(grip()!);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes[0]).toMatchObject({ x: 70, y: 60, width: 200, height: 150 });
+
+    fireEvent.click(toolButton("Rectangle"));
+    expect(grip()).not.toBeInTheDocument();
+    drag([100, 100], [150, 140]);
+    await waitFor(() => expect(last(saved)?.shapes).toHaveLength(2));
+  });
+
+  it("draws inside an unfilled box, and selects and moves one from its inside with Select", async () => {
+    const box = { color: "#e5484d", strokeWidth: 4, x: 50, y: 50, width: 200, height: 150 };
+    const saved = mockEditor({ version: 1, shapes: [{ id: "r1", type: "rect", ...box }, { id: "e1", type: "ellipse", ...box, width: 80 }, { id: "f1", type: "rect", ...box, fill: true }], crop: null });
+    await ready();
+    const inner = () => Array.from(document.querySelectorAll('[data-name~="shape-inside"]'));
+    fireEvent.click(toolButton("Select"));
+    expect(inner().map((node) => node.getAttribute("data-konva"))).toEqual(["Rect", "Ellipse"]);
+    fireEvent.mouseDown(inner()[0]);
+    Object.assign(pointerAt, { x: 70, y: 60 });
+    fireEvent.drag(inner()[0]);
+    expect(shapeNode("r1")).toHaveAttribute("data-x", "70");
+    fireEvent.dragEnd(inner()[0]);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes[0]).toMatchObject({ x: 70, y: 60, width: 200, height: 150 });
+
+    fireEvent.click(toolButton("Arrow"));
+    expect(inner()).toHaveLength(0);
+    drag([100, 100], [150, 140]);
+    await waitFor(() => expect(last(saved)?.shapes).toHaveLength(4));
+  });
+
+  it("moves a whole set from the inside of one of its boxes", async () => {
+    const box = { type: "rect" as const, color: "#e5484d", strokeWidth: 4, y: 50, width: 60, height: 60 };
+    const saved = mockEditor({ version: 1, shapes: [{ id: "r1", ...box, x: 20 }, { id: "r2", ...box, x: 120 }], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Select"));
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    const inner = document.querySelector('[data-name~="shape-inside"]')!;
+    fireEvent.mouseDown(inner);
+    Object.assign(pointerAt, { x: 30, y: 55 });
+    fireEvent.drag(inner);
+    fireEvent.dragEnd(inner);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes).toEqual([expect.objectContaining({ x: 30, y: 55 }), expect.objectContaining({ x: 130, y: 55 })]);
+  });
+
+  describe("scrolling and zooming", () => {
+    const zoom = () => screen.getByLabelText("Zoom").textContent;
+
+    it("zooms with the wheel, pans with two fingers and zooms with a pinch", async () => {
+      mockEditor();
+      await ready();
+      expect(zoom()).toBe("100%");
+      const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+      fireEvent.wheel(stage(), { deltaY: -100 });
+      expect(zoom()).toBe("120%");
+      now.mockReturnValue(2000);
+      fireEvent.wheel(stage(), { deltaX: 3, deltaY: 12 });
+      expect(zoom()).toBe("120%");
+      fireEvent.wheel(stage(), { deltaX: 3, deltaY: 10, ctrlKey: true });
+      expect(zoom()).toBe("109%");
+      now.mockRestore();
+    });
+
+    it("zooms from the keyboard: in, out, fit and actual size", async () => {
+      mockEditor();
+      await ready();
+      fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+      fireEvent.keyDown(window, { key: "+", ctrlKey: true, shiftKey: true });
+      expect(zoom()).toBe("144%");
+      fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+      expect(zoom()).toBe("100%");
+      fireEvent.keyDown(window, { key: "-", metaKey: true });
+      expect(zoom()).toBe("83%");
+      fireEvent.keyDown(window, { key: "0", ctrlKey: true });
+      expect(zoom()).toBe("100%");
+    });
+
+    it("follows a pinch on a Mac trackpad", async () => {
+      mockEditor();
+      await ready();
+      const canvas = document.querySelector(".editor-canvas")!;
+      const pinch = (type: string, scale: number) =>
+        fireEvent(canvas, Object.assign(new Event(type, { bubbles: true, cancelable: true }), { scale, clientX: 10, clientY: 10 }));
+      pinch("gesturestart", 1);
+      pinch("gesturechange", 1.5);
+      pinch("gesturechange", 2);
+      expect(zoom()).toBe("200%");
+      pinch("gesturechange", 0);
+      expect(zoom()).toBe("200%");
+    });
+  });
+
+  it("opens Export with Ctrl+S", async () => {
+    const calls: Call[] = [];
+    mockEditor(sidecar, calls);
+    await ready();
+    expect(fireEvent.keyDown(window, { key: "s", ctrlKey: true })).toBe(false);
+    await waitFor(() => expect(calls.map(({ cmd }) => cmd)).toContain("editor_export"));
+  });
+
+  it("says how many private details it blurred", async () => {
+    const word = (text: string, y: number) => ({ text, x: 0, y, width: text.length * 8, height: 40 });
+    const line = (text: string, y: number) => ({ text, x: 0, y, width: 300, height: 40, words: [word(text, y)] });
+    const saved = mockEditor(sidecar, [], { words: [line("a@example.com", 10), line("b@example.com", 60)], faces: [{ x: 200, y: 100, width: 90, height: 90 }] });
+    await ready();
+    fireEvent.click(barButton("Blur private details"));
+    expect(await screen.findByText("Blurred 3 private details")).toBeInTheDocument();
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes[4]).toMatchObject({ type: "blur", pixelSize: 38 });
+  });
+
+  it("offers a blur's strength and Solid, and no colours", async () => {
+    const saved = mockEditor();
+    await ready();
+    fireEvent.click(toolButton("Blur"));
+    expect(screen.queryByRole("group", { name: "Colour" })).not.toBeInTheDocument();
+    drag([10, 10], [90, 60]);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes[4]).toMatchObject({ type: "blur", pixelSize: 12 });
+    fireEvent.click(barButton("Strength"));
+    fireEvent.change(screen.getByRole("slider", { name: "Strength" }), { target: { value: "4" } });
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ pixelSize: 32 }));
+    fireEvent.click(barButton("Solid"));
+    expect(screen.queryByRole("button", { name: "Strength" })).not.toBeInTheDocument();
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ solid: true }));
+  });
+
+  describe("in a narrow window", () => {
+    it("folds order, pointer, rotation and size into More, and opens Resize from it", async () => {
+      window.innerWidth = 1100;
+      mockEditor();
+      await ready();
+      expect(screen.queryByRole("button", { name: "Rotate left" })).not.toBeInTheDocument();
+      fireEvent.click(barButton("More"));
+      const menu = within(screen.getByRole("dialog", { name: "More" }));
+      fireEvent.click(menu.getByRole("button", { name: "Rotate left" }));
+      expect(barButton("Undo")).toBeEnabled();
+      fireEvent.click(menu.getByRole("button", { name: "Resize" }));
+      expect(screen.queryByRole("dialog", { name: "More" })).not.toBeInTheDocument();
+      const resize = screen.getByRole("dialog", { name: "Resize" });
+      expect(resize).toBeInTheDocument();
+      fireEvent.keyDown(resize, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "Resize" })).not.toBeInTheDocument();
+    });
+
+    it("folds the colours and options that do not fit", async () => {
+      const widths = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(500);
+      const room = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(200);
+      try {
+        mockEditor();
+        await ready();
+        fireEvent.click(toolButton("Text"));
+        expect(screen.queryByRole("group", { name: "Colour" })).not.toBeInTheDocument();
+        fireEvent.click(barButton("Colours"));
+        fireEvent.click(barButton("Colour #0090ff"));
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByRole("group", { name: "Colour" })).not.toBeInTheDocument();
+        fireEvent.click(barButton("Text styles"));
+        fireEvent.click(barButton("Outline"));
+        expect(barButton("Text styles")).toHaveTextContent("Outline");
+        fireEvent.pointerDown(document.body);
+        expect(screen.queryByRole("group", { name: "Text style" })).not.toBeInTheDocument();
+      } finally {
+        widths.mockRestore();
+        room.mockRestore();
+      }
+    });
+  });
+
+  it("offers Annotate with AI only while AI is on", async () => {
+    mockEditor(sidecar, [], { ai: "off" });
+    await ready();
+    expect(screen.queryByRole("button", { name: "Annotate with AI" })).not.toBeInTheDocument();
+  });
+
   describe("stepping captures", () => {
     it("writes a pending edit to the old sidecar, then steps and loads the next capture afresh", async () => {
       const mock = steps();
@@ -1020,7 +1410,7 @@ describe("EditorWindow", () => {
       fireEvent.keyDown(window, { key: "Delete" });
       expect(shapeIds()).not.toContain("a1");
 
-      fireEvent.click(barButton("Next capture"));
+      fireEvent.click(statusButton("Next capture"));
       await waitFor(() => expect(mock.stepped).toEqual([{ direction: "older", saved: 1 }]));
       expect(saved[0].shapes.map((shape) => shape.id)).not.toContain("a1");
 
@@ -1030,7 +1420,7 @@ describe("EditorWindow", () => {
       expect(barButton("Undo")).toBeDisabled();
       expect(saved).toHaveLength(1);
 
-      fireEvent.click(barButton("Previous capture"));
+      fireEvent.click(statusButton("Previous capture"));
       await waitFor(() => expect(mock.stepped.map((step) => step.direction)).toEqual(["older", "newer"]));
     });
 
@@ -1042,8 +1432,8 @@ describe("EditorWindow", () => {
       const mock = steps(neighbours);
       mockEditor(sidecar, [], { steps: mock });
       await ready();
-      expect(barButton("Previous capture").matches(":disabled")).toBe(!neighbours.hasNewer);
-      expect(barButton("Next capture").matches(":disabled")).toBe(!neighbours.hasOlder);
+      expect(statusButton("Previous capture").matches(":disabled")).toBe(!neighbours.hasNewer);
+      expect(statusButton("Next capture").matches(":disabled")).toBe(!neighbours.hasOlder);
 
       const key = neighbours.hasNewer ? "ArrowRight" : "ArrowLeft";
       expect(fireEvent.keyDown(window, { key, altKey: true })).toBe(false);
@@ -1076,7 +1466,7 @@ describe("EditorWindow", () => {
       const mock = steps({ answer: "focused" });
       mockEditor(sidecar, [], { steps: mock });
       await ready();
-      fireEvent.click(barButton("Next capture"));
+      fireEvent.click(statusButton("Next capture"));
       await waitFor(() => expect(mock.stepped).toHaveLength(1));
       await act(async () => {});
       expect(mock.loads).toBe(1);
@@ -1087,7 +1477,7 @@ describe("EditorWindow", () => {
       const fails = ["editor_step"];
       const saved = mockEditor(sidecar, [], { steps: mock, fails });
       await ready();
-      fireEvent.click(barButton("Previous capture"));
+      fireEvent.click(statusButton("Previous capture"));
       expect(await screen.findByText("Could not open the previous capture: the disk is full")).toBeInTheDocument();
       expect(mock.loads).toBe(1);
 
@@ -1101,10 +1491,10 @@ describe("EditorWindow", () => {
       const mock = steps({ answer: new Promise<EditorStepped>((resolve) => (answer = resolve)) });
       const saved = mockEditor(sidecar, [], { steps: mock });
       await ready();
-      fireEvent.click(barButton("Next capture"));
+      fireEvent.click(statusButton("Next capture"));
       await waitFor(() => expect(mock.stepped).toEqual([{ direction: "older", saved: 0 }]));
 
-      fireEvent.click(barButton("Next capture"));
+      fireEvent.click(statusButton("Next capture"));
       select("a1");
       fireEvent.keyDown(window, { key: "Delete" });
       await act(async () => answer("moved"));
@@ -1123,7 +1513,7 @@ describe("EditorWindow", () => {
       select("a1");
       fireEvent.keyDown(window, { key: "Delete" });
 
-      fireEvent.click(barButton("Next capture"));
+      fireEvent.click(statusButton("Next capture"));
       expect(await screen.findByText("Could not save your edits, so the next capture was not opened.")).toBeInTheDocument();
       expect(mock.stepped).toEqual([]);
       expect(mock.loads).toBe(1);
@@ -1132,7 +1522,7 @@ describe("EditorWindow", () => {
 
       expect(barButton("Undo")).toBeEnabled();
       fails.length = 0;
-      fireEvent.click(barButton("Next capture"));
+      fireEvent.click(statusButton("Next capture"));
       await waitFor(() => expect(mock.stepped).toEqual([{ direction: "older", saved: 1 }]));
       expect(saved[0].shapes.map((shape) => shape.id)).not.toContain("a1");
     });
@@ -1274,7 +1664,7 @@ describe("EditorWindow", () => {
     await ready();
     fireEvent.click(barButton("Rotate right"));
     fireEvent.click(barButton("Flip horizontal"));
-    fireEvent.mouseDown(shapeNode("a1"));
+    select("a1");
     dragHandle("bend", [55, 15]);
     const savedArrow = () => last(saved)?.shapes.find((shape) => shape.id === "a1");
     await waitFor(() => expect(savedArrow()).toHaveProperty("control", [55, -15]));
@@ -1461,6 +1851,16 @@ describe("EditorWindow", () => {
     await ready();
     expect(shapeNode("dark").querySelector('[data-name="spotlight-dim"]')).toBeInTheDocument();
     expect(shapeNode("lit").querySelector('[data-name="spotlight-dim"]')).not.toBeInTheDocument();
+  });
+
+  it("keeps a blur lit while it moves along with its spotlight", async () => {
+    const spotlight: Shape = { id: "l1", type: "spotlight", x: 10, y: 10, width: 60, height: 60 };
+    mockEditor({ version: 1, shapes: [spotlight, { id: "b1", type: "blur", x: 10, y: 20, width: 20, height: 20, pixelSize: 12 }], crop: null });
+    await ready();
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    expect(shapeNode("b1").querySelector('[data-name="blur-draft"]')).toBeInTheDocument();
+    expect(shapeNode("b1").querySelector('[data-name="spotlight-dim"]')).not.toBeInTheDocument();
   });
 
   it("duplicates and nudges the selected shape from the keyboard", async () => {
@@ -1754,6 +2154,194 @@ describe("EditorWindow", () => {
     expect(last(saved)?.rotation).toBeUndefined();
   });
 
+  it("brings a shape to the front and sends it to the back with Shift, from the keys or the buttons", async () => {
+    const saved = mockEditor();
+    await ready();
+    const order = () => last(saved)?.shapes.map((shape) => shape.id);
+    select("a1");
+    fireEvent.keyDown(window, { key: "}", code: "BracketRight", ctrlKey: true, altKey: true, shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["t1", "s1", "s2", "a1"]));
+    fireEvent.keyDown(window, { key: "{", code: "BracketLeft", ctrlKey: true, altKey: true, shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["a1", "t1", "s1", "s2"]));
+    fireEvent.click(barButton("Bring forward"), { shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["t1", "s1", "s2", "a1"]));
+    fireEvent.click(barButton("Undo"));
+    await waitFor(() => expect(order()).toEqual(["a1", "t1", "s1", "s2"]));
+    select("a1");
+    fireEvent.click(barButton("Bring forward"));
+    fireEvent.click(barButton("Send backward"), { shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["a1", "t1", "s1", "s2"]));
+  });
+
+  it("fits the canvas around shapes past the edge when asked, and back", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 380, y: 100, width: 100, height: 50 };
+    const saved = mockEditor({ version: 1, shapes: [past], crop: null });
+    await ready();
+    const fit = () => barButton("Fit canvas");
+    expect(screen.getByText("400×300")).toBeInTheDocument();
+    expect(fit()).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(fit());
+    expect(screen.getByText("490×300")).toBeInTheDocument();
+    await waitFor(() => expect(last(saved)).toMatchObject({ fitCanvas: true, crop: null }));
+    fireEvent.click(fit());
+    expect(screen.getByText("400×300")).toBeInTheDocument();
+    await waitFor(() => expect(last(saved)).not.toHaveProperty("fitCanvas"));
+  });
+
+  it("keeps a crop as it is, and says to reset it before fitting the canvas", async () => {
+    mockEditor({ ...sidecar, crop: { x: 10, y: 10, width: 100, height: 100 } });
+    await ready();
+    expect(barButton("Fit canvas")).toBeDisabled();
+    expect(barButton("Fit canvas")).toHaveAttribute("title", "Reset the crop to fit the canvas to annotations");
+  });
+
+  it("shows the selected shape's colour in the bar, ringing the custom swatch for one of its own", async () => {
+    const shape = (id: string, color: string, x: number): Shape => ({ id, type: "rect", color, strokeWidth: 4, x, y: 20, width: 80, height: 80 });
+    mockEditor({ version: 1, shapes: [shape("green", "#30a46c", 10), shape("own", "#12A594", 200)], crop: null });
+    await ready();
+    const custom = screen.getByLabelText("Custom colour");
+    expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "true");
+    expect(custom).not.toHaveClass("active");
+    select("green");
+    expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
+    expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.mouseUp(stage());
+    select("own");
+    expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "false");
+    expect(custom).toHaveClass("active");
+    expect(custom).toHaveValue("#12a594");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("draws from just inside another shape's edge, and picks that shape on a plain click", async () => {
+    const saved = mockEditor();
+    await ready();
+    const press = (id: string, to: [number, number], keys = {}) => {
+      Object.assign(pointerAt, { x: 50, y: 40 });
+      fireEvent.mouseDown(shapeNode(id), keys);
+      Object.assign(pointerAt, { x: to[0], y: to[1] });
+      fireEvent.mouseMove(stage(), keys);
+      fireEvent.mouseUp(stage(), keys);
+    };
+    fireEvent.click(toolButton("Rectangle"));
+    press("a1", [150, 120]);
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "rect", x: 50, y: 40, width: 100, height: 80 }));
+    expect(last(saved)?.shapes[0]).toEqual(sidecar.shapes[0]);
+
+    press("a1", [51, 41]);
+    expect(lineHandle("bend")).not.toBeNull();
+    expect(document.querySelectorAll('[data-name="picked-outline"]')).toHaveLength(0);
+    fireEvent.click(toolButton("Callout"));
+    select("s1");
+    fireEvent.click(toolButton("Arrow"));
+    press("a1", [50, 40]);
+    await pass(AUTOSAVE_DELAY_MS + 100);
+    expect(last(saved)?.shapes).toHaveLength(5);
+  });
+
+  it("offers Fit canvas once an edit leaves a shape past the edge", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 300, y: 100, width: 98, height: 50 };
+    const saved = mockEditor({ version: 1, shapes: [past], crop: null });
+    await ready();
+    const offer = () => document.querySelector(".status-action");
+    expect(offer()).toBeNull();
+    select("r1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(offer()).toBeNull();
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    expect(screen.getByRole("status")).toHaveTextContent("Past the edge is left out");
+    fireEvent.click(offer() as Element);
+    expect(offer()).toBeNull();
+    await waitFor(() => expect(last(saved)).toMatchObject({ fitCanvas: true }));
+    expect(screen.getByText("419×300")).toBeInTheDocument();
+    expect(document.querySelector('[data-name="canvas-edge"]')).not.toBeNull();
+  });
+
+  it("does not mention what already lay past the edge, nor go on about it", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 380, y: 100, width: 100, height: 50 };
+    mockEditor({ version: 1, shapes: [past], crop: null });
+    await ready();
+    const offer = () => document.querySelector(".status-action");
+    expect(offer()).toBeNull();
+    vi.useFakeTimers();
+    select("r1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(offer()).not.toBeNull();
+    act(() => void vi.advanceTimersByTime(13000));
+    expect(offer()).toBeNull();
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(offer()).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("shows the keys in the More menu, and closes it after Fit canvas only", async () => {
+    window.innerWidth = 1200;
+    mockEditor();
+    await ready();
+    fireEvent.click(barButton("More"));
+    select("s1");
+    const menu = screen.getByRole("dialog", { name: "More" });
+    const keysOf = (name: string) => within(menu).getByRole("button", { name }).querySelector("kbd")?.textContent;
+    expect(keysOf("Bring to front")).toBe("Ctrl+Alt+Shift+]");
+    expect(keysOf("Send backward")).toBe("Ctrl+Alt+[");
+    fireEvent.click(within(menu).getByRole("button", { name: "Bring to front" }));
+    expect(menu).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole("button", { name: "Fit canvas" }));
+    expect(menu).not.toBeInTheDocument();
+  });
+
+  it("rounds and shadows the capture alone when annotations grow the canvas", async () => {
+    const past: Shape = { id: "r1", type: "rect", color: "#e5484d", strokeWidth: 4, x: 380, y: 100, width: 100, height: 50 };
+    const backdrop: Backdrop = { fill: "#ffffff", padding: 20, radius: 10, shadow: true };
+    mockEditor({ version: 1, shapes: [past], crop: null, backdrop, fitCanvas: true });
+    await ready();
+    const plate = document.querySelector('[data-konva="Rect"][data-shadow="#000000"]');
+    expect(plate).toHaveAttribute("data-width", "400");
+    expect(plate).toHaveAttribute("data-height", "300");
+    expect(document.querySelector('[data-name="backdrop-shadow"]')).toBeNull();
+    expect(document.querySelector('[data-name="canvas-edge"]')).toBeNull();
+    expect(screen.getByText("Output 530×340")).toBeInTheDocument();
+  });
+
+  it("stands the handles off a small shape, and lets one wholly past the edge be dragged back", async () => {
+    const small: Shape = { id: "small", type: "rect", color: "#e5484d", strokeWidth: 2, x: 20, y: 20, width: 20, height: 20 };
+    const big: Shape = { ...small, id: "big", x: 100, width: 200, height: 200 };
+    mockEditor({ version: 1, shapes: [small, big, { ...big, id: "gone", x: 900 }], crop: null });
+    await ready();
+    const handles = () => document.querySelector('[data-konva="Transformer"]');
+    select("small");
+    expect(handles()).toHaveAttribute("data-padding", "12");
+    expect(handles()).not.toHaveAttribute("data-overdraw");
+    select("big");
+    expect(handles()).toHaveAttribute("data-padding", "0");
+    expect(document.querySelector('[data-name="outside"]')).not.toBeNull();
+    select("gone");
+    expect(handles()).toHaveAttribute("data-overdraw", "true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector('[data-name="outside"]')).toBeNull();
+  });
+
+  it("shows coarse blurs while a set is nudged, and filters them once it rests", async () => {
+    const blur = (id: string, x: number): Shape => ({ id, type: "blur", x, y: 20, width: 60, height: 40, pixelSize: 12 });
+    mockEditor({ version: 1, shapes: [blur("b1", 10), blur("b2", 100), blur("b3", 200)], crop: null });
+    await ready();
+    const coarse = () => document.querySelectorAll('[data-name="blur-draft"]').length;
+    select("b1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(coarse()).toBe(0);
+    fireEvent.mouseDown(shapeNode("b2"), { shiftKey: true });
+    fireEvent.mouseUp(stage());
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(coarse()).toBe(2);
+    await pass(1100);
+    expect(coarse()).toBe(0);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(coarse()).toBe(2);
+    fireEvent.click(barButton("Copy"));
+    expect(coarse()).toBe(0);
+  });
+
   it("leaves the arrow keys alone when nothing is selected", async () => {
     const saved = mockEditor();
     await ready();
@@ -1785,13 +2373,13 @@ describe("EditorWindow", () => {
   it("rotates with Ctrl+[ and Ctrl+] without changing the width", async () => {
     const saved = mockEditor();
     await ready();
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     fireEvent.keyDown(window, { key: "]", ctrlKey: true });
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 90 }));
     fireEvent.keyDown(window, { key: "[", ctrlKey: true });
     fireEvent.keyDown(window, { key: "[", metaKey: true });
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 270 }));
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
   });
 
   it("flips the capture both ways, and a turn keeps how it shows", async () => {
@@ -1891,7 +2479,7 @@ describe("EditorWindow", () => {
 
     fireEvent.change(slider, { target: { value: "8" } });
     expect(panel.getByTestId("width-preview")).toHaveAttribute("data-width", "24");
-    expect(toggle).toHaveTextContent("24px");
+    expect(toggle).toHaveTextContent("24pt");
 
     drag([10, 10], [120, 90]);
     await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "arrow", strokeWidth: 24 }));
@@ -1906,15 +2494,15 @@ describe("EditorWindow", () => {
   it("steps the stroke width with [ and ], keeping one for each tool", async () => {
     mockEditor();
     await ready();
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     fireEvent.keyDown(window, { key: "]" });
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.keyDown(window, { key: "r" });
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     for (let i = 0; i < 5; i += 1) fireEvent.keyDown(window, { key: "[" });
-    expect(barButton("Width")).toHaveTextContent("1px");
+    expect(barButton("Width")).toHaveTextContent("1pt");
     fireEvent.keyDown(window, { key: "a" });
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.keyDown(window, { key: "b" });
     expect(screen.queryByRole("button", { name: "Width" })).not.toBeInTheDocument();
   });
@@ -1946,15 +2534,43 @@ describe("EditorWindow", () => {
     expect(scale()).toBe(0.5);
   });
 
+  it("draws on a 2x capture at twice the pixels, so a size looks the same on every screen", async () => {
+    const saved = mockEditor(sidecar, [], { scaleFactor: 2 });
+    await ready();
+    expect(barButton("Width")).toHaveTextContent("4pt");
+    drag([200, 20], [300, 90]);
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "arrow", strokeWidth: 8 }));
+    expect(barButton("Width")).toHaveTextContent("4pt");
+    fireEvent.keyDown(window, { key: "]" });
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ strokeWidth: 12 }));
+    expect(barButton("Width")).toHaveTextContent("6pt");
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+    await waitFor(() => expect(last(saved)?.shapes[5]).toMatchObject({ points: [224, 44, 324, 114] }));
+
+    fireEvent.keyDown(window, { key: "n" });
+    clickAt(200, 150);
+    await waitFor(() => expect(last(saved)?.shapes[6]).toMatchObject({ type: "step", radius: 40 }));
+    fireEvent.keyDown(window, { key: "h" });
+    drag([200, 200], [300, 201]);
+    await waitFor(() => expect(last(saved)?.shapes[7]).toMatchObject({ type: "highlighter", strokeWidth: 36 }));
+    fireEvent.keyDown(window, { key: "[" });
+    await waitFor(() => expect(last(saved)?.shapes[7]).toMatchObject({ strokeWidth: 30 }));
+
+    select("t1");
+    expect(barButton("Text size")).toHaveTextContent("12pt");
+    fireEvent.keyDown(window, { key: "]" });
+    await waitFor(() => expect(last(saved)?.shapes[1]).toMatchObject({ fontSize: 32 }));
+  });
+
   it("changes the width with ⌥-scroll over the canvas instead of zooming", async () => {
     mockEditor();
     await ready();
     const zoom = screen.getByLabelText("Zoom").textContent;
     fireEvent.wheel(stage(), { deltaY: -100, altKey: true });
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.wheel(stage(), { deltaY: 100, altKey: true });
     fireEvent.wheel(stage(), { deltaY: 100, altKey: true });
-    expect(barButton("Width")).toHaveTextContent("3px");
+    expect(barButton("Width")).toHaveTextContent("3pt");
     expect(screen.getByLabelText("Zoom").textContent).toBe(zoom);
   });
 
@@ -1963,22 +2579,22 @@ describe("EditorWindow", () => {
     await ready();
     fireEvent.keyDown(window, { key: "]" });
     fireEvent.keyDown(window, { key: "]" });
-    expect(barButton("Width")).toHaveTextContent("8px");
+    expect(barButton("Width")).toHaveTextContent("8pt");
 
     fireEvent.keyDown(window, { key: "n" });
-    expect(barButton("Badge size")).toHaveTextContent("20px");
+    expect(barButton("Badge size")).toHaveTextContent("20pt");
     fireEvent.keyDown(window, { key: "]" });
-    expect(barButton("Badge size")).toHaveTextContent("24px");
+    expect(barButton("Badge size")).toHaveTextContent("24pt");
     Object.assign(pointerAt, { x: 200, y: 150 });
     fireEvent.mouseDown(stage());
     fireEvent.mouseUp(stage());
     await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "step", radius: 24 }));
 
     fireEvent.keyDown(window, { key: "t" });
-    expect(barButton("Text size")).toHaveTextContent("30px");
+    expect(barButton("Text size")).toHaveTextContent("30pt");
 
     select("t1");
-    expect(barButton("Text size")).toHaveTextContent("24px");
+    expect(barButton("Text size")).toHaveTextContent("24pt");
     fireEvent.keyDown(window, { key: "]" });
     await waitFor(() => expect(last(saved)?.shapes.find((shape) => shape.id === "t1")).toMatchObject({ fontSize: 30 }));
   });
@@ -1990,10 +2606,10 @@ describe("EditorWindow", () => {
     await ready();
     await waitFor(() => expect(toolButton("Rectangle")).toHaveAttribute("aria-pressed", "true"));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("12px");
+    expect(barButton("Width")).toHaveTextContent("12pt");
     expect(barButton("Fill")).toHaveAttribute("aria-pressed", "true");
     fireEvent.keyDown(window, { key: "t" });
-    expect(barButton("Text size")).toHaveTextContent("48px");
+    expect(barButton("Text size")).toHaveTextContent("48pt");
     expect(within(screen.getByRole("group", { name: "Text style" })).getByRole("button", { name: "Pill" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.keyDown(window, { key: "b" });
     expect(barButton("Smooth")).toHaveAttribute("aria-pressed", "true");
@@ -2040,7 +2656,7 @@ describe("EditorWindow", () => {
     mockEditor(sidecar, [], { stored: new Error("no settings"), saved });
     await ready();
     expect(toolButton("Arrow")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     fireEvent.keyDown(window, { key: "3" });
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
     await pass(PREFERENCES_DELAY_MS + 100);
@@ -2406,6 +3022,16 @@ describe("EditorWindow", () => {
     expect(toolButton("Spotlight")).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("names the tool under the pointer in the middle of the wheel", async () => {
+    mockEditor();
+    await ready();
+    fireEvent.contextMenu(stage());
+    const name = () => document.querySelector(".wheel-name")?.textContent;
+    expect(name()).toBe("ArrowA");
+    fireEvent.mouseEnter(screen.getByRole("menuitemradio", { name: "Blur" }));
+    expect(name()).toBe("BlurB");
+  });
+
   it("closes the tool wheel on Escape or a click away", async () => {
     mockEditor();
     await ready();
@@ -2449,13 +3075,12 @@ describe("EditorWindow", () => {
     expect(bytes(calls[0].payload)).toEqual(Array.from(FLATTENED));
   });
 
-  it("copies the capture's stored text from Copy text, beside Copy", async () => {
+  it("copies the capture's stored text from Copy text", async () => {
     const calls: Call[] = [];
     mockEditor(sidecar, calls, { shotText: { state: "read", text: "Invoice 2026-031" } });
     await ready();
     const bar = toolbar("Style and actions");
     const copyText = await bar.findByRole("button", { name: "Copy text" });
-    expect(copyText.previousElementSibling).toBe(barButton("Copy"));
 
     fireEvent.click(copyText);
 
@@ -2503,9 +3128,9 @@ describe("EditorWindow", () => {
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(3));
     expect(toggle).toHaveAttribute("aria-pressed", "true");
     expect(blurs(last(saved))).toEqual([
-      expect.objectContaining({ x: 53, y: 18, width: 164, height: 16 }),
-      expect.objectContaining({ x: 53, y: 48, width: 139, height: 16 }),
-      expect.objectContaining({ x: 298, y: 98, width: 64, height: 74 }),
+      expect.objectContaining({ x: 50, y: 15, width: 170, height: 22 }),
+      expect.objectContaining({ x: 50, y: 45, width: 145, height: 22 }),
+      expect.objectContaining({ x: 275, y: 75, width: 110, height: 120 }),
     ]);
     expect(calls.map((call) => call.cmd).sort()).toEqual(["editor_faces", "editor_words"]);
 
@@ -2685,8 +3310,35 @@ describe("EditorWindow", () => {
     expect(await screen.findByText("Could not open Settings: the disk is full")).toBeInTheDocument();
   });
 
+  it("still blurs private text when faces cannot be checked, and says so for longer than an ordinary message", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { words: PRIVATE_WORDS, faces: new Error("no face model") });
+    await ready();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(privateToggle());
+      const warning = "Blurred 2 private details. Faces weren't checked.";
+      expect(await screen.findByText(warning)).toHaveAttribute("title", "no face model");
+      act(() => void vi.advanceTimersByTime(10000));
+      expect(screen.getByText(warning)).toBeInTheDocument();
+      await waitFor(() => expect(blurs(last(saved))).toHaveLength(2));
+      expect(privateToggle()).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(privateToggle());
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still blurs faces when the text cannot be read", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { words: new Error("no models"), faces: [FACE] });
+    await ready();
+    fireEvent.click(privateToggle());
+    expect(await screen.findByText("Blurred 1 private detail. Text wasn't checked.")).toBeInTheDocument();
+    await waitFor(() => expect(blurs(last(saved))).toHaveLength(1));
+  });
+
   it("says why Blur private details failed", async () => {
-    mockEditor({ version: 1, shapes: [], crop: null }, [], { words: new Error("no models") });
+    mockEditor({ version: 1, shapes: [], crop: null }, [], { words: new Error("no models"), faces: new Error("no face model") });
     await ready();
     fireEvent.click(privateToggle());
     expect(await screen.findByText("Blur private details failed: no models")).toBeInTheDocument();
@@ -2702,8 +3354,8 @@ describe("EditorWindow", () => {
 
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(2));
     expect(blurs(last(saved))).toEqual([
-      expect.objectContaining({ x: 63, y: 18, width: 94, height: 16 }),
-      expect.objectContaining({ x: 8, y: 58, width: 104, height: 16 }),
+      expect.objectContaining({ x: 60, y: 15, width: 100, height: 22 }),
+      expect.objectContaining({ x: 5, y: 55, width: 110, height: 22 }),
     ]);
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     await waitFor(() => expect(blurs(last(saved))).toHaveLength(0));
@@ -3037,7 +3689,9 @@ describe("EditorWindow", () => {
     fireEvent.click(toolButton("Arrow"));
     expect(screen.queryByRole("group", { name: "Crop ratio" })).not.toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Colour" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reset crop" })).not.toBeInTheDocument();
 
+    fireEvent.click(toolButton("Crop"));
     fireEvent.click(barButton("Reset crop"));
     expect(screen.queryByText(/^Crop /)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reset crop" })).not.toBeInTheDocument();
@@ -3140,7 +3794,7 @@ describe("EditorWindow", () => {
     await ready();
     const cropBox = () => document.querySelector('[data-name="crop-box"]');
     const cropHandles = () => document.querySelector('[data-konva="Transformer"][data-name="crop-handles"]');
-    expect(cropBox()).toHaveAttribute("data-draggable", "false");
+    expect(cropBox()).not.toBeInTheDocument();
     expect(cropHandles()).not.toBeInTheDocument();
 
     fireEvent.click(toolButton("Crop"));
@@ -3152,6 +3806,7 @@ describe("EditorWindow", () => {
 
     fireEvent.click(toolButton("Arrow"));
     expect(cropHandles()).not.toBeInTheDocument();
+    expect(cropBox()).not.toBeInTheDocument();
   });
 
   it("moves the crop by dragging it, held inside the capture and snapped to its borders, as one undo step", async () => {
@@ -3190,7 +3845,7 @@ describe("EditorWindow", () => {
       await ready();
       fireEvent.keyDown(window, { key: "k" });
       expect(toolButton("Callout")).toHaveAttribute("aria-pressed", "true");
-      expect(barButton("Text size")).toHaveTextContent("30px");
+      expect(barButton("Text size")).toHaveTextContent("30pt");
       expect(barButton("Text background")).toHaveAttribute("aria-pressed", "false");
       drag([60, 200], [150, 80]);
       expect(document.querySelector('[data-name="callout-preview"]')).toBeInTheDocument();
@@ -3269,7 +3924,7 @@ describe("EditorWindow", () => {
       await ready();
       select("c1");
       expect(anchors()).toEqual(["top-left", "top-right", "bottom-left", "bottom-right"]);
-      expect(barButton("Text size")).toHaveTextContent("24px");
+      expect(barButton("Text size")).toHaveTextContent("24pt");
       fireEvent.click(barButton("Text background"));
       expect(barButton("Text background")).toHaveAttribute("aria-pressed", "true");
       await waitFor(() => expect(callout(saved)).toMatchObject({ background: true }));
@@ -3555,7 +4210,7 @@ describe("stamps", () => {
     fireEvent.keyUp(window, { key: "g" });
     expect(toolButton("Stamp")).toHaveAttribute("aria-pressed", "true");
     expect(toolButton("Stamp")).toHaveAttribute("title", "Stamp (G)");
-    expect(barButton("Stamp size")).toHaveTextContent("48px");
+    expect(barButton("Stamp size")).toHaveTextContent("48pt");
     pickStamp("Star");
     expect(barButton("Choose stamp")).toHaveAttribute("title", "Stamp: Star");
     clickAt(200, 150);

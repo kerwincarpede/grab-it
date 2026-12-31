@@ -19,6 +19,7 @@ function TimerBar() {
   const [ends] = useState(() => endsFromHash(window.location.hash));
   const [now, setNow] = useState(() => Date.now());
   const [ending, setEnding] = useState(false);
+  const [hasKeys, setHasKeys] = useState(() => document.hasFocus());
   const left = secondsLeft(ends, now);
   const total = useCountdownTotal(ends, left);
 
@@ -30,6 +31,17 @@ function TimerBar() {
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => setHasKeys(true);
+    const onBlur = () => setHasKeys(false);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
   }, []);
 
   function end(action: () => Promise<void>) {
@@ -64,20 +76,20 @@ function TimerBar() {
           type="button"
           className="bar-main"
           title="Skip the timer and capture now"
-          aria-keyshortcuts="Enter"
+          aria-keyshortcuts={hasKeys ? "Enter" : undefined}
           disabled={ending}
           onMouseDown={keepFocus}
           onClick={() => end(startTimerNow)}
         >
           Start now
-          <kbd aria-hidden="true">↵</kbd>
+          {hasKeys && <kbd aria-hidden="true">↵</kbd>}
         </button>
         <button
           type="button"
           className="bar-tool timerbar-cancel"
           aria-label="Cancel"
           title="Cancel the capture"
-          aria-keyshortcuts="Escape"
+          aria-keyshortcuts={hasKeys ? "Escape" : undefined}
           disabled={ending}
           onMouseDown={keepFocus}
           onClick={() => end(cancelTimer)}

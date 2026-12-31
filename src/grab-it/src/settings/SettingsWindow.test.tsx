@@ -69,6 +69,7 @@ interface Backend {
   ffmpegRetryError?: string;
   rememberedCameras?: unknown;
   microphones: Microphone[];
+  microphoneNote: string | null;
   systemSound: boolean;
   saveFolder: string;
   saveLayout: SaveLayout;
@@ -112,6 +113,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
     ffmpeg: { state: "ready", path: "/usr/bin/ffmpeg", encoder: "libopenh264" },
     ffmpegAfterRetry: { state: "downloading", downloaded: 0, total: 0 },
     microphones: [],
+    microphoneNote: null,
     systemSound: true,
     retention: { ...DEFAULT_RETENTION },
     usage: {
@@ -214,7 +216,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         backend.ffmpeg = backend.ffmpegAfterRetry;
         return backend.ffmpeg;
       },
-      recording_microphones: () => backend.microphones,
+      recording_microphones: () => ({ microphones: backend.microphones, note: backend.microphoneNote }),
       remember_cameras: ({ cameras }) => {
         backend.rememberedCameras = cameras;
         return null;
@@ -293,7 +295,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
       },
       set_hotkeys: ({ hotkeys }) => {
         guard();
-        backend.hotkeys = { ...hotkeys, steps: hotkeys.steps ?? DEFAULT_HOTKEYS.steps, scroll: hotkeys.scroll ?? "" };
+        backend.hotkeys = { ...DEFAULT_HOTKEYS, ...hotkeys, steps: hotkeys.steps ?? DEFAULT_HOTKEYS.steps, scroll: hotkeys.scroll ?? "" };
         return { settings: settings(), warnings: backend.hotkeyWarnings };
       },
       hotkey_problems: () => backend.hotkeyProblems,
@@ -633,6 +635,7 @@ describe("SettingsWindow hotkeys", () => {
     await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
 
     expect(await screen.findByText("Hotkeys updated.")).toBe(screen.getByRole("status"));
+    expect(screen.getByRole("status")).toHaveClass("status-hotkeys-saved");
     expect(payloadsOf(backend, "set_hotkeys")).toEqual([{ hotkeys: { ...DEFAULT_HOTKEYS, region: "Ctrl+Shift+R" } }]);
     expect(screen.getByRole("button", { name: "Save hotkeys" })).toBeDisabled();
   });
@@ -649,11 +652,15 @@ describe("SettingsWindow hotkeys", () => {
   });
 
   it("shows hotkeys the system would not register", async () => {
-    await openPage("hotkeys", { hotkeyWarnings: ["Region hotkey `F9` could not be registered: taken"] });
+    const taken = "Region hotkey F9 is already used by another app.";
+    const advice = "Close that app and press Save hotkeys to try again, or pick other keys.";
+    await openPage("hotkeys", { hotkeyWarnings: [taken, advice] });
     await user.click(field("Region"));
     await user.keyboard("[F9]");
     await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
-    expect(await screen.findByText("Region hotkey `F9` could not be registered: taken")).toBeInTheDocument();
+    const shown = await screen.findByText(`${taken} ${advice}`);
+    expect(shown).toHaveClass("status-warning");
+    expect(shown).not.toHaveClass("status-hotkeys-saved");
   });
 
   it("shows why hotkeys were rejected and keeps the draft", async () => {
@@ -677,6 +684,16 @@ describe("SettingsWindow hotkeys", () => {
     await user.click(screen.getByRole("button", { name: "Clear the Scrolling capture hotkey" }));
     await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
     await waitFor(() => expect(backend.hotkeys.scroll).toBe(""));
+  });
+
+  it("offers a Record hotkey that is empty until one is chosen", async () => {
+    const backend = await openPage("hotkeys");
+    expect(field("Record")).toHaveValue("");
+    await user.click(field("Record"));
+    await user.keyboard("{Control>}{Alt>}[KeyR]{/Alt}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
+    await waitFor(() => expect(backend.hotkeys.record).toBe("Ctrl+Alt+R"));
+    expect(screen.getByRole("button", { name: "Clear the Record hotkey" })).toBeInTheDocument();
   });
 
   it("refuses keys people type with, and says why until good ones are pressed", async () => {
@@ -1282,6 +1299,7 @@ describe("SettingsWindow recording", () => {
     let saved: RecordingSettings = DEFAULT_RECORDING;
     const steps: [change: () => Promise<void>, Partial<RecordingSettings>][] = [
       [() => user.click(choice("Medium")), { quality: "medium" }],
+      [() => user.click(choice("Full size")), { size: "full" }],
       [() => user.click(choice("60 fps")), { fps: 60 }],
       [() => user.click(cursor), { showCursor: false }],
       [() => user.click(clicks), { showClicks: true }],
@@ -1443,6 +1461,13 @@ describe("SettingsWindow recording", () => {
     expect(noise).toBeDisabled();
     expect(noise).not.toBeChecked();
     expect(screen.getByText("Choose a microphone under Audio first.")).toBeInTheDocument();
+  });
+
+  it("says why no microphone was found", async () => {
+    const microphoneNote = "No microphones found. Your sound server is not running.";
+    await openPage("recording", { recording: { ...DEFAULT_RECORDING, audio: "microphone" }, microphoneNote });
+    expect(await screen.findByText(microphoneNote)).toBeInTheDocument();
+    expect(optionsOf(microphone()!)).toEqual(["System default"]);
   });
 
   it("keeps a chosen microphone that is not connected", async () => {

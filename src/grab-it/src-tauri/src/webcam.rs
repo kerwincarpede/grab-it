@@ -143,6 +143,16 @@ fn try_open(
     );
     let (position, size) = with_shadow_room(bubble, bubble_size, monitor.scale_factor);
 
+    #[cfg(target_os = "linux")]
+    let cut = (!crate::compositor::is_running()).then(|| {
+        bubble_strips(
+            recording.webcam_shape,
+            (
+                logical(bubble_size.width, monitor.scale_factor) as i32,
+                logical(bubble_size.height, monitor.scale_factor) as i32,
+            ),
+        )
+    });
     let builder =
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(page_url(recording).into()))
             .e2e_browser_args()
@@ -159,11 +169,52 @@ fn try_open(
             .visible_on_all_workspaces(true)
             .focused(false)
             .shadow(false)
-            .visible(false);
+            .visible(false)
+            .on_page_load(move |window, payload| {
+                #[cfg(target_os = "linux")]
+                if let Some(strips) = &cut {
+                    let loaded = payload.event() == tauri::webview::PageLoadEvent::Finished;
+                    crate::compositor::cut(&window, if loaded { strips } else { &[] });
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = (window, payload);
+            });
     let window = allow_camera(builder).build()?;
     enable_media_streams(&window)?;
     crate::overlay::place_window(&window, position, size, monitor.scale_factor)?;
     crate::windows::show_without_focus(&window)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn bubble_strips(shape: WebcamShape, (width, height): (i32, i32)) -> Vec<crate::compositor::Strip> {
+    let (top, bottom) = match shape {
+        WebcamShape::Squircle => ((0.26, 0.26), (0.26, 0.26)),
+        WebcamShape::Round => ((0.5, 0.5), (0.5, 0.5)),
+        WebcamShape::Arch => ((0.5, 0.4), (0.17, 0.14)),
+        WebcamShape::Pill => ((0.5, 0.35), (0.5, 0.35)),
+        WebcamShape::Wide => ((0.14, 0.22), (0.14, 0.22)),
+        WebcamShape::Blob => ((0.5, 0.5), (0.5, 0.5)),
+    };
+    let edge = if shape == WebcamShape::Blob {
+        width / 20
+    } else {
+        0
+    };
+    let (width, height) = (width - 2 * edge, height - 2 * edge);
+    let (across, down) = (f64::from(width), f64::from(height));
+    let inset = |from_edge: f64, (x, y): (f64, f64)| {
+        let into = (1.0 - from_edge / (y * down)).max(0.0);
+        x * across * (1.0 - (1.0 - into * into).max(0.0).sqrt())
+    };
+    let room = SHADOW_ROOM as i32 + edge;
+    (0..height)
+        .map(|row| {
+            let middle = f64::from(row) + 0.5;
+            let inset = inset(middle, top).max(inset(down - middle, bottom)).ceil() as i32;
+            (room + inset, room + row, width - 2 * inset, 1)
+        })
+        .filter(|strip| strip.2 > 0)
+        .collect()
 }
 
 fn logical(length: u32, scale: f64) -> f64 {
@@ -328,6 +379,35 @@ mod tests {
         let (position, bubble) = place(origin, size, scale, WebcamShape::Round);
         assert_eq!(bubble.width, bubble.height);
         (position, bubble.width)
+    }
+
+    #[test]
+    fn without_a_compositor_the_bubble_is_cut_to_its_shape() {
+        let round = bubble_strips(WebcamShape::Round, (200, 200));
+        let covered = |strips: &[crate::compositor::Strip], x: i32, y: i32| {
+            strips
+                .iter()
+                .any(|&(left, top, width, _)| top == y && (left..left + width).contains(&x))
+        };
+        assert!(covered(&round, 124, 124) && covered(&round, 26, 124));
+        assert!(!covered(&round, 30, 30) && !covered(&round, 10, 124));
+        let arch = bubble_strips(WebcamShape::Arch, (176, 220));
+        assert!(!covered(&arch, 30, 30) && covered(&arch, 40, 235));
+        for shape in [
+            WebcamShape::Squircle,
+            WebcamShape::Pill,
+            WebcamShape::Wide,
+            WebcamShape::Blob,
+        ] {
+            let strips = bubble_strips(shape, (200, 160));
+            assert!(covered(&strips, 124, 104), "{shape:?}");
+            assert!(!covered(&strips, 25, 25), "{shape:?}");
+            assert!(
+                strips
+                    .iter()
+                    .all(|strip| strip.0 >= 24 && strip.0 + strip.2 <= 224)
+            );
+        }
     }
 
     #[test]

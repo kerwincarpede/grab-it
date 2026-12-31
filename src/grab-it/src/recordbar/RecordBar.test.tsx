@@ -3,9 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RecordBar from "./RecordBar";
-import { RECORD_BAR_EVENT, countdownLeft, formatClock, recordedMs, type BarStatus } from "./api";
+import { RECORD_BAR_EVENT, countdownLeft, formatClock, isSolid, recordedMs, untilNextSecond, type BarExtra, type BarStatus } from "./api";
 
 const user = userEvent.setup({ delay: null });
 
@@ -27,12 +27,16 @@ interface Backend {
   calls: CommandCall[];
 }
 
-function mockBackend(status: BarStatus | null, options: { up?: boolean; level?: number } = {}): Backend {
+function mockBackend(status: BarStatus | null, options: { up?: boolean; room?: (extra: BarExtra) => boolean; level?: number; hotkeys?: Record<string, string> } = {}): Backend {
   const calls = mockCommands(
     {
       record_bar_status: () => status,
-      record_bar_fit: () => ({ up: options.up ?? false }),
+      record_bar_fit: (args) => {
+        const extra = (args as { extra: BarExtra | null }).extra;
+        return { up: options.up ?? false, shown: extra !== null && (options.room?.(extra) ?? true) };
+      },
       record_bar_level: () => options.level ?? 0,
+      effective_hotkeys: () => options.hotkeys ?? {},
     },
     { shouldMockEvents: true, otherwise: () => null },
   );
@@ -68,6 +72,20 @@ describe("the clock", () => {
   });
 });
 
+describe("untilNextSecond", () => {
+  it("waits for the clock's next second, and for nothing while it stands still", () => {
+    const status = { ...RECORDING, startedAt: 1_000, pausedMs: 300 };
+    expect(untilNextSecond(status, 3_500)).toBe(810);
+    expect(untilNextSecond({ ...status, pausedAt: 3_000 }, 3_500)).toBeNull();
+    expect(untilNextSecond({ ...status, startedAt: null }, 3_500)).toBeNull();
+    expect(untilNextSecond({ ...status, phase: "saving" }, 3_500)).toBeNull();
+    const countdown = { ...status, phase: "countdown" as const, countdownEndsAt: 10_000 };
+    expect(untilNextSecond(countdown, 7_400)).toBe(610);
+    expect(untilNextSecond(countdown, 7_000)).toBe(1_010);
+    expect(untilNextSecond(countdown, 10_000)).toBeNull();
+  });
+});
+
 describe("RecordBar", () => {
   it("shows the time, the microphone, Pause and a red Stop while it records, in a window fitted to them", async () => {
     const backend = mockBackend(RECORDING);
@@ -80,11 +98,10 @@ describe("RecordBar", () => {
     const stop = screen.getByRole("button", { name: "Stop" });
     expect(stop).toHaveClass("recordbar-stop", "bar-main");
     expect(stop).toHaveTextContent("Stop");
-    expect(stop).toHaveAttribute("title", "Stop and save");
     expect(stop).toHaveAttribute("data-tone", "record");
     expect(screen.getByText("Recording")).toHaveAttribute("data-shown", "true");
     expect(screen.getByText("Paused")).toHaveAttribute("data-shown", "false");
-    await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: null }));
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: null }));
   });
 
   it("turns the dot amber while paused and slides Pause to Resume", async () => {
@@ -126,7 +143,7 @@ describe("RecordBar", () => {
 
   it("logs an action that failed, and stays as it was", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const calls = mockCommands({ record_bar_status: () => RECORDING, record_bar_fit: () => ({ up: false }), record_bar_level: () => 0, record_stop: () => Promise.reject("ffmpeg is gone") }, { shouldMockEvents: true, otherwise: () => null });
+    const calls = mockCommands({ record_bar_status: () => RECORDING, record_bar_fit: () => ({ up: false, shown: true }), record_bar_level: () => 0, record_stop: () => Promise.reject("ffmpeg is gone") }, { shouldMockEvents: true, otherwise: () => null });
     render(<RecordBar />);
     const stop = await screen.findByRole("button", { name: "Stop" });
     await user.click(stop);
@@ -183,14 +200,14 @@ describe("RecordBar", () => {
   });
 
   it("opens a menu of the rest and fits the window to it", async () => {
-    const backend = mockBackend({ ...RECORDING, system: false });
+    const backend = mockBackend({ ...RECORDING, system: false, startedAt: Date.now() - 2_000 });
     render(<RecordBar />);
     await user.click(await screen.findByRole("button", { name: "More" }));
     expect(screen.getByRole("menu", { name: "Recording options" })).toBeInTheDocument();
     expect(screen.getByRole("menuitemcheckbox", { name: "Microphone" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemcheckbox", { name: "System sound" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemcheckbox", { name: "Webcam" })).toHaveAttribute("aria-checked", "false");
-    await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: expect.any(Number) }));
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: { height: expect.any(Number) } }));
 
     for (const name of ["Webcam", "Microphone", "System sound"]) await user.click(screen.getByRole("menuitemcheckbox", { name }));
     await waitFor(() => expect(called(backend, "record_webcam")[0].payload).toEqual({ shown: true }));
@@ -207,7 +224,7 @@ describe("RecordBar", () => {
   });
 
   it("discards and moves itself back from the menu", async () => {
-    const backend = mockBackend(RECORDING);
+    const backend = mockBackend({ ...RECORDING, startedAt: Date.now() - 2_000 });
     render(<RecordBar />);
     await user.click(await screen.findByRole("button", { name: "More" }));
     await user.click(screen.getByRole("menuitem", { name: "Discard" }));
@@ -215,6 +232,200 @@ describe("RecordBar", () => {
     await user.click(screen.getByRole("menuitem", { name: "Move back to the top" }));
     await waitFor(() => expect(called(backend, "record_bar_reset")).toHaveLength(1));
     expect(called(backend, "record_discard")).toHaveLength(1);
+  });
+
+  it("asks once more before it throws away more than a few seconds", async () => {
+    const backend = mockBackend(RECORDING);
+    render(<RecordBar />);
+    await user.click(await screen.findByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Restart" }));
+    expect(screen.getByRole("menuitem", { name: /^Restart, lose 01:0\d\?$/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Discard" }));
+    expect(called(backend, "record_restart")).toHaveLength(0);
+    expect(called(backend, "record_discard")).toHaveLength(0);
+    await user.click(screen.getByRole("menuitem", { name: /^Discard 01:0\d\?$/ }));
+    await waitFor(() => expect(called(backend, "record_discard")).toHaveLength(1));
+  });
+
+  it("explains a button after a moment, with its shortcut only while that works", async () => {
+    const backend = mockBackend(RECORDING, { hotkeys: { recordStop: "Alt+Shift+S" } });
+    render(<RecordBar />);
+    await user.hover(await screen.findByRole("button", { name: "Stop" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Stop and saveAlt+Shift+S");
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: { height: expect.any(Number) } }));
+
+    await user.hover(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^Pause recording$/));
+    await user.unhover(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.mouseLeave(screen.getByTestId("recordbar"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: null }));
+  });
+
+  describe("where time matters", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      vi.spyOn(window.screen, "availHeight", "get").mockReturnValue(1080);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const bar = () => screen.getByTestId("recordbar");
+    const openMenu = () => {
+      const more = screen.getByRole("button", { name: "More" });
+      fireEvent.mouseMove(more);
+      fireEvent.click(more, { detail: 1 });
+    };
+
+    it("keeps a tip that opens upward while the pointer rests on its button", async () => {
+      vi.spyOn(window, "screenY", "get").mockReturnValue(1005);
+      mockBackend(RECORDING, { up: true });
+      render(<RecordBar status={RECORDING} />);
+      const stop = screen.getByRole("button", { name: "Stop" });
+      fireEvent.mouseOver(stop, { clientY: 35, screenY: 1040 });
+      await wait(450);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Stop and save");
+      expect(bar()).toHaveAttribute("data-up", "true");
+
+      vi.spyOn(window, "screenY", "get").mockReturnValue(971);
+      const at = vi.fn(() => stop);
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: at });
+      fireEvent.mouseOver(bar(), { clientY: 35, screenY: 1040 });
+      await wait(1_000);
+      expect(at).toHaveBeenCalledWith(0, 69);
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+      fireEvent.mouseLeave(bar());
+      fireEvent.mouseOver(stop, { clientY: 69, screenY: 1040 });
+      await wait(1_000);
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+      fireEvent.mouseLeave(bar());
+      await wait(300);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    });
+
+    it("opens its tips downward in the upper half of the screen", async () => {
+      mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Stop" }));
+      await wait(450);
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+      expect(bar()).toHaveAttribute("data-up", "false");
+    });
+
+    it("closes the menu once the pointer has been away for a moment", async () => {
+      mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      openMenu();
+      await wait(5_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.mouseLeave(bar());
+      await wait(1_300);
+      fireEvent.mouseMove(screen.getByRole("menu"));
+      await wait(3_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.mouseLeave(bar());
+      await wait(1_400);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      await wait(200);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+
+    it("keeps the menu while Restart waits for its second click, then stops asking", async () => {
+      const backend = mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      openMenu();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Restart" }), { detail: 1 });
+      fireEvent.mouseLeave(bar());
+      await wait(4_800);
+      expect(screen.getByRole("menuitem", { name: /^Restart, lose/ })).toBeInTheDocument();
+      await wait(400);
+      expect(screen.getByRole("menuitem", { name: "Restart" })).toBeInTheDocument();
+      await wait(1_500);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(called(backend, "record_restart")).toHaveLength(0);
+    });
+
+    it("keeps the menu while it is used from the keyboard", async () => {
+      mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      fireEvent.click(screen.getByRole("button", { name: "More" }), { detail: 0 });
+      await wait(5_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.mouseMove(bar());
+      fireEvent.mouseLeave(bar());
+      await wait(1_000);
+      fireEvent.keyDown(screen.getByRole("menuitem", { name: "Discard" }), { key: "Tab" });
+      await wait(5_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.blur(window);
+      await wait(1_600);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows no tip where it would be recorded", async () => {
+    const backend = mockBackend(RECORDING, { room: () => false });
+    render(<RecordBar />);
+    await user.hover(await screen.findByRole("button", { name: "Stop" }));
+    const row = (await screen.findByRole("tooltip")).parentElement;
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: { overArea: false } }));
+    expect(row).toHaveAttribute("data-shown", "false");
+  });
+
+  it("lays the menu out in two columns before it covers the recorded area", async () => {
+    const backend = mockBackend(RECORDING, { room: (extra) => extra.overArea });
+    render(<RecordBar />);
+    const more = await screen.findByRole("button", { name: "More" });
+    await user.click(more);
+    const menu = screen.getByRole("menu");
+    await waitFor(() => expect(menu.parentElement).toHaveAttribute("data-shown", "true"));
+    expect(menu).toHaveAttribute("data-wide", "true");
+    expect(lastFit(backend)).toMatchObject({ extra: { overArea: true } });
+    await user.click(more);
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: null }));
+    const before = called(backend, "record_bar_fit").length;
+    await user.click(more);
+    await waitFor(() => expect(called(backend, "record_bar_fit").length).toBeGreaterThan(before));
+    expect(called(backend, "record_bar_fit")[before].payload).toMatchObject({ extra: { overArea: false } });
+  });
+
+  it("is measured again when its fonts have loaded", async () => {
+    const backend = mockBackend({ ...RECORDING, startedAt: null, phase: "countdown" });
+    let loaded = () => {};
+    const ready = new Promise<void>((resolve) => (loaded = resolve));
+    Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(347);
+    try {
+      render(<RecordBar />);
+      await waitFor(() => expect(lastFit(backend)).toMatchObject({ width: 367 }));
+      width.mockReturnValue(333);
+      loaded();
+      await waitFor(() => expect(lastFit(backend)).toMatchObject({ width: 353 }));
+    } finally {
+      width.mockRestore();
+      Reflect.deleteProperty(document, "fonts");
+    }
+  });
+
+  it("fills its window where nothing can be seen through", async () => {
+    window.location.hash = "#/recordbar?solid=1";
+    try {
+      const backend = mockBackend(RECORDING);
+      const { unmount } = render(<RecordBar />);
+      expect(await screen.findByTestId("recordbar")).toHaveAttribute("data-solid", "true");
+      expect(document.documentElement).toHaveClass("recordbar-solid");
+      await waitFor(() => expect(lastFit(backend)).toMatchObject({ width: 0, height: 0 }));
+      unmount();
+      expect(document.documentElement).not.toHaveClass("recordbar-solid");
+    } finally {
+      window.location.hash = "";
+    }
+    expect(isSolid("#/recordbar")).toBe(false);
   });
 
   it("puts the menu above the pill when the backend opens it upwards", async () => {
@@ -226,6 +437,13 @@ describe("RecordBar", () => {
     expect(bar.firstElementChild).toContainElement(screen.getByRole("menu"));
   });
 
+  it("already looks like a recording in the moment between the countdown and the first frame", async () => {
+    mockBackend({ ...RECORDING, phase: "countdown", startedAt: null, countdownEndsAt: null });
+    render(<RecordBar />);
+    expect(await screen.findByRole("timer", { name: "Recording" })).toHaveTextContent("00:00");
+    expect(screen.queryByText("Recording in")).not.toBeInTheDocument();
+  });
+
   it("counts down with a ring, Start now and a way to cancel", async () => {
     const backend = mockBackend({ ...RECORDING, phase: "countdown", startedAt: null, countdownEndsAt: Date.now() + 2_500 });
     render(<RecordBar />);
@@ -235,7 +453,6 @@ describe("RecordBar", () => {
     expect(screen.queryByRole("button", { name: "Pause" })).not.toBeInTheDocument();
     const startNow = screen.getByRole("button", { name: /Start now/ });
     expect(startNow).toHaveAttribute("data-tone", "record");
-    expect(startNow).toHaveAttribute("aria-keyshortcuts", "Enter");
     await user.click(startNow);
     await waitFor(() => expect(called(backend, "record_start_now")).toHaveLength(1));
     expect(called(backend, "record_stop")).toHaveLength(0);
@@ -274,7 +491,7 @@ describe("RecordBar", () => {
   });
 
   it("empties the ring as the seconds go", () => {
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     try {
       vi.setSystemTime(1_000_000);
       mockBackend(null);
@@ -282,9 +499,7 @@ describe("RecordBar", () => {
       render(<RecordBar status={status} />);
       const ring = () => Number(screen.getByTestId("recordbar").querySelector(".bar-ring-fg")?.getAttribute("stroke-dashoffset"));
       const full = ring();
-      act(() => {
-        vi.advanceTimersByTime(2_000);
-      });
+      for (let second = 0; second < 2; second += 1) act(() => void vi.advanceTimersByTime(1_010));
       expect(screen.getByRole("timer", { name: "Seconds left" })).toHaveTextContent("1");
       expect(ring()).toBeGreaterThan(full);
     } finally {

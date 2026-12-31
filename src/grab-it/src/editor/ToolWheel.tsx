@@ -1,8 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ToolIcon } from "./icons";
 import { TOOLS, type Point, type Tool } from "./model";
 import { ringPosition } from "./tools";
-
 
 interface ToolWheelProps {
   at: Point;
@@ -13,6 +12,8 @@ interface ToolWheelProps {
 
 export default function ToolWheel({ at, active, onPick, onClose }: ToolWheelProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const [pointed, setPointed] = useState(active);
+  const named = TOOLS.find(({ tool }) => tool === pointed);
 
   useEffect(() => {
     ref.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
@@ -40,12 +41,20 @@ export default function ToolWheel({ at, active, onPick, onClose }: ToolWheelProp
             aria-checked={tool === active}
             title={`${label} (${key.toUpperCase()})`}
             style={{ transform: `translate(${position.x}px, ${position.y}px)` }}
+            onMouseEnter={() => setPointed(tool)}
+            onFocus={() => setPointed(tool)}
             onClick={() => onPick(tool)}
           >
             <ToolIcon tool={tool} />
           </button>
         );
       })}
+      {named && (
+        <div className="wheel-name" aria-hidden="true">
+          {named.label}
+          <kbd>{named.key.toUpperCase()}</kbd>
+        </div>
+      )}
     </div>
   );
 }

@@ -9,7 +9,7 @@ Grab-it saves the mouse pointer with each screenshot, kept apart from the pictur
 
 ## Show or hide it
 
-Click **Pointer** in the toolbar to show or hide the pointer. The button is greyed out when the capture has no pointer: one taken before this feature, one where the pointer was outside the captured area, or one taken where Grab-it can't read the pointer (see below).
+Click **Pointer**, under **More** (**⋯**) in the top bar, to show or hide the pointer. In a wide window it's in the bar itself. The button is greyed out when the capture has no pointer: one taken before this feature, one where the pointer was outside the captured area, or one taken where Grab-it can't read the pointer (see below).
 
 New captures start with the pointer hidden. Turn on **Show the pointer in new captures** in [Settings](/grab-it/reference/settings/) under **Editor** to have it shown from the start.
 
@@ -17,7 +17,7 @@ New captures start with the pointer hidden. Turn on **Show the pointer in new ca
 
 With [Select](/grab-it/image-editor/select/), click the pointer to select it:
 
-- Drag it to move it.
+- Drag it to move it, or nudge it with the arrow keys. At least half of it always stays on the canvas, so you can't lose it past the edge.
 - Drag a corner to make it bigger or smaller. It keeps its proportions.
 - Press `Delete` to hide it. Click **Pointer** to bring it back.
 

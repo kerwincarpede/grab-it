@@ -29,6 +29,7 @@ pub struct ScrollBarState {
     pub auto_scrolling: bool,
     pub message: Option<String>,
     pub saving: bool,
+    pub enter_finishes: bool,
     pub preview: Option<String>,
 }
 
@@ -49,6 +50,7 @@ impl ScrollBarState {
             auto_scrolling: false,
             message: None,
             saving: false,
+            enter_finishes: false,
             preview: None,
         }
     }
@@ -122,7 +124,7 @@ pub type Placement = ((i32, i32), (u32, u32));
 
 pub fn placement(display: &Display, area: Area) -> (Placement, bool) {
     let (position, size) = placement_of(SIZE, display);
-    let position = record_bar::clear_of(position, size, area, display.work, display.scale);
+    let position = record_bar::clear_of(position, size, area, display.work, display.scale, 0);
     ((position, size), overlaps(position, size, area))
 }
 

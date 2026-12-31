@@ -16,6 +16,7 @@ const STATE: ScrollBarState = {
   autoScrolling: true,
   message: null,
   saving: false,
+  enterFinishes: true,
   preview: "data:image/png;base64,AAAA",
 };
 
@@ -47,6 +48,18 @@ describe("ScrollBar", () => {
     const head = screen.getByText("4,800 px").parentElement as HTMLElement;
     expect(head).toContainElement(screen.getByText("Grab-it is scrolling"));
     expect(head).toContainElement(screen.getByRole("button", { name: /Finish/ }));
+  });
+
+  it("promises Enter only while Grab-it holds the key", async () => {
+    backend({ ...STATE, enterFinishes: false });
+    render(<ScrollBar />);
+    await screen.findByText("4,800 px");
+    const finish = screen.getByRole("button", { name: "Finish" });
+    expect(finish).toHaveTextContent(/^Finish$/);
+    expect(finish).not.toHaveAttribute("aria-keyshortcuts");
+    await act(() => emit(SCROLL_BAR_STATE_EVENT, STATE));
+    expect(finish).toHaveTextContent("Finish↵");
+    expect(finish).toHaveAttribute("aria-keyshortcuts", "Enter");
   });
 
   it("says what to do by hand when the capture sends no message", async () => {

@@ -8,8 +8,10 @@ sidebar:
 Click **Annotate** and the editor opens, with your screenshot in the middle.
 
 - **The tool rail**, on the left, has every tool. Hover one to see its key.
-- **The top bar** has the colour and options for the tool you're using, then Undo, Redo and Delete, the turn and flip buttons, **Resize**, **Backdrop**, and finally **Pin**, **Copy** and **Export…**.
-- **The status bar**, at the bottom, shows the file name, the capture's size, the crop and output sizes when they differ, whether your edits are saved, and the zoom.
+- **The top bar** has the colour and options for the tool you're using, then Undo, Redo and Delete, **More** (**⋯**), **Backdrop**, **Blur private details**, and finally **Pin**, **Copy** and **Export…**. **More** has the drawing order, the pointer, the turn and flip buttons, **Fit canvas**, **Resize**, **Copy text** and **Annotate with AI**. In a wide window, all of these are in the bar itself.
+- **The status bar**, at the bottom, has the arrows to the previous and next capture. It shows the file name, the capture's size, the crop and output sizes when they differ, whether your edits are saved, and the zoom.
+
+The editor opens at the size you left it, or smaller if your screen is.
 
 ## Tools
 
@@ -40,7 +42,7 @@ Tap a tool's key and that tool stays picked. **Hold** the key instead, draw, and
 
 ### The tool wheel
 
-**Right-click** anywhere on the screenshot and a wheel of every tool opens around the pointer. Click one to pick it; click anywhere else, or press `Esc`, to close it.
+**Right-click** anywhere on the screenshot and a wheel of every tool opens around the pointer. The middle names the tool you point at, with its key. Click one to pick it; click anywhere else, or press `Esc`, to close it.
 
 ### Draw without switching
 
@@ -52,7 +54,7 @@ Whatever tool you're using:
 
 ### Edit what you've drawn
 
-Something you've just drawn stays selected, with handles, so you can adjust it straight away. With any drawing tool, a drag that starts on an existing shape moves it instead of drawing a new one. See [Select](/grab-it/image-editor/select/) for everything you can do with a selected shape.
+Something you've just drawn stays selected, with handles, so you can adjust it straight away. With any drawing tool, a drag that starts on the selected shape moves it instead of drawing a new one. See [Select](/grab-it/image-editor/select/) for everything you can do with a selected shape.
 
 ## Every key
 
@@ -61,24 +63,32 @@ Something you've just drawn stays selected, with handles, so you can adjust it s
 | Tool keys (`V` `M` `A` `L` `R` `E` `P` `T` `K` `N` `G` `H` `B` `S` `C`) | Pick a tool; hold to use it once |
 | `1` to `7` | Pick a colour from the top bar, in order |
 | `I` | Pick a colour from the screenshot with the eyedropper |
-| `[` and `]` | Thinner or thicker (or smaller and larger text, badges and stamps) |
+| `[` and `]` | Thinner or thicker (or smaller and larger text, badges and stamps, or a weaker and stronger blur) |
 | `Alt/⌥ + scroll` | Thinner or thicker |
-| Scroll | Zoom in or out around the pointer |
+| Mouse wheel, or pinch | Zoom in or out around the pointer |
+| Two-finger scroll | Pan |
+| `Ctrl/⌘ + +` and `Ctrl/⌘ + −` | Zoom in or out |
+| `Ctrl/⌘ + 0` | Fit the screenshot in the window |
+| `Ctrl/⌘ + 1` | Zoom to 100% |
 | `Space` (hold) | Pan |
 | `Shift` while drawing | Straight lines at 45° steps; square boxes |
 | `Shift` while turning a stamp | Turn in 15° steps |
-| Arrow keys | Nudge the selected shape 1 pixel (with `Shift`, 10) |
-| `Delete` or `Backspace` | Delete the selected shape |
+| `Shift`-click | Add a shape to the selection, or take it out |
+| `Ctrl/⌘ + A` | Select everything you've drawn |
+| Arrow keys | Nudge what's selected 1 pixel (with `Shift`, 10) |
+| `Delete` or `Backspace` | Delete what's selected |
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel or the wheel |
-| `Ctrl/⌘ + D` | Duplicate the selected shape |
-| `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [` | Bring the selected shape forward, or send it backward |
+| `Ctrl/⌘ + D` | Duplicate what's selected |
+| `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [` | Bring what's selected forward, or send it backward |
+| `Ctrl/⌘ + Alt + Shift + ]` and `Ctrl/⌘ + Alt + Shift + [` | Bring what's selected to the front, or send it to the back |
 | `Ctrl/⌘ + V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Ctrl/⌘ + Z` | Undo |
 | `Ctrl/⌘ + Shift + Z` or `Ctrl/⌘ + Y` | Redo |
 | `Ctrl/⌘ + [` and `Ctrl/⌘ + ]` | Rotate the screenshot left or right |
 | `Ctrl/⌘ + C` | Copy the finished image |
 | `Ctrl/⌘ + Enter` | Copy and close the editor |
+| `Ctrl/⌘ + S` | Export the finished image |
 
 ## Zoom
 
-Scroll over the screenshot to zoom in or out around the pointer, from 5% up to 1600%. The status bar has **Zoom out**, **Zoom in**, the current zoom and **Fit**, which fits the whole screenshot in the window again. 100% is the size the screenshot had on screen, so a capture from a Retina or other high-density display isn't shown at double size. The editor never enlarges a small screenshot to fit; it shows it at 100%.
+Turn the mouse wheel over the screenshot, or pinch on a trackpad, to zoom around the pointer, from 5% up to 1600%. Scroll with two fingers to move around. The status bar has **Zoom out**, **Zoom in**, the current zoom and **Fit**, which fits the whole screenshot in the window again. 100% is the size the screenshot had on screen, so a capture from a Retina or other high-density display isn't shown at double size. The editor never enlarges a small screenshot to fit; it shows it at 100%. Zoom in past the screenshot's own pixels and they stay crisp squares, so you can line things up exactly.

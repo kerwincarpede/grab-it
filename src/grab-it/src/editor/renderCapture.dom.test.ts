@@ -6,7 +6,7 @@ import { renderCapture, type CaptureParts } from "./renderCapture";
 
 interface Drawn {
   images: { name: string; box: { x: number; y: number; width: number; height: number } }[];
-  view: unknown;
+  stage: unknown;
   canvas: unknown;
   crop: unknown;
 }
@@ -15,13 +15,13 @@ const drawn = vi.hoisted(() => ({ last: null as Drawn | null }));
 
 vi.mock("./flatten", async (original) => ({
   ...(await original<typeof import("./flatten")>()),
-  flatten: vi.fn(async (layer: Konva.Layer, doc: { crop?: unknown }, _size: unknown, view: unknown, _format: unknown, options: { canvas?: unknown }) => {
+  flatten: vi.fn(async (layer: Konva.Layer, doc: { crop?: unknown }, _size: unknown, _format: unknown, options: { canvas?: unknown }) => {
     drawn.last = {
       images: layer.find<Konva.Image>("Image").map((node) => ({
         name: node.name() || node.id(),
         box: node.getClientRect({ relativeTo: layer }),
       })),
-      view,
+      stage: layer.getStage().position(),
       canvas: options.canvas,
       crop: doc.crop,
     };
@@ -83,7 +83,15 @@ describe("renderCapture", () => {
     expect(names(result)).toEqual(["capture", expect.stringContaining("annotation")]);
     expect(result.images[1].box).toEqual({ x: -40, y: 150, width: 100, height: 100 });
     expect(result.canvas).toEqual({ x: -40, y: 0, width: 440, height: 250 });
-    expect(result.view).toEqual({ scale: 1, x: 40, y: 0 });
+    expect(result.stage).toEqual({ x: 40, y: 0 });
+  });
+
+  it("leaves room for the annotations when the canvas is fitted to them", async () => {
+    const past = { id: "r", type: "rect" as const, color: "#e5484d", strokeWidth: 4, x: -30, y: 10, width: 60, height: 40 };
+    expect((await render({ ...emptyAnnotations(), shapes: [past] })).canvas).toEqual({ x: 0, y: 0, width: 400, height: 200 });
+    const fitted = await render({ ...emptyAnnotations(), shapes: [past], fitCanvas: true });
+    expect(fitted.canvas).toEqual({ x: -40, y: 0, width: 440, height: 200 });
+    expect(fitted.stage).toEqual({ x: 40, y: 0 });
   });
 
   it("still draws the rest when an added image is missing", async () => {

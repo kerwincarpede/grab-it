@@ -661,6 +661,61 @@ fn fill(dst: &mut RgbaImage, axis: Axis, along: (i64, i64), across: (u32, u32), 
     }
 }
 
+const BAR_WIDEST: u32 = 40;
+const BAR_NARROWEST: u32 = 4;
+const BAR_ENDS: u32 = 24;
+
+struct Bar {
+    width: u32,
+    ends: u32,
+    track: Vec<Rgba<u8>>,
+}
+
+fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
+    let (w, h) = next.dimensions();
+    let (from, to) = (m.head.max(BAR_ENDS), h.saturating_sub(m.tail.max(BAR_ENDS)));
+    let differs = |x: u32, offset: i64| {
+        (from..to)
+            .filter(|&y| {
+                let above = i64::from(y) + offset;
+                (i64::from(from)..i64::from(to)).contains(&above)
+                    && last.get_pixel(x, above as u32) != next.get_pixel(x, y)
+            })
+            .count()
+    };
+    let mut width = 0;
+    let mut held = 0;
+    for x in (w.saturating_sub(BAR_WIDEST.min(w / 4))..w).rev() {
+        let (stayed, moved) = (differs(x, 0), differs(x, m.offset));
+        if stayed > moved || stayed * 2 > (to - from.min(to)) as usize {
+            break;
+        }
+        if stayed > 0 && moved > stayed {
+            held += 1;
+            width = w - x;
+        }
+    }
+    if held < BAR_NARROWEST {
+        return None;
+    }
+    let track = (w - width..w)
+        .map(|x| {
+            let mut moved = (from..to).filter(|&y| last.get_pixel(x, y) != next.get_pixel(x, y));
+            let left = if m.offset > 0 {
+                moved.next()
+            } else {
+                moved.next_back()
+            };
+            *next.get_pixel(x, left.unwrap_or(h / 2))
+        })
+        .collect();
+    Some(Bar {
+        width,
+        ends: width.min(h / 4),
+        track,
+    })
+}
+
 const SIDEWAYS_LEAD: f64 = 0.1;
 const SIDEWAYS_SUPPORT: f64 = 0.95;
 const OUTLINE: usize = 2;
@@ -695,6 +750,7 @@ pub struct Stitcher {
     start_frame: (Arc<RgbaImage>, i64),
     end_frame: (Arc<RgbaImage>, i64),
     sides: Option<Sides>,
+    bar: Option<Bar>,
     margins: Option<(u32, u32)>,
     blank_steps: Vec<i64>,
     pub(crate) offset: i64,
@@ -728,6 +784,7 @@ impl Stitcher {
             header: None,
             footer: None,
             sides: None,
+            bar: None,
             margins: None,
             blank_steps: vec![],
             offset: 0,
@@ -736,6 +793,10 @@ impl Stitcher {
     #[cfg(test)]
     pub fn push(&mut self, next: RgbaImage) -> bool {
         self.push_with_hint(next, None) == Push::Grew
+    }
+    pub(crate) fn moving_length(&self) -> u32 {
+        let (head, tail) = self.margins.unwrap_or_default();
+        length(&self.last, self.axis.unwrap_or(Axis::Vertical)).saturating_sub(head + tail)
     }
     pub fn push_with_hint(&mut self, next: RgbaImage, hint: Option<i64>) -> Push {
         if self.capped {
@@ -811,6 +872,9 @@ impl Stitcher {
     }
 
     fn join(&mut self, axis: Axis, next: RgbaImage, next_sig: Vec<Vec<u64>>, m: &Match) -> Push {
+        if axis == Axis::Vertical && self.bar.is_none() {
+            self.bar = scrollbar(&self.last, &next, m);
+        }
         let grew = self.compose(axis, &next, &next_sig, m);
         self.offset = m.offset;
         let (head, tail) = self.margins.unwrap_or((m.head, m.tail));
@@ -1029,7 +1093,35 @@ impl Stitcher {
             return false;
         };
         self.record_sides(m, Some(added));
+        self.clear_bar();
         true
+    }
+
+    fn clear_bar(&mut self) {
+        let Some(bar) = &self.bar else { return };
+        let (w, h) = self.image.dimensions();
+        let ends = i64::from(bar.ends);
+        let (first_top, first_end) = (self.first_span.0 - self.lo, self.first_span.1 - self.lo);
+        let first_end = first_end.min(i64::from(h));
+        let left = w.saturating_sub(bar.width);
+        let kept = |row: i64| {
+            let middle = bar.width / 2;
+            let plain = u32::try_from(row).is_ok_and(|row| {
+                row < h && *self.image.get_pixel(left + middle, row) == bar.track[middle as usize]
+            });
+            if plain { ends } else { 0 }
+        };
+        let (top, bottom) = (kept(ends), kept(i64::from(h) - ends - 1));
+        let h = i64::from(h);
+        let above = (first_top > 0).then_some((top, first_top + ends));
+        let below = (first_end < h).then_some((first_end - ends, h - bottom));
+        for (x, colour) in (left..w).zip(&bar.track) {
+            for (from, to) in above.into_iter().chain(below) {
+                for y in from.max(0)..to {
+                    self.image.put_pixel(x, y as u32, *colour);
+                }
+            }
+        }
     }
 
     fn record_sides(&mut self, m: &Match, added: Option<(i64, i64)>) {
@@ -1258,6 +1350,50 @@ pub(crate) mod tests {
             );
         }
     }
+    #[test]
+    fn a_fixed_sidebar_on_the_right_is_not_taken_for_a_scrollbar() {
+        let mirrored = |offset: u32| imageops::flip_horizontal(&docs(offset));
+        let mut s = Stitcher::new(mirrored(0));
+        for step in 1..=3 {
+            assert!(s.push(mirrored(step * 40)));
+        }
+        let w = s.image.width();
+        for y in 120..s.image.height() {
+            for x in 0..20 {
+                assert_eq!(
+                    *s.image.get_pixel(w - 1 - x, y),
+                    Rgba([240, 240, 245, 255]),
+                    "row {y}, {x} from the right"
+                );
+            }
+        }
+    }
+    #[test]
+    fn a_fixed_sidebar_beside_a_scrollbar_is_not_painted_over() {
+        let mark = Rgba([20, 30, 60, 255]);
+        let plain = Rgba([240, 240, 245, 255]);
+        let side = |y: u32| {
+            if (55..65).contains(&y) { mark } else { plain }
+        };
+        let view = |offset: u32| {
+            RgbaImage::from_fn(160, 120, |x, y| match x {
+                0..120 => page(y + offset, x),
+                120..152 => side(y),
+                _ if (10 + offset / 8..30 + offset / 8).contains(&y) => Rgba([193, 193, 193, 255]),
+                _ => Rgba([241, 241, 241, 255]),
+            })
+        };
+        let mut s = Stitcher::new(view(0));
+        for step in 1..=4 {
+            assert_eq!(s.push_with_hint(view(step * 40), Some(40)), Push::Grew);
+        }
+        assert_eq!(s.image.height(), 280);
+        for y in 120..280 {
+            for x in 120..152 {
+                assert_eq!(*s.image.get_pixel(x, y), plain, "row {y}, x {x}");
+            }
+        }
+    }
     fn margin(v: u32, x: u32) -> Rgba<u8> {
         if v < 80 {
             Rgba([20, 30, 60, 255])
@@ -1315,6 +1451,103 @@ pub(crate) mod tests {
         for y in 0..280 {
             assert_eq!(*s.image.get_pixel(40, y), page(y, 40), "row {y}");
         }
+    }
+    fn scatter(row: u32, line: u32, x: u32) -> u32 {
+        let mixed = row.wrapping_mul(73_856_093)
+            ^ line.wrapping_mul(19_349_663)
+            ^ x.wrapping_mul(83_492_791);
+        (mixed ^ (mixed >> 13)).wrapping_mul(0x9e37_79b1) >> 24 & 3
+    }
+    fn rows(v: u32, x: u32) -> Rgba<u8> {
+        let (row, line) = (v / 33, v % 33);
+        if line == 0 {
+            Rgba([225, 225, 228, 255])
+        } else if (11..22).contains(&line) && (20..180).contains(&x) {
+            let shade = (scatter(row, line, x) * 50) as u8;
+            Rgba([shade, shade, shade, 255])
+        } else {
+            Rgba([255, 255, 255, 255])
+        }
+    }
+    fn windowed(offset: u32) -> RgbaImage {
+        RgbaImage::from_fn(240, 400, |x, y| {
+            let arrow = (3..11).contains(&(y % 385)) && (228..236).contains(&x);
+            if x < 225 {
+                rows(y + offset, x)
+            } else if arrow {
+                Rgba([80, 80, 80, 255])
+            } else if (16 + offset / 9..60 + offset / 9).contains(&y) && (227..238).contains(&x) {
+                Rgba([193, 193, 193, 255])
+            } else {
+                Rgba([241, 241, 241, 255])
+            }
+        })
+    }
+    #[test]
+    fn a_plain_scrollbar_shows_once() {
+        for up in [false, true] {
+            let at = |step: u32| windowed(if up { 480 - step * 120 } else { step * 120 });
+            let hint = if up { -120 } else { 120 };
+            let mut s = Stitcher::new(at(0));
+            for step in 1..=4 {
+                assert_eq!(s.push_with_hint(at(step), Some(hint)), Push::Grew);
+            }
+            assert_eq!(s.image.height(), 880);
+            let dark: Vec<u32> = (0..880)
+                .filter(|&y| s.image.get_pixel(230, y).0[0] == 80)
+                .collect();
+            let wanted: Vec<u32> = (3..11).chain(868..876).collect();
+            assert_eq!(dark, wanted, "up {up}");
+            let thumb = (0..880)
+                .filter(|&y| s.image.get_pixel(230, y).0[0] == 193)
+                .count();
+            assert_eq!(thumb, 44, "up {up}");
+            for y in 0..880 {
+                assert_eq!(*s.image.get_pixel(100, y), rows(y, 100), "row {y}");
+            }
+        }
+    }
+    #[test]
+    fn a_page_without_a_scrollbar_keeps_its_right_edge() {
+        let shot = |offset| RgbaImage::from_fn(200, 160, |x, y| page(y + offset, x));
+        let mut s = Stitcher::new(shot(0));
+        assert_eq!(s.push_with_hint(shot(40), Some(40)), Push::Grew);
+        assert!(s.bar.is_none());
+        assert_page(&s, 200, page);
+    }
+    fn table(v: u32, x: u32) -> Rgba<u8> {
+        let (row, line) = (v / 30, v % 30);
+        let cell = x / 30;
+        if line == 0 {
+            Rgba([225, 225, 228, 255])
+        } else if (10..20).contains(&line) && x % 30 < 20 && x > 6 {
+            let same = cell % 4 != 1;
+            let ink = scatter(if same { 0 } else { row }, line, x);
+            let shade = (ink * 50) as u8;
+            Rgba([shade, shade, shade, 255])
+        } else {
+            Rgba([255, 255, 255, 255])
+        }
+    }
+    #[test]
+    fn a_fixed_header_over_similar_rows_is_joined() {
+        let shot = |offset: u32| {
+            RgbaImage::from_fn(360, 480, |x, y| {
+                if y < 97 {
+                    page(y, x)
+                } else {
+                    table(y - 97 + offset, x)
+                }
+            })
+        };
+        let mut s = Stitcher::new(shot(0));
+        for step in 1..=5 {
+            assert_eq!(s.push_with_hint(shot(step * 120), Some(120)), Push::Grew);
+        }
+        assert!((350..=383).contains(&s.moving_length()));
+        assert_page(&s, 480 + 600, |y, x| {
+            if y < 97 { page(y, x) } else { table(y - 97, x) }
+        });
     }
     #[test]
     fn a_changing_title_bar_does_not_block_the_page() {

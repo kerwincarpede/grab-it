@@ -296,6 +296,44 @@ export function imagePixelAt(point: Point, scale: number, image: Size): Point {
   return { x: clamp(point.x, image.width), y: clamp(point.y, image.height) };
 }
 
+const ARROWS: Partial<Record<string, Point>> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};
+const FAST_STEP = 10;
+
+export function arrowDelta(key: string, fast: boolean): Point | null {
+  const arrow = ARROWS[key];
+  const step = fast ? FAST_STEP : 1;
+  return arrow ? { x: arrow.x * step, y: arrow.y * step } : null;
+}
+
+export function nudgeBox(
+  box: Box,
+  delta: Point,
+  options: { scale: number; image: Size; resize: boolean; ratio?: number | null },
+): Box {
+  const { scale, image, resize, ratio } = options;
+  const x = Math.floor(box.x * scale);
+  const y = Math.floor(box.y * scale);
+  const pixels = { x, y, ...imageSize(box, scale, image) };
+  if (!resize) return fromImagePixels(translate(pixels, clampedDelta(pixels, delta, image)), scale);
+  let width = pixels.width + delta.x;
+  let height = pixels.height + delta.y;
+  if (ratio && delta.x !== 0) height = Math.round(width / ratio);
+  else if (ratio) width = Math.round(height * ratio);
+  const fits = (length: number, from: number, size: number) => length >= DRAG_THRESHOLD && from + length <= size;
+  if (ratio) {
+    if (!fits(width, x, image.width) || !fits(height, y, image.height)) return box;
+  } else {
+    width = Math.max(Math.min(width, image.width - x), DRAG_THRESHOLD);
+    height = Math.max(Math.min(height, image.height - y), DRAG_THRESHOLD);
+  }
+  return fromImagePixels({ x, y, width, height }, scale);
+}
+
 export interface LabelPlacement {
   side: "above" | "below" | "inside";
   align: "start" | "end";
@@ -309,6 +347,14 @@ export function labelPlacement(box: Box, label: Size, viewport: Size): LabelPlac
         ? "below"
         : "inside";
   return { side, align: box.x + label.width <= viewport.width ? "start" : "end" };
+}
+
+export function keptIn(centre: Point, size: Size, viewport: Size, margin: number): Point {
+  const along = (at: number, length: number, room: number) => {
+    const half = length / 2 + margin;
+    return half * 2 > room ? room / 2 : Math.min(Math.max(at, half), room - half);
+  };
+  return { x: along(centre.x, size.width, viewport.width), y: along(centre.y, size.height, viewport.height) };
 }
 
 export function floatingPosition(point: Point, panel: Size, viewport: Size, offset: number): Point {

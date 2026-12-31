@@ -18,19 +18,20 @@ export interface ToolInfo {
   label: string;
   icon: ReactNode;
   hotkey?: CaptureKind;
+  title?: string;
   use: string;
 }
 
 export const TARGETS: ToolInfo[] = [
   { tool: "region", label: "Region", icon: <RegionIcon />, hotkey: "region", use: "Drag an area, or click a window." },
   { tool: "window", label: "Window", icon: <WindowIcon />, hotkey: "window", use: "Click a window, or press Enter for the one under the pointer." },
-  { tool: "screen", label: "Screen", icon: <ScreenIcon />, hotkey: "screen", use: "Captures every monitor at once." },
+  { tool: "screen", label: "Screen", icon: <ScreenIcon />, hotkey: "screen", use: "Captures every monitor straight away." },
 ];
 export const TOOL_ITEMS: ToolInfo[] = [
-  { tool: "text", label: "Text", icon: <TextIcon />, hotkey: "text", use: "Drag over text or a code to copy it." },
-  { tool: "color", label: "Colour", icon: <ColourIcon />, hotkey: "colour", use: "Click a pixel, or press Enter, to copy its colour." },
+  { tool: "text", label: "Text", title: "Capture text", icon: <TextIcon />, hotkey: "text", use: "Drag over text or a code to copy it." },
+  { tool: "color", label: "Colour", title: "Pick a colour", icon: <ColourIcon />, hotkey: "colour", use: "Click a pixel, or press Enter, to copy its colour." },
   { tool: "record", label: "Record", icon: <RecordIcon />, hotkey: "record", use: "Choose what to record, then start a recording." },
-  { tool: "scroll", label: "Scroll", icon: <ScrollIcon />, use: "Choose an area or window and stitch it as it scrolls." },
+  { tool: "scroll", label: "Scroll", title: "Scrolling capture", icon: <ScrollIcon />, use: "Choose an area or window and stitch it as it scrolls." },
 ];
 export const TOOLS: ToolInfo[] = [...TARGETS, ...TOOL_ITEMS];
 
@@ -41,6 +42,7 @@ export interface ModeInfo {
   label: string;
   icon: ReactNode;
   hotkey?: CaptureKind;
+  title?: string;
   use: string;
 }
 
@@ -49,8 +51,8 @@ const toolInfo = (tool: Tool) => TOOL_ITEMS.find((each) => each.tool === tool) a
 export const MODES: ModeInfo[] = [
   { mode: "capture", label: "Capture", icon: <PhotoIcon />, hotkey: "region", use: "Captures a region, a window or the screen." },
   ...(["record", "text", "color", "scroll"] as const).map((mode) => {
-    const { label, icon, hotkey, use } = toolInfo(mode);
-    return { mode, label, icon, hotkey, use };
+    const { label, title, icon, hotkey, use } = toolInfo(mode);
+    return { mode, label, title, icon, hotkey, use };
   }),
 ];
 

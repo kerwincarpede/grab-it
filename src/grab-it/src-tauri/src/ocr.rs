@@ -2,11 +2,11 @@ use std::{
     fmt, fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        Arc, Mutex, MutexGuard,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
@@ -580,15 +580,16 @@ impl OcrState {
 }
 
 const OVERLAY_POLL: Duration = Duration::from_millis(100);
+const QUIET: Duration = Duration::from_secs(60);
 
 pub fn start(app: &AppHandle, models: PathBuf) {
     let (sender, receiver) = mpsc::channel();
     app.manage(OcrState::new(sender));
-    app.manage(TextOcr::new(models.clone()));
+    app.manage(TextOcr::new(models));
     let app = app.clone();
     let spawned = thread::Builder::new()
         .name("grab-it-ocr".into())
-        .spawn(move || run(&app, &models, &receiver));
+        .spawn(move || run(&app, &receiver));
     if let Err(err) = spawned {
         eprintln!("Grab-it: could not start OCR: {err}");
     }
@@ -596,36 +597,70 @@ pub fn start(app: &AppHandle, models: PathBuf) {
 
 pub struct TextOcr {
     models: PathBuf,
-    engine: Mutex<Option<Arc<Ocr>>>,
+    loaded: Mutex<Option<Loaded>>,
+}
+
+struct Loaded {
+    engine: Arc<Ocr>,
+    used: Instant,
 }
 
 impl TextOcr {
     pub fn new(models: PathBuf) -> Self {
         Self {
             models,
-            engine: Mutex::new(None),
+            loaded: Mutex::new(None),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Loaded>> {
+        self.loaded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn engine(&self) -> OcrResult<Arc<Ocr>> {
+        let mut loaded = self.lock();
+        let engine = match loaded.as_ref() {
+            Some(loaded) => Arc::clone(&loaded.engine),
+            None => {
+                let started = Instant::now();
+                let engine = Arc::new(Ocr::load(&self.models)?);
+                crate::overlay::trace(format_args!(
+                    "text engine loaded in {:?}",
+                    started.elapsed()
+                ));
+                engine
+            }
+        };
+        *loaded = Some(Loaded {
+            engine: Arc::clone(&engine),
+            used: Instant::now(),
+        });
+        Ok(engine)
+    }
+
+    fn quiet_in(&self, now: Instant) -> Option<Duration> {
+        self.lock()
+            .as_ref()
+            .map(|loaded| QUIET.saturating_sub(now.saturating_duration_since(loaded.used)))
+    }
+
+    fn release(&self) {
+        drop(self.lock().take());
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        unsafe {
+            libc::malloc_trim(0);
         }
     }
 }
 
 pub fn read_now(app: &AppHandle, image: &image::RgbaImage) -> OcrResult<Vec<OcrLine>> {
-    let state = app.state::<TextOcr>();
-    let engine = {
-        let mut slot = state
-            .engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match slot.as_ref() {
-            Some(engine) => Arc::clone(engine),
-            None => {
-                let engine = Arc::new(Ocr::load(&state.models)?);
-                *slot = Some(Arc::clone(&engine));
-                engine
-            }
-        }
-    };
+    let engine = app.state::<TextOcr>().engine()?;
     let rgb = image::DynamicImage::ImageRgba8(image.clone()).into_rgb8();
-    engine.read_image(&rgb)
+    let read = engine.read_image(&rgb);
+    wake(app);
+    read
 }
 
 pub fn wake(app: &AppHandle) {
@@ -651,16 +686,28 @@ fn set_status(app: &AppHandle, status: OcrStatus) {
     let _ = app.emit(OCR_STATUS_EVENT, status);
 }
 
-fn wait(receiver: &Receiver<()>) -> bool {
-    if receiver.recv().is_err() {
-        return false;
+fn wait(receiver: &Receiver<()>, ocr: &TextOcr) -> bool {
+    loop {
+        let woken = match ocr.quiet_in(Instant::now()) {
+            Some(left) => receiver.recv_timeout(left),
+            None => receiver.recv().map_err(RecvTimeoutError::from),
+        };
+        match woken {
+            Ok(()) => break,
+            Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => {
+                if ocr.quiet_in(Instant::now()) == Some(Duration::ZERO) {
+                    ocr.release();
+                }
+            }
+        }
     }
     while receiver.try_recv().is_ok() {}
     true
 }
 
-fn run(app: &AppHandle, models: &Path, receiver: &Receiver<()>) {
-    let mut engine: Option<Ocr> = None;
+fn run(app: &AppHandle, receiver: &Receiver<()>) {
+    let engines = app.state::<TextOcr>();
     loop {
         let library = app.state::<LibraryState>();
         let next = library.lock().next_for_ocr();
@@ -668,7 +715,7 @@ fn run(app: &AppHandle, models: &Path, receiver: &Receiver<()>) {
             Ok(Some(job)) => job,
             Ok(None) => {
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver) {
+                if !wait(receiver, &engines) {
                     return;
                 }
                 continue;
@@ -676,33 +723,28 @@ fn run(app: &AppHandle, models: &Path, receiver: &Receiver<()>) {
             Err(err) => {
                 eprintln!("Grab-it: could not read the OCR queue: {err}");
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver) {
+                if !wait(receiver, &engines) {
                     return;
                 }
                 continue;
             }
         };
 
-        if engine.is_none() {
-            match Ocr::load(models) {
-                Ok(ocr) => engine = Some(ocr),
-                Err(err) => {
-                    eprintln!("Grab-it: {err}");
-                    set_status(
-                        app,
-                        OcrStatus::Failed {
-                            message: err.to_string(),
-                        },
-                    );
-                    if !wait(receiver) {
-                        return;
-                    }
-                    continue;
+        let ocr = match engines.engine() {
+            Ok(ocr) => ocr,
+            Err(err) => {
+                eprintln!("Grab-it: {err}");
+                set_status(
+                    app,
+                    OcrStatus::Failed {
+                        message: err.to_string(),
+                    },
+                );
+                if !wait(receiver, &engines) {
+                    return;
                 }
+                continue;
             }
-        }
-        let Some(ocr) = engine.as_ref() else {
-            continue;
         };
         while crate::overlay::is_open(app) {
             thread::sleep(OVERLAY_POLL);
@@ -727,7 +769,7 @@ fn run(app: &AppHandle, models: &Path, receiver: &Receiver<()>) {
             Err(err) => {
                 eprintln!("Grab-it: could not store OCR text: {err}");
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver) {
+                if !wait(receiver, &engines) {
                     return;
                 }
             }
@@ -762,6 +804,32 @@ pub(crate) mod tests {
     pub fn engine() -> &'static Ocr {
         static ENGINE: OnceLock<Ocr> = OnceLock::new();
         ENGINE.get_or_init(|| Ocr::load(&bundled_models_dir()).expect("load the ocrs models"))
+    }
+
+    #[test]
+    fn the_engine_is_shared_and_released_after_a_quiet_minute() {
+        let ocr = TextOcr::new(bundled_models_dir());
+        assert!(ocr.quiet_in(Instant::now()).is_none());
+        let first = ocr.engine().unwrap();
+        assert!(Arc::ptr_eq(&first, &ocr.engine().unwrap()));
+        let now = Instant::now();
+        assert!(ocr.quiet_in(now).unwrap() > QUIET - Duration::from_secs(1));
+        assert_eq!(ocr.quiet_in(now + QUIET), Some(Duration::ZERO));
+        ocr.release();
+        assert!(ocr.quiet_in(now).is_none());
+        assert!(!first.read_capture(&fixture_png()).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn waiting_ends_with_a_wake_or_when_nobody_can_wake_it() {
+        let ocr = TextOcr::new(PathBuf::new());
+        let (sender, receiver) = mpsc::channel();
+        sender.send(()).unwrap();
+        sender.send(()).unwrap();
+        assert!(wait(&receiver, &ocr));
+        assert!(receiver.try_recv().is_err());
+        drop(sender);
+        assert!(!wait(&receiver, &ocr));
     }
 
     #[test]

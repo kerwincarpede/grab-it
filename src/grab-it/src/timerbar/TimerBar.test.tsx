@@ -111,6 +111,19 @@ describe("TimerBar", () => {
     await waitFor(() => expect(calls.map((call) => call.cmd)).toEqual([cmd]));
   });
 
+  it("promises its keys only while it has the keyboard", () => {
+    backend();
+    openAt(Date.now() + 10_000);
+    render(<TimerBar />);
+    const startNow = screen.getByRole("button", { name: /Start now/ });
+    fireEvent.focus(window);
+    expect(startNow).toHaveAttribute("aria-keyshortcuts", "Enter");
+    expect(startNow).toHaveTextContent("↵");
+    fireEvent.blur(window);
+    expect(startNow).not.toHaveAttribute("aria-keyshortcuts");
+    expect(startNow).not.toHaveTextContent("↵");
+  });
+
   it.each(["Start now", "Cancel"])("can press %s again when it failed", async (name) => {
     backend(true);
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);

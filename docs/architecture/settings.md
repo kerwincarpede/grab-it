@@ -12,7 +12,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `commands.rs` | The settings commands, and what each applies at once (zoom, Dock icon, hotkeys, rescans) |
 | `keychain.rs` | The AI endpoint's key in the system's credential store |
 | `autostart.rs` | Start at sign-in: the switch, and repairing an entry whose app has moved |
-| `hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
+| `hotkeys.rs`, `x11_hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
 | `printscreen.rs`, `app/PrintScreenNotice.tsx` | The clash with Snipping Tool on Windows |
 | `permissions.rs`, `welcome/PermissionsPage.tsx` | The macOS permissions |
 | `storage.rs`, `settings/StorageSection.tsx` | Retention and cleanup |
@@ -41,7 +41,7 @@ It is in the app data directory:
 Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `SettingsOnDisk`. The last one lists every field, so a setting left out there works until the next restart. Then add the setter and command, run `npm run bindings`, and update `settings/api.ts`. The compatibility rules are in [saved-data.md](../standards/saved-data.md).
 
 - `set_preferences` takes `ai`, `regionToolbar` and `toolbarTick` as optional and keeps the current value when one is absent. A page that does not know a field therefore cannot reset it. `notice_pending` is the backend's: a page cannot set it.
-- `set_editor_preferences` never changes the automatic backdrop, the pointer switch, the backdrop presets or the favourite colours. Each has its own command, because several editors save at the same time.
+- `set_editor_preferences` never changes the automatic backdrop, the pointer switch, the backdrop presets, the favourite colours or the editor's window size. Each has its own command, because several editors save at the same time.
 
 ### Values with a story
 
@@ -67,11 +67,15 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 
 ## Hotkeys
 
-- `Hotkeys::validated` refuses an invalid, repeated or empty shortcut. Only scrolling capture may be empty, which is its default.
+- `Hotkeys::validated` refuses an invalid, repeated or empty shortcut. Only Record and scrolling capture, which are empty by default, and the two shortcuts for a running recording may be empty.
 - A global shortcut takes its keys from every app, so a new one needs `Ctrl`, `Alt` or `Super`/`⌘`, unless it is PrintScreen, Pause, ScrollLock or a function key. Insert is refused, because it switches overtyping and `Shift+Insert` pastes. `refuse_new_typing_keys` looks only at shortcuts that changed, so an old one saved without a modifier keeps working and does not block other changes.
 - Earlier versions saved Backspace or Delete when someone tried to clear a field. `without_erase_keys` puts those back to the default when the file is read, unless another shortcut already uses it.
 - `apply` unregisters everything, then registers each shortcut on its own, so one that another app holds gives a warning and does not cost the others. `effective_hotkeys` and `effective-hotkeys-changed` report only those that were registered, and the tray and overlay show those.
+- **X11 shortcuts are held by `x11_hotkeys.rs`, not by the plugin.** The `global-hotkey` crate never flushes when it lets go of a key, so `Esc` stayed taken in every app after a scrolling capture, and it looks for presses only every 50 ms. `Grabs` waits for the server on its own connection and answers a press at once. A release is followed by a round trip, so the key is free when the call returns. Windows, macOS and Wayland are unchanged.
 - `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page shows them, and **Save hotkeys** then works without a change, to try again.
+- Pause and Stop for a recording are registered only while a session exists (`hold_recording`, `release_recording`), so their keys are free the rest of the time. Outside a recording `apply` registers and lets go of them once, only to learn whether another app holds them. A settings file from before they existed gets the defaults, unless another shortcut uses those keys, which leaves them empty.
+- On X11 the hotkey library sends a release only along with its next request that wants an answer, so the last key let go of would stay taken. `let_go` therefore releases it twice.
+- A warning says in plain words that another app uses the keys. The system's own error goes to the log.
 - While a shortcut field has focus, all shortcuts are unregistered, because the system would swallow the keys the user wants to record. They come back when focus leaves the fields, and also when the main window is destroyed, which sends no blur.
 - `acceleratorFromEvent` uses the physical key (`code`), so a shortcut does not depend on the keyboard layout.
 - WebView2 sends no `keydown` for PrintScreen. The field takes it from `keyup`, unless it saw a `keydown` for the same press.

@@ -1,7 +1,7 @@
 use std::{
     path::Path,
     sync::{
-        Mutex,
+        Mutex, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
@@ -160,9 +160,14 @@ pub fn window_position_ignored() -> bool {
 
 pub const GUIDE_LABEL: &str = "guide";
 
+fn guide_window_title(title: &str) -> String {
+    let name = title.strip_prefix("Grab-it Guide ").unwrap_or(title);
+    format!("{name} - Grab-it Guide")
+}
+
 pub fn show_guide(app: &AppHandle, title: &str) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(GUIDE_LABEL) {
-        window.set_title(&format!("{title} - Grab-it Guide"))?;
+        window.set_title(&guide_window_title(title))?;
         window.eval("window.location.reload()")?;
         return bring_to_front(&window);
     }
@@ -172,12 +177,148 @@ pub fn show_guide(app: &AppHandle, title: &str) -> tauri::Result<()> {
         WebviewUrl::App("index.html#/guide".into()),
     )
     .e2e_browser_args()
-    .title(format!("{title} - Grab-it Guide"))
+    .title(guide_window_title(title))
     .inner_size(900.0, 760.0)
     .min_inner_size(560.0, 420.0)
     .center()
     .build()
     .map(|_| ())
+}
+
+const EDITOR_BASE_SIZE: (f64, f64) = (1200.0, 800.0);
+const EDITOR_MIN_SIZE: (f64, f64) = (640.0, 420.0);
+const EDITOR_TITLE_BAR: f64 = 40.0;
+const CASCADE_STEP: f64 = 28.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Area {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Area {
+    fn of(monitor: &tauri::Monitor) -> Self {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        Self {
+            x: f64::from(area.position.x) / scale,
+            y: f64::from(area.position.y) / scale,
+            width: f64::from(area.size.width) / scale,
+            height: f64::from(area.size.height) / scale,
+        }
+    }
+
+    fn room(self) -> (f64, f64) {
+        (self.width, self.height - EDITOR_TITLE_BAR)
+    }
+}
+
+fn editor_min_size(area: Option<Area>) -> (f64, f64) {
+    let (width, height) = area.map_or(EDITOR_MIN_SIZE, Area::room);
+    (
+        EDITOR_MIN_SIZE.0.min(width.max(1.0)),
+        EDITOR_MIN_SIZE.1.min(height.max(1.0)),
+    )
+}
+
+fn editor_size(area: Option<Area>, remembered: Option<(u32, u32)>) -> (f64, f64) {
+    let (width, height) = remembered.map_or(EDITOR_BASE_SIZE, |(width, height)| {
+        (f64::from(width), f64::from(height))
+    });
+    let min = editor_min_size(area);
+    let room = area.map_or((width, height), Area::room);
+    (
+        width.min(room.0).max(min.0).round(),
+        height.min(room.1).max(min.1).round(),
+    )
+}
+
+fn cascaded(from: (f64, f64), size: (f64, f64), area: Area) -> (f64, f64) {
+    let along = |from: f64, size: f64, start: f64, length: f64| {
+        let next = from + CASCADE_STEP;
+        if next >= start && next + size <= start + length {
+            next
+        } else {
+            start + (length - size).clamp(0.0, CASCADE_STEP)
+        }
+    };
+    (
+        along(from.0, size.0, area.x, area.width),
+        along(from.1, size.1 + EDITOR_TITLE_BAR, area.y, area.height),
+    )
+}
+
+fn last_editor(app: &AppHandle) -> Option<WebviewWindow> {
+    app.webview_windows()
+        .into_iter()
+        .filter_map(|(label, window)| {
+            let number: u32 = label.strip_prefix(EDITOR_LABEL_PREFIX)?.parse().ok()?;
+            Some((number, window))
+        })
+        .filter(|(_, window)| !window.is_minimized().unwrap_or(true))
+        .max_by_key(|(number, _)| *number)
+        .map(|(_, window)| window)
+}
+
+fn same_size(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 2.0 && (a.1 - b.1).abs() < 2.0
+}
+
+fn fills(size: (f64, f64), area: Area) -> bool {
+    size.0 >= area.width - 1.0 && size.1 >= area.room().1 - 1.0
+}
+
+fn settled_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let odd = window.is_maximized().unwrap_or(true)
+        || window.is_minimized().unwrap_or(true)
+        || window.is_fullscreen().unwrap_or(true);
+    if odd {
+        return None;
+    }
+    let size = window
+        .inner_size()
+        .ok()?
+        .to_logical::<f64>(window.scale_factor().ok()?);
+    let size = (size.width, size.height);
+    let area = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| Area::of(&monitor));
+    (!area.is_some_and(|area| fills(size, area))).then_some(size)
+}
+
+fn whole_size((width, height): (f64, f64)) -> (u32, u32) {
+    (width.round() as u32, height.round() as u32)
+}
+
+struct EditorSize {
+    known: (f64, f64),
+    now: (f64, f64),
+}
+
+impl EditorSize {
+    fn news(&mut self) -> Option<(f64, f64)> {
+        if same_size(self.known, self.now) {
+            return None;
+        }
+        self.known = self.now;
+        Some(self.now)
+    }
+}
+
+fn remember_editor_size(app: &AppHandle, size: &Mutex<EditorSize>) {
+    let Some(news) = size.lock().unwrap_or_else(PoisonError::into_inner).news() else {
+        return;
+    };
+    let Some(state) = app.try_state::<crate::commands::SettingsState>() else {
+        return;
+    };
+    if let Err(err) = crate::commands::lock(&state).set_editor_window_size(whole_size(news)) {
+        eprintln!("Grab-it: could not remember the editor's size: {err}");
+    }
 }
 
 pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
@@ -195,15 +336,46 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
         "{EDITOR_LABEL_PREFIX}{}",
         NEXT_EDITOR.fetch_add(1, Ordering::Relaxed)
     );
+    let before = last_editor(app);
+    let area = match &before {
+        Some(window) => window.current_monitor().ok().flatten(),
+        None if cfg!(test) => None,
+        None => app.primary_monitor().ok().flatten(),
+    }
+    .map(|monitor| Area::of(&monitor));
+    let remembered = before
+        .as_ref()
+        .and_then(settled_size)
+        .map(whole_size)
+        .or_else(|| {
+            app.try_state::<crate::commands::SettingsState>()
+                .and_then(|state| crate::commands::lock(&state).get().editor.window_size)
+        });
+    let size = editor_size(area, remembered);
+    let min = editor_min_size(area);
+    let beside = before
+        .filter(|_| !desktop_places_windows())
+        .and_then(|window| {
+            let at = window.outer_position().ok()?;
+            let scale = window.scale_factor().ok()?;
+            Some(cascaded(
+                (f64::from(at.x) / scale, f64::from(at.y) / scale),
+                size,
+                area?,
+            ))
+        });
     state.insert(&label, capture.to_path_buf());
-    let window =
+    let builder =
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#/editor".into()))
             .e2e_browser_args()
             .title(crate::editor::editor_title(capture))
-            .inner_size(1100.0, 760.0)
-            .min_inner_size(640.0, 420.0)
-            .center()
-            .build();
+            .inner_size(size.0, size.1)
+            .min_inner_size(min.0, min.1);
+    let window = match beside {
+        Some((x, y)) => builder.position(x, y),
+        None => builder.center(),
+    }
+    .build();
     let window = match window {
         Ok(window) => window,
         Err(err) => {
@@ -212,10 +384,25 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
         }
     };
     let app = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
+    let sized = window.clone();
+    let shown = Mutex::new(EditorSize {
+        known: size,
+        now: size,
+    });
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) => {
+            if let Some(now) = settled_size(&sized) {
+                shown.lock().unwrap_or_else(PoisonError::into_inner).now = now;
+            }
+        }
+        WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. } => {
+            remember_editor_size(&app, &shown);
+        }
+        WindowEvent::Destroyed => {
+            remember_editor_size(&app, &shown);
             app.state::<EditorState>().remove(&label);
         }
+        _ => {}
     });
     bring_to_front(&window)
 }
@@ -584,7 +771,23 @@ pub fn round_corners(window: &WebviewWindow, radius: f64) -> tauri::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAIN_BASE_SIZE, MAIN_MAX_SIZE, MAIN_MIN_SIZE, eased_zoom, main_size};
+    use super::{
+        Area, EDITOR_BASE_SIZE, EDITOR_MIN_SIZE, EditorSize, MAIN_BASE_SIZE, MAIN_MAX_SIZE,
+        MAIN_MIN_SIZE, cascaded, eased_zoom, editor_min_size, editor_size, fills,
+        guide_window_title, main_size, same_size,
+    };
+
+    #[test]
+    fn a_guide_window_names_the_app_once() {
+        assert_eq!(
+            guide_window_title("Grab-it Guide 2026-01-02 03-04-05"),
+            "2026-01-02 03-04-05 - Grab-it Guide"
+        );
+        assert_eq!(
+            guide_window_title("Set up the printer"),
+            "Set up the printer - Grab-it Guide"
+        );
+    }
 
     #[test]
     fn the_grab_it_window_opens_at_most_of_the_screen() {
@@ -599,6 +802,69 @@ mod tests {
         assert_eq!(main_size(Some((640.0, 400.0))), MAIN_MIN_SIZE);
         assert_eq!(main_size(None), MAIN_BASE_SIZE);
         assert!(MAIN_BASE_SIZE.0 <= MAIN_MAX_SIZE.0 && MAIN_BASE_SIZE.1 <= MAIN_MAX_SIZE.1);
+    }
+
+    const LAPTOP: Area = Area {
+        x: 0.0,
+        y: 25.0,
+        width: 1440.0,
+        height: 875.0,
+    };
+
+    #[test]
+    fn the_editor_opens_at_its_own_size_or_the_one_it_was_left_at() {
+        assert_eq!(editor_size(Some(LAPTOP), None), EDITOR_BASE_SIZE);
+        assert_eq!(editor_size(None, None), EDITOR_BASE_SIZE);
+        assert_eq!(editor_size(Some(LAPTOP), Some((900, 640))), (900.0, 640.0));
+        assert_eq!(editor_size(None, Some((2400, 1300))), (2400.0, 1300.0));
+    }
+
+    #[test]
+    fn the_editor_is_held_to_the_screen_it_opens_on() {
+        assert_eq!(editor_size(Some(LAPTOP), Some((3000, 1900))), LAPTOP.room());
+        assert_eq!(editor_size(Some(LAPTOP), Some((10, 0))), EDITOR_MIN_SIZE);
+        let tiny = Area {
+            x: 0.0,
+            y: 0.0,
+            width: 600.0,
+            height: 400.0,
+        };
+        assert_eq!(editor_size(Some(tiny), None), (600.0, 360.0));
+        assert_eq!(editor_min_size(Some(tiny)), (600.0, 360.0));
+        assert_eq!(editor_min_size(None), EDITOR_MIN_SIZE);
+    }
+
+    #[test]
+    fn a_later_editor_opens_down_and_right_of_the_last_one() {
+        let size = (900.0, 640.0);
+        assert_eq!(cascaded((100.0, 90.0), size, LAPTOP), (128.0, 118.0));
+        assert_eq!(cascaded((530.0, 90.0), size, LAPTOP), (28.0, 118.0));
+        assert_eq!(cascaded((100.0, 230.0), size, LAPTOP), (128.0, 53.0));
+        assert_eq!(cascaded((-900.0, 90.0), size, LAPTOP), (28.0, 118.0));
+        assert_eq!(cascaded((0.0, 25.0), LAPTOP.room(), LAPTOP), (0.0, 25.0));
+    }
+
+    #[test]
+    fn a_size_is_remembered_once_and_again_when_it_goes_back() {
+        let mut size = EditorSize {
+            known: (1200.0, 800.0),
+            now: (1200.0, 800.0),
+        };
+        assert_eq!(size.news(), None);
+        size.now = (1500.0, 900.0);
+        assert_eq!(size.news(), Some((1500.0, 900.0)));
+        assert_eq!(size.news(), None);
+        size.now = (1200.0, 800.0);
+        assert_eq!(size.news(), Some((1200.0, 800.0)));
+    }
+
+    #[test]
+    fn a_window_that_fills_the_screen_is_not_a_size_to_remember() {
+        assert!(fills((1440.0, 835.0), LAPTOP));
+        assert!(!fills((1440.0, 700.0), LAPTOP));
+        assert!(!fills((1200.0, 835.0), LAPTOP));
+        assert!(same_size((1200.0, 800.0), (1201.0, 799.5)));
+        assert!(!same_size((1200.0, 800.0), (1210.0, 800.0)));
     }
 
     #[test]

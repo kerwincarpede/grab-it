@@ -16,7 +16,7 @@ The picker has four sections:
 - **Keys**: a keycap with a label you type, and ready-made keys: `Ctrl`, `Shift`, `Alt`, `⌘`, `⌥`, `Enter`, `Esc`, `Tab`, `Space`, `←`, `→`, `↑` and `↓`.
 - **Emoji**: 30 common emoji, such as 👍, 🎉, 🔥, 💡 and 🐛.
 
-**Options:** colour for icons and keys, and a **Stamp size** (24 to 160, 48 to start with; also `[` and `]`). Pointers and emoji keep their own colours, so the colours are hidden for them. The editor remembers the stamp you picked last.
+**Options:** colour for icons and keys, and a **Stamp size** (24 to 160 points, 48 to start with; also `[` and `]`). Pointers and emoji keep their own colours, so the colours are hidden for them. The editor remembers the stamp you picked last.
 
 ## Keys
 

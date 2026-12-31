@@ -180,6 +180,7 @@ export function backdropLayout(
   backdrop: Backdrop | null | undefined,
   scale = 1,
   borders?: PlainBorders | null,
+  picture: { width: number; height: number } | null = size,
 ): BackdropLayout {
   if (!backdrop) return { width: size.width, height: size.height, x: 0, y: 0, radius: 0, shadow: null };
   const padding = Math.max(0, Math.round(backdrop.padding));
@@ -196,16 +197,19 @@ export function backdropLayout(
     if (width / height < ratio) width = Math.round(height * ratio);
     else if (width / height > ratio) height = Math.round(width / ratio);
   }
-  const shorter = Math.min(size.width, size.height);
-  const pixelsPerPoint = backdrop.radiusUnit === "pt" && Number.isFinite(scale) && scale > 0 ? scale : 1;
   return {
     width,
     height,
     x: left + Math.round((width - baseWidth) / 2),
     y: top + Math.round((height - baseHeight) / 2),
-    radius: Math.max(0, Math.min(backdrop.radius * pixelsPerPoint, shorter / 2)),
-    shadow: backdropShadow(backdrop, shorter),
+    radius: picture ? cornerRadius(backdrop, picture, scale) : 0,
+    shadow: picture ? backdropShadow(backdrop, Math.min(picture.width, picture.height)) : null,
   };
+}
+
+function cornerRadius(backdrop: Backdrop, picture: { width: number; height: number }, scale: number): number {
+  const pixelsPerPoint = backdrop.radiusUnit === "pt" && Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return Math.max(0, Math.min(backdrop.radius * pixelsPerPoint, picture.width / 2, picture.height / 2));
 }
 
 export function backdropShadow(backdrop: Backdrop, shorter: number): BackdropLayout["shadow"] {
@@ -215,6 +219,9 @@ export function backdropShadow(backdrop: Backdrop, shorter: number): BackdropLay
   const blur = Math.round((Math.max(12, shorter * 0.06) * size) / DEFAULT_SHADOW_SIZE);
   return { blur, offsetY: Math.round(blur / 3), opacity: Math.min(1, strength / 100) };
 }
+
+export const ADDED_IMAGE = "added-image";
+const PICTURES = `.capture, .${ADDED_IMAGE}`;
 
 type PathContext = Pick<CanvasRenderingContext2D, "moveTo" | "lineTo" | "arcTo" | "closePath">;
 
@@ -400,11 +407,17 @@ export function paintBackdrop(ctx: PaintContext, layers: PaintLayer[], size: { w
   }
 }
 
+export interface FittedPicture {
+  area: Rect | null;
+  cast: HTMLCanvasElement | null;
+}
+
 export interface ComposeOptions extends BackdropSources {
   scale?: number;
   borders?: PlainBorders | null;
   seeThrough?: boolean;
   clear?: boolean;
+  fitted?: FittedPicture;
 }
 
 export function reachesPast(area: Rect, image: { width: number; height: number }, orientation: Orientation = IDENTITY): boolean {
@@ -433,8 +446,8 @@ export function shadowPlate(source: CanvasImageSource, size: { width: number; he
   return canvas;
 }
 
-export function shadowShift(width: number, blur: number): number {
-  return Math.ceil(width + blur * 3 + 1);
+export function shadowShift(right: number, blur: number): number {
+  return Math.ceil(right + blur * 3 + 1);
 }
 
 export function blurArea(area: Rect, capture: { width: number; height: number }): Rect {
@@ -446,8 +459,33 @@ export function blurArea(area: Rect, capture: { width: number; height: number })
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+function castShadow(
+  ctx: CanvasRenderingContext2D,
+  shadow: NonNullable<BackdropLayout["shadow"]>,
+  picture: Rect,
+  radius: number,
+  plate: HTMLCanvasElement | null,
+): void {
+  ctx.save();
+  ctx.shadowColor = `rgba(0, 0, 0, ${shadow.opacity})`;
+  ctx.shadowBlur = shadow.blur;
+  ctx.shadowOffsetY = shadow.offsetY;
+  if (plate) {
+    const shift = shadowShift(picture.x + picture.width, shadow.blur);
+    ctx.shadowOffsetX = shift;
+    ctx.drawImage(plate, picture.x - shift, picture.y);
+  } else {
+    ctx.fillStyle = "#000000";
+    ctx.beginPath();
+    roundedRectPath(ctx, picture, radius);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, options: ComposeOptions = {}): HTMLCanvasElement {
-  const layout = backdropLayout({ width: source.width, height: source.height }, backdrop, options.scale, options.borders);
+  const { fitted } = options;
+  const layout = backdropLayout({ width: source.width, height: source.height }, backdrop, options.scale, options.borders, fitted ? fitted.area : source);
   const canvas = document.createElement("canvas");
   canvas.width = layout.width;
   canvas.height = layout.height;
@@ -458,6 +496,14 @@ export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, o
   paintBackdrop(ctx, backdropPaint(backdrop, layout), layout, { capture, image: options.image });
 
   const place = { x: layout.x, y: layout.y, width: source.width, height: source.height };
+  if (fitted) {
+    if (fitted.area && layout.shadow) {
+      const picture = { ...fitted.area, x: layout.x + fitted.area.x, y: layout.y + fitted.area.y };
+      castShadow(ctx, layout.shadow, picture, layout.radius, fitted.cast && shadowPlate(fitted.cast, picture, layout.radius));
+    }
+    ctx.drawImage(source, layout.x, layout.y);
+    return canvas;
+  }
   if (layout.shadow && options.seeThrough) {
     const rounded = document.createElement("canvas");
     rounded.width = source.width;
@@ -477,27 +523,7 @@ export function composeBackdrop(source: HTMLCanvasElement, backdrop: Backdrop, o
       return canvas;
     }
   }
-  const plate = layout.shadow && options.clear ? shadowPlate(source, source, layout.radius) : null;
-  if (layout.shadow && plate) {
-    const shift = shadowShift(source.width, layout.shadow.blur);
-    ctx.save();
-    ctx.shadowColor = `rgba(0, 0, 0, ${layout.shadow.opacity})`;
-    ctx.shadowBlur = layout.shadow.blur;
-    ctx.shadowOffsetX = shift;
-    ctx.shadowOffsetY = layout.shadow.offsetY;
-    ctx.drawImage(plate, layout.x - shift, layout.y);
-    ctx.restore();
-  } else if (layout.shadow) {
-    ctx.save();
-    ctx.shadowColor = `rgba(0, 0, 0, ${layout.shadow.opacity})`;
-    ctx.shadowBlur = layout.shadow.blur;
-    ctx.shadowOffsetY = layout.shadow.offsetY;
-    ctx.fillStyle = "#000000";
-    ctx.beginPath();
-    roundedRectPath(ctx, place, layout.radius);
-    ctx.fill();
-    ctx.restore();
-  }
+  if (layout.shadow) castShadow(ctx, layout.shadow, place, layout.radius, options.clear ? shadowPlate(source, source, layout.radius) : null);
   ctx.save();
   ctx.beginPath();
   roundedRectPath(ctx, place, layout.radius);
@@ -544,24 +570,73 @@ export function onWhite(source: HTMLCanvasElement): HTMLCanvasElement {
   return canvas;
 }
 
-export interface FlattenOptions extends Omit<ComposeOptions, "clear"> {
+function atFullSize(layer: Konva.Layer, area: Rect): HTMLCanvasElement {
+  const stage = layer.getStage();
+  const shown = { x: stage.x(), y: stage.y(), scaleX: stage.scaleX(), scaleY: stage.scaleY() };
+  stage.setAttrs({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
+  try {
+    return layer.toCanvas({ ...area, pixelRatio: 1 });
+  } finally {
+    stage.setAttrs(shown);
+  }
+}
+
+export const ROUNDED = "rounded";
+
+export type Clip = (ctx: Konva.Context) => void;
+
+export function roundedClip(picture: Rect, radius: number): Clip {
+  return (ctx) => roundedRectPath(ctx, picture, radius);
+}
+
+function withRounding<T>(layer: Konva.Layer, clip: Clip, draw: () => T): T {
+  const nodes = layer.find<Konva.Group>(`.${ROUNDED}`).map((node) => ({ node, clip: node.clipFunc() }));
+  for (const { node } of nodes) node.clipFunc(clip);
+  try {
+    return draw();
+  } finally {
+    for (const { node, clip: own } of nodes) node.clipFunc(own);
+  }
+}
+
+export function drawPictures<T>(layer: Konva.Layer, draw: () => T): T {
+  const others = layer
+    .find<Konva.Shape>((node: Konva.Node) => node.getType() === "Shape" && !node.findAncestor(PICTURES, true))
+    .map((node) => ({ node, visible: node.visible() }));
+  for (const { node } of others) node.visible(false);
+  try {
+    return draw();
+  } finally {
+    for (const { node, visible } of others) node.visible(visible);
+  }
+}
+
+export interface FlattenOptions extends Omit<ComposeOptions, "clear" | "fitted"> {
   canvas?: Rect;
+  picture?: Rect | null;
 }
 
 export async function flatten(
   layer: Konva.Layer,
   doc: { crop?: Rect | null; backdrop?: Backdrop | null; rotation?: Orientation["rotation"]; flipX?: boolean; flipY?: boolean; scale?: number },
   image: { width: number; height: number },
-  view: View,
   format: ExportFormat,
   options: FlattenOptions = {},
 ): Promise<Uint8Array> {
-  const { canvas: whole, ...compose } = options;
+  const { canvas: whole, picture, ...compose } = options;
   const orientation = orientationOf(doc);
-  const flat = layer.toCanvas(exportArea(doc.crop, image, view, orientation, whole));
   const area = orientRect(doc.crop ?? whole ?? { x: 0, y: 0, width: image.width, height: image.height }, image, orientation);
-  const clear = reachesPast(area, image, orientation);
-  const framed = doc.backdrop ? composeBackdrop(flat, doc.backdrop, { ...compose, clear }) : flat;
+  const drawn = () => {
+    if (!doc.backdrop) return atFullSize(layer, area);
+    if (picture === undefined) return composeBackdrop(atFullSize(layer, area), doc.backdrop, { ...compose, clear: reachesPast(area, image, orientation) });
+    if (!picture) return composeBackdrop(atFullSize(layer, area), doc.backdrop, { ...compose, fitted: { area: null, cast: null } });
+    const shown = orientRect(picture, image, orientation);
+    const flat = withRounding(layer, roundedClip(picture, cornerRadius(doc.backdrop, picture, options.scale ?? 1)), () => atFullSize(layer, area));
+    const uneven = options.seeThrough || reachesPast(shown, image, orientation);
+    const cast = uneven ? drawPictures(layer, () => atFullSize(layer, shown)) : null;
+    return composeBackdrop(flat, doc.backdrop, { ...compose, fitted: { area: { ...shown, x: shown.x - area.x, y: shown.y - area.y }, cast } });
+  };
+  const framed = drawn();
   const resized = resample(framed, doc.scale ?? 1);
   const canvas = exportsOnWhite(format) ? onWhite(resized) : resized;
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, exportMime(format), 0.92));

@@ -41,8 +41,8 @@ const TOOLS: Tool[] = [
   { kind: "screen", title: "Screen", icon: <ScreenIcon /> },
   { kind: "record", title: "Record", icon: <RecordIcon />, stop: { title: "Stop recording", running: "recording" } },
   { kind: "scroll", title: "Scrolling capture", icon: <ScrollIcon /> },
-  { kind: "text", title: "Grab text", icon: <TextIcon /> },
-  { kind: "colour", title: "Pick colour", icon: <ColourIcon /> },
+  { kind: "text", title: "Capture text", icon: <TextIcon /> },
+  { kind: "colour", title: "Pick a colour", icon: <ColourIcon /> },
   { kind: "steps", title: "Step capture", icon: <StepsIcon />, stop: { title: "Stop step capture", running: "steps" } },
 ];
 

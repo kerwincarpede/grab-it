@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import {
   formatBytes,
   formatElapsed,
   formatName,
+  UNDO_SECONDS,
   type QuickCode,
   type QuickItem,
 } from "./api";
@@ -57,6 +58,7 @@ interface Backend {
   failAction?: string;
   failCopyText?: string;
   drag?: Promise<void>;
+  pointerGone?: boolean;
   failDrag?: string;
   text?: ShotText;
   events?: boolean;
@@ -69,6 +71,7 @@ function mockBackend(item: QuickItem | null, options: Partial<Backend> = {}): Ba
   backend.calls = mockCommands(
     {
       quick_info: () => item && { generation: 7, item, seconds: 8 },
+      quick_hovered: () => !backend.pointerGone,
       quick_thumbnail: () => new ArrayBuffer(4),
       quick_drag: () => {
         if (backend.failDrag) throw backend.failDrag;
@@ -316,11 +319,38 @@ describe("QuickAccess", () => {
     render(<QuickAccess />);
     await screen.findByText("#EF4444");
     await user.hover(screen.getByTestId("quick"));
+    expect(screen.getByTestId("quick")).toHaveAttribute("data-hovered");
     await pass(20_000);
     expect(actions(backend)).toEqual([]);
     await user.unhover(screen.getByTestId("quick"));
     await pass(8000);
     expect(actions(backend)).toEqual(["close"]);
+  });
+
+  it("leaves on time when the pointer left without saying so", async () => {
+    const backend = mockBackend(COLOUR);
+    render(<QuickAccess />);
+    await screen.findByText("#EF4444");
+    fireEvent.mouseEnter(screen.getByTestId("quick"));
+    await pass(20_000);
+    expect(actions(backend)).toEqual([]);
+    backend.pointerGone = true;
+    await pass(1000);
+    await pass(8000);
+    expect(actions(backend)).toEqual(["close"]);
+  });
+
+  it("ignores the second click of a double click on Undo, which lands on the card brought back", async () => {
+    const backend = mockBackend({ kind: "deleted", fileName: CAPTURE.fileName }, { events: true });
+    render(<QuickAccess />);
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    await act(() => emit("quick-changed", { generation: 8, item: CAPTURE, seconds: 8 }));
+    await act(() => emit("quick-changed", { generation: 8, item: CAPTURE, seconds: 8 }));
+    await user.click(await screen.findByRole("button", { name: "Pin" }));
+    expect(actions(backend)).toEqual(["undo"]);
+    await pass(600);
+    await user.click(screen.getByRole("button", { name: "Pin" }));
+    expect(actions(backend)).toEqual(["undo", "pin"]);
   });
 
   it("clears itself once dismissed, ready to be reused", async () => {
@@ -343,6 +373,25 @@ describe("QuickAccess", () => {
     expect(backend.calls.some((call) => call.cmd === "quick_thumbnail")).toBe(true);
   });
 
+  it("names a recording's buttons without a tooltip over its filename", async () => {
+    mockBackend(MP4);
+    render(<QuickAccess />);
+    const toolbar = await screen.findByRole("toolbar", { name: "Recording actions" });
+    for (const name of ["Copy", "Edit", "Show in folder", "Delete"]) {
+      expect(within(toolbar).getByRole("button", { name })).not.toHaveAttribute("title");
+    }
+  });
+
+  it("copies a recording's file, says so, and stays", async () => {
+    const backend = mockBackend(MP4);
+    render(<QuickAccess />);
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Copied")).toHaveClass("quick-badge");
+    expect(screen.queryByText("Video saved")).not.toBeInTheDocument();
+    expect(actions(backend)).toEqual(["copy"]);
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+  });
+
   it("shows a saved GIF, without Edit, and says why an MP4 recording became one", async () => {
     const fallback = "Saved as a GIF: ffmpeg, which MP4 needs, is still downloading.";
     mockBackend({ ...GIF, fallback });
@@ -363,6 +412,26 @@ describe("QuickAccess", () => {
     render(<QuickAccess />);
     await user.click(await screen.findByRole("button", { name }));
     await waitFor(() => expect(actions(backend)).toEqual([action]));
+  });
+
+  it("offers to undo a deletion for a few seconds, then lets it go", async () => {
+    const backend = mockBackend({ kind: "deleted", fileName: MP4.fileName });
+    render(<QuickAccess />);
+    expect(await screen.findByText("Deleted")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(MP4.fileName);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(actions(backend)).toEqual(["undo"]);
+  });
+
+  it("lets a deletion go when nothing is pressed, and says why Undo failed", async () => {
+    const backend = mockBackend({ kind: "deleted", fileName: MP4.fileName }, { failAction: "too late" });
+    render(<QuickAccess />);
+    await screen.findByText("Deleted");
+    await pass(UNDO_SECONDS * 1000);
+    expect(actions(backend)).toEqual(["close"]);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("too late");
   });
 
   it("waits for as long as work is under way", async () => {
@@ -443,6 +512,7 @@ describe("quick helpers", () => {
     expect(dismissAfter({ kind: "error", message: "x" }, 3)).toBe(10000);
     expect(dismissAfter(GIF, 3)).toBe(12000);
     expect(dismissAfter(CAPTURE, 0)).toBeNull();
+    expect(dismissAfter({ kind: "deleted", fileName: "x.png" }, 0)).toBe(UNDO_SECONDS * 1000);
   });
 
   it("formats a clock and a file size", () => {
@@ -538,7 +608,7 @@ describe("Quick Access native dragging", () => {
     expect(actions(backend)).toEqual(["close"]);
   });
 
-  it("drags a recording only from the details area", async () => {
+  it("drags a recording from its details or its picture, but not from its buttons", async () => {
     const backend = mockBackend(MP4);
     render(<QuickAccess />);
     const details = (await screen.findByText(MP4.fileName)).closest(".quick-body")!;
@@ -546,12 +616,21 @@ describe("Quick Access native dragging", () => {
     pointer(window, "pointermove", 10, 0);
     await waitFor(() => expect(dragCalls(backend)).toHaveLength(1));
     pointer(window, "pointerup", 10, 0);
+    const picture = screen.getByRole("button", { name: `Play ${MP4.fileName}` });
+    await pass(0);
+    pointer(picture, "pointerdown", 0, 0);
+    pointer(window, "pointermove", 10, 0);
+    pointer(window, "pointerup", 10, 0);
+    fireEvent.click(picture, { detail: 1 });
+    await waitFor(() => expect(dragCalls(backend)).toHaveLength(2));
+    expect(actions(backend)).toEqual([]);
+    await pass(0);
     const folder = screen.getByRole("button", { name: "Show in folder" });
     pointer(folder, "pointerdown", 0, 0);
     pointer(window, "pointermove", 20, 0);
     pointer(window, "pointerup", 20, 0);
     await user.click(folder);
-    expect(dragCalls(backend)).toHaveLength(1);
+    expect(dragCalls(backend)).toHaveLength(2);
     expect(actions(backend)).toEqual(["reveal"]);
   });
 

@@ -1,11 +1,12 @@
-use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 use crate::record_bar::{self, Display};
 use crate::rt::AppHandle;
 use crate::windows::E2eBrowserArgs;
 
 pub const LABEL: &str = "steps-bar";
-const SIZE: (f64, f64) = (236.0, 56.0);
+const SIZE: (f64, f64) = (296.0, 56.0);
+pub const TAKEN_EVENT: &str = "steps-taken";
 
 fn valid_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
@@ -118,6 +119,10 @@ pub(crate) fn open_pill(
     crate::windows::show_without_focus(&window)
 }
 
+pub fn taken(app: &AppHandle, steps: u32) {
+    let _ = app.emit_to(LABEL, TAKEN_EVENT, steps);
+}
+
 pub fn close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL)
         && let Err(err) = window.destroy()
@@ -132,6 +137,12 @@ pub fn steps_bar_stop(app: AppHandle) {
     if crate::steps::is_running() {
         crate::steps::toggle(&app, crate::steps::Trigger::Keys);
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn steps_bar_taken() -> u32 {
+    crate::steps::taken()
 }
 
 #[cfg(test)]
@@ -156,8 +167,8 @@ mod tests {
             height: 1055,
         };
         let ((x, y), size) = placement(&display(work, 1.0));
-        assert_eq!(size, (236, 56));
-        assert_eq!(x, (1920 - 236) / 2);
+        assert_eq!(size, (296, 56));
+        assert_eq!(x, (1920 - 296) / 2);
         assert_eq!(y, 25 + 12);
     }
 
@@ -170,8 +181,8 @@ mod tests {
             height: 2830,
         };
         let ((x, y), size) = placement(&display(work, 2.0));
-        assert_eq!(size, (472, 112));
-        assert_eq!(x, 2560 + (5120 - 472) / 2);
+        assert_eq!(size, (592, 112));
+        assert_eq!(x, 2560 + (5120 - 592) / 2);
         assert_eq!(y, 50 + 24);
     }
 
@@ -196,6 +207,6 @@ mod tests {
             height: 800,
         };
         let (_, size) = placement(&display(work, f64::NAN));
-        assert_eq!(size, (236, 56));
+        assert_eq!(size, (296, 56));
     }
 }

@@ -272,6 +272,8 @@ pub struct EditorPreferences {
     pub backdrop_presets: Vec<BackdropPreset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorite_colors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<(u32, u32)>,
 }
 
 pub const MAX_BACKDROP_PRESETS: usize = 24;
@@ -381,6 +383,9 @@ impl EditorPreferences {
                     keep_favorite_colors(colors.iter().filter_map(serde_json::Value::as_str))
                 })
                 .unwrap_or_default(),
+            window_size: value
+                .get("windowSize")
+                .and_then(|size| serde_json::from_value(size.clone()).ok()),
         }
     }
 }
@@ -518,6 +523,23 @@ impl RecordingQuality {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingSize {
+    #[default]
+    Standard,
+    Full,
+}
+
+impl RecordingSize {
+    pub fn max_width(self) -> u32 {
+        match self {
+            Self::Standard => 1920,
+            Self::Full => 3840,
+        }
+    }
+}
+
 pub const RECORDING_FPS: [u32; 2] = [30, 60];
 
 pub const RECORDING_COUNTDOWNS: [u32; 4] = [0, 3, 5, 10];
@@ -609,6 +631,7 @@ pub enum RecordingSource {
 pub struct RecordingSettings {
     pub format: RecordingFormat,
     pub quality: RecordingQuality,
+    pub size: RecordingSize,
     pub fps: u32,
     pub show_cursor: bool,
     pub show_clicks: bool,
@@ -632,6 +655,7 @@ impl Default for RecordingSettings {
         Self {
             format: RecordingFormat::default(),
             quality: RecordingQuality::default(),
+            size: RecordingSize::default(),
             fps: RECORDING_FPS[0],
             show_cursor: true,
             show_clicks: false,
@@ -663,6 +687,9 @@ impl RecordingSettings {
             quality: field("quality")
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or(defaults.quality),
+            size: field("size")
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or(defaults.size),
             fps: field("fps")
                 .and_then(|v| serde_json::from_value::<u32>(v).ok())
                 .filter(|fps| RECORDING_FPS.contains(fps))
@@ -918,6 +945,11 @@ struct StoredHotkeys {
     library: Option<String>,
     steps: Option<String>,
     scroll: Option<String>,
+    #[serde(rename = "recordPause")]
+    record_pause: Option<String>,
+    #[serde(rename = "recordStop")]
+    record_stop: Option<String>,
+    record: Option<String>,
 }
 
 impl StoredHotkeys {
@@ -927,8 +959,12 @@ impl StoredHotkeys {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or(default)
         };
+        let maybe_empty = |stored: Option<String>, default: String| {
+            stored.map_or(default, |value| value.trim().to_owned())
+        };
         let fallback = defaults.clone();
-        let stored = Hotkeys {
+        let came_later = [self.record_pause.is_none(), self.record_stop.is_none()];
+        let mut stored = Hotkeys {
             all_in_one: pick(self.all_in_one, defaults.all_in_one),
             region: pick(self.region, defaults.region),
             window: pick(self.window, defaults.window),
@@ -937,11 +973,17 @@ impl StoredHotkeys {
             colour: pick(self.colour, defaults.colour),
             library: pick(self.library, defaults.library),
             steps: pick(self.steps, defaults.steps),
-            scroll: self
-                .scroll
-                .map(|value| value.trim().to_owned())
-                .unwrap_or(defaults.scroll),
+            scroll: maybe_empty(self.scroll, defaults.scroll),
+            record_pause: maybe_empty(self.record_pause, defaults.record_pause),
+            record_stop: maybe_empty(self.record_stop, defaults.record_stop),
+            record: maybe_empty(self.record, defaults.record),
         };
+        if came_later[0] && stored.repeats(&stored.record_pause) {
+            stored.record_pause.clear();
+        }
+        if came_later[1] && stored.repeats(&stored.record_stop) {
+            stored.record_stop.clear();
+        }
         stored.without_erase_keys(&fallback)
     }
 }
@@ -1466,6 +1508,7 @@ impl SettingsStore {
                 show_pointer: self.current.editor.show_pointer,
                 backdrop_presets: self.current.editor.backdrop_presets.clone(),
                 favorite_colors: self.current.editor.favorite_colors.clone(),
+                window_size: self.current.editor.window_size,
                 ..editor
             },
             ..self.current.clone()
@@ -1473,6 +1516,22 @@ impl SettingsStore {
         save(&self.path, &next)?;
         self.current = next;
         Ok(self.current.editor.clone())
+    }
+
+    pub fn set_editor_window_size(&mut self, size: (u32, u32)) -> Result<(), SettingsError> {
+        if self.current.editor.window_size == Some(size) {
+            return Ok(());
+        }
+        let next = Settings {
+            editor: EditorPreferences {
+                window_size: Some(size),
+                ..self.current.editor.clone()
+            },
+            ..self.current.clone()
+        };
+        save(&self.path, &next)?;
+        self.current = next;
+        Ok(())
     }
 
     pub fn set_backdrop_presets(
@@ -1781,6 +1840,7 @@ mod tests {
             recording: RecordingSettings {
                 format: RecordingFormat::Gif,
                 quality: RecordingQuality::Low,
+                size: RecordingSize::Full,
                 fps: 60,
                 show_cursor: false,
                 show_clicks: true,
@@ -2064,6 +2124,7 @@ mod tests {
                 "webcamBackgroundColor": "#202124",
                 "webcamBlur": 50,
                 "countdown": 0,
+                "size": "standard",
                 "source": "region",
             })
         );
@@ -2187,6 +2248,7 @@ mod tests {
                 "webcamBackgroundColor": "#202124",
                 "webcamBlur": 50,
                 "countdown": 0,
+                "size": "standard",
                 "source": "region",
             })
         );
@@ -2739,6 +2801,47 @@ mod tests {
                 "Ctrl+Alt+Shift+PrintScreen"
             }
         );
+    }
+
+    #[test]
+    fn recording_hotkeys_fill_in_unless_their_keys_are_taken_or_cleared() {
+        let load = |hotkeys: serde_json::Value| {
+            let stored: StoredHotkeys = serde_json::from_value(hotkeys).unwrap();
+            stored.merge_onto(Hotkeys::default())
+        };
+        let defaults = Hotkeys::default();
+        let old = load(serde_json::json!({ "region": "Ctrl+Shift+R" }));
+        assert_eq!(old.record_pause, defaults.record_pause);
+        assert_eq!(old.record_stop, defaults.record_stop);
+        assert_eq!(old.record, "");
+        let own = load(serde_json::json!({ "record": " Ctrl+Alt+R" }));
+        assert_eq!(own.record, "Ctrl+Alt+R");
+
+        let taken = load(serde_json::json!({ "region": defaults.record_stop }));
+        assert_eq!(taken.region, defaults.record_stop);
+        assert_eq!(taken.record_stop, "");
+        assert_eq!(taken.record_pause, defaults.record_pause);
+        assert!(taken.validated().is_ok());
+
+        let chosen = load(serde_json::json!({ "recordPause": "", "recordStop": " F9 " }));
+        assert_eq!(chosen.record_pause, "");
+        assert_eq!(chosen.record_stop, "F9");
+    }
+
+    #[test]
+    fn the_recording_size_is_standard_until_chosen_and_when_unreadable() {
+        let size = |value: serde_json::Value| RecordingSettings::from_stored(value).size;
+        assert_eq!(size(serde_json::json!({})), RecordingSize::Standard);
+        assert_eq!(
+            size(serde_json::json!({ "size": "huge" })),
+            RecordingSize::Standard
+        );
+        assert_eq!(
+            size(serde_json::json!({ "size": "full" })),
+            RecordingSize::Full
+        );
+        assert_eq!(RecordingSize::Standard.max_width(), 1920);
+        assert_eq!(RecordingSize::Full.max_width(), 3840);
     }
 
     #[test]
@@ -3637,6 +3740,7 @@ mod tests {
             show_pointer: None,
             backdrop_presets: Vec::new(),
             favorite_colors: Vec::new(),
+            window_size: None,
         }
     }
 
@@ -3776,6 +3880,29 @@ mod tests {
         let loaded = load(&path, defaults(&dir)).unwrap();
         assert_eq!(loaded.editor.backdrop, None);
         assert_eq!(loaded.editor.auto_backdrop, Some(true));
+    }
+
+    #[test]
+    fn the_editor_size_is_remembered_and_kept_by_the_editor() {
+        let dir = TempDir::new().unwrap();
+        let path = settings_path(&dir);
+        let mut store = open_store(path.clone(), defaults(&dir));
+        assert_eq!(store.get().editor.window_size, None);
+
+        store.set_editor_window_size((1400, 900)).unwrap();
+        store.set_editor_window_size((1400, 900)).unwrap();
+        let saved = store.set_editor_preferences(editor_preferences()).unwrap();
+        assert_eq!(saved.window_size, Some((1400, 900)));
+        let loaded = load(&path, defaults(&dir)).unwrap();
+        assert_eq!(loaded.editor.window_size, Some((1400, 900)));
+
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        json["editor"]["windowSize"] = "wide".into();
+        fs::write(&path, json.to_string()).unwrap();
+        let loaded = load(&path, defaults(&dir)).unwrap();
+        assert_eq!(loaded.editor.window_size, None);
+        assert_eq!(loaded.editor.color, editor_preferences().color);
     }
 
     #[test]

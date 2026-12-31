@@ -1,6 +1,7 @@
 import type { OcrLine } from "../library/api";
-import { DEFAULT_PIXEL_SIZE, newId } from "./tools";
-import type { BlurShape, Point, Rect, Style } from "./model";
+import { coverStrength } from "./cover";
+import { DEFAULT_PIXEL_SIZE, type BlurShape, type Point, type Rect, type Style } from "./model";
+import { blurModeFields, newId } from "./tools";
 
 export type DetailKind = "email" | "phone" | "card" | "address";
 
@@ -89,6 +90,23 @@ const ADDRESS = new RegExp(
   "g",
 );
 
+const GROUPED_AMOUNT = /^\d{1,3}(?:([ .])\d{3})+(?:[.,]\d{2})?$/;
+const PLAIN_AMOUNT = /^[1-9]\d*(?:[.,]\d{2})?$/;
+const CENTS = /^,\d{2}(?!\d)/;
+const CURRENCY = String.raw`(?:[$€£¥₹₩₦₽₺]|(?<![A-Za-z])(?:R|Rs|kr|CHF|ZAR|USD|EUR|GBP|AUD|CAD|NZD|JPY|CNY|INR|NGN|KES|BWP|NAD))`;
+const CURRENCY_BEFORE = new RegExp(`${CURRENCY}[ ]?-?$`);
+const CURRENCY_AFTER = new RegExp(`^(?:,\\d{2})?[ ]?${CURRENCY}(?![A-Za-z])`);
+
+export function isAmount(text: string, start: number, end: number): boolean {
+  const number = text.slice(start, end);
+  const after = text.slice(end, end + 8);
+  const groups = GROUPED_AMOUNT.exec(number);
+  if (groups && (/\d,\d{2}$/.test(number) || CENTS.test(after))) return true;
+  if (groups && groups[1] === " " && /\.\d{2}$/.test(number)) return true;
+  if (!groups && !PLAIN_AMOUNT.test(number)) return false;
+  return !number.startsWith("0") && (CURRENCY_BEFORE.test(text.slice(Math.max(0, start - 8), start)) || CURRENCY_AFTER.test(after));
+}
+
 function digitCount(text: string): number {
   return text.replace(/\D/g, "").length;
 }
@@ -156,7 +174,7 @@ export function findDetails(lines: OcrLine[]): Detail[] {
   const phones = spans(without(undated, cards), PHONE, "phone", (match) => {
     const digits = digitCount(match);
     return digits >= 7 && digits <= 15 && !DATE_LIKE.test(match);
-  });
+  }).filter(({ start, end }) => !isAmount(undated, start, end));
   const addresses = spans(text, ADDRESS, "address", (match) => match.split("\n").length <= 2);
   return [...emails, ...cards, ...phones, ...addresses]
     .sort((a, b) => a.start - b.start)
@@ -166,6 +184,25 @@ export function findDetails(lines: OcrLine[]): Detail[] {
       rects: rectsForSpan(index, span.start, span.end),
     }))
     .filter((detail) => detail.rects.length > 0);
+}
+
+export interface PrivateFindings {
+  blurred: number;
+  textError?: string;
+  facesError?: string;
+}
+
+export interface PrivateReport {
+  text: string;
+  detail?: string;
+}
+
+export function privateReport({ blurred, textError, facesError }: PrivateFindings): PrivateReport {
+  if (textError !== undefined && facesError !== undefined) return { text: `Blur private details failed: ${textError}` };
+  const count = blurred > 0 ? `Blurred ${blurred} private ${blurred === 1 ? "detail" : "details"}` : null;
+  if (textError !== undefined) return { text: `${count ?? "No faces found"}. Text wasn't checked.`, detail: textError };
+  if (facesError !== undefined) return { text: `${count ?? "No private text found"}. Faces weren't checked.`, detail: facesError };
+  return { text: count ?? "No private details found" };
 }
 
 export function bareWord(text: string): string {
@@ -198,13 +235,19 @@ export function wordAt(lines: OcrLine[], at: Point): string | null {
   return null;
 }
 
-export const BLUR_PADDING = 2;
+const MARGIN_SHARE = 0.35;
+const MARGIN_RANGE = { min: 2, max: 32 };
+
+export function coverMargin(height: number): number {
+  return Math.min(MARGIN_RANGE.max, Math.max(MARGIN_RANGE.min, Math.ceil(height * MARGIN_SHARE)));
+}
 
 export function padded(rect: Rect, bounds?: { width: number; height: number }): Rect {
-  let x = rect.x - BLUR_PADDING;
-  let y = rect.y - BLUR_PADDING;
-  let right = rect.x + rect.width + BLUR_PADDING;
-  let bottom = rect.y + rect.height + BLUR_PADDING;
+  const margin = coverMargin(rect.height);
+  let x = rect.x - margin;
+  let y = rect.y - margin;
+  let right = rect.x + rect.width + margin;
+  let bottom = rect.y + rect.height + margin;
   if (bounds) {
     x = Math.max(0, x);
     y = Math.max(0, y);
@@ -214,7 +257,9 @@ export function padded(rect: Rect, bounds?: { width: number; height: number }): 
   return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
 }
 
-export function blursFor(rects: Rect[], style: Style, bounds?: { width: number; height: number }): BlurShape[] {
+const FACE_SHARE = { blocks: 1 / 6, smooth: 1 / 3 };
+
+export function blursFor(rects: Rect[], style: Pick<Style, "blurMode" | "blurStrength">, bounds?: { width: number; height: number }): BlurShape[] {
   const seen = new Set<string>();
   const shapes: BlurShape[] = [];
   for (const rect of rects) {
@@ -226,8 +271,11 @@ export function blursFor(rects: Rect[], style: Style, bounds?: { width: number; 
       id: newId(),
       type: "blur",
       ...box,
-      pixelSize: DEFAULT_PIXEL_SIZE,
-      ...(style.blurMode === "blur" ? { mode: "blur" as const } : {}),
+      pixelSize: Math.max(
+        coverStrength(rect.height + coverMargin(rect.height) * 2, style.blurStrength ?? DEFAULT_PIXEL_SIZE, style.blurMode),
+        Math.ceil(Math.min(rect.width, rect.height) * (style.blurMode === "blur" ? FACE_SHARE.smooth : FACE_SHARE.blocks)),
+      ),
+      ...blurModeFields(style.blurMode),
     });
   }
   return shapes;

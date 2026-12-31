@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { isComposing } from "../app/composing";
 import { MAX_BACKDROP_PRESETS } from "../settings/api";
 import {
@@ -16,6 +16,7 @@ import {
   sameBackdrop,
   type Backdrop,
 } from "./model";
+import { usePanelPlace } from "./panelPlace";
 import type { SavedBackdrop } from "./preferences";
 
 interface BackdropPanelProps {
@@ -101,6 +102,8 @@ export default function BackdropPanel({
   onSavePreset,
   onPresetsChange,
 }: BackdropPanelProps) {
+  const root = useRef<HTMLDivElement>(null);
+  usePanelPlace(root);
   const current = backdrop ?? start ?? DEFAULT_BACKDROP;
   const settle = () => backdrop && onCommit(backdrop);
   const gradient = current.gradient ?? DEFAULT_GRADIENT;
@@ -160,7 +163,7 @@ export default function BackdropPanel({
   };
 
   return (
-    <div className="backdrop-panel" role="dialog" aria-label="Backdrop">
+    <div ref={root} className="backdrop-panel" role="dialog" aria-label="Backdrop">
       {presets && (
         <>
           <div className="backdrop-section">Saved</div>

@@ -20,6 +20,9 @@ const SETTINGS = testSettings({
     library: "Cmd+Shift+0",
     steps: "Cmd+Shift+8",
     scroll: "",
+    record: "",
+    recordPause: "",
+    recordStop: "",
   },
 });
 

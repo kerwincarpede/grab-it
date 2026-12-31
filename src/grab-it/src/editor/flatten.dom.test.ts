@@ -387,7 +387,7 @@ describe("backdrop compose", () => {
 
   it("casts the shadow from what has pixels only, leaving the clear parts clear", () => {
     const { canvas, calls } = compose({ fill: "transparent", padding: 20, radius: 10, shadow: true }, { clear: true });
-    const shift = shadowShift(400, 18);
+    const shift = shadowShift(420, 18);
     expect(calls.filter((call) => call[0] === "fill")).toEqual([]);
     expect(calls).toContainEqual(["fillRect", "#000000", 0, 0, 400, 300]);
     expect(calls.filter((call) => call[0] === "drawImage")).toEqual([
@@ -395,7 +395,7 @@ describe("backdrop compose", () => {
       ["drawImage", 20 - shift, 20],
       ["drawImage", 20, 20],
     ]);
-    expect(shift).toBeGreaterThan(400 + 18 * 2);
+    expect(20 - shift + 400).toBeLessThan(-18 * 2);
     expect([canvas.width, canvas.height]).toEqual([440, 340]);
   });
 
@@ -522,7 +522,7 @@ describe("arrows in exports", () => {
 describe("oriented and resized export", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  async function run(doc: Parameters<typeof flatten>[1], format: "png" | "jpg" = "png", options: Parameters<typeof flatten>[5] = {}) {
+  async function run(doc: Parameters<typeof flatten>[1], format: "png" | "jpg" = "png", options: Parameters<typeof flatten>[4] = {}, find: (by: unknown) => unknown[] = () => []) {
     const { ctx, calls } = recordingContext();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
     const encoded: { width: number; height: number; mime: string }[] = [];
@@ -531,17 +531,25 @@ describe("oriented and resized export", () => {
       callback(new Blob([new Uint8Array([7])]));
     });
     const areas: unknown[] = [];
+    const before = { x: 17, y: -9.5, scaleX: 0.3721, scaleY: 0.3721 };
+    let at = { ...before };
+    const stage = { x: () => at.x, y: () => at.y, scaleX: () => at.scaleX, scaleY: () => at.scaleY, setAttrs: (to: typeof at) => (at = { ...to }) };
+    let during: unknown = null;
     const layer = {
+      getStage: () => stage,
+      find,
       toCanvas: (area: { width: number; height: number; pixelRatio: number }) => {
         areas.push(area);
+        during = { ...at };
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(area.width * area.pixelRatio);
         canvas.height = Math.round(area.height * area.pixelRatio);
         return canvas;
       },
     };
-    await flatten(layer as never, doc, { width: 400, height: 300 }, { scale: 1, x: 0, y: 0 }, format, options);
-    return { areas, encoded, calls };
+    await flatten(layer as never, doc, { width: 400, height: 300 }, format, options);
+    expect(at).toEqual(before);
+    return { areas, encoded, calls, during };
   }
 
   it("renders the turned capture and keeps old documents as they were", async () => {
@@ -549,6 +557,12 @@ describe("oriented and resized export", () => {
     const turned = await run({ crop: { x: 0, y: 0, width: 100, height: 50 }, rotation: 90, flipY: true });
     expect(turned.areas).toEqual([{ x: 250, y: 300, width: 50, height: 100, pixelRatio: 1 }]);
     expect(turned.encoded[0]).toMatchObject({ width: 50, height: 100 });
+  });
+
+  it("draws at full size whatever the window's zoom and pan, so a file exports the same from every window", async () => {
+    const { areas, during } = await run({ crop: { x: 10.5, y: 20.25, width: 100.5, height: 50 } });
+    expect(during).toEqual({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
+    expect(areas).toEqual([{ x: 10.5, y: 20.25, width: 100.5, height: 50, pixelRatio: 1 }]);
   });
 
   it("resizes the whole output, backdrop included, before JPEG goes on white", async () => {
@@ -560,6 +574,37 @@ describe("oriented and resized export", () => {
     expect(calls).toContainEqual(["drawImage", 0, 0, 200, 250]);
   });
 
+  it("rounds and shadows only the picture when annotations grew the canvas", async () => {
+    const groups = [{ clip: undefined as unknown }];
+    const seen: unknown[] = [];
+    const nodes = groups.map((group) => ({
+      clipFunc: (...to: unknown[]) => {
+        if (to.length > 0) seen.push((group.clip = to[0]));
+        return group.clip;
+      },
+    }));
+    const others = [{ visible: vi.fn(() => true) }];
+    const find = (by: unknown) => (typeof by === "string" ? nodes : others);
+    const backdrop: Backdrop = { fill: "#ffffff", padding: 20, radius: 10, shadow: true };
+    const fitted = { canvas: { x: -100, y: 0, width: 500, height: 300 }, picture: { x: 0, y: 0, width: 400, height: 300 } };
+    const own = await run({ crop: null, backdrop }, "png", fitted, find);
+    expect(own.encoded).toEqual([{ width: 540, height: 340, mime: "image/png" }]);
+    expect(own.areas).toHaveLength(1);
+    expect(own.calls.filter(([name]) => name === "fill")).toHaveLength(1);
+    expect(own.calls[own.calls.length - 1]).toEqual(["drawImage", 20, 20]);
+    expect(own.calls.map(([name]) => name)).not.toContain("clip");
+    expect(seen).toEqual([expect.any(Function), undefined]);
+    expect(others[0].visible).not.toHaveBeenCalled();
+
+    const withImage = await run({ crop: null, backdrop }, "png", { ...fitted, picture: { x: 0, y: 0, width: 450, height: 300 } }, find);
+    expect(withImage.areas).toEqual([expect.objectContaining({ x: -100, width: 500 }), expect.objectContaining({ x: 0, width: 450 })]);
+    expect(others[0].visible.mock.calls).toEqual([[], [false], [true]]);
+
+    const nothing = await run({ crop: { x: -100, y: 0, width: 50, height: 50 }, backdrop }, "png", { ...fitted, picture: null }, find);
+    expect(nothing.encoded).toEqual([{ width: 90, height: 90, mime: "image/png" }]);
+    expect(nothing.calls.filter(([name]) => name === "fill")).toEqual([]);
+  });
+
   it("renders a grown canvas without a crop, and frames it whole", async () => {
     const canvas = { x: 0, y: 0, width: 800, height: 300 };
     const plain = await run({ crop: null }, "png", { canvas });
@@ -567,7 +612,7 @@ describe("oriented and resized export", () => {
     expect(plain.encoded).toEqual([{ width: 800, height: 300, mime: "image/png" }]);
     const framed = await run({ crop: null, backdrop: { fill: "#ffffff", padding: 20, radius: 0, shadow: true } }, "png", { canvas });
     expect(framed.encoded).toEqual([{ width: 840, height: 340, mime: "image/png" }]);
-    expect(framed.calls).toContainEqual(["drawImage", 20 - shadowShift(800, 18), 20]);
+    expect(framed.calls).toContainEqual(["drawImage", 20 - shadowShift(820, 18), 20]);
     expect(framed.calls.filter((call) => call[0] === "fill")).toEqual([]);
   });
 

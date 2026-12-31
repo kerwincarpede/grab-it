@@ -44,10 +44,12 @@ function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [st
 const last = <T,>(items: T[]): T | undefined => items[items.length - 1];
 
 async function loaded() {
-  const hook = renderHook(() => useAnnotations());
+  const hook = renderHook(() => useAnnotations(finishing));
   await waitFor(() => expect(hook.result.current.info).not.toBeNull());
   return hook;
 }
+
+const finishing = { current: () => undefined };
 
 describe("useAnnotations", () => {
   it("reloads the saved sidecar without writing it back", async () => {
@@ -264,7 +266,7 @@ describe("useAnnotations", () => {
 
   it("reports a sidecar from a newer version instead of editing it", async () => {
     mockEditor({ version: 9, shapes: [] });
-    const { result } = renderHook(() => useAnnotations());
+    const { result } = renderHook(() => useAnnotations(finishing));
     await waitFor(() => expect(result.current.error).toMatch(/version 9/));
   });
 });

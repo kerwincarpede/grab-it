@@ -1,9 +1,8 @@
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -28,8 +27,11 @@ pub const QUICK_CHANGED_EVENT: &str = "quick-changed";
 
 const WIDTH: f64 = 336.0;
 const HEIGHT: f64 = 232.0;
+const LINE: f64 = 18.0;
+const LETTERS_IN_TEXT: usize = 46;
+const LETTERS_IN_MESSAGE: usize = 38;
 const MARGIN: f64 = 20.0;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(target_os = "linux", not(test))))]
 const CORNER_RADIUS: f64 = 12.0;
 const THUMB_MAX: u32 = 672;
 const HIDE_LIMIT: Duration = Duration::from_secs(1);
@@ -69,6 +71,10 @@ pub enum QuickItem {
     },
     Error {
         message: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Deleted {
+        file_name: String,
     },
     #[serde(rename_all = "camelCase")]
     Recorded {
@@ -141,6 +147,44 @@ impl QuickItem {
         }
     }
 
+    fn deleted(path: &Path) -> Self {
+        Self::Deleted {
+            file_name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn height(&self) -> f64 {
+        let lines = |text: &str, letters: usize| {
+            text.lines()
+                .map(|line| line.chars().count().div_ceil(letters).max(1))
+                .sum::<usize>()
+                .max(1) as f64
+        };
+        match self {
+            Self::Capture { .. } | Self::Recorded { .. } | Self::Code { .. } => HEIGHT,
+            Self::Colour { .. } => 96.0,
+            Self::Deleted { .. } => 76.0,
+            Self::Working { message } => 56.0 + LINE * lines(message, LETTERS_IN_MESSAGE),
+            Self::Notice { message, .. } | Self::Error { message } => {
+                66.0 + LINE * lines(message, LETTERS_IN_MESSAGE)
+            }
+            Self::Text {
+                text,
+                original,
+                tidy,
+            } => {
+                let copies = original.is_some()
+                    || matches!(tidy, Some(TextTidy::Done { copied: false, .. }));
+                let actions = if copies { 38.0 } else { 0.0 };
+                104.0 + actions + LINE * lines(text, LETTERS_IN_TEXT)
+            }
+        }
+        .min(HEIGHT)
+    }
+
     pub fn colour(rgb: [u8; 3]) -> Self {
         Self::Colour {
             hex: hex_colour(rgb),
@@ -165,6 +209,14 @@ pub struct QuickState {
     current: Mutex<Option<Shown>>,
     generations: AtomicU64,
     last_capture: Mutex<Option<QuickItem>>,
+    deletion: Mutex<Option<Deletion>>,
+    see_through: AtomicBool,
+}
+
+struct Deletion {
+    generation: u64,
+    path: PathBuf,
+    item: QuickItem,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -174,6 +226,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub fn show(app: &AppHandle, item: QuickItem) -> u64 {
+    if let Some(deletion) = take_deletion(app, None) {
+        let app = app.clone();
+        std::thread::spawn(move || finish_deletion(&app, &deletion));
+    }
+    show_item(app, item)
+}
+
+fn show_item(app: &AppHandle, item: QuickItem) -> u64 {
     let corner = preferred_corner(app);
     let state = app.state::<QuickState>();
     if matches!(item, QuickItem::Capture { .. }) {
@@ -186,19 +246,25 @@ pub fn show(app: &AppHandle, item: QuickItem) -> u64 {
     };
     *lock(&state.current) = Some(shown.clone());
 
+    let height = shown.item.height();
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = place(app, &window, corner);
+        let display = crate::steps_bar::pointer_display(app);
+        let _ = place(&window, display.clone(), height, corner);
         let _ = window.emit(QUICK_CHANGED_EVENT, &shown);
         let _ = windows::show_without_focus(&window);
+        #[cfg(target_os = "linux")]
+        let _ = place(&window, display, height, corner);
         return shown.generation;
     }
-    if let Err(err) = create_window(app, corner) {
+    if let Err(err) = create_window(app, height, corner) {
         eprintln!("Grab-it: could not show Quick Access: {err}");
     }
     shown.generation
 }
 
 pub fn replace(app: &AppHandle, generation: u64, item: QuickItem) -> Option<u64> {
+    let window = app.get_webview_window(LABEL);
+    let height = item.height();
     let state = app.state::<QuickState>();
     let mut current = lock(&state.current);
     if current.as_ref().map(|shown| shown.generation) != Some(generation) {
@@ -210,8 +276,17 @@ pub fn replace(app: &AppHandle, generation: u64, item: QuickItem) -> Option<u64>
         seconds: chosen(app).1,
     };
     *current = Some(shown.clone());
-    if let Some(window) = app.get_webview_window(LABEL) {
+    if let Some(window) = &window {
         let _ = window.emit(QUICK_CHANGED_EVENT, &shown);
+    }
+    drop(current);
+    if let Some(window) = &window {
+        let display = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|monitor| crate::record_bar::display_of(&monitor));
+        let _ = place(window, display, height, preferred_corner(app));
     }
     Some(shown.generation)
 }
@@ -221,6 +296,7 @@ pub fn remember(app: &AppHandle, item: QuickItem) {
 }
 
 pub fn show_last(app: &AppHandle) -> bool {
+    settle_deletion(app);
     let remembered = lock(&app.state::<QuickState>().last_capture).clone();
     let Some(item) = last_item(remembered, app.try_state::<LibraryState>().as_deref()) else {
         return false;
@@ -253,6 +329,59 @@ pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = windows::hide_unfocused(&window);
     }
+    if let Some(deletion) = take_deletion(app, Some(generation)) {
+        finish_deletion(app, &deletion);
+    }
+}
+
+fn delete(app: &AppHandle, shown: Shown, path: &Path) {
+    crate::library::close_editor(app, path);
+    let state = app.state::<QuickState>();
+    if matches!(shown.item, QuickItem::Capture { .. }) {
+        *lock(&state.last_capture) = None;
+    }
+    let mut deletion = lock(&state.deletion);
+    let Some(generation) = replace(app, shown.generation, QuickItem::deleted(path)) else {
+        return;
+    };
+    *deletion = Some(Deletion {
+        generation,
+        path: path.to_path_buf(),
+        item: shown.item,
+    });
+}
+
+fn undo_delete(app: &AppHandle, generation: u64) {
+    let Some(deletion) = take_deletion(app, Some(generation)) else {
+        return;
+    };
+    if matches!(deletion.item, QuickItem::Capture { .. }) {
+        remember(app, deletion.item.clone());
+    }
+    replace(app, generation, deletion.item);
+}
+
+fn take_deletion(app: &AppHandle, generation: Option<u64>) -> Option<Deletion> {
+    lock(&app.state::<QuickState>().deletion)
+        .take_if(|deletion| generation.is_none_or(|generation| deletion.generation == generation))
+}
+
+pub fn settle_deletion(app: &AppHandle) {
+    if let Some(deletion) = take_deletion(app, None) {
+        finish_deletion(app, &deletion);
+    }
+}
+
+fn finish_deletion(app: &AppHandle, deletion: &Deletion) {
+    let Err(err) = crate::library::move_to_trash(app, &deletion.path) else {
+        return;
+    };
+    let message = format!("Could not move it to the Trash: {err}");
+    if lock(&app.state::<QuickState>().current).is_none() {
+        show(app, QuickItem::Error { message });
+    } else {
+        eprintln!("Grab-it: {message}");
+    }
 }
 
 pub fn hide_for_capture(app: &AppHandle) {
@@ -270,11 +399,23 @@ pub fn hide_for_capture(app: &AppHandle) {
     std::thread::sleep(crate::overlay::OFF_SCREEN_WAIT);
 }
 
-fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#/quick".into()))
+fn create_window(app: &AppHandle, height: f64, corner: Corner) -> tauri::Result<()> {
+    let see_through = cfg!(target_os = "linux") && crate::compositor::is_running();
+    app.state::<QuickState>()
+        .see_through
+        .store(see_through, Ordering::SeqCst);
+    let url = if see_through {
+        "index.html#/quick?clear=1"
+    } else {
+        "index.html#/quick"
+    };
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()));
+    #[cfg(target_os = "linux")]
+    let builder = builder.transparent(see_through);
+    let window = builder
         .e2e_browser_args()
         .title("Grab-it Quick Access")
-        .inner_size(WIDTH, HEIGHT)
+        .inner_size(WIDTH, height)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -287,18 +428,50 @@ fn create_window(app: &AppHandle, corner: Corner) -> tauri::Result<()> {
         .build()?;
     #[cfg(target_os = "macos")]
     windows::round_corners(&window, CORNER_RADIUS)?;
-    place(app, &window, corner)?;
+    let display = crate::steps_bar::pointer_display(app);
+    place(&window, display, height, corner)?;
     windows::show_without_focus(&window)
 }
 
-fn place(app: &AppHandle, window: &WebviewWindow, corner: Corner) -> tauri::Result<()> {
-    let Some(display) = crate::steps_bar::pointer_display(app) else {
+fn resize(window: &WebviewWindow, height: f64) -> tauri::Result<()> {
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        let target = window.clone();
+        window.run_on_main_thread(move || {
+            if let Ok(window) = target.gtk_window() {
+                gtk::prelude::WidgetExt::set_size_request(&window, WIDTH as i32, height as i32);
+            }
+            let blended = target
+                .state::<QuickState>()
+                .see_through
+                .load(Ordering::SeqCst)
+                && crate::compositor::is_running();
+            if !blended {
+                let card = (0, 0, WIDTH as i32, height as i32);
+                let corners = crate::compositor::rounded(card, CORNER_RADIUS as i32);
+                crate::compositor::cut(&target, &corners);
+            }
+        })
+    }
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    window.set_size(tauri::LogicalSize::new(WIDTH, height))
+}
+
+fn place(
+    window: &WebviewWindow,
+    display: Option<crate::record_bar::Display>,
+    height: f64,
+    corner: Corner,
+) -> tauri::Result<()> {
+    resize(window, height)?;
+    let Some(display) = display else {
         return Ok(());
     };
     let position = place_in_corner(
         (display.work.x, display.work.y),
         (display.work.width, display.work.height),
         display.scale,
+        height,
         corner,
     );
     #[cfg(target_os = "macos")]
@@ -311,6 +484,7 @@ pub fn place_in_corner(
     origin: (i32, i32),
     size: (u32, u32),
     scale: f64,
+    height: f64,
     corner: Corner,
 ) -> PhysicalPosition<i32> {
     let scale = if scale.is_finite() && scale > 0.0 {
@@ -320,7 +494,7 @@ pub fn place_in_corner(
     };
     let margin = (MARGIN * scale).round() as i32;
     let width = (WIDTH * scale).round() as i32;
-    let height = (HEIGHT * scale).round() as i32;
+    let height = (height * scale).round() as i32;
     let left = origin.0 + margin;
     let right = origin.0 + size.0 as i32 - width - margin;
     let top = origin.1 + margin;
@@ -337,6 +511,32 @@ pub fn place_in_corner(
 #[specta::specta]
 pub fn quick_info(state: State<'_, QuickState>) -> Option<Shown> {
     lock(&state.current).clone()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn quick_hovered(app: AppHandle) -> bool {
+    #[cfg(target_os = "linux")]
+    if !crate::portal::is_wayland()
+        && let Some(window) = app.get_webview_window(LABEL)
+        && let (Ok(pointer), Ok(position), Ok(size)) = (
+            app.cursor_position(),
+            window.outer_position(),
+            window.inner_size(),
+        )
+    {
+        return is_over((pointer.x, pointer.y), position.into(), size.into());
+    }
+    let _ = app;
+    true
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_over(pointer: (f64, f64), position: (i32, i32), size: (u32, u32)) -> bool {
+    let within = |at: f64, start: i32, length: u32| {
+        at >= f64::from(start) && at < f64::from(start) + f64::from(length)
+    };
+    within(pointer.0, position.0, size.0) && within(pointer.1, position.1, size.1)
 }
 
 #[tauri::command(async)]
@@ -485,7 +685,7 @@ fn start_gtk_file_drag(
 
     let bytes = match image {
         drag::Image::Raw(bytes) => bytes,
-        drag::Image::File(path) => fs::read(path).map_err(|err| err.to_string())?,
+        drag::Image::File(path) => std::fs::read(path).map_err(|err| err.to_string())?,
     };
     let loader = gtk::gdk_pixbuf::PixbufLoader::new();
     loader.write(&bytes).map_err(|err| err.to_string())?;
@@ -539,6 +739,7 @@ pub enum QuickAction {
     Reveal,
     Open,
     Delete,
+    Undo,
     Close,
     CopyOriginal,
     CopyText,
@@ -553,12 +754,17 @@ pub async fn quick_action(
     app: AppHandle,
 ) -> Result<(), String> {
     let state = app.state::<QuickState>();
-    let item = match &*lock(&state.current) {
-        Some(shown) if shown.generation == generation => shown.item.clone(),
+    let shown = match &*lock(&state.current) {
+        Some(shown) if shown.generation == generation => shown.clone(),
         _ => return Ok(()),
     };
-    match (action, &item) {
+    match (action, &shown.item) {
         (QuickAction::Close, _) => dismiss(&app, generation),
+        (
+            QuickAction::Delete,
+            QuickItem::Capture { path, .. } | QuickItem::Recorded { path, .. },
+        ) => delete(&app, shown.clone(), path),
+        (QuickAction::Undo, QuickItem::Deleted { .. }) => undo_delete(&app, generation),
         (
             QuickAction::Reveal,
             QuickItem::Capture { path, .. } | QuickItem::Recorded { path, .. },
@@ -573,10 +779,6 @@ pub async fn quick_action(
                 .map_err(|err| format!("could not open the recording: {err}"))?;
             dismiss(&app, generation);
         }
-        (QuickAction::Delete, QuickItem::Recorded { path, .. }) => {
-            delete_recording(&app, path)?;
-            dismiss(&app, generation);
-        }
         (
             QuickAction::Edit,
             QuickItem::Recorded {
@@ -588,12 +790,10 @@ pub async fn quick_action(
             windows::show_recording_editor(&app, path).map_err(|err| err.to_string())?;
             dismiss(&app, generation);
         }
-        (QuickAction::Delete, QuickItem::Capture { path, .. }) => {
-            delete_capture(&app, path)?;
-            *lock(&state.last_capture) = None;
-            dismiss(&app, generation);
-        }
         (QuickAction::Copy, QuickItem::Capture { path, .. }) => copy_capture(&app, path)?,
+        (QuickAction::Copy, QuickItem::Recorded { path, .. }) => {
+            crate::file_clipboard::copy_files(&app, std::slice::from_ref(path))?;
+        }
         (QuickAction::Copy, QuickItem::Text { text, .. })
         | (
             QuickAction::CopyOriginal,
@@ -670,67 +870,6 @@ fn capture_to_copy(path: &Path, show_pointer: bool) -> Result<RgbaImage, String>
     })
 }
 
-fn delete_recording(app: &AppHandle, path: &Path) -> Result<(), String> {
-    if let Some(window) = app
-        .state::<crate::recording_editor::RecordingEditorState>()
-        .label_for(path)
-        .and_then(|label| app.get_webview_window(&label))
-    {
-        let _ = window.destroy();
-    }
-    let library = app.state::<LibraryState>();
-    let known = library
-        .lock()
-        .id_for_path(path)
-        .map_err(|err| err.to_string())?;
-    if let Some(id) = known {
-        library.lock().delete(id).map_err(|err| err.to_string())?;
-        let _ = app.emit(crate::library::LIBRARY_CHANGED_EVENT, ());
-        return Ok(());
-    }
-    delete_loose_recording(path)
-}
-
-fn delete_loose_recording(path: &Path) -> Result<(), String> {
-    fs::remove_file(path).map_err(|err| format!("could not delete the recording: {err}"))?;
-    let _ = fs::remove_file(crate::record::cursor_path(path));
-    let _ = fs::remove_file(crate::record::sound_path(path));
-    let _ = fs::remove_file(crate::recording_editor::edits_path(path));
-    let _ = fs::remove_file(crate::transcribe::transcript_path(path));
-    Ok(())
-}
-
-fn delete_capture(app: &AppHandle, path: &Path) -> Result<(), String> {
-    if let Some(window) = app
-        .state::<crate::editor::EditorState>()
-        .label_for(path)
-        .and_then(|label| app.get_webview_window(&label))
-    {
-        let _ = window.destroy();
-    }
-    let library = app.state::<LibraryState>();
-    let known = library
-        .lock()
-        .id_for_path(path)
-        .map_err(|err| err.to_string())?;
-    match known {
-        Some(id) => {
-            library.lock().delete(id).map_err(|err| err.to_string())?;
-            let _ = app.emit(crate::library::LIBRARY_CHANGED_EVENT, ());
-        }
-        None => delete_loose_capture(path)?,
-    }
-    Ok(())
-}
-
-fn delete_loose_capture(path: &Path) -> Result<(), String> {
-    fs::remove_file(path).map_err(|err| format!("could not delete the capture: {err}"))?;
-    let _ = fs::remove_file(crate::capture::meta_path(path));
-    let _ = fs::remove_file(crate::capture::annotations_path(path));
-    crate::library::remove_assets(path);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,46 +938,36 @@ mod tests {
     }
 
     #[test]
-    fn a_loose_recording_goes_with_its_sidecars_and_transcript() {
-        let dir = tempfile::tempdir().unwrap();
-        let mp4 = dir.path().join("clip.mp4");
-        let sidecars = [
-            crate::record::cursor_path(&mp4),
-            crate::record::sound_path(&mp4),
-            crate::recording_editor::edits_path(&mp4),
-            crate::transcribe::transcript_path(&mp4),
-        ];
-        fs::write(&mp4, b"mp4").unwrap();
-        for sidecar in &sidecars {
-            fs::write(sidecar, b"{}").unwrap();
-        }
-        let other = dir.path().join("other.transcript.json");
-        fs::write(&other, b"{}").unwrap();
-        delete_loose_recording(&mp4).unwrap();
-        assert!(!mp4.exists());
-        for sidecar in &sidecars {
-            assert!(!sidecar.exists(), "{}", sidecar.display());
-        }
-        assert!(other.exists());
-        assert!(delete_loose_recording(&mp4).is_err());
-    }
-
-    #[test]
-    fn a_loose_capture_goes_with_its_sidecars_and_assets() {
-        let dir = tempfile::tempdir().unwrap();
-        let png = dir.path().join("shot.png");
-        fs::write(&png, b"png").unwrap();
-        fs::write(crate::capture::annotations_path(&png), b"{}").unwrap();
-        let assets = crate::capture::assets_dir(&png);
-        fs::create_dir_all(&assets).unwrap();
-        fs::write(assets.join("added.png"), b"png").unwrap();
-
-        delete_loose_capture(&png).unwrap();
-
-        assert!(!png.exists());
-        assert!(!crate::capture::annotations_path(&png).exists());
-        assert!(!assets.exists());
-        assert!(delete_loose_capture(&png).is_err());
+    fn the_card_is_as_tall_as_what_it_says() {
+        let text = |text: &str| QuickItem::text(text.into()).height();
+        assert_eq!(
+            QuickItem::capture(Path::new("/a.png"), (9, 9), true).height(),
+            HEIGHT
+        );
+        assert!(QuickItem::colour([1, 2, 3]).height() < 120.0);
+        assert!(text("one line") < text("two\nlines"));
+        assert_eq!(text("two\nlines"), text(&"a".repeat(LETTERS_IN_TEXT + 1)));
+        assert_eq!(text(&"many\n".repeat(90)), HEIGHT);
+        let message = |message: &str| {
+            QuickItem::Error {
+                message: message.into(),
+            }
+            .height()
+        };
+        assert!(message("Short.") < message(&"A longer explanation. ".repeat(4)));
+        assert_eq!(message(&"long ".repeat(400)), HEIGHT);
+        let tidied = |copied| QuickItem::Text {
+            text: "a".into(),
+            original: None,
+            tidy: Some(TextTidy::Done {
+                by: "Ollama".into(),
+                format: "plain".into(),
+                language: None,
+                changed: true,
+                copied,
+            }),
+        };
+        assert!(tidied(false).height() > tidied(true).height());
     }
 
     #[cfg(target_os = "linux")]
@@ -851,7 +980,7 @@ mod tests {
         gtk::init().expect("GTK display");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("original # capture %.png");
-        fs::write(&path, include_bytes!("../icons/128x128.png")).unwrap();
+        std::fs::write(&path, include_bytes!("../icons/128x128.png")).unwrap();
         let expected = gtk::gio::File::for_path(&path).uri().to_string();
         assert!(expected.contains("%23"));
         assert!(expected.contains("%25"));
@@ -992,6 +1121,17 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_is_on_the_card_only_within_its_edges() {
+        let over = |x, y| is_over((x, y), (100, 200), (300, 80));
+        assert!(over(100.0, 200.0));
+        assert!(over(399.0, 279.0));
+        assert!(!over(400.0, 240.0));
+        assert!(!over(99.0, 240.0));
+        assert!(!over(200.0, 280.0));
+        assert!(!over(200.0, 199.0));
+    }
+
+    #[test]
     fn colours_are_upper_case_hex() {
         assert_eq!(hex_colour([0, 144, 255]), "#0090FF");
         assert_eq!(
@@ -1007,29 +1147,39 @@ mod tests {
     fn the_card_sits_in_the_bottom_left_of_the_work_area() {
         let corner = Corner::BottomLeft;
         assert_eq!(
-            place_in_corner((0, 0), (1920, 1040), 1.0, corner),
+            place_in_corner((0, 0), (1920, 1040), 1.0, HEIGHT, corner),
             PhysicalPosition::new(20, 1040 - 232 - 20)
         );
         assert_eq!(
-            place_in_corner((1920, 0), (3840, 2160), 2.0, corner),
+            place_in_corner((1920, 0), (3840, 2160), 2.0, HEIGHT, corner),
             PhysicalPosition::new(1920 + 40, 2160 - 464 - 40)
         );
-        assert_eq!(place_in_corner((0, 100), (800, 200), 1.0, corner).y, 100);
-        assert_eq!(place_in_corner((0, 0), (800, 600), 0.0, corner).x, 20);
+        assert_eq!(
+            place_in_corner((0, 0), (1920, 1040), 1.0, 96.0, corner),
+            PhysicalPosition::new(20, 1040 - 96 - 20)
+        );
+        assert_eq!(
+            place_in_corner((0, 100), (800, 200), 1.0, HEIGHT, corner).y,
+            100
+        );
+        assert_eq!(
+            place_in_corner((0, 0), (800, 600), 0.0, HEIGHT, corner).x,
+            20
+        );
     }
 
     #[test]
     fn the_other_corners_mirror_it() {
         assert_eq!(
-            place_in_corner((0, 0), (1920, 1040), 1.0, Corner::TopRight),
+            place_in_corner((0, 0), (1920, 1040), 1.0, HEIGHT, Corner::TopRight),
             PhysicalPosition::new(1920 - 336 - 20, 20)
         );
         assert_eq!(
-            place_in_corner((0, 0), (1920, 1040), 1.0, Corner::BottomRight),
+            place_in_corner((0, 0), (1920, 1040), 1.0, HEIGHT, Corner::BottomRight),
             PhysicalPosition::new(1920 - 336 - 20, 1040 - 232 - 20)
         );
         assert_eq!(
-            place_in_corner((100, 50), (1920, 1040), 1.0, Corner::TopLeft),
+            place_in_corner((100, 50), (1920, 1040), 1.0, HEIGHT, Corner::TopLeft),
             PhysicalPosition::new(120, 70)
         );
     }

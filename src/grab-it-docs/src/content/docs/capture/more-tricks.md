@@ -32,7 +32,7 @@ Click the Grab-it icon in the menu bar or tray for every capture. On Windows and
 Float a capture above everything else as a reference while you work. Pin it from the Quick Access card, the [editor](/grab-it/image-editor/share/) or the Library. On Wayland, other windows [can cover a pin](/grab-it/capture/wayland/#quick-access-and-pins).
 
 - **Drag** it anywhere.
-- **Scroll**, or press `+` and `-`, to make it larger or smaller.
+- **Scroll** to zoom it around the pointer, or press `+` and `-`.
 - **`Ctrl/⌘ + scroll`**, or the slider in its toolbar, fades it.
 - **Arrow keys** move it (hold `Shift` for bigger steps).
 - **`Ctrl/⌘ + C`** or **Copy** copies it, and **Annotate** opens it in the editor (for a saved capture).

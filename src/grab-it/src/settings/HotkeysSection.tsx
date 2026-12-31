@@ -13,9 +13,12 @@ const FIELDS: { key: keyof Hotkeys; label: string }[] = [
   { key: "library", label: "Open library" },
   { key: "steps", label: "Step capture" },
   { key: "scroll", label: "Scrolling capture" },
+  { key: "record", label: "Record" },
+  { key: "recordPause", label: "Pause or resume recording" },
+  { key: "recordStop", label: "Stop recording" },
 ];
 
-const MAY_BE_EMPTY: ReadonlySet<keyof Hotkeys> = new Set(["scroll"]);
+const MAY_BE_EMPTY: ReadonlySet<keyof Hotkeys> = new Set(["scroll", "record", "recordPause", "recordStop"]);
 
 interface HotkeysSectionProps {
   saved: Hotkeys;
@@ -141,7 +144,7 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
       {problems.length > 0 && (
         <div className="hotkey-problems" role="status" aria-label="Hotkeys that are not working">
           {problems.map((problem) => (
-            <p className="status-error" key={problem}>
+            <p className="status-warning" key={problem}>
               {problem}
             </p>
           ))}
@@ -187,7 +190,8 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
         <div className="row">
           <span className="row-text">
             <span className="row-hint" id="hotkeys-hint">
-              Click a field and press the new keys. Each needs {modifiers}, except PrintScreen and F1 to F24.
+              Click a field and press the new keys. Each needs {modifiers}, except PrintScreen and F1 to F24. The
+              pause and stop hotkeys are taken only while you record.
             </span>
             <span className="status-error" role="alert">
               {refused &&

@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-The recording setup toolbar holds the options you change most, and so does the Capture & record… toolbar while **Record** is on: a microphone button, a camera button and **Recording options**. The microphone and camera are icons, and their tooltips name the choice. **Recording options** opens a panel with the **Format**, **Countdown**, **Microphone** and **Camera**, then switches for **System sound**, **Remove background noise**, **Show clicks** and **Show keystrokes**. A click outside the panel only closes it. Every change is saved to **Settings → Recording**, so the next recording starts the same way, and Settings has a few more.
+The recording setup toolbar holds the options you change most, and so does the Capture & record… toolbar while **Record** is on: a microphone button, a camera button and **Recording options**. The microphone and camera are icons, and their tooltips name the choice. **Recording options** opens a panel with the **Format**, **Countdown**, **Microphone** and **Camera**, then switches for **System sound**, **Remove background noise**, **Show clicks** and **Show keystrokes**. A click outside the panel, or `Esc`, only closes it. Every change is saved to **Settings → Recording**, so the next recording starts the same way, and Settings has a few more.
 
 ![The recording options: Region, Window or Screen, the format, the microphone, sound, webcam, clicks, keys and countdown.](../../../assets/recording/options-bar.png)
 
@@ -21,6 +21,10 @@ The **Format** menu, first in **Recording options**, picks what the recording is
 
 Wide recordings are scaled down, keeping their shape, so HiDPI recordings stay a sensible size: a GIF to at most 1280 pixels wide, and an MP4 to at most 1920 pixels wide (with both sides rounded to even numbers, as the video format needs).
 
+To keep small text sharp on a larger display, set **Settings → Recording → Size** to **Full size**. An MP4 is then only scaled down above 3840 pixels wide (4K). It makes bigger files and more work for your computer.
+
+If your computer can't save the frames as fast as they come, some time is left out of the video. The Quick Access card then says how many seconds are missing and what to try, such as **30 fps** or **Up to 1080p**.
+
 An MP4 needs ffmpeg. Grab-it uses one already on your computer, or downloads one in the background (on macOS, Settings asks you to install Homebrew's). Until ffmpeg is ready, a recording is saved as a GIF and its card says why; **Settings → Recording** shows the progress.
 
 **Settings → Recording → Quality** (Low, Medium or High, High by default) sets how sharp an MP4 is, and so how big. It applies to [exports from the video editor](/grab-it/video-editor/export/) too.
@@ -33,7 +37,7 @@ The microphone button records your voice with an MP4. Its menu offers:
 - any microphone connected, by name,
 - or **Off**.
 
-While you set up a recording, bars beside the microphone icon, and the **Input** bar at the foot of its menu, show how loud it hears you. Grab-it listens only while the setup toolbar is open and keeps nothing it hears. Where the system can't report a level, no bar shows.
+While you set up a recording, bars beside the microphone icon, and the **Input** bar at the foot of its menu, show how loud it hears you. Grab-it listens only while the setup toolbar is open and keeps nothing it hears. Where the system can't report a level, no bar shows. If no microphone is found, the menu says why.
 
 A tick marks the current choice in the **Microphone** menu. A GIF is silent, so the chip says **No sound** and can't be changed.
 
@@ -87,7 +91,7 @@ The **Show clicks** switch draws a ring wherever you click, which grows and fade
 
 ## Keys
 
-The **Show keystrokes** switch shows the keys you press as a label at the bottom centre of the recording, like `⌘ ⇧ 4` on macOS or `Ctrl Shift 4` on Windows and Linux. Letters and punctuation follow your keyboard layout. A modifier pressed on its own shows nothing. The label stays for a moment after the last key, then fades.
+The **Show keystrokes** switch shows the keys you press as a label at the bottom centre of the recording, like `⌘ ⇧ 4` on macOS or `Ctrl Shift 4` on Windows and Linux. Letters and punctuation follow your keyboard layout. Letters typed one after another join into words, up to the last 24 characters; a shortcut, a click or a short pause starts a new label. A modifier pressed on its own shows nothing. The label stays for a moment after the last key, then fades.
 
 :::caution
 On macOS, keys typed into a password field are left out. Windows and Linux can't tell when you're typing a password, so turn **Show keystrokes** off before you type one.
@@ -95,12 +99,13 @@ On macOS, keys typed into a password field are left out. Windows and Linux can't
 
 ## Countdown
 
-The countdown is **Off**, **3 s**, **5 s** or **10 s**. In Capture & record… it's in **Recording options**, its seconds show on that button once set, and `8` steps it too. With a countdown, the recording toolbar counts down and the number shows big in the middle of the area, giving you time to get ready. Press **Cancel** on the toolbar during the countdown and nothing is recorded.
+The countdown is **Off**, **3 s**, **5 s** or **10 s**. In Capture & record… it's in **Recording options**, its seconds show on that button once set, and `8` steps it too. Record on its own has a countdown button on the toolbar instead. With a countdown, the recording toolbar counts down and the number shows big in the middle of the area, giving you time to get ready. Press **Cancel** on the toolbar during the countdown and nothing is recorded.
 
 ## Only in Settings
 
 **Settings → Recording** also has:
 
+- **Size**: **Up to 1080p**, the default, or **Full size**. See [Format](#format).
 - **Show cursor**: on by default. Turn it off to leave the pointer out of the recording.
 - **Frame rate** and **Audio**: the same choices as the setup toolbar's format and sound.
 - **Remove background noise**: the same as the switch in **Recording options**.

@@ -1,5 +1,6 @@
 import { commands } from "../app/bindings";
-import { CheckIcon } from "../app/icons";
+import { ChevronDownIcon } from "../app/icons";
+import type { GuideSpot } from "./guidePlace";
 
 export type ScrollStage = "choose" | "adjust";
 
@@ -8,24 +9,26 @@ interface ScrollGuideProps {
   byHand: boolean;
   onByHand: (byHand: boolean) => void;
   accessibility: boolean | null;
-  edge: "top" | "bottom";
-  top: number;
-  bottom?: number;
-  onStart: () => void;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  spot: GuideSpot;
+  folded: boolean;
+  onInUse: (inUse: boolean) => void;
+  at: { left: number; top?: number; bottom?: number };
   onDocs: () => void;
 }
 
 export const SCROLL_DOCS_URL = "https://kerwincarpede.github.io/grab-it/capture/scrolling/";
 
-const STEPS: { title: string; sub: string; optional?: true }[] = [
-  { title: "Click a window or drag over an area", sub: "Pick the part of the screen that scrolls." },
-  {
-    title: "Trim the edges",
-    sub: "Fixed headers and sidebars are fine. They appear once, at the top.",
-    optional: true,
-  },
-  { title: "Start", sub: "Choose Start scrolling or press Enter." },
-];
+const STEPS: Record<ScrollStage, string> = {
+  choose: "Click a window or drag over the part that scrolls",
+  adjust: "Trim the edges if you like, then press Enter",
+};
+
+const USES: Record<"auto" | "byHand", string> = {
+  auto: "Hands-free. Best for most pages.",
+  byHand: "For pages that load as you scroll, or apps Grab-it can't scroll.",
+};
 
 const WHAT_HAPPENS: Record<"auto" | "byHand", readonly string[]> = {
   auto: [
@@ -40,146 +43,122 @@ const WHAT_HAPPENS: Record<"auto" | "byHand", readonly string[]> = {
   ],
 };
 
-function Points({ points }: { points: readonly string[] }) {
-  return (
-    <ul className="scroll-guide-points">
-      {points.map((point) => (
-        <li key={point}>{point}</li>
-      ))}
-    </ul>
-  );
-}
+const FIXED_PARTS = "Fixed headers and sidebars are fine. They appear once, at the top.";
 
 export default function ScrollGuide({
   stage,
   byHand,
   onByHand,
   accessibility,
-  edge,
-  top,
-  bottom,
-  onStart,
+  open,
+  onOpen,
+  spot,
+  folded,
+  onInUse,
+  at,
   onDocs,
 }: ScrollGuideProps) {
-  const current = stage === "choose" ? 0 : 1;
   const blocked = accessibility === false;
   const manual = byHand || blocked;
+  const who = manual ? "byHand" : "auto";
   return (
     <aside
       className="scroll-guide"
       aria-label="Scrolling capture"
-      data-edge={edge}
-      style={edge === "top" ? { top } : bottom === undefined ? undefined : { bottom }}
+      data-spot={spot}
+      data-folded={folded ? "true" : "false"}
+      onMouseEnter={() => onInUse(true)}
+      onMouseLeave={() => onInUse(false)}
+      onFocus={() => onInUse(true)}
+      onBlur={() => onInUse(false)}
+      style={at}
       onMouseDown={(event) => {
         event.stopPropagation();
         if ((event.target as HTMLElement).closest("button")) event.preventDefault();
       }}
     >
-      <header className="scroll-guide-head">
-        <h2>Scrolling capture</h2>
-        <span className="scroll-guide-esc">
-          <kbd>Esc</kbd> to cancel
-        </span>
-      </header>
-      <ol className="scroll-guide-steps">
-        {STEPS.map(({ title, sub, optional }, index) => {
-          const state = index < current ? "done" : index === current ? "current" : "next";
-          return (
-            <li key={title} data-state={state} aria-current={state === "current" ? "step" : undefined}>
-              <span className="scroll-guide-number" aria-hidden={state === "done" ? undefined : "true"}>
-                {state === "done" ? (
-                  <span role="img" aria-label="Done">
-                    <CheckIcon size={12} />
-                  </span>
-                ) : (
-                  index + 1
-                )}
-              </span>
-              <span className="scroll-guide-step">
-                <span className="scroll-guide-title">
-                  {title}
-                  {optional && <span className="scroll-guide-optional">optional</span>}
-                </span>
-                {state === "current" && <span className="scroll-guide-sub">{sub}</span>}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-      <div className="scroll-guide-who" role="radiogroup" aria-labelledby="scroll-guide-who">
-        <span id="scroll-guide-who" className="scroll-guide-label">
-          Who scrolls?
-        </span>
-        <button
-          type="button"
-          role="radio"
-          className="scroll-guide-card"
-          aria-checked={!manual}
-          aria-labelledby="scroll-guide-auto"
-          aria-describedby="scroll-guide-auto-use"
-          disabled={blocked}
-          onClick={() => onByHand(false)}
-        >
-          <span id="scroll-guide-auto" className="scroll-guide-card-name">
-            Grab-it
-          </span>
-          <span id="scroll-guide-auto-use" className="scroll-guide-card-use">
-            {blocked ? "Needs Accessibility permission." : "Hands-free. Best for most pages."}
-          </span>
-        </button>
-        <button
-          type="button"
-          role="radio"
-          className="scroll-guide-card"
-          aria-checked={manual}
-          aria-labelledby="scroll-guide-me"
-          aria-describedby="scroll-guide-me-use"
-          onClick={() => onByHand(true)}
-        >
-          <span id="scroll-guide-me" className="scroll-guide-card-name">
-            Me
-          </span>
-          <span id="scroll-guide-me-use" className="scroll-guide-card-use">
-            For pages that load more as you scroll, or apps Grab-it can't scroll.
-          </span>
-        </button>
-      </div>
-      <section className="scroll-guide-what" aria-labelledby="scroll-guide-what">
-        <h3 id="scroll-guide-what" className="scroll-guide-label">
-          What happens
-        </h3>
-        <div className="scroll-guide-text">
-          <div role="status">
-            <Points points={manual ? WHAT_HAPPENS.byHand : WHAT_HAPPENS.auto} />
-          </div>
-          <div className="scroll-guide-spacer" aria-hidden="true">
-            <Points points={manual ? WHAT_HAPPENS.auto : WHAT_HAPPENS.byHand} />
-          </div>
-        </div>
-      </section>
-      <footer className="scroll-guide-foot">
-        <a
-          className="scroll-guide-docs"
-          href={SCROLL_DOCS_URL}
-          onClick={(event) => {
-            event.preventDefault();
-            onDocs();
-          }}
-        >
-          How scrolling capture works
-        </a>
-        <button type="button" className="scroll-guide-start" disabled={stage !== "adjust"} onClick={onStart}>
-          Start scrolling <kbd>Enter</kbd>
-        </button>
-      </footer>
-      {blocked && (
-        <p className="scroll-guide-warning" role="alert">
-          <span>Grab-it needs Accessibility permission to scroll for you. Until you allow it, you scroll.</span>
-          <button type="button" onClick={() => void commands.accessibilityOpenSettings()}>
-            Open Settings
-          </button>
+      <div className="scroll-guide-row">
+        <p className="scroll-guide-step" role="status">
+          {STEPS[stage]}
         </p>
-      )}
+        <span className="scroll-guide-esc">
+          <kbd>Esc</kbd> Cancel
+          <span className="scroll-guide-unfold">
+            <ChevronDownIcon size={14} />
+          </span>
+        </span>
+      </div>
+      <div className="scroll-guide-rest">
+        <div className="scroll-guide-row">
+          <div className="scroll-guide-who" role="radiogroup" aria-labelledby="scroll-guide-who">
+            <span id="scroll-guide-who" className="scroll-guide-label">
+              Who scrolls?
+            </span>
+            <span className="scroll-guide-switch">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!manual}
+                aria-describedby="scroll-guide-use"
+                disabled={blocked}
+                onClick={() => onByHand(false)}
+              >
+                Grab-it
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={manual}
+                aria-describedby="scroll-guide-use"
+                onClick={() => onByHand(true)}
+              >
+                Me
+              </button>
+            </span>
+          </div>
+          <button
+            type="button"
+            className="scroll-guide-more"
+            aria-expanded={open}
+            aria-controls="scroll-guide-what"
+            onClick={() => onOpen(!open)}
+          >
+            How it works
+            <ChevronDownIcon size={14} />
+          </button>
+        </div>
+        {blocked ? (
+          <p className="scroll-guide-warning" role="alert">
+            <span>Grab-it needs Accessibility permission to scroll for you.</span>
+            <button type="button" onClick={() => void commands.accessibilityOpenSettings()}>
+              Open Settings
+            </button>
+          </p>
+        ) : (
+          <p id="scroll-guide-use" className="scroll-guide-use">
+            {USES[who]}
+          </p>
+        )}
+        {open && (
+          <div id="scroll-guide-what" className="scroll-guide-what">
+            <ul className="scroll-guide-points">
+              {[...WHAT_HAPPENS[who], FIXED_PARTS].map((point) => (
+                <li key={point}>{point}</li>
+              ))}
+            </ul>
+            <a
+              className="scroll-guide-docs"
+              href={SCROLL_DOCS_URL}
+              onClick={(event) => {
+                event.preventDefault();
+                onDocs();
+              }}
+            >
+              Read the guide
+            </a>
+          </div>
+        )}
+      </div>
     </aside>
   );
 }

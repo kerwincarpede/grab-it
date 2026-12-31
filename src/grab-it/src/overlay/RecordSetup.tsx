@@ -31,6 +31,7 @@ import {
   withMicrophone,
   withSystemSound,
 } from "./recordOptions";
+import { useEscape } from "./escape";
 import { pressWithoutFocus } from "./pressButton";
 import { SOURCES, type RecordingOptions } from "./recordSources";
 import { Tipped, type TipText } from "./Tipped";
@@ -90,6 +91,7 @@ type ChipRow =
   | { kind: "meter"; key: string; title: string; level: number | null }
   | { kind: "separator"; key: string }
   | { kind: "heading"; key: string; title: string }
+  | { kind: "note"; key: string; title: string }
   | { kind: "action"; key: string; title: string; icon?: ReactNode; busy?: boolean; onPick: () => void };
 
 interface ChipMenuProps {
@@ -118,6 +120,7 @@ export function ChipMenu({
   options,
 }: ChipMenuProps) {
   const [open, setOpen] = useState(false);
+  useEscape(open, () => setOpen(false));
   const list = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -187,6 +190,12 @@ export function ChipMenu({
                     {row.title}
                   </div>
                 );
+              case "note":
+                return (
+                  <div key={row.key} role="presentation" className="overlay-chip-note">
+                    {row.title}
+                  </div>
+                );
               case "action":
                 return (
                   <button
@@ -247,12 +256,12 @@ interface SwitchRowProps {
 interface RecordOptionsFieldsProps {
   options: RecordingOptions;
   up: boolean;
-  iconsOnly?: boolean;
+  showsCountdown?: boolean;
   level?: number | null;
 }
 
-export function RecordOptionsFields({ options, up, level = null }: RecordOptionsFieldsProps) {
-  const { recording, microphones, cameras, refreshingCameras, refreshCameras, system, error, save } = options;
+export function RecordOptionsFields({ options, up, showsCountdown = false, level = null }: RecordOptionsFieldsProps) {
+  const { recording, microphones, microphoneNote, cameras, refreshingCameras, refreshCameras, system, error, save } = options;
   if (!recording) {
     return <span className="overlay-record-note">{error ?? "Loading recording options…"}</span>;
   }
@@ -275,6 +284,7 @@ export function RecordOptionsFields({ options, up, level = null }: RecordOptions
       selected: micOn && recording.microphone === mic.id,
       onPick: () => save(withMicrophone(recording, { kind: "device", id: mic.id })),
     })),
+    ...(microphoneNote ? [{ kind: "note" as const, key: "microphone-note", title: microphoneNote }] : []),
     { key: "none", title: "Off", selected: !micOn, onPick: () => save(withMicrophone(recording, { kind: "none" })) },
     { kind: "separator", key: "input-separator" },
     { kind: "meter", key: "input", title: "Input", level: micOn && !gif ? level : null },
@@ -345,7 +355,7 @@ export function RecordOptionsFields({ options, up, level = null }: RecordOptions
         tip={{ name: "Camera", use: `${webcamLabel}. ${webcamUse}` }}
         options={cameraRows}
       />
-      <OptionsPopover up={up} countdown={recording.countdown > 0 ? countdown.text : null}>
+      <OptionsPopover up={up} countdown={showsCountdown && recording.countdown > 0 ? countdown.text : null}>
         <div className="overlay-options-heading">Recording options</div>
         <OptionRow label="Format">
           <ChipMenu
@@ -485,6 +495,7 @@ function MicLevel({ level }: { level: number }) {
 
 function OptionsPopover({ up, countdown, children }: { up: boolean; countdown: string | null; children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  useEscape(open, () => setOpen(false));
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -606,7 +617,7 @@ function RecordSetup({ options, level = null, source, canRecord, up, transform, 
         ))}
       </div>
       <span className="overlay-toolbar-gap" aria-hidden="true" />
-      <RecordOptionsFields options={options} up={up} iconsOnly={false} level={level} />
+      <RecordOptionsFields options={options} up={up} level={level} />
       {recording && countdown && (
         <Tipped tip={{ name: "Countdown", use: COUNTDOWN_USE }}>
           {(describedBy) => (

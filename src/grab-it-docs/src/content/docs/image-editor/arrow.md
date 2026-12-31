@@ -27,7 +27,7 @@ A selected arrow has three handles:
 | --- | --- |
 | Colour | Top bar swatches, or `1`–`7` |
 | Style | **Style** beside **Width** |
-| Width | **Width** in the top bar, `[` and `]`, or `Alt/⌥ + scroll`: 1 to 24 pixels, 4 to start with |
+| Width | **Width** in the top bar, `[` and `]`, or `Alt/⌥ + scroll`: 1 to 24 points, 4 to start with |
 
 The arrow keeps its own width: changing it doesn't change your line or rectangle width. See [Colours and sizes](/grab-it/image-editor/styles/).
 

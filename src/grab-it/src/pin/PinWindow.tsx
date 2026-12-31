@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./pin.css";
 import { nudgeDelta } from "../editor/tools";
@@ -19,6 +19,7 @@ import {
   wheelOpacity,
   ZOOM_STEP,
   type PinInfo,
+  type PinPoint,
   type PinSize,
 } from "./api";
 
@@ -29,6 +30,57 @@ function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return "Something went wrong.";
 }
+
+function Icon({ children }: { children: ReactNode }) {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+const ICONS = {
+  opacity: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="9" y="9" width="12" height="12" rx="2" />
+      <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+    </>
+  ),
+  edit: (
+    <>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="5" y="11" width="14" height="9" rx="2" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </>
+  ),
+  smaller: <path d="M5 12h14" />,
+  larger: <path d="M5 12h14M12 5v14" />,
+  close: <path d="M6 6l12 12M18 6 6 18" />,
+};
+
+const middle = (): PinPoint => ({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
+const barCorner = (): PinPoint => ({ x: window.innerWidth, y: 0 });
 
 function PinWindow() {
   const [info, setInfo] = useState<PinInfo | null>(null);
@@ -87,9 +139,9 @@ function PinWindow() {
     });
   }
 
-  function zoom(factor: number | null) {
+  function zoom(factor: number | null, around: PinPoint) {
     if (factor === null) return;
-    pinZoom(factor).then(setShown).catch((err: unknown) => setMessage(errorMessage(err)));
+    pinZoom(factor, around).then(setShown).catch((err: unknown) => setMessage(errorMessage(err)));
   }
 
   function fade(deltaY: number) {
@@ -125,8 +177,8 @@ function PinWindow() {
       const mod = event.ctrlKey || event.metaKey;
       if (event.key === "Escape") actions.current.close();
       else if (mod && event.key.toLowerCase() === "c") actions.current.copy();
-      else if (event.key === "+" || event.key === "=") actions.current.zoom(ZOOM_STEP);
-      else if (event.key === "-") actions.current.zoom(1 / ZOOM_STEP);
+      else if (event.key === "+" || event.key === "=") actions.current.zoom(ZOOM_STEP, middle());
+      else if (event.key === "-") actions.current.zoom(1 / ZOOM_STEP, middle());
       else {
         if (event.target instanceof HTMLInputElement) return;
         const delta = mod || event.altKey ? null : nudgeDelta(event.key, event.shiftKey);
@@ -138,7 +190,7 @@ function PinWindow() {
     function onWheel(event: WheelEvent) {
       event.preventDefault();
       if (event.ctrlKey || event.metaKey) actions.current.fade(event.deltaY);
-      else actions.current.zoom(wheelFactor(event.deltaY));
+      else actions.current.zoom(wheelFactor(event.deltaY), { x: event.clientX, y: event.clientY });
     }
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("wheel", onWheel, { passive: false });
@@ -184,37 +236,42 @@ function PinWindow() {
         onMouseDown={(event) => event.stopPropagation()}
         onDoubleClick={(event) => event.stopPropagation()}
       >
-        <input
-          type="range"
-          className="pin-opacity"
-          aria-label="Opacity"
-          title="Opacity (Ctrl/⌘ + scroll)"
-          min={MIN_OPACITY * 100}
-          max={100}
-          step={OPACITY_STEP * 100}
-          value={Math.round(opacity * 100)}
-          aria-valuetext={`${Math.round(opacity * 100)}%`}
-          onChange={(event) => setOpacity(clampOpacity(Number(event.target.value) / 100))}
-        />
-        <button type="button" onClick={copy} title="Copy (Ctrl+C)">
-          Copy
+        <label className="pin-fade" title="Opacity (Ctrl/⌘ + scroll)">
+          <Icon>{ICONS.opacity}</Icon>
+          <input
+            type="range"
+            className="pin-opacity"
+            aria-label="Opacity"
+            min={MIN_OPACITY * 100}
+            max={100}
+            step={OPACITY_STEP * 100}
+            value={Math.round(opacity * 100)}
+            aria-valuetext={`${Math.round(opacity * 100)}%`}
+            onChange={(event) => setOpacity(clampOpacity(Number(event.target.value) / 100))}
+          />
+        </label>
+        <button type="button" onClick={copy} aria-label="Copy" title="Copy (Ctrl+C)">
+          <Icon>{ICONS.copy}</Icon>
+          <span className="pin-label">Copy</span>
         </button>
         {info?.editable && (
-          <button type="button" onClick={edit} title="Open in the editor">
-            Annotate
+          <button type="button" onClick={edit} aria-label="Annotate" title="Open in the editor">
+            <Icon>{ICONS.edit}</Icon>
+            <span className="pin-label">Annotate</span>
           </button>
         )}
-        <button type="button" onClick={() => zoom(1 / ZOOM_STEP)} aria-label="Smaller" title="Smaller (-)">
-          −
+        <button type="button" onClick={lock} aria-label="Lock" title="Lock: clicks pass through until you unlock it from the tray menu">
+          <Icon>{ICONS.lock}</Icon>
+          <span className="pin-label">Lock</span>
         </button>
-        <button type="button" onClick={() => zoom(ZOOM_STEP)} aria-label="Larger" title="Larger (+)">
-          +
+        <button type="button" onClick={() => zoom(1 / ZOOM_STEP, barCorner())} aria-label="Smaller" title="Smaller (-)">
+          <Icon>{ICONS.smaller}</Icon>
         </button>
-        <button type="button" onClick={lock} title="Lock: clicks pass through until you unlock it from the tray menu">
-          Lock
+        <button type="button" onClick={() => zoom(ZOOM_STEP, barCorner())} aria-label="Larger" title="Larger (+)">
+          <Icon>{ICONS.larger}</Icon>
         </button>
         <button type="button" onClick={close} aria-label="Close" title="Close (Esc)">
-          ✕
+          <Icon>{ICONS.close}</Icon>
         </button>
       </div>
       {message && (

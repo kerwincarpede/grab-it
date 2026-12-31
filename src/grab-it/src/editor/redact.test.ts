@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OcrLine } from "../library/api";
 import { DEFAULT_STYLE } from "./model";
-import { BLUR_PADDING, bareWord, blursFor, findDetails, findWord, luhn, padded, wordAt } from "./redact";
+import { bareWord, blursFor, coverMargin, findDetails, findWord, luhn, padded, privateReport, wordAt } from "./redact";
 
 const WORD_HEIGHT = 10;
 const LINE_GAP = 20;
@@ -135,9 +135,40 @@ describe("findDetails", () => {
     ]);
   });
 
+  it.each([
+    "Balance: R 12 450.00",
+    "R 1 234 567.89 due",
+    "Total 1 234 567,89 kr",
+    "$ 1234567",
+    "Paid 12 450 000 ZAR",
+    "€1.234.567,00",
+  ])("leaves the amount of money in %s alone", (text) => {
+    expect(findDetails(lines(text))).toEqual([]);
+  });
+
+  it.each(["082 555 0199", "R 082 555 0199", "+27 82 555 0199", "Call 555 010 1234"])("still finds the phone number in %s", (text) => {
+    expect(findDetails(lines(text)).map((detail) => detail.kind)).toEqual(["phone"]);
+  });
+
   it("finds nothing in ordinary text", () => {
     expect(findDetails(lines("Order pineapple today"))).toEqual([]);
     expect(findDetails([])).toEqual([]);
+  });
+});
+
+describe("privateReport", () => {
+  it("counts what was blurred", () => {
+    expect(privateReport({ blurred: 1 })).toEqual({ text: "Blurred 1 private detail" });
+    expect(privateReport({ blurred: 3 })).toEqual({ text: "Blurred 3 private details" });
+    expect(privateReport({ blurred: 0 })).toEqual({ text: "No private details found" });
+  });
+
+  it("says what could not be checked, and why", () => {
+    expect(privateReport({ blurred: 2, facesError: "no model" })).toEqual({ text: "Blurred 2 private details. Faces weren't checked.", detail: "no model" });
+    expect(privateReport({ blurred: 0, facesError: "no model" })).toEqual({ text: "No private text found. Faces weren't checked.", detail: "no model" });
+    expect(privateReport({ blurred: 1, textError: "no words" })).toEqual({ text: "Blurred 1 private detail. Text wasn't checked.", detail: "no words" });
+    expect(privateReport({ blurred: 0, textError: "no words" })).toEqual({ text: "No faces found. Text wasn't checked.", detail: "no words" });
+    expect(privateReport({ blurred: 0, textError: "no words", facesError: "no model" })).toEqual({ text: "Blur private details failed: no words" });
   });
 });
 
@@ -174,19 +205,34 @@ describe("blursFor", () => {
       type: "blur",
       mode: "blur",
       x: 0,
-      y: 10 - BLUR_PADDING,
-      width: 20 + BLUR_PADDING,
-      height: 10 + 2 * BLUR_PADDING,
+      y: 6,
+      width: 24,
+      height: 18,
     });
     expect(blursFor([rect], DEFAULT_STYLE)[0].mode).toBeUndefined();
   });
 
+  it("hides text by its height, and a big face by its size", () => {
+    const strength = (height: number, style = DEFAULT_STYLE as Parameters<typeof blursFor>[1]) =>
+      blursFor([{ x: 0, y: 0, width: 900, height }], style)[0].pixelSize;
+    expect(strength(14)).toBe(14);
+    expect(strength(14, { blurStrength: 24 })).toBe(24);
+    expect(strength(60)).toBe(57);
+    expect(strength(900)).toBe(150);
+    expect(strength(900, { blurMode: "blur" })).toBe(300);
+    expect(blursFor([{ x: 0, y: 0, width: 9, height: 9 }], { blurMode: "solid" })[0]).toMatchObject({ solid: true });
+  });
+
   it("pads without bounds on every side", () => {
     expect(padded({ x: 10, y: 10, width: 5, height: 5 })).toEqual({
-      x: 10 - BLUR_PADDING,
-      y: 10 - BLUR_PADDING,
-      width: 5 + 2 * BLUR_PADDING,
-      height: 5 + 2 * BLUR_PADDING,
+      x: 8,
+      y: 8,
+      width: 9,
+      height: 9,
     });
+  });
+
+  it("reaches further past the box as the text grows", () => {
+    expect([1, 14, 40, 60, 400].map(coverMargin)).toEqual([2, 5, 14, 21, 32]);
   });
 });

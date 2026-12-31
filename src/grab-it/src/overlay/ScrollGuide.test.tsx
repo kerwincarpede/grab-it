@@ -14,9 +14,12 @@ function props(overrides: Partial<Props> = {}): Props {
     byHand: false,
     onByHand: vi.fn(),
     accessibility: true,
-    edge: "bottom",
-    top: 0,
-    onStart: vi.fn(),
+    open: false,
+    onOpen: vi.fn(),
+    spot: "bottom",
+    folded: false,
+    onInUse: vi.fn(),
+    at: { left: 100, bottom: 24 },
     onDocs: vi.fn(),
     ...overrides,
   };
@@ -28,47 +31,33 @@ function guide(overrides: Partial<Props> = {}): Props {
   return given;
 }
 
-function steps() {
-  const list = screen.getByRole("complementary", { name: "Scrolling capture" }).querySelector("ol");
-  return within(list as HTMLElement).getAllByRole("listitem");
-}
-
-function points() {
-  return within(screen.getByRole("status"))
-    .getAllByRole("listitem")
-    .map((item) => item.textContent);
-}
+const step = () => screen.getByRole("status").textContent;
+const points = () => screen.getAllByRole("listitem").map((item) => item.textContent);
 
 describe("ScrollGuide", () => {
-  it("shows three steps with only the first current, and that Esc cancels", () => {
-    guide();
-    expect(screen.getByRole("heading", { name: "Scrolling capture" })).toBeInTheDocument();
-    expect(screen.getByText("Esc").parentElement).toHaveTextContent("Esc to cancel");
-    const list = steps();
-    expect(list).toHaveLength(3);
-    expect(list.filter((step) => step.getAttribute("aria-current") === "step")).toEqual([list[0]]);
-    expect(list[0]).toHaveTextContent("Click a window or drag over an area");
-    expect(list[0]).toHaveTextContent("Pick the part of the screen that scrolls.");
-    expect(list[1]).not.toHaveTextContent("Fixed headers and sidebars are fine.");
-    expect(list[1]).toHaveAttribute("data-state", "next");
-    expect(list[2]).toHaveAttribute("data-state", "next");
-    expect(list.map((step) => within(step).queryByText("optional") !== null)).toEqual([false, true, false]);
+  it("says what to do now, where it was placed, and that Esc cancels", () => {
+    const { rerender } = render(<ScrollGuide {...props()} />);
+    expect(screen.getByRole("complementary", { name: "Scrolling capture" })).toHaveStyle({ left: "100px", bottom: "24px" });
+    expect(step()).toBe("Click a window or drag over the part that scrolls");
+    expect(screen.getByText("Esc").parentElement).toHaveTextContent("Esc Cancel");
+    rerender(<ScrollGuide {...props({ stage: "adjust" })} />);
+    expect(step()).toBe("Trim the edges if you like, then press Enter");
   });
 
-  it("ticks the first step once an area is held, and makes trimming current", () => {
-    guide({ stage: "adjust" });
-    const list = steps();
-    expect(list[0]).toHaveAttribute("data-state", "done");
-    expect(within(list[0]).getByRole("img", { name: "Done" })).toBeInTheDocument();
-    expect(list[1]).toHaveAttribute("aria-current", "step");
-    expect(list[1]).toHaveTextContent("Trim the edges");
-    expect(list[1]).toHaveTextContent("Fixed headers and sidebars are fine. They appear once, at the top.");
-    expect(list[2]).toHaveAttribute("data-state", "next");
-    expect(list[2]).not.toHaveAttribute("aria-current");
+  it("folds to its title, and says when the pointer or the focus is on it", async () => {
+    const { onInUse } = guide({ spot: "inside", folded: true });
+    const panel = screen.getByRole("complementary", { name: "Scrolling capture" });
+    expect(panel).toHaveAttribute("data-folded", "true");
+    await userEvent.hover(panel);
+    expect(onInUse).toHaveBeenLastCalledWith(true);
+    await userEvent.unhover(panel);
+    expect(onInUse).toHaveBeenLastCalledWith(false);
+    act(() => screen.getByRole("radio", { name: "Me" }).focus());
+    expect(onInUse).toHaveBeenLastCalledWith(true);
   });
 
-  it("offers Grab-it and Me as cards that say when to pick each", () => {
-    guide();
+  it("offers Grab-it and Me, and says when to pick the one chosen", async () => {
+    const { rerender } = render(<ScrollGuide {...props()} />);
     const group = screen.getByRole("radiogroup", { name: "Who scrolls?" });
     const auto = within(group).getByRole("radio", { name: "Grab-it" });
     const me = within(group).getByRole("radio", { name: "Me" });
@@ -76,13 +65,29 @@ describe("ScrollGuide", () => {
     expect(me).not.toBeChecked();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(auto).toHaveAccessibleDescription("Hands-free. Best for most pages.");
-    expect(me).toHaveAccessibleDescription("For pages that load more as you scroll, or apps Grab-it can't scroll.");
+    rerender(<ScrollGuide {...props({ byHand: true })} />);
+    expect(me).toHaveAccessibleDescription("For pages that load as you scroll, or apps Grab-it can't scroll.");
   });
 
-  it("lets the user choose to scroll", async () => {
+  it("lets the user choose who scrolls", async () => {
     const { onByHand } = guide();
     await userEvent.click(screen.getByRole("radio", { name: "Me" }));
-    expect(onByHand).toHaveBeenCalledWith(true);
+    await userEvent.click(screen.getByRole("radio", { name: "Grab-it" }));
+    expect(vi.mocked(onByHand).mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("keeps the details behind How it works", async () => {
+    const given = props();
+    const { rerender } = render(<ScrollGuide {...given} />);
+    const more = screen.getByRole("button", { name: "How it works" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    await userEvent.click(more);
+    expect(given.onOpen).toHaveBeenCalledWith(true);
+    rerender(<ScrollGuide {...given} open />);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(more);
+    expect(given.onOpen).toHaveBeenLastCalledWith(false);
   });
 
   it.each([
@@ -93,6 +98,7 @@ describe("ScrollGuide", () => {
         "Starts from what's on screen now and scrolls down. Not at the top? Press Esc, scroll up, and start again.",
         "Hands off the mouse and trackpad. Moving them hands scrolling to you.",
         "Stops at the end and saves on its own.",
+        "Fixed headers and sidebars are fine. They appear once, at the top.",
       ],
     },
     {
@@ -102,62 +108,30 @@ describe("ScrollGuide", () => {
         "Starts from what's on screen now.",
         "Scroll at a steady pace. If the bar says you went too fast, scroll back a little.",
         "Choose Finish on the bar at the top of the screen when you reach the end.",
+        "Fixed headers and sidebars are fine. They appear once, at the top.",
       ],
     },
   ])("lists what happens with $who chosen", ({ who, byHand, what }) => {
-    guide({ byHand });
+    guide({ byHand, open: true });
     expect(screen.getByRole("radio", { name: who })).toBeChecked();
-    expect(screen.getByRole("region", { name: "What happens" })).toBeInTheDocument();
     expect(points()).toEqual(what);
   });
 
-  it("keeps room for either list, so the cards do not move", () => {
-    const { rerender } = render(<ScrollGuide {...props({ stage: "adjust" })} />);
-    const cell = screen.getByRole("status").parentElement as HTMLElement;
-    const shown = () => Array.from(cell.querySelectorAll("li"), (item) => item.textContent).sort();
-    const automatic = shown();
-    rerender(<ScrollGuide {...props({ stage: "adjust", byHand: true })} />);
-    expect(shown()).toEqual(automatic);
-    expect(automatic).toHaveLength(6);
-    expect(automatic).toContain("Starts from what's on screen now.");
-    expect(automatic).toContain("Stops at the end and saves on its own.");
-    expect(cell.querySelector(".scroll-guide-spacer")).toHaveAttribute("aria-hidden", "true");
-  });
-
   it("links to the docs page through the overlay, which cancels first", async () => {
-    const { onDocs } = guide();
-    const link = screen.getByRole("link", { name: "How scrolling capture works" });
+    const { onDocs } = guide({ open: true });
+    const link = screen.getByRole("link", { name: "Read the guide" });
     expect(link).toHaveAttribute("href", "https://kerwincarpede.github.io/grab-it/capture/scrolling/");
     await userEvent.click(link);
     expect(onDocs).toHaveBeenCalledTimes(1);
   });
 
-  it("starts scrolling only once an area is held", async () => {
-    const given = props();
-    const { rerender } = render(<ScrollGuide {...given} />);
-    const start = screen.getByRole("button", { name: /Start scrolling/ });
-    expect(start).toBeDisabled();
-    expect(within(start).getByText("Enter")).toBeInTheDocument();
-    await userEvent.click(start);
-    expect(given.onStart).not.toHaveBeenCalled();
-
-    rerender(<ScrollGuide {...given} stage="adjust" />);
-    await userEvent.click(start);
-    expect(given.onStart).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows a banner with Open Settings when Accessibility is off, and the user scrolls", async () => {
+  it("offers Open Settings when Accessibility is off, and the user scrolls", async () => {
     const calls = mockCommands({ accessibility_open_settings: () => null });
     guide({ accessibility: false });
-    const auto = screen.getByRole("radio", { name: "Grab-it" });
-    expect(auto).toBeDisabled();
-    expect(auto).toHaveAccessibleDescription("Needs Accessibility permission.");
+    expect(screen.getByRole("radio", { name: "Grab-it" })).toBeDisabled();
     expect(screen.getByRole("radio", { name: "Me" })).toBeChecked();
     const banner = screen.getByRole("alert");
-    expect(banner).toHaveTextContent(
-      "Grab-it needs Accessibility permission to scroll for you. Until you allow it, you scroll.",
-    );
-    expect(banner.parentElement?.lastElementChild).toBe(banner);
+    expect(banner).toHaveTextContent("Grab-it needs Accessibility permission to scroll for you.");
     await userEvent.click(within(banner).getByRole("button", { name: "Open Settings" }));
     expect(calls.map(({ cmd }) => cmd)).toContain("accessibility_open_settings");
   });

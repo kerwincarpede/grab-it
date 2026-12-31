@@ -31,6 +31,7 @@ function isTextFields(shape: Record<string, unknown>): boolean {
     isNum(shape.y) &&
     isStr(shape.text) &&
     isNum(shape.fontSize) &&
+    isOptional(shape.lineHeight, (height) => isNum(height) && height > 0) &&
     isOptional(shape.background, isBool)
   );
 }
@@ -66,7 +67,8 @@ export function isShape(value: unknown): value is Shape {
       return (
         isRect(shape) &&
         isNum(shape.pixelSize) &&
-        isOptional(shape.mode, (mode) => mode === "pixelate" || mode === "blur")
+        isOptional(shape.mode, (mode) => mode === "pixelate" || mode === "blur") &&
+        isOptional(shape.solid, isBool)
       );
     case "spotlight":
       return isRect(shape);
@@ -196,6 +198,7 @@ export function parseAnnotations(value: unknown): Annotations {
     ...(backdrop ? { backdrop } : {}),
     ...orientationFields(doc),
     ...pointerField(doc.pointer),
+    ...(doc.fitCanvas === true ? { fitCanvas: true } : {}),
   };
 }
 
@@ -235,5 +238,6 @@ export function serializeAnnotations(doc: Annotations): Annotations {
     ...(doc.backdrop ? { backdrop: doc.backdrop } : {}),
     ...orientationFields(doc),
     ...pointerField(doc.pointer),
+    ...(doc.fitCanvas === true ? { fitCanvas: true } : {}),
   };
 }

@@ -10,6 +10,7 @@ if (isInstantOverlay() || isWindowsOverlay()) {
   document.documentElement.classList.add("overlay-clear");
 }
 if (routeFromHash(window.location.hash) === "pin") document.documentElement.classList.add("pin-clear");
+if (window.location.hash === "#/quick?clear=1") document.documentElement.classList.add("quick-clear");
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

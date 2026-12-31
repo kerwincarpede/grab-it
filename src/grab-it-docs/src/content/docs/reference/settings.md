@@ -84,6 +84,7 @@ is unavailable then.
 | --- | --- | --- |
 | **Save recordings as** | MP4 video | **MP4 video**: smooth video with no time limit, small enough to share. **GIF**: plays anywhere an image does; silent, about 10 fps, and at most a minute. |
 | **Quality** (MP4) | High | Low, Medium or High. Higher quality looks sharper and makes bigger files. |
+| **Size** (MP4) | Up to 1080p | **Up to 1080p** scales wider recordings down to 1920 pixels wide. **Full size** keeps every pixel up to 3840 wide (4K), so small text stays sharp, and makes bigger files. |
 | **Frame rate** (MP4) | 30 fps | 30 or 60 fps. 60 fps makes scrolling and pointer movement smoother, and files bigger. |
 | **Video encoder** (MP4) | | Whether ffmpeg is ready, and which encoder it uses. See below. |
 | **Audio** | None | None, Microphone, System sound, or Microphone and system sound. GIFs are silent. System sound is offered on Windows, Linux and macOS 13 or later. |
@@ -91,7 +92,7 @@ is unavailable then.
 | **Remove background noise** | Off | Cleans fan hum, keyboard clatter and room noise from the microphone when the recording is saved. System sound is left as it is. Needs a microphone, and GIFs are silent. |
 | **Show cursor** | On | Draws the pointer into the recording. |
 | **Show clicks** | Off | Draws a ring where you click, fading in half a second. |
-| **Show keystrokes** | Off | Shows the keys you press at the bottom of the recording. |
+| **Show keystrokes** | Off | Shows the keys you press at the bottom of the recording. Typed letters join into words. |
 | **Show webcam** | Off | Shows your camera in a bubble over the recorded area, recorded with it. Drag it anywhere while recording. |
 | **Camera** | System default | Which camera, when Show webcam is on. |
 | **Webcam shape** | Squircle | Squircle, Round, Arch, Pill, Wide or Blob. |
@@ -132,16 +133,16 @@ Settings from an earlier version are kept: a provider you had on stays on, with 
 
 ## Hotkeys
 
-**Capture hotkeys** lists **Capture & record…**, **Region**, **Window**, **Screen**, **Capture text**, **Pick a colour**, **Open library**, **Step capture** and **Scrolling capture**. Click a field and press the new keys; `Tab` moves to the next field as usual. While a field has focus your hotkeys are paused, so pressing one records it instead of taking a capture.
+**Capture hotkeys** lists **Capture & record…**, **Region**, **Window**, **Screen**, **Capture text**, **Pick a colour**, **Open library**, **Step capture**, **Scrolling capture**, **Record**, **Pause or resume recording** and **Stop recording**. Click a field and press the new keys; `Tab` moves to the next field as usual. While a field has focus your hotkeys are paused, so pressing one records it instead of taking a capture.
 
-Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen`, `Pause`, `ScrollLock` or a function key. **Scrolling capture** can have none: press `Backspace` in its field, or **Clear**.
+Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen`, `Pause`, `ScrollLock` or a function key. **Scrolling capture**, **Record** and the pause and stop hotkeys can have none: press `Backspace` in the field, or **Clear**. **Scrolling capture** and **Record** have none until you choose one. The pause and stop hotkeys are taken only while you record.
 
 If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works.
 
 The defaults for each system are in [Keyboard shortcuts](/grab-it/reference/keyboard-shortcuts/).
 
 :::note[Linux on Wayland]
-Your desktop binds Grab-it's hotkeys. After changing them, restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings.
+Your desktop binds Grab-it's hotkeys. After changing them, restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings. The recording hotkeys aren't offered, as Grab-it can't record on Wayland.
 :::
 
 ## Where settings are kept

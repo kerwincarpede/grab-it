@@ -333,6 +333,10 @@
   box-shadow: 0 0 0 1px var(--overlay-panel-edge);
 }
 
+.overlay-window-offered {
+  box-shadow: 0 0 0 1px var(--overlay-accent);
+}
+
 .overlay-window > .overlay-label[data-side="above"] {
   bottom: calc(100% + 8px);
 }
@@ -1052,6 +1056,16 @@
   text-transform: uppercase;
 }
 
+.overlay-chip-note {
+  flex-shrink: 0;
+  max-width: 240px;
+  padding: 4px 10px 6px 32px;
+  color: #8d919a;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
 .overlay-record-note {
   padding: 0 6px;
   color: #8d919a;
@@ -1248,29 +1262,68 @@
 
 .scroll-guide {
   position: absolute;
-  left: 50%;
   z-index: 4;
   display: grid;
-  gap: 10px;
+  gap: 8px;
   width: min(440px, calc(100% - 32px));
-  padding: 14px 16px;
+  box-sizing: border-box;
+  padding: 12px 14px;
   color: #ecedef;
   font-family: "Instrument Sans Variable", system-ui, -apple-system, sans-serif;
   font-size: 13px;
   line-height: 18px;
-  background: rgb(23 24 27 / 94%);
+  background: #17181b;
   border: 1px solid var(--overlay-panel-edge);
   border-radius: 12px;
-  transform: translateX(-50%);
   pointer-events: auto;
 }
 
-.scroll-guide[data-edge="bottom"] {
-  bottom: 24px;
+.scroll-guide-rest {
+  display: grid;
+  gap: 8px;
 }
 
-.scroll-guide[data-edge="top"] {
-  margin-top: 8px;
+.scroll-guide[data-folded="true"] {
+  gap: 0;
+}
+
+.scroll-guide[data-folded="true"] .scroll-guide-rest {
+  height: 0;
+  overflow: hidden;
+}
+
+.scroll-guide-unfold {
+  display: none;
+}
+
+.scroll-guide[data-folded="true"] .scroll-guide-unfold {
+  display: inline-grid;
+  margin-left: 6px;
+  transform: rotate(180deg);
+}
+
+.scroll-guide p {
+  margin: 0;
+}
+
+.scroll-guide-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.scroll-guide-step {
+  font-weight: 600;
+}
+
+.scroll-guide-esc {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  align-items: center;
+  color: rgb(236 237 239 / 60%);
+  font-size: 12px;
 }
 
 .scroll-guide kbd {
@@ -1290,123 +1343,44 @@
   border-radius: 5px;
 }
 
-.scroll-guide-head {
+.scroll-guide-who {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
-  justify-content: space-between;
-}
-
-.scroll-guide-head h2 {
-  margin: 0;
-  color: inherit;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.scroll-guide-esc {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  color: rgb(236 237 239 / 60%);
-  font-size: 12px;
-}
-
-.scroll-guide-steps {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.scroll-guide-steps li {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  color: rgb(236 237 239 / 60%);
-}
-
-.scroll-guide-steps li[data-state="current"] {
-  color: #fff;
-}
-
-.scroll-guide-steps li[data-state="current"] .scroll-guide-title {
-  font-weight: 600;
-}
-
-.scroll-guide-number {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  box-sizing: border-box;
-  font-size: 12px;
-  border: 1px solid currentcolor;
-  border-radius: 50%;
-}
-
-.scroll-guide-number [role="img"] {
-  display: inline-grid;
-}
-
-.scroll-guide-steps li[data-state="current"] .scroll-guide-number {
-  color: #fff;
-  background: var(--overlay-accent);
-  border-color: var(--overlay-accent);
-}
-
-.scroll-guide-steps li[data-state="done"] .scroll-guide-number {
-  color: #7ee2a8;
-  border-color: #7ee2a8;
-}
-
-.scroll-guide-step {
-  display: grid;
-  gap: 2px;
-  padding-top: 1px;
-}
-
-.scroll-guide-title {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-
-.scroll-guide-optional {
-  padding: 0 6px;
-  color: rgb(236 237 239 / 70%);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-  border: 1px solid var(--overlay-panel-edge);
-  border-radius: 999px;
-}
-
-.scroll-guide-sub {
-  color: rgb(236 237 239 / 70%);
-  font-size: 12px;
 }
 
 .scroll-guide-label {
-  margin: 0;
-  color: rgb(236 237 239 / 60%);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: rgb(236 237 239 / 70%);
+}
+
+.scroll-guide-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: #101113;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #2a2c31;
 }
 
 .scroll-guide button {
-  padding: 4px 10px;
-  color: inherit;
+  height: 26px;
+  padding: 0 12px;
+  color: #c9ccd2;
   font: inherit;
-  background: rgb(255 255 255 / 8%);
-  border: 1px solid var(--overlay-panel-edge);
+  background: transparent;
+  border: 0;
   border-radius: 6px;
   cursor: pointer;
+}
+
+.scroll-guide button:hover:not(:disabled) {
+  color: #fff;
+  background: rgb(255 255 255 / 8%);
+}
+
+.scroll-guide button:focus-visible {
+  outline: 2px solid var(--overlay-accent);
+  outline-offset: 1px;
 }
 
 .scroll-guide button:disabled {
@@ -1414,35 +1388,29 @@
   opacity: 0.5;
 }
 
-.scroll-guide-who {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.scroll-guide-who .scroll-guide-label {
-  grid-column: 1 / -1;
-}
-
-.scroll-guide .scroll-guide-card {
-  display: grid;
-  align-content: start;
-  gap: 2px;
-  padding: 8px 10px;
-  text-align: left;
-  border-radius: 8px;
-}
-
-.scroll-guide .scroll-guide-card[aria-checked="true"] {
-  background: rgb(47 129 247 / 22%);
-  border-color: var(--overlay-accent);
-}
-
-.scroll-guide-card-name {
+.scroll-guide [role="radio"][aria-checked="true"] {
+  color: #fff;
   font-weight: 600;
+  background: var(--overlay-accent);
 }
 
-.scroll-guide-card-use {
+.scroll-guide .scroll-guide-more {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-right: -6px;
+  padding: 0 6px;
+}
+
+.scroll-guide-more svg {
+  transition: transform 120ms ease;
+}
+
+.scroll-guide-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.scroll-guide-use {
   color: rgb(236 237 239 / 70%);
   font-size: 12px;
   line-height: 16px;
@@ -1450,19 +1418,10 @@
 
 .scroll-guide-what {
   display: grid;
-  gap: 6px;
-}
-
-.scroll-guide-text {
-  display: grid;
-}
-
-.scroll-guide-text > div {
-  grid-area: 1 / 1;
-}
-
-.scroll-guide-spacer {
-  visibility: hidden;
+  gap: 8px;
+  justify-items: start;
+  padding-top: 10px;
+  border-top: 1px solid var(--overlay-panel-edge);
 }
 
 .scroll-guide-points {
@@ -1472,13 +1431,6 @@
   padding-left: 18px;
 }
 
-.scroll-guide-foot {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .scroll-guide-docs {
   color: #8ab8ff;
   font-size: 12px;
@@ -1486,30 +1438,25 @@
   text-underline-offset: 2px;
 }
 
-.scroll-guide .scroll-guide-start {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  font-weight: 600;
-  background: var(--overlay-accent);
-  border-color: var(--overlay-accent);
-}
-
 .scroll-guide-warning {
   display: flex;
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  margin: 0 -16px -14px;
-  padding: 10px 16px;
   color: #f5c46b;
-  background: rgb(245 196 107 / 10%);
-  border-top: 1px solid rgb(245 196 107 / 30%);
-  border-radius: 0 0 12px 12px;
+  font-size: 12px;
 }
 
-.scroll-guide-warning button {
+.scroll-guide .scroll-guide-warning button {
   flex: none;
+  color: #f5c46b;
+  background: rgb(245 196 107 / 12%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-guide-more svg {
+    transition: none;
+  }
 }
 
 .scroll-start-label,
@@ -1536,17 +1483,13 @@
 }
 
 .scroll-direction {
-  flex-direction: column;
-  gap: 2px;
   color: #ecedef;
   background: rgb(16 17 19 / 88%);
-  border: 1px solid #2a2c31;
-  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px #2a2c31;
 }
 
 .scroll-direction-arrow {
-  font-size: 18px;
-  line-height: 18px;
+  font-size: 14px;
 }
 
 .overlay-options-popover {
@@ -1680,12 +1623,12 @@
   top: 0;
   left: 0;
   display: inline-flex;
-  gap: 6px;
+  gap: 4px;
   align-items: center;
-  height: 26px;
-  padding: 0 3px 0 10px;
+  height: 22px;
+  padding: 0 2px 0 8px;
   color: #ecedef;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
   background: #101113;
@@ -1694,9 +1637,9 @@
 }
 
 .overlay-size-chip .overlay-chip {
-  height: 20px;
-  padding: 0 8px;
-  font-size: 12px;
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11.5px;
   background: #2a2c31;
 }
 

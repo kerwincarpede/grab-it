@@ -6,6 +6,7 @@ import {
   type RecordingAudio,
   type RecordingFormat,
   type RecordingQuality,
+  type RecordingSize,
   type Removal,
   type TextSizeStep,
   type UpdateChannel,
@@ -22,6 +23,7 @@ import {
   type Hotkeys_Serialize,
   type HotkeysUpdate_Serialize,
   type MicrophoneInfo,
+  type MicrophoneListing,
   type PreferencesUpdate_Deserialize,
   type Preferences_Serialize,
   type RecordingSettings_Serialize,
@@ -41,6 +43,7 @@ export type {
   RecordingAudio,
   RecordingFormat,
   RecordingQuality,
+  RecordingSize,
   RecordingSource,
   Removal,
   TextSizeStep,
@@ -337,6 +340,7 @@ export const RECORDING_COUNTDOWNS = [0, 3, 5, 10] as const;
 export const DEFAULT_RECORDING: RecordingSettings = {
   format: "mp4",
   quality: "high",
+  size: "standard",
   fps: 30,
   showCursor: true,
   showClicks: false,
@@ -370,6 +374,11 @@ export const RECORDING_QUALITIES: { value: RecordingQuality; title: string }[] =
   { value: "low", title: "Low" },
   { value: "medium", title: "Medium" },
   { value: "high", title: "High" },
+];
+
+export const RECORDING_SIZES: { value: RecordingSize; title: string }[] = [
+  { value: "standard", title: "Up to 1080p" },
+  { value: "full", title: "Full size" },
 ];
 
 export const RECORDING_FPS: { value: RecordingFps; title: string }[] = [
@@ -455,6 +464,8 @@ export function setRecording(recording: RecordingSettings): Promise<Settings> {
 
 export type Microphone = MicrophoneInfo;
 
+export type { MicrophoneListing };
+
 export function windowPositionIgnored(): Promise<boolean> {
   return commands.windowPositionIgnored();
 }
@@ -463,7 +474,7 @@ export function systemSoundAvailable(): Promise<boolean> {
   return commands.recordingSystemAudio();
 }
 
-export function listMicrophones(): Promise<Microphone[]> {
+export function listMicrophones(): Promise<MicrophoneListing> {
   return commands.recordingMicrophones();
 }
 

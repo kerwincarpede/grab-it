@@ -212,6 +212,9 @@ mod tests {
             library: "Alt+Shift+PrintScreen".into(),
             steps: "Ctrl+Alt+Shift+PrintScreen".into(),
             scroll: String::new(),
+            record_pause: String::new(),
+            record_stop: String::new(),
+            record: String::new(),
         }
     }
 

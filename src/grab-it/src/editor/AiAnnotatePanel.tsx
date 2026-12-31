@@ -1,4 +1,6 @@
+import { useRef } from "react";
 import type { Shape } from "./model";
+import { usePanelPlace } from "./panelPlace";
 
 interface AiAnnotatePanelProps {
   prompt: string;
@@ -30,9 +32,11 @@ function describe(shape: Shape): string {
 
 export default function AiAnnotatePanel(props: AiAnnotatePanelProps) {
   const { prompt, busy, needsProvider, message, suggestions } = props;
+  const root = useRef<HTMLDivElement>(null);
+  usePanelPlace(root);
   const canSuggest = !busy && prompt.trim() !== "";
   return (
-    <div className="backdrop-panel ai-annotate-panel" role="dialog" aria-label="Annotate with AI">
+    <div ref={root} className="backdrop-panel ai-annotate-panel" role="dialog" aria-label="Annotate with AI">
       <label className="ai-annotate-field">
         <span>Describe the markup</span>
         <textarea

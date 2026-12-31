@@ -96,7 +96,7 @@ const MOUSE_MOVED: &str =
 const DID_NOT_SCROLL: &str =
     "This page didn't scroll for Grab-it. Scroll it yourself, then choose Finish.";
 const NOT_JOINED: &str =
-    "The page moved, but the views didn't line up. Scroll it yourself, slowly, then choose Finish.";
+    "The views stopped lining up. Scroll back a little, carry on slowly, then choose Finish.";
 const CANNOT_SCROLL: &str = "Grab-it can't scroll here. Scroll it yourself, then choose Finish.";
 
 struct AutoScroll {
@@ -106,16 +106,24 @@ struct AutoScroll {
     still_steps: u8,
     blank_steps: u8,
     lost_reads: u8,
-    steps: Vec<i64>,
+    retreats: u8,
+    steps: Vec<(i32, i64)>,
+    pixels_per_unit: Option<f64>,
+    last_amount: i32,
+    away: i32,
+    most: Option<i32>,
 }
 
 const END_AFTER: u8 = 5;
 const MAX_BLANK_STEPS: u8 = 40;
 const LOST_READS: u8 = 8;
+const RETREAT_EVERY: u8 = 2;
+const RETREATS: u8 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Turn {
     Scroll,
+    Retreat,
     Wait,
     End,
 }
@@ -129,7 +137,12 @@ impl AutoScroll {
             still_steps: 0,
             blank_steps: 0,
             lost_reads: 0,
+            retreats: 0,
             steps: vec![],
+            pixels_per_unit: None,
+            last_amount: 0,
+            away: 0,
+            most: None,
         }
     }
     fn observe_pointer(&mut self, pointer: Option<(i32, i32)>) {
@@ -155,25 +168,34 @@ impl AutoScroll {
             Push::Grew | Push::Placed => {
                 self.still_steps = 0;
                 self.blank_steps = 0;
-                self.lost_reads = 0;
-                self.steps.push(offset.abs());
+                self.measure(offset.abs());
+                self.arrived();
+                if outcome == Push::Grew {
+                    self.retreats = 0;
+                }
                 Turn::Scroll
             }
             Push::Lost => {
                 self.lost_reads += 1;
-                if self.lost_reads >= LOST_READS {
+                let retreats = self.lost_reads.is_multiple_of(RETREAT_EVERY) && self.away > 0;
+                if self.lost_reads >= LOST_READS || (retreats && self.retreats > RETREATS) {
                     self.reason = Some(NOT_JOINED);
+                    Turn::Wait
+                } else if retreats {
+                    Turn::Retreat
+                } else {
+                    Turn::Wait
                 }
-                Turn::Wait
             }
             Push::Blank if self.blank_steps < MAX_BLANK_STEPS => {
                 self.blank_steps += 1;
                 self.still_steps = 0;
+                self.arrived();
                 Turn::Scroll
             }
             Push::Still | Push::Blank => {
                 self.still_steps += 1;
-                self.lost_reads = 0;
+                self.arrived();
                 if self.still_steps < END_AFTER {
                     Turn::Scroll
                 } else if has_scrolled {
@@ -186,12 +208,57 @@ impl AutoScroll {
             Push::Capped => Turn::Wait,
         }
     }
-    fn usual_step(&self) -> Option<i64> {
-        let times = |step: i64| self.steps.iter().filter(|each| **each == step).count();
-        self.steps
-            .iter()
-            .copied()
-            .max_by_key(|&step| (times(step), step))
+    fn measure(&mut self, offset: i64) {
+        if self.away <= 0 || self.lost_reads > 0 {
+            return;
+        }
+        self.steps.push((self.away, offset));
+        let measured = offset as f64 / f64::from(self.away);
+        if measured >= 1.0 {
+            self.pixels_per_unit = Some(self.pixels_per_unit.map_or(measured, |p| p.max(measured)));
+        }
+    }
+    fn arrived(&mut self) {
+        self.away = 0;
+        self.lost_reads = 0;
+    }
+    fn scrolled(&mut self, amount: i32) {
+        self.last_amount = amount;
+        self.away += amount;
+    }
+    fn next_amount(&self, moving: u32) -> i32 {
+        let amount = match self.pixels_per_unit {
+            Some(pixels) => (f64::from(moving / 3) / pixels) as i32,
+            None => step_amount(moving / 3, self.scale) / 3,
+        };
+        amount.clamp(1, self.most.unwrap_or(i32::MAX).max(1))
+    }
+    fn retreat(&mut self) -> i32 {
+        if self.away >= self.last_amount {
+            self.retreats += 1;
+            self.most = Some((self.last_amount / 2).max(1));
+        }
+        let back = (self.last_amount / 3).clamp(1, self.away.max(1));
+        self.away -= back;
+        back
+    }
+    fn expected(&self) -> Option<i64> {
+        if self.away <= 0 {
+            return None;
+        }
+        let same = || {
+            self.steps
+                .iter()
+                .filter(|(amount, _)| *amount == self.away)
+                .map(|(_, step)| *step)
+        };
+        let times = |step: i64| same().filter(|each| *each == step).count();
+        same().max_by_key(|&step| (times(step), step)).or_else(|| {
+            let pixels = self
+                .pixels_per_unit
+                .unwrap_or_else(|| pixels_per_unit(self.scale));
+            Some((pixels * f64::from(self.away)).round() as i64)
+        })
     }
     fn wheel(&self, axis: Option<Axis>, reverse: Option<bool>, amount: i32) -> rdev::EventType {
         let amount = i64::from(amount.max(1));
@@ -218,20 +285,20 @@ impl AutoScroll {
     }
 }
 
-fn step_pixels(width: u32, height: u32, axis: Option<Axis>) -> u32 {
-    let along = if axis == Some(Axis::Horizontal) {
-        width
-    } else {
-        height
-    };
-    (along / 3).max(1)
-}
 fn usable_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     }
+}
+fn pixels_per_unit(scale: f64) -> f64 {
+    usable_scale(scale)
+        * if cfg!(target_os = "macos") {
+            1.0
+        } else {
+            100.0
+        }
 }
 fn step_points(pixels: u32, scale: f64) -> i32 {
     ((f64::from(pixels) / usable_scale(scale)).round() as i32).max(1)
@@ -290,6 +357,14 @@ pub fn cancel_running(app: &AppHandle) {
         return;
     };
     cancel(state_lock(&state).as_deref());
+}
+pub fn finish_running(app: &AppHandle) {
+    let Some(state) = app.try_state::<ScrollState>() else {
+        return;
+    };
+    if let Some(control) = state_lock(&state).as_deref() {
+        finish_control(control);
+    }
 }
 fn finish_control(control: &Control) {
     let _ = control
@@ -394,7 +469,7 @@ pub fn start(
         end: AtomicU8::new(0),
     });
     *state_lock(&app.state::<ScrollState>()) = Some(control.clone());
-    crate::hotkeys::hold_escape(app);
+    crate::hotkeys::hold_scroll_keys(app);
     let handle = app.clone();
     let monitor = monitor.clone();
     let spawned = std::thread::Builder::new()
@@ -428,6 +503,7 @@ pub fn start(
                 let mut too_fast = false;
                 let state = |s: &Stitcher, a: &AutoScroll, too_fast: bool, saving: bool| {
                     let mut state = bar_state(control.id, s, a.reason, too_fast, saving);
+                    state.enter_finishes = crate::hotkeys::enter_finishes(&handle);
                     state.preview =
                         scroll_bar::preview_url(&s.image, s.axis, s.reverse == Some(true));
                     state
@@ -498,16 +574,16 @@ pub fn start(
                     let old_reason = auto.reason;
                     let old_too_fast = too_fast;
                     auto.observe_pointer(frame.pointer);
-                    let hint = (scrolled && auto.reason.is_none()).then(|| {
-                        let step = auto.usual_step().unwrap_or_else(|| {
-                            i64::from(step_pixels(rect.width, rect.height, stitch.axis))
+                    let hint = auto
+                        .expected()
+                        .filter(|_| scrolled && auto.reason.is_none())
+                        .map(|step| {
+                            if stitch.reverse == Some(true) {
+                                -step
+                            } else {
+                                step
+                            }
                         });
-                        if stitch.reverse == Some(true) {
-                            -step
-                        } else {
-                            step
-                        }
-                    });
                     let outcome = stitch.push_with_hint(frame.image, hint);
                     let changed = outcome == Push::Grew;
                     if scrolled || auto.reason.is_some() {
@@ -522,16 +598,20 @@ pub fn start(
                     if changed || old_reason != auto.reason || old_too_fast != too_fast {
                         scroll_bar::update(&handle, state(&stitch, &auto, too_fast, false));
                     }
-                    if turn == Turn::Scroll
+                    if matches!(turn, Turn::Scroll | Turn::Retreat)
                         && auto.reason.is_none()
                         && !stitch.capped
                         && control.end.load(Ordering::SeqCst) == 0
                     {
-                        let step = step_amount(
-                            step_pixels(rect.width, rect.height, stitch.axis),
-                            monitor.scale_factor,
-                        );
-                        if post_wheel(&auto.wheel(stitch.axis, stitch.reverse, step)).is_ok() {
+                        let wheel = if turn == Turn::Retreat {
+                            let back = auto.retreat();
+                            auto.wheel(stitch.axis, Some(stitch.reverse != Some(true)), back)
+                        } else {
+                            let amount = auto.next_amount(stitch.moving_length());
+                            auto.scrolled(amount);
+                            auto.wheel(stitch.axis, stitch.reverse, amount)
+                        };
+                        if post_wheel(&wheel).is_ok() {
                             scrolled = true;
                         } else {
                             auto.reason = Some(CANNOT_SCROLL);
@@ -555,14 +635,14 @@ pub fn start(
             })();
             scroll_bar::close(&handle);
             scroll_bar::clear(&handle);
-            crate::hotkeys::release_escape(&handle);
+            crate::hotkeys::release_scroll_keys(&handle);
             *state_lock(&handle.state::<ScrollState>()) = None;
             if let Err(e) = result {
                 actions::report_failure(&handle, &e);
             }
         });
     if let Err(e) = spawned {
-        crate::hotkeys::release_escape(app);
+        crate::hotkeys::release_scroll_keys(app);
         *state_lock(&app.state::<ScrollState>()) = None;
         return Err(e.to_string().into());
     }
@@ -1026,11 +1106,67 @@ mod tests {
     #[test]
     fn the_usual_step_is_the_one_seen_most() {
         let mut auto = AutoScroll::new((0, 0), true, 1.0);
-        assert_eq!(auto.usual_step(), None);
+        assert_eq!(auto.expected(), None);
         for step in [180, 300, 300, -300, 420] {
+            auto.scrolled(3);
             auto.after(Push::Grew, step, true);
         }
-        assert_eq!(auto.usual_step(), Some(300));
+        auto.scrolled(3);
+        assert_eq!(auto.expected(), Some(300));
+    }
+    #[test]
+    fn a_step_not_taken_before_is_worked_out_from_the_measured_ones() {
+        let mut auto = AutoScroll::new((0, 0), true, 2.0);
+        auto.scrolled(1);
+        let assumed = if cfg!(target_os = "macos") { 2 } else { 200 };
+        assert_eq!(auto.expected(), Some(assumed));
+        auto.after(Push::Grew, 120, true);
+        auto.scrolled(2);
+        assert_eq!(auto.expected(), Some(240));
+    }
+    #[test]
+    fn a_step_is_at_most_a_third_of_what_moves_once_it_is_measured() {
+        let mut auto = AutoScroll::new((0, 0), true, 1.0);
+        let first = auto.next_amount(825);
+        assert_eq!(first, if cfg!(target_os = "macos") { 91 } else { 1 });
+        auto.scrolled(1);
+        auto.after(Push::Grew, 120, true);
+        assert_eq!(auto.next_amount(728), 2);
+        assert_eq!(auto.next_amount(1440), 4);
+        assert_eq!(auto.next_amount(100), 1);
+        auto.scrolled(2);
+        auto.after(Push::Grew, 90, true);
+        assert_eq!(auto.next_amount(728), 2, "a short last step is no measure");
+    }
+    #[test]
+    fn a_lost_view_is_scrolled_back_to_and_then_taken_in_smaller_steps() {
+        let mut auto = AutoScroll::new((0, 0), true, 1.0);
+        auto.scrolled(1);
+        auto.after(Push::Grew, 100, true);
+        auto.scrolled(4);
+        assert_eq!(auto.after(Push::Lost, 0, true), Turn::Wait);
+        assert_eq!(auto.after(Push::Lost, 0, true), Turn::Retreat);
+        assert_eq!(auto.retreat(), 1);
+        assert_eq!(auto.expected(), Some(300));
+        assert_eq!(auto.after(Push::Grew, 300, true), Turn::Scroll);
+        assert!(auto.reason.is_none());
+        assert_eq!(auto.next_amount(3000), 2);
+    }
+    #[test]
+    fn a_view_that_stays_lost_after_scrolling_back_is_handed_over() {
+        let mut auto = AutoScroll::new((0, 0), true, 1.0);
+        for _ in 0..=RETREATS {
+            auto.scrolled(1);
+            assert_eq!(auto.after(Push::Lost, 0, true), Turn::Wait);
+            assert_eq!(auto.after(Push::Lost, 0, true), Turn::Retreat);
+            assert_eq!(auto.retreat(), 1);
+            assert_eq!(auto.expected(), None);
+            assert_eq!(auto.after(Push::Still, 0, true), Turn::Scroll);
+        }
+        auto.scrolled(1);
+        auto.after(Push::Lost, 0, true);
+        assert_eq!(auto.after(Push::Lost, 0, true), Turn::Wait);
+        assert_eq!(auto.reason, Some(NOT_JOINED));
     }
     #[test]
     fn a_screen_that_cannot_be_read_any_more_saves_what_was_joined() {
@@ -1232,14 +1368,6 @@ mod tests {
         }
     }
     #[test]
-    fn step_is_a_third_of_the_area_along_the_axis() {
-        assert_eq!(step_pixels(1200, 900, None), 300);
-        assert_eq!(step_pixels(1200, 900, Some(Axis::Vertical)), 300);
-        assert_eq!(step_pixels(1200, 900, Some(Axis::Horizontal)), 400);
-        assert_eq!(step_pixels(2, 2, None), 1);
-        assert_eq!(step_pixels(0, 0, Some(Axis::Horizontal)), 1);
-    }
-    #[test]
     fn macos_step_is_in_points() {
         assert_eq!(step_points(600, 2.0), 300);
         assert_eq!(step_points(300, 1.0), 300);
@@ -1259,19 +1387,12 @@ mod tests {
         assert_eq!(step_notches(300, 0.0), 3);
     }
     #[test]
-    fn step_uses_the_platform_unit_for_both_axes() {
-        for axis in [Axis::Vertical, Axis::Horizontal] {
-            let pixels = step_pixels(1800, 1200, Some(axis));
-            let expected = if cfg!(target_os = "macos") {
-                step_points(pixels, 2.0)
-            } else {
-                step_notches(pixels, 2.0)
-            };
-            assert_eq!(step_amount(pixels, 2.0), expected);
-        }
-        assert_eq!(
-            step_amount(step_pixels(1800, 1200, Some(Axis::Horizontal)), 2.0),
-            if cfg!(target_os = "macos") { 300 } else { 3 }
-        );
+    fn step_uses_the_platform_unit() {
+        let expected = if cfg!(target_os = "macos") {
+            step_points(600, 2.0)
+        } else {
+            step_notches(600, 2.0)
+        };
+        assert_eq!(step_amount(600, 2.0), expected);
     }
 }

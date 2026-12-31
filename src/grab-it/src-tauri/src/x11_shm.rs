@@ -3,6 +3,7 @@ use std::{
     os::fd::AsRawFd,
     ptr::{self, NonNull},
     sync::Mutex,
+    time::Instant,
 };
 
 use image::RgbaImage;
@@ -20,6 +21,7 @@ use x11rb::{
 use crate::{
     capture::Rect,
     pixel_format::{ColorOrder, NativeFrame},
+    x11_damage::Watch,
 };
 
 pub const DISABLE_SHM_ENV: &str = "GRAB_IT_DISABLE_X11_SHM";
@@ -489,6 +491,31 @@ pub struct X11ShmCapturer {
     root_depth: u8,
     shm_version: (u16, u16),
     segment: Option<ShmSegment>,
+    spare: Option<ShmSegment>,
+    holds: Option<Rect>,
+    watch: Option<Watch>,
+}
+
+pub struct RootRead<'a> {
+    pixels: &'a [u8],
+    rect: Rect,
+    layout: PixelLayout,
+    pub changed: bool,
+}
+
+impl RootRead<'_> {
+    pub fn into_frame(self, mut buffer: Vec<u8>) -> Result<NativeFrame, String> {
+        let Rect { width, height, .. } = self.rect;
+        if !is_bgrx32(self.layout) {
+            return decode_zpixmap(self.pixels, width, height, self.layout)
+                .map(NativeFrame::from_rgba);
+        }
+        let total = width as usize * height as usize * 4;
+        buffer.clear();
+        buffer.extend_from_slice(&self.pixels[..total]);
+        NativeFrame::from_raw(width, height, ColorOrder::Bgra, buffer)
+            .ok_or_else(|| "could not build a BGRA frame from X11 SHM pixels".to_owned())
+    }
 }
 
 impl X11ShmCapturer {
@@ -533,6 +560,9 @@ impl X11ShmCapturer {
             screen_num,
             shm_version: (version.major_version, version.minor_version),
             segment: None,
+            spare: None,
+            holds: None,
+            watch: None,
         })
     }
 
@@ -596,20 +626,61 @@ impl X11ShmCapturer {
             .map_err(ShmError::into_message)
     }
 
-    pub fn capture_root_rect_native(&mut self, rect: Rect) -> Result<NativeFrame, String> {
-        let (layout, written) = self.shm_get_image(rect).map_err(ShmError::into_message)?;
-        let pixels = &self.segment_bytes().map_err(ShmError::into_message)?[..written];
-        if is_bgrx32(layout) {
-            let total = rect.width as usize * rect.height as usize * 4;
-            return NativeFrame::from_raw(
-                rect.width,
-                rect.height,
-                ColorOrder::Bgra,
-                pixels[..total].to_vec(),
-            )
-            .ok_or_else(|| "could not build a BGRA frame from X11 SHM pixels".to_owned());
+    pub fn watch(&mut self, rect: Rect) {
+        self.watch = Watch::open(&self.conn, self.root, rect);
+    }
+
+    pub fn may_have_changed(&mut self, rect: Rect) -> bool {
+        let Some(watch) = &mut self.watch else {
+            return true;
+        };
+        match watch.may_have_changed(&self.conn, rect, Instant::now()) {
+            Ok(may) => may || self.holds != Some(rect),
+            Err(err) => {
+                self.stop_watching(&err);
+                true
+            }
         }
-        decode_zpixmap(pixels, rect.width, rect.height, layout).map(NativeFrame::from_rgba)
+    }
+
+    fn stop_watching(&mut self, why: &str) {
+        eprintln!("Grab-it: every frame is compared, without XDamage: {why}");
+        self.watch = None;
+    }
+
+    pub fn read_root_rect(&mut self, rect: Rect) -> Result<RootRead<'_>, String> {
+        let held = self.holds.take();
+        std::mem::swap(&mut self.segment, &mut self.spare);
+        let (layout, written) = self.shm_get_image(rect).map_err(ShmError::into_message)?;
+        self.holds = Some(rect);
+        let changed = self.differs(held, rect, written)?;
+        if let Some(watch) = &mut self.watch
+            && let Err(err) = watch.was_read(&self.conn, changed, Instant::now())
+        {
+            self.stop_watching(&err);
+        }
+        let pixels = &self.segment_bytes().map_err(ShmError::into_message)?[..written];
+        Ok(RootRead {
+            changed,
+            pixels,
+            rect,
+            layout,
+        })
+    }
+
+    fn differs(&self, held: Option<Rect>, rect: Rect, written: usize) -> Result<bool, String> {
+        let pixels = &self.segment_bytes().map_err(ShmError::into_message)?[..written];
+        let before = self
+            .spare
+            .as_ref()
+            .filter(|_| held == Some(rect))
+            .and_then(|spare| spare.as_slice().get(..written));
+        Ok(before != Some(pixels))
+    }
+
+    #[cfg(test)]
+    pub fn capture_root_rect_native(&mut self, rect: Rect) -> Result<NativeFrame, String> {
+        self.read_root_rect(rect)?.into_frame(Vec::new())
     }
 
     fn capture_root_rect_inner(&mut self, rect: Rect) -> Result<RgbaImage, ShmError> {
@@ -631,6 +702,7 @@ impl X11ShmCapturer {
     }
 
     fn shm_get_image(&mut self, rect: Rect) -> Result<(PixelLayout, usize), ShmError> {
+        self.holds = None;
         let x = i16::try_from(rect.x)
             .map_err(|_| ShmError::Transient("capture x exceeds X11 i16 range".to_owned()))?;
         let y = i16::try_from(rect.y)
@@ -858,6 +930,8 @@ impl X11ShmCapturer {
 
 impl Drop for X11ShmCapturer {
     fn drop(&mut self) {
+        self.detach_current();
+        self.segment = self.spare.take();
         self.detach_current();
     }
 }
@@ -1235,6 +1309,159 @@ mod tests {
 
     #[test]
     #[ignore = "requires a live X11 display (run under xvfb-run)"]
+    fn live_x11_damage_skips_a_still_area_and_misses_no_change_in_it() {
+        use x11rb::protocol::xproto::{ChangeGCAux, CreateGCAux, Rectangle};
+
+        let mut capturer = X11ShmCapturer::connect().expect("connect to X11 with MIT-SHM");
+        let (painter, screen) = x11rb::connect(None).expect("a second client");
+        let root = painter.setup().roots[screen].root;
+        let gc = painter.generate_id().expect("gc id");
+        painter
+            .create_gc(gc, root, &CreateGCAux::new())
+            .expect("create gc");
+        let paint = |color: u32, x: i16, y: i16| {
+            painter
+                .change_gc(gc, &ChangeGCAux::new().foreground(color))
+                .expect("change gc");
+            let pixel = Rectangle {
+                x,
+                y,
+                width: 1,
+                height: 1,
+            };
+            painter
+                .poly_fill_rectangle(root, gc, &[pixel])
+                .expect("paint")
+                .check()
+                .expect("painted");
+        };
+        let area = Rect {
+            x: 200,
+            y: 200,
+            width: 300,
+            height: 200,
+        };
+        paint(0x0010_2030, 250, 250);
+        capturer.watch(area);
+        assert!(capturer.watch.is_some());
+        assert!(capturer.may_have_changed(area));
+        assert!(capturer.read_root_rect(area).unwrap().changed);
+        capturer.may_have_changed(area);
+        capturer.read_root_rect(area).unwrap();
+        assert!(!capturer.may_have_changed(area));
+
+        paint(0x00ff_0000, 199, 250);
+        paint(0x00ff_0000, 500, 250);
+        assert!(!capturer.may_have_changed(area));
+
+        let mut skipped = 0;
+        for round in 0..400u32 {
+            let changes = round % 3 == 0;
+            if changes {
+                let at = (round % 300) as i16;
+                paint(0x0001_0101 * (round % 200 + 20), 200 + at, 399);
+            }
+            let may = capturer.may_have_changed(area);
+            assert!(may || !changes, "round {round} was missed");
+            if may {
+                let read = capturer.read_root_rect(area).unwrap();
+                assert!(read.changed || !changes, "round {round} reads as unchanged");
+            } else {
+                skipped += 1;
+            }
+        }
+        assert!(skipped > 200, "{skipped}");
+        assert!(capturer.watch.is_some());
+
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        assert!(capturer.may_have_changed(area));
+        assert!(!capturer.read_root_rect(area).unwrap().changed);
+        assert!(!capturer.may_have_changed(area));
+
+        let moved = Rect { x: 210, ..area };
+        assert!(capturer.may_have_changed(moved));
+        capturer.read_root_rect(moved).unwrap();
+        capturer.watch = None;
+        assert!(capturer.may_have_changed(moved));
+    }
+
+    #[test]
+    #[ignore = "requires a live X11 display (run under xvfb-run)"]
+    fn live_x11_damage_never_calls_an_area_still_that_was_drawn_on() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+            time::Duration,
+        };
+        use x11rb::protocol::xproto::{ChangeGCAux, CreateGCAux, Rectangle};
+
+        let area = Rect {
+            x: 600,
+            y: 300,
+            width: 320,
+            height: 200,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let painting = std::thread::spawn(move || {
+            let (conn, screen) = x11rb::connect(None).expect("a second client");
+            let root = conn.setup().roots[screen].root;
+            let gc = conn.generate_id().expect("gc id");
+            conn.create_gc(gc, root, &CreateGCAux::new())
+                .expect("create gc");
+            let mut turn = 0u32;
+            while !stopped.load(Ordering::SeqCst) {
+                turn += 1;
+                let pixel = Rectangle {
+                    x: 600 + (turn * 7 % 320) as i16,
+                    y: 300 + (turn * 13 % 200) as i16,
+                    width: 1,
+                    height: 1,
+                };
+                conn.change_gc(
+                    gc,
+                    &ChangeGCAux::new().foreground(turn.wrapping_mul(0x0003_0507) & 0x00ff_ffff),
+                )
+                .expect("change gc");
+                conn.poly_fill_rectangle(root, gc, &[pixel]).expect("paint");
+                conn.flush().expect("flush");
+                std::thread::sleep(Duration::from_micros(u64::from(turn % 9) * 400));
+            }
+            turn
+        });
+
+        let mut capturer = X11ShmCapturer::connect().expect("connect to X11 with MIT-SHM");
+        capturer.watch(area);
+        let (mut still, mut changed) = (0, 0);
+        let mut told = false;
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            let may = std::mem::take(&mut told) | capturer.may_have_changed(area);
+            let differs = capturer.read_root_rect(area).unwrap().changed;
+            if may {
+                changed += 1;
+                continue;
+            }
+            still += 1;
+            told = capturer.may_have_changed(area);
+            assert!(
+                told || !differs,
+                "a change after {still} still reads was missed"
+            );
+        }
+        stop.store(true, Ordering::SeqCst);
+        let painted = painting.join().unwrap();
+        assert!(
+            still > 20 && changed > 200 && painted > 500,
+            "{still} still, {changed} changed, {painted} painted"
+        );
+        println!("{still} still, {changed} changed, {painted} painted");
+    }
+
+    #[test]
+    #[ignore = "requires a live X11 display (run under xvfb-run)"]
     fn live_x11_shm_matches_xcap_with_painted_pixels_regions_sysv_and_reuse() {
         use x11rb::protocol::xproto::{CreateGCAux, Rectangle};
 
@@ -1348,6 +1575,15 @@ mod tests {
             grown_seg_id
         );
         assert_eq!(small_again.as_raw(), small_img.as_raw());
+
+        assert!(capturer.read_root_rect(small).expect("read small").changed);
+        assert!(!capturer.read_root_rect(small).expect("read again").changed);
+        paint(&capturer.conn, capturer.root, 0x0000_ff00, 60, 60, 1, 1);
+        assert!(capturer.read_root_rect(small).expect("read paint").changed);
+        assert!(!capturer.read_root_rect(small).expect("read still").changed);
+        paint(&capturer.conn, capturer.root, 0x00e0_2030, 60, 60, 1, 1);
+        capturer.capture_root_rect(small).expect("read in between");
+        assert!(capturer.read_root_rect(small).expect("read after").changed);
 
         let out_of_bounds = Rect {
             x: root_size.0 as i32 - 10,

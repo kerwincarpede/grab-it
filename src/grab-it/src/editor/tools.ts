@@ -2,11 +2,14 @@ import { arrowStyle } from "./arrowStyles";
 import {
   COLORS,
   CROP_ASPECTS,
+  DEFAULT_PIXEL_SIZE,
   DEFAULT_STAMP_SIZE,
   DEFAULT_STEP_RADIUS,
   nearestPreset,
   STROKE_WIDTHS,
   type Annotations,
+  type BlurMode,
+  type BlurShape,
   type CropAspect,
   type ImageShape,
   type LineShape,
@@ -28,15 +31,13 @@ import { BAND_MAX_ANGLE } from "./textBand";
 export const DUPLICATE_OFFSET = 12;
 export const MIN_SIZE = 3;
 export const HIGHLIGHTER_WIDTH = 18;
-export function highlighterWidth(strokeWidth: number): number {
-  return strokeWidth * 3 + 6;
+export function highlighterWidth(strokeWidth: number, scale = 1): number {
+  return strokeWidth * 3 + 6 * scale;
 }
-export function highlighterPreset(shape: Pick<PathShape, "strokeWidth" | "band">, presets: number[] = STROKE_WIDTHS): number {
-  const raw = shape.band !== undefined ? shape.strokeWidth - shape.band : (shape.strokeWidth - 6) / 3;
-  return presets[nearestPreset(presets, raw)];
+export function highlighterPreset(shape: Pick<PathShape, "strokeWidth" | "band">, scale = 1, presets: number[] = STROKE_WIDTHS): number {
+  const drawn = shape.band !== undefined ? shape.strokeWidth - shape.band : (shape.strokeWidth - 6 * scale) / 3;
+  return presets[nearestPreset(presets, drawn / scale)];
 }
-export const DEFAULT_PIXEL_SIZE = 12;
-
 let nextId = 0;
 export function newId(): string {
   nextId += 1;
@@ -73,7 +74,7 @@ export function beginShape(tool: Tool, at: Point, style: Style, id = newId()): S
     case "freehand":
       return { id, type: "freehand", color, strokeWidth, points: [at.x, at.y] };
     case "highlighter":
-      return { id, type: "highlighter", color, strokeWidth: highlighterWidth(strokeWidth), points: [at.x, at.y] };
+      return { id, type: "highlighter", color, strokeWidth: highlighterWidth(strokeWidth, style.captureScale), points: [at.x, at.y] };
     case "rect":
     case "ellipse":
       return { id, type: tool, color, strokeWidth, x: at.x, y: at.y, width: 0, height: 0, ...(style.fill ? { fill: true } : {}) };
@@ -90,8 +91,8 @@ export function beginShape(tool: Tool, at: Point, style: Style, id = newId()): S
         y: at.y,
         width: 0,
         height: 0,
-        pixelSize: DEFAULT_PIXEL_SIZE,
-        ...(style.blurMode === "blur" ? { mode: "blur" as const } : {}),
+        pixelSize: style.blurStrength ?? DEFAULT_PIXEL_SIZE,
+        ...blurModeFields(style.blurMode),
       };
     case "spotlight":
       return { id, type: "spotlight", x: at.x, y: at.y, width: 0, height: 0 };
@@ -687,8 +688,15 @@ function restyled(shape: Shape, style: Partial<Style>): Shape {
   if (shape.type === "spotlight" || shape.type === "image") return shape;
   if (shape.type === "stamp") return restyleStamp(shape, style);
   if (shape.type === "blur") {
-    if (!style.blurMode || style.blurMode === (shape.mode ?? "pixelate")) return shape;
-    return { ...shape, mode: style.blurMode };
+    let next = shape;
+    if (style.blurStrength && style.blurStrength !== next.pixelSize) next = { ...next, pixelSize: style.blurStrength };
+    if (style.blurMode && style.blurMode !== blurMode(next)) {
+      const plain = { ...next };
+      delete plain.mode;
+      delete plain.solid;
+      next = { ...plain, ...blurModeFields(style.blurMode) };
+    }
+    return next;
   }
   let next: Shape = style.color ? { ...shape, color: style.color } : shape;
   if (style.strokeWidth && "strokeWidth" in next) {
@@ -696,7 +704,7 @@ function restyled(shape: Shape, style: Partial<Style>): Shape {
       next.type === "highlighter"
         ? next.band !== undefined
           ? next.band + style.strokeWidth
-          : highlighterWidth(style.strokeWidth)
+          : highlighterWidth(style.strokeWidth, style.captureScale)
         : style.strokeWidth;
     if (strokeWidth !== next.strokeWidth) next = { ...next, strokeWidth };
   }
@@ -731,6 +739,15 @@ function restyled(shape: Shape, style: Partial<Style>): Shape {
     if (style.lensLine !== undefined) next = { ...next, line: style.lensLine || undefined };
   }
   return next;
+}
+
+export function blurMode(shape: Pick<BlurShape, "mode" | "solid">): BlurMode {
+  return shape.solid ? "solid" : (shape.mode ?? "pixelate");
+}
+
+export function blurModeFields(mode: BlurMode | undefined): Pick<BlurShape, "mode" | "solid"> {
+  if (mode === "solid") return { solid: true };
+  return mode === "blur" ? { mode } : {};
 }
 
 export function textLook(text: Pick<TextShape, "background" | "textStyle">): TextLook {

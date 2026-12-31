@@ -23,6 +23,7 @@ export type SavedBackdrop = BackdropPreset<Backdrop>;
 export const DEFAULT_CHOICES: EditorChoices = { tool: "arrow", style: { color: COLORS[0] }, widths: {}, backdrop: null };
 
 const MAX_STORED_WIDTH = 200;
+const BLUR_MODES: BlurMode[] = ["pixelate", "blur", "solid"];
 
 const isHex = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 
@@ -63,7 +64,7 @@ export function fromPreferences(stored: EditorPreferences | null | undefined): E
   if (prefs.fill === true) style.fill = true;
   if (prefs.textBackground === true) style.background = true;
   else if (prefs.textStyle === "outline" || prefs.textStyle === "shadow") style.textStyle = prefs.textStyle;
-  if (prefs.blurMode === "blur" || prefs.blurMode === "pixelate") style.blurMode = prefs.blurMode as BlurMode;
+  if (BLUR_MODES.some((mode) => mode === prefs.blurMode)) style.blurMode = prefs.blurMode as BlurMode;
   if (stampPick(prefs.stamp)) style.stamp = prefs.stamp;
   const widths: Widths = {};
   for (const [name, width] of Object.entries(prefs.widths ?? {})) {
