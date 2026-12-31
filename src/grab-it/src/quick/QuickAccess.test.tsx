@@ -343,6 +343,16 @@ describe("QuickAccess", () => {
     expect(backend.calls.some((call) => call.cmd === "quick_thumbnail")).toBe(true);
   });
 
+  it("copies a recording's file, says so, and stays", async () => {
+    const backend = mockBackend(MP4);
+    render(<QuickAccess />);
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Copied")).toHaveClass("quick-badge");
+    expect(screen.queryByText("Video saved")).not.toBeInTheDocument();
+    expect(actions(backend)).toEqual(["copy"]);
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+  });
+
   it("shows a saved GIF, without Edit, and says why an MP4 recording became one", async () => {
     const fallback = "Saved as a GIF: ffmpeg, which MP4 needs, is still downloading.";
     mockBackend({ ...GIF, fallback });
@@ -538,7 +548,7 @@ describe("Quick Access native dragging", () => {
     expect(actions(backend)).toEqual(["close"]);
   });
 
-  it("drags a recording only from the details area", async () => {
+  it("drags a recording from its details or its picture, but not from its buttons", async () => {
     const backend = mockBackend(MP4);
     render(<QuickAccess />);
     const details = (await screen.findByText(MP4.fileName)).closest(".quick-body")!;
@@ -546,12 +556,21 @@ describe("Quick Access native dragging", () => {
     pointer(window, "pointermove", 10, 0);
     await waitFor(() => expect(dragCalls(backend)).toHaveLength(1));
     pointer(window, "pointerup", 10, 0);
+    const picture = screen.getByRole("button", { name: `Play ${MP4.fileName}` });
+    await pass(0);
+    pointer(picture, "pointerdown", 0, 0);
+    pointer(window, "pointermove", 10, 0);
+    pointer(window, "pointerup", 10, 0);
+    fireEvent.click(picture, { detail: 1 });
+    await waitFor(() => expect(dragCalls(backend)).toHaveLength(2));
+    expect(actions(backend)).toEqual([]);
+    await pass(0);
     const folder = screen.getByRole("button", { name: "Show in folder" });
     pointer(folder, "pointerdown", 0, 0);
     pointer(window, "pointermove", 20, 0);
     pointer(window, "pointerup", 20, 0);
     await user.click(folder);
-    expect(dragCalls(backend)).toHaveLength(1);
+    expect(dragCalls(backend)).toHaveLength(2);
     expect(actions(backend)).toEqual(["reveal"]);
   });
 

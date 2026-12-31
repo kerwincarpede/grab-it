@@ -1,3 +1,8 @@
+:root:has(.quick),
+:root:has(.quick) body {
+  background: #101113;
+}
+
 .quick {
   --q-bg: #101113;
   --q-surface: #17181b;
