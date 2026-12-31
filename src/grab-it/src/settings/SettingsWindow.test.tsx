@@ -681,6 +681,16 @@ describe("SettingsWindow hotkeys", () => {
     await waitFor(() => expect(backend.hotkeys.scroll).toBe(""));
   });
 
+  it("offers a Record hotkey that is empty until one is chosen", async () => {
+    const backend = await openPage("hotkeys");
+    expect(field("Record")).toHaveValue("");
+    await user.click(field("Record"));
+    await user.keyboard("{Control>}{Alt>}[KeyR]{/Alt}{/Control}");
+    await user.click(screen.getByRole("button", { name: "Save hotkeys" }));
+    await waitFor(() => expect(backend.hotkeys.record).toBe("Ctrl+Alt+R"));
+    expect(screen.getByRole("button", { name: "Clear the Record hotkey" })).toBeInTheDocument();
+  });
+
   it("refuses keys people type with, and says why until good ones are pressed", async () => {
     await openPage("hotkeys");
     await user.click(field("Region"));

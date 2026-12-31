@@ -214,6 +214,7 @@ mod tests {
             scroll: String::new(),
             record_pause: String::new(),
             record_stop: String::new(),
+            record: String::new(),
         }
     }
 

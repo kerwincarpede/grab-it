@@ -552,6 +552,7 @@ export type Hotkeys_Deserialize = {
 	scroll?: string,
 	recordPause?: string,
 	recordStop?: string,
+	record?: string,
 };
 
 export type Hotkeys_Serialize = {
@@ -566,6 +567,7 @@ export type Hotkeys_Serialize = {
 	scroll: string,
 	recordPause: string,
 	recordStop: string,
+	record: string,
 };
 
 export type HubActivity = {
