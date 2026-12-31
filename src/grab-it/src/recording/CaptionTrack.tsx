@@ -1,6 +1,7 @@
 import { memo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { cueLabel, MIN_CUE_MS, type CueShowing } from "./captions";
 import { formatTime } from "./edits";
+import { hiddenEnds, type FilmView } from "./film";
 import TimelineRow from "./TimelineRow";
 
 export interface CueSpan {
@@ -13,6 +14,7 @@ interface CaptionTrackProps {
   durationMs: number;
   originMs: number;
   showings: CueShowing[];
+  view: FilmView | null;
   selectedKey: string | null;
   onSelect: (key: string | null) => void;
   room: (key: string) => { low: number; high: number };
@@ -39,7 +41,7 @@ const KEY_STEP_MS = 100;
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
-function CaptionTrack({ durationMs, originMs, showings, selectedKey, onSelect, room, onPreview, onCommit, onDelete, onAdd, onEdit, onSeek }: CaptionTrackProps) {
+function CaptionTrack({ durationMs, originMs, showings, view, selectedKey, onSelect, room, onPreview, onCommit, onDelete, onAdd, onEdit, onSeek }: CaptionTrackProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -137,6 +139,7 @@ function CaptionTrack({ durationMs, originMs, showings, selectedKey, onSelect, r
       {showings.length === 0 && <span className="zoom-track-hint">Double-click to add a caption</span>}
       {showings.map((showing) => {
         const selected = showing.key === selectedKey;
+        const hidden = hiddenEnds(showing.startMs, showing.endMs - showing.startMs, view);
         const label = `Caption “${cueLabel(showing.cue)}”, ${formatTime(showing.startMs - originMs)} to ${formatTime(showing.endMs - originMs)}`;
         return (
           <div
@@ -155,7 +158,9 @@ function CaptionTrack({ durationMs, originMs, showings, selectedKey, onSelect, r
             onDoubleClick={onEdit}
           >
             <div className="zoom-edge start" data-testid="caption-edge-start" onPointerDown={(event) => startDrag(event, showing, "start")} />
-            <span className="zoom-segment-label">{cueLabel(showing.cue)}</span>
+            <span className="zoom-segment-label" style={{ marginLeft: hidden.start, marginRight: hidden.end }}>
+              {showing.cue.text.trim() || "…"}
+            </span>
             <div className="zoom-edge end" data-testid="caption-edge-end" onPointerDown={(event) => startDrag(event, showing, "end")} />
           </div>
         );

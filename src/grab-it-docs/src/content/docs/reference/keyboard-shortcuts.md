@@ -149,7 +149,6 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | `Home` and `End` on a trim handle | Move it to the start or end |
 | `←` and `→` on a zoom | Move it 0.1 seconds; with `Shift`, 1 second |
 | `Delete` or `Backspace` on a zoom | Remove it |
-| `Esc` on a zoom | Deselect it |
 | `⌥ ←` and `⌥ →` (`Alt` on Windows and Linux) on a clip | Move it earlier or later in the sequence |
 | `S` | Split every track at the playhead, or, with a clip selected, the clip under the playhead and its linked clips |
 | `Shift`-click a clip | Add it to the selection, to **Link** |
@@ -159,7 +158,7 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | `⇧ Delete` on a clip | Delete it and leave a gap, unless it's the last |
 | `Delete` or `Backspace` on a gap | Close it |
 | `Enter`, or double-click, on a caption | Edit its text |
-| `Esc` | Close the panel beside the preview |
+| `Esc` | Close the panel beside the preview, or with none open deselect everything |
 | Arrow keys in the zoom area | Move the zoomed-in area; with `Shift`, ten times as far |
 
 Double-click the zoom track to add a zoom. See [Video editor](/grab-it/video-editor/).

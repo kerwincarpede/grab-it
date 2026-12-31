@@ -46,9 +46,12 @@ export const sourceName = (source: string) => source.replace(/^.*\//, "").replac
 
 const LABEL_ROOM_PX = 72;
 
-export function hiddenPx(atMs: number, lengthMs: number, view: FilmView | null): number {
-  if (!view || view.endMs <= view.startMs) return 0;
+export function hiddenEnds(atMs: number, lengthMs: number, view: FilmView | null): { start: number; end: number } {
+  if (!view || view.endMs <= view.startMs) return { start: 0, end: 0 };
   const pxPerMs = view.width / (view.endMs - view.startMs);
   const room = lengthMs * pxPerMs - LABEL_ROOM_PX;
-  return Math.round(Math.max(0, Math.min((view.startMs - atMs) * pxPerMs, room)));
+  const hidden = (ms: number) => Math.round(Math.max(0, Math.min(ms * pxPerMs, room)));
+  return { start: hidden(view.startMs - atMs), end: hidden(atMs + lengthMs - view.endMs) };
 }
+
+export const hiddenPx = (atMs: number, lengthMs: number, view: FilmView | null): number => hiddenEnds(atMs, lengthMs, view).start;

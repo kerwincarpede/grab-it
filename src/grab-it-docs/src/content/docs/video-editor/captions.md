@@ -36,7 +36,7 @@ Captions sit on their own row under the zooms. Each shows its text. A caption fo
 
 - **Select** a caption by clicking it. Its text shows under the preview: type there to correct it. Double-clicking a caption, or pressing `Enter` on it, goes straight to its text.
 - **Move** it by dragging it, and **resize** it by dragging its edges.
-- **Add** one by double-clicking an empty stretch of the row over a clip. Captions can't be added over a gap.
+- **Add** one by double-clicking an empty stretch of the row over a clip. The playhead moves there, and playback pauses, so you can type its text. Captions can't be added over a gap.
 - **Delete** the selected caption with the bin, or press `Delete`.
 
 Click an empty part of the row, or press `Esc`, to deselect it. Every change is one step you can undo.

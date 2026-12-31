@@ -120,6 +120,7 @@ import { LoadingNotice, UnplayableNotice } from "./PreviewNotice";
 import { Seeker } from "./seeker";
 import { useBackdropPresets } from "./useBackdropPresets";
 import { useFilmstrips } from "./useFilmstrips";
+import { isEditingText, isTyping, takesSpace } from "./keys";
 import { useReleased } from "./useReleased";
 import { useStable } from "./useStable";
 import VolumeControl from "./VolumeControl";
@@ -171,17 +172,6 @@ const CAPTION_STYLE_CONTROLS: { label: string; key: keyof CaptionStyle; options:
 ];
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
-
-function isTyping(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.matches("input, textarea, select, [role='slider']") || target.closest('[role="dialog"]') !== null || target.isContentEditable;
-}
-
-function isEditingText(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable || target.matches("textarea, select")) return true;
-  return target instanceof HTMLInputElement && !["range", "checkbox", "radio", "button", "color", "file"].includes(target.type);
-}
 
 function keptOf(edits: RecordingEdits, durationMs: number): Trim {
   const only = edits.tracks && edits.clips?.length === 1 ? edits.clips[0] : null;
@@ -450,6 +440,11 @@ export default function RecordingEditor() {
     ? savedShowings.map((each) => (each.key === captionDraft.key ? { ...each, startMs: captionDraft.startMs, endMs: captionDraft.endMs } : each))
     : savedShowings;
   const selectedShowing = showings.find((each) => each.key === selectedCueKey) ?? null;
+  const typedCueId = selectedShowing?.cue.id;
+  const labelledShowings = useMemo(
+    () => (cueTextDraft === null || !typedCueId ? showings : showings.map((each) => (each.cue.id === typedCueId ? { ...each, cue: { ...each.cue, text: cueTextDraft } } : each))),
+    [showings, cueTextDraft, typedCueId],
+  );
   const playheadCue = showingAt(showings, currentMs);
   const playheadText = (playheadCue && playheadCue.key === selectedCueKey ? cueTextDraft : null) ?? playheadCue?.cue.text ?? "";
   const sequenceSources = [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))];
@@ -553,6 +548,13 @@ export default function RecordingEditor() {
     const selectable = (id: string) => ids.has(id) && !isLockedClip(next, id);
     setSelectedClipId((id) => id && selectable(id) ? id : null);
     setTrackSelection((chosen) => new Set([...chosen].filter(selectable)));
+  };
+
+  const dropDrafts = () => {
+    setTrimDraft(null);
+    setZoomDraft(null);
+    setClipDraft(null);
+    setSoundDraft(null);
   };
 
   const commitTracks = (next: Tracks, applying = false, sound: (source: string) => boolean = hasAudio) => {
@@ -741,7 +743,10 @@ export default function RecordingEditor() {
         return left;
       });
       await released();
-      flushSync(settleDrafts);
+      flushSync(() => {
+        settleDrafts();
+        dropDrafts();
+      });
       const latest = latestRef.current;
       const sound = (source: string) => source === name ? found.hasAudio : latest.hasAudio(source);
       if (latest.targetTrack) {
@@ -866,10 +871,8 @@ export default function RecordingEditor() {
     if (next === historyRef.current || exporting) return;
     setNotice(null);
     if (!readOnly) setMessage(null);
-    setTrimDraft(null);
+    dropDrafts();
     setBackdropDraft(undefined);
-    setZoomDraft(null);
-    setClipDraft(null);
     showHistory(next);
     save(next.present);
     if (durationMs > 0) {
@@ -1291,7 +1294,18 @@ export default function RecordingEditor() {
     hasClip: false,
     previewing: false,
     panelOpen: false,
+    hasSelection: false,
+    clearSelection: () => {},
   });
+  const clearSelection = () => {
+    setSelectedTrackId(null);
+    setSelectedClipId(null);
+    setTrackSelection(new Set());
+    setSelectedZoomId(null);
+    setSelectedCueKey(null);
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.matches('[role="option"]')) focused.blur();
+  };
   useEffect(() => {
     keysRef.current = {
       toggle,
@@ -1310,8 +1324,25 @@ export default function RecordingEditor() {
       hasClip: selectedClip !== null && !selectedZoom && !selectedShowing && !exporting,
       previewing: suggestPreview !== null,
       panelOpen: panel !== null,
+      hasSelection: chosenIds.size > 0 || selectedTrackId !== null || selectedZoom !== null || selectedShowing !== null,
+      clearSelection,
     };
   });
+  const reachedByTabRef = useRef(false);
+  useEffect(() => {
+    const onTab = (event: KeyboardEvent) => {
+      if (event.key === "Tab") reachedByTabRef.current = true;
+    };
+    const onPress = () => {
+      reachedByTabRef.current = false;
+    };
+    window.addEventListener("keydown", onTab, true);
+    window.addEventListener("pointerdown", onPress, true);
+    return () => {
+      window.removeEventListener("keydown", onTab, true);
+      window.removeEventListener("pointerdown", onPress, true);
+    };
+  }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
@@ -1319,6 +1350,11 @@ export default function RecordingEditor() {
       if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && (keysRef.current.previewing || keysRef.current.panelOpen)) {
         event.preventDefault();
         keysRef.current.escapePanel();
+        return;
+      }
+      if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && keysRef.current.hasSelection) {
+        event.preventDefault();
+        keysRef.current.clearSelection();
         return;
       }
       if (mod && !event.altKey && (key === "z" || key === "y")) {
@@ -1361,7 +1397,7 @@ export default function RecordingEditor() {
         keysRef.current.stepPlayhead(event.key, event.shiftKey);
         return;
       }
-      if (event.key !== " " || isTyping(event.target) || (event.target instanceof Element && event.target.matches("button"))) return;
+      if (event.key !== " " || event.defaultPrevented || takesSpace(event.target, reachedByTabRef.current)) return;
       event.preventDefault();
       keysRef.current.toggle();
     };
@@ -1499,7 +1535,8 @@ export default function RecordingEditor() {
     const clip = clips[target.index];
     clearOthers("cue");
     setSelectedCueKey(joined ? `${cue.id}@${clip.id}` : cue.id);
-    if (!playing) seek(Math.min(Math.max(startMs, trim.startMs), trim.endMs));
+    seek(Math.min(Math.max(startMs, trim.startMs), trim.endMs));
+    pause();
     setCueTextDraft("");
     setCaptionFocus((count) => count + 1);
   };
@@ -1768,6 +1805,7 @@ export default function RecordingEditor() {
   const exportText = progress ? `${stageText(progress.stage)} ${percent}%` : "";
   const exportLeft = timeLeftText(timeLeftMs(exportStart, exportNowMs, exportedShare));
   const status = exporting ? exportText : (message ?? saveText(saveStatus));
+  const zoomPointer = selectedZoom && cursorOf(picture[shown.owner.get(selectedZoom.id) ?? shownAt?.index ?? 0]?.source ?? own);
   const picking = selectedZoom?.focus.kind === "area" && !playing && !exporting && (!overlay || (shownAt && shown.owner.get(selectedZoom.id) === shownAt.index));
   const zoomLimit = maxZoom(timelineDuration, timelineWidth);
   const shownZoom = zoomFor(timelineScale, timelineDuration, timelineWidth);
@@ -2169,8 +2207,8 @@ export default function RecordingEditor() {
                   type="button"
                   aria-pressed={selectedZoom.focus.kind === "cursor"}
                   onClick={() => setZoomFocus(selectedZoom, "cursor")}
-                  disabled={exporting || (!cursor && selectedZoom.focus.kind !== "cursor")}
-                  title={cursor ? undefined : "This recording has no pointer track"}
+                  disabled={exporting || (!zoomPointer && selectedZoom.focus.kind !== "cursor")}
+                  title={zoomPointer ? undefined : "This recording has no pointer track"}
                 >
                   Follow cursor
                 </button>
@@ -2188,6 +2226,7 @@ export default function RecordingEditor() {
                   onChange={(event) => setZoomScale(selectedZoom, Number(event.target.value), false)}
                   onPointerUp={() => setZoomScale(selectedZoom, selectedZoom.scale, true)}
                   onKeyUp={() => setZoomScale(selectedZoom, selectedZoom.scale, true)}
+                  onBlur={() => zoomDraft && commitZooms(zoomDraft)}
                 />
                 <output>{selectedZoom.scale}×</output>
               </label>
@@ -2328,7 +2367,7 @@ export default function RecordingEditor() {
                 view={trackView}
                 named={named}
                 missing={missing}
-                selectedId={selectedClip?.id ?? null}
+                selected={chosenIds}
                 onSelect={rows.selectClip}
                 onTrimPreview={setClipDraft}
                 onTrimCommit={rows.trimClips}
@@ -2341,6 +2380,7 @@ export default function RecordingEditor() {
                 durationMs={timelineDuration}
                 trim={trim}
                 trimmable={!mainLocked}
+                view={trackView}
                 label={durationMs > 0 ? rangeLabel(trim.startMs, trim.endMs) : ""}
                 onSeek={rows.seekKept}
                 onTrimPreview={(next) => {
@@ -2361,6 +2401,7 @@ export default function RecordingEditor() {
             durationMs={timelineDuration}
             originMs={trim.startMs}
             zooms={zooms}
+            view={trackView}
             selectedId={selectedZoom?.id ?? null}
             room={joined ? rows.zoomRoom : undefined}
             canPlace={joined ? rows.canPlaceZoom : undefined}
@@ -2373,7 +2414,8 @@ export default function RecordingEditor() {
           <CaptionTrack
             durationMs={timelineDuration}
             originMs={trim.startMs}
-            showings={showings}
+            showings={labelledShowings}
+            view={trackView}
             selectedKey={selectedShowing?.key ?? null}
             onSelect={rows.selectCue}
             room={rows.cueRoom}

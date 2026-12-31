@@ -14,7 +14,7 @@ interface ClipTrackProps {
   view: FilmView | null;
   named: boolean;
   missing: ReadonlySet<string>;
-  selectedId: string | null;
+  selected: ReadonlySet<string>;
   onSelect: (id: string, adding?: boolean) => void;
   onTrimPreview: (clips: Clip[]) => void;
   onTrimCommit: (clips: Clip[]) => void;
@@ -42,7 +42,7 @@ function ClipTrack({
   view,
   named,
   missing,
-  selectedId,
+  selected,
   onSelect,
   onTrimPreview,
   onTrimCommit,
@@ -52,7 +52,7 @@ function ClipTrack({
 }: ClipTrackProps) {
   const rowRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const moved = useRef<Clip[] | null>(null);
+  const trimmed = useRef<((latest: Clip[]) => Clip[]) | null>(null);
   const starts = clipStarts(clips);
 
   const msAt = (clientX: number) => {
@@ -92,9 +92,10 @@ function ClipTrack({
     const clip = clips.find((each) => each.id === drag.id);
     if (!clip) return;
     const ms = drag.ms + ((event.clientX - drag.x) / drag.width) * drag.durationMs;
-    const next = trimClip(clips, drag.id, drag.kind, ms, (meta[clip.source] as SourceMeta | undefined)?.durationMs || clip.endMs);
-    moved.current = next;
-    onTrimPreview(next);
+    const { id, kind } = drag;
+    const longest = (meta[clip.source] as SourceMeta | undefined)?.durationMs || clip.endMs;
+    trimmed.current = (latest) => trimClip(latest, id, kind, ms, longest);
+    onTrimPreview(trimmed.current(clips));
   };
 
   const end = (event: PointerEvent<HTMLElement>) => {
@@ -102,10 +103,10 @@ function ClipTrack({
     if (!locked && drag?.kind === "move" && drag.moved) {
       const target = toSource(clips, msAt(event.clientX));
       if (target) onMove(drag.id, target.index);
-    } else if (!locked && drag && drag.kind !== "move" && moved.current) {
-      onTrimCommit(moved.current);
+    } else if (!locked && drag && drag.kind !== "move" && trimmed.current) {
+      onTrimCommit(trimmed.current(clips));
     }
-    moved.current = null;
+    trimmed.current = null;
     setDrag(null);
   };
 
@@ -114,7 +115,7 @@ function ClipTrack({
   const lands = !dragged || from < 0 || dragged.to === from ? null : dragged.to > from ? starts[dragged.to] + clipLength(clips[dragged.to]) : starts[dragged.to];
 
   return (
-    <div className="clip-track" ref={rowRef} role="listbox" aria-label="Clips" aria-orientation="horizontal">
+    <div className="clip-track" ref={rowRef} role="listbox" aria-label="Clips" aria-orientation="horizontal" aria-multiselectable="true">
       {clips.map((clip, index) => {
         const gap = isGap(clip);
         const edges = gap || locked ? NO_EDGES : EDGES;
@@ -129,7 +130,7 @@ function ClipTrack({
             role="option"
             tabIndex={locked ? -1 : 0}
             aria-disabled={locked || undefined}
-            aria-selected={clip.id === selectedId}
+            aria-selected={selected.has(clip.id)}
             aria-label={label}
             title={gap ? label : `${gone ? "Missing: " : ""}${sourceName(clip.source)}, ${formatTime(clipLength(clip))}`}
             data-fixed={locked ? "true" : undefined}

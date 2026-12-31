@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { clampTrim, formatTime, type Trim } from "./edits";
+import { hiddenPx, type FilmView } from "./film";
 
 interface TrimStripProps {
   durationMs: number;
@@ -9,6 +10,7 @@ interface TrimStripProps {
   onTrimPreview: (trim: Trim) => void;
   onTrimCommit: (trim: Trim) => void;
   label: string;
+  view: FilmView | null;
   marks: ReactNode;
   children?: ReactNode;
 }
@@ -19,7 +21,7 @@ const KEY_STEP_MS = 100;
 
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 
-export default function TrimStrip({ durationMs, trim, trimmable, onSeek, onTrimPreview, onTrimCommit, label, marks, children }: TrimStripProps) {
+export default function TrimStrip({ durationMs, trim, trimmable, onSeek, onTrimPreview, onTrimCommit, label, view, marks, children }: TrimStripProps) {
   const stripRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<Edge | "seek" | null>(null);
   const moved = useRef<Trim | null>(null);
@@ -49,6 +51,7 @@ export default function TrimStrip({ durationMs, trim, trimmable, onSeek, onTrimP
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setDragging(kind);
     if (kind === "seek") onSeek(msAt(event.clientX));
+    else event.currentTarget.focus();
   };
 
   const drag = (event: PointerEvent<HTMLElement>) => {
@@ -131,7 +134,9 @@ export default function TrimStrip({ durationMs, trim, trimmable, onSeek, onTrimP
       <div className="trim-cut" style={{ left: 0, width: percent(trim.startMs, durationMs) }} />
       <div className="trim-cut" style={{ left: percent(trim.endMs, durationMs), right: 0 }} />
       <div className="trim-kept" style={{ left: percent(trim.startMs, durationMs), width: percent(trim.endMs - trim.startMs, durationMs) }}>
-        <span className="clip-name">{label}</span>
+        <span className="clip-name" style={{ left: hiddenPx(trim.startMs, trim.endMs - trim.startMs, view) }}>
+          {label}
+        </span>
       </div>
       {marks}
       {handle("start")}

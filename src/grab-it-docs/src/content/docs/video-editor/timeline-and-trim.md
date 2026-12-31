@@ -17,7 +17,7 @@ The ruler along the top marks the time, and shows finer steps as you zoom in. **
 
 Playback runs only over the part you keep: it stops at the trimmed end, and pressing play there starts again from the trimmed start. The playhead can't be moved into the trimmed-away parts.
 
-`Space` plays and pauses unless a button, slider or field has the keyboard; press `Tab` away or click the video first.
+`Space` plays and pauses whatever you clicked last. Only a text field, an open menu, or a button you reached with `Tab` keeps it for itself.
 
 ## Zoom and scroll
 
@@ -85,7 +85,7 @@ Drag the bar under the lanes to make them taller or shorter, or focus it and pre
 
 | Key | Where | What it does |
 | --- | --- | --- |
-| `Space` | Anywhere but a control | Play or pause |
+| `Space` | Anywhere but a text field, an open menu or a button reached with `Tab` | Play or pause |
 | `←` `→` | Anywhere but a control or something selected | Move the playhead one frame, or 1 s with `Shift` |
 | `Home` / `End` | Anywhere but a control | Move the playhead to the start or end |
 | `Ctrl` (`⌘`) + scroll | The timeline | Zoom it in or out at the pointer |
@@ -94,7 +94,7 @@ Drag the bar under the lanes to make them taller or shorter, or focus it and pre
 | `Home` / `End` | A trim handle | Move it to the start or end |
 | `←` `→` | A zoom | Move it 0.1 s, or 1 s with `Shift` |
 | `Delete` / `Backspace` | A zoom | Delete it |
-| `Esc` | A zoom | Deselect it |
+| `Esc` | A clip, zoom or caption | Deselect it |
 | Arrow keys | The zoom area | Move it a little, or more with `Shift` |
 | `S` | Anywhere but a control | Split the clip under the playhead |
 | `Alt` + `←` `→` | A clip | Move it earlier or later |
@@ -104,6 +104,6 @@ Drag the bar under the lanes to make them taller or shorter, or focus it and pre
 | `↑` `↓` | The bar under the waveforms | Make them shorter or taller |
 | `Delete` / `Backspace` | A gap | Close it |
 | `Enter`, or double-click | A caption | Edit its text |
-| `Esc` | Anywhere | Close the panel beside the preview |
+| `Esc` | Anywhere | Close the panel beside the preview, or with none open deselect everything |
 
 See [Zooms](/grab-it/video-editor/zooms/) for the zoom row, and [Join recordings](/grab-it/video-editor/join-recordings/) for clips.

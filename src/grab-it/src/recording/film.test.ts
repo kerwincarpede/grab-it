@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filmTiles, hiddenPx, sourceName } from "./film";
+import { filmTiles, hiddenEnds, hiddenPx, sourceName } from "./film";
 
 const clip = { atMs: 0, startMs: 0, endMs: 10_000, sourceMs: 10_000 };
 
@@ -45,5 +45,15 @@ describe("hiddenPx", () => {
   it("is nothing before the timeline has a size", () => {
     expect(hiddenPx(0, 1000, null)).toBe(0);
     expect(hiddenPx(0, 1000, { startMs: 0, endMs: 0, width: 0 })).toBe(0);
+  });
+});
+
+describe("hiddenEnds", () => {
+  it("is how far a clip reaches past each end of the view", () => {
+    const view = { startMs: 4000, endMs: 6000, width: 1000 };
+    expect(hiddenEnds(3000, 10_000, view)).toEqual({ start: 500, end: 3500 });
+    expect(hiddenEnds(5000, 1100, view)).toEqual({ start: 0, end: 50 });
+    expect(hiddenEnds(4500, 1000, view)).toEqual({ start: 0, end: 0 });
+    expect(hiddenEnds(3000, 10_000, null)).toEqual({ start: 0, end: 0 });
   });
 });

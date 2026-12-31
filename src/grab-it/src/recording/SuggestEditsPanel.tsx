@@ -145,8 +145,8 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
   const focusedId = focus?.id ?? null;
   useEffect(() => {
     const chosenIds = new Set(selected.map((cut) => cut.id));
-    onShowCuts?.({ cuts: proposals.map((cut) => ({ ...cut, chosen: chosenIds.has(cut.id) })), focusId: focusedId });
-  }, [proposals, selected, focusedId, onShowCuts]);
+    onShowCuts?.({ cuts: proposals.map((cut) => ({ ...cut, chosen: chosenIds.has(cut.id) && !applied.skipped.has(cut.id) })), focusId: focusedId });
+  }, [proposals, selected, applied, focusedId, onShowCuts]);
   useEffect(() => () => onShowCuts?.(null), [onShowCuts]);
 
   const [seenRequest, setSeenRequest] = useState(focusRequest);
@@ -335,7 +335,7 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
               const skipped = applied.skipped.get(cut.id);
               return (
                 <li key={cut.id} data-focus={focus?.id === cut.id ? "true" : undefined} title={reasonLabel(cut.reason)}>
-                  <input type="checkbox" aria-label={`Cut ${range(cut)}, ${reasonLabel(cut.reason)}`} checked={selected.some((each) => each.id === cut.id)} onChange={() => toggle(cut)} />
+                  <input type="checkbox" aria-label={`Cut ${range(cut)}, ${reasonLabel(cut.reason)}`} checked={!skipped && selected.some((each) => each.id === cut.id)} disabled={skipped !== undefined} title={skipped && SKIPPED[skipped]} onChange={() => toggle(cut)} />
                   <button type="button" className="suggest-range" onClick={() => focusOn(cut.id)} aria-label={`Listen around ${range(cut)}`}>
                     {range(cut)}
                   </button>

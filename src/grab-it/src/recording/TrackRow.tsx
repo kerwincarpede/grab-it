@@ -3,7 +3,7 @@ import { laneAt } from "./clipDrag";
 import ClipFilm from "./ClipFilm";
 import { clipLength } from "./clips";
 import { formatTime } from "./edits";
-import { hiddenPx, sourceName, type Filmstrip, type FilmView } from "./film";
+import { hiddenEnds, sourceName, type Filmstrip, type FilmView } from "./film";
 import { rangeLabel } from "./ruler";
 import type { SourceMeta } from "./sources";
 import TimelineRow from "./TimelineRow";
@@ -132,6 +132,7 @@ function TrackRow({
           const film = track.kind === "video" ? films[clip.source] : undefined;
           const size = meta[clip.source] as SourceMeta | undefined;
           const heard = heardLevel(track, clip);
+          const hidden = past ? { start: 0, end: 0 } : hiddenEnds(offsetMs + at, shownMs, view);
           return (
             <div
               key={clip.id}
@@ -167,11 +168,11 @@ function TrackRow({
                   view={view}
                 />
               )}
-              <span className="clip-name" style={{ left: past ? 0 : hiddenPx(offsetMs + at, shownMs, view) }}>
+              <span className="clip-name" style={{ left: hidden.start }}>
                 {rangeLabel(clip.startMs, clip.endMs)}
                 {named && <span className="clip-source"> {sourceName(clip.source)}</span>}
               </span>
-              {heard.label && <span className="clip-volume">{heard.label}</span>}
+              {heard.label && <span className="clip-volume" style={{ right: hidden.end }}>{heard.label}</span>}
             </div>
           );
         })}

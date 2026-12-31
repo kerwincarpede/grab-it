@@ -27,7 +27,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | `edits.ts` | Reading and writing the edits sidecar |
 | `clips.ts` | The sequence of clips and gaps, and conversion between sequence and recording time |
 | `tracks.ts` | Tracks, links, ripple edits, snapping and the flattened picture |
-| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts`, `volume.ts`, `film.ts`, `ruler.ts`, `clipDrag.ts`, `openOrder.ts`, `soundStep.ts` | The logic of each feature, without React |
+| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts`, `volume.ts`, `film.ts`, `ruler.ts`, `clipDrag.ts`, `openOrder.ts`, `soundStep.ts`, `keys.ts` | The logic of each feature, without React |
 | `Timeline.tsx` | The scroller, the ruler, the playhead and the timeline's zoom |
 | `TimelineRow.tsx`, `TrackRows.tsx`, `TrackRow.tsx`, `TrackHead.tsx`, `ClipTrack.tsx`, `TrimStrip.tsx`, `ZoomTrack.tsx`, `CaptionTrack.tsx`, `WaveformLanes.tsx` | The rows the timeline scrolls, each a name on the left and a lane |
 | `SidePanel.tsx`, `SuggestEditsPanel.tsx`, `RecordingPicker.tsx` | The panels docked beside the preview |
@@ -45,7 +45,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 - `recording_choices` lists only recordings that `allowed_video` accepts for that window, so everything in the picker can be joined.
 - The window opens at the size and maximised state it was last closed with (`video-editor-window.json` in the app data folder), held to the screen's work area. An unreadable file gives the first size.
 - The window opens dark twice over: `show_recording_editor` sets its background colour for the time before the page, and `index.html` sets the page's before its styles load. Without the second the page paints white first.
-- `app/Tips.tsx` draws the editor's tooltips from ordinary `title` attributes, because the browser's own cannot be kept inside the window or off an open menu. While the pointer is on an element, its title and its ancestors' are taken off so that the browser shows nothing, and are put back when it leaves. Write a title as a short name, with `tip()` adding the key.
+- `app/Tips.tsx` draws the editor's tooltips from ordinary `title` attributes, because the browser's own cannot be kept inside the window or off an open menu. While the pointer is on an element, its title and its ancestors' are taken off so that the browser shows nothing, and are put back when it leaves. Write a title as a short name, with `tip()` adding the key. A title that only repeats the text already on the control is not shown, unless that text is cut short or hidden.
 
 ### Playing the recording
 
@@ -125,7 +125,7 @@ Rules for changing it:
 - The opened recording sets the output size, the video box and the frame rate, whatever the order of clips. Other recordings are fitted inside that box with black bars (`fitInside`).
 - Every edit is one undo entry and one save, made through `commitEdits`. Drags work on drafts and commit when the pointer is let go.
 - `commitEdits` takes a change to the latest edits, which `historyRef` holds, never a whole set of edits from a render. Two commits in one render would otherwise undo each other.
-- Work that ends later, such as adding a recording, must not build on the render it started in. `addRecording` waits until no pointer is held (`useReleased`), so it cannot land in the middle of a drag, then saves the open drafts (`settleDrafts`) and reads `latestRef`. It closes the panel only if it is still **Recording**.
+- Work that ends later, such as adding a recording, must not build on the render it started in. `addRecording` waits until no pointer and no key on a slider is held (`useReleased`), so it cannot land in the middle of a drag or a held arrow key, then saves the open drafts (`settleDrafts`), drops the rest (`dropDrafts`) and reads `latestRef`. A window that loses focus ends the wait for a key, whose release it will not hear, but not for a pointer: the drag is still open, and its release still arrives. A drag keeps the change it makes rather than a finished list, and applies it to the latest clips or zooms when it ends. It closes the panel only if it is still **Recording**.
 - Undo and redo keep the playhead on the same moment of the same recording (`keepPlace`), or at the same time when no clip plays that moment any more. A split gives clips new ids, so the clip's id alone is not enough.
 - Closing the window blurs the focused field and settles the Backdrop panel, which commits their drafts, then waits for the save. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
 
@@ -135,7 +135,7 @@ Rules for changing it:
 - A recording's sound is a clip on an audio track, linked to its picture. A sidecar without `tracks` loads with one such clip on Audio 1 for each clip that has sound (`defaultTimeline`).
 - Clips that share a `link` move, trim, split, duplicate and delete together. Edits made with the sequence helpers in `clips.ts` must go through `reconcile`, which makes linked sound follow its picture and returns null if that would overlap another clip.
 - `linkClips` lines a group up with its Video 1 clip, or with its earliest clip when none is on Video 1. A clip linked to Video 1 cannot be dragged along its own track until it is unlinked (`moveInTime`).
-- `cutSpan` removes a stretch from every track and closes the space. Ripple delete and Suggest edits both use it. It refuses to cut into a clip that is not linked to the picture being removed, or to change a locked track.
+- `cutSpan` removes a stretch from every track and closes the space. Ripple delete and Suggest edits both use it. It refuses to cut into a clip that is not linked to the picture being removed, or to change a locked track. Where `cutSpan` refuses for an unlinked clip, `rippleDelete` falls back to `liftOut`: only the clip and its links go, an unlinked clip that starts before the end of the stretch stays whole where it is, and what starts later moves up. It refuses only when two clips would then overlap. Suggest edits has no such fallback, because its cuts must stay in time with the sound.
 - Moving the trim start of a lone recording shifts its unlinked sound the other way (`shiftUnlinked`), so the sound stays at the same moment of the recording. What that hides stays in the sidecar, so moving the trim start back restores it: `hiddenMs` on a clip is how much of its start is hidden, and `hidden` on a track holds the clips that are hidden whole, at a negative `atMs`. Older builds ignore both.
 - A lock also protects a track from edits made through links: if one clip in a group is locked or too short to split, the whole group is left alone.
 - A moved clip must start at least 100 ms before the end of the output (`END_MARGIN_MS`), so it stays in sight.
@@ -169,6 +169,8 @@ Rules for changing it:
 
 - One panel is open at a time, docked beside the preview so that it never covers it. It closes from its button, its cross or `Esc`, not from a click elsewhere, so the timeline can be used with it open. The Backdrop panel commits its draft on any press outside it.
 - A refusal is shown over the preview as an alert for five seconds, or until the next edit. The status bar is for state, such as whether the edits are saved.
+- `Space` plays and pauses wherever the last click was. `takesSpace` in `keys.ts` gives it to a button or a checkbox only when the keyboard reached it, which is so after `Tab` until the next press of the pointer. Text fields and open menus always have it, and sliders never do. The rule sits in the window's one key listener, so a new button needs nothing of its own.
+- `Esc` closes the open panel first, and otherwise clears every selection.
 - The arrow keys, `Home` and `End` move the playhead only when no control, clip, zoom or caption has them. `frameStep` counts in frames, so steps forward and back land on the same ones.
 
 ## Timeline zoom
@@ -178,7 +180,8 @@ Rules for changing it:
 - A press on the timeline first takes the focus from whatever has it. The rows prevent the browser's own focus change, so without this a caption field would be removed before its blur saves it, and the last button clicked would keep `Space`.
 - The wheel listener is not passive, because it must stop the page from zooming. It takes one step per 100 px, so a trackpad's stream of small deltas does not run to the limit.
 - Rows measure their own box to find a time, so they work at any zoom. Anything inside `.timeline-scroll` that must stay on screen needs `position: sticky` with a `left` that clears the row heads: `HEAD_WIDTH`, plus `SIDE_PAD` inside a lane. `var(--timeline-view)` is the visible track's width.
-- Rows that draw only what is visible use the `track` range from `onViewChange`, which allows for the side padding.
+- Rows that draw only what is visible use the `track` range from `onViewChange`, which allows for the side padding. Labels use it too: `hiddenEnds` in `film.ts` gives how far a clip, zoom or caption reaches past each end of the view, and the label is moved in by that much.
+- The preview gets at least 47% of the window's height, or less where that would leave under 400 px for the bars and the timeline, but never under 40%. The timeline scrolls when its rows need more.
 
 ## Zooms
 
