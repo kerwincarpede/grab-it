@@ -14,7 +14,10 @@ HTMLCanvasElement.prototype.getContext = () => null;
 
 configure({ asyncUtilTimeout: 5000 });
 
-afterEach(() => {
+const LISTENER_TURNS = 20;
+
+afterEach(async () => {
   cleanup();
+  for (let turn = 0; turn < LISTENER_TURNS; turn++) await Promise.resolve();
   clearMocks();
 });
