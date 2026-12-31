@@ -212,6 +212,7 @@ export type PointerLook = "arrow" | "hand" | "text";
 export interface Style {
   color: string;
   strokeWidth: number;
+  captureScale?: number;
   arrowStyle?: ArrowStyle;
   fontSize?: number;
   stepRadius?: number;
@@ -285,6 +286,18 @@ export function widthKind(tool: Tool | ShapeType): WidthKind | null {
 export function widthFor(widths: Widths, tool: Tool | ShapeType): number {
   const remembered = (widths as Partial<Record<Tool | ShapeType, number>>)[tool];
   return remembered ?? widthKind(tool)?.fallback ?? DEFAULT_STROKE_WIDTH;
+}
+
+export function toPixels(points: number, scale: number): number {
+  return Math.round(points * scale * 100) / 100;
+}
+
+export function toPoints(pixels: number, scale: number): number {
+  return Math.max(1, Math.round(pixels / scale));
+}
+
+export function sizeFor(widths: Widths, tool: Tool | ShapeType, scale: number): number {
+  return toPixels(widthFor(widths, tool), scale);
 }
 
 export function nearestPreset(presets: number[], value: number): number {

@@ -617,12 +617,12 @@ describe("EditorWindow", () => {
     fireEvent.click(toolButton("Highlighter"));
     expect(barButton("Colour #0090ff")).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByLabelText("Custom colour")).toHaveValue("#ffd60a");
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
 
     fireEvent.click(barButton("Colour #f5a524"));
     fireEvent.keyDown(window, { key: "[" });
     fireEvent.keyDown(window, { key: "[" });
-    expect(barButton("Width")).toHaveTextContent("2px");
+    expect(barButton("Width")).toHaveTextContent("2pt");
     textBands.band = { top: 50, bottom: 64 };
     drag([10, 57], [110, 57]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(1));
@@ -639,11 +639,11 @@ describe("EditorWindow", () => {
 
     fireEvent.click(toolButton("Arrow"));
     expect(barButton("Colour #0090ff")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
 
     fireEvent.click(toolButton("Highlighter"));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     textBands.band = null;
     drag([10, 120], [110, 120]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(2));
@@ -653,7 +653,7 @@ describe("EditorWindow", () => {
     fireEvent.click(toolButton("Select"));
     fireEvent.mouseDown(shapeNode(firstId));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.click(barButton("Colour #e5484d"));
     fireEvent.keyDown(window, { key: "]" });
     fireEvent.keyDown(window, { key: "]" });
@@ -661,11 +661,11 @@ describe("EditorWindow", () => {
       expect(last(saved)!.shapes.find((s) => s.id === firstId)).toMatchObject({ color: "#e5484d", strokeWidth: 26, band: 14 }),
     );
     expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("12px");
+    expect(barButton("Width")).toHaveTextContent("12pt");
 
     fireEvent.mouseDown(shapeNode(secondId));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.keyDown(window, { key: "[" });
     fireEvent.keyDown(window, { key: "[" });
     fireEvent.keyDown(window, { key: "[" });
@@ -675,7 +675,7 @@ describe("EditorWindow", () => {
 
     fireEvent.click(toolButton("Highlighter"));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     drag([10, 160], [110, 160]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(3));
     expect(last(saved)!.shapes[2]).toMatchObject({ type: "highlighter", color: "#30a46c", strokeWidth: 24 });
@@ -697,7 +697,7 @@ describe("EditorWindow", () => {
     await waitFor(() => {
       expect(toolButton("Highlighter")).toHaveAttribute("aria-pressed", "true");
       expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-      expect(barButton("Width")).toHaveTextContent("6px");
+      expect(barButton("Width")).toHaveTextContent("6pt");
     });
     drag([10, 40], [110, 40]);
     await waitFor(() => expect(last(reopenedSaved)?.shapes).toHaveLength(1));
@@ -2139,13 +2139,13 @@ describe("EditorWindow", () => {
   it("rotates with Ctrl+[ and Ctrl+] without changing the width", async () => {
     const saved = mockEditor();
     await ready();
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     fireEvent.keyDown(window, { key: "]", ctrlKey: true });
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 90 }));
     fireEvent.keyDown(window, { key: "[", ctrlKey: true });
     fireEvent.keyDown(window, { key: "[", metaKey: true });
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 270 }));
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
   });
 
   it("flips the capture both ways, and a turn keeps how it shows", async () => {
@@ -2245,7 +2245,7 @@ describe("EditorWindow", () => {
 
     fireEvent.change(slider, { target: { value: "8" } });
     expect(panel.getByTestId("width-preview")).toHaveAttribute("data-width", "24");
-    expect(toggle).toHaveTextContent("24px");
+    expect(toggle).toHaveTextContent("24pt");
 
     drag([10, 10], [120, 90]);
     await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "arrow", strokeWidth: 24 }));
@@ -2260,15 +2260,15 @@ describe("EditorWindow", () => {
   it("steps the stroke width with [ and ], keeping one for each tool", async () => {
     mockEditor();
     await ready();
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     fireEvent.keyDown(window, { key: "]" });
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.keyDown(window, { key: "r" });
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     for (let i = 0; i < 5; i += 1) fireEvent.keyDown(window, { key: "[" });
-    expect(barButton("Width")).toHaveTextContent("1px");
+    expect(barButton("Width")).toHaveTextContent("1pt");
     fireEvent.keyDown(window, { key: "a" });
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.keyDown(window, { key: "b" });
     expect(screen.queryByRole("button", { name: "Width" })).not.toBeInTheDocument();
   });
@@ -2300,15 +2300,43 @@ describe("EditorWindow", () => {
     expect(scale()).toBe(0.5);
   });
 
+  it("draws on a 2x capture at twice the pixels, so a size looks the same on every screen", async () => {
+    const saved = mockEditor(sidecar, [], { scaleFactor: 2 });
+    await ready();
+    expect(barButton("Width")).toHaveTextContent("4pt");
+    drag([200, 20], [300, 90]);
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "arrow", strokeWidth: 8 }));
+    expect(barButton("Width")).toHaveTextContent("4pt");
+    fireEvent.keyDown(window, { key: "]" });
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ strokeWidth: 12 }));
+    expect(barButton("Width")).toHaveTextContent("6pt");
+    fireEvent.keyDown(window, { key: "d", ctrlKey: true });
+    await waitFor(() => expect(last(saved)?.shapes[5]).toMatchObject({ points: [224, 44, 324, 114] }));
+
+    fireEvent.keyDown(window, { key: "n" });
+    clickAt(200, 150);
+    await waitFor(() => expect(last(saved)?.shapes[6]).toMatchObject({ type: "step", radius: 40 }));
+    fireEvent.keyDown(window, { key: "h" });
+    drag([200, 200], [300, 201]);
+    await waitFor(() => expect(last(saved)?.shapes[7]).toMatchObject({ type: "highlighter", strokeWidth: 36 }));
+    fireEvent.keyDown(window, { key: "[" });
+    await waitFor(() => expect(last(saved)?.shapes[7]).toMatchObject({ strokeWidth: 30 }));
+
+    select("t1");
+    expect(barButton("Text size")).toHaveTextContent("12pt");
+    fireEvent.keyDown(window, { key: "]" });
+    await waitFor(() => expect(last(saved)?.shapes[1]).toMatchObject({ fontSize: 32 }));
+  });
+
   it("changes the width with ⌥-scroll over the canvas instead of zooming", async () => {
     mockEditor();
     await ready();
     const zoom = screen.getByLabelText("Zoom").textContent;
     fireEvent.wheel(stage(), { deltaY: -100, altKey: true });
-    expect(barButton("Width")).toHaveTextContent("6px");
+    expect(barButton("Width")).toHaveTextContent("6pt");
     fireEvent.wheel(stage(), { deltaY: 100, altKey: true });
     fireEvent.wheel(stage(), { deltaY: 100, altKey: true });
-    expect(barButton("Width")).toHaveTextContent("3px");
+    expect(barButton("Width")).toHaveTextContent("3pt");
     expect(screen.getByLabelText("Zoom").textContent).toBe(zoom);
   });
 
@@ -2317,22 +2345,22 @@ describe("EditorWindow", () => {
     await ready();
     fireEvent.keyDown(window, { key: "]" });
     fireEvent.keyDown(window, { key: "]" });
-    expect(barButton("Width")).toHaveTextContent("8px");
+    expect(barButton("Width")).toHaveTextContent("8pt");
 
     fireEvent.keyDown(window, { key: "n" });
-    expect(barButton("Badge size")).toHaveTextContent("20px");
+    expect(barButton("Badge size")).toHaveTextContent("20pt");
     fireEvent.keyDown(window, { key: "]" });
-    expect(barButton("Badge size")).toHaveTextContent("24px");
+    expect(barButton("Badge size")).toHaveTextContent("24pt");
     Object.assign(pointerAt, { x: 200, y: 150 });
     fireEvent.mouseDown(stage());
     fireEvent.mouseUp(stage());
     await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "step", radius: 24 }));
 
     fireEvent.keyDown(window, { key: "t" });
-    expect(barButton("Text size")).toHaveTextContent("30px");
+    expect(barButton("Text size")).toHaveTextContent("30pt");
 
     select("t1");
-    expect(barButton("Text size")).toHaveTextContent("24px");
+    expect(barButton("Text size")).toHaveTextContent("24pt");
     fireEvent.keyDown(window, { key: "]" });
     await waitFor(() => expect(last(saved)?.shapes.find((shape) => shape.id === "t1")).toMatchObject({ fontSize: 30 }));
   });
@@ -2344,10 +2372,10 @@ describe("EditorWindow", () => {
     await ready();
     await waitFor(() => expect(toolButton("Rectangle")).toHaveAttribute("aria-pressed", "true"));
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("12px");
+    expect(barButton("Width")).toHaveTextContent("12pt");
     expect(barButton("Fill")).toHaveAttribute("aria-pressed", "true");
     fireEvent.keyDown(window, { key: "t" });
-    expect(barButton("Text size")).toHaveTextContent("48px");
+    expect(barButton("Text size")).toHaveTextContent("48pt");
     expect(within(screen.getByRole("group", { name: "Text style" })).getByRole("button", { name: "Pill" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.keyDown(window, { key: "b" });
     expect(barButton("Smooth")).toHaveAttribute("aria-pressed", "true");
@@ -2394,7 +2422,7 @@ describe("EditorWindow", () => {
     mockEditor(sidecar, [], { stored: new Error("no settings"), saved });
     await ready();
     expect(toolButton("Arrow")).toHaveAttribute("aria-pressed", "true");
-    expect(barButton("Width")).toHaveTextContent("4px");
+    expect(barButton("Width")).toHaveTextContent("4pt");
     fireEvent.keyDown(window, { key: "3" });
     expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
     await pass(PREFERENCES_DELAY_MS + 100);
@@ -3573,7 +3601,7 @@ describe("EditorWindow", () => {
       await ready();
       fireEvent.keyDown(window, { key: "k" });
       expect(toolButton("Callout")).toHaveAttribute("aria-pressed", "true");
-      expect(barButton("Text size")).toHaveTextContent("30px");
+      expect(barButton("Text size")).toHaveTextContent("30pt");
       expect(barButton("Text background")).toHaveAttribute("aria-pressed", "false");
       drag([60, 200], [150, 80]);
       expect(document.querySelector('[data-name="callout-preview"]')).toBeInTheDocument();
@@ -3652,7 +3680,7 @@ describe("EditorWindow", () => {
       await ready();
       select("c1");
       expect(anchors()).toEqual(["top-left", "top-right", "bottom-left", "bottom-right"]);
-      expect(barButton("Text size")).toHaveTextContent("24px");
+      expect(barButton("Text size")).toHaveTextContent("24pt");
       fireEvent.click(barButton("Text background"));
       expect(barButton("Text background")).toHaveAttribute("aria-pressed", "true");
       await waitFor(() => expect(callout(saved)).toMatchObject({ background: true }));
@@ -3938,7 +3966,7 @@ describe("stamps", () => {
     fireEvent.keyUp(window, { key: "g" });
     expect(toolButton("Stamp")).toHaveAttribute("aria-pressed", "true");
     expect(toolButton("Stamp")).toHaveAttribute("title", "Stamp (G)");
-    expect(barButton("Stamp size")).toHaveTextContent("48px");
+    expect(barButton("Stamp size")).toHaveTextContent("48pt");
     pickStamp("Star");
     expect(barButton("Choose stamp")).toHaveAttribute("title", "Stamp: Star");
     clickAt(200, 150);

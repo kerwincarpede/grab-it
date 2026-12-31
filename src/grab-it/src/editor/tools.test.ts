@@ -602,6 +602,8 @@ describe("style options", () => {
     expect(highlighterPreset({ strokeWidth: 16, band: 14 })).toBe(2);
     expect(highlighterPreset({ strokeWidth: 18, band: 14 })).toBe(4);
     expect(highlighterPreset({ strokeWidth: 26, band: 14 })).toBe(12);
+    expect(highlighterPreset({ strokeWidth: highlighterWidth(8, 2) }, 2)).toBe(4);
+    expect(highlighterPreset({ strokeWidth: 22, band: 14 }, 2)).toBe(4);
   });
 
   it("fades hex colours and picks readable text for a background", () => {

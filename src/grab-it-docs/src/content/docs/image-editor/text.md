@@ -20,7 +20,7 @@ To change text later, **double-click** it. Clearing all of it deletes it.
 | Option | What it does |
 | --- | --- |
 | Colour | The text's colour, or the pill's in the **Pill** style |
-| **Text size** | 12 to 96 pixels, 30 to start with; also `[` and `]` |
+| **Text size** | 12 to 96 [points](/grab-it/image-editor/styles/#width-and-size), 30 to start with; also `[` and `]` |
 | Text style | **Plain**, **Pill**, **Outline** or **Shadow**; see below |
 
 ## Text styles

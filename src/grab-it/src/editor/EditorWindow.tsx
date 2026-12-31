@@ -108,6 +108,9 @@ import {
   HIGHLIGHTER_COLOR,
   sameBackdrop,
   TOOLS,
+  sizeFor,
+  toPixels,
+  toPoints,
   widthFor,
   widthKind,
   type Annotations,
@@ -319,21 +322,21 @@ const FOLLOWED = new Set<Shape["type"]>(["magnify", "callout", "spotlight"]);
 
 const ROTATION_SNAPS = Array.from({ length: 24 }, (_, i) => i * 15);
 
-function shapeWidth(shape: Shape, fallback: number): number {
+function shapePoints(shape: Shape, fallback: number, scale: number): number {
   switch (shape.type) {
     case "text":
     case "callout":
-      return shape.fontSize;
+      return toPoints(shape.fontSize, scale);
     case "step":
-      return shape.radius;
+      return toPoints(shape.radius, scale);
     case "stamp":
-      return shape.size;
+      return toPoints(shape.size, scale);
     case "blur":
-      return shape.pixelSize;
+      return toPoints(shape.pixelSize, scale);
     case "highlighter":
-      return highlighterPreset(shape);
+      return highlighterPreset(shape, scale);
     default:
-      return "strokeWidth" in shape ? shape.strokeWidth : fallback;
+      return "strokeWidth" in shape ? toPoints(shape.strokeWidth, scale) : fallback;
   }
 }
 
@@ -696,15 +699,18 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     [previewDoc, endNudges],
   );
 
+  const captureScale = info?.scaleFactor && info.scaleFactor > 0 ? info.scaleFactor : fallbackScale();
+  const drawnSize = useCallback((of: Tool) => sizeFor(widths, of, captureScale), [widths, captureScale]);
   const drawStyle = (drawWith: Tool): Style => ({
     ...style,
     color: drawWith === "highlighter" ? (highlighterColor ?? HIGHLIGHTER_COLOR) : style.color,
-    strokeWidth: widthFor(widths, drawWith),
+    strokeWidth: drawnSize(drawWith),
+    captureScale,
     arrowStyle: nextArrowStyle,
-    fontSize: widthFor(widths, "text"),
-    stepRadius: widthFor(widths, "step"),
-    stampSize: widthFor(widths, "stamp"),
-    blurStrength: Math.max(widthFor(widths, "blur"), Math.round(DEFAULT_PIXEL_SIZE * captureScale)),
+    fontSize: drawnSize("text"),
+    stepRadius: drawnSize("step"),
+    stampSize: drawnSize("stamp"),
+    blurStrength: Math.round(Math.max(widthFor(widths, "blur"), DEFAULT_PIXEL_SIZE) * captureScale),
   });
 
   const imageSize = useMemo(() => (image ? { width: image.width, height: image.height } : null), [image]);
@@ -744,7 +750,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     return grown ? withCaptureBorders(lines, shownSize) : lines;
   }, [captureEdges, imageSize, shownSize, grown, rotation, flipX, flipY]);
   const backdrop = doc.backdrop ?? null;
-  const captureScale = info?.scaleFactor && info.scaleFactor > 0 ? info.scaleFactor : fallbackScale();
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
   const balance = backdrop?.balance === true;
   const borders = useMemo(() => {
@@ -921,7 +926,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     if (textDraft.keycap) {
       if (label) {
-        const keycap = placeStamp({ name: KEYCAP.name, label }, textDraft.keycap, { color: style.color, stampSize: widthFor(widths, "stamp") });
+        const keycap = placeStamp({ name: KEYCAP.name, label }, textDraft.keycap, { color: style.color, stampSize: drawnSize("stamp") });
         commit(addShape(doc, keycap));
         setSelectedId(keycap.id);
       }
@@ -942,7 +947,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       Object.assign(edited, lines);
       commit(value ? replaceShape(doc, edited) : deleteShape(doc, existing.id));
     } else if (value && textDraft.tail) {
-      const fontSize = widthFor(widths, "callout");
+      const fontSize = drawnSize("callout");
       const at = corner(fontSize);
       const callout: CalloutShape = {
         id: newId(),
@@ -959,7 +964,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       commit(addShape(doc, callout));
       setSelectedId(callout.id);
     } else if (value) {
-      const at = corner(widthFor(widths, "text"));
+      const at = corner(drawnSize("text"));
       const text: TextShape = {
         id: newId(),
         type: "text",
@@ -967,7 +972,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         x: at.x,
         y: at.y,
         text: value,
-        fontSize: widthFor(widths, "text"),
+        fontSize: drawnSize("text"),
         ...lines,
         ...textLookFields(textLook(style)),
       };
@@ -975,7 +980,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       setSelectedId(text.id);
     }
     setTextDraft(null);
-  }, [textDraft, doc, commit, style, widths, imageSize, orientation, setSelectedId]);
+  }, [textDraft, doc, commit, style, drawnSize, imageSize, orientation, setSelectedId]);
 
   const suppressDrag = (node: Konva.Node) => {
     suppressedDrag.current = { node, draggable: node.draggable() };
@@ -1087,7 +1092,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     if (calloutDrag) {
       const end = shownPointer() ?? calloutDrag.end;
       const clicked = Math.hypot(end.x - calloutDrag.start.x, end.y - calloutDrag.start.y) * currentView.scale < CALLOUT_CLICK_PX;
-      const offset = defaultTailOffset(widthFor(widths, "callout"));
+      const offset = defaultTailOffset(drawnSize("callout"));
       const shownTip = { x: end.x + offset.x, y: end.y + offset.y };
       const tail = clicked ? (imageSize ? toCapture(shownTip, imageSize, orientation) : shownTip) : calloutDrag.tip;
       setTextDraft({ at: end, value: "", tail });
@@ -1103,7 +1108,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       if (finished?.type === "highlighter") {
         const band = image ? imageTextBand(image, finished.points, bandReach(finished.strokeWidth)) : null;
         shape = band
-          ? fitToBand(finished, band, widthFor(widths, "highlighter"))
+          ? fitToBand(finished, band, drawnSize("highlighter"))
           : { ...finished, points: straightenPath(finished.points, finished.strokeWidth) };
       }
       if (finished?.type === "blur" && image) {
@@ -1383,15 +1388,16 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const colourless = COLOURLESS.has(optionsFor) || (optionsFor === "stamp" && !takesColor(pickedStamp({ stamp: shownStamp }).name));
   const shownBlur = lead?.type === "blur" ? blurMode(lead) : (style.blurMode ?? "pixelate");
   const width = optionsFor === "blur" && shownBlur === "solid" ? null : widthKind(optionsFor);
-  const shownWidth = Math.round(lead ? shapeWidth(lead, widthFor(widths, optionsFor)) : widthFor(widths, optionsFor));
+  const shownWidth = lead ? shapePoints(lead, widthFor(widths, optionsFor), captureScale) : Math.round(widthFor(widths, optionsFor));
 
   const changeWidth = useCallback(
     (next: number) => {
       if (!width) return;
       if (!editingHighlight) setWidths((now) => ({ ...now, [optionsFor]: next }));
-      restyleSelected({ [WIDTH_FIELDS[width.preview]]: next });
+      const drawn = toPixels(next, captureScale);
+      restyleSelected({ [WIDTH_FIELDS[width.preview]]: width.preview === "strength" ? Math.round(drawn) : drawn, captureScale });
     },
-    [width, editingHighlight, optionsFor, restyleSelected],
+    [width, editingHighlight, optionsFor, restyleSelected, captureScale],
   );
 
   const stepWidth = useCallback(
@@ -1473,11 +1479,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   };
 
   const duplicateSelected = useCallback(() => {
-    const copies = duplicateShapes(doc, pickedIds, toCaptureDelta({ x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET }, orientation));
+    const copies = duplicateShapes(doc, pickedIds, toCaptureDelta({ x: DUPLICATE_OFFSET * captureScale, y: DUPLICATE_OFFSET * captureScale }, orientation));
     if (copies.ids.length === 0) return;
     commit(copies.doc);
     setPicked(copies.ids);
-  }, [pickedIds, doc, commit, orientation]);
+  }, [pickedIds, doc, commit, orientation, captureScale]);
 
   const forward = useMemo(() => reorderShapes(doc, pickedIds, 1), [doc, pickedIds]);
   const backward = useMemo(() => reorderShapes(doc, pickedIds, -1), [doc, pickedIds]);
@@ -2092,9 +2098,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       return { kind: "callout", color: editing.color, fontSize: editing.fontSize, look: editing.background ? "pill" : "plain" };
     }
     if (editing?.type === "stamp") return { kind: "keycap", color: editing.color ?? style.color, fontSize: editing.size * KEYCAP_FONT, look: "plain" };
-    if (textDraft.keycap) return { kind: "keycap", color: style.color, fontSize: widthFor(widths, "stamp") * KEYCAP_FONT, look: "plain" };
-    if (textDraft.tail) return { kind: "callout", color: style.color, fontSize: widthFor(widths, "callout"), look: style.background ? "pill" : "plain" };
-    return { kind: "text", color: style.color, fontSize: widthFor(widths, "text"), look: textLook(style) };
+    if (textDraft.keycap) return { kind: "keycap", color: style.color, fontSize: drawnSize("stamp") * KEYCAP_FONT, look: "plain" };
+    if (textDraft.tail) return { kind: "callout", color: style.color, fontSize: drawnSize("callout"), look: style.background ? "pill" : "plain" };
+    return { kind: "text", color: style.color, fontSize: drawnSize("text"), look: textLook(style) };
   })();
 
   useEffect(() => {

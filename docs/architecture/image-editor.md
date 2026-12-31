@@ -97,7 +97,9 @@ Solid is a field of its own, not a third `mode`, because an older build drops a 
 
 The Konva group named `oriented` applies the turn and mirror (`groupTransform`), so its children use capture pixels. Text, badges and stamps undo it about their own centres (`uprightTransform`) and always read upright. `textCorner` and `shownTextCorner` convert between the stored corner of a text and the one on show.
 
-Sizes "in points" use the capture's `scaleFactor` from `meta.json`. Captures too old to have one use the window's `devicePixelRatio` (`fallbackScale`). The zoom label's 100% is the size the capture had on screen, not one image pixel per CSS pixel.
+Sizes are picked in points and stored in capture pixels, multiplied once by the capture's scale (`sizeFor`, `toPixels`). A shape's saved size is therefore never read against a scale, so older sidecars and builds draw it the same, and the remembered sizes mean what they meant on a 1x capture. The widths, text, badge, stamp and callout sizes, blur strength, the fixed part of a highlighter's thickness and the offset of a duplicate all follow the scale. The teeth of a zigzag or torn cut do not, since saved shapes depend on where they fall.
+
+That scale is the capture's `scaleFactor` from `meta.json`. Captures too old to have one use the window's `devicePixelRatio` (`fallbackScale`). The zoom label's 100% is the size the capture had on screen, not one image pixel per CSS pixel.
 
 ### The canvas
 

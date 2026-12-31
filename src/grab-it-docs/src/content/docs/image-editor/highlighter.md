@@ -17,4 +17,4 @@ Drag along a line of text, roughly level, and the highlight snaps to it when you
 
 Drag roughly level where there is no text and the highlight still straightens into a level bar. Drag at a steeper angle or along a curve and you keep the shape you drew, smoothed like a [Freehand](/grab-it/image-editor/freehand/) line.
 
-A highlight that is not fitted to text is drawn wider than the width you pick (`3 × width + 6` pixels: 9 px at **Width** 1, 18 px at the default **Width** 4, up to 78 px at **Width** 24), so every step visibly changes its thickness. Change it with **Width**, `[` and `]`, or `Alt/⌥ + scroll`.
+A highlight that is not fitted to text is drawn wider than the width you pick (`3 × width + 6` points: 9 at **Width** 1, 18 at the default **Width** 4, up to 78 at **Width** 24), so every step visibly changes its thickness. Change it with **Width**, `[` and `]`, or `Alt/⌥ + scroll`.
