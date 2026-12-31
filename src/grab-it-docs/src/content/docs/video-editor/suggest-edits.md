@@ -33,11 +33,11 @@ While the panel is open, each proposed cut is hatched on **Video 1** over the st
 
 ## Choose, preview and apply
 
-The panel beside the preview lists the proposed cuts in the order they play, each with its reason, its time on the timeline and how long it is. Every cut starts chosen; untick the ones to keep.
+The panel beside the preview lists the proposed cuts in the order they play, each on one line with its time on the timeline and how long it is. Hover over one for its reason. Every cut starts chosen; untick the ones to keep.
 
 - **Preview** on a row plays that one cut on its own, from two seconds before it to two seconds after, with the pause skipped, then stops. It works whether the cut is ticked or not, and **Stop** on the row ends it early.
 - **Preview** under the list plays the sequence as it would be with the chosen cuts, starting just before the first one. Press **Play** to hear it. **Stop preview**, closing the panel, `Esc` or **Undo** puts the timeline back as it was and stops playback. Other edits and **Export** wait until the preview ends, so nothing you haven't applied is ever saved.
-- **Apply** removes the chosen cuts together, closing each gap. The timeline then shows the recording as [clips](/grab-it/video-editor/join-recordings/), and **Undo** brings it all back in one step. Each cut removes the linked sound on **Audio 1** too, and moves later sound up with the picture. A cut that would go through sound you [unlinked](/grab-it/video-editor/tracks/) is skipped, and the panel says how many were.
+- **Apply** says how many cuts it will make and how much time they take out. It removes them together, closing each gap. The timeline then shows the recording as [clips](/grab-it/video-editor/join-recordings/), and **Undo** brings it all back in one step. Each cut removes the linked sound on **Audio 1** too, and moves later sound up with the picture. A cut that would go through sound you [unlinked](/grab-it/video-editor/tracks/) or change a locked track is marked **Skipped** and isn't counted.
 
 ## Original and Cleaned
 

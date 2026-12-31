@@ -27,7 +27,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | `edits.ts` | Reading and writing the edits sidecar |
 | `clips.ts` | The sequence of clips and gaps, and conversion between sequence and recording time |
 | `tracks.ts` | Tracks, links, ripple edits, snapping and the flattened picture |
-| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts`, `volume.ts`, `film.ts`, `ruler.ts`, `clipDrag.ts`, `openOrder.ts` | The logic of each feature, without React |
+| `zooms.ts`, `captions.ts`, `suggestions.ts`, `waveform.ts`, `timelineZoom.ts`, `layout.ts`, `volume.ts`, `film.ts`, `ruler.ts`, `clipDrag.ts`, `openOrder.ts`, `soundStep.ts` | The logic of each feature, without React |
 | `Timeline.tsx` | The scroller, the ruler, the playhead and the timeline's zoom |
 | `TimelineRow.tsx`, `TrackRows.tsx`, `TrackRow.tsx`, `TrackHead.tsx`, `ClipTrack.tsx`, `TrimStrip.tsx`, `ZoomTrack.tsx`, `CaptionTrack.tsx`, `WaveformLanes.tsx` | The rows the timeline scrolls, each a name on the left and a lane |
 | `SidePanel.tsx`, `SuggestEditsPanel.tsx`, `RecordingPicker.tsx` | The panels docked beside the preview |
@@ -44,18 +44,21 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 - `recording_export`, `recording_audition`, `recording_waveform` and `recording_filmstrip` carry raw bytes, so they are byte commands typed by hand in `api.ts`. The rest are in the generated bindings.
 - `recording_choices` lists only recordings that `allowed_video` accepts for that window, so everything in the picker can be joined.
 - The window opens at the size and maximised state it was last closed with (`video-editor-window.json` in the app data folder), held to the screen's work area. An unreadable file gives the first size.
+- The window opens dark twice over: `show_recording_editor` sets its background colour for the time before the page, and `index.html` sets the page's before its styles load. Without the second the page paints white first.
+- `app/Tips.tsx` draws the editor's tooltips from ordinary `title` attributes, because the browser's own cannot be kept inside the window or off an open menu. While the pointer is on an element, its title and its ancestors' are taken off so that the browser shows nothing, and are put back when it leaves. Write a title as a short name, with `tip()` adding the key.
 
 ### Playing the recording
 
 - The page plays from `grab-it-video://localhost/<encoded path>` (`http://grab-it-video.localhost/…` on Windows). `serve_video` caps open-ended ranges, and requests without a range, at 4 MB (`MAX_CHUNK`), so a long recording is never read into memory whole.
 - WebKitGTK's player does not load an app's own scheme, so on Linux `videoSrc` gives the page a `file://` URL and GStreamer reads the recording straight from disk. Nothing is copied and nothing listens on the network.
-  - WebKit shows `file://` media only to a page of a local scheme. `recording_player::plays_files` marks the app's scheme as local for every window, and turns on `allow-file-access-from-file-urls`, without which a local page is no longer the same origin as itself. Scripts still cannot read a file this way: `fetch`, `XMLHttpRequest` and reading a canvas back are all refused.
+  - WebKit shows `file://` media only to a page of a local scheme. `recording_player::plays_files` marks the app's scheme as local, and turns on `allow-file-access-from-file-urls`, without which a local page is no longer the same origin as itself. It does so for `recording-*` windows only. WebKit keeps local schemes for each web context, not for each window, so `in_own_context` gives these windows a context of their own (`recording-editor` in the app's cache folder). The other windows are refused any `file://` URL. The context costs one more network process, about 11 MB. Scripts still cannot read a file this way: `fetch`, `XMLHttpRequest` and reading a canvas back are all refused.
   - The page only ever has paths that Rust has already checked (`recording_info`, `recording_source`, `recording_pick_source`). Never build one from anything else.
   - Do not go back to `blob:` URLs. WebKitGTK 2.52 plays a blob through GStreamer's `queue2` with a 2 MB ring buffer. The buffer overwrites bytes that the demuxer has yet to read whenever it has once read further ahead, so most recordings over 2 MB fail to open or play damaged.
 - On macOS `lib.rs` replies on the main thread. WebKit raises an exception that quits the app when a reply made on another thread reaches a request the player has cancelled, which it often does on play and seek.
 - The preview keeps one `RecordingVideo` for each recording and leaves it mounted, paused and hidden while another is on show. WebKitGTK does not reliably show a recording again in a new element or from a new URL. For the same reason the players are rendered in sorted order, because moving a playing element in the DOM can reset its pipeline.
 - A waiting player is transparent (`opacity: 0`), never `visibility: hidden` or `display: none`. WebKitGTK parks a player that is muted and out of sight, and does not wake it if it is unmuted before it is shown again, so the recording would come back black and never play. A waiting player rests on the first frame of its next clip (`nextStart`), so a join shows no stale frame.
 - The play loop reads the clip under the playhead from `playRef`, which a layout effect keeps in step with the page. In an ordinary effect a frame can run between the switch of players and the update, pair the old clip with the new player, and throw the playhead back.
+- GStreamer can say a recording can play (`canplay`) while its size is still 0×0, and send the size a few milliseconds later in a `resize` event. `RecordingVideo` waits `SIZE_WAIT_MS` for the size before it calls the recording unplayable, and a size that comes later still takes the notice away.
 - The players open one at a time, the one on show first and the separate sound last (`openOrder.ts`). Several GStreamer pipelines starting together can deadlock WebKitGTK's page.
 - On Linux the player also needs GStreamer's H.264 parser and its H.264 and AAC decoders, which some distributions do not install. The packages recommend them ([releases](../releases.md#linux-packages)). When a recording cannot be played, or plays without a picture, `recording_probe` asks ffmpeg for its length and size. If ffmpeg can read it, editing and Export go on without a preview, and the notice gives the command that installs the decoders (`player_packages`). If not, the recording counts as missing.
 
@@ -121,6 +124,7 @@ Rules for changing it:
 - A sequence always keeps at least one clip that plays a recording, and trims and splits leave at least 500 ms (`MIN_CLIP_MS`), or all of a shorter recording.
 - The opened recording sets the output size, the video box and the frame rate, whatever the order of clips. Other recordings are fitted inside that box with black bars (`fitInside`).
 - Every edit is one undo entry and one save, made through `commitEdits`. Drags work on drafts and commit when the pointer is let go.
+- Undo and redo keep the playhead on the same moment of the same recording (`keepPlace`), or at the same time when no clip plays that moment any more. A split gives clips new ids, so the clip's id alone is not enough.
 - Closing the window blurs the focused field and settles the Backdrop panel, which commits their drafts, then waits for the save. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
 
 ### Tracks and links
@@ -143,10 +147,10 @@ Rules for changing it:
 ## Preview playback
 
 - The preview plays the MP4 as recorded. **Remove background noise** changes only the export.
-- A `requestAnimationFrame` loop moves the playhead. At a cut it seeks the next clip's player and carries on. Over a gap the players pause and the playhead runs on `performance.now`.
+- A `requestAnimationFrame` loop moves the playhead. It redraws the editor at most once in 12 ms (`TICK_MS`), because a fast screen, or WebKitGTK without vertical sync, calls it several hundred times a second. Cuts and ends are still checked on every call. At a cut it seeks the next clip's player and carries on. Over a gap the players pause and the playhead runs on `performance.now`.
 - Every seek goes through `Seeker`. It keeps one seek running and remembers only the latest place asked for, because seeks that overlap while the playhead is dragged may leave WebKitGTK showing another moment. `timeOf` gives that place until the player arrives, so the playhead does not jump back. A paused player that stops more than 0.1 s short is asked again, at most twice, and a seek still running after a second no longer holds up the next.
 - `pendingRef` holds a seek for a recording that has not loaded, including whether to play afterwards. Pausing must clear its `play` flag, or playback starts by itself once the file loads. `throughGapRef` and `handingOn` stop the `pause` events caused by a gap or a cut from being read as the user pausing.
-- When the sound differs from the default arrangement (`needsTracks`), the videos are muted and `TrackAudio` plays each audio clip in its own element. It nudges the playback rate for a drift under 0.15 s and seeks beyond that.
+- When the sound differs from the default arrangement (`needsTracks`), the videos are muted and `TrackAudio` plays each audio clip in its own element. `soundStep.ts` corrects its drift. Past 30 ms it plays 3% faster or slower until the sound is within 10 ms, changing the rate at most four times a second. Past 0.15 s it seeks, then leaves the seek a second to take hold unless the playhead jumped. Rate changes and seeks cost WebKitGTK a lot of CPU, and sound that cannot be decoded never catches up: correcting that on every frame took more than half a core.
 - A clip's level is its own volume times its track's (`gainOf`), linear and at most 1. The preview sets it on the clip's `<audio>` element and the export passes it to ffmpeg as `gain`, so both sound the same. Louder than recorded is not offered, because an `<audio>` element cannot play it.
 - `TrackAudio` opens a clip's sound five seconds before the playhead reaches it, then keeps it. A long sequence would otherwise start a player for every clip as the editor opens.
 
@@ -207,7 +211,7 @@ The page sends an `ExportPlan` as URI-encoded JSON in the `x-recording-export` h
 
 Frames are read, drawn and written at the same time. `read_frames` and `FrameWriter` each have a thread and pass a few reused buffers along, so ffmpeg never waits for the drawing. One frame is drawn at a time, its rows shared among a pool of at most half the computer's cores and never more than six (`crew_size`), so the computer stays usable. The writing thread also converts each frame to the encoder's pixel format, while the next one is drawn. `benches/export.rs` times the drawing and four whole exports.
 
-**GIF.** A GIF has at most 1280 px on the longer side, 10 frames a second and 60 seconds (`MAX_GIF_MS`, also in `exportChoices.ts`), like a GIF recording, and the same `GifWriter` makes it ([recording](recording.md#gif)). `GifWriter::for_video` also leaves out changes too small to see (`VIDEO_NOISE`), because a still part of an H.264 recording is never quite still. Each pixel is compared with the colour it was last drawn from, so a slow fade still shows. The GIF is written under the same temporary `.exporting.mp4` name, so the usual clean-up covers it.
+**GIF.** A GIF has at most 1280 or 640 px on the longer side (`GIF_SIDES`), 10 frames a second and 60 seconds (`MAX_GIF_MS`, also in `exportChoices.ts`), like a GIF recording, and the same `GifWriter` makes it ([recording](recording.md#gif)). `GifWriter::for_video` also leaves out changes too small to see (`VIDEO_NOISE`), because a still part of an H.264 recording is never quite still. Each pixel is compared with the colour it was last drawn from, so a slow fade still shows. A zoom or a cut would leave faint pieces of the picture before it this way. When more than a quarter of the picture changes (`MOVING_PART`), the frame is drawn whole. Smaller changes then count too (`FINE_NOISE`) until under a hundredth changes, and that frame is drawn whole as well. A GIF recording uses `GifWriter::new`, which has none of this. The GIF is written under the same temporary `.exporting.mp4` name, so the usual clean-up covers it.
 
 **Progress.** `recording-export-progress` names its stage: `frames`, then `sound` for an MP4 that has any. It is sent when the percentage changes and at least every half second. `exportShare` turns the stages into one bar, and `timeLeftMs` estimates from the pace since the first frame, once it has two seconds to go on.
 
@@ -239,6 +243,8 @@ Points to preserve:
 - A proposal carries the id of the clip it was made on (`clipId`), so a duplicated clip is cut where it was proposed. Proposals are made only on stretches the saved sequence still plays.
 - While a preview of the cuts is on, `commitEdits` refuses every edit and Export is off, so an unapproved cut is never saved. **Apply** is one undo entry. Leave a preview through `endSuggestPreview`, which also stops playback, so the sequence without the cuts never starts playing by itself.
 - Answers can come back late. The panel numbers its listen and audition requests and drops any that the threshold or the chosen cut has moved on from.
+- `applyTimelineCuts` says which cuts it skipped and why. The panel marks them, and **Apply** counts and times only the others.
+- The side panel's body is a size container. Under 250 px high, the list and **Apply** come first and the sliders scroll.
 - Auditions are at most 30 seconds. **Cleaned** is refused when the microphone is not kept apart.
 
 ## Transcription

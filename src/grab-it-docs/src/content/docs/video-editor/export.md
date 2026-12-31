@@ -12,7 +12,7 @@ Click **Export** at the right of the top bar to render your trim, backdrop and z
 Click the arrow beside **Export** to choose something else:
 
 - **MP4** at up to 1280 or 720 pixels on the longer side, for a smaller file. Sizes your recording doesn't reach aren't listed.
-- **GIF**, up to 1280 pixels on the longer side and ten frames a second. A GIF has no sound, and the video must be 60 seconds or shorter.
+- **GIF** at up to 1280 or 640 pixels on the longer side, ten frames a second. The smaller one suits a chat or an issue. A GIF has no sound, and the video must be 60 seconds or shorter.
 
 **Export** itself always saves the MP4 at full size, up to 1920 pixels on the longer side.
 

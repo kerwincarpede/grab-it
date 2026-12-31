@@ -21,7 +21,7 @@ The preview says **Loading recording…** until the recording is ready to play. 
 
 ## What's where
 
-- **Top bar**: **Undo** and **Redo**; **Recording**, **Track**, **Split** and **Zoom**, which add to the timeline or cut it; **Suggest edits**, **Captions**, **Backdrop** and **Remove background noise**; and **Export** on the right. In a narrow window the buttons show only their icons: hover over one for its name.
+- **Top bar**: **Undo** and **Redo**; **Recording**, **Track**, **Split** and **Zoom**, which add to the timeline or cut it; **Suggest edits**, **Captions**, **Backdrop** and **Remove background noise**; and **Export** on the right. In a narrow window the buttons show only their icons. Hover over one for its name and its key.
 - **Middle**: the preview, showing the recording on its backdrop with its zooms, as the export will look. **Recording**, **Suggest edits**, **Captions** and **Backdrop** each open a panel beside it, one at a time. Click the button again, click the cross or press `Esc` to close it.
 - **Under the preview**: play and pause, the time, the controls for whatever you've selected (a clip, a zoom, a caption or a sound track), and the timeline's zoom.
 - **Bottom**: the [timeline](/grab-it/video-editor/timeline-and-trim/), with a time ruler and a named row for each track, the zooms, the captions and the [sound](/grab-it/video-editor/tracks/).
@@ -35,7 +35,7 @@ The editor opens at the size you last closed it.
 
 ## Undo and redo
 
-Every trim, clip, backdrop and zoom change is one step you can undo. Click **Undo** or **Redo** in the top bar, or press `Ctrl Z` (`⌘ Z` on macOS) to undo and `Ctrl Shift Z` or `Ctrl Y` (`⌘ ⇧ Z` or `⌘ Y` on macOS) to redo. Dragging a handle, a zoom or a slider is one step, made when you let go.
+Every trim, clip, backdrop and zoom change is one step you can undo. Click **Undo** or **Redo** in the top bar, or press `Ctrl Z` (`⌘ Z` on macOS) to undo and `Ctrl Shift Z` or `Ctrl Y` (`⌘ ⇧ Z` or `⌘ Y` on macOS) to redo. Dragging a handle, a zoom or a slider is one step, made when you let go. The playhead stays on the moment you were at.
 
 Each undo and redo is saved straight away, like any other edit. The steps last while the editor is open: when you open the recording again, it starts from the edits as they were saved, with nothing to undo.
 

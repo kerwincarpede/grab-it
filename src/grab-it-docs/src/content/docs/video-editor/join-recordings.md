@@ -11,7 +11,7 @@ The video editor can join several recordings into one video. Add recordings afte
 
 1. Move the playhead into the clip the new recording should follow.
 2. Click **Recording** in the top bar.
-3. Click a recording in the list, which shows the ones in your Library with the newest first, or click **Choose a file…** to pick an MP4 in the recordings folder or one of its month folders.
+3. Click a recording in the list, which shows the ones in your Library by name, length and date with the newest first, or click **Choose a file…** to pick an MP4 in the recordings folder or one of its month folders.
 
 The recording joins right after the clip under the playhead, whole. You can join MP4s from any month or from directly inside `recordings` as long as they share the same save folder.
 
@@ -20,7 +20,7 @@ The recording joins right after the clip under the playhead, whole. You can join
 Once there's more than one clip, the timeline shows the clips end to end, each as long as the part you keep and labelled with that part's time. Once they come from more than one recording, each is named after its own. Click a clip to select it.
 
 - **Trim a clip**: drag its left or right edge. You can only trim within that recording, and you can drag an edge back out to restore what you cut. Each clip is at least half a second long.
-- **Reorder**: drag a clip to a new place, or select it and press `Alt + ←` or `Alt + →` (`⌥ ←` or `⌥ →` on macOS).
+- **Reorder**: drag a clip to a new place, where a line shows it will land, or select it and press `Alt + ←` or `Alt + →` (`⌥ ←` or `⌥ →` on macOS).
 - **Remove a clip**: select it and press `Delete` or `Backspace`. The last clip can't be removed.
 
 Every change is one step you can [undo](/grab-it/video-editor/#undo-and-redo).
