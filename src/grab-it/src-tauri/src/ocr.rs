@@ -623,7 +623,15 @@ impl TextOcr {
         let mut loaded = self.lock();
         let engine = match loaded.as_ref() {
             Some(loaded) => Arc::clone(&loaded.engine),
-            None => Arc::new(Ocr::load(&self.models)?),
+            None => {
+                let started = Instant::now();
+                let engine = Arc::new(Ocr::load(&self.models)?);
+                crate::overlay::trace(format_args!(
+                    "text engine loaded in {:?}",
+                    started.elapsed()
+                ));
+                engine
+            }
         };
         *loaded = Some(Loaded {
             engine: Arc::clone(&engine),

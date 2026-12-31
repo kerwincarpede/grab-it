@@ -3,6 +3,12 @@
   background: #101113;
 }
 
+:root.quick-clear,
+:root.quick-clear body {
+  color-scheme: light;
+  background: transparent;
+}
+
 .quick {
   --q-bg: #101113;
   --q-surface: #17181b;
@@ -81,7 +87,7 @@
   height: 13px;
 }
 
-.quick .quick-copy-text:hover:not(:disabled) {
+.quick[data-hovered] .quick-copy-text:hover:not(:disabled) {
   background: var(--q-fill-hover);
   border-color: var(--q-border-strong);
 }
@@ -102,7 +108,7 @@
   cursor: pointer;
 }
 
-.quick .quick-preview:hover:not(:disabled) {
+.quick[data-hovered] .quick-preview:hover:not(:disabled) {
   background: var(--q-surface);
   border-color: var(--q-border-strong);
 }
@@ -156,12 +162,13 @@
   border-radius: 7px;
 }
 
-.quick .quick-close:hover:not(:disabled) {
+.quick[data-hovered] .quick-close:hover:not(:disabled) {
   color: var(--q-text);
   background: var(--q-surface);
   border-color: var(--q-border-strong);
 }
 
+.quick:not([data-hovered]) .quick-head .quick-close,
 .quick .quick-head .quick-close:not(:hover) {
   background: transparent;
   border-color: transparent;
@@ -198,17 +205,17 @@
   stroke-width: 1.5;
 }
 
-.quick-preview:hover .quick-play {
+.quick[data-hovered] .quick-preview:hover .quick-play {
   background: var(--q-accent);
   border-color: transparent;
   transform: translate(-50%, -50%) scale(1.06);
 }
 
-.quick-note {
+.quick .quick-note {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 6px 8px 0;
+  margin: 4px 10px 0;
   color: var(--q-warning);
   font-size: 11.5px;
 }
@@ -220,9 +227,10 @@
 }
 
 .quick-note span {
+  display: -webkit-box;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .quick-actions {
@@ -253,16 +261,16 @@
   flex: 0 0 32px;
 }
 
-.quick-actions button:hover:not(:disabled) {
+.quick[data-hovered] .quick-actions button:hover:not(:disabled) {
   background: var(--q-fill-hover);
 }
 
-.quick-actions button.danger:hover:not(:disabled) {
+.quick[data-hovered] .quick-actions button.danger:hover:not(:disabled) {
   color: var(--q-danger);
   background: var(--q-danger-soft);
 }
 
-.quick-actions button.danger:hover:not(:disabled) svg {
+.quick[data-hovered] .quick-actions button.danger:hover:not(:disabled) svg {
   color: inherit;
 }
 
@@ -319,7 +327,7 @@
   border-radius: 7px;
 }
 
-.quick .quick-undo:hover:not(:disabled) {
+.quick[data-hovered] .quick-undo:hover:not(:disabled) {
   background: rgb(255 255 255 / 14%);
 }
 
@@ -452,17 +460,17 @@
   border-radius: 7px;
 }
 
-.quick-inline-actions button:hover:not(:disabled) {
+.quick[data-hovered] .quick-inline-actions button:hover:not(:disabled) {
   background: var(--q-fill-hover);
   border-color: var(--q-border-strong);
 }
 
-.quick-inline-actions button.danger:hover:not(:disabled) {
+.quick[data-hovered] .quick-inline-actions button.danger:hover:not(:disabled) {
   color: var(--q-danger);
   background: var(--q-danger-soft);
 }
 
-.quick-inline-actions button.danger:hover:not(:disabled) svg {
+.quick[data-hovered] .quick-inline-actions button.danger:hover:not(:disabled) svg {
   color: inherit;
 }
 

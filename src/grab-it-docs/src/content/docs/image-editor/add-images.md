@@ -20,11 +20,11 @@ An added image is selected, moved and deleted like anything you've drawn (see [S
 - **Drag a corner** to resize it. It keeps its shape; hold `Shift` to stretch it.
 - **Duplicate it** with `Ctrl/⌘ + D`, and delete it with `Delete` or the trash button.
 
-Images and annotations are drawn in the order you added them, the newest on top. To change that, select one and click **Bring forward** or **Send backward** under **More** (**⋯**) in the top bar, or press `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [`. This works for any annotation, not only images. Added images always sit above the screenshot itself.
+Images and annotations are drawn in the order you added them, the newest on top. To change that, select one and click **Bring forward** or **Send backward** under **More** (**⋯**) in the top bar, or press `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [`. To go all the way, click **Bring to front** or **Send to back**, or hold `Shift` with the same keys. This works for any annotation, not only images. Added images always sit above the screenshot itself.
 
 ## The canvas grows to fit
 
-Move an image past the edge of the screenshot and the canvas grows to take it in. It always fits the screenshot and every image, and shrinks again as you move them back. The status bar shows the canvas's size; hover over it to see the screenshot's own. Copy and export put out the whole canvas, unless you [crop](/grab-it/image-editor/crop/) it.
+Move an image past the edge of the screenshot and the canvas grows to take it in. It always fits the screenshot and every image, and shrinks again as you move them back. Annotations grow it only with [Fit canvas](/grab-it/image-editor/rotate-flip-resize/#fit-canvas) on. The status bar shows the canvas's size; hover over it to see the screenshot's own. Copy and export put out the whole canvas, unless you [crop](/grab-it/image-editor/crop/) it.
 
 The rest of the editor works on the whole canvas too:
 

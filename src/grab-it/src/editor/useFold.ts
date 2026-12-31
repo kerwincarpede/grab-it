@@ -1,25 +1,25 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FOLDS, nextFold } from "./barLayout";
 
+const watchWidth = (changed: () => void) => {
+  window.addEventListener("resize", changed);
+  return () => window.removeEventListener("resize", changed);
+};
+const windowWidth = () => window.innerWidth;
+
 export function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth);
-  useLayoutEffect(() => {
-    const measure = () => setWidth(window.innerWidth);
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-  return width;
+  return useSyncExternalStore(watchWidth, windowWidth);
 }
 
 export function useFold(key: string) {
   const slot = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [fitted, setFitted] = useState<{ key: string; fold: number }>({ key, fold: FOLDS.none });
-  const fold = fitted.key === key ? fitted.fold : FOLDS.none;
+  const [fitted, setFitted] = useState<{ key: string; fold: number }>({ key, fold: 0 });
+  const fold = fitted.key === key ? fitted.fold : 0;
   useLayoutEffect(() => {
     if (!slot.current || !content.current) return;
     const next = nextFold(fold, content.current.offsetWidth, slot.current.clientWidth);
     if (next !== fold) setFitted({ key, fold: next });
   }, [key, fold]);
-  return { slot, content, fold };
+  return { slot, content, folded: FOLDS[fold] };
 }

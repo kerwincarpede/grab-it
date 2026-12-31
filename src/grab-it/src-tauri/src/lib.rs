@@ -81,6 +81,8 @@ mod waveform;
 mod webcam;
 mod windows;
 #[cfg(target_os = "linux")]
+mod x11_damage;
+#[cfg(target_os = "linux")]
 mod x11_focus;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;
@@ -208,11 +210,21 @@ use rt::{AppHandle, Rt};
 
 use settings::{SETTINGS_FILE, Settings, SettingsStore};
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn share_heaps_between_threads() {
+    const HEAPS: libc::c_int = 2;
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, HEAPS);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Some(code) = cli::run_command(std::env::args()) {
         std::process::exit(code);
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    share_heaps_between_threads();
     let caller_dir = cli::caller_dir();
     let open_target = cli::requested_target(std::env::args(), &caller_dir).unwrap_or_else(|err| {
         cli::report(&err);
@@ -442,6 +454,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             hub::hub_activity,
             save_dialog::choose_export_file,
             quick::quick_info,
+            quick::quick_hovered,
             quick::quick_action,
             quick::quick_drag,
             windows::window_position_ignored,

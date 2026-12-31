@@ -17,6 +17,7 @@ import {
   holeCorners,
   imagePixelAt,
   imageSize,
+  keptIn,
   isDrag,
   isFlatDrag,
   labelPlacement,
@@ -638,5 +639,23 @@ describe("nudgeBox", () => {
     expect(pixels(nudged(at(5, 5, 100, 50), "ArrowDown", options, true))).toEqual([5, 5, 120, 60]);
     const last = at(5, 749, 100, 50);
     expect(nudged(last, "ArrowRight", options, true)).toBe(last);
+  });
+});
+
+describe("keptIn", () => {
+  const view = { width: 1920, height: 1080 };
+  const bar = { width: 700, height: 46 };
+
+  it("leaves a bar alone that fits where it is", () => {
+    expect(keptIn({ x: 960, y: 37 }, bar, view, 8)).toEqual({ x: 960, y: 37 });
+  });
+
+  it("moves a bar over an edge back into view", () => {
+    expect(keptIn({ x: 216, y: 1050 }, bar, view, 8)).toEqual({ x: 358, y: 1049 });
+    expect(keptIn({ x: 1900, y: 5 }, bar, view, 8)).toEqual({ x: 1562, y: 31 });
+  });
+
+  it("centres a bar wider than the view", () => {
+    expect(keptIn({ x: 50, y: 37 }, bar, { width: 600, height: 1080 }, 8).x).toBe(300);
   });
 });

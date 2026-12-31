@@ -20,7 +20,7 @@ The new callout stays selected. Drag the round handle on the tail's tip to point
 | Option | What it does |
 | --- | --- |
 | Colour | The bubble's outline and the text, or the whole bubble when **Text background** is on |
-| **Text size** | 12 to 96 pixels, 30 to start with; also `[` and `]` |
+| **Text size** | 12 to 96 [points](/grab-it/image-editor/styles/#width-and-size), 30 to start with; also `[` and `]` |
 | **Text background** | Fills the bubble with its colour, with the text in white or near-black, whichever reads better. Off, the bubble is white with a coloured outline |
 
 The bubble and its tail are one shape: moving, nudging or duplicating a callout takes the tail with it. A selected callout resizes from its corners, keeping its shape, and the tail's tip stays where it points. When you've turned the screenshot, the text stays upright and the tail still points at the same spot.

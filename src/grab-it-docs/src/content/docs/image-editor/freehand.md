@@ -11,6 +11,6 @@ Drag to draw; the line follows the pointer wherever it goes. When you let go, Gr
 
 ![A freehand loop drawn around a number.](../../../assets/image-editor/freehand.png)
 
-**Options:** colour, and a width from 1 to 24 pixels. See [Colours and sizes](/grab-it/image-editor/styles/).
+**Options:** colour, and a width from 1 to 24 points. See [Colours and sizes](/grab-it/image-editor/styles/).
 
 Want it straight? Use [Line](/grab-it/image-editor/line/) with `Shift` instead.

@@ -22,8 +22,9 @@ use crate::{capture::Rect, record::BarStatus, screen::MonitorInfo};
 pub const LABEL: &str = "record-bar";
 pub const RECORD_BAR_EVENT: &str = "record-bar-status";
 const MEMORY_FILE: &str = "record-bar.json";
-const INITIAL_SIZE: (f64, f64) = (432.0, 70.0);
-const INITIAL_SOLID_SIZE: (f64, f64) = (412.0, 50.0);
+const INITIAL_PILL: (f64, f64) = (412.0, 50.0);
+const PILL_RADIUS: i32 = 25;
+const EDGE: f64 = 10.0;
 const SOLID: tauri::webview::Color = tauri::webview::Color(16, 17, 19, 255);
 const GAP: f64 = 12.0;
 const OWN_MOVE: Duration = Duration::from_millis(300);
@@ -56,6 +57,16 @@ impl Area {
 
     fn contains(&self, (x, y): (i32, i32)) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    fn within(&self, edge: i32) -> Area {
+        let shrunk = |length: u32| length.saturating_sub(2 * edge.max(0) as u32);
+        Area {
+            x: self.x + edge,
+            y: self.y + edge,
+            width: shrunk(self.width),
+            height: shrunk(self.height),
+        }
     }
 
     fn overlaps(&self, other: &Area) -> bool {
@@ -183,6 +194,14 @@ pub fn position_at(spot: Option<Spot>, size: (u32, u32), display: &Display) -> (
     clamp_into(position, size, work)
 }
 
+fn resting_at(spot: Option<Spot>, size: (u32, u32), display: &Display, edge: i32) -> (i32, i32) {
+    let (x, y) = position_at(spot, size, display);
+    if spot.is_some() {
+        return (x, y);
+    }
+    (x, (y - edge).max(display.work.y))
+}
+
 pub fn pill_around(centre: (i32, i32), size: (u32, u32)) -> Area {
     Area {
         x: centre.0 - (size.0 / 2) as i32,
@@ -227,7 +246,7 @@ fn bar_centre_in(
     let display = display_of(found);
     let size = pill_size(app, &display);
     let spot = memory(app).spots.get(&display.key).copied();
-    let position = position_at(spot, size, &display);
+    let position = resting_at(spot, size, &display, edge(app, display.scale));
     let origin = (found.position().x, found.position().y);
     let (x, y) = centre_in_css(position, size, origin, found.scale_factor());
     Some(CssPoint { x, y })
@@ -304,6 +323,7 @@ pub fn clear_of(
     recorded: Area,
     work: Area,
     scale: f64,
+    edge: i32,
 ) -> (i32, i32) {
     let bar = Area {
         x: position.0,
@@ -311,10 +331,10 @@ pub fn clear_of(
         width: size.0,
         height: size.1,
     };
-    if !bar.overlaps(&recorded) {
+    if !bar.within(edge).overlaps(&recorded) {
         return position;
     }
-    let gap = (GAP * valid_scale(scale)).round() as i32;
+    let gap = (GAP * valid_scale(scale)).round() as i32 - edge;
     let (width, height) = (size.0 as i32, size.1 as i32);
     let candidates = [
         (position.0, recorded.bottom() + gap),
@@ -343,7 +363,7 @@ pub fn clear_of(
                 && y >= work.y
                 && moved.right() <= work.right()
                 && moved.bottom() <= work.bottom()
-                && !moved.overlaps(&recorded)
+                && !moved.within(edge).overlaps(&recorded)
         })
         .min_by_key(|&(x, y)| {
             let beside = y == position.1;
@@ -357,11 +377,12 @@ struct Home {
     display: Display,
     spot: Option<Spot>,
     recorded: Option<Area>,
+    edge: i32,
 }
 
 impl Home {
     fn place(&self, size: (u32, u32)) -> (i32, i32) {
-        let position = position_at(self.spot, size, &self.display);
+        let position = resting_at(self.spot, size, &self.display, self.edge);
         match self.recorded {
             Some(recorded) => clear_of(
                 position,
@@ -369,34 +390,38 @@ impl Home {
                 recorded,
                 self.display.work,
                 self.display.scale,
+                self.edge,
             ),
             None => position,
         }
     }
 }
 
-fn opens_up(pill: Area, extra: u32, recorded: Option<Area>, work: Area) -> bool {
-    let below = Area {
-        y: pill.bottom(),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Side {
+    up: bool,
+    free: bool,
+}
+
+fn side_for(pill: Area, extra: u32, recorded: Option<Area>, work: Area, edge: i32) -> Side {
+    let beside = |up: bool, pill: Area| Area {
+        y: if up {
+            pill.y - extra as i32
+        } else {
+            pill.bottom()
+        },
         height: extra,
         ..pill
     };
-    let above = Area {
-        y: pill.y - extra as i32,
-        ..below
-    };
-    let free = |side: Area| {
-        side.y >= work.y
-            && side.bottom() <= work.bottom()
-            && recorded.is_none_or(|recorded| !side.overlaps(&recorded))
+    let free = |up: bool| {
+        let window = beside(up, pill);
+        window.y >= work.y
+            && window.bottom() <= work.bottom()
+            && recorded.is_none_or(|recorded| !beside(up, pill.within(edge)).overlaps(&recorded))
     };
     let prefers_up = pill.centre().1 > work.centre().1;
-    let (first, second) = if prefers_up {
-        (above, below)
-    } else {
-        (below, above)
-    };
-    prefers_up != (free(second) && !free(first))
+    let up = prefers_up != (free(!prefers_up) && !free(prefers_up));
+    Side { up, free: free(up) }
 }
 
 #[derive(Debug, Default)]
@@ -408,6 +433,7 @@ struct Layout {
     placed: VecDeque<(i32, i32)>,
     home: Option<Home>,
     dragged: bool,
+    see_through: Option<bool>,
 }
 
 impl Layout {
@@ -529,19 +555,30 @@ pub(crate) fn monitor_for<'a>(
         })
 }
 
+fn see_through(app: &AppHandle) -> bool {
+    let known = lock(&app.state::<RecordBarState>().layout).see_through;
+    known.unwrap_or_else(crate::compositor::is_running)
+}
+
+fn edge(app: &AppHandle, scale: f64) -> i32 {
+    if see_through(app) {
+        (EDGE * valid_scale(scale)).round() as i32
+    } else {
+        0
+    }
+}
+
 fn pill_size(app: &AppHandle, display: &Display) -> (u32, u32) {
+    let edge = edge(app, display.scale);
     lock(&app.state::<RecordBarState>().layout)
         .pill
         .unwrap_or_else(|| {
             let scale = valid_scale(display.scale);
-            let (width, height) = if crate::compositor::is_running() {
-                INITIAL_SIZE
-            } else {
-                INITIAL_SOLID_SIZE
-            };
+            let (width, height) = INITIAL_PILL;
+            let edges = 2 * edge as u32;
             (
-                (width * scale).round() as u32,
-                (height * scale).round() as u32,
+                (width * scale).round() as u32 + edges,
+                (height * scale).round() as u32 + edges,
             )
         })
 }
@@ -576,6 +613,7 @@ pub fn show(
         let mut layout = lock(&state.layout);
         layout.menu = None;
         layout.up = false;
+        layout.see_through = Some(crate::compositor::is_running());
     }
     let monitors = app.available_monitors().unwrap_or_default();
     let all: Vec<Display> = monitors.iter().map(display_of).collect();
@@ -606,6 +644,7 @@ pub fn show(
         display: display.clone(),
         spot: memory.spots.get(&display.key).copied(),
         recorded: area,
+        edge: edge(app, display.scale),
     };
     let size = pill_size(app, display);
     let position = home.place(size);
@@ -635,7 +674,7 @@ fn create(
     size: (u32, u32),
 ) -> tauri::Result<()> {
     let scale = valid_scale(display.scale);
-    let see_through = crate::compositor::is_running();
+    let see_through = see_through(app);
     let url = page_url(see_through);
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()));
     let builder = if see_through {
@@ -660,6 +699,11 @@ fn create(
         .visible(false)
         .build()?;
     place(app, &window, position, size, scale);
+    #[cfg(target_os = "linux")]
+    if !see_through {
+        let unseen = window.clone();
+        window.run_on_main_thread(move || crate::compositor::cut(&unseen, &[]))?;
+    }
     let handle = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Moved(position) = event {
@@ -819,6 +863,35 @@ fn display_in_points(bar: Area, scale: f64, displays: &[Display]) -> Option<(Are
 #[serde(rename_all = "camelCase")]
 pub struct BarLayout {
     pub up: bool,
+    pub shown: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BarExtra {
+    pub height: f64,
+    pub gap: f64,
+    pub left: f64,
+    pub width: f64,
+    pub radius: f64,
+    pub over_area: bool,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn shape_of(pill: (f64, f64), extra: Option<BarExtra>, up: bool) -> Vec<crate::compositor::Strip> {
+    let px = |length: f64| length.round() as i32;
+    let (width, height) = (px(pill.0), px(pill.1));
+    let below = extra.map(|extra| {
+        let tall = px(extra.height);
+        let box_height = tall - px(extra.gap);
+        let top = if up { 0 } else { height + px(extra.gap) };
+        let place = (px(extra.left), top, px(extra.width), box_height);
+        (tall, crate::compositor::rounded(place, px(extra.radius)))
+    });
+    let top = below.as_ref().filter(|_| up).map_or(0, |(tall, _)| *tall);
+    let mut strips = crate::compositor::rounded((0, top, width, height), PILL_RADIUS);
+    strips.extend(below.into_iter().flat_map(|(_, strips)| strips));
+    strips
 }
 
 #[tauri::command]
@@ -826,7 +899,7 @@ pub struct BarLayout {
 pub fn record_bar_fit(
     width: f64,
     height: f64,
-    menu: Option<f64>,
+    extra: Option<BarExtra>,
     app: AppHandle,
 ) -> Result<BarLayout, String> {
     let window = app
@@ -848,7 +921,7 @@ pub fn record_bar_fit(
         None if pill == (bar.width, bar.height) => (bar.x, bar.y),
         None => position_at(Some(spot_of(bar, &display)), pill, &display),
     };
-    let menu = menu.map(physical);
+    let edge = edge(&app, display.scale);
     let placed = Area {
         x: anchored.0,
         y: anchored.1,
@@ -858,7 +931,13 @@ pub fn record_bar_fit(
     let recorded = home
         .filter(|home| home.display.key == display.key)
         .and_then(|home| home.recorded);
-    let up = menu.is_some_and(|menu| opens_up(placed, menu, recorded, display.work));
+    let side =
+        |extra: &BarExtra| side_for(placed, physical(extra.height), recorded, display.work, edge);
+    let shown = extra
+        .map(|extra| (extra, side(&extra)))
+        .filter(|(extra, side)| side.free || extra.over_area);
+    let menu = shown.map(|(extra, _)| physical(extra.height));
+    let up = shown.is_some_and(|(_, side)| side.up);
     {
         let state = app.state::<RecordBarState>();
         let mut layout = lock(&state.layout);
@@ -875,7 +954,15 @@ pub fn record_bar_fit(
         None => (anchored, pill),
     };
     place(&app, &window, position, size, scale);
-    Ok(BarLayout { up })
+    #[cfg(target_os = "linux")]
+    if !see_through(&app) {
+        let strips = shape_of((width, height), shown.map(|(extra, _)| extra), up);
+        crate::compositor::cut(&window, &strips);
+    }
+    Ok(BarLayout {
+        up,
+        shown: shown.is_some(),
+    })
 }
 
 #[tauri::command]
@@ -926,6 +1013,7 @@ pub fn record_bar_reset(app: AppHandle) {
     let Some((bar, display)) = pill_area(&app, &window) else {
         return;
     };
+    let edge = edge(&app, display.scale);
     let (menu, up, home) = {
         let state = app.state::<RecordBarState>();
         let mut layout = lock(&state.layout);
@@ -938,6 +1026,7 @@ pub fn record_bar_reset(app: AppHandle) {
             display: display.clone(),
             spot: None,
             recorded,
+            edge,
         };
         layout.home = Some(home.clone());
         layout.dragged = false;
@@ -1000,6 +1089,7 @@ mod tests {
             display: display("eDP-1", WORK, 1.0),
             spot: None,
             recorded: None,
+            edge: 0,
         };
         for width in [70, 300, 470] {
             let (x, _) = home.place((width, 70));
@@ -1017,6 +1107,29 @@ mod tests {
     }
 
     #[test]
+    fn a_see_through_edge_may_reach_over_the_area_but_the_pill_may_not() {
+        let mut home = Home {
+            display: display("eDP-1", WORK, 1.0),
+            spot: None,
+            recorded: Some(Area {
+                x: 600,
+                y: 90,
+                width: 700,
+                height: 500,
+            }),
+            edge: 10,
+        };
+        assert_eq!(home.place((320, 70)), (800, 27));
+        home.recorded = Some(Area {
+            x: 600,
+            y: 80,
+            width: 700,
+            height: 500,
+        });
+        assert_eq!(home.place((320, 70)), (800, 582));
+    }
+
+    #[test]
     fn the_menu_opens_on_the_side_that_is_not_recorded() {
         let pill = |y| Area {
             x: 800,
@@ -1030,11 +1143,43 @@ mod tests {
             width: 700,
             height: 300,
         };
-        assert!(!opens_up(pill(100), 200, None, WORK));
-        assert!(opens_up(pill(900), 170, None, WORK));
-        assert!(opens_up(pill(328), 200, Some(recorded), WORK));
-        assert!(!opens_up(pill(712), 200, Some(recorded), WORK));
-        assert!(!opens_up(pill(100), 400, Some(recorded), WORK));
+        let side = |y, extra, recorded, edge| {
+            let side = side_for(pill(y), extra, recorded, WORK, edge);
+            (side.up, side.free)
+        };
+        assert_eq!(side(100, 200, None, 0), (false, true));
+        assert_eq!(side(900, 170, None, 0), (true, true));
+        assert_eq!(side(328, 200, Some(recorded), 0), (true, true));
+        assert_eq!(side(712, 200, Some(recorded), 0), (false, true));
+        assert_eq!(side(100, 400, Some(recorded), 0), (false, false));
+        assert_eq!(side(166, 180, Some(recorded), 0), (false, false));
+        assert_eq!(side(166, 180, Some(recorded), 10), (false, true));
+    }
+
+    #[test]
+    fn without_a_compositor_only_the_pill_and_what_it_opened_are_covered() {
+        let covers = |strips: &[crate::compositor::Strip], x: i32, y: i32| {
+            strips.iter().any(|(left, top, width, height)| {
+                (*left..left + width).contains(&x) && (*top..top + height).contains(&y)
+            })
+        };
+        let alone = shape_of((400.0, 50.0), None, false);
+        assert!(covers(&alone, 200, 0) && covers(&alone, 0, 25));
+        assert!(!covers(&alone, 0, 0) && !covers(&alone, 200, 50));
+        let tip = BarExtra {
+            height: 34.0,
+            gap: 6.0,
+            left: 250.0,
+            width: 100.0,
+            radius: 8.0,
+            over_area: false,
+        };
+        let below = shape_of((400.0, 50.0), Some(tip), false);
+        assert!(covers(&below, 300, 56) && covers(&below, 300, 83));
+        assert!(!covers(&below, 300, 53) && !covers(&below, 200, 70));
+        let above = shape_of((400.0, 50.0), Some(tip), true);
+        assert!(covers(&above, 300, 0) && covers(&above, 200, 34));
+        assert!(!covers(&above, 300, 30) && !covers(&above, 200, 10));
     }
 
     #[test]
@@ -1145,11 +1290,11 @@ mod tests {
             height: 500,
         };
         assert_eq!(
-            clear_of((810, 300), (300, 60), recorded, WORK, 1.0),
+            clear_of((810, 300), (300, 60), recorded, WORK, 1.0, 0),
             (810, 128)
         );
         assert_eq!(
-            clear_of((810, 600), (300, 60), recorded, WORK, 1.0),
+            clear_of((810, 600), (300, 60), recorded, WORK, 1.0, 0),
             (810, 712)
         );
     }
@@ -1163,7 +1308,7 @@ mod tests {
             height: 500,
         };
         assert_eq!(
-            clear_of((810, 37), (300, 60), recorded, WORK, 1.0),
+            clear_of((810, 37), (300, 60), recorded, WORK, 1.0, 0),
             (810, 37)
         );
     }
@@ -1176,7 +1321,10 @@ mod tests {
             width: 800,
             height: 780,
         };
-        assert_eq!(clear_of((810, 400), (300, 60), tall, WORK, 1.0), (810, 228));
+        assert_eq!(
+            clear_of((810, 400), (300, 60), tall, WORK, 1.0, 0),
+            (810, 228)
+        );
         let full_height = Area {
             x: 0,
             y: 25,
@@ -1184,14 +1332,17 @@ mod tests {
             height: 1055,
         };
         assert_eq!(
-            clear_of((810, 400), (300, 60), full_height, WORK, 1.0),
+            clear_of((810, 400), (300, 60), full_height, WORK, 1.0, 0),
             (1212, 400)
         );
     }
 
     #[test]
     fn a_full_screen_recording_leaves_the_toolbar_where_it_is() {
-        assert_eq!(clear_of((810, 37), (300, 60), WORK, WORK, 1.0), (810, 37));
+        assert_eq!(
+            clear_of((810, 37), (300, 60), WORK, WORK, 1.0, 0),
+            (810, 37)
+        );
     }
 
     #[test]

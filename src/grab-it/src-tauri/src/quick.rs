@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -32,7 +32,7 @@ const LINE: f64 = 18.0;
 const LETTERS_IN_TEXT: usize = 46;
 const LETTERS_IN_MESSAGE: usize = 38;
 const MARGIN: f64 = 20.0;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(target_os = "linux", not(test))))]
 const CORNER_RADIUS: f64 = 12.0;
 const THUMB_MAX: u32 = 672;
 const HIDE_LIMIT: Duration = Duration::from_secs(1);
@@ -211,6 +211,7 @@ pub struct QuickState {
     generations: AtomicU64,
     last_capture: Mutex<Option<QuickItem>>,
     deletion: Mutex<Option<Deletion>>,
+    see_through: AtomicBool,
 }
 
 struct Deletion {
@@ -400,7 +401,19 @@ pub fn hide_for_capture(app: &AppHandle) {
 }
 
 fn create_window(app: &AppHandle, height: f64, corner: Corner) -> tauri::Result<()> {
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#/quick".into()))
+    let see_through = cfg!(target_os = "linux") && crate::compositor::is_running();
+    app.state::<QuickState>()
+        .see_through
+        .store(see_through, Ordering::SeqCst);
+    let url = if see_through {
+        "index.html#/quick?clear=1"
+    } else {
+        "index.html#/quick"
+    };
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()));
+    #[cfg(target_os = "linux")]
+    let builder = builder.transparent(see_through);
+    let window = builder
         .e2e_browser_args()
         .title("Grab-it Quick Access")
         .inner_size(WIDTH, height)
@@ -428,6 +441,16 @@ fn resize(window: &WebviewWindow, height: f64) -> tauri::Result<()> {
         window.run_on_main_thread(move || {
             if let Ok(window) = target.gtk_window() {
                 gtk::prelude::WidgetExt::set_size_request(&window, WIDTH as i32, height as i32);
+            }
+            let blended = target
+                .state::<QuickState>()
+                .see_through
+                .load(Ordering::SeqCst)
+                && crate::compositor::is_running();
+            if !blended {
+                let card = (0, 0, WIDTH as i32, height as i32);
+                let corners = crate::compositor::rounded(card, CORNER_RADIUS as i32);
+                crate::compositor::cut(&target, &corners);
             }
         })
     }
@@ -489,6 +512,32 @@ pub fn place_in_corner(
 #[specta::specta]
 pub fn quick_info(state: State<'_, QuickState>) -> Option<Shown> {
     lock(&state.current).clone()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn quick_hovered(app: AppHandle) -> bool {
+    #[cfg(target_os = "linux")]
+    if !crate::portal::is_wayland()
+        && let Some(window) = app.get_webview_window(LABEL)
+        && let (Ok(pointer), Ok(position), Ok(size)) = (
+            app.cursor_position(),
+            window.outer_position(),
+            window.inner_size(),
+        )
+    {
+        return is_over((pointer.x, pointer.y), position.into(), size.into());
+    }
+    let _ = app;
+    true
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_over(pointer: (f64, f64), position: (i32, i32), size: (u32, u32)) -> bool {
+    let within = |at: f64, start: i32, length: u32| {
+        at >= f64::from(start) && at < f64::from(start) + f64::from(length)
+    };
+    within(pointer.0, position.0, size.0) && within(pointer.1, position.1, size.1)
 }
 
 #[tauri::command(async)]
@@ -1070,6 +1119,17 @@ mod tests {
         ] {
             assert_eq!(drag_source(&item), None);
         }
+    }
+
+    #[test]
+    fn the_pointer_is_on_the_card_only_within_its_edges() {
+        let over = |x, y| is_over((x, y), (100, 200), (300, 80));
+        assert!(over(100.0, 200.0));
+        assert!(over(399.0, 279.0));
+        assert!(!over(400.0, 240.0));
+        assert!(!over(99.0, 240.0));
+        assert!(!over(200.0, 280.0));
+        assert!(!over(200.0, 199.0));
     }
 
     #[test]

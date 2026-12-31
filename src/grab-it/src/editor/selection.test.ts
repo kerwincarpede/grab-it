@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Annotations, Shape } from "./model";
 import {
-  deleteShapes, dragShapes, duplicateShapes, insides, nodeOrigin, nudgeShapes, outlineBox, reorderShapes, restyleShapes, shapeBox, shapesIn, sharedType, toggled,
+  deleteShapes, dragShapes, duplicateShapes, insides, isOutline, moveToEnd, nodeOrigin, nudgeShapes, outlineBox, reorderShapes, restyleShapes, shapeBox, shapesIn, sharedType, toggled,
 } from "./selection";
+import { stepNumbers } from "./tools";
 
 const arrow: Shape = { id: "a", type: "arrow", color: "#e5484d", strokeWidth: 4, points: [10, 10, 110, 110] };
 const rect: Shape = { id: "r", type: "rect", color: "#e5484d", strokeWidth: 4, x: 200, y: 20, width: 100, height: 60 };
@@ -86,6 +87,15 @@ describe("insides", () => {
   });
 });
 
+describe("isOutline", () => {
+  it("is a shape hit on its line only", () => {
+    const { points, ...rest } = { ...arrow, points: [0, 0, 5, 5] };
+    expect(points).toHaveLength(4);
+    expect([arrow, rect, { ...rest, type: "spotlight", ...area(0, 0, 9, 9) } as Shape].map(isOutline)).toEqual([true, true, true]);
+    expect([{ ...rect, fill: true } as Shape, step, text].map(isOutline)).toEqual([false, false, false]);
+  });
+});
+
 describe("changing a set", () => {
   it("drags every shape by the same amount, whatever its node starts from", () => {
     expect(nodeOrigin(arrow)).toEqual({ x: 0, y: 0 });
@@ -126,5 +136,16 @@ describe("changing a set", () => {
     expect(ids(reorderShapes(doc, ["s", "t"], -1))).toEqual(["a", "s", "t", "r"]);
     expect(ids(reorderShapes(doc, ["a", "s"], 1))).toEqual(["r", "a", "t", "s"]);
     expect(reorderShapes(doc, ["s", "t"], 1)).toBe(doc);
+  });
+
+  it("takes the set all the way to the front or back, keeping its own order and every badge's number", () => {
+    expect(ids(moveToEnd(doc, ["a", "r"], 1))).toEqual(["s", "t", "a", "r"]);
+    expect(ids(moveToEnd(doc, ["s", "t"], -1))).toEqual(["s", "t", "a", "r"]);
+    expect(moveToEnd(doc, ["s", "t"], 1)).toBe(doc);
+    const second: Shape = { ...step, id: "s2" };
+    const steps: Annotations = { ...doc, shapes: [step, second, rect] };
+    const moved = moveToEnd(steps, ["s"], 1);
+    expect(ids(moved)).toEqual(["s2", "r", "s"]);
+    expect([...stepNumbers(moved.shapes)]).toEqual([["s2", 2], ["s", 1]]);
   });
 });

@@ -8,6 +8,7 @@ import {
   MAX_POINTER_SCALE,
   movePointer,
   pointerBox,
+  pointerInside,
   pointerImageSource,
   pointerSprite,
   pointerState,
@@ -105,5 +106,18 @@ describe("captured pointer", () => {
     const sprite = builtInSprite("text", 1);
     expect(transformPointer(sprite, state, { x: 115, y: 70, scaleX: 2, scaleY: 2 })).toEqual({ shown: true, x: 125, y: 90, scale: 2, look: "text" });
     expect(movePointer(state, 1, 1).look).toBe("text");
+  });
+
+  it("keeps half of itself on the canvas, but never moves in from where it already was", () => {
+    const area = { x: 0, y: 0, width: 400, height: 300 };
+    const at = (x: number, y: number) => ({ shown: true, x, y, scale: 1 });
+    const held = (to: [number, number], from: [number, number] = [120, 80]) => {
+      const { x, y } = pointerInside(captured, at(...to), at(...from), area);
+      return [x, y];
+    };
+    expect(held([200, 100])).toEqual([200, 100]);
+    expect(held([900, 900])).toEqual([396, 293]);
+    expect(held([-900, -900])).toEqual([0, 0]);
+    expect(held([900, 298], [399, 299])).toEqual([399, 298]);
   });
 });

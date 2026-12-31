@@ -19,6 +19,7 @@ import {
   wheelOpacity,
   ZOOM_STEP,
   type PinInfo,
+  type PinPoint,
   type PinSize,
 } from "./api";
 
@@ -78,6 +79,9 @@ const ICONS = {
   close: <path d="M6 6l12 12M18 6 6 18" />,
 };
 
+const middle = (): PinPoint => ({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
+const barCorner = (): PinPoint => ({ x: window.innerWidth, y: 0 });
+
 function PinWindow() {
   const [info, setInfo] = useState<PinInfo | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -135,9 +139,9 @@ function PinWindow() {
     });
   }
 
-  function zoom(factor: number | null) {
+  function zoom(factor: number | null, around: PinPoint) {
     if (factor === null) return;
-    pinZoom(factor).then(setShown).catch((err: unknown) => setMessage(errorMessage(err)));
+    pinZoom(factor, around).then(setShown).catch((err: unknown) => setMessage(errorMessage(err)));
   }
 
   function fade(deltaY: number) {
@@ -173,8 +177,8 @@ function PinWindow() {
       const mod = event.ctrlKey || event.metaKey;
       if (event.key === "Escape") actions.current.close();
       else if (mod && event.key.toLowerCase() === "c") actions.current.copy();
-      else if (event.key === "+" || event.key === "=") actions.current.zoom(ZOOM_STEP);
-      else if (event.key === "-") actions.current.zoom(1 / ZOOM_STEP);
+      else if (event.key === "+" || event.key === "=") actions.current.zoom(ZOOM_STEP, middle());
+      else if (event.key === "-") actions.current.zoom(1 / ZOOM_STEP, middle());
       else {
         if (event.target instanceof HTMLInputElement) return;
         const delta = mod || event.altKey ? null : nudgeDelta(event.key, event.shiftKey);
@@ -186,7 +190,7 @@ function PinWindow() {
     function onWheel(event: WheelEvent) {
       event.preventDefault();
       if (event.ctrlKey || event.metaKey) actions.current.fade(event.deltaY);
-      else actions.current.zoom(wheelFactor(event.deltaY));
+      else actions.current.zoom(wheelFactor(event.deltaY), { x: event.clientX, y: event.clientY });
     }
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("wheel", onWheel, { passive: false });
@@ -260,10 +264,10 @@ function PinWindow() {
           <Icon>{ICONS.lock}</Icon>
           <span className="pin-label">Lock</span>
         </button>
-        <button type="button" onClick={() => zoom(1 / ZOOM_STEP)} aria-label="Smaller" title="Smaller (-)">
+        <button type="button" onClick={() => zoom(1 / ZOOM_STEP, barCorner())} aria-label="Smaller" title="Smaller (-)">
           <Icon>{ICONS.smaller}</Icon>
         </button>
-        <button type="button" onClick={() => zoom(ZOOM_STEP)} aria-label="Larger" title="Larger (+)">
+        <button type="button" onClick={() => zoom(ZOOM_STEP, barCorner())} aria-label="Larger" title="Larger (+)">
           <Icon>{ICONS.larger}</Icon>
         </button>
         <button type="button" onClick={close} aria-label="Close" title="Close (Esc)">

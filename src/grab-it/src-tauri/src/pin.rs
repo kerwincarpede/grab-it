@@ -6,7 +6,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
@@ -28,6 +28,7 @@ const MIN_SIDE: f64 = 64.0;
 const MAX_ZOOM: f64 = 4.0;
 const GONE: &str = "This capture is no longer in the Library.";
 const MIN_WINDOW: (f64, f64) = (240.0, 96.0);
+const ZOOM_PAUSE: Duration = Duration::from_millis(400);
 
 struct Pin {
     path: PathBuf,
@@ -36,7 +37,15 @@ struct Pin {
     temporary: bool,
     size: (u32, u32),
     shown: (f64, f64),
+    zooming: Option<Zooming>,
     locked: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Zooming {
+    at: Instant,
+    origin: (f64, f64),
+    around: (f64, f64),
 }
 
 #[derive(Default)]
@@ -125,6 +134,36 @@ pub fn zoomed_size(current_width: f64, image: (u32, u32), factor: f64) -> (f64, 
     (width.round().max(1.0), (width * ratio).round().max(1.0))
 }
 
+fn zoomed_origin(
+    origin: (f64, f64),
+    around: (f64, f64),
+    before: (f64, f64),
+    after: (f64, f64),
+) -> (f64, f64) {
+    let along = |origin: f64, around: f64, before: (f64, f64), after: (f64, f64)| {
+        let ((shown, window), (next, next_window)) = (before, after);
+        let inside = (around - origin - (window - shown) / 2.0).clamp(0.0, shown);
+        let kept = (next_window - next) / 2.0 + inside / shown.max(1.0) * next;
+        let edge = (window - shown) / 2.0 + inside;
+        (origin + edge - kept).round()
+    };
+    let (window, next_window) = (window_size(before), window_size(after));
+    (
+        along(
+            origin.0,
+            around.0,
+            (before.0, window.0),
+            (after.0, next_window.0),
+        ),
+        along(
+            origin.1,
+            around.1,
+            (before.1, window.1),
+            (after.1, next_window.1),
+        ),
+    )
+}
+
 fn window_size(shown: (f64, f64)) -> (f64, f64) {
     (shown.0.max(MIN_WINDOW.0), shown.1.max(MIN_WINDOW.1))
 }
@@ -167,6 +206,7 @@ pub(crate) fn register(
             temporary,
             size,
             shown,
+            zooming: None,
             locked: false,
         },
     );
@@ -269,6 +309,13 @@ pub struct PinInfo {
     pub shown: PinSize,
 }
 
+#[derive(Debug, Clone, Copy, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PinPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PinSize {
@@ -352,26 +399,50 @@ pub fn pin_image(
 #[specta::specta]
 pub fn pin_zoom(
     factor: f64,
+    around: PinPoint,
     window: WebviewWindow,
     state: State<'_, PinState>,
 ) -> Result<PinSize, String> {
-    if !(factor.is_finite() && factor > 0.0) {
+    if !(factor.is_finite() && factor > 0.0 && around.x.is_finite() && around.y.is_finite()) {
         return Err("bad zoom factor".to_owned());
     }
-    let (image, last) = with_pin(&window, &state, |pin| (pin.size, pin.shown))?;
-    let scale = window.scale_factor().map_err(|err| err.to_string())?;
-    let current = window
-        .inner_size()
-        .map_err(|err| err.to_string())?
-        .to_logical::<f64>(scale);
-    let width = shown_width((current.width, current.height), last, image);
-    let shown = zoomed_size(width, image, factor);
+    let (image, last, zooming) =
+        with_pin(&window, &state, |pin| (pin.size, pin.shown, pin.zooming))?;
+    let zooming = zooming.filter(|zooming| zooming.at.elapsed() < ZOOM_PAUSE);
+    let (before, origin, around) = match zooming {
+        Some(zooming) => (last, zooming.origin, zooming.around),
+        None => {
+            let scale = window.scale_factor().map_err(|err| err.to_string())?;
+            let current = window
+                .inner_size()
+                .map_err(|err| err.to_string())?
+                .to_logical::<f64>(scale);
+            let at = window
+                .outer_position()
+                .map_err(|err| err.to_string())?
+                .to_logical::<f64>(scale);
+            let width = shown_width((current.width, current.height), last, image);
+            let height = width * f64::from(image.1.max(1)) / f64::from(image.0.max(1));
+            let around = (at.x + around.x, at.y + around.y);
+            ((width, height), (at.x, at.y), around)
+        }
+    };
+    let shown = zoomed_size(before.0, image, factor);
     let size = PinSize::of(shown);
+    let origin = zoomed_origin(origin, around, before, shown);
     window
         .set_size(LogicalSize::new(size.window_width, size.window_height))
         .map_err(|err| err.to_string())?;
+    window
+        .set_position(LogicalPosition::new(origin.0, origin.1))
+        .map_err(|err| err.to_string())?;
     if let Some(pin) = state.lock().get_mut(window.label()) {
         pin.shown = shown;
+        pin.zooming = Some(Zooming {
+            at: Instant::now(),
+            origin,
+            around,
+        });
     }
     Ok(size)
 }
@@ -544,6 +615,29 @@ mod tests {
     }
 
     #[test]
+    fn zooming_keeps_the_point_under_the_pointer_in_place() {
+        let (before, after) = ((400.0, 200.0), (600.0, 300.0));
+        let zoomed = |around| zoomed_origin((100.0, 100.0), around, before, after);
+        assert_eq!(zoomed((100.0, 100.0)), (100.0, 100.0));
+        assert_eq!(zoomed((300.0, 200.0)), (0.0, 50.0));
+        assert_eq!(zoomed((500.0, 100.0)), (-100.0, 100.0));
+        let back = zoomed_origin((0.0, 50.0), (300.0, 200.0), after, before);
+        assert_eq!(back, (100.0, 100.0));
+        assert_eq!(
+            zoomed_origin((7.0, 9.0), (50.0, 50.0), before, before),
+            (7.0, 9.0)
+        );
+    }
+
+    #[test]
+    fn zooming_a_small_image_allows_for_the_room_around_it() {
+        let origin = zoomed_origin((100.0, 100.0), (220.0, 148.0), (40.0, 40.0), (80.0, 80.0));
+        assert_eq!(origin, (100.0, 100.0));
+        let beside = zoomed_origin((100.0, 100.0), (110.0, 148.0), (40.0, 40.0), (80.0, 80.0));
+        assert_eq!(beside, (120.0, 100.0));
+    }
+
+    #[test]
     fn a_window_sized_by_hand_or_held_back_is_zoomed_from_what_it_shows() {
         let image = (400, 200);
         assert_eq!(shown_width((400.0, 200.0), (400.0, 200.0), image), 400.0);
@@ -560,6 +654,7 @@ mod tests {
             temporary: false,
             size: (400, 300),
             shown: (400.0, 300.0),
+            zooming: None,
             locked: false,
         }
     }

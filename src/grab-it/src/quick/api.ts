@@ -21,6 +21,10 @@ export function quickInfo(): Promise<QuickShown | null> {
   return commands.quickInfo();
 }
 
+export function quickHovered(): Promise<boolean> {
+  return commands.quickHovered();
+}
+
 export function quickThumbnail(): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("quick_thumbnail");
 }

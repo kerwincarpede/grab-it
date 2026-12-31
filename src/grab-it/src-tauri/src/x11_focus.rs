@@ -2,7 +2,7 @@ use std::{cell::Cell, time::Duration};
 
 use gtk::{gdk, glib, prelude::*};
 
-use crate::rt::WebviewWindow;
+use crate::{overlay::TITLE, rt::WebviewWindow};
 
 const CHECK_EVERY: Duration = Duration::from_millis(100);
 const CHECKS: u8 = 30;
@@ -28,7 +28,7 @@ pub fn ask(window: &WebviewWindow) -> tauri::Result<()> {
         window.connect_map_event(|window, _| {
             if let Some(surface) = window.window()
                 && let Some(x11) = surface.downcast_ref::<gdkx11::X11Window>()
-                && !one_of_ours_is_active()
+                && !another_overlay_is_active()
             {
                 surface.focus(gdkx11::functions::x11_get_server_time(x11));
             }
@@ -53,7 +53,7 @@ fn keep_asking(window: &gtk::ApplicationWindow) {
                 glib::ControlFlow::Break
             };
         }
-        if one_of_ours_is_active() || take_keyboard(&window) || checks.get() >= CHECKS {
+        if another_overlay_is_active() || take_keyboard(&window) || checks.get() >= CHECKS {
             glib::ControlFlow::Break
         } else {
             glib::ControlFlow::Continue
@@ -61,11 +61,11 @@ fn keep_asking(window: &gtk::ApplicationWindow) {
     });
 }
 
-fn one_of_ours_is_active() -> bool {
+fn another_overlay_is_active() -> bool {
     gtk::Window::list_toplevels()
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
-        .any(|window| window.is_active())
+        .any(|window| window.is_active() && window.title().is_some_and(|title| title == TITLE))
 }
 
 fn take_keyboard(window: &gtk::ApplicationWindow) -> bool {

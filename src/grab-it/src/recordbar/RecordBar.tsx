@@ -35,12 +35,15 @@ import {
   showWebcam,
   startNow,
   stopRecording,
+  type BarExtra,
   type BarStatus,
 } from "./api";
 
 const EDGE = 10;
 const MENU_GAP = 6;
 const TIP_INSET = 4;
+const TIP_RADIUS = 8;
+const MENU_RADIUS = 12;
 const ASK_BEFORE_LOSING_MS = 10_000;
 const LEVEL_MS = 100;
 const METER_STEPS = [0.02, 0.08, 0.2, 0.4];
@@ -125,10 +128,13 @@ function Tool({ label, tip, onClick, children, className, pressed, expanded, dis
 interface MenuProps {
   status: BarStatus;
   recorded: number;
+  wide: boolean;
   onDone: () => void;
 }
 
-function Menu({ status, recorded, onDone }: MenuProps) {
+type MenuFit = "tall" | "wide" | "over-area";
+
+function Menu({ status, recorded, wide, onDone }: MenuProps) {
   const [asking, setAsking] = useState<"restart" | "discard" | null>(null);
   const recording = status.phase === "recording";
   const clock = formatClock(recorded);
@@ -148,7 +154,7 @@ function Menu({ status, recorded, onDone }: MenuProps) {
     </button>
   );
   return (
-    <div className="recordbar-menu" role="menu" aria-label="Recording options">
+    <div className="recordbar-menu" role="menu" aria-label="Recording options" data-wide={wide ? "true" : undefined}>
       {status.microphone !== null &&
         !status.microphoneLost &&
         toggle("Microphone", !status.microphone, <MicIcon size={15} />, () => muteInput("microphone", !status.microphone))}
@@ -197,6 +203,9 @@ function RecordBar({ status: given }: RecordBarProps) {
   const [solid] = useState(() => isSolid(window.location.hash));
   const [menuChosen, setMenuOpen] = useState(false);
   const [up, setUp] = useState(false);
+  const [shown, setShown] = useState(false);
+  const [menuFit, setMenuFit] = useState<MenuFit>("tall");
+  const [, setFontsReady] = useState(false);
   const pill = useRef<HTMLDivElement>(null);
   const below = useRef<HTMLDivElement>(null);
   const bubble = useRef<HTMLDivElement>(null);
@@ -239,25 +248,54 @@ function RecordBar({ status: given }: RecordBarProps) {
   useLayoutEffect(() => {
     const box = pill.current;
     if (!box) return;
-    if (bubble.current && tip) {
-      const half = bubble.current.offsetWidth / 2 + TIP_INSET;
-      bubble.current.style.left = `${Math.max(half, Math.min(tip.at, box.offsetWidth - half))}px`;
-    }
     const edge = solid ? 0 : EDGE;
-    const gap = solid ? 0 : MENU_GAP;
-    const width = Math.ceil(box.offsetWidth) + 2 * edge;
+    const pillWidth = Math.ceil(box.offsetWidth);
+    const width = pillWidth + 2 * edge;
     const height = Math.ceil(box.offsetHeight) + 2 * edge;
-    const extra = below.current ? Math.ceil(below.current.offsetHeight) + gap : null;
-    const key = `${width}x${height}+${extra ?? 0}`;
+    let extra: BarExtra | null = null;
+    if (below.current) {
+      const tall = Math.ceil(below.current.offsetHeight) + MENU_GAP;
+      const place = { height: tall, gap: MENU_GAP };
+      if (bubble.current && tip) {
+        const wide = bubble.current.offsetWidth;
+        const left = Math.round(Math.max(TIP_INSET, Math.min(tip.at - wide / 2, pillWidth - wide - TIP_INSET)));
+        bubble.current.style.left = `${left}px`;
+        extra = { ...place, left: edge + left, width: wide, radius: TIP_RADIUS, overArea: false };
+      } else {
+        extra = { ...place, left: edge, width: pillWidth, radius: MENU_RADIUS, overArea: menuFit === "over-area" };
+      }
+    }
+    const key = `${width}x${height}+${JSON.stringify(extra)}+${extra ? menuFit : ""}`;
     if (key === fitted.current) return;
     fitted.current = key;
     fitBar(width, height, extra)
-      .then((layout) => setUp(layout.up))
+      .then((layout) => {
+        setUp(layout.up);
+        setShown(layout.shown);
+        if (extra && !layout.shown && menuOpen) setMenuFit((fit) => (fit === "tall" ? "wide" : "over-area"));
+      })
       .catch(() => {
       });
   });
 
+  const drawn = phase !== null;
+  useEffect(() => {
+    if (!drawn) return;
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) setFontsReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [drawn]);
+
   if (!status) return null;
+
+  function openMenu(open: boolean) {
+    setMenuFit("tall");
+    setMenuOpen(open);
+  }
 
   function onPillMouseDown(event: MouseEvent) {
     hide();
@@ -265,7 +303,7 @@ function RecordBar({ status: given }: RecordBarProps) {
     if ((event.target as HTMLElement).closest("button")) return;
     event.preventDefault();
     if (menuOpen) {
-      setMenuOpen(false);
+      openMenu(false);
       return;
     }
     startDragging();
@@ -278,7 +316,7 @@ function RecordBar({ status: given }: RecordBarProps) {
   const stopKeys = hotkeys.recordStop;
   let tips: Record<string, { text: string; keys?: string }> = { grip };
   if (counting) {
-    tips = { grip, start: { text: "Skip the countdown" }, cancel: { text: "Cancel recording", keys: stopKeys } };
+    tips = { grip, start: { text: "Skip the countdown", keys: hotkeys.recordPause }, cancel: { text: "Cancel recording", keys: stopKeys } };
   } else if (status.phase !== "saving") {
     tips = {
       grip,
@@ -393,7 +431,7 @@ function RecordBar({ status: given }: RecordBarProps) {
             <span data-shown={paused ? "true" : "false"}>Resume</span>
           </span>
         </button>
-        <Tool label="More" tip="more" className="recordbar-more" expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
+        <Tool label="More" tip="more" className="recordbar-more" expanded={menuOpen} onClick={() => openMenu(!menuOpen)}>
           <MoreIcon size={16} />
         </Tool>
         <button
@@ -414,12 +452,12 @@ function RecordBar({ status: given }: RecordBarProps) {
 
   const shownTip = !menuOpen && tip ? tips[tip.id] : undefined;
   const extra = menuOpen ? (
-    <div ref={below} className="recordbar-below">
-      <Menu status={status} recorded={recorded} onDone={() => setMenuOpen(false)} />
+    <div ref={below} className="recordbar-below" data-shown={shown ? "true" : "false"}>
+      <Menu status={status} recorded={recorded} wide={menuFit !== "tall"} onDone={() => openMenu(false)} />
     </div>
   ) : (
     shownTip && (
-      <div ref={below} className="recordbar-below recordbar-tip-row">
+      <div ref={below} className="recordbar-below recordbar-tip-row" data-shown={shown ? "true" : "false"}>
         <div ref={bubble} className="recordbar-tip" role="tooltip">
           {shownTip.text}
           {shownTip.keys && <kbd>{shownTip.keys}</kbd>}

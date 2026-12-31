@@ -214,6 +214,12 @@ describe("annotations sidecar", () => {
     expect(reopen(styled)).toEqual(styled);
   });
 
+  it("keeps the canvas fitted to the annotations only when asked", () => {
+    expect(reopen({ ...doc, fitCanvas: true }).fitCanvas).toBe(true);
+    expect(serializeAnnotations(doc)).not.toHaveProperty("fitCanvas");
+    expect(parseAnnotations({ version: 1, shapes: [], fitCanvas: "yes" })).not.toHaveProperty("fitCanvas");
+  });
+
   it("round-trips the rotation, flips and scale", () => {
     const turned: Annotations = { ...doc, rotation: 270, flipX: true, flipY: true, scale: 0.5 };
     expect(reopen(turned)).toEqual(turned);

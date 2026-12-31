@@ -58,6 +58,7 @@ interface Backend {
   failAction?: string;
   failCopyText?: string;
   drag?: Promise<void>;
+  pointerGone?: boolean;
   failDrag?: string;
   text?: ShotText;
   events?: boolean;
@@ -70,6 +71,7 @@ function mockBackend(item: QuickItem | null, options: Partial<Backend> = {}): Ba
   backend.calls = mockCommands(
     {
       quick_info: () => item && { generation: 7, item, seconds: 8 },
+      quick_hovered: () => !backend.pointerGone,
       quick_thumbnail: () => new ArrayBuffer(4),
       quick_drag: () => {
         if (backend.failDrag) throw backend.failDrag;
@@ -317,11 +319,38 @@ describe("QuickAccess", () => {
     render(<QuickAccess />);
     await screen.findByText("#EF4444");
     await user.hover(screen.getByTestId("quick"));
+    expect(screen.getByTestId("quick")).toHaveAttribute("data-hovered");
     await pass(20_000);
     expect(actions(backend)).toEqual([]);
     await user.unhover(screen.getByTestId("quick"));
     await pass(8000);
     expect(actions(backend)).toEqual(["close"]);
+  });
+
+  it("leaves on time when the pointer left without saying so", async () => {
+    const backend = mockBackend(COLOUR);
+    render(<QuickAccess />);
+    await screen.findByText("#EF4444");
+    fireEvent.mouseEnter(screen.getByTestId("quick"));
+    await pass(20_000);
+    expect(actions(backend)).toEqual([]);
+    backend.pointerGone = true;
+    await pass(1000);
+    await pass(8000);
+    expect(actions(backend)).toEqual(["close"]);
+  });
+
+  it("ignores the second click of a double click on Undo, which lands on the card brought back", async () => {
+    const backend = mockBackend({ kind: "deleted", fileName: CAPTURE.fileName }, { events: true });
+    render(<QuickAccess />);
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    await act(() => emit("quick-changed", { generation: 8, item: CAPTURE, seconds: 8 }));
+    await act(() => emit("quick-changed", { generation: 8, item: CAPTURE, seconds: 8 }));
+    await user.click(await screen.findByRole("button", { name: "Pin" }));
+    expect(actions(backend)).toEqual(["undo"]);
+    await pass(600);
+    await user.click(screen.getByRole("button", { name: "Pin" }));
+    expect(actions(backend)).toEqual(["undo", "pin"]);
   });
 
   it("clears itself once dismissed, ready to be reused", async () => {

@@ -13,11 +13,12 @@ const FIELDS: { key: keyof Hotkeys; label: string }[] = [
   { key: "library", label: "Open library" },
   { key: "steps", label: "Step capture" },
   { key: "scroll", label: "Scrolling capture" },
+  { key: "record", label: "Record" },
   { key: "recordPause", label: "Pause or resume recording" },
   { key: "recordStop", label: "Stop recording" },
 ];
 
-const MAY_BE_EMPTY: ReadonlySet<keyof Hotkeys> = new Set(["scroll", "recordPause", "recordStop"]);
+const MAY_BE_EMPTY: ReadonlySet<keyof Hotkeys> = new Set(["scroll", "record", "recordPause", "recordStop"]);
 
 interface HotkeysSectionProps {
   saved: Hotkeys;
@@ -190,7 +191,7 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
           <span className="row-text">
             <span className="row-hint" id="hotkeys-hint">
               Click a field and press the new keys. Each needs {modifiers}, except PrintScreen and F1 to F24. The
-              recording hotkeys are taken only while you record.
+              pause and stop hotkeys are taken only while you record.
             </span>
             <span className="status-error" role="alert">
               {refused &&

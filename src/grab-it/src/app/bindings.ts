@@ -48,11 +48,12 @@ export const commands = {
 	hubActivity: (options?: InvokeOptions) => __TAURI_INVOKE<HubActivity>("hub_activity", undefined, options),
 	chooseExportFile: (options: SaveDialog_Deserialize, _options?: InvokeOptions) => __TAURI_INVOKE<string | null>("choose_export_file", { options }, _options),
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
+	quickHovered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("quick_hovered", undefined, options),
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
 	windowPositionIgnored: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("window_position_ignored", undefined, options),
 	pinInfo: (options?: InvokeOptions) => __TAURI_INVOKE<PinInfo>("pin_info", undefined, options),
-	pinZoom: (factor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<PinSize>("pin_zoom", { factor }, options),
+	pinZoom: (factor: number | null, around: PinPoint, options?: InvokeOptions) => __TAURI_INVOKE<PinSize>("pin_zoom", { factor, around }, options),
 	pinLock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_lock", undefined, options),
 	pinNudge: (dx: number | null, dy: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_nudge", { dx, dy }, options),
 	pinCopy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("pin_copy", undefined, options),
@@ -70,7 +71,7 @@ export const commands = {
 	recordStartNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_start_now", undefined, options),
 	recordBarStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BarStatus_Serialize | null>("record_bar_status", undefined, options),
 	recordBarLevel: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("record_bar_level", undefined, options),
-	recordBarFit: (width: number | null, height: number | null, menu: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BarLayout>("record_bar_fit", { width, height, menu }, options),
+	recordBarFit: (width: number | null, height: number | null, extra: BarExtra | null, options?: InvokeOptions) => __TAURI_INVOKE<BarLayout>("record_bar_fit", { width, height, extra }, options),
 	recordBarReset: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_bar_reset", undefined, options),
 	recordBarRemember: (centre: CssPoint, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_bar_remember", { centre }, options),
 	stepsBarStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("steps_bar_stop", undefined, options),
@@ -292,8 +293,18 @@ export type BackdropPreset = {
 	backdrop: Value,
 };
 
+export type BarExtra = {
+	height: number | null,
+	gap: number | null,
+	left: number | null,
+	width: number | null,
+	radius: number | null,
+	overArea: boolean,
+};
+
 export type BarLayout = {
 	up: boolean,
+	shown: boolean,
 };
 
 export type BarStatus = BarStatus_Serialize | BarStatus_Deserialize;
@@ -554,6 +565,7 @@ export type Hotkeys_Deserialize = {
 	scroll?: string,
 	recordPause?: string,
 	recordStop?: string,
+	record?: string,
 };
 
 export type Hotkeys_Serialize = {
@@ -568,6 +580,7 @@ export type Hotkeys_Serialize = {
 	scroll: string,
 	recordPause: string,
 	recordStop: string,
+	record: string,
 };
 
 export type HubActivity = {
@@ -739,6 +752,11 @@ export type PinInfo = {
 	editable: boolean,
 	warnCovered: boolean,
 	shown: PinSize,
+};
+
+export type PinPoint = {
+	x: number | null,
+	y: number | null,
 };
 
 export type PinSize = {
@@ -1032,6 +1050,7 @@ export type ScrollBarState_Deserialize = {
 	autoScrolling: boolean,
 	message?: string | null,
 	saving: boolean,
+	enterFinishes: boolean,
 	preview?: string | null,
 };
 
@@ -1045,6 +1064,7 @@ export type ScrollBarState_Serialize = {
 	autoScrolling: boolean,
 	message: string | null,
 	saving: boolean,
+	enterFinishes: boolean,
 	preview: string | null,
 };
 
@@ -1389,11 +1409,12 @@ export type MockCommandHandlers = {
     hubActivity: () => HubActivity | Promise<HubActivity>,
     chooseExportFile: (args: { options: SaveDialog_Deserialize }) => string | null | Promise<string | null>,
     quickInfo: () => Shown_Serialize | null | Promise<Shown_Serialize | null>,
+    quickHovered: () => boolean | Promise<boolean>,
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
     windowPositionIgnored: () => boolean | Promise<boolean>,
     pinInfo: () => PinInfo | Promise<PinInfo>,
-    pinZoom: (args: { factor: number | null }) => PinSize | Promise<PinSize>,
+    pinZoom: (args: { factor: number | null; around: PinPoint }) => PinSize | Promise<PinSize>,
     pinLock: () => null | Promise<null>,
     pinNudge: (args: { dx: number | null; dy: number | null }) => null | Promise<null>,
     pinCopy: () => null | Promise<null>,
@@ -1411,7 +1432,7 @@ export type MockCommandHandlers = {
     recordStartNow: () => void | Promise<void>,
     recordBarStatus: () => BarStatus_Serialize | null | Promise<BarStatus_Serialize | null>,
     recordBarLevel: () => number | null | Promise<number | null>,
-    recordBarFit: (args: { width: number | null; height: number | null; menu: number | null }) => BarLayout | Promise<BarLayout>,
+    recordBarFit: (args: { width: number | null; height: number | null; extra: BarExtra | null }) => BarLayout | Promise<BarLayout>,
     recordBarReset: () => void | Promise<void>,
     recordBarRemember: (args: { centre: CssPoint }) => null | Promise<null>,
     stepsBarStop: () => void | Promise<void>,
@@ -1593,6 +1614,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "hub_activity": return mockCommandHandler(mockHandlers.hubActivity, "hub_activity", args);
             case "choose_export_file": return mockCommandHandler(mockHandlers.chooseExportFile, "choose_export_file", args);
             case "quick_info": return mockCommandHandler(mockHandlers.quickInfo, "quick_info", args);
+            case "quick_hovered": return mockCommandHandler(mockHandlers.quickHovered, "quick_hovered", args);
             case "quick_action": return mockCommandHandler(mockHandlers.quickAction, "quick_action", args);
             case "quick_drag": return mockCommandHandler(mockHandlers.quickDrag, "quick_drag", args);
             case "window_position_ignored": return mockCommandHandler(mockHandlers.windowPositionIgnored, "window_position_ignored", args);

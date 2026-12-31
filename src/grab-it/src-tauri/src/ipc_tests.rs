@@ -264,6 +264,7 @@ fn get_settings_returns_the_settings_shape() {
             "allInOne",
             "colour",
             "library",
+            "record",
             "recordPause",
             "recordStop",
             "region",
@@ -2859,6 +2860,14 @@ fn library_annotations_say_whether_an_unchanged_pointer_shows() {
     h.ok("set_show_pointer", json!({ "enabled": true }));
     let read = h.ok("library_annotations", json!({ "id": seeded.invoice }));
     assert_eq!(read["showPointer"], true);
+}
+
+#[test]
+fn library_annotations_give_a_capture_without_a_scale_the_windows_own() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let read = h.ok("library_annotations", json!({ "id": seeded.plain }));
+    assert_eq!(read["scaleFactor"], 1.0);
 }
 
 #[test]

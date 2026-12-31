@@ -35,6 +35,6 @@ While a timed capture waits, from the tray, the hub's **Timed** items or the Cap
 - Click **Start now**, or press `Enter`, to capture straight away.
 - Click **✕** (Cancel), or press `Esc`, to stop the capture from starting.
 
-The keys work once you've clicked the pill; the pill doesn't take the focus on its own, so a menu you opened stays open.
+The keys work once you've clicked the pill, which then shows **↵** on **Start now**. The pill doesn't take the focus on its own, so a menu you opened stays open and gets your keys.
 
 The pill closes just before the capture is taken, so it is never in your screenshot or on the frozen screen. Starting another timed capture while one is counting down replaces it. You can take an ordinary capture in the meantime. If that one is still open when the time is up, the timed capture is skipped and Grab-it tells you.

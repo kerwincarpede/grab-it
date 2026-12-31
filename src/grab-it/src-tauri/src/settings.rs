@@ -949,6 +949,7 @@ struct StoredHotkeys {
     record_pause: Option<String>,
     #[serde(rename = "recordStop")]
     record_stop: Option<String>,
+    record: Option<String>,
 }
 
 impl StoredHotkeys {
@@ -975,6 +976,7 @@ impl StoredHotkeys {
             scroll: maybe_empty(self.scroll, defaults.scroll),
             record_pause: maybe_empty(self.record_pause, defaults.record_pause),
             record_stop: maybe_empty(self.record_stop, defaults.record_stop),
+            record: maybe_empty(self.record, defaults.record),
         };
         if came_later[0] && stored.repeats(&stored.record_pause) {
             stored.record_pause.clear();
@@ -2811,6 +2813,9 @@ mod tests {
         let old = load(serde_json::json!({ "region": "Ctrl+Shift+R" }));
         assert_eq!(old.record_pause, defaults.record_pause);
         assert_eq!(old.record_stop, defaults.record_stop);
+        assert_eq!(old.record, "");
+        let own = load(serde_json::json!({ "record": " Ctrl+Alt+R" }));
+        assert_eq!(own.record, "Ctrl+Alt+R");
 
         let taken = load(serde_json::json!({ "region": defaults.record_stop }));
         assert_eq!(taken.region, defaults.record_stop);

@@ -5,7 +5,7 @@ import { mockWindows } from "@tauri-apps/api/mocks";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
 import { describe, expect, it, vi } from "vitest";
 import RecordBar from "./RecordBar";
-import { RECORD_BAR_EVENT, countdownLeft, formatClock, isSolid, recordedMs, untilNextSecond, type BarStatus } from "./api";
+import { RECORD_BAR_EVENT, countdownLeft, formatClock, isSolid, recordedMs, untilNextSecond, type BarExtra, type BarStatus } from "./api";
 
 const user = userEvent.setup({ delay: null });
 
@@ -27,11 +27,14 @@ interface Backend {
   calls: CommandCall[];
 }
 
-function mockBackend(status: BarStatus | null, options: { up?: boolean; level?: number; hotkeys?: Record<string, string> } = {}): Backend {
+function mockBackend(status: BarStatus | null, options: { up?: boolean; room?: (extra: BarExtra) => boolean; level?: number; hotkeys?: Record<string, string> } = {}): Backend {
   const calls = mockCommands(
     {
       record_bar_status: () => status,
-      record_bar_fit: () => ({ up: options.up ?? false }),
+      record_bar_fit: (args) => {
+        const extra = (args as { extra: BarExtra | null }).extra;
+        return { up: options.up ?? false, shown: extra !== null && (options.room?.(extra) ?? true) };
+      },
       record_bar_level: () => options.level ?? 0,
       effective_hotkeys: () => options.hotkeys ?? {},
     },
@@ -98,7 +101,7 @@ describe("RecordBar", () => {
     expect(stop).toHaveAttribute("data-tone", "record");
     expect(screen.getByText("Recording")).toHaveAttribute("data-shown", "true");
     expect(screen.getByText("Paused")).toHaveAttribute("data-shown", "false");
-    await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: null }));
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: null }));
   });
 
   it("turns the dot amber while paused and slides Pause to Resume", async () => {
@@ -140,7 +143,7 @@ describe("RecordBar", () => {
 
   it("logs an action that failed, and stays as it was", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const calls = mockCommands({ record_bar_status: () => RECORDING, record_bar_fit: () => ({ up: false }), record_bar_level: () => 0, record_stop: () => Promise.reject("ffmpeg is gone") }, { shouldMockEvents: true, otherwise: () => null });
+    const calls = mockCommands({ record_bar_status: () => RECORDING, record_bar_fit: () => ({ up: false, shown: true }), record_bar_level: () => 0, record_stop: () => Promise.reject("ffmpeg is gone") }, { shouldMockEvents: true, otherwise: () => null });
     render(<RecordBar />);
     const stop = await screen.findByRole("button", { name: "Stop" });
     await user.click(stop);
@@ -204,7 +207,7 @@ describe("RecordBar", () => {
     expect(screen.getByRole("menuitemcheckbox", { name: "Microphone" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemcheckbox", { name: "System sound" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemcheckbox", { name: "Webcam" })).toHaveAttribute("aria-checked", "false");
-    await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: expect.any(Number) }));
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: { height: expect.any(Number) } }));
 
     for (const name of ["Webcam", "Microphone", "System sound"]) await user.click(screen.getByRole("menuitemcheckbox", { name }));
     await waitFor(() => expect(called(backend, "record_webcam")[0].payload).toEqual({ shown: true }));
@@ -249,17 +252,61 @@ describe("RecordBar", () => {
     render(<RecordBar />);
     await user.hover(await screen.findByRole("button", { name: "Stop" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Stop and saveAlt+Shift+S");
-    await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: expect.any(Number) }));
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: { height: expect.any(Number) } }));
 
     await user.hover(screen.getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^Pause recording$/));
     await user.unhover(screen.getByRole("button", { name: "Pause" }));
     fireEvent.mouseLeave(screen.getByTestId("recordbar").querySelector(".recordbar-pill")!);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    await waitFor(() => expect(lastFit(backend)).toMatchObject({ menu: null }));
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: null }));
   });
 
-  it("is square and fills its window where nothing can be seen through", async () => {
+  it("shows no tip where it would be recorded", async () => {
+    const backend = mockBackend(RECORDING, { room: () => false });
+    render(<RecordBar />);
+    await user.hover(await screen.findByRole("button", { name: "Stop" }));
+    const row = (await screen.findByRole("tooltip")).parentElement;
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: { overArea: false } }));
+    expect(row).toHaveAttribute("data-shown", "false");
+  });
+
+  it("lays the menu out in two columns before it covers the recorded area", async () => {
+    const backend = mockBackend(RECORDING, { room: (extra) => extra.overArea });
+    render(<RecordBar />);
+    const more = await screen.findByRole("button", { name: "More" });
+    await user.click(more);
+    const menu = screen.getByRole("menu");
+    await waitFor(() => expect(menu.parentElement).toHaveAttribute("data-shown", "true"));
+    expect(menu).toHaveAttribute("data-wide", "true");
+    expect(lastFit(backend)).toMatchObject({ extra: { overArea: true } });
+    await user.click(more);
+    await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: null }));
+    const before = called(backend, "record_bar_fit").length;
+    await user.click(more);
+    await waitFor(() => expect(called(backend, "record_bar_fit").length).toBeGreaterThan(before));
+    expect(called(backend, "record_bar_fit")[before].payload).toMatchObject({ extra: { overArea: false } });
+  });
+
+  it("is measured again when its fonts have loaded", async () => {
+    const backend = mockBackend({ ...RECORDING, startedAt: null, phase: "countdown" });
+    let loaded = () => {};
+    const ready = new Promise<void>((resolve) => (loaded = resolve));
+    Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(347);
+    try {
+      render(<RecordBar />);
+      await waitFor(() => expect(lastFit(backend)).toMatchObject({ width: 367 }));
+      width.mockReturnValue(333);
+      loaded();
+      await waitFor(() => expect(lastFit(backend)).toMatchObject({ width: 353 }));
+    } finally {
+      width.mockRestore();
+      Reflect.deleteProperty(document, "fonts");
+    }
+  });
+
+  it("fills its window where nothing can be seen through", async () => {
     window.location.hash = "#/recordbar?solid=1";
     try {
       const backend = mockBackend(RECORDING);

@@ -156,6 +156,21 @@ export const SendBackwardIcon = () => (
   </Icon>
 );
 
+export const BringToFrontIcon = () => (
+  <Icon>
+    <path d="M9 5H4.5v4.5M15 19h4.5v-4.5" />
+    <rect x="7.5" y="7.5" width="9" height="9" rx="1" fill="currentColor" fillOpacity="0.25" />
+  </Icon>
+);
+
+export const SendToBackIcon = () => (
+  <Icon>
+    <rect x="4.5" y="4.5" width="7" height="7" rx="1" />
+    <rect x="12.5" y="12.5" width="7" height="7" rx="1" />
+    <path d="M14.5 7.5h2v2M9.5 16.5h-2v-2" />
+  </Icon>
+);
+
 export const ZoomInIcon = () => (
   <Icon>
     <circle cx="11" cy="11" r="6.5" />
@@ -273,6 +288,13 @@ export const ResizeIcon = () => (
   <Icon>
     <rect x="3" y="9" width="12" height="12" rx="2" />
     <path d="M13 3h8v8M21 3l-8 8" />
+  </Icon>
+);
+
+export const FitCanvasIcon = () => (
+  <Icon>
+    <rect x="8" y="8" width="8" height="8" rx="1" />
+    <path d="M12 5V2M12 22v-3M5 12H2M22 12h-3M10.5 3.5L12 2l1.5 1.5M10.5 20.5L12 22l1.5-1.5M3.5 10.5L2 12l1.5 1.5M20.5 10.5L22 12l-1.5 1.5" />
   </Icon>
 );
 

@@ -690,7 +690,7 @@ fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
         if stayed > moved || stayed * 2 > (to - from.min(to)) as usize {
             break;
         }
-        if moved > stayed {
+        if stayed > 0 && moved > stayed {
             held += 1;
             width = w - x;
         }
@@ -1348,6 +1348,50 @@ pub(crate) mod tests {
                 Rgba([240, 240, 245, 255]),
                 "row {y}"
             );
+        }
+    }
+    #[test]
+    fn a_fixed_sidebar_on_the_right_is_not_taken_for_a_scrollbar() {
+        let mirrored = |offset: u32| imageops::flip_horizontal(&docs(offset));
+        let mut s = Stitcher::new(mirrored(0));
+        for step in 1..=3 {
+            assert!(s.push(mirrored(step * 40)));
+        }
+        let w = s.image.width();
+        for y in 120..s.image.height() {
+            for x in 0..20 {
+                assert_eq!(
+                    *s.image.get_pixel(w - 1 - x, y),
+                    Rgba([240, 240, 245, 255]),
+                    "row {y}, {x} from the right"
+                );
+            }
+        }
+    }
+    #[test]
+    fn a_fixed_sidebar_beside_a_scrollbar_is_not_painted_over() {
+        let mark = Rgba([20, 30, 60, 255]);
+        let plain = Rgba([240, 240, 245, 255]);
+        let side = |y: u32| {
+            if (55..65).contains(&y) { mark } else { plain }
+        };
+        let view = |offset: u32| {
+            RgbaImage::from_fn(160, 120, |x, y| match x {
+                0..120 => page(y + offset, x),
+                120..152 => side(y),
+                _ if (10 + offset / 8..30 + offset / 8).contains(&y) => Rgba([193, 193, 193, 255]),
+                _ => Rgba([241, 241, 241, 255]),
+            })
+        };
+        let mut s = Stitcher::new(view(0));
+        for step in 1..=4 {
+            assert_eq!(s.push_with_hint(view(step * 40), Some(40)), Push::Grew);
+        }
+        assert_eq!(s.image.height(), 280);
+        for y in 120..280 {
+            for x in 120..152 {
+                assert_eq!(*s.image.get_pixel(x, y), plain, "row {y}, x {x}");
+            }
         }
     }
     fn margin(v: u32, x: u32) -> Rgba<u8> {

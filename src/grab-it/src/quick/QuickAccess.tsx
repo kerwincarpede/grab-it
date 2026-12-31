@@ -14,12 +14,16 @@ import {
   quickAction,
   quickInfo,
   quickDrag,
+  quickHovered,
   quickThumbnail,
   type QuickAction,
   type QuickItem,
   type QuickShown,
 } from "./api";
 import { copyShotText, hasShotText, textCopied, watchShotText, type ShotText } from "../library/api";
+
+const SECOND_CLICK_MS = 500;
+const HOVER_CHECK_MS = 1000;
 
 function errorMessage(err: unknown): string {
   if (typeof err === "string") return err;
@@ -145,6 +149,8 @@ function QuickAccess() {
   const pendingDrag = useRef<{ x: number; y: number; pointer: number; target: QuickShown } | null>(null);
   const suppressClick = useRef<number | null>(null);
   const [shown, setShown] = useState(0);
+  const swapping = useRef(false);
+  const settling = useRef<number | undefined>(undefined);
   const busy = useRef(false);
   const latest = useRef<QuickShown | null>(null);
   const thumbnail = useThumbnail(item);
@@ -152,6 +158,13 @@ function QuickAccess() {
 
   const show = useCallback((next: QuickShown | null) => {
     busy.current = false;
+    if (swapping.current) {
+      window.clearTimeout(settling.current);
+      settling.current = window.setTimeout(() => {
+        settling.current = undefined;
+      }, SECOND_CLICK_MS);
+    }
+    swapping.current = false;
     pendingDrag.current = null;
     suppressClick.current = null;
     latest.current = next;
@@ -196,9 +209,11 @@ function QuickAccess() {
   const run = useCallback((action: QuickAction, done?: string) => {
     const target = latest.current;
     if (!target || busy.current || dragActive.current) return;
+    if (settling.current !== undefined) return;
     const swaps = action === "delete" || action === "undo";
     const ends = !swaps && action !== "copy" && action !== "copyOriginal" && action !== "copyText" && action !== "reveal";
     if (ends || swaps) busy.current = true;
+    swapping.current = swaps;
     setError(null);
     quickAction(action, target.generation)
       .then(() => {
@@ -213,6 +228,7 @@ function QuickAccess() {
       .catch((err: unknown) => {
         if (latest.current !== target) return;
         busy.current = false;
+        swapping.current = false;
         setError(errorMessage(err));
       });
   }, []);
@@ -269,6 +285,25 @@ function QuickAccess() {
       });
   }, []);
 
+  useEffect(() => {
+    if (!hovered) return;
+    let stopped = false;
+    const check = () => {
+      quickHovered()
+        .then((over) => {
+          if (!stopped && !over) setHovered(false);
+        })
+        .catch(() => {
+        });
+    };
+    check();
+    const timer = window.setInterval(check, HOVER_CHECK_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [hovered, shown]);
+
   const lifetime = item ? dismissAfter(item, current?.seconds ?? 8) : null;
   const paused = hovered || dragging || error !== null;
   useEffect(() => {
@@ -289,7 +324,7 @@ function QuickAccess() {
       style={{ animationDuration: `${lifetime}ms`, animationPlayState: paused ? "paused" : "running" }}
     />
   );
-  const hover = { onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) };
+  const hover = { "data-hovered": hovered || undefined, onMouseMove: () => setHovered(true), onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) };
 
   if (!item) {
     return (
@@ -416,7 +451,6 @@ function QuickAccess() {
             }}
             onDragStart={(event) => event.preventDefault()}
             aria-label={`Play ${item.fileName}`}
-            title="Click to play, or drag to share the recording"
             onClick={(event) => {
               if (suppressClick.current === current?.generation) {
                 event.preventDefault();
@@ -432,8 +466,7 @@ function QuickAccess() {
           </button>
         </div>
         <div className="quick-body quick-recording-details quick-drag-source"
-          onPointerDown={beginDrag} onDragStart={(event) => event.preventDefault()}
-          title="Drag to share this recording">
+          onPointerDown={beginDrag} onDragStart={(event) => event.preventDefault()}>
           <p className="quick-detail">{item.fileName}</p>
         </div>
         {item.fallback && (

@@ -60,7 +60,7 @@ function settings(recording: RecordingSettings): Settings_Serialize {
   return {
     saveFolder: "/home/me/Pictures/Grab-it",
     saveLayout: { byMonth: false, includeAppName: false },
-    hotkeys: { allInOne: "", region: "", window: "", screen: "", text: "", colour: "", library: "", steps: "", scroll: "", recordPause: "", recordStop: "" },
+    hotkeys: { allInOne: "", region: "", window: "", screen: "", text: "", colour: "", library: "", steps: "", scroll: "", recordPause: "", recordStop: "", record: "" },
     editor: {},
     showInDock: true,
     appearance: DEFAULT_APPEARANCE,
@@ -1747,6 +1747,25 @@ describe("RegionOverlay", () => {
       expect(rect.height).toBeCloseTo(360, 2);
     });
 
+    it("keeps a setup toolbar wider than the recording toolbar on the screen", async () => {
+      const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(400);
+      try {
+        await openOverlay({ intent: "record", barCentre: { x: 40, y: 60 } });
+        const bar = await screen.findByRole("toolbar", { name: "Record" });
+        expect(bar.style.transform).toBe("translate3d(208px, 60px, 0) translate(-50%, -50%)");
+      } finally {
+        width.mockRestore();
+      }
+    });
+
+    it("shows no colour loupe or guide lines while a recording is set up", async () => {
+      const { overlay } = await openOverlay({ intent: "record" });
+      await screen.findByRole("toolbar", { name: "Record" });
+      point(overlay, [200, 200]);
+      expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
+    });
+
     it("puts the size chip away while a handle is held, and back after", async () => {
       const { overlay } = await openOverlay({ intent: "record" });
       await screen.findByRole("group", { name: "Recording options" });
@@ -2382,6 +2401,39 @@ describe("scrolling capture", () => {
     const { overlay } = await openOverlay({ ...IN_SCROLL, heldElsewhere: true });
     point(overlay, [500, 300]);
     expect(guide()).not.toBeInTheDocument();
+  });
+
+  it("picks a window outside the held area in one click, and outlines it first", async () => {
+    const { calls, overlay } = await openOverlay({
+      ...IN_SCROLL,
+      lastRegion: { x: 600, y: 500, width: 200, height: 150 },
+    });
+    expect(overlay).toHaveAttribute("data-selected", "true");
+    point(overlay, [700, 600]);
+    expect(screen.queryByTestId("overlay-offered")).not.toBeInTheDocument();
+    point(overlay, [150, 150]);
+    expect(parseFloat(screen.getByTestId("overlay-offered").style.width)).toBeCloseTo(200, 1);
+    click(overlay, [150, 150]);
+    expect(screen.queryByTestId("overlay-offered")).not.toBeInTheDocument();
+    expect(finishes(calls)).toHaveLength(0);
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    const { rect } = (finishes(calls)[0].payload as { selection: { rect: Box } }).selection;
+    expect(Object.values(rect).map(Math.round)).toEqual([100, 100, 200, 150]);
+  });
+
+  it("folds the guide inside a full area until the pointer is on it", async () => {
+    const { overlay } = await openOverlay(IN_SCROLL);
+    expect(guide()).toHaveAttribute("data-folded", "false");
+    drag(overlay, [20, 60], [980, 760]);
+    expect(guide()).toHaveAttribute("data-folded", "true");
+    fireEvent.mouseEnter(guide() as HTMLElement);
+    expect(guide()).toHaveAttribute("data-folded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "How it works" }));
+    fireEvent.mouseLeave(guide() as HTMLElement);
+    expect(guide()).toHaveAttribute("data-folded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "How it works" }));
+    expect(guide()).toHaveAttribute("data-folded", "true");
   });
 
   it("keeps the guide clear of the area, in place while the area is adjusted", async () => {

@@ -138,12 +138,18 @@ describe("PinWindow", () => {
     await user.click(screen.getByRole("button", { name: "Smaller" }));
     fireEvent.keyDown(window, { key: "+" });
     fireEvent.keyDown(window, { key: "-" });
-    fireEvent.wheel(window, { deltaY: -120 });
+    fireEvent.wheel(window, { deltaY: -120, clientX: 30, clientY: 40 });
 
     const factors = backend.calls
       .filter((call) => call.cmd === "pin_zoom")
       .map((call) => (call.payload as { factor: number }).factor);
     expect(factors).toEqual([ZOOM_STEP, 1 / ZOOM_STEP, ZOOM_STEP, 1 / ZOOM_STEP, ZOOM_STEP]);
+    const around = backend.calls
+      .filter((call) => call.cmd === "pin_zoom")
+      .map((call) => (call.payload as { around: { x: number; y: number } }).around);
+    const corner = { x: window.innerWidth, y: 0 };
+    const middle = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+    expect(around).toEqual([corner, corner, middle, middle, { x: 30, y: 40 }]);
   });
 
   it("fades with the slider and Ctrl/⌘ + wheel, leaving plain wheel to resize", async () => {

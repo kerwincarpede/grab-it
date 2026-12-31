@@ -57,6 +57,7 @@ import {
   holeCorners,
   HANDLES,
   imageSize,
+  keptIn,
   isDrag,
   isFlatDrag,
   labelPlacement,
@@ -123,6 +124,7 @@ const RECORD_HINTS: Record<RecordingSource, { open: string; held: string }> = {
 const WINDOW_HINT = "Click a window to capture it. Esc cancels.";
 const SIZE_CHIP: Size = { width: 300, height: 46 };
 const SETUP_HALF = 23;
+const SETUP_MARGIN = 8;
 const SETUP_HINT_GAP = 10;
 const HINT_HEIGHT = 50;
 export const HINT_FADE_MS = 2000;
@@ -364,6 +366,7 @@ function RegionOverlay() {
   const guideWrap = useRef<HTMLDivElement>(null);
   const [guideSize, setGuideSize] = useState<Size | null>(null);
   const [guideSpot, setGuideSpot] = useState<GuideSpot>("bottom");
+  const [guideInUse, setGuideInUse] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [pointerOn, setPointerOn] = useState<boolean | null>(null);
   const [heldElsewhere, setHeldElsewhere] = useState(false);
@@ -386,6 +389,7 @@ function RegionOverlay() {
   const [windowPick, setWindowPick] = useState<PickableWindow | null>(null);
   const [screenPick, setScreenPick] = useState<boolean | undefined>(undefined);
   const [setupAt, setSetupAt] = useState<Point | null>(null);
+  const [setupWidth, setSetupWidth] = useState(0);
   const [gripping, setGripping] = useState<{ from: Point; centre: Point } | null>(null);
 
   const follow = useEffectEvent((choice: OverlayChoice) => {
@@ -664,6 +668,16 @@ function RegionOverlay() {
   const framed = dragging ? selection : held;
   const hovered =
     canPickWindow && !dragging && !held && pointer ? topmostAt(pickable, pointer) : undefined;
+  const windowAreaAt = (point: Point): Box | null => {
+    const under = topmostAt(pickable, point);
+    const clipped = under ? clipToView(under.box, view) : null;
+    return clipped && snapToImage(clipped, scale);
+  };
+  const swapsWindow = (intent === "record" || intent === "scroll") && adjustable && held !== null;
+  const offered =
+    swapsWindow && !drag && !grab && !overBar && pointer && distanceTo(held, pointer) > HANDLE_REACH
+      ? windowAreaAt(pointer)
+      : null;
   const overDesktop =
     regionCapture && canPickWindow && pointer !== null && !hovered && !framed && !drag && !overBar;
   const highlight = framed ?? hovered?.box ?? null;
@@ -1028,7 +1042,7 @@ function RegionOverlay() {
   function onMouseUp(event: MouseEvent) {
     if (event.button !== 0) return;
     if (gripping) {
-      const centre = gripped(gripping, pointOf(event));
+      const centre = keptIn(gripped(gripping, pointOf(event)), { width: setupWidth, height: 2 * SETUP_HALF }, view, SETUP_MARGIN);
       setSetupAt(centre);
       setGripping(null);
       rememberSetupSpot(centre).catch(() => {
@@ -1074,7 +1088,7 @@ function RegionOverlay() {
     }
     if (isFlatDrag(box)) return;
     if (held) {
-      setPicked(null);
+      setPicked(swapsWindow ? windowAreaAt(end) : null);
       return;
     }
     const under = canPickWindow ? topmostAt(pickable, end) : undefined;
@@ -1083,9 +1097,9 @@ function RegionOverlay() {
       return;
     }
     if ((intent === "record" || intent === "scroll") && adjustable) {
-      const clipped = clipToView(under.box, view);
-      if (clipped) {
-        setPicked(snapToImage(clipped, scale));
+      const area = windowAreaAt(end);
+      if (area) {
+        setPicked(area);
         return;
       }
     }
@@ -1146,6 +1160,7 @@ function RegionOverlay() {
     intent === "scroll" && !grab ? nextGuideSpot(guideSpot, guideArea, guideRoom) : guideSpot;
   if (placedGuide !== guideSpot) setGuideSpot(placedGuide);
   const guideAt = guideBox(placedGuide, guideArea, guideRoom);
+  const guideFolded = placedGuide === "inside" && !guideOpen && accessibility !== false && (grab !== null || !guideInUse);
   const showGuide =
     intent === "scroll" &&
     info !== null &&
@@ -1162,9 +1177,14 @@ function RegionOverlay() {
       : null;
   const showSetup =
     info !== null && !allInOne && intent === "record" && (info.pointerHere !== false || held !== null);
-  const setupCentre: Point = setupAt ?? info?.barCentre ?? { x: view.width / 2, y: top + SETUP_HALF };
+  const setupSize = { width: setupWidth, height: 2 * SETUP_HALF };
+  const setupCentre = keptIn(setupAt ?? info?.barCentre ?? { x: view.width / 2, y: top + SETUP_HALF }, setupSize, view, SETUP_MARGIN);
 
   const settingsNow = recording.recording;
+  useLayoutEffect(() => {
+    const bar = setup.current?.firstElementChild;
+    if (showSetup && bar instanceof HTMLElement) setSetupWidth(bar.offsetWidth);
+  }, [showSetup, source, settingsNow]);
   const listensTo =
     intent === "record" && (allInOne || showSetup) && settingsNow && settingsNow.format !== "gif" && recordsMicrophone(settingsNow.audio)
       ? { microphone: settingsNow.microphone }
@@ -1249,12 +1269,12 @@ function RegionOverlay() {
   const guideStage = held ? "adjust" : "choose";
   useLayoutEffect(() => {
     const rect = guideWrap.current?.firstElementChild?.getBoundingClientRect();
-    if (!rect || rect.height === 0) return;
+    if (!rect || rect.height === 0 || guideFolded) return;
     const { width, height } = rect;
     setGuideSize((current) =>
       current && current.width === width && current.height === height ? current : { width, height },
     );
-  }, [showGuide, guideStage, guideOpen, scrollManual, accessibility, view.width]);
+  }, [showGuide, guideStage, guideOpen, guideFolded, scrollManual, accessibility, view.width]);
 
   return (
     <div
@@ -1420,7 +1440,15 @@ function RegionOverlay() {
           </span>
         </div>
       )}
-      {canDrag && pointer && !active && !adjusting && !overBar && (
+      {offered && (
+        <div
+          className="overlay-window overlay-window-offered"
+          data-testid="overlay-offered"
+          aria-hidden="true"
+          style={{ left: offered.x, top: offered.y, width: offered.width, height: offered.height }}
+        />
+      )}
+      {canDrag && intent !== "record" && pointer && !active && !adjusting && !overBar && (
         <>
           <div
             className="overlay-guide overlay-guide-x"
@@ -1438,6 +1466,7 @@ function RegionOverlay() {
       )}
       {!windowMode &&
         !screenSource &&
+        intent !== "record" &&
         pointer &&
         !adjusting &&
         !overBar &&
@@ -1530,6 +1559,8 @@ function RegionOverlay() {
             open={guideOpen}
             onOpen={setGuideOpen}
             spot={placedGuide}
+            folded={guideFolded}
+            onInUse={setGuideInUse}
             at={
               placedGuide === "top"
                 ? { left: guideAt.x, top: guideAt.y }
