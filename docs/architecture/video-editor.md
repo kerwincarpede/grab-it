@@ -244,7 +244,7 @@ Points to preserve:
 - While a preview of the cuts is on, `commitEdits` refuses every edit and Export is off, so an unapproved cut is never saved. **Apply** is one undo entry. Leave a preview through `endSuggestPreview`, which also stops playback, so the sequence without the cuts never starts playing by itself.
 - Answers can come back late. The panel numbers its listen and audition requests and drops any that the threshold or the chosen cut has moved on from.
 - `applyTimelineCuts` says which cuts it skipped and why. The panel marks them, and **Apply** counts and times only the others.
-- The side panel's body is a size container. Under 250 px high, the list and **Apply** come first and the sliders scroll.
+- The side panel's body is a size container. Under 285 px high, the list and **Apply** come first and the sliders scroll.
 - Auditions are at most 30 seconds. **Cleaned** is refused when the microphone is not kept apart.
 
 ## Transcription

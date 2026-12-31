@@ -1258,7 +1258,7 @@
   background: var(--ed-accent-soft);
 }
 
-@container (max-height: 250px) {
+@container (max-height: 285px) {
   .recording-suggest-panel {
     height: auto;
     min-height: 100%;
