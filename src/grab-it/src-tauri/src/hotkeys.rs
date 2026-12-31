@@ -5,6 +5,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -300,7 +301,9 @@ pub struct HotkeyState {
     labels: Mutex<BindingLabels>,
     problems: Mutex<Vec<String>>,
     paused: AtomicBool,
-    escape: AtomicBool,
+    scrolling: Mutex<Option<Instant>>,
+    enter: AtomicBool,
+    scroll_key_down: AtomicBool,
     #[cfg(target_os = "linux")]
     grabs: std::sync::OnceLock<Result<crate::x11_hotkeys::Grabs, String>>,
     recording: AtomicBool,
@@ -431,11 +434,31 @@ pub fn pause(app: &AppHandle) {
     }
     state.bound().clear();
     publish_labels(app, Vec::new());
-    restore_escape(app);
+    restore_scroll_keys(app);
 }
 
-fn escape() -> Shortcut {
-    Shortcut::new(None, Code::Escape)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollKey {
+    Cancel,
+    Finish,
+}
+
+fn scroll_keys() -> Vec<(ScrollKey, Shortcut)> {
+    let mut keys = vec![
+        (ScrollKey::Cancel, Shortcut::new(None, Code::Escape)),
+        (ScrollKey::Finish, Shortcut::new(None, Code::Enter)),
+    ];
+    if !cfg!(target_os = "windows") {
+        keys.push((ScrollKey::Finish, Shortcut::new(None, Code::NumpadEnter)));
+    }
+    keys
+}
+
+fn scroll_key(shortcut: &Shortcut) -> Option<ScrollKey> {
+    scroll_keys()
+        .into_iter()
+        .find(|(_, each)| each == shortcut)
+        .map(|(key, _)| key)
 }
 
 fn on_main(app: &AppHandle, task: impl FnOnce(&AppHandle) + Send + 'static) {
@@ -445,60 +468,96 @@ fn on_main(app: &AppHandle, task: impl FnOnce(&AppHandle) + Send + 'static) {
     }
 }
 
-fn hold(state: &HotkeyState) {
-    state.escape.store(true, Ordering::SeqCst);
+const STARTING_ENTER: Duration = Duration::from_millis(700);
+const LONGEST_PRESS: Duration = Duration::from_secs(2);
+
+fn scrolling(state: &HotkeyState) -> std::sync::MutexGuard<'_, Option<Instant>> {
+    state.scrolling.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn hold(state: &HotkeyState, now: Instant) {
+    *scrolling(state) = Some(now);
 }
 
 fn release(state: &HotkeyState) -> bool {
-    state.escape.swap(false, Ordering::SeqCst)
+    state.enter.store(false, Ordering::SeqCst);
+    scrolling(state).take().is_some()
 }
 
 fn held(state: &HotkeyState) -> bool {
-    state.escape.load(Ordering::SeqCst)
+    scrolling(state).is_some()
 }
 
-pub fn hold_escape(app: &AppHandle) {
-    on_main(app, |app| {
-        let Some(state) = app.try_state::<HotkeyState>() else {
-            return;
-        };
-        hold(&state);
-        register_escape(app);
+fn started_the_capture(state: &HotkeyState, now: Instant) -> bool {
+    scrolling(state).is_some_and(|since| now.duration_since(since) < STARTING_ENTER)
+}
+
+pub fn enter_finishes(app: &AppHandle) -> bool {
+    app.try_state::<HotkeyState>()
+        .is_some_and(|state| state.enter.load(Ordering::SeqCst))
+}
+
+pub fn hold_scroll_keys(app: &AppHandle) {
+    if let Some(state) = app.try_state::<HotkeyState>() {
+        hold(&state, Instant::now());
+        restore_scroll_keys(app);
+    }
+}
+
+pub fn release_scroll_keys(app: &AppHandle) {
+    if !app
+        .try_state::<HotkeyState>()
+        .is_some_and(|state| release(&state))
+    {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = handle.state::<HotkeyState>();
+        let asked = Instant::now();
+        while state.scroll_key_down.load(Ordering::SeqCst) && asked.elapsed() < LONGEST_PRESS {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        on_main(&handle, |app| {
+            let state = app.state::<HotkeyState>();
+            if held(&state) {
+                return;
+            }
+            state.scroll_key_down.store(false, Ordering::SeqCst);
+            for (_, shortcut) in scroll_keys() {
+                if let Err(err) = keys::release(app, shortcut) {
+                    eprintln!(
+                        "Grab-it: could not release {shortcut} after the scrolling capture: {err}"
+                    );
+                }
+            }
+        });
     });
 }
 
-pub fn release_escape(app: &AppHandle) {
+fn restore_scroll_keys(app: &AppHandle) {
     on_main(app, |app| {
-        let Some(state) = app.try_state::<HotkeyState>() else {
-            return;
-        };
-        if !release(&state) {
-            return;
-        }
-        if let Err(err) = keys::release(app, escape()) {
-            eprintln!("Grab-it: could not release Esc after the scrolling capture: {err}");
-        }
-    });
-}
-
-fn restore_escape(app: &AppHandle) {
-    on_main(app, |app| {
-        if app
-            .try_state::<HotkeyState>()
-            .is_some_and(|state| held(&state))
+        if let Some(state) = app.try_state::<HotkeyState>()
+            && held(&state)
         {
-            register_escape(app);
+            register_scroll_keys(app, &state);
         }
     });
 }
 
-fn register_escape(app: &AppHandle) {
+fn register_scroll_keys(app: &AppHandle, state: &HotkeyState) {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
         return;
     }
-    if let Err(err) = keys::hold(app, escape()) {
-        eprintln!("Grab-it: could not register Esc to cancel the scrolling capture: {err}");
+    for (_, shortcut) in scroll_keys() {
+        let result = keys::hold(app, shortcut);
+        if shortcut.key == Code::Enter {
+            state.enter.store(result.is_ok(), Ordering::SeqCst);
+        }
+        if let Err(err) = result {
+            eprintln!("Grab-it: could not hold {shortcut} for the scrolling capture: {err}");
+        }
     }
 }
 
@@ -609,9 +668,23 @@ pub fn resume_hotkeys(app: AppHandle) {
     resume(&app);
 }
 
+fn press_scroll_key(app: &AppHandle, key: ScrollKey) {
+    match key {
+        ScrollKey::Cancel => crate::scroll::cancel_running(app),
+        ScrollKey::Finish => {
+            let starting = app
+                .try_state::<HotkeyState>()
+                .is_some_and(|state| started_the_capture(&state, Instant::now()));
+            if !starting {
+                crate::scroll::finish_running(app);
+            }
+        }
+    }
+}
+
 fn pressed(app: &AppHandle, shortcut: &Shortcut) {
-    if *shortcut == escape() {
-        crate::scroll::cancel_running(app);
+    if let Some(key) = scroll_key(shortcut) {
+        press_scroll_key(app, key);
         return;
     }
     if is_paused(app) {
@@ -699,7 +772,13 @@ pub fn plugin() -> crate::rt::TauriPlugin {
     use tauri_plugin_global_shortcut::{Builder, ShortcutState};
     Builder::new()
         .with_handler(|app, shortcut, event| {
-            if event.state == ShortcutState::Pressed {
+            let down = event.state == ShortcutState::Pressed;
+            if scroll_key(shortcut).is_some()
+                && let Some(state) = app.try_state::<HotkeyState>()
+            {
+                state.scroll_key_down.store(down, Ordering::SeqCst);
+            }
+            if down {
                 pressed(app, shortcut);
             }
         })
@@ -759,7 +838,7 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
         *state.problems() = with_advice(&problems);
     }
     publish_labels(app, labels);
-    restore_escape(app);
+    restore_scroll_keys(app);
     problems
 }
 
@@ -808,21 +887,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn esc_is_held_only_while_a_scrolling_capture_runs() {
+    fn the_scroll_keys_are_held_only_while_a_scrolling_capture_runs() {
         let state = HotkeyState::default();
         assert!(!held(&state));
         assert!(!release(&state));
-        hold(&state);
+        hold(&state, Instant::now());
+        state.enter.store(true, Ordering::SeqCst);
         assert!(held(&state));
         assert!(release(&state));
         assert!(!held(&state));
+        assert!(!state.enter.load(Ordering::SeqCst));
         assert!(!release(&state));
     }
 
     #[test]
-    fn esc_is_its_own_bare_key() {
-        assert_eq!(escape(), Shortcut::new(None, Code::Escape));
-        assert_ne!(escape(), Shortcut::from_str("Shift+Escape").unwrap());
+    fn esc_cancels_and_enter_finishes_only_as_bare_keys() {
+        let key = |accelerator: &str| scroll_key(&Shortcut::from_str(accelerator).unwrap());
+        assert_eq!(key("Escape"), Some(ScrollKey::Cancel));
+        assert_eq!(key("Enter"), Some(ScrollKey::Finish));
+        if !cfg!(target_os = "windows") {
+            assert_eq!(key("NumpadEnter"), Some(ScrollKey::Finish));
+        }
+        for other in ["Shift+Escape", "Shift+Enter", "Ctrl+Enter", "Space"] {
+            assert_eq!(key(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_enter_that_started_the_capture_does_not_finish_it() {
+        let state = HotkeyState::default();
+        let start = Instant::now();
+        assert!(!started_the_capture(&state, start));
+        hold(&state, start);
+        assert!(started_the_capture(&state, start + STARTING_ENTER / 2));
+        assert!(!started_the_capture(&state, start + STARTING_ENTER));
     }
 
     #[test]

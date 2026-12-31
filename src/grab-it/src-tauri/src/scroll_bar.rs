@@ -29,6 +29,7 @@ pub struct ScrollBarState {
     pub auto_scrolling: bool,
     pub message: Option<String>,
     pub saving: bool,
+    pub enter_finishes: bool,
     pub preview: Option<String>,
 }
 
@@ -49,6 +50,7 @@ impl ScrollBarState {
             auto_scrolling: false,
             message: None,
             saving: false,
+            enter_finishes: false,
             preview: None,
         }
     }

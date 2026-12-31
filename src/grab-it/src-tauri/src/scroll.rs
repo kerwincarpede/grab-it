@@ -358,6 +358,14 @@ pub fn cancel_running(app: &AppHandle) {
     };
     cancel(state_lock(&state).as_deref());
 }
+pub fn finish_running(app: &AppHandle) {
+    let Some(state) = app.try_state::<ScrollState>() else {
+        return;
+    };
+    if let Some(control) = state_lock(&state).as_deref() {
+        finish_control(control);
+    }
+}
 fn finish_control(control: &Control) {
     let _ = control
         .end
@@ -461,7 +469,7 @@ pub fn start(
         end: AtomicU8::new(0),
     });
     *state_lock(&app.state::<ScrollState>()) = Some(control.clone());
-    crate::hotkeys::hold_escape(app);
+    crate::hotkeys::hold_scroll_keys(app);
     let handle = app.clone();
     let monitor = monitor.clone();
     let spawned = std::thread::Builder::new()
@@ -495,6 +503,7 @@ pub fn start(
                 let mut too_fast = false;
                 let state = |s: &Stitcher, a: &AutoScroll, too_fast: bool, saving: bool| {
                     let mut state = bar_state(control.id, s, a.reason, too_fast, saving);
+                    state.enter_finishes = crate::hotkeys::enter_finishes(&handle);
                     state.preview =
                         scroll_bar::preview_url(&s.image, s.axis, s.reverse == Some(true));
                     state
@@ -626,14 +635,14 @@ pub fn start(
             })();
             scroll_bar::close(&handle);
             scroll_bar::clear(&handle);
-            crate::hotkeys::release_escape(&handle);
+            crate::hotkeys::release_scroll_keys(&handle);
             *state_lock(&handle.state::<ScrollState>()) = None;
             if let Err(e) = result {
                 actions::report_failure(&handle, &e);
             }
         });
     if let Err(e) = spawned {
-        crate::hotkeys::release_escape(app);
+        crate::hotkeys::release_scroll_keys(app);
         *state_lock(&app.state::<ScrollState>()) = None;
         return Err(e.to_string().into());
     }

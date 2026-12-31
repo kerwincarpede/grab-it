@@ -289,6 +289,7 @@ fn keysym(code: Code) -> Option<u32> {
         Code::Backspace => key::BackSpace,
         Code::CapsLock => key::Caps_Lock,
         Code::Enter => key::Return,
+        Code::NumpadEnter => key::KP_Enter,
         Code::Space => key::space,
         Code::Tab => key::Tab,
         Code::Delete => key::Delete,
@@ -365,14 +366,16 @@ mod tests {
     use crate::hotkeys::Hotkeys;
 
     #[test]
-    fn every_default_hotkey_and_esc_has_a_key() {
+    fn every_default_hotkey_and_scroll_key_has_a_key() {
         let hotkeys = Hotkeys::default();
         let defaults = hotkeys
             .entries()
             .into_iter()
             .filter(|(_, _, accelerator)| !accelerator.is_empty())
             .map(|(_, _, accelerator)| Shortcut::from_str(accelerator).unwrap());
-        for shortcut in defaults.chain([Shortcut::new(None, Code::Escape)]) {
+        let scroll =
+            [Code::Escape, Code::Enter, Code::NumpadEnter].map(|code| Shortcut::new(None, code));
+        for shortcut in defaults.chain(scroll) {
             assert!(keysym(shortcut.key).is_some(), "{shortcut}");
         }
         assert_eq!(keysym(Code::Lang1), None);

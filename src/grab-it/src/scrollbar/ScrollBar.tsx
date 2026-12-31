@@ -75,6 +75,7 @@ function ScrollBar() {
   });
 
   const saving = state?.saving === true || ending === "done";
+  const enterFinishes = state?.enterFinishes === true;
   const percent = Math.round(Math.min(Math.max(state?.progress ?? 0, 0), 1) * 100);
   return (
     <main className="scrollbar" data-testid="scrollbar">
@@ -99,13 +100,13 @@ function ScrollBar() {
             <button
               type="button"
               className="bar-main scrollbar-done"
-              aria-keyshortcuts="Enter"
+              aria-keyshortcuts={enterFinishes ? "Enter" : undefined}
               disabled={!state || ending !== null}
               onMouseDown={keepFocus}
               onClick={() => end("done")}
             >
               {saving ? "Saving…" : "Finish"}
-              {!saving && <kbd aria-hidden="true">↵</kbd>}
+              {!saving && enterFinishes && <kbd aria-hidden="true">↵</kbd>}
             </button>
             <button
               type="button"
