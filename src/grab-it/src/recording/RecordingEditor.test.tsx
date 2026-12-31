@@ -115,7 +115,6 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
         return source(path.slice(RECORDINGS.length + 1));
       },
       recording_export_cancel: () => undefined,
-      recording_open_file: () => Promise.reject("no file chooser"),
       recording_probe: ({ fileName }) => probed ?? Promise.reject(`ffmpeg cannot read ${fileName}`),
       recording_pauses: ({ noiseDb }) => (typeof heard === "function" ? heard(noiseDb) : typeof heard === "string" ? Promise.reject(heard) : heard),
       recording_audition: () => (auditioned ? auditioned() : new ArrayBuffer(4)),
@@ -646,37 +645,13 @@ describe("RecordingEditor", () => {
     expect(button("Export")).toBeEnabled();
   });
 
-  it("on Linux plays a blob of the whole file, fetched in ranges, and lets it go on close", async () => {
-    filmstrip = () => Promise.reject("ffmpeg is not ready yet");
+  it("on Linux plays the file itself", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)");
-    const file = new Uint8Array(10).fill(7);
-    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      const from = Number(/bytes=(\d+)-/.exec(new Headers(init?.headers).get("Range") ?? "")?.[1]);
-      const to = Math.min(file.length, from + 6) - 1;
-      return new Response(file.slice(from, to + 1), { status: 206, headers: { "Content-Range": `bytes ${from}-${to}/${file.length}` } });
-    });
-    vi.stubGlobal("fetch", fetcher);
-    const created: Blob[] = [];
-    const createObjectURL = vi.fn((blob: Blob) => {
-      created.push(blob);
-      return "blob:tauri://localhost/recording-1";
-    });
-    const revokeObjectURL = vi.fn();
-    Object.assign(URL, { createObjectURL, revokeObjectURL });
     mockBackend();
-    const { unmount } = render(<RecordingEditor />);
+    render(<RecordingEditor />);
     const video = await loadVideo();
-    expect(video.getAttribute("src")).toBe("blob:tauri://localhost/recording-1");
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      `grab-it-video://localhost/${encodeURIComponent(PATH)}`,
-      `grab-it-video://localhost/${encodeURIComponent(PATH)}`,
-    ]);
-    expect(created[0].size).toBe(10);
-    expect(revokeObjectURL).not.toHaveBeenCalled();
-    unmount();
-    await act(async () => undefined);
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:tauri://localhost/recording-1");
-    vi.unstubAllGlobals();
+    expect(video.getAttribute("src")).toBe(`file://${PATH.split("/").map(encodeURIComponent).join("/")}`);
+    expect(video).not.toHaveAttribute("crossorigin");
   });
 
   it("adds an area zoom at the playhead and picks its area on the preview, with the pointer or the arrow keys", async () => {
@@ -1735,25 +1710,17 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toEqual([]);
     });
 
-    it("on Linux reuses both loaded players across repeated seeks and releases each URL when its source leaves", async () => {
-      filmstrip = () => Promise.reject("ffmpeg is not ready yet");
+    it("on Linux reuses both loaded players across repeated seeks and drops one when its source leaves", async () => {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)");
-      const fetcher = vi.fn(async () => new Response(new Uint8Array(4), { status: 200 }));
-      vi.stubGlobal("fetch", fetcher);
-      let made = 0;
-      const createObjectURL = vi.fn(() => `blob:tauri://localhost/${++made}`);
-      const revokeObjectURL = vi.fn();
-      Object.assign(URL, { createObjectURL, revokeObjectURL });
       const { play, pause } = fakePlayback();
       mockBackend(JOINED);
-      const { unmount } = render(<StrictMode><RecordingEditor /></StrictMode>);
+      render(<StrictMode><RecordingEditor /></StrictMode>);
       const first = await loadSequence();
       const second = await previewVideo(OTHER);
-      const firstUrl = first.src;
-      const secondUrl = second.src;
-      expect(firstUrl).not.toBe(secondUrl);
+      expect(first.src).not.toBe(second.src);
       expect(second).not.toBeVisible();
       expect(second.hasAttribute("crossorigin")).toBe(false);
+      expect(second.currentTime).toBe(JOINED.clips[1].startMs / 1000);
 
       const track = placeTimeline(100, 26);
       const seekTo = (clientX: number) => {

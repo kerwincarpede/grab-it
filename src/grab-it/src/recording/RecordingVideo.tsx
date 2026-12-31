@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, type RefObject, type VideoHTMLAttributes } from "react";
-import { playsFromBlob } from "./api";
-import { useRecordingSrc } from "./recordingFiles";
+import { onLinux, videoSrc } from "./api";
 
 interface RecordingVideoProps extends VideoHTMLAttributes<HTMLVideoElement> {
   source: string;
@@ -9,23 +8,15 @@ interface RecordingVideoProps extends VideoHTMLAttributes<HTMLVideoElement> {
   activeRef: RefObject<HTMLVideoElement | null>;
   onReady: (video: HTMLVideoElement) => void;
   onFailure: (source: string, message: string) => void;
-  onLoading: (source: string, share: number) => void;
   silent?: boolean;
+  restAtMs?: number | null;
 }
 
 export const CANNOT_PLAY = "The recording cannot be played.";
 
-export default function RecordingVideo({ source, path, active, activeRef, onReady, onFailure, onLoading, silent = false, ...events }: RecordingVideoProps) {
+export default function RecordingVideo({ source, path, active, activeRef, onReady, onFailure, silent = false, restAtMs = null, ...events }: RecordingVideoProps) {
   const ref = useRef<HTMLVideoElement>(null);
-  const { src, share, error } = useRecordingSrc(path);
-
-  useEffect(() => {
-    if (error) onFailure(source, `The recording cannot be played: ${error}`);
-  }, [error, source, onFailure]);
-
-  useEffect(() => {
-    if (share !== null) onLoading(source, share);
-  }, [share, source, onLoading]);
+  const src = videoSrc(path);
 
   const activate = useEffectEvent(onReady);
   useLayoutEffect(() => {
@@ -39,7 +30,10 @@ export default function RecordingVideo({ source, path, active, activeRef, onRead
     };
   }, [active, activeRef, src]);
 
-  if (!src) return null;
+  useEffect(() => {
+    if (!active && restAtMs !== null && ref.current) ref.current.currentTime = restAtMs / 1000;
+  }, [active, restAtMs, src]);
+
   return (
     <video
       {...events}
@@ -49,7 +43,7 @@ export default function RecordingVideo({ source, path, active, activeRef, onRead
       hidden={!active}
       muted={!active || silent}
       src={src}
-      crossOrigin={playsFromBlob() ? undefined : "anonymous"}
+      crossOrigin={onLinux() ? undefined : "anonymous"}
       preload="auto"
       playsInline
       onLoadedMetadata={(event) => onReady(event.currentTarget)}

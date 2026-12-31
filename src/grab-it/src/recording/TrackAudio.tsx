@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useRecordingSrc } from "./recordingFiles";
+import { videoSrc } from "./api";
 import type { HeardClip } from "./tracks";
 
 const SEEK_S = 0.15;
@@ -32,7 +32,7 @@ export default function TrackAudio({ clips, pathOf, currentMs, playing }: TrackA
 
 function ClipAudio({ clip, path, currentMs, playing }: { clip: HeardClip; path: string; currentMs: number; playing: boolean }) {
   const ref = useRef<HTMLAudioElement>(null);
-  const { src } = useRecordingSrc(path);
+  const src = videoSrc(path);
 
   useEffect(() => {
     const audio = ref.current;
@@ -62,6 +62,5 @@ function ClipAudio({ clip, path, currentMs, playing }: { clip: HeardClip; path: 
     if (ref.current) ref.current.volume = gain;
   }, [gain, src]);
 
-  if (!src) return null;
   return <audio ref={ref} src={src} preload="auto" data-clip={clip.id} />;
 }

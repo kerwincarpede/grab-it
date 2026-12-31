@@ -1,17 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LoadingNotice, UnplayableNotice } from "./PreviewNotice";
+import { UnplayableNotice } from "./PreviewNotice";
 
 afterEach(() => vi.restoreAllMocks());
-
-describe("LoadingNotice", () => {
-  it("gives the share once it is known", () => {
-    const { rerender } = render(<LoadingNotice share={null} />);
-    expect(screen.getByRole("status", { name: "Preview" })).toHaveTextContent(/^Loading recording…$/);
-    rerender(<LoadingNotice share={0.429} />);
-    expect(screen.getByRole("status", { name: "Preview" })).toHaveTextContent("Loading recording… 42%");
-  });
-});
 
 describe("UnplayableNotice", () => {
   const notice = () => screen.getByRole("region", { name: "Preview" });

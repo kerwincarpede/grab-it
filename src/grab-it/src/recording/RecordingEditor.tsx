@@ -111,7 +111,7 @@ import { exportChoices, type ExportChoice } from "./exportChoices";
 import { exportShare, stageText, timeLeftMs, timeLeftText, type ExportFormat, type ExportStart } from "./exportProgress";
 import { exportLayers, paintUnderlay, recordingLayout } from "./layout";
 import TrimStrip from "./TrimStrip";
-import { opened } from "./openOrder";
+import { nextStart, opened } from "./openOrder";
 import { LoadingNotice, UnplayableNotice } from "./PreviewNotice";
 import { Seeker } from "./seeker";
 import { useBackdropPresets } from "./useBackdropPresets";
@@ -276,7 +276,6 @@ export default function RecordingEditor() {
   const pendingRef = useRef<{ source: string; sourceMs: number; play: boolean } | null>(null);
   const loadedRef = useRef<string | null>(null);
   const [seeker] = useState(() => new Seeker());
-  const [loadingShares, setLoadingShares] = useState<Record<string, number>>({});
   const [unplayable, setUnplayable] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   const [currentMs, setCurrentMs] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -1073,7 +1072,7 @@ export default function RecordingEditor() {
 
   const endRef = useRef(trim.endMs);
   const playRef = useRef({ clips: picture, joined, own, at: shownAt, ms: currentMs });
-  useEffect(() => {
+  useLayoutEffect(() => {
     endRef.current = trim.endMs;
     playRef.current = { clips: picture, joined, own, at: shownAt, ms: currentMs };
     stopRef.current =
@@ -1152,11 +1151,11 @@ export default function RecordingEditor() {
       const ms = seeker.timeOf(video) * 1000;
       const now = playRef.current;
       if (now.joined && now.at) {
-        if (pendingRef.current) {
+        const { index, clip } = now.at;
+        if (pendingRef.current || video.dataset.source !== clip.source) {
           frame = requestAnimationFrame(step);
           return;
         }
-        const { index, clip } = now.at;
         if (ms >= clip.endMs || video.ended) {
           if (index === now.clips.length - 1) {
             video.pause();
@@ -1184,8 +1183,6 @@ export default function RecordingEditor() {
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
   }, [playing, startVideo, seeker]);
-
-  const onVideoLoading = useCallback((source: string, share: number) => setLoadingShares((known) => ({ ...known, [source]: share })), []);
 
   const onVideoFailure = useCallback((source: string, message: string) => {
     if (videoRef.current?.dataset.source === source || pendingRef.current?.source === source) {
@@ -1883,7 +1880,7 @@ export default function RecordingEditor() {
           {unplayable.has(currentSource) ? (
             <UnplayableNotice install={unplayable.get(currentSource) ?? null} />
           ) : (
-            !currentMeta && !missing.has(currentSource) && <LoadingNotice share={loadingShares[currentSource] ?? null} />
+            !currentMeta && !missing.has(currentSource) && <LoadingNotice />
           )}
           <div
             className="recording-stage"
@@ -1906,9 +1903,9 @@ export default function RecordingEditor() {
                     active={active}
                     activeRef={videoRef}
                     silent={ownSound}
+                    restAtMs={active ? null : nextStart(picture, shownAt?.index ?? -1, source)}
                     onReady={onMediaReady}
                     onFailure={onVideoFailure}
-                    onLoading={onVideoLoading}
                     style={{ transform: viewTransform(view) }}
                     onPlay={active ? () => setPlaying(true) : undefined}
                     onPause={active ? () => { if (!handingOn()) setPlaying(false); } : undefined}

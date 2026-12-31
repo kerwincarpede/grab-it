@@ -12,7 +12,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | --- | --- |
 | `joins.rs` | Which recordings an edits sidecar uses, and renaming them in it |
 | `recording_editor.rs` | Which recording each window shows, the `grab-it-video` scheme, the edits sidecar, sound sources, export, subtitle files |
-| `recording_player.rs` | Handing a recording to the page on Linux, and what to say when it cannot be played |
+| `recording_player.rs` | Letting the page play recordings from disk on Linux, and what to say when it cannot be played |
 | `export_frames.rs` | The threads that read, draw and write an export's frames |
 | `zoom.rs` | The zoomed view at a moment, pointer smoothing, drawing a view for export |
 | `recording_suggest.rs` | Pauses in a recording's sound, and short auditions |
@@ -32,7 +32,7 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | `TimelineRow.tsx`, `TrackRows.tsx`, `TrackRow.tsx`, `TrackHead.tsx`, `ClipTrack.tsx`, `TrimStrip.tsx`, `ZoomTrack.tsx`, `CaptionTrack.tsx`, `WaveformLanes.tsx` | The rows the timeline scrolls, each a name on the left and a lane |
 | `SidePanel.tsx`, `SuggestEditsPanel.tsx`, `RecordingPicker.tsx` | The panels docked beside the preview |
 | `RecordingVideo.tsx`, `TrackAudio.tsx` | The preview's video players and its separate sound |
-| `recordingFiles.ts`, `seeker.ts`, `PreviewNotice.tsx` | Opening a recording to play it, seeking its player, and the notices over the preview |
+| `RecordingVideo.tsx`, `openOrder.ts`, `seeker.ts`, `PreviewNotice.tsx` | The players, the order they open in, seeking them, and the notices over the preview |
 | `ExportButton.tsx`, `exportChoices.ts`, `exportProgress.ts` | The Export button and its menu, the sizes it offers, and the progress and time left |
 
 ## Windows and file access
@@ -42,21 +42,21 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 - `allowed_video` is the security boundary for the scheme and every command that takes a recording. It canonicalises both paths and accepts only an MP4 directly in the root or in a direct `YYYY-MM` folder. Do not open a path from the page without it.
 - A **source** names a recording within the root: `name.mp4`, or `YYYY-MM/name.mp4` with a forward slash on every platform.
 - `recording_export`, `recording_audition`, `recording_waveform` and `recording_filmstrip` carry raw bytes, so they are byte commands typed by hand in `api.ts`. The rest are in the generated bindings.
-
 - `recording_choices` lists only recordings that `allowed_video` accepts for that window, so everything in the picker can be joined.
 - The window opens at the size and maximised state it was last closed with (`video-editor-window.json` in the app data folder), held to the screen's work area. An unreadable file gives the first size.
 
 ### Playing the recording
 
 - The page plays from `grab-it-video://localhost/<encoded path>` (`http://grab-it-video.localhost/…` on Windows). `serve_video` caps open-ended ranges, and requests without a range, at 4 MB (`MAX_CHUNK`), so a long recording is never read into memory whole.
-- WebKitGTK's player loads only `http`, `https` and `blob:` URLs, so on Linux (`playsFromBlob`) the page plays a blob. The blob is the file itself, not a copy: `pickRecording` adds a hidden file field, `recording_open_file` answers that field's file chooser with the recording's path, and WebKit then reads the file from disk as it plays. No window opens, and nothing listens on the network.
-  - The path goes through `allowed_video` first, and Rust gives it only to the chooser whose `accept` type carries the number of that request. Every other file field on the page still opens the real chooser.
-  - If the field is not answered within 4 s, the page reads the whole file into memory a range at a time instead (`fetchRecording`) and shows how far it has got. This needs the scheme's CORS preflight and its exposed `Content-Range` header.
-  - `holdRecording` keeps one blob URL for each recording however many players use it, and lets it go when the last one closes.
+- WebKitGTK's player does not load an app's own scheme, so on Linux `videoSrc` gives the page a `file://` URL and GStreamer reads the recording straight from disk. Nothing is copied and nothing listens on the network.
+  - WebKit shows `file://` media only to a page of a local scheme. `recording_player::plays_files` marks the app's scheme as local for every window, and turns on `allow-file-access-from-file-urls`, without which a local page is no longer the same origin as itself. Scripts still cannot read a file this way: `fetch`, `XMLHttpRequest` and reading a canvas back are all refused.
+  - The page only ever has paths that Rust has already checked (`recording_info`, `recording_source`, `recording_pick_source`). Never build one from anything else.
+  - Do not go back to `blob:` URLs. WebKitGTK 2.52 plays a blob through GStreamer's `queue2` with a 2 MB ring buffer. The buffer overwrites bytes that the demuxer has yet to read whenever it has once read further ahead, so most recordings over 2 MB fail to open or play damaged.
 - On macOS `lib.rs` replies on the main thread. WebKit raises an exception that quits the app when a reply made on another thread reaches a request the player has cancelled, which it often does on play and seek.
-- The preview keeps one `RecordingVideo` for each recording and leaves it mounted, paused and hidden while another is on show. WebKitGTK does not reliably show a recording again in a new element or from a new URL. For the same reason the players are rendered in sorted order, because moving a playing element in the DOM can reset its pipeline, and `.recording-video[hidden]` uses `visibility` rather than `display: none`.
+- The preview keeps one `RecordingVideo` for each recording and leaves it mounted, paused and hidden while another is on show. WebKitGTK does not reliably show a recording again in a new element or from a new URL. For the same reason the players are rendered in sorted order, because moving a playing element in the DOM can reset its pipeline.
+- A waiting player is transparent (`opacity: 0`), never `visibility: hidden` or `display: none`. WebKitGTK parks a player that is muted and out of sight, and does not wake it if it is unmuted before it is shown again, so the recording would come back black and never play. A waiting player rests on the first frame of its next clip (`nextStart`), so a join shows no stale frame.
+- The play loop reads the clip under the playhead from `playRef`, which a layout effect keeps in step with the page. In an ordinary effect a frame can run between the switch of players and the update, pair the old clip with the new player, and throw the playhead back.
 - The players open one at a time, the one on show first and the separate sound last (`openOrder.ts`). Several GStreamer pipelines starting together can deadlock WebKitGTK's page.
-
 - On Linux the player also needs GStreamer's H.264 parser and its H.264 and AAC decoders, which some distributions do not install. The packages recommend them ([releases](../releases.md#linux-packages)). When a recording cannot be played, or plays without a picture, `recording_probe` asks ffmpeg for its length and size. If ffmpeg can read it, editing and Export go on without a preview, and the notice gives the command that installs the decoders (`player_packages`). If not, the recording counts as missing.
 
 ## Edits sidecar
@@ -146,8 +146,7 @@ Rules for changing it:
 - A `requestAnimationFrame` loop moves the playhead. At a cut it seeks the next clip's player and carries on. Over a gap the players pause and the playhead runs on `performance.now`.
 - Every seek goes through `Seeker`. It keeps one seek running and remembers only the latest place asked for, because seeks that overlap while the playhead is dragged may leave WebKitGTK showing another moment. `timeOf` gives that place until the player arrives, so the playhead does not jump back. A paused player that stops more than 0.1 s short is asked again, at most twice, and a seek still running after a second no longer holds up the next.
 - `pendingRef` holds a seek for a recording that has not loaded, including whether to play afterwards. Pausing must clear its `play` flag, or playback starts by itself once the file loads. `throughGapRef` and `handingOn` stop the `pause` events caused by a gap or a cut from being read as the user pausing.
-- When the sound differs from the default arrangement (`needsTracks`), the videos are muted and `TrackAudio` plays each audio clip in its own element. It nudges the playback rate for a drift under 0.15 s and seeks beyond that. On Linux clips of one recording share one blob.
-
+- When the sound differs from the default arrangement (`needsTracks`), the videos are muted and `TrackAudio` plays each audio clip in its own element. It nudges the playback rate for a drift under 0.15 s and seeks beyond that.
 - A clip's level is its own volume times its track's (`gainOf`), linear and at most 1. The preview sets it on the clip's `<audio>` element and the export passes it to ffmpeg as `gain`, so both sound the same. Louder than recorded is not offered, because an `<audio>` element cannot play it.
 - `TrackAudio` opens a clip's sound five seconds before the playhead reaches it, then keeps it. A long sequence would otherwise start a player for every clip as the editor opens.
 

@@ -131,11 +131,6 @@ impl RecordingEditorState {
         source_file(&recording.recordings_folder, source)
     }
 
-    pub(crate) fn allowed(&self, label: &str, path: &Path) -> Result<PathBuf, String> {
-        allowed_video(&self.recording_for(label)?.recordings_folder, path)
-            .ok_or_else(|| "not a recording in the recordings folder".to_owned())
-    }
-
     fn begin_export(&self, label: &str, original: &Path) -> Result<Arc<AtomicBool>, String> {
         let mut exports = self.exports.lock().unwrap_or_else(|err| err.into_inner());
         if exports.contains_key(label) || exports.values().any(|export| export.original == original)

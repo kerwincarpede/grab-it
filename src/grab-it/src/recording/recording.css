@@ -169,7 +169,7 @@
 
 .recording-video[hidden] {
   display: block;
-  visibility: hidden;
+  opacity: 0;
   pointer-events: none;
 }
 
@@ -343,7 +343,7 @@
 }
 
 .recording-fit[data-gap="true"] .recording-video {
-  visibility: hidden;
+  opacity: 0;
 }
 
 .suggest-tuning input[type="range"]:disabled + output {

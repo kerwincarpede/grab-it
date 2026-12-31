@@ -4,10 +4,7 @@ import { chooseRecording, probeVideo } from "./sources";
 const dialog = vi.hoisted(() => ({ open: vi.fn<(options: unknown) => Promise<unknown>>() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialog.open }));
 
-const api = vi.hoisted(() => ({ fromBlob: false, pickRecording: vi.fn<(path: string) => Promise<Blob>>(async () => new Blob(["x"], { type: "video/mp4" })) }));
 vi.mock("./api", () => ({
-  playsFromBlob: () => api.fromBlob,
-  pickRecording: api.pickRecording,
   videoSrc: (path: string) => `grab-it-video://localhost${path}`,
 }));
 
@@ -23,8 +20,6 @@ function answerWith(event: "loadedmetadata" | "error", meta: { duration?: number
 
 afterEach(() => {
   sources = [];
-  api.fromBlob = false;
-  api.pickRecording.mockClear();
 });
 
 describe("chooseRecording", () => {
@@ -45,7 +40,6 @@ describe("probeVideo", () => {
     answerWith("loadedmetadata", { duration: 2.0336, videoWidth: 1280, videoHeight: 720 });
     expect(await probeVideo("/b.mp4")).toEqual({ durationMs: 2034, width: 1280, height: 720 });
     expect(sources).toEqual(["grab-it-video://localhost/b.mp4"]);
-    expect(api.pickRecording).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -56,14 +50,8 @@ describe("probeVideo", () => {
     await expect(probeVideo("/b.mp4")).rejects.toThrow("the recording has no video");
   });
 
-  it("plays a blob on Linux, and lets it go even when the file cannot be played", async () => {
-    api.fromBlob = true;
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:b");
-    const revoke = vi.spyOn(URL, "revokeObjectURL").mockReturnValue(undefined);
+  it("fails for a file that cannot be played", async () => {
     answerWith("error");
     await expect(probeVideo("/b.mp4")).rejects.toThrow("the recording cannot be played");
-    expect(api.pickRecording).toHaveBeenCalledWith("/b.mp4");
-    expect(sources).toEqual(["blob:b"]);
-    expect(revoke).toHaveBeenCalledWith("blob:b");
   });
 });

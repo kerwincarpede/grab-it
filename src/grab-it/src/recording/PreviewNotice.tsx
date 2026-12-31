@@ -1,14 +1,10 @@
-import { playsFromBlob } from "./api";
+import { onLinux } from "./api";
 import "./playback.css";
 
-interface LoadingNoticeProps {
-  share: number | null;
-}
-
-export function LoadingNotice({ share }: LoadingNoticeProps) {
+export function LoadingNotice() {
   return (
     <p className="preview-notice preview-loading" role="status" aria-label="Preview">
-      Loading recording…{share === null ? "" : ` ${Math.floor(share * 100)}%`}
+      Loading recording…
     </p>
   );
 }
@@ -27,7 +23,7 @@ export function UnplayableNotice({ install }: UnplayableNoticeProps) {
           <code>{install}</code>
         </>
       ) : (
-        playsFromBlob() && <p>Install GStreamer’s libav and “bad” plugins, then restart Grab-it.</p>
+        onLinux() && <p>Install GStreamer’s libav and “bad” plugins, then restart Grab-it.</p>
       )}
       <p>You can still edit and export it.</p>
     </section>

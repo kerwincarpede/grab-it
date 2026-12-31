@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::State;
@@ -11,59 +11,29 @@ use crate::{
 
 const FFMPEG_PATIENCE: Duration = Duration::from_secs(15);
 const FFMPEG_POLL: Duration = Duration::from_millis(100);
-
-#[tauri::command]
-#[specta::specta]
-pub fn recording_open_file(
-    pick: u32,
-    path: PathBuf,
-    window: WebviewWindow,
-    state: State<'_, RecordingEditorState>,
-) -> Result<(), String> {
-    let path = state.allowed(window.label(), &path)?;
-    hand_over(&window, pick, path)
-}
+#[cfg(target_os = "linux")]
+const PAGE_SCHEME: &str = if cfg!(dev) { "http" } else { "tauri" };
 
 #[cfg(target_os = "linux")]
-fn hand_over(window: &WebviewWindow, pick: u32, path: PathBuf) -> Result<(), String> {
-    use std::{cell::Cell, rc::Rc};
+pub fn plays_files() -> tauri::plugin::TauriPlugin<crate::rt::Rt> {
+    use webkit2gtk::{SecurityManagerExt, SettingsExt, WebContextExt, WebViewExt};
 
-    use gtk::glib::{ObjectExt, SignalHandlerId};
-    use webkit2gtk::{FileChooserRequestExt, WebViewExt};
-
-    let path = path
-        .into_os_string()
-        .into_string()
-        .map_err(|_| "the recording's path is not text")?;
-    window
-        .with_webview(move |webview| {
-            let view = webview.inner();
-            let handler: Rc<Cell<Option<SignalHandlerId>>> = Rc::default();
-            let connected = handler.clone();
-            let wanted = format!("video/x-grab-it-{pick}");
-            let id = view.connect_run_file_chooser(move |view, request| {
-                if !request.mime_types().iter().any(|kind| *kind == wanted) {
-                    return false;
+    tauri::plugin::Builder::new("recording-files")
+        .on_webview_ready(|webview| {
+            let done = webview.with_webview(|webview| {
+                let view = webview.inner();
+                if let Some(settings) = view.settings() {
+                    settings.set_allow_file_access_from_file_urls(true);
                 }
-                request.select_files(&[&path]);
-                if let Some(id) = connected.take() {
-                    view.disconnect(id);
+                if let Some(security) = view.context().and_then(|web| web.security_manager()) {
+                    security.register_uri_scheme_as_local(PAGE_SCHEME);
                 }
-                true
             });
-            handler.set(Some(id));
+            if let Err(err) = done {
+                eprintln!("Grab-it: recordings may not play in the video editor: {err}");
+            }
         })
-        .and_then(|()| {
-            window.eval(format!(
-                "document.getElementById('recording-file-{pick}')?.click()"
-            ))
-        })
-        .map_err(|err| err.to_string())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn hand_over(_window: &WebviewWindow, _pick: u32, _path: PathBuf) -> Result<(), String> {
-    Err("this system plays recordings without opening them first".to_owned())
+        .build()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]

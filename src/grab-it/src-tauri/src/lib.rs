@@ -248,6 +248,8 @@ pub fn run() {
                 });
             },
         );
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(recording_player::plays_files());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(tray::app_menu);
     let app = manage_states(builder)
@@ -503,7 +505,6 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             editor::editor_faces,
             annotate::editor_annotate,
             recording_editor::recording_export_cancel,
-            recording_player::recording_open_file,
             recording_player::recording_probe,
             recording_editor::recording_info,
             recording_editor::recording_save_edits,

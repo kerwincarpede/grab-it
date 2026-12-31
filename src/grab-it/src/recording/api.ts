@@ -98,59 +98,12 @@ export function recordingProbe(source: string): Promise<RecordingProbe> {
   return commands.recordingProbe(source);
 }
 
-export function videoSrc(path: string): string {
-  return convertFileSrc(path, VIDEO_SCHEME);
-}
-
-export function playsFromBlob(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
+export function onLinux(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
   return /\bLinux\b/.test(userAgent) && !/\bAndroid\b/.test(userAgent);
 }
 
-function contentRange(header: string | null): { from: number; to: number; total: number } | null {
-  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(header?.trim() ?? "");
-  return match ? { from: Number(match[1]), to: Number(match[2]), total: Number(match[3]) } : null;
-}
-
-export const PICK_TIMEOUT_MS = 4000;
-let picks = 0;
-
-export function pickRecording(path: string): Promise<File> {
-  const pick = ++picks;
-  const input = document.createElement("input");
-  input.type = "file";
-  input.hidden = true;
-  input.id = `recording-file-${pick}`;
-  input.accept = `video/x-grab-it-${pick}`;
-  document.body.append(input);
-  let timer = 0;
-  return new Promise<File>((resolve, reject) => {
-    timer = window.setTimeout(() => reject(new Error("the recording was not opened in time")), PICK_TIMEOUT_MS);
-    input.addEventListener("change", () => {
-      const file = input.files?.[0];
-      if (file) resolve(file);
-      else reject(new Error("the recording was not opened"));
-    });
-    commands.recordingOpenFile(pick, path).catch(reject);
-  }).finally(() => {
-    window.clearTimeout(timer);
-    input.remove();
-  });
-}
-
-export async function fetchRecording(url: string, onShare?: (share: number) => void, fetcher: typeof fetch = fetch): Promise<Blob> {
-  const parts: ArrayBuffer[] = [];
-  let from = 0;
-  for (;;) {
-    const response = await fetcher(url, { headers: { Range: `bytes=${from}-` } });
-    if (response.status === 200 && from === 0) return new Blob([await response.arrayBuffer()], { type: "video/mp4" });
-    if (response.status !== 206) throw new Error(`could not read the recording (${response.status})`);
-    const range = contentRange(response.headers.get("Content-Range"));
-    if (!range || range.from !== from || range.to < from) throw new Error("the recording came back in the wrong pieces");
-    parts.push(await response.arrayBuffer());
-    from = range.to + 1;
-    onShare?.(from / range.total);
-    if (from >= range.total) return new Blob(parts, { type: "video/mp4" });
-  }
+export function videoSrc(path: string): string {
+  return onLinux() ? `file://${path.split("/").map(encodeURIComponent).join("/")}` : convertFileSrc(path, VIDEO_SCHEME);
 }
 
 export async function saveEdits(edits: SidecarEdits): Promise<void> {
