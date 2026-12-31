@@ -162,6 +162,11 @@ export async function recordingFilmstrip(fileName: string): Promise<{ count: num
   return { count: new DataView(bytes).getUint32(0, true), image: new Blob([bytes.slice(4)], { type: "image/jpeg" }) };
 }
 
+export async function recordingFrame(fileName: string, atMs: number): Promise<Blob> {
+  const bytes = await invoke<ArrayBuffer>("recording_frame", { fileName, atMs: Math.max(0, Math.round(atMs)) });
+  return new Blob([bytes], { type: "image/jpeg" });
+}
+
 export type RecordingChoice = RecordingChoice_Serialize;
 
 export function recordingChoices(): Promise<RecordingChoice[]> {

@@ -405,6 +405,7 @@ byte_commands![
     recording_suggest::recording_audition,
     waveform::recording_waveform,
     filmstrip::recording_filmstrip,
+    filmstrip::recording_frame,
     steps::guide_image,
     steps::guide_asset_image,
     webcam::webcam_segment,

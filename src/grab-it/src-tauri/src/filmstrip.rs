@@ -20,6 +20,8 @@ const MS_PER_TILE: u64 = 3_000;
 const MAX_TILES: u64 = 24;
 const JPEG_QUALITY: u8 = 72;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const FRAME_SIDE: u32 = 640;
+const FRAME_QUALITY: u8 = 90;
 const FILMSTRIPS_DIR: &str = "filmstrips";
 const CACHE_MAGIC: &[u8; 8] = b"GIFILM01";
 
@@ -34,24 +36,39 @@ fn tile_width((width, height): (u32, u32)) -> u32 {
         .clamp(*TILE_WIDTHS.start(), *TILE_WIDTHS.end())
 }
 
-fn frame_args(video: &Path, at_ms: u64, width: u32) -> Vec<OsString> {
-    let mut args: Vec<OsString> = [
-        "-hide_banner",
-        "-nostats",
-        "-loglevel",
-        "error",
-        "-threads",
-        "1",
-        "-skip_frame",
-        "nokey",
-        "-noaccurate_seek",
-        "-ss",
-        &format!("{:.3}", at_ms as f64 / 1000.0),
-        "-i",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
+#[derive(Clone, Copy, PartialEq)]
+enum Moment {
+    Near,
+    Exact,
+}
+
+fn frame_size((width, height): (u32, u32)) -> (u32, u32) {
+    let longer = width.max(height).max(1);
+    let fit = |side: u32| {
+        let scaled = u64::from(side) * u64::from(FRAME_SIDE.min(longer)) / u64::from(longer);
+        u32::try_from(scaled).unwrap_or(FRAME_SIDE).max(1)
+    };
+    (fit(width), fit(height))
+}
+
+fn frame_args(
+    video: &Path,
+    at_ms: u64,
+    (width, height): (u32, u32),
+    moment: Moment,
+) -> Vec<OsString> {
+    let seek = format!("{:.3}", at_ms as f64 / 1000.0);
+    let near: &[&str] = match moment {
+        Moment::Near => &["-skip_frame", "nokey", "-noaccurate_seek"],
+        Moment::Exact => &[],
+    };
+    let mut args: Vec<OsString> = ["-hide_banner", "-nostats", "-loglevel", "error"]
+        .iter()
+        .chain(&["-threads", "1"])
+        .chain(near)
+        .chain(&["-ss", &seek, "-i"])
+        .map(OsString::from)
+        .collect();
     args.push(video.as_os_str().to_owned());
     for arg in [
         "-map",
@@ -60,7 +77,7 @@ fn frame_args(video: &Path, at_ms: u64, width: u32) -> Vec<OsString> {
         "-frames:v",
         "1",
         "-vf",
-        &format!("setpts=PTS-STARTPTS,scale={width}:{TILE_HEIGHT}"),
+        &format!("setpts=PTS-STARTPTS,scale={width}:{height}"),
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -72,9 +89,15 @@ fn frame_args(video: &Path, at_ms: u64, width: u32) -> Vec<OsString> {
     args
 }
 
-fn frame_at(ffmpeg_path: &Path, video: &Path, at_ms: u64, width: u32) -> Option<RgbImage> {
+fn frame_at(
+    ffmpeg_path: &Path,
+    video: &Path,
+    at_ms: u64,
+    size: (u32, u32),
+    moment: Moment,
+) -> Option<RgbImage> {
     let mut child = ffmpeg::command(ffmpeg_path)
-        .args(frame_args(video, at_ms, width))
+        .args(frame_args(video, at_ms, size, moment))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -87,7 +110,7 @@ fn frame_at(ffmpeg_path: &Path, video: &Path, at_ms: u64, width: u32) -> Option<
     });
     ffmpeg::wait_for(&mut child, FRAME_TIMEOUT);
     let bytes = reader.join().ok()?.ok()?;
-    RgbImage::from_raw(width, TILE_HEIGHT, bytes)
+    RgbImage::from_raw(size.0, size.1, bytes)
 }
 
 fn strip_of(
@@ -125,8 +148,32 @@ fn make_filmstrip(ffmpeg_path: &Path, video: &Path) -> Result<Vec<u8>, String> {
     };
     let width = tile_width(size);
     strip_of(tile_count(duration_ms), width, duration_ms, |at_ms| {
-        frame_at(ffmpeg_path, video, at_ms, width)
+        frame_at(
+            ffmpeg_path,
+            video,
+            at_ms,
+            (width, TILE_HEIGHT),
+            Moment::Near,
+        )
     })
+}
+
+fn make_frame(ffmpeg_path: &Path, video: &Path, at_ms: u64) -> Result<Vec<u8>, String> {
+    let unread = || "could not read the recording's picture".to_owned();
+    let size = frame_size(
+        ffmpeg::probe_file(ffmpeg_path, video)
+            .size
+            .ok_or_else(unread)?,
+    );
+    let frame = [Moment::Exact, Moment::Near]
+        .into_iter()
+        .find_map(|moment| frame_at(ffmpeg_path, video, at_ms, size, moment))
+        .ok_or_else(unread)?;
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, FRAME_QUALITY)
+        .encode_image(&frame)
+        .map_err(|err| err.to_string())?;
+    Ok(bytes)
 }
 
 fn filmstrip(
@@ -151,6 +198,13 @@ fn filmstrip(
     Ok(strip)
 }
 
+fn ready(app: &AppHandle) -> Result<ffmpeg::Ready, String> {
+    ffmpeg::ready(app).ok_or_else(|| {
+        ffmpeg::prepare_in_background(app);
+        "ffmpeg is not ready yet; see Settings → Recording, then try again".to_owned()
+    })
+}
+
 #[tauri::command]
 pub async fn recording_filmstrip(
     file_name: String,
@@ -159,10 +213,7 @@ pub async fn recording_filmstrip(
     state: State<'_, RecordingEditorState>,
 ) -> Result<tauri::ipc::Response, String> {
     let video = state.source_for(window.label(), &file_name)?;
-    let Some(ready) = ffmpeg::ready(&app) else {
-        ffmpeg::prepare_in_background(&app);
-        return Err("ffmpeg is not ready yet; see Settings → Recording, then try again".to_owned());
-    };
+    let ready = ready(&app)?;
     let cache = app
         .path()
         .app_cache_dir()
@@ -174,6 +225,23 @@ pub async fn recording_filmstrip(
     })
     .await
     .map_err(|err| format!("could not read the recording's pictures: {err}"))?
+}
+
+#[tauri::command]
+pub async fn recording_frame(
+    file_name: String,
+    at_ms: u64,
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, RecordingEditorState>,
+) -> Result<tauri::ipc::Response, String> {
+    let video = state.source_for(window.label(), &file_name)?;
+    let ready = ready(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        make_frame(&ready.path, &video, at_ms).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|err| format!("could not read the recording's picture: {err}"))?
 }
 
 #[cfg(test)]
@@ -205,13 +273,30 @@ mod tests {
 
     #[test]
     fn only_a_keyframe_near_the_moment_is_decoded() {
-        let args: Vec<String> = frame_args(Path::new("/r/a.mp4"), 1500, 170)
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        let line = args.join(" ");
+        let line = |size, moment| {
+            let args: Vec<String> = frame_args(Path::new("/r/a.mp4"), 1500, size, moment)
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            args.join(" ")
+        };
+        let line = line((170, 96), Moment::Near);
         assert!(line.contains("-skip_frame nokey -noaccurate_seek -ss 1.500 -i /r/a.mp4"));
         assert!(line.contains("-frames:v 1 -vf setpts=PTS-STARTPTS,scale=170:96"));
+    }
+
+    #[test]
+    fn a_single_frame_is_the_exact_one_and_small() {
+        let args = frame_args(Path::new("/r/a.mp4"), 1500, (640, 360), Moment::Exact);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "-skip_frame" || arg == "-noaccurate_seek")
+        );
+        assert_eq!(frame_size((1920, 1080)), (640, 360));
+        assert_eq!(frame_size((1080, 1920)), (360, 640));
+        assert_eq!(frame_size((321, 179)), (321, 179));
+        assert_eq!(frame_size((7680, 2)), (640, 1));
     }
 
     #[test]
@@ -270,6 +355,13 @@ mod tests {
         .chain([video.as_os_str().to_owned()])
         .collect();
         ffmpeg::run(&ffmpeg_path, args, Duration::from_secs(60)).unwrap();
+        for (at_ms, is_red) in [(5_800, true), (6_100, false), (60_000, false)] {
+            let frame = make_frame(&ffmpeg_path, &video, at_ms).unwrap();
+            let picture = image::load_from_memory(&frame).unwrap().to_rgb8();
+            assert_eq!(picture.dimensions(), (320, 180));
+            let [red, _, blue] = picture.get_pixel(160, 90).0;
+            assert_eq!(red > blue, is_red, "{at_ms} ms: {red}, {blue}");
+        }
         let strip = make_filmstrip(&ffmpeg_path, &video).unwrap();
         assert_eq!(strip[..4], 4u32.to_le_bytes());
         let picture = image::load_from_memory(&strip[4..]).unwrap().to_rgb8();

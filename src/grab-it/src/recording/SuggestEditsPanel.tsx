@@ -51,7 +51,6 @@ export interface SuggestEditsPanelProps {
   tracks?: Track[];
   onPreview: (next: Clip[] | null, fromMs?: number, endMs?: number, returnMs?: number, tracks?: Track[]) => void;
   onApply: (next: Clip[], tracks?: Track[]) => void;
-  onClose: () => void;
   onShowCuts?: (shown: ShownCuts | null) => void;
   focusRequest?: { id: string } | null;
 }
@@ -62,7 +61,7 @@ function cutWith(clips: Clip[], tracks: Track[] | undefined, cuts: readonly CutP
 
 type Heard = { pauses: RecordingPauses } | { error: string };
 
-export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPreview, onApply, onClose, onShowCuts, focusRequest = null }: SuggestEditsPanelProps) {
+export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPreview, onApply, onShowCuts, focusRequest = null }: SuggestEditsPanelProps) {
   const sources = useMemo(() => [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))].sort(), [clips]);
   const [heard, setHeard] = useState<Record<string, Heard>>({});
   const [sounds, setSounds] = useState<Record<string, PauseSound>>({});
@@ -222,7 +221,6 @@ export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPr
   const apply = () => {
     if (made.length === 0) return;
     onApply(applied.timeline.main, applied.timeline.tracks);
-    onClose();
   };
 
   const listen = async (cleaned: boolean) => {

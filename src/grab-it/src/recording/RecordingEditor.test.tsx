@@ -48,7 +48,9 @@ const OTHER_PATH = "/shots/recordings/Other take.mp4";
 let probed: RecordingProbe | null = null;
 let refused: Partial<Record<"plugin:dialog|open" | "recording_export_cancel" | "recording_info" | "recording_save_edits" | "recording_save_subtitles" | "recording_transcribe" | "recording_transcribe_cancel" | "save_backdrop_preset_image" | "set_backdrop_presets", string>> = {};
 let storedPresets: BackdropPreset[] = [];
-let picked: string | null = null;
+let picked: string | null | Promise<string> = null;
+let presetImage: (path: string) => string | Promise<string> = (path) => path;
+let frame: () => ArrayBuffer | Promise<ArrayBuffer> = () => new ArrayBuffer(4);
 let gone: string[] = [];
 let separate: string[] = [];
 let silent: string[] = [];
@@ -109,6 +111,7 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
       }),
       get_editor_preferences: () => ({ backdropPresets: storedPresets }),
       set_backdrop_presets: ({ presets }) => (storedPresets = presets),
+      save_backdrop_preset_image: ({ path }) => presetImage(path),
       recording_save_edits: () => null,
       recording_source: ({ fileName }) => source(fileName),
       recording_pick_source: ({ path }) => {
@@ -121,6 +124,7 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
       recording_audition: () => (auditioned ? auditioned() : new ArrayBuffer(4)),
       recording_waveform: ({ fileName, audio }) => waveform(fileName, audio),
       recording_filmstrip: ({ fileName }) => filmstrip(fileName),
+      recording_frame: () => frame(),
       recording_choices: () => choices,
       recording_transcribe_model: () => ({ downloaded: false, bytes: 290_000_000 }),
       recording_transcript: ({ source }) => transcripts[source] ?? null,
@@ -195,6 +199,9 @@ afterEach(() => {
   waveform = PEAKS;
   filmstrip = FILMSTRIP;
   choices = [];
+  presetImage = (path) => path;
+  frame = () => new ArrayBuffer(4);
+  vi.unstubAllGlobals();
   spoken = {};
   transcripts = {};
   heldTranscribe = {};
@@ -612,6 +619,97 @@ describe("RecordingEditor", () => {
     await press("Save as preset");
     expect(await screen.findByText("Could not save the preset: the image is gone")).toBeInTheDocument();
     expect(backend.calls.some(({ cmd }) => cmd === "set_backdrop_presets")).toBe(false);
+  });
+
+  const WALL = { fill: "image", image: "/pictures/wall.png", padding: 64, radius: 36, radiusUnit: "pt", shadow: true };
+  const slide = (name: string, value: string) => fireEvent.change(screen.getByRole("slider", { name }), { target: { value } });
+
+  it("keeps a backdrop change made while its preset's image is copied", async () => {
+    let copied: (path: string) => void = () => undefined;
+    presetImage = () => new Promise((resolve) => (copied = resolve));
+    const backend = mockBackend({ version: 1, backdrop: WALL });
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Save as preset");
+    slide("Padding", "120");
+    await act(async () => copied("/presets/wall.png"));
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { image: "/presets/wall.png", padding: 120 } }));
+    await press("Undo");
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { image: "/pictures/wall.png", padding: 120 } }));
+  });
+
+  it("leaves a fill chosen while a preset's image is copied", async () => {
+    let copied: (path: string) => void = () => undefined;
+    presetImage = () => new Promise((resolve) => (copied = resolve));
+    const backend = mockBackend({ version: 1, backdrop: WALL });
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Save as preset");
+    await press("Sunset gradient");
+    await act(async () => copied("/presets/wall.png"));
+    await waitFor(() => expect(backend.calls.some(({ cmd }) => cmd === "set_backdrop_presets")).toBe(true));
+    expect(lastSaved(backend)).toMatchObject({ backdrop: { fill: "sunset" } });
+  });
+
+  it("keeps a backdrop change made while a picture is chosen", async () => {
+    let choose: (path: string) => void = () => undefined;
+    picked = new Promise((resolve) => (choose = resolve));
+    const backend = mockBackend({ version: 1, backdrop: { ...WALL, fill: "ocean" } });
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    await press("Image");
+    slide("Padding", "120");
+    await act(async () => choose("/pictures/sea.png"));
+    await waitFor(() => expect(lastSaved(backend)).toMatchObject({ backdrop: { fill: "image", image: "/pictures/sea.png", padding: 120 } }));
+  });
+
+  describe("exporting a Blurred capture backdrop", () => {
+    const BLURRED = { ...WALL, fill: "blur" };
+
+    async function openUnplayable() {
+      probed = { durationMs: 9000, width: 1280, height: 720, install: null };
+      stubCanvas([[1], [2]]);
+      const drawImage = vi.fn();
+      (document.createElement("canvas").getContext("2d") as unknown as { drawImage: typeof drawImage }).drawImage = drawImage;
+      const backend = mockBackend({ version: 1, trim: { startMs: 2000, endMs: 8000 }, backdrop: BLURRED });
+      render(<RecordingEditor />);
+      fireEvent.error(await previewVideo(OWN));
+      await screen.findByText("This recording can’t be played here");
+      fireEvent.keyDown(document.body, { key: "ArrowRight", shiftKey: true });
+      return { backend, drawImage };
+    }
+
+    it("takes the frame from ffmpeg when the player cannot show the recording", async () => {
+      const bitmap = { width: 640, height: 360 };
+      vi.stubGlobal("createImageBitmap", vi.fn(() => Promise.resolve(bitmap)));
+      const { backend, drawImage } = await openUnplayable();
+      drawImage.mockClear();
+      await press("Export");
+      await exportCall(backend);
+      expect(backend.calls.filter(({ cmd }) => cmd === "recording_frame").map(({ payload }) => payload)).toEqual([{ fileName: OWN, atMs: 3000 }]);
+      expect(drawImage).toHaveBeenCalledWith(bitmap, ...Array.from({ length: 8 }, () => expect.any(Number)));
+    });
+
+    it("says so, and exports nothing, when ffmpeg cannot read the frame", async () => {
+      frame = () => Promise.reject("ffmpeg cannot read it");
+      const { backend } = await openUnplayable();
+      await press("Export");
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Export failed: could not read the picture for the blurred backdrop: ffmpeg cannot read it"));
+      expect(backend.calls.some(({ cmd }) => cmd === "recording_export")).toBe(false);
+    });
+
+    it("uses the player's own frame when it has one", async () => {
+      stubCanvas([[1], [2]]);
+      const backend = mockBackend({ version: 1, backdrop: BLURRED });
+      render(<RecordingEditor />);
+      await loadVideo();
+      await press("Export");
+      await exportCall(backend);
+      expect(backend.calls.some(({ cmd }) => cmd === "recording_frame")).toBe(false);
+    });
   });
 
   it("never writes over edits it cannot read", async () => {
@@ -1549,6 +1647,62 @@ describe("RecordingEditor", () => {
       undoKeys();
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1 }));
       expect(clipOptions()).toHaveLength(0);
+    });
+
+    describe("while it is still being read", () => {
+      async function startAdding(edits: Value | null = null, joined = false) {
+        let read: (meta: { durationMs: number; width: number; height: number }) => void = () => undefined;
+        vi.mocked(probeVideo).mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
+        const backend = mockBackend(edits);
+        render(<RecordingEditor />);
+        if (joined) await loadSequence(2);
+        else await loadVideo();
+        picked = OTHER_PATH;
+        await addRecording();
+        await waitFor(() => expect(vi.mocked(probeVideo)).toHaveBeenLastCalledWith(OTHER_PATH));
+        return { backend, finish: () => act(async () => read({ durationMs: 6000, width: 720, height: 720 })) };
+      }
+      const added = { id: expect.any(String), source: OTHER, startMs: 0, endMs: 6000 };
+      const own = { id: "own", source: OWN, startMs: 0, endMs: 12_000 };
+
+      it("keeps an unsettled backdrop change, the recording and the panel moved to", async () => {
+        const { backend, finish } = await startAdding();
+        await press("Backdrop");
+        await press("Custom gradient");
+        fireEvent.change(screen.getByLabelText("Gradient start colour"), { target: { value: "#123456" } });
+        await finish();
+        await waitFor(() => expect(clipOptions()).toHaveLength(2));
+        expect(lastSaved(backend)).toMatchObject({ clips: [own, added], backdrop: { gradient: { from: "#123456" } } });
+        expect(screen.getByRole("dialog", { name: "Backdrop" })).toBeInTheDocument();
+
+        undoKeys();
+        await waitFor(() => expect(clipOptions()).toHaveLength(0));
+        expect(lastSaved(backend)).toMatchObject({ backdrop: { gradient: { from: "#123456" } } });
+      });
+
+      it("keeps a caption still being typed", async () => {
+        const { backend, finish } = await startAdding({ version: CAPTIONS_VERSION, captions: { burnIn: true, cues: [{ id: "q", startMs: 2500, endMs: 3500, text: "Hello" }] } } as unknown as Value);
+        fireEvent.pointerDown(screen.getByTestId("caption-cue"));
+        fireEvent.pointerUp(screen.getByTestId("caption-cue"));
+        fireEvent.change(await screen.findByRole("textbox", { name: "Caption text" }), { target: { value: "Hello there" } });
+        await finish();
+        await waitFor(() => expect(clipOptions()).toHaveLength(2));
+        expect(lastSaved(backend)).toMatchObject({ clips: [own, added], captions: { cues: [{ text: "Hello there" }] } });
+      });
+
+      it("waits for a drag on the timeline to end, and keeps both", async () => {
+        const { backend, finish } = await startAdding(JOINED, true);
+        placeAt(screen.getByRole("listbox", { name: "Clips" }), 100, 40);
+        const edge = screen.getByRole("option", { name: `${OWN}, 0:04.0` }).querySelector(".clip-edge.end") as HTMLElement;
+        fireEvent.pointerDown(edge, { clientX: 40 });
+        fireEvent.pointerMove(edge, { clientX: 30 });
+        await finish();
+        expect(saved(backend)).toEqual([]);
+        fireEvent.pointerUp(edge, { clientX: 30 });
+        await waitFor(() => expect(clipOptions()).toHaveLength(3));
+        expect(lastSaved(backend)).toMatchObject({ clips: [{ id: "a", endMs: 4000 }, added, { id: "b" }] });
+        expect(saved(backend)).toHaveLength(2);
+      });
     });
 
     it("says why a recording cannot be added, and changes nothing when none is chosen", async () => {
@@ -2846,6 +3000,32 @@ describe("RecordingEditor", () => {
       expect(pause).toHaveBeenCalled();
       expect(button("Play")).toBeInTheDocument();
       expect(saved(backend)).toEqual([]);
+    });
+
+    it("stays on the picture being previewed when the cuts are applied", async () => {
+      const { backend, video } = await openSuggestions();
+      await user.click(await screen.findByRole("button", { name: "Preview" }));
+      placeAt(screen.getByTestId("timeline-ruler"), 95, 26);
+      tap(screen.getByTestId("timeline-ruler"), 50);
+      expect(video.currentTime).toBe(7.5);
+      await press("Apply 1 cut (0:02.5)");
+      expect(saved(backend)).toHaveLength(1);
+      expect(video.currentTime).toBe(7.5);
+      expect(screen.getByLabelText("Time")).toHaveTextContent("0:05.00 / 0:09.50");
+      expect(screen.queryByRole("complementary", { name: "Suggested edits" })).not.toBeInTheDocument();
+    });
+
+    it("saves captions that finish transcribing during a preview", async () => {
+      holdTranscribe = [OWN];
+      const { backend } = await openSuggestions();
+      await press("Captions");
+      await press("Transcribe");
+      await waitFor(() => expect(heldTranscribe[OWN]).toBeDefined());
+      await press("Suggest edits");
+      await user.click(await screen.findByRole("button", { name: "Preview" }));
+      await act(async () => heldTranscribe[OWN].resolve({ version: 1, model: "whisper-base", language: "en", segments: [{ startMs: 500, endMs: 1500, text: "Hello", words: [{ text: "Hello", startMs: 500, endMs: 1500 }] }] }));
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([expect.objectContaining({ text: "Hello" })]));
+      expect(button("Stop preview")).toBeInTheDocument();
     });
 
     it("ends a preview with Esc from anywhere in the window, then closes the panel with Esc or Close", async () => {

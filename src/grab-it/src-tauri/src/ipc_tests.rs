@@ -3027,7 +3027,7 @@ fn recording_waveform_refuses_unknown_sources_and_waits_for_ffmpeg() {
 }
 
 #[test]
-fn recording_filmstrip_refuses_unknown_sources_and_waits_for_ffmpeg() {
+fn recording_pictures_refuse_unknown_sources_and_waits_for_ffmpeg() {
     use crate::recording_editor::RecordingEditorState;
     let h = Harness::new();
     let recordings = h.default_save_folder().join(RECORDINGS_DIR);
@@ -3046,6 +3046,20 @@ fn recording_filmstrip_refuses_unknown_sources_and_waits_for_ffmpeg() {
     assert!(
         h.err("recording_filmstrip", json!({ "fileName": "clip.mp4" }))
             .contains("ffmpeg is not ready yet")
+    );
+    assert!(
+        h.err(
+            "recording_frame",
+            json!({ "fileName": "../clip.mp4", "atMs": 0 })
+        )
+        .contains("is not a recording")
+    );
+    assert!(
+        h.err(
+            "recording_frame",
+            json!({ "fileName": "clip.mp4", "atMs": 0 })
+        )
+        .contains("ffmpeg is not ready yet")
     );
 }
 

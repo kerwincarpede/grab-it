@@ -18,6 +18,7 @@ import {
 } from "./model";
 import { usePanelPlace } from "./panelPlace";
 import type { SavedBackdrop } from "./preferences";
+import { useStable } from "./useStable";
 
 interface BackdropPanelProps {
   backdrop: Backdrop | null;
@@ -161,9 +162,10 @@ export default function BackdropPanel({
     onPresetsChange((list) => list.map((preset) => (preset.id === id ? { ...preset, name } : preset)));
   const remove = (id: string) => onPresetsChange((list) => list.filter((preset) => preset.id !== id));
 
+  const placeImage = useStable((path: string) => onCommit({ ...current, fill: BACKDROP_FILLS.image, image: path }));
   const pickImage = async () => {
     const path = await onPickImage().catch(() => null);
-    if (path) onCommit({ ...current, fill: BACKDROP_FILLS.image, image: path });
+    if (path) placeImage(path);
   };
 
   return (
