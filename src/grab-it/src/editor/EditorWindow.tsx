@@ -32,7 +32,7 @@ import { openMain } from "../app/api";
 import { defaultTailOffset } from "./callout";
 import { aiStatus, copyShotText, hasShotText, onAiStatus, textCopied, watchShotText, type OcrLine, type ShotText } from "../library/api";
 import { capturePixel, pixelColor } from "./eyedropper";
-import { blursFor, findDetails, findWord, wordAt } from "./redact";
+import { blursFor, findDetails, findWord, privateReport, wordAt } from "./redact";
 import { imageEdges, NO_EDGES, orientEdges, type Edges } from "./edges";
 import { bandReach, fitToBand, imageTextBand } from "./textBand";
 import { coverChanged, coverStrength, imageTextHeight } from "./cover";
@@ -273,6 +273,7 @@ import ArrowStylePicker from "./ArrowStylePicker";
 import { arrowStyle, bendElbow, elbowMidpoint, isElbow, type ArrowStyle } from "./arrowStyles";
 
 const MESSAGE_MS = 4000;
+const WARNING_MS = 15000;
 const BLUR_MODES: { mode: BlurMode; label: string }[] = [
   { mode: "pixelate", label: "Pixelate" },
   { mode: "blur", label: "Smooth" },
@@ -606,7 +607,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [shiftHeld, setShiftHeld] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; detail?: string } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; detail?: string; ms?: number } | null>(null);
   const message = notice?.text ?? null;
   const setMessage = useCallback((text: string, detail?: string) => setNotice({ text, detail }), []);
   const [privateFor, setPrivateFor] = useState<{ path: string | null; ids: string[] } | null>(null);
@@ -863,7 +864,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), MESSAGE_MS);
+    const timer = window.setTimeout(() => setNotice(null), notice.ms ?? MESSAGE_MS);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -1715,21 +1716,25 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const kept = latest.shapes.filter((shape) => !added.has(shape.id));
       if (kept.length !== latest.shapes.length) commit({ ...latest, shapes: kept });
       if (selectedId && added.has(selectedId)) setSelectedId(null);
+      setNotice(null);
       return;
     }
     setFindingPrivate(true);
     try {
-      const [lines, faces] = await Promise.all([captureWords(), editorFaces()]);
-      const found = [...findDetails(lines).map((detail) => detail.rects), ...faces.map((face) => [face])]
+      const [lines, faces] = await Promise.allSettled([captureWords(), editorFaces()]);
+      const text = lines.status === "fulfilled" ? findDetails(lines.value).map((detail) => detail.rects) : [];
+      const people = faces.status === "fulfilled" ? faces.value.map((face) => [face]) : [];
+      const found = [...text, ...people]
         .map((rects) => rectsThroughCuts(rects, docRef.current.cuts))
         .filter((rects) => rects.length > 0);
       const ids = addBlurs(found.flat());
-      if (ids.length === 0) {
-        setMessage("No private details found");
-        return;
-      }
-      setPrivateFor({ path: capturePath, ids: [...privateIds, ...ids] });
-      setMessage(`Blurred ${found.length} private ${found.length === 1 ? "detail" : "details"}`);
+      if (ids.length > 0) setPrivateFor({ path: capturePath, ids: [...privateIds, ...ids] });
+      const report = privateReport({
+        blurred: ids.length > 0 ? found.length : 0,
+        ...(lines.status === "rejected" ? { textError: errorText(lines.reason) } : {}),
+        ...(faces.status === "rejected" ? { facesError: errorText(faces.reason) } : {}),
+      });
+      setNotice({ ...report, ms: report.detail === undefined ? MESSAGE_MS : WARNING_MS });
     } catch (err) {
       setMessage(`Blur private details failed: ${errorText(err)}`);
     } finally {

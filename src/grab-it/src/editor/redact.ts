@@ -186,6 +186,25 @@ export function findDetails(lines: OcrLine[]): Detail[] {
     .filter((detail) => detail.rects.length > 0);
 }
 
+export interface PrivateFindings {
+  blurred: number;
+  textError?: string;
+  facesError?: string;
+}
+
+export interface PrivateReport {
+  text: string;
+  detail?: string;
+}
+
+export function privateReport({ blurred, textError, facesError }: PrivateFindings): PrivateReport {
+  if (textError !== undefined && facesError !== undefined) return { text: `Blur private details failed: ${textError}` };
+  const count = blurred > 0 ? `Blurred ${blurred} private ${blurred === 1 ? "detail" : "details"}` : null;
+  if (textError !== undefined) return { text: `${count ?? "No faces found"}. Text wasn't checked.`, detail: textError };
+  if (facesError !== undefined) return { text: `${count ?? "No private text found"}. Faces weren't checked.`, detail: facesError };
+  return { text: count ?? "No private details found" };
+}
+
 export function bareWord(text: string): string {
   return text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 }

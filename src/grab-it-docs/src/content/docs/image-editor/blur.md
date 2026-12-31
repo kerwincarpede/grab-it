@@ -39,7 +39,7 @@ Large text needs a stronger blur, so a new blur is made strong enough for the te
 - street addresses, such as `221B Baker Street`
 - faces
 
-The button is there whatever tool you have picked. While it looks, it is greyed out; the first time it reads the text in a screenshot that the Library has not read yet, that takes a few seconds. The status bar then says how many it hid, such as **Blurred 4 private details**, or **No private details found**.
+The button is there whatever tool you have picked. While it looks, it is greyed out; the first time it reads the text in a screenshot that the Library has not read yet, that takes a few seconds. The status bar then says how many it hid, such as **Blurred 4 private details**, or **No private details found**. If faces or text can't be checked, it still blurs what it did find and adds **Faces weren't checked** or **Text wasn't checked**, so look for those yourself.
 
 Each detail gets an ordinary blur, in the style you have picked, that you can move, resize or delete like any other. All of them are added as one step, so **Undo** removes them together. Click **Blur private details** again to turn it off: the blurs it added that are still there are removed, and blurs you drew yourself stay. Blurs it added stay in your screenshot when you close the editor, and the button starts off the next time you open it.
 

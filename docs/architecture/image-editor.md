@@ -206,6 +206,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Each kind is looked for in what the ones before it left: emails, then dates and times, which are nothing private, then cards, then phone numbers. A card is tried at every group of digits in a run, since a quantity, expiry date or security code often stands beside it; inside a longer run its groups must have at least 4 digits, except the last, so that a row of small numbers rarely passes for one. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
 - A match that reads as a sum of money, such as `R 12 450.00`, is not a phone number (`isAmount`).
 - Results become ordinary `blur` shapes in one undo step, each grown by `coverMargin`. OCR boxes are tight and are read from a smaller copy of a large capture, so on a 5K one they miss the tops of the letters by several pixels, and the margin has to grow with the text. Turning the button off removes only the blurs it added.
+- Text and faces are looked for separately. When one of them fails, what the other found is still blurred, and `privateReport` names what was not checked. That message stays longer than others (`WARNING_MS`), with the reason in its tooltip.
 - Everything runs on the computer. Keep it that way.
 
 ### Strength

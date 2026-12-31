@@ -332,7 +332,7 @@ interface PreferencesMock {
   favorites?: string[][];
   words?: OcrLine[] | Error | Promise<OcrLine[]>;
   asset?: Promise<ArrayBuffer>;
-  faces?: { x: number; y: number; width: number; height: number }[];
+  faces?: { x: number; y: number; width: number; height: number }[] | Error;
   pointer?: CapturedPointer;
   ai?: "off" | "idle";
   annotate?: (AnnotateOutcome | Error | Promise<AnnotateOutcome>)[];
@@ -457,6 +457,7 @@ function mockEditor(
       },
       editor_faces: (payload) => {
         record("editor_faces", payload);
+        if (preferences.faces instanceof Error) throw preferences.faces;
         return preferences.faces ?? [];
       },
       editor_annotate: (payload) => {
@@ -3001,8 +3002,35 @@ describe("EditorWindow", () => {
     expect(await screen.findByText("Could not open Settings: the disk is full")).toBeInTheDocument();
   });
 
+  it("still blurs private text when faces cannot be checked, and says so for longer than an ordinary message", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { words: PRIVATE_WORDS, faces: new Error("no face model") });
+    await ready();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(privateToggle());
+      const warning = "Blurred 2 private details. Faces weren't checked.";
+      expect(await screen.findByText(warning)).toHaveAttribute("title", "no face model");
+      act(() => void vi.advanceTimersByTime(10000));
+      expect(screen.getByText(warning)).toBeInTheDocument();
+      await waitFor(() => expect(blurs(last(saved))).toHaveLength(2));
+      expect(privateToggle()).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(privateToggle());
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still blurs faces when the text cannot be read", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null }, [], { words: new Error("no models"), faces: [FACE] });
+    await ready();
+    fireEvent.click(privateToggle());
+    expect(await screen.findByText("Blurred 1 private detail. Text wasn't checked.")).toBeInTheDocument();
+    await waitFor(() => expect(blurs(last(saved))).toHaveLength(1));
+  });
+
   it("says why Blur private details failed", async () => {
-    mockEditor({ version: 1, shapes: [], crop: null }, [], { words: new Error("no models") });
+    mockEditor({ version: 1, shapes: [], crop: null }, [], { words: new Error("no models"), faces: new Error("no face model") });
     await ready();
     fireEvent.click(privateToggle());
     expect(await screen.findByText("Blur private details failed: no models")).toBeInTheDocument();

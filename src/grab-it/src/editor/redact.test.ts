@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OcrLine } from "../library/api";
 import { DEFAULT_STYLE } from "./model";
-import { bareWord, blursFor, coverMargin, findDetails, findWord, luhn, padded, wordAt } from "./redact";
+import { bareWord, blursFor, coverMargin, findDetails, findWord, luhn, padded, privateReport, wordAt } from "./redact";
 
 const WORD_HEIGHT = 10;
 const LINE_GAP = 20;
@@ -153,6 +153,22 @@ describe("findDetails", () => {
   it("finds nothing in ordinary text", () => {
     expect(findDetails(lines("Order pineapple today"))).toEqual([]);
     expect(findDetails([])).toEqual([]);
+  });
+});
+
+describe("privateReport", () => {
+  it("counts what was blurred", () => {
+    expect(privateReport({ blurred: 1 })).toEqual({ text: "Blurred 1 private detail" });
+    expect(privateReport({ blurred: 3 })).toEqual({ text: "Blurred 3 private details" });
+    expect(privateReport({ blurred: 0 })).toEqual({ text: "No private details found" });
+  });
+
+  it("says what could not be checked, and why", () => {
+    expect(privateReport({ blurred: 2, facesError: "no model" })).toEqual({ text: "Blurred 2 private details. Faces weren't checked.", detail: "no model" });
+    expect(privateReport({ blurred: 0, facesError: "no model" })).toEqual({ text: "No private text found. Faces weren't checked.", detail: "no model" });
+    expect(privateReport({ blurred: 1, textError: "no words" })).toEqual({ text: "Blurred 1 private detail. Text wasn't checked.", detail: "no words" });
+    expect(privateReport({ blurred: 0, textError: "no words" })).toEqual({ text: "No faces found. Text wasn't checked.", detail: "no words" });
+    expect(privateReport({ blurred: 0, textError: "no words", facesError: "no model" })).toEqual({ text: "Blur private details failed: no words" });
   });
 });
 
