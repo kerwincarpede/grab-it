@@ -1,9 +1,10 @@
 import { canRemove, clipLength, clipStarts, isClipSource, isGap, leaveGap, mergeGaps, newClipId, parseClips, sourceClips, withClips, type Clip } from "./clips";
-import { MIN_CLIP_MS, TRACKS_VERSION, versionForEdits, type RecordingEdits } from "./edits";
+import { MIN_CLIP_MS, TRACKS_VERSION, VOLUME_VERSION, versionForEdits, type RecordingEdits } from "./edits";
+import { gainOf, parseSound, soundFields, withSound, type Sound } from "./volume";
 
 export type TrackKind = "video" | "audio";
 
-export interface PlacedClip {
+export interface PlacedClip extends Sound {
   id: string;
   source: string;
   startMs: number;
@@ -13,7 +14,7 @@ export interface PlacedClip {
   hiddenMs?: number;
 }
 
-export interface Track {
+export interface Track extends Sound {
   id: string;
   name: string;
   kind: TrackKind;
@@ -119,8 +120,9 @@ function normalize(timeline: Timeline): unknown {
       name: track.name,
       kind: track.kind,
       locked: track.locked === true,
-      clips: [...track.clips].sort((a, b) => a.atMs - b.atMs).map((clip) => ({ source: clip.source, startMs: clip.startMs, endMs: clip.endMs, atMs: clip.atMs, link: name(clip.link) })),
+      clips: [...track.clips].sort((a, b) => a.atMs - b.atMs).map((clip) => ({ source: clip.source, startMs: clip.startMs, endMs: clip.endMs, atMs: clip.atMs, link: name(clip.link), ...soundFields(clip) })),
       hidden: track.hidden,
+      ...soundFields(track),
     })),
   };
 }
@@ -137,7 +139,7 @@ export function parseTracks(value: unknown, version: RecordingEdits["version"]):
     if (typeof raw.id !== "string" || !raw.id || trackIds.has(raw.id)) continue;
     if (raw.kind !== "video" && raw.kind !== "audio") continue;
     const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : raw.id;
-    const track: Track = { id: raw.id, name, kind: raw.kind, clips: [], ...(raw.locked === true ? { locked: true } : {}) };
+    const track: Track = { id: raw.id, name, kind: raw.kind, clips: [], ...(raw.locked === true ? { locked: true } : {}), ...(version >= VOLUME_VERSION && raw.kind === "audio" ? parseSound(raw) : {}) };
     if (isMain(track)) {
       if (track.kind !== "video") continue;
       main = parseClips(raw.clips, version).filter((clip) => !clipIds.has(clip.id));
@@ -166,6 +168,7 @@ function parsePlaced(value: unknown, version: RecordingEdits["version"], ids: Se
     const placed: PlacedClip = { id: clip.id, source: clip.source, startMs: Math.round(clip.startMs), endMs: Math.round(clip.endMs), atMs: Math.round(clip.atMs) };
     if (typeof clip.link === "string" && clip.link) placed.link = clip.link;
     if (isNum(clip.hiddenMs) && clip.hiddenMs > 0) placed.hiddenMs = Math.min(Math.round(clip.hiddenMs), placed.startMs);
+    if (version >= VOLUME_VERSION) Object.assign(placed, parseSound(clip));
     if (!fits(placed) || clips.some((other) => overlaps(other, placed))) continue;
     ids.add(placed.id);
     clips.push(placed);
@@ -181,6 +184,7 @@ export function serializeTracks(timeline: Timeline): unknown[] {
     name: track.name,
     kind: track.kind,
     ...(track.locked ? { locked: true } : {}),
+    ...soundFields(track),
     clips: isMain(track)
       ? timeline.main.map((clip) =>
           isGap(clip)
@@ -200,6 +204,7 @@ const serializePlaced = (clip: PlacedClip) => ({
   atMs: Math.round(clip.atMs),
   ...(clip.link ? { link: clip.link } : {}),
   ...(clip.hiddenMs ? { hiddenMs: Math.round(clip.hiddenMs) } : {}),
+  ...soundFields(clip),
 });
 
 export interface ClipPlace {
@@ -483,11 +488,27 @@ export function snapClip(atMs: number, lengthMs: number, targets: readonly numbe
   return Math.max(0, endAligned);
 }
 
-export function exportAudio(timeline: Timeline): { source: string; startMs: number; endMs: number; atMs: number }[] {
-  return timeline.tracks
-    .filter((track) => track.kind === "audio")
-    .flatMap((track) => track.clips.map(({ source, startMs, endMs, atMs }) => ({ source, startMs, endMs, atMs })))
+export interface HeardClip extends PlacedClip {
+  gain: number;
+}
+
+export function heardClips(timeline: Timeline): HeardClip[] {
+  return timeline.tracks.filter((track) => track.kind === "audio").flatMap((track) => track.clips.map((clip) => ({ ...clip, gain: gainOf(track, clip) })));
+}
+
+export function exportAudio(timeline: Timeline): { source: string; startMs: number; endMs: number; atMs: number; gain?: number }[] {
+  return heardClips(timeline)
+    .filter((clip) => clip.gain > 0)
+    .map(({ source, startMs, endMs, atMs, gain }) => ({ source, startMs, endMs, atMs, ...(gain < 1 ? { gain } : {}) }))
     .sort((a, b) => a.atMs - b.atMs);
+}
+
+export function setClipSound(timeline: Timeline, ids: ReadonlySet<string>, change: Sound): Timeline {
+  return { ...timeline, tracks: timeline.tracks.map((track) => ({ ...track, clips: track.clips.map((clip) => (track.kind === "audio" && ids.has(clip.id) ? withSound(clip, change) : clip)) })) };
+}
+
+export function setTrackSound(timeline: Timeline, id: string, change: Sound): Timeline {
+  return { ...timeline, tracks: timeline.tracks.map((track) => (track.id === id && track.kind === "audio" ? withSound(track, change) : track)) };
 }
 
 export function reconcile(

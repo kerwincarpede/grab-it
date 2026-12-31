@@ -3,6 +3,7 @@ import { parseBackdrop } from "../editor/sidecar";
 import { parseCaptions, serializeCaptions, type Captions } from "./captions";
 import { isClipSource, isGap, parseClips, type Clip } from "./clips";
 import { parseTracks, serializeTracks, type Track } from "./tracks";
+import { hasVolumes } from "./volume";
 import { parseZooms, type Zoom } from "./zooms";
 
 export interface Trim {
@@ -12,10 +13,11 @@ export interface Trim {
 
 export const CAPTIONS_VERSION = 5;
 export const TRACKS_VERSION = 6;
-export const EDITS_VERSION = TRACKS_VERSION;
+export const VOLUME_VERSION = 7;
+export const EDITS_VERSION = VOLUME_VERSION;
 
 export interface RecordingEdits {
-  version: 1 | 2 | 3 | 4 | typeof CAPTIONS_VERSION | typeof TRACKS_VERSION;
+  version: 1 | 2 | 3 | 4 | typeof CAPTIONS_VERSION | typeof TRACKS_VERSION | typeof VOLUME_VERSION;
   trim?: Trim | null;
   clips?: Clip[];
   tracks?: Track[];
@@ -68,7 +70,7 @@ export function parseEdits(value: unknown): RecordingEdits {
 }
 
 export function versionForEdits(clips: Clip[] | null, zooms: Zoom[] = [], { tracks, captions }: { tracks?: Track[]; captions?: Captions } = {}): RecordingEdits["version"] {
-  if (tracks && tracks.length > 0) return TRACKS_VERSION;
+  if (tracks && tracks.length > 0) return hasVolumes(tracks) ? VOLUME_VERSION : TRACKS_VERSION;
   if (captions && captions.cues.length > 0) return CAPTIONS_VERSION;
   if (clips?.some((clip) => clip.source.includes("/")) || zooms.some((zoom) => zoom.source?.includes("/"))) return 4;
   if (clips?.some(isGap)) return 3;

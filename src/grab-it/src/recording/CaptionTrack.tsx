@@ -1,6 +1,7 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { cueLabel, MIN_CUE_MS, type CueShowing } from "./captions";
 import { formatTime } from "./edits";
+import TimelineRow from "./TimelineRow";
 
 export interface CueSpan {
   key: string;
@@ -10,6 +11,7 @@ export interface CueSpan {
 
 interface CaptionTrackProps {
   durationMs: number;
+  originMs: number;
   showings: CueShowing[];
   selectedKey: string | null;
   onSelect: (key: string | null) => void;
@@ -18,6 +20,7 @@ interface CaptionTrackProps {
   onCommit: (span: CueSpan) => void;
   onDelete: (key: string) => void;
   onAdd: (ms: number) => void;
+  onEdit: () => void;
   onSeek: (ms: number) => void;
 }
 
@@ -36,7 +39,7 @@ const KEY_STEP_MS = 100;
 const percent = (ms: number, durationMs: number) => `${durationMs > 0 ? (ms / durationMs) * 100 : 0}%`;
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
-export default function CaptionTrack({ durationMs, showings, selectedKey, onSelect, room, onPreview, onCommit, onDelete, onAdd, onSeek }: CaptionTrackProps) {
+function CaptionTrack({ durationMs, originMs, showings, selectedKey, onSelect, room, onPreview, onCommit, onDelete, onAdd, onEdit, onSeek }: CaptionTrackProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -102,7 +105,12 @@ export default function CaptionTrack({ durationMs, showings, selectedKey, onSele
         event.preventDefault();
         onCommit(placed(showing, "move", event.key === "ArrowLeft" ? -step : step, 0));
         return;
+      case "Enter":
+        event.preventDefault();
+        onEdit();
+        return;
       case "Escape":
+        event.preventDefault();
         onSelect(null);
         return;
     }
@@ -114,6 +122,7 @@ export default function CaptionTrack({ durationMs, showings, selectedKey, onSele
   };
 
   return (
+    <TimelineRow className="caption-row" head={<span className="track-name">Captions</span>}>
     <div
       ref={trackRef}
       className="caption-track"
@@ -129,7 +138,7 @@ export default function CaptionTrack({ durationMs, showings, selectedKey, onSele
       {showings.length === 0 && <span className="zoom-track-hint">Double-click to add a caption</span>}
       {showings.map((showing) => {
         const selected = showing.key === selectedKey;
-        const label = `Caption “${cueLabel(showing.cue)}”, ${formatTime(showing.startMs)} to ${formatTime(showing.endMs)}`;
+        const label = `Caption “${cueLabel(showing.cue)}”, ${formatTime(showing.startMs - originMs)} to ${formatTime(showing.endMs - originMs)}`;
         return (
           <div
             key={showing.key}
@@ -139,11 +148,12 @@ export default function CaptionTrack({ durationMs, showings, selectedKey, onSele
             tabIndex={0}
             aria-label={label}
             aria-pressed={selected}
-            title={label}
+            title={`${label}. Double-click to edit its text`}
             style={{ left: percent(showing.startMs, durationMs), width: percent(showing.endMs - showing.startMs, durationMs) }}
             onPointerDown={(event) => startDrag(event, showing, "move")}
             onFocus={() => onSelect(showing.key)}
             onKeyDown={keys(showing)}
+            onDoubleClick={onEdit}
           >
             <div className="zoom-edge start" data-testid="caption-edge-start" onPointerDown={(event) => startDrag(event, showing, "start")} />
             <span className="zoom-segment-label">{cueLabel(showing.cue)}</span>
@@ -152,5 +162,8 @@ export default function CaptionTrack({ durationMs, showings, selectedKey, onSele
         );
       })}
     </div>
+    </TimelineRow>
   );
 }
+
+export default memo(CaptionTrack);

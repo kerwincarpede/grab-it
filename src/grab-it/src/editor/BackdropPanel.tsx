@@ -21,6 +21,7 @@ import type { SavedBackdrop } from "./preferences";
 interface BackdropPanelProps {
   backdrop: Backdrop | null;
   start?: Backdrop | null;
+  still?: boolean;
   onPreview: (backdrop: Backdrop) => void;
   onCommit: (backdrop: Backdrop | null) => void;
   onPickImage: () => Promise<string | null>;
@@ -94,6 +95,7 @@ function withBalance(backdrop: Backdrop, balance: boolean): Backdrop {
 export default function BackdropPanel({
   backdrop,
   start,
+  still = true,
   onPreview,
   onCommit,
   onPickImage,
@@ -276,15 +278,17 @@ export default function BackdropPanel({
         />
       </div>
       {slider("Padding", current.padding, BACKDROP_MAX_PADDING, "px", (padding) => ({ ...current, padding }))}
-      <label className="backdrop-row check" title="Pads unevenly so a capture with empty margins looks centred">
-        <input
-          type="checkbox"
-          checked={backdrop?.balance ?? false}
-          disabled={!backdrop}
-          onChange={(event) => onCommit(withBalance(current, event.target.checked))}
-        />
-        <span>Balance</span>
-      </label>
+      {still && (
+        <label className="backdrop-row check" title="Pads unevenly so a capture with empty margins looks centred">
+          <input
+            type="checkbox"
+            checked={backdrop?.balance ?? false}
+            disabled={!backdrop}
+            onChange={(event) => onCommit(withBalance(current, event.target.checked))}
+          />
+          <span>Balance</span>
+        </label>
+      )}
       <div className="backdrop-row">
         <span>Aspect ratio</span>
         <div className="backdrop-aspects" role="group" aria-label="Aspect ratio">

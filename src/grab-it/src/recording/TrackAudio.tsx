@@ -1,23 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchRecording, playsFromBlob, videoSrc } from "./api";
-import type { PlacedClip } from "./tracks";
+import type { HeardClip } from "./tracks";
 
 const SEEK_S = 0.15;
 const IN_STEP_S = 0.02;
 const MAX_NUDGE = 0.1;
+const READY_AHEAD_MS = 5000;
 
 interface TrackAudioProps {
-  clips: PlacedClip[];
+  clips: HeardClip[];
   pathOf: (source: string) => string | null;
   currentMs: number;
   playing: boolean;
 }
 
+const near = (clip: HeardClip, ms: number) => ms >= clip.atMs - READY_AHEAD_MS && ms < clip.atMs + clip.endMs - clip.startMs;
+
 export default function TrackAudio({ clips, pathOf, currentMs, playing }: TrackAudioProps) {
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const next = clips.filter((clip) => !opened.has(clip.id) && near(clip, currentMs));
+  if (next.length > 0) setOpened(new Set([...opened, ...next.map((clip) => clip.id)]));
   return (
     <div hidden>
       {clips.map((clip) => {
-        const path = pathOf(clip.source);
+        const path = opened.has(clip.id) ? pathOf(clip.source) : null;
         return path ? <ClipAudio key={clip.id} clip={clip} path={path} currentMs={currentMs} playing={playing} /> : null;
       })}
     </div>
@@ -50,7 +56,7 @@ function useSharedBlob(path: string, enabled: boolean): string | null {
   return enabled ? url : null;
 }
 
-function ClipAudio({ clip, path, currentMs, playing }: { clip: PlacedClip; path: string; currentMs: number; playing: boolean }) {
+function ClipAudio({ clip, path, currentMs, playing }: { clip: HeardClip; path: string; currentMs: number; playing: boolean }) {
   const ref = useRef<HTMLAudioElement>(null);
   const fromBlob = playsFromBlob();
   const blobUrl = useSharedBlob(path, fromBlob);
@@ -78,6 +84,11 @@ function ClipAudio({ clip, path, currentMs, playing }: { clip: PlacedClip; path:
     } catch {
     }
   }, [clip, currentMs, playing, src]);
+
+  const { gain } = clip;
+  useEffect(() => {
+    if (ref.current) ref.current.volume = gain;
+  }, [gain, src]);
 
   if (!src) return null;
   return <audio ref={ref} src={src} preload="auto" data-clip={clip.id} />;

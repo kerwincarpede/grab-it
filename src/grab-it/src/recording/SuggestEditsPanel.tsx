@@ -9,6 +9,7 @@ import {
   cutSequenceMs,
   cutsLength,
   INITIAL_TUNING,
+  inTimelineOrder,
   isValidCut,
   MIN_CUT_RANGE,
   NOISE_DB_RANGE,
@@ -40,7 +41,6 @@ const errorText = (err: unknown) => String(err instanceof Error ? err.message : 
 export interface SuggestEditsPanelProps {
   clips: Clip[];
   own: string;
-  joined: boolean;
   previewing: boolean;
   tracks?: Track[];
   onPreview: (next: Clip[] | null, fromMs?: number, endMs?: number, returnMs?: number, tracks?: Track[]) => void;
@@ -56,7 +56,7 @@ function cutWith(clips: Clip[], tracks: Track[] | undefined, cuts: readonly CutP
 
 type Heard = { pauses: RecordingPauses } | { error: string };
 
-export default function SuggestEditsPanel({ clips, own, joined, previewing, tracks, onPreview, onApply, onClose, onShowCuts, focusRequest = null }: SuggestEditsPanelProps) {
+export default function SuggestEditsPanel({ clips, own, previewing, tracks, onPreview, onApply, onClose, onShowCuts, focusRequest = null }: SuggestEditsPanelProps) {
   const sources = useMemo(() => [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))].sort(), [clips]);
   const [heard, setHeard] = useState<Record<string, Heard>>({});
   const [sounds, setSounds] = useState<Record<string, PauseSound>>({});
@@ -109,11 +109,14 @@ export default function SuggestEditsPanel({ clips, own, joined, previewing, trac
   const heardNow = (source: string) => heard[heardKey(source, noiseDb)] as Heard | undefined;
   const proposals = useMemo(
     () =>
-      sources.flatMap((source) => {
-        const found = heard[heardKey(source, noiseDb)] as Heard | undefined;
-        if (!found || "error" in found) return [];
-        return proposeCuts(clips, source, found.pauses.sound, found.pauses.pauses, found.pauses.pointer, tuning);
-      }),
+      inTimelineOrder(
+        clips,
+        sources.flatMap((source) => {
+          const found = heard[heardKey(source, noiseDb)] as Heard | undefined;
+          if (!found || "error" in found) return [];
+          return proposeCuts(clips, source, found.pauses.sound, found.pauses.pauses, found.pauses.pointer, tuning);
+        }),
+      ),
     [sources, heard, noiseDb, clips, tuning],
   );
   const loading = sources.some((source) => !heardNow(source));
@@ -251,27 +254,16 @@ export default function SuggestEditsPanel({ clips, own, joined, previewing, trac
     setAuditionBusy(null);
   };
 
-  const range = (cut: CutProposal) => `${joined || cut.source !== own ? `${cut.source} ` : ""}${formatTime(cut.startMs)}–${formatTime(cut.endMs)}`;
+  const range = (cut: CutProposal) => {
+    const startMs = cutSequenceMs(clips, cut) ?? cut.startMs;
+    return `${formatTime(startMs)}–${formatTime(startMs + cut.endMs - cut.startMs)}`;
+  };
 
   return (
     <section
       className="recording-suggest-panel"
       aria-label="Suggested edits"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          if (previewing) stopPreview();
-          else onClose();
-        }
-      }}
     >
-      <header>
-        <strong>Suggested edits</strong>
-        {ownSound && <span className="suggest-sound">{soundLabel(ownSound)}</span>}
-        <button type="button" className="text-button" onClick={onClose}>
-          Close
-        </button>
-      </header>
       <div className="suggest-tuning" role="group" aria-label="Tuning">
         <label title={thresholdOff ? "This recording has no voice to pause: its cuts follow the pointer" : "How quiet sound must be to count as a pause. Listens again when let go"}>
           <span>Threshold</span>
@@ -339,7 +331,7 @@ export default function SuggestEditsPanel({ clips, own, joined, previewing, trac
                 <button type="button" className="suggest-range" onClick={() => focusOn(cut.id)} aria-label={`Listen around ${range(cut)}`}>
                   {range(cut)}
                 </button>
-                <span className="suggest-length">{formatTime(cut.endMs - cut.startMs)}</span>
+                <span className="suggest-length" title={cut.source}>{formatTime(cut.endMs - cut.startMs)}</span>
                 {previewing && previewCutId === cut.id ? (
                   <button type="button" className="text-button" onClick={stopPreview} aria-label={`Stop preview of ${range(cut)}`}>
                     Stop
@@ -362,7 +354,7 @@ export default function SuggestEditsPanel({ clips, own, joined, previewing, trac
         )}
       </div>
       {proposals.length > 0 && (
-        <div className="bar-group">
+        <div className="suggest-actions">
           {previewing ? (
             <button type="button" className="text-button" onClick={stopPreview}>
               Stop preview
@@ -372,7 +364,7 @@ export default function SuggestEditsPanel({ clips, own, joined, previewing, trac
               Preview
             </button>
           )}
-          <button type="button" className="text-button" data-primary="true" onClick={apply} disabled={selected.length === 0}>
+          <button type="button" className="text-button primary" onClick={apply} disabled={selected.length === 0}>
             Apply {selected.length} {selected.length === 1 ? "cut" : "cuts"} ({formatTime(cutsLength(selected))})
           </button>
           {applied.locked > 0 && (
@@ -428,6 +420,7 @@ export default function SuggestEditsPanel({ clips, own, joined, previewing, trac
           {shownAudition && <audio ref={audioRef} src={shownAudition.url} autoPlay aria-label={shownAudition.cleaned ? "Cleaned audio" : "Original audio"} />}
         </div>
       )}
+      {ownSound && <p className="suggest-sound">{soundLabel(ownSound)}</p>}
     </section>
   );
 }

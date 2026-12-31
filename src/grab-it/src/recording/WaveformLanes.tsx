@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { onFfmpegStatus } from "../settings/api";
 import { recordingWaveform, type AudioKind } from "./api";
 import type { Clip } from "./clips";
@@ -9,7 +9,7 @@ import { laneKinds, laneSegments, peaksKey, soundSegments, type LaneSegment, typ
 
 export const MIN_LANE_HEIGHT = 24;
 export const MAX_LANE_HEIGHT = 120;
-export const DEFAULT_LANE_HEIGHT = 40;
+export const DEFAULT_LANE_HEIGHT = 32;
 const LANE_KEY_STEP = 8;
 
 const clampHeight = (height: number) => Math.round(Math.min(MAX_LANE_HEIGHT, Math.max(MIN_LANE_HEIGHT, height)));
@@ -30,7 +30,7 @@ interface WaveformLanesProps {
 
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err);
 
-export default function WaveformLanes({ clips, joined, durationMs, trim, audioOf, nameOf, hintOf, view, sound = null, soundOffsetMs = 0, soundEndMs = Infinity }: WaveformLanesProps) {
+function WaveformLanes({ clips, joined, durationMs, trim, audioOf, nameOf, hintOf, view, sound = null, soundOffsetMs = 0, soundEndMs = Infinity }: WaveformLanesProps) {
   const [peaks, setPeaks] = useState<Record<string, PeaksState>>({});
   const requested = useRef(new Set<string>());
   const failed = useRef(new Set<string>());
@@ -171,3 +171,5 @@ export default function WaveformLanes({ clips, joined, durationMs, trim, audioOf
     </div>
   );
 }
+
+export default memo(WaveformLanes);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
@@ -63,7 +63,9 @@ import {
   type Clip,
   type ClipAt,
 } from "./clips";
-import ClipTrack from "./ClipTrack";
+import ClipFilm from "./ClipFilm";
+import ClipTrack, { MAIN_LANE_PX } from "./ClipTrack";
+import CutMarks from "./CutMarks";
 import CaptionPreview from "./CaptionPreview";
 import CaptionTrack, { type CueSpan } from "./CaptionTrack";
 import {
@@ -91,15 +93,25 @@ import {
   type Cue,
   type CueShowing,
 } from "./captions";
+import { AddClipIcon, CaptionsIcon, CutsIcon, GapIcon, LinkIcon, PauseIcon, PlayIcon, SplitIcon, UnlinkIcon } from "./icons";
+import RecordingPicker from "./RecordingPicker";
+import { frameStep, rangeLabel } from "./ruler";
+import SidePanel from "./SidePanel";
 import SuggestEditsPanel, { type ShownCuts } from "./SuggestEditsPanel";
 import TrackAudio from "./TrackAudio";
+import TrackMenu from "./TrackMenu";
 import TrackRows from "./TrackRows";
-import { addTrack, canSplitAt, clipPlaces, deleteTrackClip, exportAudio, flattenPicture, hasOverlay, isLockedClip, isMain, isRefusal, linkClips, lockTrack, mainTrack, moveInTime, needsTracks, placeRecording, reconcile, removeTrack, renameTrack, rippleDelete, shiftUnlinked, splitAt, timelineOf, trackOf, unlinkClips, withTimeline, type Timeline as Tracks, type TrackKind } from "./tracks";
+import { addTrack, canSplitAt, clipPlaces, deleteTrackClip, exportAudio, flattenPicture, hasOverlay, heardClips, isLockedClip, isMain, isRefusal, linkClips, linkedIds, lockTrack, mainTrack, moveInTime, needsTracks, placeRecording, reconcile, removeTrack, renameTrack, rippleDelete, setClipSound, setTrackSound, shiftUnlinked, splitAt, timelineOf, trackOf, unlinkClips, withTimeline, type Timeline as Tracks, type TrackKind } from "./tracks";
 import RecordingVideo from "./RecordingVideo";
 import { chooseRecording, probeVideo, type SourceMeta } from "./sources";
 import { clampTrim, emptyEdits, formatTime, isWhole, parseEdits, serializeEdits, trimOf, type RecordingEdits, type Trim } from "./edits";
 import { exportLayers, paintUnderlay, recordingLayout } from "./layout";
+import TrimStrip from "./TrimStrip";
 import { useBackdropPresets } from "./useBackdropPresets";
+import { useFilmstrips } from "./useFilmstrips";
+import { useStable } from "./useStable";
+import VolumeControl from "./VolumeControl";
+import type { Sound } from "./volume";
 import Timeline, { type TimelineView } from "./Timeline";
 import { maxZoom, stepScale, zoomFor, type TimelineScale } from "./timelineZoom";
 import { isMacPlatform } from "../settings/accelerator";
@@ -126,6 +138,17 @@ import {
 
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
+type Panel = "recordings" | "suggest" | "backdrop" | "captions";
+
+const PANEL_TITLES: Record<Panel, string> = {
+  recordings: "Add a recording",
+  suggest: "Suggested edits",
+  backdrop: "Backdrop",
+  captions: "Captions",
+};
+
+const NOTICE_MS = 5000;
+
 const PREVIEW_BLOCKS_EDITS = "Stop the preview or apply the suggested cuts before editing.";
 
 const TRANSCRIBE_CANCELLED = "Transcribing cancelled";
@@ -137,38 +160,6 @@ const CAPTION_STYLE_CONTROLS: { label: string; key: keyof CaptionStyle; options:
 ];
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
-
-const AddIcon = () => (
-  <svg className="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false">
-    <path d="M12 5v14M5 12h14" />
-  </svg>
-);
-
-const PlayIcon = () => (
-  <svg className="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
-    <path d="M7 4.5v15l12.5-7.5z" />
-  </svg>
-);
-
-const SplitIcon = () => (
-  <svg className="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false">
-    <path d="M12 3v18M4 8h5v8H4M20 8h-5v8h5" />
-  </svg>
-);
-
-const GapIcon = () => (
-  <svg className="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false">
-    <path d="M3 7h4v10H3M21 7h-4v10h4" />
-    <path d="M10 12h4" strokeDasharray="2 2" />
-  </svg>
-);
-
-const PauseIcon = () => (
-  <svg className="icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
-    <rect x="6" y="4.5" width="4" height="15" rx="1" />
-    <rect x="14" y="4.5" width="4" height="15" rx="1" />
-  </svg>
-);
 
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -226,6 +217,9 @@ const SOURCE_NAMES: Record<AudioKind, string> = {
   mixed: "Mixed sound",
 };
 
+const sourceNameOf = (kind: AudioKind) => SOURCE_NAMES[kind];
+const sourceHintOf = (kind: AudioKind) => (kind === "mixed" ? MIXED_SOUND_HINT : undefined);
+
 function SoundSources({ audio }: { audio: AudioKind[] }) {
   if (audio.length === 0) return null;
   if (audio.includes("mixed")) return <span title={MIXED_SOUND_HINT}>{SOURCE_NAMES.mixed}</span>;
@@ -253,6 +247,9 @@ export default function RecordingEditor() {
   const [readOnly, setReadOnly] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [message, setMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [adding, setAdding] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -261,7 +258,6 @@ export default function RecordingEditor() {
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const requested = useRef(new Set<string>());
   const [clipDraft, setClipDraft] = useState<Clip[] | null>(null);
-  const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggestPreview, setSuggestPreview] = useState<Clip[] | null>(null);
   const [previewStop, setPreviewStop] = useState<{ clips: Clip[]; endMs: number; returnMs?: number } | null>(null);
   const [shownCuts, setShownCuts] = useState<ShownCuts | null>(null);
@@ -281,15 +277,14 @@ export default function RecordingEditor() {
 
   const [trimDraft, setTrimDraft] = useState<Trim | null>(null);
   const [backdropDraft, setBackdropDraft] = useState<Backdrop | null | undefined>(undefined);
-  const [backdropOpen, setBackdropOpen] = useState(false);
   const [zoomDraft, setZoomDraft] = useState<Zoom[] | null>(null);
   const [selectedZoomId, setSelectedZoomId] = useState<string | null>(null);
-  const backdropRef = useRef<HTMLDivElement>(null);
+  const sideRef = useRef<HTMLDivElement>(null);
   const [captionDraft, setCaptionDraft] = useState<CueSpan | null>(null);
   const [selectedCueKey, setSelectedCueKey] = useState<string | null>(null);
   const [cueTextDraft, setCueTextDraft] = useState<string | null>(null);
-  const [captionsOpen, setCaptionsOpen] = useState(false);
-  const captionsRef = useRef<HTMLDivElement>(null);
+  const captionFieldRef = useRef<HTMLInputElement>(null);
+  const [captionFocus, setCaptionFocus] = useState(0);
   const [transcribing, setTranscribing] = useState<TranscribeProgress | null>(null);
   const [cancellingTranscribe, setCancellingTranscribe] = useState(false);
   const [confirmReplace, setConfirmReplace] = useState(false);
@@ -299,8 +294,15 @@ export default function RecordingEditor() {
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const exporting = progress !== null;
+  const suggestOpen = panel === "suggest";
 
-  const presets = useBackdropPresets(setMessage);
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const presets = useBackdropPresets(setNotice);
 
   useEffect(() => {
     let cancelled = false;
@@ -339,9 +341,15 @@ export default function RecordingEditor() {
   const sequenceClips = useMemo(() => clipsOf(edits, own, durationMs), [edits, own, durationMs]);
   const tracks = useMemo(() => timelineOf(edits, sequenceClips, hasAudio), [edits, sequenceClips, hasAudio]);
   const savedClips = tracks.main;
-  const savedTrim = keptOf(edits, durationMs);
-  const ownSound = needsTracks(tracks, hasAudio);
-  const shownTracks: Tracks = useMemo(() => (suggestPreview && suggestTracks ? { main: suggestPreview, tracks: suggestTracks } : tracks), [suggestPreview, suggestTracks, tracks]);
+  const savedTrim = useMemo(() => keptOf(edits, durationMs), [edits, durationMs]);
+  const [soundDraft, setSoundDraft] = useState<Tracks | null>(null);
+  const soundTracks = soundDraft ?? tracks;
+  const ownSound = useMemo(() => needsTracks(soundTracks, hasAudio), [soundTracks, hasAudio]);
+  const shownTracks: Tracks = useMemo(
+    () => (suggestPreview && suggestTracks ? { main: suggestPreview, tracks: suggestTracks } : soundTracks),
+    [suggestPreview, suggestTracks, soundTracks],
+  );
+  const heardNow = useMemo(() => heardClips(shownTracks), [shownTracks]);
   const [trackSelection, setTrackSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const clips = clipDraft ?? suggestPreview ?? savedClips;
@@ -364,19 +372,28 @@ export default function RecordingEditor() {
     const endMs = sequenceDuration(flattenPicture(tracks));
     return ownSound ? exportAudio(tracks).filter((clip) => clip.atMs < endMs) : null;
   }, [ownSound, tracks]);
-  const audioSources = useMemo(() => [...new Set(plannedAudio?.map((clip) => clip.source))], [plannedAudio]);
+  const plannedSources = useMemo(() => [...new Set(plannedAudio?.map((clip) => clip.source))], [plannedAudio]);
+  const audioSources = useMemo(
+    () => (ownSound ? [...new Set(heardClips(tracks).map((clip) => clip.source))] : []),
+    [ownSound, tracks],
+  );
+  const named = useMemo(() => new Set([...previewSources, ...audioSources]).size > 1, [previewSources, audioSources]);
+  const films = useFilmstrips(previewSources);
   const currentMeta = meta[currentSource] as SourceMeta | undefined;
   const cursorOf = (source: string) => (source === own ? (info?.cursor ?? null) : (sourceInfo[source]?.cursor ?? null));
   const cursor = cursorOf(currentSource);
   const mainLocked = mainTrack(tracks).locked === true;
   const selectedClip = joined && !mainLocked ? (clips.find((clip) => clip.id === selectedClipId) ?? null) : null;
-  const missingSource = previewSources.find((source) => missing.has(source)) ?? audioSources.find((source) => missing.has(source));
-  const audioOf = (source: string) => (source === own ? (info?.audio ?? null) : (sourceInfo[source]?.audio ?? null));
+  const missingSource = previewSources.find((source) => missing.has(source)) ?? plannedSources.find((source) => missing.has(source));
+  const audioOf = useCallback(
+    (source: string) => (source === own ? (info?.audio ?? null) : (sourceInfo[source]?.audio ?? null)),
+    [own, info, sourceInfo],
+  );
   const separateMicrophone = (source: string) => (source === own ? (info?.separateMicrophone ?? false) : (sourceInfo[source]?.separateMicrophone ?? false));
-  const canRemoveNoise = (plannedAudio ? audioSources : previewSources).some(separateMicrophone);
+  const canRemoveNoise = (plannedAudio ? plannedSources : previewSources).some(separateMicrophone);
   const removeNoise = edits.removeNoise ?? info?.removeNoise ?? false;
   const hatchedCuts = suggestOpen && !suggestPreview && !clipDraft && shownCuts ? shownCuts.cuts : [];
-  const canExport = !suggestPreview && !missingSource && previewSources.every((source) => meta[source] !== undefined) && audioSources.every((source) => pathOf(source) !== null);
+  const canExport = !suggestPreview && !missingSource && previewSources.every((source) => meta[source] !== undefined) && plannedSources.every((source) => pathOf(source) !== null);
 
   const allZooms = useMemo(() => edits.zooms ?? [], [edits.zooms]);
   const shown = useMemo(() => {
@@ -405,7 +422,10 @@ export default function RecordingEditor() {
   const selectedShowing = showings.find((each) => each.key === selectedCueKey) ?? null;
   const playheadCue = showingAt(showings, currentMs);
   const sequenceSources = [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))];
-  const trim = joined ? { startMs: 0, endMs: timelineDuration } : suggestPreview ? { startMs: clips[0].startMs, endMs: clips[0].endMs } : (trimDraft ?? savedTrim);
+  const trim = useMemo(
+    () => (joined ? { startMs: 0, endMs: timelineDuration } : suggestPreview ? { startMs: clips[0].startMs, endMs: clips[0].endMs } : (trimDraft ?? savedTrim)),
+    [joined, timelineDuration, suggestPreview, clips, trimDraft, savedTrim],
+  );
   const layout = useMemo(() => (videoSize ? recordingLayout(videoSize, backdrop) : null), [videoSize, backdrop]);
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
 
@@ -428,15 +448,17 @@ export default function RecordingEditor() {
   const commitEdits = useCallback(
     (next: RecordingEdits, applying = false) => {
       if (suggestPreview && !applying) {
-        setMessage(PREVIEW_BLOCKS_EDITS);
+        setNotice(PREVIEW_BLOCKS_EDITS);
         return false;
       }
       if (JSON.stringify(serializeEdits(next)) === JSON.stringify(serializeEdits(history.present))) return false;
       setHistory(commit(history, next));
+      setNotice(null);
+      if (!readOnly) setMessage(null);
       save(next);
       return true;
     },
-    [history, save, suggestPreview],
+    [history, readOnly, save, suggestPreview],
   );
 
   const seek = (ms: number, list: Clip[] = clips, timeline?: Tracks) => {
@@ -505,7 +527,7 @@ export default function RecordingEditor() {
       (mainTrack(tracks).locked && JSON.stringify(tracks.main) !== JSON.stringify(next.main)) ||
       tracks.tracks.some((track) => track.locked && JSON.stringify(track.clips) !== JSON.stringify(next.tracks.find((each) => each.id === track.id)?.clips ?? []))
     ) {
-      setMessage(LOCKED_CLIP);
+      setNotice(LOCKED_CLIP);
       return false;
     }
     if (!commitEdits(withTimeline(edits, next, own, durationMs, sound), applying)) return false;
@@ -516,13 +538,13 @@ export default function RecordingEditor() {
   const reconciled = (next: Clip[], sound: (source: string) => boolean = hasAudio): Tracks | null => {
     if (mainTrack(tracks).locked) {
       setClipDraft(null);
-      setMessage(`${mainTrack(tracks).name} is locked. Unlock it to change its clips.`);
+      setNotice(`${mainTrack(tracks).name} is locked. Unlock it to change its clips.`);
       return null;
     }
     const result = reconcile(tracks, next, sound, undefined, (source) => meta[source]?.durationMs ?? 0);
     if (!result) {
       setClipDraft(null);
-      setMessage("That would put linked sound over another clip on its track. Unlink or move it first.");
+      setNotice("That would put linked sound over another clip on its track. Unlink or move it first.");
       return null;
     }
     const lockedChanged = result.tracks.some((track) => {
@@ -531,7 +553,7 @@ export default function RecordingEditor() {
     });
     if (lockedChanged) {
       setClipDraft(null);
-      setMessage("That would change linked clips on a locked track. Unlock it or unlink them first.");
+      setNotice("That would change linked clips on a locked track. Unlock it or unlink them first.");
       return null;
     }
     return result;
@@ -553,15 +575,15 @@ export default function RecordingEditor() {
   const canUnlink = [...tracks.main, ...tracks.tracks.flatMap((track) => track.clips)].some((clip) => chosenIds.has(clip.id) && clip.link);
   const linkChosen = () => {
     if ([...chosenIds].some((id) => isLockedClip(tracks, id))) {
-      setMessage(LOCKED_CLIP);
+      setNotice(LOCKED_CLIP);
       return;
     }
     const next = linkClips(tracks, chosenIds);
     if (next) commitTracks(next);
-    else setMessage("Link needs two or more clips, at most one of them on Video 1, that can line up without overlapping another clip.");
+    else setNotice("Link needs two or more clips, at most one of them on Video 1, that can line up without overlapping another clip.");
   };
   const unlinkChosen = () => {
-    if ([...chosenIds].some((id) => isLockedClip(tracks, id))) setMessage(LOCKED_CLIP);
+    if ([...chosenIds].some((id) => isLockedClip(tracks, id))) setNotice(LOCKED_CLIP);
     else commitTracks(unlinkClips(tracks, chosenIds));
   };
   const trackEndMs = Math.max(sequenceDuration(savedClips), sequenceDuration(flattenPicture(tracks)));
@@ -574,17 +596,16 @@ export default function RecordingEditor() {
 
   const moveTrackClip = (id: string, atMs: number, toTrack?: string) => {
     const next = moveInTime(tracks, id, atMs, toTrack, trackEndMs);
-    if (isRefusal(next)) setMessage(next.refused);
+    if (isRefusal(next)) setNotice(next.refused);
     else if (commitTracks(next)) seekSequencePlace(next, playheadSeqMs);
   };
 
   const removeExtraClip = () => {
     if (!canDeleteExtra || exporting) return;
     const next = deleteTrackClip(tracks, extraSelected[0]);
-    if (isRefusal(next)) setMessage(next.refused);
+    if (isRefusal(next)) setNotice(next.refused);
     else if (commitTracks(next)) {
       seekSequencePlace(next, playheadSeqMs);
-      setMessage(null);
     }
   };
 
@@ -594,11 +615,25 @@ export default function RecordingEditor() {
   };
   const removeTrackById = (id: string) => {
     const next = removeTrack(tracks, id);
-    if (isRefusal(next)) setMessage(next.refused);
+    if (isRefusal(next)) setNotice(next.refused);
     else if (commitTracks(next) && selectedTrackId === id) setSelectedTrackId(null);
+  };
+  const leaveSoundTrack = () => setSelectedTrackId((id) => (tracks.tracks.find((track) => track.id === id)?.kind === "audio" ? null : id));
+  const selectTrack = (id: string) => {
+    if (selectedTrackId === id) {
+      setSelectedTrackId(null);
+      return;
+    }
+    setSelectedTrackId(id);
+    if (tracks.tracks.find((track) => track.id === id)?.kind !== "audio") return;
+    setSelectedClipId(null);
+    setTrackSelection(new Set());
+    setSelectedZoomId(null);
+    setSelectedCueKey(null);
   };
   const selectTrackClip = (id: string, adding: boolean) => {
     if (isLockedClip(tracks, id)) return;
+    leaveSoundTrack();
     setTrackSelection((chosen) => (adding ? new Set(chosen).add(id) : new Set([id])));
     if (!adding) setSelectedClipId(null);
     setSelectedZoomId(null);
@@ -611,20 +646,28 @@ export default function RecordingEditor() {
     return track && track.kind === "video" && !isMain(track) ? track : null;
   })();
 
-  const endSuggestPreview = (toMs?: number) => {
-    if (!suggestPreview) return;
-    pause();
-    setSuggestPreview(null);
-    setMessage(null);
-    seek(toMs ?? Math.min(currentMs, Math.max(sequenceDuration(savedClips), sequenceDuration(pictureOf(savedClips, tracks)))), savedClips, tracks);
+  const audioTracks = shownTracks.tracks.filter((track) => track.kind === "audio");
+  const isSound = (id: string) => audioTracks.some((track) => track.clips.some((clip) => clip.id === id));
+  const chosenSound = [...chosenIds].filter(isSound);
+  const soundIds = new Set(chosenSound.length > 0 ? chosenSound : selectedClip ? [...linkedIds(tracks, selectedClip.id)].filter(isSound) : []);
+  const soundClip = audioTracks.flatMap((track) => track.clips).find((clip) => soundIds.has(clip.id)) ?? null;
+  const soundTrack = audioTracks.find((track) => track.id === selectedTrackId) ?? null;
+  const withClipSound = (change: Sound) => setClipSound(tracks, soundIds, change);
+
+  const pause = () => {
     if (pendingRef.current) pendingRef.current.play = false;
     throughGapRef.current = false;
+    gapClockRef.current = null;
+    videoRef.current?.pause();
+    setPlaying(false);
   };
 
-  const closeSuggestions = () => {
-    endSuggestPreview();
-    setSuggestOpen(false);
-    setCutFocusRequest(null);
+  const endSuggestPreview = (toMs?: number) => {
+    if (!suggestPreview) return;
+    setSuggestPreview(null);
+    setNotice(null);
+    seek(toMs ?? Math.min(currentMs, Math.max(sequenceDuration(savedClips), sequenceDuration(pictureOf(savedClips, tracks)))), savedClips, tracks);
+    pause();
   };
 
   const latestRef = useRef({ clips, at, commitClips, seek, meta, tracks, targetTrack, commitTracks, hasAudio, playheadMs: 0 });
@@ -632,16 +675,21 @@ export default function RecordingEditor() {
     latestRef.current = { clips, at, commitClips, seek, meta, tracks, targetTrack, commitTracks, hasAudio, playheadMs: joined ? currentMs : currentMs - trim.startMs };
   });
 
-  const addRecording = async () => {
-    if (!info || exporting) return;
+  const browseRecordings = async () => {
+    if (!info) return;
     let picked: string | null;
     try {
       picked = await chooseRecording(info.recordingsFolder);
     } catch (err) {
-      setMessage(`Could not choose a recording: ${errorText(err)}`);
+      setNotice(`Could not choose a recording: ${errorText(err)}`);
       return;
     }
-    if (!picked) return;
+    if (picked) await addRecording(picked);
+  };
+
+  const addRecording = async (picked: string) => {
+    if (exporting) return;
+    setAdding(picked);
     try {
       const found = await recordingPickSource(picked);
       const name = found.source;
@@ -659,13 +707,13 @@ export default function RecordingEditor() {
       const sound = (source: string) => source === name ? found.hasAudio : latest.hasAudio(source);
       if (latest.targetTrack) {
         const placed = placeRecording(latest.tracks, latest.targetTrack.id, { source: name, startMs: 0, endMs: learned.durationMs }, latest.playheadMs, sound);
-        if (isRefusal(placed)) setMessage(placed.refused);
+        if (isRefusal(placed)) setNotice(placed.refused);
         else if (latest.commitTracks(placed.timeline, false, sound)) {
           latest.seek(latest.playheadMs, latest.clips, placed.timeline);
+          showPanel(null);
           setTrackSelection(new Set([placed.id]));
           setSelectedClipId(null);
           setSelectedZoomId(null);
-          setMessage(null);
         }
         return;
       }
@@ -674,13 +722,15 @@ export default function RecordingEditor() {
       const next = insertClip(latest.clips, after, clip);
       const committed = latest.commitClips(next, false, sound);
       if (!committed) return;
+      showPanel(null);
       setTrackSelection(new Set());
       setSelectedClipId(clip.id);
       setSelectedZoomId(null);
-      setMessage(null);
       latest.seek(timelineMs(committed.main, own, after + 1, 0, hasOverlay(committed)), committed.main, committed);
     } catch (err) {
-      setMessage(`Could not add ${fileName(picked)}: ${errorText(err)}`);
+      setNotice(`Could not add ${fileName(picked)}: ${errorText(err)}`);
+    } finally {
+      setAdding(null);
     }
   };
 
@@ -702,7 +752,7 @@ export default function RecordingEditor() {
     const start = clipStarts(clips)[index];
     const rippled = rippleDelete(tracks, selectedClip.id);
     if (isRefusal(rippled)) {
-      setMessage(rippled.refused);
+      setNotice(rippled.refused);
       return;
     }
     const next = rippled.main;
@@ -775,7 +825,8 @@ export default function RecordingEditor() {
 
   const stepHistory = (next: History<RecordingEdits>) => {
     if (next === history || exporting) return;
-    setMessage(null);
+    setNotice(null);
+    if (!readOnly) setMessage(null);
     setTrimDraft(null);
     setBackdropDraft(undefined);
     setZoomDraft(null);
@@ -800,7 +851,7 @@ export default function RecordingEditor() {
   };
 
   const undoEdit = () => (suggestPreview ? endSuggestPreview() : stepHistory(undo(history)));
-  const redoEdit = () => (suggestPreview ? setMessage(PREVIEW_BLOCKS_EDITS) : stepHistory(redo(history)));
+  const redoEdit = () => (suggestPreview ? setNotice(PREVIEW_BLOCKS_EDITS) : stepHistory(redo(history)));
 
   const toggleRemoveNoise = () => {
     if (exporting || !canRemoveNoise) return;
@@ -812,21 +863,25 @@ export default function RecordingEditor() {
     commitEdits({ ...edits, backdrop: next });
   };
 
-  const closeBackdrop = () => {
+  const settleBackdrop = useStable(() => {
     if (backdropDraft !== undefined) commitBackdrop(backdropDraft);
-    setBackdropOpen(false);
-  };
-  const closeBackdropRef = useRef(closeBackdrop);
-  useEffect(() => {
-    closeBackdropRef.current = closeBackdrop;
   });
+
+  const showPanel = useStable((next: Panel | null) => {
+    settleBackdrop();
+    if (panel === "suggest") endSuggestPreview();
+    setCutFocusRequest(null);
+    setPanel(next);
+  });
+  const togglePanel = (next: Panel) => showPanel(panel === next ? null : next);
+  const escapePanel = () => (suggestPreview ? endSuggestPreview() : showPanel(null));
 
   useEffect(() => {
     const saveDrafts = () => {
       flushSync(() => {
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       });
-      flushSync(() => closeBackdropRef.current());
+      flushSync(settleBackdrop);
       return savingRef.current;
     };
     const listening = Promise.resolve()
@@ -838,7 +893,7 @@ export default function RecordingEditor() {
       listening.then((stop) => stop?.()).catch(() => undefined);
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, []);
+  }, [settleBackdrop]);
 
   const commitZooms = (next: Zoom[]) => {
     setZoomDraft(null);
@@ -884,14 +939,23 @@ export default function RecordingEditor() {
   };
   const canAddZoom = timelineDuration > 0 && zoomAt(currentMs) !== null;
 
+  const pointedAt = (zoom: Zoom, ms: number): Zoom => {
+    const target = positionIn(picture, own, ms, overlay);
+    if (!target) return zoom;
+    const { offset } = spanOf(picture, own, target.index, durationMs, overlay);
+    const pointer = cursorAt(cursorOf(target.clip.source), zoom.startMs - offset);
+    if (!pointer) return zoom;
+    const [x, y] = clampCentre(pointer, zoom.scale);
+    return { ...zoom, focus: { kind: "area", x, y } };
+  };
+
   const addZoomAt = (ms: number) => {
     const added = zoomAt(ms);
     if (!added) {
-      setMessage("There is no room for a zoom there.");
+      setNotice("There is no room for a zoom there.");
       return;
     }
-    if (!commitZooms([...zooms, added.zoom])) return;
-    setMessage(null);
+    if (!commitZooms([...zooms, pointedAt(added.zoom, ms)])) return;
     setSelectedClipId(null);
     setTrackSelection(new Set());
     setSelectedCueKey(null);
@@ -926,14 +990,6 @@ export default function RecordingEditor() {
     const next = updateZoom(zooms, zoom.id, { focus: { kind: "area", x, y } });
     if (keep) commitZooms(next);
     else setZoomDraft(next);
-  };
-
-  const pause = () => {
-    if (pendingRef.current) pendingRef.current.play = false;
-    throughGapRef.current = false;
-    gapClockRef.current = null;
-    videoRef.current?.pause();
-    setPlaying(false);
   };
 
   const handingOn = () => {
@@ -1147,8 +1203,19 @@ export default function RecordingEditor() {
     if (pending?.play) startVideo(video);
   };
 
+  const stepPlayhead = (key: string, large: boolean) => {
+    const back = key === "ArrowLeft" || key === "Home";
+    const from = Math.min(Math.max(currentMs, trim.startMs), trim.endMs);
+    const to =
+      key === "Home" ? trim.startMs : key === "End" ? trim.endMs : large ? from + (back ? -1000 : 1000) : frameStep(from, back ? -1 : 1, info?.fps || 30);
+    seek(Math.min(Math.max(to, trim.startMs), trim.endMs));
+    pause();
+  };
+
   const keysRef = useRef({
     toggle,
+    stepPlayhead,
+    escapePanel,
     undoEdit,
     redoEdit,
     moveSelectedClip,
@@ -1161,11 +1228,13 @@ export default function RecordingEditor() {
     canDeleteExtra: false,
     hasClip: false,
     previewing: false,
-    dialogOpen: false,
+    panelOpen: false,
   });
   useEffect(() => {
     keysRef.current = {
       toggle,
+      stepPlayhead,
+      escapePanel,
       undoEdit,
       redoEdit,
       moveSelectedClip,
@@ -1178,20 +1247,17 @@ export default function RecordingEditor() {
       canDeleteExtra: canDeleteExtra && !exporting,
       hasClip: selectedClip !== null && !selectedZoom && !selectedShowing && !exporting,
       previewing: suggestPreview !== null,
-      dialogOpen: backdropOpen || captionsOpen,
+      panelOpen: panel !== null,
     };
   });
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
-      if (event.key === "Escape" && keysRef.current.previewing && !keysRef.current.dialogOpen && !event.defaultPrevented && !isEditingText(event.target)) {
-        const inDialog = event.target instanceof Element && event.target.closest('[role="dialog"]') !== null;
-        if (!inDialog) {
-          event.preventDefault();
-          keysRef.current.endSuggestPreview();
-          return;
-        }
+      if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && (keysRef.current.previewing || keysRef.current.panelOpen)) {
+        event.preventDefault();
+        keysRef.current.escapePanel();
+        return;
       }
       if (mod && !event.altKey && (key === "z" || key === "y")) {
         if (isEditingText(event.target)) return;
@@ -1228,6 +1294,11 @@ export default function RecordingEditor() {
           return;
         }
       }
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) && !event.defaultPrevented && !mod && !event.altKey && !isTyping(event.target)) {
+        event.preventDefault();
+        keysRef.current.stepPlayhead(event.key, event.shiftKey);
+        return;
+      }
       if (event.key !== " " || isTyping(event.target) || (event.target instanceof Element && event.target.matches("button"))) return;
       event.preventDefault();
       keysRef.current.toggle();
@@ -1237,22 +1308,19 @@ export default function RecordingEditor() {
   }, []);
 
   useEffect(() => {
-    if (!captionsOpen) return;
+    if (panel !== "backdrop") return;
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !captionsRef.current?.contains(event.target)) setCaptionsOpen(false);
+      if (event.target instanceof Node && !sideRef.current?.contains(event.target)) settleBackdrop();
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [captionsOpen]);
+  }, [panel, settleBackdrop]);
 
-  useEffect(() => {
-    if (!backdropOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !backdropRef.current?.contains(event.target)) closeBackdropRef.current();
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [backdropOpen]);
+  useLayoutEffect(() => {
+    if (captionFocus === 0) return;
+    captionFieldRef.current?.focus();
+    captionFieldRef.current?.select();
+  }, [captionFocus]);
 
   const sources = useCallback(
     (): BackdropSources => {
@@ -1287,7 +1355,7 @@ export default function RecordingEditor() {
       try {
         saved = { ...current, image: await saveBackdropPresetImage(current.image) };
       } catch (err) {
-        setMessage(`Could not save the preset: ${errorText(err)}`);
+        setNotice(`Could not save the preset: ${errorText(err)}`);
         return;
       }
     }
@@ -1344,7 +1412,7 @@ export default function RecordingEditor() {
   const addCueAt = (ms: number) => {
     const target = positionIn(clips, own, ms, overlay);
     if (!target || isGap(target.clip) || (overlay && ms >= sequenceMs)) {
-      setMessage(overlay ? "Captions go on clips on Video 1." : "Captions go on clips, not gaps.");
+      setNotice(overlay ? "Captions go on clips on Video 1." : "Captions go on clips, not gaps.");
       return;
     }
     if (showings.some((each) => ms >= each.startMs && ms < each.endMs)) return;
@@ -1353,7 +1421,7 @@ export default function RecordingEditor() {
     const startMs = Math.max(low, Math.min(ms, next - MIN_CUE_MS));
     const endMs = Math.min(next, startMs + DEFAULT_CUE_MS);
     if (endMs - startMs < MIN_CUE_MS) {
-      setMessage("There is no room for a caption there.");
+      setNotice("There is no room for a caption there.");
       return;
     }
     const cue: Cue = tagCue({ id: newCueId(), startMs: startMs - offset, endMs: endMs - offset, text: "" }, target.clip.source, own);
@@ -1363,6 +1431,7 @@ export default function RecordingEditor() {
     setSelectedZoomId(null);
     setSelectedClipId(null);
     setCueTextDraft("");
+    setCaptionFocus((count) => count + 1);
   };
 
   const commitCueText = (showing: CueShowing, text: string) => {
@@ -1437,7 +1506,7 @@ export default function RecordingEditor() {
       }
       if (!replaceCuesRef.current(cues, done, true, before)) {
         setConfirmReplace(true);
-        setCaptionsOpen(true);
+        showPanel("captions");
         return;
       }
       setCaptionsMessage(`Made ${cues.length} caption${cues.length === 1 ? "" : "s"}.`);
@@ -1544,6 +1613,70 @@ export default function RecordingEditor() {
     }
   };
 
+  const clearOthers = (keep: "clip" | "zoom" | "cue") => {
+    leaveSoundTrack();
+    if (keep !== "clip") {
+      setSelectedClipId(null);
+      setTrackSelection(new Set());
+    }
+    if (keep !== "zoom") setSelectedZoomId(null);
+    if (keep !== "cue") setSelectedCueKey(null);
+  };
+  const trackView = timelineView?.track ?? null;
+  const editCaption = useCallback(() => setCaptionFocus((count) => count + 1), []);
+  const rows = {
+    playheadAt: useStable(() => (joined ? currentMs : currentMs - trim.startMs)),
+    select: useStable(selectTrackClip),
+    selectTrack: useStable(selectTrack),
+    move: useStable(moveTrackClip),
+    rename: useStable((id: string, name: string) => void commitTracks(renameTrack(tracks, id, name))),
+    lock: useStable((id: string, locked: boolean) => void commitTracks(lockTrack(tracks, id, locked))),
+    sound: useStable((id: string, change: Sound) => void commitTracks(setTrackSound(tracks, id, change))),
+    remove: useStable(removeTrackById),
+    selectClip: useStable((id: string, adding?: boolean) => {
+      if (isLockedClip(tracks, id)) return;
+      if (adding) {
+        setTrackSelection((chosen) => new Set(chosen).add(id));
+        return;
+      }
+      clearOthers("clip");
+      setSelectedClipId(id);
+      setTrackSelection(new Set());
+    }),
+    trimClips: useStable((next: Clip[]) => {
+      const committed = commitClips(next);
+      const pos = committed && at ? committed.main.findIndex((clip) => clip.id === at.clip.id) : -1;
+      if (committed && pos >= 0 && at) seek(timelineMs(committed.main, own, pos, at.sourceMs, overlay), committed.main, committed);
+    }),
+    moveMainClip: useStable((id: string, to: number) => {
+      const next = moveClip(clips, id, to);
+      if (next === clips) return;
+      const committed = commitClips(next);
+      if (!committed) return;
+      const index = movedIndex(next, id, to);
+      setSelectedClipId(next[index].id);
+      seek(timelineMs(committed.main, own, index, committed.main[index].startMs, overlay), committed.main, committed);
+    }),
+    seekKept: useStable((ms: number) => seek(Math.min(Math.max(ms, trim.startMs), trim.endMs))),
+    zoomRoom: useStable((id: string) => spanOf(picture, own, shown.owner.get(id) ?? 0, durationMs, overlay)),
+    canPlaceZoom: useStable((zoom: Zoom) => keepsZoomOwner(zoom, shown.owner.get(zoom.id) ?? 0)),
+    selectZoom: useStable((id: string | null) => {
+      if (id) clearOthers("zoom");
+      setSelectedZoomId(id);
+    }),
+    commitZooms: useStable((next: Zoom[]) => void commitZooms(next)),
+    addZoom: useStable(addZoomAt),
+    selectCue: useStable((key: string | null) => {
+      if (key !== selectedCueKey) setCueTextDraft(null);
+      if (key) clearOthers("cue");
+      setSelectedCueKey(key);
+    }),
+    cueRoom: useStable(cueRoom),
+    commitCue: useStable(commitCueSpan),
+    deleteCue: useStable(deleteShowing),
+    addCue: useStable(addCueAt),
+  };
+
   if (loadError) {
     return (
       <main className="editor recording-editor">
@@ -1579,6 +1712,20 @@ export default function RecordingEditor() {
       }
     : undefined;
 
+  const canOpenPanels = info !== null && !exporting;
+  const singleClip = !joined && durationMs > 0 ? films[own] : undefined;
+  const cutMarks =
+    hatchedCuts.length > 0 ? (
+      <CutMarks
+        clips={clips}
+        durationMs={timelineDuration}
+        offsetMs={joined ? 0 : trim.startMs}
+        cuts={hatchedCuts}
+        focusedId={shownCuts?.focusId ?? null}
+        onFocus={(id) => setCutFocusRequest({ id })}
+      />
+    ) : null;
+
   return (
     <main className="editor recording-editor">
       <header className="editor-topbar">
@@ -1591,174 +1738,85 @@ export default function RecordingEditor() {
           </button>
         </div>
         <div className="bar-group">
-          <details className="track-menu">
-            <summary className="text-button" title="Add a track">Track</summary>
-            <div className="track-menu-items" role="menu">
-              <button type="button" role="menuitem" className="text-button" disabled={readOnly || exporting} onClick={(event) => {
-                  addTrackOf("video");
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                }}>
-                Add video track
-              </button>
-              <button type="button" role="menuitem" className="text-button" disabled={readOnly || exporting} onClick={(event) => {
-                  addTrackOf("audio");
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                }}>
-                Add audio track
-              </button>
-            </div>
-          </details>
-          <button type="button" className="text-button" onClick={linkChosen} disabled={!canLink || exporting} title="Link the selected clips so they are edited together">
-            Link
-          </button>
-          <button type="button" className="text-button" onClick={unlinkChosen} disabled={!canUnlink || exporting} title="Unlink the selected clips, so the sound can move on its own">
-            Unlink
-          </button>
-        </div>
-        <div
-          className="bar-group backdrop-anchor"
-          ref={backdropRef}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") closeBackdrop();
-          }}
-        >
           <button
             type="button"
             className="text-button"
-            aria-haspopup="dialog"
-            aria-expanded={backdropOpen}
-            data-on={backdrop ? "true" : undefined}
-            disabled={exporting}
-            onClick={() => {
-              if (backdropOpen) {
-                closeBackdrop();
-                return;
-              }
-              presets.refresh();
-              setBackdropOpen(true);
-            }}
+            aria-expanded={panel === "recordings"}
+            onClick={() => togglePanel("recordings")}
+            disabled={!canOpenPanels || readOnly}
+            title={targetTrack ? `Place a recording on ${targetTrack.name} at the playhead` : "Join another recording after the clip under the playhead"}
           >
-            <BackdropIcon />
-            Backdrop
+            <AddClipIcon />
+            <span className="bar-label">Recording</span>
           </button>
-          {backdropOpen && (
-            <BackdropPanel
-              backdrop={backdrop}
-              start={presets.lastBackdrop}
-              onPreview={setBackdropDraft}
-              onCommit={commitBackdrop}
-              onPickImage={chooseBackdropImage}
-              presets={presets.presets}
-              onSavePreset={() => void savePreset()}
-              onPresetsChange={presets.change}
-            />
-          )}
-        </div>
-        <div
-          className="bar-group backdrop-anchor"
-          ref={captionsRef}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") setCaptionsOpen(false);
-          }}
-        >
+          <TrackMenu disabled={readOnly || exporting || durationMs <= 0} onAdd={addTrackOf} />
           <button
             type="button"
             className="text-button"
-            aria-haspopup="dialog"
-            aria-expanded={captionsOpen}
+            onClick={splitAtPlayhead}
+            disabled={!canSplitHere}
+            title={canSplitHere ? "Split the clip at the playhead (S)" : "Move the playhead at least half a second inside a clip to split it"}
+          >
+            <SplitIcon />
+            <span className="bar-label">Split</span>
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => addZoomAt(currentMs)}
+            disabled={!canAddZoom || exporting}
+            title={canAddZoom ? "Zoom in from the playhead" : onGap ? "Move the playhead onto a clip to add a zoom" : "Move the playhead clear of the other zooms to add one"}
+          >
+            <ZoomInIcon />
+            <span className="bar-label">Zoom</span>
+          </button>
+        </div>
+        <div className="bar-group">
+          <button
+            type="button"
+            className="text-button"
+            aria-expanded={suggestOpen}
+            onClick={() => togglePanel("suggest")}
+            disabled={!canOpenPanels || readOnly || durationMs <= 0}
+            title="Propose cuts where the recording pauses, to preview and apply together"
+          >
+            <CutsIcon />
+            <span className="bar-label">Suggest edits</span>
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            aria-expanded={panel === "captions"}
             data-on={captions.cues.length > 0 ? "true" : undefined}
-            disabled={!info || exporting}
+            disabled={!canOpenPanels}
+            title="Transcribe the recording, and choose how its captions look"
             onClick={() => {
-              if (!captionsOpen) {
+              if (panel !== "captions") {
                 transcribeModel()
                   .then(setModel)
                   .catch(() => setModel(null));
               }
-              setCaptionsOpen(!captionsOpen);
+              togglePanel("captions");
             }}
           >
-            Captions
+            <CaptionsIcon />
+            <span className="bar-label">Captions</span>
           </button>
-          {captionsOpen && (
-            <section className="captions-panel" role="dialog" aria-label="Captions">
-              {transcribing ? (
-                <>
-                  <p role="status">
-                    {transcribing.stage === "download" ? "Downloading the speech model…" : "Transcribing…"}
-                    {transcribing.total > 0 ? ` ${Math.round((transcribing.done / transcribing.total) * 100)}%` : ""}
-                  </p>
-                  <div
-                    className="recording-progress"
-                    role="progressbar"
-                    aria-label="Transcribe progress"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={transcribing.total > 0 ? Math.round((transcribing.done / transcribing.total) * 100) : 0}
-                  >
-                    <div style={{ width: `${transcribing.total > 0 ? (transcribing.done / transcribing.total) * 100 : 0}%` }} />
-                  </div>
-                  <button type="button" className="text-button" disabled={cancellingTranscribe} onClick={() => void stopTranscribe()}>
-                    {cancellingTranscribe ? "Cancelling…" : "Cancel"}
-                  </button>
-                </>
-              ) : confirmReplace ? (
-                <>
-                  <p>Replace the {captions.cues.length} caption{captions.cues.length === 1 ? "" : "s"} with new ones? Your corrections are lost.</p>
-                  <div className="captions-actions">
-                    <button type="button" className="primary" onClick={() => void transcribe(true)}>
-                      Replace captions
-                    </button>
-                    <button type="button" className="text-button" onClick={() => setConfirmReplace(false)}>
-                      Keep them
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p>
-                    Transcribes each recording in the sequence on this computer; nothing leaves it.
-                    {model?.downloaded ? "" : ` First Grab-it downloads the speech model once${model ? `, ${Math.round(model.bytes / 1_000_000)} MB` : ""}.`}
-                  </p>
-                  <button type="button" className="primary" disabled={readOnly || sequenceSources.length === 0} onClick={() => void transcribe(false)}>
-                    Transcribe
-                  </button>
-                </>
-              )}
-              {captionsMessage && <p role="status">{captionsMessage}</p>}
-              <label>
-                <input type="checkbox" checked={captions.burnIn} disabled={readOnly || exporting} onChange={toggleBurnIn} /> Burn in captions
-              </label>
-              {CAPTION_STYLE_CONTROLS.map(({ label, key, options }) => (
-                <div className="captions-style" key={key}>
-                  <span id={`caption-${key}`}>{label}</span>
-                  <div className="bar-group segmented" role="group" aria-labelledby={`caption-${key}`}>
-                    {options.map((option) => (
-                      <button
-                        key={option.value}
-                        type="button"
-                        aria-pressed={captionStyle[key] === option.value}
-                        disabled={readOnly || exporting}
-                        onClick={() => setCaptionStyle({ [key]: option.value } as Partial<CaptionStyle>)}
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="text-button"
-                disabled={savedSubtitles.length === 0 || exporting}
-                title={savedSubtitles.length === 0 ? "Add captions to save them as subtitles" : "Save the captions as an SRT or WebVTT file"}
-                onClick={() => void saveSubtitlesNow()}
-              >
-                Save subtitles…
-              </button>
-            </section>
-          )}
-        </div>
-        <div className="bar-group">
+          <button
+            type="button"
+            className="text-button"
+            aria-expanded={panel === "backdrop"}
+            data-on={backdrop ? "true" : undefined}
+            disabled={exporting}
+            title="Put the recording on a background"
+            onClick={() => {
+              if (panel !== "backdrop") presets.refresh();
+              togglePanel("backdrop");
+            }}
+          >
+            <BackdropIcon />
+            <span className="bar-label">Backdrop</span>
+          </button>
           <button
             type="button"
             className="icon-button"
@@ -1771,144 +1829,6 @@ export default function RecordingEditor() {
             <NoiseIcon size={18} />
           </button>
         </div>
-        <div className="bar-group">
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => void addRecording()}
-            disabled={!info || readOnly || exporting}
-            title={targetTrack ? `Place a recording from the recordings folder on ${targetTrack.name} at the playhead` : "Join a recording from the recordings folder after the clip under the playhead"}
-          >
-            <AddIcon />
-            Recording
-          </button>
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => addZoomAt(currentMs)}
-            disabled={!canAddZoom || exporting}
-            title={canAddZoom ? "Zoom in from the playhead" : onGap ? "Move the playhead onto a clip to add a zoom" : "Move the playhead clear of the other zooms to add one"}
-          >
-            <ZoomInIcon />
-            Zoom
-          </button>
-          <button
-            type="button"
-            className="text-button"
-            aria-expanded={suggestOpen}
-            onClick={() => (suggestOpen ? closeSuggestions() : setSuggestOpen(true))}
-            disabled={!info || readOnly || exporting || durationMs <= 0}
-            title="Propose cuts where the recording pauses, to preview and apply together"
-          >
-            Suggest edits
-          </button>
-          <button
-            type="button"
-            className="text-button"
-            onClick={splitAtPlayhead}
-            disabled={!canSplitHere}
-            title={canSplitHere ? "Split the clip at the playhead (S)" : "Move the playhead at least half a second inside a clip to split it"}
-          >
-            <SplitIcon />
-            Split
-          </button>
-        </div>
-        {selectedShowing && (
-          <div className="bar-group caption-controls" role="group" aria-label="Caption">
-            <input
-              type="text"
-              className="caption-text-field"
-              aria-label="Caption text"
-              placeholder="Type the caption"
-              value={cueTextDraft ?? selectedShowing.cue.text}
-              disabled={exporting || readOnly}
-              onChange={(event) => setCueTextDraft(event.target.value)}
-              onBlur={(event) => commitCueText(selectedShowing, event.target.value)}
-              onKeyDown={(event) => {
-                if (isComposing(event.nativeEvent)) return;
-                if (event.key === "Enter") commitCueText(selectedShowing, event.currentTarget.value);
-                if (event.key === "Escape") setCueTextDraft(null);
-              }}
-            />
-            <button type="button" className="icon-button" aria-label="Delete caption" title="Delete caption" onClick={() => deleteShowing(selectedShowing.key)} disabled={exporting}>
-              <TrashIcon />
-            </button>
-          </div>
-        )}
-        {canDeleteExtra && (
-          <button type="button" className="icon-button" aria-label="Delete track clip" title="Delete the clip and its linked clips (Delete)" onClick={removeExtraClip} disabled={exporting}>
-            <TrashIcon />
-          </button>
-        )}
-        {selectedClip && !selectedZoom && !selectedShowing && (
-          <div className="bar-group" role="group" aria-label={isGap(selectedClip) ? "Gap" : `Clip ${selectedClip.source}`}>
-            {!isGap(selectedClip) && (
-              <button type="button" className="text-button" onClick={duplicateSelectedClip} disabled={exporting} title="Copy the clip right after itself (Ctrl+D)">
-                <CopyIcon />
-                Duplicate
-              </button>
-            )}
-            <button
-              type="button"
-              className="text-button"
-              onClick={removeSelectedClip}
-              disabled={exporting || !canRemove(clips, selectedClip.id)}
-              title={canRemove(clips, selectedClip.id) ? (isGap(selectedClip) ? "Close the gap (Delete)" : "Delete the clip and close the gap it leaves (Delete)") : "The last clip cannot be deleted"}
-            >
-              <TrashIcon />
-              Delete
-            </button>
-            {!isGap(selectedClip) && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={leaveGapForSelected}
-                disabled={exporting || !canRemove(clips, selectedClip.id)}
-                title={canRemove(clips, selectedClip.id) ? "Delete the clip and leave a gap of its length (Shift+Delete)" : "The last clip cannot be deleted"}
-              >
-                <GapIcon />
-                Leave gap
-              </button>
-            )}
-          </div>
-        )}
-        {selectedZoom && (
-          <div className="bar-group zoom-controls" role="group" aria-label={zoomLabel(selectedZoom)}>
-            <div className="bar-group segmented" role="group" aria-label="Zoom on">
-              <button type="button" aria-pressed={selectedZoom.focus.kind === "area"} onClick={() => setZoomFocus(selectedZoom, "area")} disabled={exporting}>
-                Area
-              </button>
-              <button
-                type="button"
-                aria-pressed={selectedZoom.focus.kind === "cursor"}
-                onClick={() => setZoomFocus(selectedZoom, "cursor")}
-                disabled={exporting || (!cursor && selectedZoom.focus.kind !== "cursor")}
-                title={cursor ? "Follow the pointer, smoothed" : "This recording has no pointer track"}
-              >
-                Follow cursor
-              </button>
-            </div>
-            <label className="zoom-scale">
-              <span>Scale</span>
-              <input
-                type="range"
-                aria-label="Zoom scale"
-                min={MIN_ZOOM_SCALE}
-                max={MAX_ZOOM_SCALE}
-                step={ZOOM_SCALE_STEP}
-                value={selectedZoom.scale}
-                disabled={exporting}
-                onChange={(event) => setZoomScale(selectedZoom, Number(event.target.value), false)}
-                onPointerUp={() => setZoomScale(selectedZoom, selectedZoom.scale, true)}
-                onKeyUp={() => setZoomScale(selectedZoom, selectedZoom.scale, true)}
-              />
-              <output>{selectedZoom.scale}×</output>
-            </label>
-            <button type="button" className="icon-button" aria-label="Delete zoom" title="Delete zoom (Delete)" onClick={() => deleteZoom(selectedZoom)} disabled={exporting}>
-              <TrashIcon />
-            </button>
-          </div>
-        )}
         <div className="bar-group end">
           <button type="button" className="primary" onClick={() => void exportNow()}
             disabled={!videoSize || exporting || !canExport}
@@ -1919,207 +1839,341 @@ export default function RecordingEditor() {
           </button>
         </div>
       </header>
-      <div className="recording-stage-area">
-        <div
-          className="recording-stage"
-          data-testid="recording-stage"
-          data-framed={backdrop ? "true" : undefined}
-          style={layout ? ({ aspectRatio: `${layout.width} / ${layout.height}`, "--stage-ratio": layout.width / layout.height } as CSSProperties) : undefined}
-        >
-          {backdrop && <canvas ref={canvasRef} className="recording-backdrop" aria-hidden="true" />}
-          <div className="recording-frame" style={frameStyle} data-joined={joined ? "true" : undefined}>
-            <div className="recording-fit" style={fitStyle} data-gap={onGap ? "true" : undefined} data-testid="recording-fit">
-            {previewSources.map((source) => {
-              const path = pathOf(source);
-              if (!path) return null;
-              const active = source === currentSource;
-              return (
-                <RecordingVideo
-                  key={path}
-                  path={path}
-                  source={source}
-                  active={active}
-                  activeRef={videoRef}
-                  silent={ownSound}
-                  onReady={onMediaReady}
-                  onFailure={onVideoFailure}
-                  style={{ transform: viewTransform(view) }}
-                  onPlay={active ? () => setPlaying(true) : undefined}
-                  onPause={active ? () => { if (!handingOn()) setPlaying(false); } : undefined}
-                  onEnded={active ? () => { if (!handingOn()) setPlaying(false); } : undefined}
-                  onSeeked={active ? () => setFrameTick((tick) => tick + 1) : undefined}
-                  onTimeUpdate={active ? (event) => {
-                    if (playing || pendingRef.current || onGap) return;
-                    const ms = event.currentTarget.currentTime * 1000;
-                    setCurrentMs(joined && shownAt ? toSequence(picture, shownAt.index, ms) : ms);
-                  } : undefined}
-                  onClick={active ? toggle : undefined}
+      <div className="recording-workspace">
+        <div className="recording-stage-area">
+          <div
+            className="recording-stage"
+            data-testid="recording-stage"
+            data-framed={backdrop ? "true" : undefined}
+            style={layout ? ({ aspectRatio: `${layout.width} / ${layout.height}`, "--stage-ratio": layout.width / layout.height } as CSSProperties) : undefined}
+          >
+            {backdrop && <canvas ref={canvasRef} className="recording-backdrop" aria-hidden="true" />}
+            <div className="recording-frame" style={frameStyle} data-joined={joined ? "true" : undefined}>
+              <div className="recording-fit" style={fitStyle} data-gap={onGap ? "true" : undefined} data-testid="recording-fit">
+              {previewSources.map((source) => {
+                const path = pathOf(source);
+                if (!path) return null;
+                const active = source === currentSource;
+                return (
+                  <RecordingVideo
+                    key={path}
+                    path={path}
+                    source={source}
+                    active={active}
+                    activeRef={videoRef}
+                    silent={ownSound}
+                    onReady={onMediaReady}
+                    onFailure={onVideoFailure}
+                    style={{ transform: viewTransform(view) }}
+                    onPlay={active ? () => setPlaying(true) : undefined}
+                    onPause={active ? () => { if (!handingOn()) setPlaying(false); } : undefined}
+                    onEnded={active ? () => { if (!handingOn()) setPlaying(false); } : undefined}
+                    onSeeked={active ? () => setFrameTick((tick) => tick + 1) : undefined}
+                    onTimeUpdate={active ? (event) => {
+                      if (playing || pendingRef.current || onGap) return;
+                      const ms = event.currentTarget.currentTime * 1000;
+                      setCurrentMs(joined && shownAt ? toSequence(picture, shownAt.index, ms) : ms);
+                    } : undefined}
+                    onClick={active ? toggle : undefined}
+                  />
+                );
+              })}
+              {ownSound && <TrackAudio clips={heardNow} pathOf={pathOf} currentMs={joined ? currentMs : currentMs - trim.startMs} playing={playing} />}
+              {picking && selectedZoom?.focus.kind === "area" && (
+                <ZoomAreaPicker
+                  scale={selectedZoom.scale}
+                  x={selectedZoom.focus.x}
+                  y={selectedZoom.focus.y}
+                  onPreview={(x, y) => setZoomArea(selectedZoom, x, y, false)}
+                  onCommit={(x, y) => setZoomArea(selectedZoom, x, y, true)}
                 />
-              );
-            })}
-            {ownSound && <TrackAudio clips={shownTracks.tracks.filter((track) => track.kind === "audio").flatMap((track) => track.clips)} pathOf={pathOf} currentMs={joined ? currentMs : currentMs - trim.startMs} playing={playing} />}
-            {picking && selectedZoom?.focus.kind === "area" && (
-              <ZoomAreaPicker
-                scale={selectedZoom.scale}
-                x={selectedZoom.focus.x}
-                y={selectedZoom.focus.y}
-                onPreview={(x, y) => setZoomArea(selectedZoom, x, y, false)}
-                onCommit={(x, y) => setZoomArea(selectedZoom, x, y, true)}
-              />
-            )}
+              )}
+              </div>
+              {playheadCue && layout && !onGap && playheadCue.cue.text.trim() && (
+                <CaptionPreview text={playheadCue.cue.text} style={captionStyle} width={layout.videoWidth} height={layout.videoHeight} />
+              )}
             </div>
-            {playheadCue && layout && !onGap && playheadCue.cue.text.trim() && (
-              <CaptionPreview text={playheadCue.cue.text} style={captionStyle} width={layout.videoWidth} height={layout.videoHeight} />
-            )}
           </div>
-        </div>
-      </div>
-      <div className="recording-controls">
-        <button type="button" className="icon-button" onClick={toggle} disabled={!videoSize} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause (Space)" : "Play (Space)"}>
-          {playing ? <PauseIcon /> : <PlayIcon />}
-        </button>
-        <span className="recording-time" aria-label="Time">
-          {formatTime(currentMs)} / {formatTime(timelineDuration)}
-        </span>
-        <Timeline
-          durationMs={timelineDuration}
-          trimmable={!joined && !mainLocked}
-          trim={trim}
-          currentMs={currentMs}
-          onSeek={seek}
-          onTrimPreview={(next) => {
-            setTrimDraft(next);
-            seek(next.startMs !== trim.startMs ? next.startMs : next.endMs);
-          }}
-          onTrimCommit={commitTrim}
-          scale={timelineScale}
-          onScaleChange={setTimelineScale}
-          follow={playing}
-          onViewChange={setTimelineView}
-        >
-          <TrackRows
-            placement="above"
-            timeline={shownTracks}
-            durationMs={timelineDuration}
-            offsetMs={joined ? 0 : trim.startMs}
-            endMs={trackEndMs}
-            currentMs={joined ? currentMs : currentMs - trim.startMs}
-            selected={chosenIds}
-            onSelect={selectTrackClip}
-            onMove={moveTrackClip}
-            onRename={(id, name) => commitTracks(renameTrack(tracks, id, name))}
-            onLock={(id, locked) => commitTracks(lockTrack(tracks, id, locked))}
-            onRemove={removeTrackById}
-            selectedTrackId={targetTrack?.id ?? null}
-            onSelectTrack={(id) => setSelectedTrackId((was) => (was === id ? null : id))}
-          />
-          {(joined || (suggestOpen && !exporting)) && (
-            <ClipTrack
-              clips={clips}
-              durationMs={timelineDuration}
-              offsetMs={joined ? 0 : (clips[0]?.startMs ?? 0)}
-              editable={joined && !mainLocked}
-              locked={mainLocked}
-              cuts={hatchedCuts}
-              focusedCutId={shownCuts?.focusId ?? null}
-              onFocusCut={(id) => setCutFocusRequest({ id })}
-              sourceDuration={(source) => meta[source]?.durationMs ?? 0}
-              missing={missing}
-              selectedId={selectedClip?.id ?? null}
-              onSelect={(id, adding) => {
-                if (isLockedClip(tracks, id)) return;
-                if (adding) {
-                  setTrackSelection((chosen) => new Set(chosen).add(id));
-                  return;
-                }
-                setSelectedClipId(id);
-                setTrackSelection(new Set());
-                setSelectedZoomId(null);
-                setSelectedCueKey(null);
-              }}
-              onTrimPreview={setClipDraft}
-              onTrimCommit={(next) => {
-                const committed = commitClips(next);
-                const pos = committed && at ? committed.main.findIndex((clip) => clip.id === at.clip.id) : -1;
-                if (committed && pos >= 0 && at) seek(timelineMs(committed.main, own, pos, at.sourceMs, overlay), committed.main, committed);
-              }}
-              onMove={(id, to) => {
-                const next = moveClip(clips, id, to);
-                if (next === clips) return;
-                const committed = commitClips(next);
-                if (!committed) return;
-                const index = movedIndex(next, id, to);
-                setSelectedClipId(next[index].id);
-                seek(timelineMs(committed.main, own, index, committed.main[index].startMs, overlay), committed.main, committed);
-              }}
-            />
+          {notice !== null && (
+            <p className="recording-notice" role="alert" key={notice}>
+              {notice}
+            </p>
           )}
-          <TrackRows
-            timeline={shownTracks}
-            durationMs={timelineDuration}
-            offsetMs={joined ? 0 : trim.startMs}
-            endMs={trackEndMs}
-            currentMs={joined ? currentMs : currentMs - trim.startMs}
-            selected={chosenIds}
-            onSelect={selectTrackClip}
-            onMove={moveTrackClip}
-            onRename={(id, name) => commitTracks(renameTrack(tracks, id, name))}
-            onLock={(id, locked) => commitTracks(lockTrack(tracks, id, locked))}
-            onRemove={removeTrackById}
-            selectedTrackId={targetTrack?.id ?? null}
-            onSelectTrack={(id) => setSelectedTrackId((was) => (was === id ? null : id))}
-          />
-          <ZoomTrack
-            durationMs={timelineDuration}
-            zooms={zooms}
-            selectedId={selectedZoom?.id ?? null}
-            room={joined ? (id) => spanOf(picture, own, shown.owner.get(id) ?? 0, durationMs, overlay) : undefined}
-            onSelect={(id) => {
-              setSelectedZoomId(id);
-              if (id) {
-                setSelectedClipId(null);
-                setSelectedCueKey(null);
-              }
-            }}
-            canPlace={joined ? (zoom) => keepsZoomOwner(zoom, shown.owner.get(zoom.id) ?? 0) : undefined}
-            onPreview={setZoomDraft}
-            onCommit={commitZooms}
-            onAdd={addZoomAt}
-            onSeek={(ms) => seek(Math.min(Math.max(ms, trim.startMs), trim.endMs))}
-          />
-          <CaptionTrack
-            durationMs={timelineDuration}
-            showings={showings}
-            selectedKey={selectedShowing?.key ?? null}
-            onSelect={(key) => {
-              if (key !== selectedCueKey) setCueTextDraft(null);
-              setSelectedCueKey(key);
-              if (key) {
-                setSelectedClipId(null);
-                setSelectedZoomId(null);
-              }
-            }}
-            room={cueRoom}
-            onPreview={setCaptionDraft}
-            onCommit={commitCueSpan}
-            onDelete={deleteShowing}
-            onAdd={addCueAt}
-            onSeek={(ms) => seek(Math.min(Math.max(ms, trim.startMs), trim.endMs))}
-          />
-          <WaveformLanes
-            clips={clips}
-            joined={joined}
-            durationMs={timelineDuration}
-            trim={trim}
-            audioOf={audioOf}
-            nameOf={(kind) => SOURCE_NAMES[kind]}
-            hintOf={(kind) => (kind === "mixed" ? MIXED_SOUND_HINT : undefined)}
-            view={timelineView?.track ?? null}
-            sound={ownSound ? shownTracks.tracks.filter((track) => track.kind === "audio").flatMap((track) => track.clips) : null}
-            soundOffsetMs={joined ? 0 : trim.startMs}
-            soundEndMs={sequenceDuration(picture)}
-          />
-        </Timeline>
+        </div>
+        {panel && info && !exporting && (
+          <div className="recording-side-slot" ref={sideRef}>
+            <SidePanel title={PANEL_TITLES[panel]} onEscape={escapePanel} onClose={() => showPanel(null)}>
+              {panel === "recordings" && (
+                <RecordingPicker own={own} busy={adding} onPick={(path) => void addRecording(path)} onBrowse={() => void browseRecordings()} />
+              )}
+              {panel === "backdrop" && (
+                  <BackdropPanel
+                    backdrop={backdrop}
+                    still={false}
+                    start={presets.lastBackdrop}
+                    onPreview={setBackdropDraft}
+                    onCommit={commitBackdrop}
+                    onPickImage={chooseBackdropImage}
+                    presets={presets.presets}
+                    onSavePreset={() => void savePreset()}
+                    onPresetsChange={presets.change}
+                  />
+              )}
+              {panel === "captions" && (
+                <section className="captions-panel" role="dialog" aria-label="Captions">
+                  {transcribing ? (
+                    <>
+                      <p role="status">
+                        {transcribing.stage === "download" ? "Downloading the speech model…" : "Transcribing…"}
+                        {transcribing.total > 0 ? ` ${Math.round((transcribing.done / transcribing.total) * 100)}%` : ""}
+                      </p>
+                      <div
+                        className="recording-progress"
+                        role="progressbar"
+                        aria-label="Transcribe progress"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={transcribing.total > 0 ? Math.round((transcribing.done / transcribing.total) * 100) : 0}
+                      >
+                        <div style={{ width: `${transcribing.total > 0 ? (transcribing.done / transcribing.total) * 100 : 0}%` }} />
+                      </div>
+                      <button type="button" className="text-button" disabled={cancellingTranscribe} onClick={() => void stopTranscribe()}>
+                        {cancellingTranscribe ? "Cancelling…" : "Cancel"}
+                      </button>
+                    </>
+                  ) : confirmReplace ? (
+                    <>
+                      <p>Replace the {captions.cues.length} caption{captions.cues.length === 1 ? "" : "s"} with new ones? Your corrections are lost.</p>
+                      <div className="captions-actions">
+                        <button type="button" className="primary" onClick={() => void transcribe(true)}>
+                          Replace captions
+                        </button>
+                        <button type="button" className="text-button" onClick={() => setConfirmReplace(false)}>
+                          Keep them
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p>
+                        Transcribes each recording in the sequence on this computer; nothing leaves it.
+                        {model?.downloaded ? "" : ` First Grab-it downloads the speech model once${model ? `, ${Math.round(model.bytes / 1_000_000)} MB` : ""}.`}
+                      </p>
+                      <button type="button" className="primary" disabled={readOnly || sequenceSources.length === 0} onClick={() => void transcribe(false)}>
+                        Transcribe
+                      </button>
+                    </>
+                  )}
+                  {captionsMessage && <p role="status">{captionsMessage}</p>}
+                  <label>
+                    <input type="checkbox" checked={captions.burnIn} disabled={readOnly || exporting} onChange={toggleBurnIn} /> Burn in captions
+                  </label>
+                  {CAPTION_STYLE_CONTROLS.map(({ label, key, options }) => (
+                    <div className="captions-style" key={key}>
+                      <span id={`caption-${key}`}>{label}</span>
+                      <div className="bar-group segmented" role="group" aria-labelledby={`caption-${key}`}>
+                        {options.map((option) => (
+                          <button
+                            key={option.value}
+                            type="button"
+                            aria-pressed={captionStyle[key] === option.value}
+                            disabled={readOnly || exporting}
+                            onClick={() => setCaptionStyle({ [key]: option.value } as Partial<CaptionStyle>)}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={savedSubtitles.length === 0 || exporting}
+                    title={savedSubtitles.length === 0 ? "Add captions to save them as subtitles" : "Save the captions as an SRT or WebVTT file"}
+                    onClick={() => void saveSubtitlesNow()}
+                  >
+                    Save subtitles…
+                  </button>
+                </section>
+              )}
+              {panel === "suggest" && (
+                <SuggestEditsPanel
+                  clips={savedClips}
+                  own={own}
+                  previewing={suggestPreview !== null}
+                  tracks={tracks.tracks}
+                  onPreview={(next, fromMs, endMs, returnMs, cutTracks) => {
+                    if (!next) {
+                      endSuggestPreview();
+                      return;
+                    }
+                    const previewTracks: Tracks = cutTracks ? { main: next, tracks: cutTracks } : tracks;
+                    const previewJoined = isJoined(next, own) || hasOverlay(previewTracks);
+                    const onTimeline = (ms: number) => (previewJoined ? ms : next[0].startMs + ms);
+                    setClipDraft(null);
+                    setSuggestPreview(next);
+                    setSuggestTracks(cutTracks ?? null);
+                    const lastMs = previewJoined ? Math.max(sequenceDuration(next), sequenceDuration(pictureOf(next, previewTracks))) : next[0].endMs;
+                    const savedTimeline = (ms: number) => (isJoined(savedClips, own) || hasOverlay(tracks) ? ms : savedClips[0].startMs + ms);
+                    setPreviewStop(
+                      endMs === undefined ? null : { clips: next, endMs: Math.min(onTimeline(endMs), lastMs), returnMs: returnMs === undefined ? undefined : savedTimeline(returnMs) },
+                    );
+                    const from = onTimeline(fromMs ?? 0);
+                    seek(from, next, previewTracks);
+                    if (endMs !== undefined) playFrom(next, from, previewTracks);
+                  }}
+                  onShowCuts={setShownCuts}
+                  focusRequest={cutFocusRequest}
+                  onApply={(next, cutTracks) => {
+                    const result = cutTracks ? { main: next, tracks: cutTracks } : null;
+                    const committed = result ? (commitTracks(result, true) ? result : null) : commitClips(next, true);
+                    if (!committed) return;
+                    setSuggestPreview(null);
+                    seekSequencePlace(committed, playheadSeqMs);
+                  }}
+                  onClose={() => showPanel(null)}
+                />
+              )}
+            </SidePanel>
+          </div>
+        )}
+      </div>
+      <div className="recording-transport">
+        <div className="transport-play">
+          <button type="button" className="icon-button" onClick={toggle} disabled={!videoSize} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause (Space)" : "Play (Space)"}>
+            {playing ? <PauseIcon /> : <PlayIcon />}
+          </button>
+          <span className="recording-time" aria-label="Time">
+            <span>{formatTime(Math.min(Math.max(currentMs - trim.startMs, 0), clipMs))}</span> / {formatTime(clipMs)}
+          </span>
+        </div>
+        <div className="transport-selection">
+          {selectedShowing ? (
+            <div className="bar-group caption-controls" role="group" aria-label="Caption">
+              <input
+                ref={captionFieldRef}
+                type="text"
+                className="caption-text-field"
+                aria-label="Caption text"
+                placeholder="Type the caption"
+                value={cueTextDraft ?? selectedShowing.cue.text}
+                disabled={exporting || readOnly}
+                onChange={(event) => setCueTextDraft(event.target.value)}
+                onBlur={(event) => commitCueText(selectedShowing, event.target.value)}
+                onKeyDown={(event) => {
+                  if (isComposing(event.nativeEvent)) return;
+                  if (event.key === "Enter") event.currentTarget.blur();
+                  if (event.key === "Escape") setCueTextDraft(null);
+                }}
+              />
+              <button type="button" className="icon-button" aria-label="Delete caption" title="Delete caption" onClick={() => deleteShowing(selectedShowing.key)} disabled={exporting}>
+                <TrashIcon />
+              </button>
+            </div>
+          ) : selectedZoom ? (
+            <div className="bar-group zoom-controls" role="group" aria-label={zoomLabel(selectedZoom)}>
+              <div className="bar-group segmented" role="group" aria-label="Zoom on">
+                <button type="button" aria-pressed={selectedZoom.focus.kind === "area"} onClick={() => setZoomFocus(selectedZoom, "area")} disabled={exporting}>
+                  Area
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={selectedZoom.focus.kind === "cursor"}
+                  onClick={() => setZoomFocus(selectedZoom, "cursor")}
+                  disabled={exporting || (!cursor && selectedZoom.focus.kind !== "cursor")}
+                  title={cursor ? "Follow the pointer, smoothed" : "This recording has no pointer track"}
+                >
+                  Follow cursor
+                </button>
+              </div>
+              <label className="zoom-scale">
+                <span className="bar-label">Scale</span>
+                <input
+                  type="range"
+                  aria-label="Zoom scale"
+                  min={MIN_ZOOM_SCALE}
+                  max={MAX_ZOOM_SCALE}
+                  step={ZOOM_SCALE_STEP}
+                  value={selectedZoom.scale}
+                  disabled={exporting}
+                  onChange={(event) => setZoomScale(selectedZoom, Number(event.target.value), false)}
+                  onPointerUp={() => setZoomScale(selectedZoom, selectedZoom.scale, true)}
+                  onKeyUp={() => setZoomScale(selectedZoom, selectedZoom.scale, true)}
+                />
+                <output>{selectedZoom.scale}×</output>
+              </label>
+              <button type="button" className="icon-button" aria-label="Delete zoom" title="Delete zoom (Delete)" onClick={() => deleteZoom(selectedZoom)} disabled={exporting}>
+                <TrashIcon />
+              </button>
+            </div>
+          ) : (
+            <>
+              {selectedClip && (
+                <div className="bar-group" role="group" aria-label={isGap(selectedClip) ? "Gap" : `Clip ${selectedClip.source}`}>
+                  {!isGap(selectedClip) && (
+                    <button type="button" className="text-button" onClick={duplicateSelectedClip} disabled={exporting} title="Copy the clip right after itself (Ctrl+D)">
+                      <CopyIcon />
+                      <span className="bar-label">Duplicate</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={removeSelectedClip}
+                    disabled={exporting || !canRemove(clips, selectedClip.id)}
+                    title={canRemove(clips, selectedClip.id) ? (isGap(selectedClip) ? "Close the gap (Delete)" : "Delete the clip and close the gap it leaves (Delete)") : "The last clip cannot be deleted"}
+                  >
+                    <TrashIcon />
+                    <span className="bar-label">Delete</span>
+                  </button>
+                  {!isGap(selectedClip) && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={leaveGapForSelected}
+                      disabled={exporting || !canRemove(clips, selectedClip.id)}
+                      title={canRemove(clips, selectedClip.id) ? "Delete the clip and leave a gap of its length (Shift+Delete)" : "The last clip cannot be deleted"}
+                    >
+                      <GapIcon />
+                      <span className="bar-label">Leave gap</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {(soundClip || soundTrack) && (
+                <VolumeControl
+                  key={soundClip?.id ?? soundTrack?.id}
+                  label={soundClip ? "Clip" : (soundTrack?.name ?? "")}
+                  sound={soundClip ?? soundTrack ?? {}}
+                  disabled={exporting || readOnly || suggestPreview !== null || [...soundIds].some((id) => isLockedClip(tracks, id))}
+                  onPreview={(change) => setSoundDraft(change && (soundClip ? withClipSound(change) : soundTrack && setTrackSound(tracks, soundTrack.id, change)))}
+                  onCommit={(change) => {
+                    if (soundClip) commitTracks(withClipSound(change));
+                    else if (soundTrack) commitTracks(setTrackSound(tracks, soundTrack.id, change));
+                  }}
+                />
+              )}
+              {(canLink || canUnlink) && (
+                <div className="bar-group" role="group" aria-label="Links">
+                  <button type="button" className="text-button" onClick={linkChosen} disabled={!canLink || exporting} title="Link the selected clips so they are edited together">
+                    <LinkIcon />
+                    <span className="bar-label">Link</span>
+                  </button>
+                  <button type="button" className="text-button" onClick={unlinkChosen} disabled={!canUnlink || exporting} title="Unlink the selected clips, so the sound can move on its own">
+                    <UnlinkIcon />
+                    <span className="bar-label">Unlink</span>
+                  </button>
+                </div>
+              )}
+              {canDeleteExtra && (
+                <button type="button" className="icon-button" aria-label="Delete track clip" title="Delete the clip and its linked clips (Delete)" onClick={removeExtraClip} disabled={exporting}>
+                  <TrashIcon />
+                </button>
+              )}
+            </>
+          )}
+        </div>
         <div className="timeline-zoom" role="group" aria-label="Timeline zoom">
           <button
             type="button"
@@ -2146,46 +2200,117 @@ export default function RecordingEditor() {
           </button>
         </div>
       </div>
-      {suggestOpen && info && !exporting && (
-        <SuggestEditsPanel
-          clips={savedClips}
-          own={own}
-          joined={isJoined(savedClips, own)}
-          previewing={suggestPreview !== null}
-          tracks={tracks.tracks}
-          onPreview={(next, fromMs, endMs, returnMs, cutTracks) => {
-            if (!next) {
-              endSuggestPreview();
-              return;
-            }
-            const previewTracks: Tracks = cutTracks ? { main: next, tracks: cutTracks } : tracks;
-            const previewJoined = isJoined(next, own) || hasOverlay(previewTracks);
-            const onTimeline = (ms: number) => (previewJoined ? ms : next[0].startMs + ms);
-            setClipDraft(null);
-            setSuggestPreview(next);
-            setSuggestTracks(cutTracks ?? null);
-            const lastMs = previewJoined ? Math.max(sequenceDuration(next), sequenceDuration(pictureOf(next, previewTracks))) : next[0].endMs;
-            const savedTimeline = (ms: number) => (isJoined(savedClips, own) || hasOverlay(tracks) ? ms : savedClips[0].startMs + ms);
-            setPreviewStop(
-              endMs === undefined ? null : { clips: next, endMs: Math.min(onTimeline(endMs), lastMs), returnMs: returnMs === undefined ? undefined : savedTimeline(returnMs) },
-            );
-            const from = onTimeline(fromMs ?? 0);
-            seek(from, next, previewTracks);
-            if (endMs !== undefined) playFrom(next, from, previewTracks);
-          }}
-          onShowCuts={setShownCuts}
-          focusRequest={cutFocusRequest}
-          onApply={(next, cutTracks) => {
-            const result = cutTracks ? { main: next, tracks: cutTracks } : null;
-            const committed = result ? (commitTracks(result, true) ? result : null) : commitClips(next, true);
-            if (!committed) return;
-            setSuggestPreview(null);
-            setMessage(null);
-            seekSequencePlace(committed, playheadSeqMs);
-          }}
-          onClose={closeSuggestions}
+      <Timeline
+        durationMs={timelineDuration}
+        kept={trim}
+        currentMs={currentMs}
+        onSeek={rows.seekKept}
+        scale={timelineScale}
+        onScaleChange={setTimelineScale}
+        follow={playing}
+        onViewChange={setTimelineView}
+      >
+        <TrackRows
+          timeline={shownTracks}
+          durationMs={timelineDuration}
+          offsetMs={joined ? 0 : trim.startMs}
+          endMs={trackEndMs}
+          playheadAt={rows.playheadAt}
+          selected={chosenIds}
+          selectedTrackId={selectedTrackId ?? targetTrack?.id ?? null}
+          named={named}
+          films={films}
+          meta={meta}
+          view={trackView}
+          onSelect={rows.select}
+          onMove={rows.move}
+          onRename={rows.rename}
+          onLock={rows.lock}
+          onSound={rows.sound}
+          onRemove={rows.remove}
+          onSelectTrack={rows.selectTrack}
+          main={
+            joined ? (
+              <ClipTrack
+                clips={clips}
+                durationMs={timelineDuration}
+                locked={mainLocked}
+                meta={meta}
+                films={films}
+                view={trackView}
+                named={named}
+                missing={missing}
+                selectedId={selectedClip?.id ?? null}
+                onSelect={rows.selectClip}
+                onTrimPreview={setClipDraft}
+                onTrimCommit={rows.trimClips}
+                onMove={rows.moveMainClip}
+              >
+                {cutMarks}
+              </ClipTrack>
+            ) : (
+              <TrimStrip
+                durationMs={timelineDuration}
+                trim={trim}
+                trimmable={!mainLocked}
+                label={durationMs > 0 ? rangeLabel(trim.startMs, trim.endMs) : ""}
+                onSeek={rows.seekKept}
+                onTrimPreview={(next) => {
+                  setTrimDraft(next);
+                  seek(next.startMs !== trim.startMs ? next.startMs : next.endMs);
+                }}
+                onTrimCommit={commitTrim}
+                marks={cutMarks}
+              >
+                {singleClip && videoSize && trackView && (
+                  <ClipFilm strip={singleClip} aspect={videoSize.width / videoSize.height} height={MAIN_LANE_PX} atMs={0} startMs={0} endMs={durationMs} sourceMs={durationMs} view={trackView} />
+                )}
+              </TrimStrip>
+            )
+          }
+        >
+          <ZoomTrack
+            durationMs={timelineDuration}
+            originMs={trim.startMs}
+            zooms={zooms}
+            selectedId={selectedZoom?.id ?? null}
+            room={joined ? rows.zoomRoom : undefined}
+            canPlace={joined ? rows.canPlaceZoom : undefined}
+            onSelect={rows.selectZoom}
+            onPreview={setZoomDraft}
+            onCommit={rows.commitZooms}
+            onAdd={rows.addZoom}
+            onSeek={rows.seekKept}
+          />
+          <CaptionTrack
+            durationMs={timelineDuration}
+            originMs={trim.startMs}
+            showings={showings}
+            selectedKey={selectedShowing?.key ?? null}
+            onSelect={rows.selectCue}
+            room={rows.cueRoom}
+            onPreview={setCaptionDraft}
+            onCommit={rows.commitCue}
+            onDelete={rows.deleteCue}
+            onAdd={rows.addCue}
+            onEdit={editCaption}
+            onSeek={rows.seekKept}
+          />
+        </TrackRows>
+        <WaveformLanes
+          clips={clips}
+          joined={joined}
+          durationMs={timelineDuration}
+          trim={trim}
+          audioOf={audioOf}
+          nameOf={sourceNameOf}
+          hintOf={sourceHintOf}
+          view={trackView}
+          sound={ownSound ? heardNow : null}
+          soundOffsetMs={joined ? 0 : trim.startMs}
+          soundEndMs={sequenceDuration(picture)}
         />
-      )}
+      </Timeline>
       {exporting && (
         <section className="recording-export-panel" aria-label="Video export">
           <strong>Exporting… {percent}%</strong>

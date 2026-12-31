@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { commands, type AudioKind, type RecordingClipSource_Serialize, type RecordingInfo_Serialize, type RecordingPauses_Serialize, type TranscribeModel, type Value } from "../app/bindings";
+import { commands, type AudioKind, type RecordingChoice_Serialize, type RecordingClipSource_Serialize, type RecordingInfo_Serialize, type RecordingPauses_Serialize, type TranscribeModel, type Value } from "../app/bindings";
 import { chooseExportFile } from "../app/exportDialog";
 import type { SubtitleCue, Transcript } from "./captions";
 import type { SidecarEdits } from "./edits";
@@ -42,6 +42,7 @@ export interface ExportAudio {
   startMs: number;
   endMs: number;
   atMs: number;
+  gain?: number;
 }
 
 export interface ExportPlan {
@@ -166,6 +167,17 @@ export const WAVEFORM_PEAKS_PER_SECOND = 100;
 export async function recordingWaveform(fileName: string, audio: number): Promise<Uint8Array> {
   const bytes = await invoke<ArrayBuffer>("recording_waveform", { fileName, audio });
   return new Uint8Array(bytes);
+}
+
+export async function recordingFilmstrip(fileName: string): Promise<{ count: number; image: Blob }> {
+  const bytes = await invoke<ArrayBuffer>("recording_filmstrip", { fileName });
+  return { count: new DataView(bytes).getUint32(0, true), image: new Blob([bytes.slice(4)], { type: "image/jpeg" }) };
+}
+
+export type RecordingChoice = RecordingChoice_Serialize;
+
+export function recordingChoices(): Promise<RecordingChoice[]> {
+  return commands.recordingChoices();
 }
 
 export const TRANSCRIBE_PROGRESS_EVENT = "recording-transcribe-progress";

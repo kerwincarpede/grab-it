@@ -180,6 +180,13 @@ export function cutSequenceMs(clips: readonly Clip[], cut: CutPlace): number | n
   return index < 0 ? null : clipStarts([...clips])[index] + cut.startMs - clips[index].startMs;
 }
 
+export function inTimelineOrder(clips: readonly Clip[], cuts: readonly CutProposal[]): CutProposal[] {
+  return cuts
+    .map((cut) => ({ cut, at: cutSequenceMs(clips, cut) ?? Infinity }))
+    .sort((a, b) => a.at - b.at)
+    .map(({ cut }) => cut);
+}
+
 export const cutsLength = (cuts: readonly Span[]) => cuts.reduce((sum, cut) => sum + clipLength(cut), 0);
 
 export function soundLabel(sound: PauseSound): string {

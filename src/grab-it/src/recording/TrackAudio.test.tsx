@@ -9,7 +9,7 @@ vi.mock("./api", () => ({
   videoSrc: (path: string) => `grab-it-video://localhost${path}`,
 }));
 
-const clip = (id: string, atMs: number) => ({ id, source: "a.mp4", startMs: 1000, endMs: 3000, atMs });
+const clip = (id: string, atMs: number, gain = 1) => ({ id, source: "a.mp4", startMs: 1000, endMs: 3000, atMs, gain });
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -26,6 +26,26 @@ describe("TrackAudio", () => {
     expect(placed).toHaveBeenLastCalledWith(1);
     rerender(at(2500, false));
     expect(placed).toHaveBeenLastCalledWith(1.5);
+  });
+
+  it("plays each clip at its volume, and follows a change", () => {
+    const quiet = (gain: number) => <TrackAudio clips={[clip("s", 0, gain), clip("t", 5000)]} pathOf={() => "/a.mp4"} currentMs={0} playing={false} />;
+    const { container, rerender } = render(quiet(0.35));
+    const volumes = () => [...container.querySelectorAll("audio")].map((audio) => audio.volume);
+    expect(volumes()).toEqual([0.35, 1]);
+    rerender(quiet(0));
+    expect(volumes()).toEqual([0, 1]);
+  });
+
+  it("opens a clip's sound shortly before the playhead reaches it, and keeps it open", () => {
+    const far = (currentMs: number) => <TrackAudio clips={[clip("s", 0), clip("t", 60_000)]} pathOf={() => "/a.mp4"} currentMs={currentMs} playing={false} />;
+    const { container, rerender } = render(far(0));
+    const open = () => [...container.querySelectorAll("audio")].map((audio) => audio.dataset.clip);
+    expect(open()).toEqual(["s"]);
+    rerender(far(55_000));
+    expect(open()).toEqual(["s", "t"]);
+    rerender(far(0));
+    expect(open()).toEqual(["s", "t"]);
   });
 
   it("while playing, nudges the rate for a small drift and seeks for a large one, then pauses at the clip's end", () => {
