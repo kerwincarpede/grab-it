@@ -86,7 +86,7 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | --- | --- |
 | `1` to `7` | Pick a colour swatch, in the order of the bar |
 | `I` | Pick a colour from the capture with the eyedropper; click to use it |
-| `[` and `]` | Thinner and thicker (smaller and bigger for text, steps and stamps) |
+| `[` and `]` | Thinner and thicker (smaller and bigger for text, steps and stamps, weaker and stronger for a blur) |
 | Hold `⌘` and drag | Draw a rectangle, whatever the tool |
 | Hold `⌥` (`Alt`) and drag | Draw an arrow, whatever the tool |
 | Hold `Shift` while drawing | Keep lines and arrows to 45° steps, and boxes square (a square crop too) |
@@ -94,10 +94,13 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | Hold `⌥` (`Alt`) while cropping | Turn off snapping to edges |
 | Hold `⌥` (`Alt`) while cutting out | Turn off snapping to edges |
 | Hold `Space` and drag | Pan around the capture |
-| Arrow keys | Nudge the selected shape 1 pixel; with `Shift`, 10 pixels |
-| `Delete` or `Backspace` | Delete the selected shape |
-| `⌘ D` | Duplicate the selected shape |
-| `⌘ ⌥ ]` and `⌘ ⌥ [` | Bring the selected shape or image forward, and send it backward |
+| `Shift`-click a shape | Add it to the selection, or take it out |
+| `⌘ A` | Select everything you've drawn |
+| `Shift Enter` in a text or callout | Start a new line |
+| Arrow keys | Nudge what's selected 1 pixel; with `Shift`, 10 pixels |
+| `Delete` or `Backspace` | Delete what's selected |
+| `⌘ D` | Duplicate what's selected |
+| `⌘ ⌥ ]` and `⌘ ⌥ [` | Bring what's selected forward, and send it backward |
 | `⌘ V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel |
 
@@ -109,6 +112,11 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | `⌘ ⇧ Z` or `⌘ Y` | Redo |
 | `⌘ C` | Copy the capture with its annotations |
 | `⌘ Enter` | Copy and close |
+| `⌘ S` | Export |
+| Mouse wheel, or pinch | Zoom around the pointer |
+| `⌘ +`, `⌘ −` | Zoom in and out |
+| `⌘ 0` | Fit the capture in the window |
+| `⌘ 1` | Zoom to 100% |
 | `⌘ [` and `⌘ ]` | Rotate left and right |
 | `←` and `→` with no annotation selected | Open the previous (newer) and next (older) capture in the Library |
 | `⌥ ←` and `⌥ →` (`Alt` on Windows and Linux) | Step through captures, including while an annotation is selected |

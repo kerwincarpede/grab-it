@@ -9,7 +9,7 @@ sidebar:
 
 1. Press on the thing you want to point at.
 2. Drag to where the note should go, and let go. A text box opens there.
-3. Type, then press `Enter`, or click somewhere else, to place it. `Esc` cancels.
+3. Type, then press `Enter`, or click somewhere else, to place it. `Shift + Enter` starts a new line, and `Esc` cancels.
 
 A plain click, without dragging, puts the note where you clicked, with its tail pointing down and to the left.
 
