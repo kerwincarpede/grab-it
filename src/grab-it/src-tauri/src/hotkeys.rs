@@ -1109,7 +1109,8 @@ mod tests {
 
     #[test]
     fn hotkeys_that_could_not_be_taken_come_back_with_what_to_do() {
-        if cfg!(target_os = "linux") && crate::portal::is_wayland() {
+        #[cfg(target_os = "linux")]
+        if crate::portal::is_wayland() {
             return;
         }
         let app = tauri::test::mock_app();
