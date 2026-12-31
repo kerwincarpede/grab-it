@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -371,6 +371,15 @@ describe("QuickAccess", () => {
     expect(screen.getByText("1:10 · 5.0 MB")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
     expect(backend.calls.some((call) => call.cmd === "quick_thumbnail")).toBe(true);
+  });
+
+  it("names a recording's buttons without a tooltip over its filename", async () => {
+    mockBackend(MP4);
+    render(<QuickAccess />);
+    const toolbar = await screen.findByRole("toolbar", { name: "Recording actions" });
+    for (const name of ["Copy", "Edit", "Show in folder", "Delete"]) {
+      expect(within(toolbar).getByRole("button", { name })).not.toHaveAttribute("title");
+    }
   });
 
   it("copies a recording's file, says so, and stays", async () => {

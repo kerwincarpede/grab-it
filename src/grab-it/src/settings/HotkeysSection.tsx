@@ -144,7 +144,7 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
       {problems.length > 0 && (
         <div className="hotkey-problems" role="status" aria-label="Hotkeys that are not working">
           {problems.map((problem) => (
-            <p className="status-error" key={problem}>
+            <p className="status-warning" key={problem}>
               {problem}
             </p>
           ))}

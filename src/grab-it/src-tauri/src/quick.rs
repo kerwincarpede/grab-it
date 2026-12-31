@@ -1,5 +1,4 @@
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
@@ -686,7 +685,7 @@ fn start_gtk_file_drag(
 
     let bytes = match image {
         drag::Image::Raw(bytes) => bytes,
-        drag::Image::File(path) => fs::read(path).map_err(|err| err.to_string())?,
+        drag::Image::File(path) => std::fs::read(path).map_err(|err| err.to_string())?,
     };
     let loader = gtk::gdk_pixbuf::PixbufLoader::new();
     loader.write(&bytes).map_err(|err| err.to_string())?;
@@ -981,7 +980,7 @@ mod tests {
         gtk::init().expect("GTK display");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("original # capture %.png");
-        fs::write(&path, include_bytes!("../icons/128x128.png")).unwrap();
+        std::fs::write(&path, include_bytes!("../icons/128x128.png")).unwrap();
         let expected = gtk::gio::File::for_path(&path).uri().to_string();
         assert!(expected.contains("%23"));
         assert!(expected.contains("%25"));

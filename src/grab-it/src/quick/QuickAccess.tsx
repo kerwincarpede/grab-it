@@ -481,24 +481,23 @@ function QuickAccess() {
           </p>
         ) : (
           <div className="quick-actions" role="toolbar" aria-label="Recording actions">
-            <button type="button" onClick={() => run("copy", "Copied")} title="Copy the file, to paste it in a chat or a folder">
+            <button type="button" onClick={() => run("copy", "Copied")}>
               <Icon>{ICONS.copy}</Icon>
               Copy
             </button>
             {video && (
-              <button type="button" onClick={() => run("edit")} title="Trim it and put it on a backdrop">
+              <button type="button" onClick={() => run("edit")}>
                 <Icon>{ICONS.edit}</Icon>
                 Edit
               </button>
             )}
-            <button type="button" className="icon-only" aria-label="Show in folder" title="Show in folder" onClick={() => run("reveal")}>
+            <button type="button" className="icon-only" aria-label="Show in folder" onClick={() => run("reveal")}>
               <Icon>{ICONS.folder}</Icon>
             </button>
             <button
               type="button"
               className="icon-only danger"
               aria-label="Delete"
-              title={`Delete this ${video ? "video" : "GIF"}`}
               onClick={() => run("delete")}
             >
               <Icon>{ICONS.trash}</Icon>

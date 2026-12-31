@@ -281,6 +281,11 @@ type Status =
   | { kind: "hotkeys-saved"; warnings: string[] }
   | { kind: "error"; message: string };
 
+function statusClass(status: Status): string {
+  if (status.kind === "hotkeys-saved" && status.warnings.length > 0) return "status-warning";
+  return `status-${status.kind === "preferences-saved" ? "saved" : status.kind}`;
+}
+
 interface SettingsWindowProps {
   section?: SettingsSection;
 }
@@ -1491,7 +1496,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
       {shows("hotkeys") && settings && (
         <HotkeysSection saved={settings.hotkeys} disabled={busy} onSave={saveHotkeys} />
       )}
-      <p className={`status status-${status.kind === "preferences-saved" ? "saved" : status.kind}`} role="status">
+      <p className={`status ${statusClass(status)}`} role="status">
         {status.kind === "saved" && "Save folder updated."}
         {status.kind === "preferences-saved" && "Saved."}
         {status.kind === "hotkeys-saved" &&

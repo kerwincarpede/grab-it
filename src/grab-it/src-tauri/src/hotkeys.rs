@@ -842,13 +842,14 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
             }
         }
     }
+    let shown = with_advice(&problems);
     if let Some(state) = app.try_state::<HotkeyState>() {
         *state.bound() = bound;
-        *state.problems() = with_advice(&problems);
+        *state.problems() = shown.clone();
     }
     publish_labels(app, labels);
     restore_scroll_keys(app);
-    problems
+    shown
 }
 
 fn with_advice(problems: &[String]) -> Vec<String> {
@@ -1104,6 +1105,18 @@ mod tests {
         let shown = with_advice(&["Region is taken".into()]);
         assert_eq!(shown[0], "Region is taken");
         assert!(shown[1].contains("press Save hotkeys to try again"));
+    }
+
+    #[test]
+    fn hotkeys_that_could_not_be_taken_come_back_with_what_to_do() {
+        #[cfg(target_os = "linux")]
+        if crate::portal::is_wayland() {
+            return;
+        }
+        let app = tauri::test::mock_app();
+        let shown = apply(app.handle(), &Hotkeys::default());
+        assert!(shown[0].ends_with("is already used by another app."));
+        assert!(shown.last().unwrap().contains("or pick other keys"));
     }
 
     #[test]

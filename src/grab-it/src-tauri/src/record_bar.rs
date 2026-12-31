@@ -593,7 +593,31 @@ fn place(
     lock(&app.state::<RecordBarState>().layout).note_place(position, Instant::now());
     let position = PhysicalPosition::new(position.0, position.1);
     let size = PhysicalSize::new(size.0, size.1);
+    #[cfg(target_os = "linux")]
+    move_and_resize(window, position, size);
     let _ = crate::overlay::place_window(window, position, size, scale);
+}
+
+#[cfg(target_os = "linux")]
+fn move_and_resize(
+    window: &WebviewWindow,
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+) {
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        use gtk::prelude::WidgetExt;
+
+        let Ok(window) = target.gtk_window() else {
+            return;
+        };
+        if let Some(surface) = window.window().filter(|_| window.is_mapped()) {
+            let scale = f64::from(surface.scale_factor());
+            let position = position.to_logical::<i32>(scale);
+            let size = size.to_logical::<i32>(scale);
+            surface.move_resize(position.x, position.y, size.width, size.height);
+        }
+    });
 }
 
 pub fn show(

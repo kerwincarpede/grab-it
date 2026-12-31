@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { mockWindows } from "@tauri-apps/api/mocks";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RecordBar from "./RecordBar";
 import { RECORD_BAR_EVENT, countdownLeft, formatClock, isSolid, recordedMs, untilNextSecond, type BarExtra, type BarStatus } from "./api";
 
@@ -239,7 +239,7 @@ describe("RecordBar", () => {
     render(<RecordBar />);
     await user.click(await screen.findByRole("button", { name: "More" }));
     await user.click(screen.getByRole("menuitem", { name: "Restart" }));
-    expect(screen.getByRole("menuitem", { name: /^Discard 01:0\d and restart\?$/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /^Restart, lose 01:0\d\?$/ })).toBeInTheDocument();
     await user.click(screen.getByRole("menuitem", { name: "Discard" }));
     expect(called(backend, "record_restart")).toHaveLength(0);
     expect(called(backend, "record_discard")).toHaveLength(0);
@@ -257,9 +257,115 @@ describe("RecordBar", () => {
     await user.hover(screen.getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^Pause recording$/));
     await user.unhover(screen.getByRole("button", { name: "Pause" }));
-    fireEvent.mouseLeave(screen.getByTestId("recordbar").querySelector(".recordbar-pill")!);
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    fireEvent.mouseLeave(screen.getByTestId("recordbar"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
     await waitFor(() => expect(lastFit(backend)).toMatchObject({ extra: null }));
+  });
+
+  describe("where time matters", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      vi.spyOn(window.screen, "availHeight", "get").mockReturnValue(1080);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const bar = () => screen.getByTestId("recordbar");
+    const openMenu = () => {
+      const more = screen.getByRole("button", { name: "More" });
+      fireEvent.mouseMove(more);
+      fireEvent.click(more, { detail: 1 });
+    };
+
+    it("keeps a tip that opens upward while the pointer rests on its button", async () => {
+      vi.spyOn(window, "screenY", "get").mockReturnValue(1005);
+      mockBackend(RECORDING, { up: true });
+      render(<RecordBar status={RECORDING} />);
+      const stop = screen.getByRole("button", { name: "Stop" });
+      fireEvent.mouseOver(stop, { clientY: 35, screenY: 1040 });
+      await wait(450);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Stop and save");
+      expect(bar()).toHaveAttribute("data-up", "true");
+
+      vi.spyOn(window, "screenY", "get").mockReturnValue(971);
+      const at = vi.fn(() => stop);
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: at });
+      fireEvent.mouseOver(bar(), { clientY: 35, screenY: 1040 });
+      await wait(1_000);
+      expect(at).toHaveBeenCalledWith(0, 69);
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+      fireEvent.mouseLeave(bar());
+      fireEvent.mouseOver(stop, { clientY: 69, screenY: 1040 });
+      await wait(1_000);
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+      fireEvent.mouseLeave(bar());
+      await wait(300);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    });
+
+    it("opens its tips downward in the upper half of the screen", async () => {
+      mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      fireEvent.mouseOver(screen.getByRole("button", { name: "Stop" }));
+      await wait(450);
+      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+      expect(bar()).toHaveAttribute("data-up", "false");
+    });
+
+    it("closes the menu once the pointer has been away for a moment", async () => {
+      mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      openMenu();
+      await wait(5_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.mouseLeave(bar());
+      await wait(1_300);
+      fireEvent.mouseMove(screen.getByRole("menu"));
+      await wait(3_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.mouseLeave(bar());
+      await wait(1_400);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      await wait(200);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+
+    it("keeps the menu while Restart waits for its second click, then stops asking", async () => {
+      const backend = mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      openMenu();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Restart" }), { detail: 1 });
+      fireEvent.mouseLeave(bar());
+      await wait(4_800);
+      expect(screen.getByRole("menuitem", { name: /^Restart, lose/ })).toBeInTheDocument();
+      await wait(400);
+      expect(screen.getByRole("menuitem", { name: "Restart" })).toBeInTheDocument();
+      await wait(1_500);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(called(backend, "record_restart")).toHaveLength(0);
+    });
+
+    it("keeps the menu while it is used from the keyboard", async () => {
+      mockBackend(RECORDING);
+      render(<RecordBar status={RECORDING} />);
+      fireEvent.click(screen.getByRole("button", { name: "More" }), { detail: 0 });
+      await wait(5_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.mouseMove(bar());
+      fireEvent.mouseLeave(bar());
+      await wait(1_000);
+      fireEvent.keyDown(screen.getByRole("menuitem", { name: "Discard" }), { key: "Tab" });
+      await wait(5_000);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      fireEvent.blur(window);
+      await wait(1_600);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
   });
 
   it("shows no tip where it would be recorded", async () => {
