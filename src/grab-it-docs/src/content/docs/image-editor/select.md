@@ -7,7 +7,7 @@ sidebar:
 
 **Key: `V`**
 
-Select is for changing what you've already drawn. Click a shape to select it; click an empty part to deselect. Thin lines don't need a precise click: close is enough.
+Select is for changing what you've already drawn. Click a shape to select it; click an empty part to deselect. Thin lines don't need a precise click: close is enough. Inside a rectangle or ellipse without **Fill**, a click selects what's underneath, or the shape itself when nothing is.
 
 ![A selected rectangle with its handles.](../../../assets/image-editor/select.png)
 
@@ -39,6 +39,6 @@ With a shape selected:
 | Bring it forward or send it backward | **Bring forward** and **Send backward** under **More** (**⋯**) in the top bar, or `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [` |
 | Deselect it | `Esc` |
 
-You don't always need Select: something you've just drawn stays selected, and with any drawing tool a drag that starts on a shape moves it. Picking another tool deselects, so nothing you can't see gets restyled or deleted.
+You don't always need Select: something you've just drawn stays selected, and with any drawing tool a drag that starts on a shape moves it. Inside a rectangle or ellipse without **Fill**, or a spotlight, it draws instead. Picking another tool deselects, so nothing you can't see gets restyled or deleted.
 
 Every change is one step you can undo with `Ctrl/⌘ + Z`. A run of nudges counts as one step.

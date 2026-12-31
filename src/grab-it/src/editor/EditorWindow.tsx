@@ -176,6 +176,7 @@ import {
   withPointer,
 } from "./pointer";
 import ResizePanel from "./ResizePanel";
+import ShapeInside from "./ShapeInside";
 import ShapeNode from "./ShapeNode";
 import SpotlightDim from "./SpotlightDim";
 import CaptureNode from "./CaptureNode";
@@ -259,6 +260,7 @@ import {
   deleteShapes,
   dragShapes,
   duplicateShapes,
+  insides,
   nodeOrigin,
   nudgeShapes,
   reorderShapes,
@@ -1258,6 +1260,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     else if (id === selectedId && (lineSelected || (selected && FOLLOWED.has(selected.type)))) setMoving({ id, transform });
   });
 
+  const moveInside = useStable((id: string, transform: NodeTransform) => {
+    moveShapeLive(id, transform);
+    if (id === selectedId) setMoving({ id, transform });
+  });
+
   const editText = useStable((id: string) => {
     const text = doc.shapes.find((candidate) => candidate.id === id);
     if (!text || !imageSize) return;
@@ -2032,7 +2039,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     if (bending?.id === shape.id) return bending;
     if (spotting?.id === shape.id) return spotting;
     if (tailing?.id === shape.id) return tailing;
-    if ((shape.type === "magnify" || shape.type === "spotlight") && moving?.id === shape.id) return transformShape(shape, moving.transform);
+    if (moving?.id === shape.id && !("points" in shape) && shape.type !== "callout") return transformShape(shape, moving.transform);
     return shape;
   });
   const spotLens = selected?.type === "magnify" && editable ? (spotting?.id === selected.id ? spotting : selected) : null;
@@ -2064,7 +2071,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         : selected
       : null;
   const dim = useSpotlightDim(imageSize, shapes);
-  const grip = selected?.type === "spotlight" && editable && tool === "select" ? normalizeRect(selected) : null;
+  const inside = editable && tool === "select" ? insides(shapes, selectedId) : [];
   const hitBand = hitBandAt(currentView.scale);
   const framed = frame?.layout ? { area: frame.area, bounds: frame.bounds, layout: frame.layout } : null;
   const output = outputBase ? scaledSize(outputBase, outputScale) : null;
@@ -2666,22 +2673,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               >
                 <Group name="oriented" {...groupAttrs}>
                   <CaptureNode image={image} listening={tool === "select"} />
-                  {grip && selectedId && (
-                    <KonvaRect
-                      name="annotation spotlight-grip"
-                      {...grip}
-                      fill="transparent"
-                      draggable
-                      onMouseDown={(event: Konva.KonvaEventObject<MouseEvent>) => pickShape(selectedId, event.evt.shiftKey)}
-                      onDragMove={(event: Konva.KonvaEventObject<DragEvent>) =>
-                        moveShapeLive(selectedId, { ...event.target.position(), scaleX: 1, scaleY: 1 })
-                      }
-                      onDragEnd={(event: Konva.KonvaEventObject<DragEvent>) => {
-                        event.cancelBubble = true;
-                        changeShape(selectedId, { ...event.target.position(), scaleX: 1, scaleY: 1 });
-                      }}
-                    />
-                  )}
+                  {inside.map((shape) => (
+                    <ShapeInside key={shape.id} shape={shape} onSelect={pickShape} onMove={moveInside} onChange={changeShape} />
+                  ))}
                   {sprite && capturePointer?.shown && pointerImage && (
                     <KonvaImage
                       id={POINTER_ID}

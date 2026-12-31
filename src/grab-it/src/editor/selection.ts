@@ -1,6 +1,6 @@
 import { elbowRoute, isElbow } from "./arrowStyles";
 import { extent } from "./cut";
-import type { Annotations, LineShape, Point, Rect, Rotation, Shape, Style } from "./model";
+import type { Annotations, BoxShape, LineShape, Point, Rect, Rotation, Shape, SpotlightShape, Style } from "./model";
 import { deleteShape, duplicateShape, moveShape, newId, normalizeRect, reorderShape, restyleShape, transformShape } from "./tools";
 
 type Segment = [number, number, number, number];
@@ -90,6 +90,15 @@ export function touches(shape: Shape, area: Rect, rotation: Rotation = 0): boole
 
 export function shapesIn(shapes: Shape[], area: Rect, rotation: Rotation = 0): string[] {
   return shapes.filter((shape) => touches(shape, area, rotation)).map((shape) => shape.id);
+}
+
+export type InsideShape = BoxShape | SpotlightShape;
+
+export function insides(shapes: Shape[], picked: string | null): InsideShape[] {
+  const area = ({ width, height }: InsideShape) => Math.abs(width * height);
+  const open = shapes.filter((shape): shape is BoxShape => (shape.type === "rect" || shape.type === "ellipse") && !shape.fill);
+  const lit = shapes.filter((shape): shape is SpotlightShape => shape.type === "spotlight" && shape.id === picked);
+  return [...lit, ...open.sort((a, b) => area(b) - area(a))];
 }
 
 function mapPicked(doc: Annotations, ids: readonly string[], change: (shape: Shape) => Shape): Annotations {

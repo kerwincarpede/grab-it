@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Annotations, Shape } from "./model";
 import {
-  deleteShapes, dragShapes, duplicateShapes, nodeOrigin, nudgeShapes, outlineBox, reorderShapes, restyleShapes, shapeBox, shapesIn, sharedType, toggled,
+  deleteShapes, dragShapes, duplicateShapes, insides, nodeOrigin, nudgeShapes, outlineBox, reorderShapes, restyleShapes, shapeBox, shapesIn, sharedType, toggled,
 } from "./selection";
 
 const arrow: Shape = { id: "a", type: "arrow", color: "#e5484d", strokeWidth: 4, points: [10, 10, 110, 110] };
@@ -68,6 +68,21 @@ describe("picking a set", () => {
     expect(sharedType([])).toBeNull();
     expect(sharedType([rect, { ...rect, id: "r2" }])).toBe("rect");
     expect(sharedType([rect, arrow])).toBeNull();
+  });
+});
+
+describe("insides", () => {
+  const box = (id: string, width: number, height: number, more: object = {}) => ({ id, type: "rect", color: "#e5484d", strokeWidth: 4, x: 0, y: 0, width, height, ...more }) as Shape;
+
+  it("lists unfilled boxes with the smallest on top, and leaves filled ones to their own fill", () => {
+    const shapes = [box("small", 10, 10), box("flipped", -50, 50), box("filled", 30, 30, { fill: true }), box("round", 20, 20, { type: "ellipse" }), box("big", 90, 90)];
+    expect(insides(shapes, null).map((shape) => shape.id)).toEqual(["big", "flipped", "round", "small"]);
+  });
+
+  it("has a spotlight only while it is picked, under every box", () => {
+    const shapes = [box("a", 10, 10), { id: "lit", type: "spotlight", x: 0, y: 0, width: 5, height: 5 } as Shape];
+    expect(insides(shapes, null).map((shape) => shape.id)).toEqual(["a"]);
+    expect(insides(shapes, "lit").map((shape) => shape.id)).toEqual(["lit", "a"]);
   });
 });
 

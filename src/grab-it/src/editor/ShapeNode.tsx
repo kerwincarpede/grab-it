@@ -351,6 +351,7 @@ function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden =
           strokeWidth={shape.strokeWidth}
           hitStrokeWidth={Math.max(hitBand, shape.strokeWidth)}
           fill={shape.fill ? withAlpha(shape.color, FILL_OPACITY) : undefined}
+          fillEnabled={Boolean(shape.fill)}
         />
       );
     }
@@ -369,6 +370,7 @@ function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden =
           strokeWidth={shape.strokeWidth}
           hitStrokeWidth={Math.max(hitBand, shape.strokeWidth)}
           fill={shape.fill ? withAlpha(shape.color, FILL_OPACITY) : undefined}
+          fillEnabled={Boolean(shape.fill)}
         />
       );
     }

@@ -23,6 +23,7 @@ Paths are under `src/grab-it/`.
 | `src/editor/orient.ts` | Rotation, mirroring, scale, and conversion between capture pixels and display space |
 | `src/editor/cut.ts` | Cut-out strips: the joined image, and moving shapes through cuts |
 | `src/editor/ShapeNode.tsx` | Every annotation as a Konva node, for the editor and `renderCapture` |
+| `src/editor/ShapeInside.tsx` | What Select can grab inside an unfilled box or a picked spotlight |
 | `src/editor/flatten.ts` | Export area, backdrop layout and painting, resampling, encoding |
 | `src/editor/render.ts`, `renderCapture.tsx` | Rendering a saved capture with its edits, without an editor window |
 | `src/editor/redact.ts` | Finding private details and words in OCR boxes |
@@ -156,7 +157,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - The text box opens on mouse up, because the default action of mouse down would blur it straight away. `Enter` and the blur it causes both commit, so `committedDraft` guards against saving the same text twice.
 - The text box shows the draft in the shape's own font, size, colour and style at the view's scale, and the shape being edited is hidden meanwhile, so nothing jumps on `Enter`. `draftStyle` must follow what `ShapeNode` draws.
 - Hit bands are 12 to 17 screen pixels wide at any zoom (`hitBandAt`). The band changes in steps, because each new value renders every shape again.
-- A spotlight is hit on its edge only, so what is inside stays free to click and draw on. Once picked with Select, `spotlight-grip` takes drags inside it; it lies under the shapes, so they still come first.
+- Spotlights and unfilled rectangles and ellipses are hit on their edge only, so what is inside stays free to draw on. With Select, `ShapeInside` takes clicks and drags inside the unfilled ones, and inside a spotlight once it is picked. These insides lie under every shape and under the pointer, so whatever else is there comes first, and the smallest lies on top (`insides`).
 - Every selection is a list of ids. `selection.ts` applies a change to all of them and returns the same document when nothing changed, so a set takes one undo step. Handles show for a single shape only; a set shows outlines.
 - A mouse wheel zooms and a trackpad's two-finger scroll pans; a pinch arrives as a wheel event with `ctrlKey`. The webview does not say which device it was, so `wheelGesture` judges the first event by its size (a mouse turns in whole notches of 120) and keeps that answer until the wheel rests for 250 ms.
 - Konva leaves a dragged node under the pointer, and react-konva reapplies `x` and `y` only when they change. Code that snaps a drag must set the node's position itself, as `LineHandles` and `placeCropBox` do. `takeTransform` resets scale, and position for point shapes, for the same reason.

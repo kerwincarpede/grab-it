@@ -218,7 +218,7 @@ vi.mock("react-konva", async () => {
           draggable: (value?: boolean) => (value === undefined ? draggable : ((draggable = value), undefined)),
         };
       }
-      if (!(element instanceof Element) || !element.closest("[data-id]")) return stage;
+      if (!(element instanceof Element) || !element.closest('[data-id], [data-name~="annotation"]')) return stage;
       return {
         getStage: () => stage,
         getParent: () => null,
@@ -1183,7 +1183,7 @@ describe("EditorWindow", () => {
   it("draws inside a spotlight, and moves a selected one from its inside with Select", async () => {
     const saved = mockEditor({ version: 1, shapes: [{ id: "l1", type: "spotlight", x: 50, y: 50, width: 200, height: 150 }], crop: null });
     await ready();
-    const grip = () => document.querySelector('[data-name~="spotlight-grip"]');
+    const grip = () => document.querySelector('[data-name~="shape-inside"]');
     select("l1");
     expect(grip()).toBeInTheDocument();
     Object.assign(pointerAt, { x: 70, y: 60 });
@@ -1196,6 +1196,42 @@ describe("EditorWindow", () => {
     expect(grip()).not.toBeInTheDocument();
     drag([100, 100], [150, 140]);
     await waitFor(() => expect(last(saved)?.shapes).toHaveLength(2));
+  });
+
+  it("draws inside an unfilled box, and selects and moves one from its inside with Select", async () => {
+    const box = { color: "#e5484d", strokeWidth: 4, x: 50, y: 50, width: 200, height: 150 };
+    const saved = mockEditor({ version: 1, shapes: [{ id: "r1", type: "rect", ...box }, { id: "e1", type: "ellipse", ...box, width: 80 }, { id: "f1", type: "rect", ...box, fill: true }], crop: null });
+    await ready();
+    const inner = () => Array.from(document.querySelectorAll('[data-name~="shape-inside"]'));
+    fireEvent.click(toolButton("Select"));
+    expect(inner().map((node) => node.getAttribute("data-konva"))).toEqual(["Rect", "Ellipse"]);
+    fireEvent.mouseDown(inner()[0]);
+    Object.assign(pointerAt, { x: 70, y: 60 });
+    fireEvent.drag(inner()[0]);
+    expect(shapeNode("r1")).toHaveAttribute("data-x", "70");
+    fireEvent.dragEnd(inner()[0]);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes[0]).toMatchObject({ x: 70, y: 60, width: 200, height: 150 });
+
+    fireEvent.click(toolButton("Arrow"));
+    expect(inner()).toHaveLength(0);
+    drag([100, 100], [150, 140]);
+    await waitFor(() => expect(last(saved)?.shapes).toHaveLength(4));
+  });
+
+  it("moves a whole set from the inside of one of its boxes", async () => {
+    const box = { type: "rect" as const, color: "#e5484d", strokeWidth: 4, y: 50, width: 60, height: 60 };
+    const saved = mockEditor({ version: 1, shapes: [{ id: "r1", ...box, x: 20 }, { id: "r2", ...box, x: 120 }], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Select"));
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    const inner = document.querySelector('[data-name~="shape-inside"]')!;
+    fireEvent.mouseDown(inner);
+    Object.assign(pointerAt, { x: 30, y: 55 });
+    fireEvent.drag(inner);
+    fireEvent.dragEnd(inner);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].shapes).toEqual([expect.objectContaining({ x: 30, y: 55 }), expect.objectContaining({ x: 130, y: 55 })]);
   });
 
   describe("scrolling and zooming", () => {
