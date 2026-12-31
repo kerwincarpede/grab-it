@@ -409,6 +409,23 @@ export function cutSpan(timeline: Timeline, startMs: number, endMs: number, make
   return { main, tracks };
 }
 
+function liftOut(timeline: Timeline, id: string, startMs: number, endMs: number): Timeline | Refusal {
+  const ids = linkedIds(timeline, id);
+  const main = mergeGaps(timeline.main.filter((clip) => clip.id !== id));
+  if (sourceClips(main).length === 0) return { refused: "That would remove every clip." };
+  const early = new Set(clipPlaces(timeline).flatMap((place) => (place.link && place.atMs < endMs ? [place.link] : [])));
+  const follows = (clip: PlacedClip) => clip.atMs >= endMs && !(clip.link && early.has(clip.link));
+  const result = realign({
+    main,
+    tracks: timeline.tracks.map((track) =>
+      isMain(track)
+        ? track
+        : { ...track, clips: track.clips.filter((clip) => !ids.has(clip.id)).map((clip) => (follows(clip) ? { ...clip, atMs: clip.atMs - (endMs - startMs) } : clip)) },
+    ),
+  });
+  return result ?? { refused: "A clip that isn’t linked to this one is in the way. Use Leave gap, or move or link that clip first.", overlap: true };
+}
+
 export function rippleDelete(timeline: Timeline, id: string, makeId: () => string = newClipId): Timeline | Refusal {
   const places = clipPlaces(timeline);
   const ids = linkedIds(timeline, id);
@@ -417,11 +434,16 @@ export function rippleDelete(timeline: Timeline, id: string, makeId: () => strin
     return { refused: "That would change clips on a locked track. Unlock it first." };
   }
   const onMain = places.find((place) => ids.has(place.id) && place.trackId === MAIN_TRACK_ID);
-  if (onMain) return cutSpan(timeline, onMain.atMs, onMain.endMs, makeId);
+  if (onMain) {
+    const cut = cutSpan(timeline, onMain.atMs, onMain.endMs, makeId);
+    return isRefusal(cut) && cut.overlap ? liftOut(timeline, onMain.id, onMain.atMs, onMain.endMs) : cut;
+  }
   const gapIndex = timeline.main.findIndex((clip) => clip.id === id && isGap(clip));
   if (gapIndex >= 0) {
     const start = clipStarts(timeline.main)[gapIndex];
-    return cutSpan(timeline, start, start + clipLength(timeline.main[gapIndex]), makeId);
+    const end = start + clipLength(timeline.main[gapIndex]);
+    const cut = cutSpan(timeline, start, end, makeId);
+    return isRefusal(cut) && cut.overlap ? liftOut(timeline, id, start, end) : cut;
   }
   const place = places.find((each) => each.id === id);
   if (!place) return timeline;
