@@ -2088,12 +2088,8 @@ describe("RecordingEditor", () => {
     it("adds and exports a zoom on an overlay-only tail in its source time", async () => {
       const backend = mockBackend(withOverlay([{ id: "c", source: OTHER, startMs: 1000, endMs: 6000, atMs: 4000 }], [JOINED.clips[0]]));
       render(<RecordingEditor />);
-      const first = await previewVideo(OWN);
-      const second = await previewVideo(OTHER);
-      setVideoMetadata(first, 12, 1920, 1080);
-      setVideoMetadata(second, 6, 720, 720);
-      fireEvent.loadedMetadata(first);
-      fireEvent.loadedMetadata(second);
+      await showVideo(OWN);
+      await showVideo(OTHER);
       const timeline = placeTimeline(900, 20);
       tap(timeline, 600);
       await press("Zoom");
@@ -2338,12 +2334,13 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       const video = await loadSequence();
       expect(video.muted).toBe(true);
+      expect(document.querySelector('audio[data-clip="s"]')).toBeNull();
+      await showVideo(OTHER);
       expect(document.querySelector('audio[data-clip="s"]')).not.toBeNull();
       placeAt(screen.getByRole("listbox", { name: "Audio track Audio 1" }), 1000, 22);
       const sound = screen.getByRole("option", { name: `${OTHER}, 0:06.0 at 0:04.0` });
       drag(sound, 400, 450);
       await waitFor(() => expect(screen.getByRole("option", { name: `${OTHER}, 0:06.0 at 0:04.5` })).toBeInTheDocument());
-      await showVideo(OTHER);
       await waitFor(() => expect(button("Export")).toBeEnabled());
       await press("Export");
       const { plan } = await exportCall(backend);
@@ -2410,6 +2407,7 @@ describe("RecordingEditor", () => {
       mockBackend(withTracks([JOINED.clips[0], GAP, JOINED.clips[1]], [{ id: "s", source: OTHER, startMs: 0, endMs: 2000, atMs: 3500 }]));
       render(<RecordingEditor />);
       await loadSequence(3);
+      await showVideo(OTHER);
       seekTo(450, 1100);
       expect(screen.getByLabelText("Time")).toHaveTextContent("0:04.5 / 0:11.0");
       await press("Play");

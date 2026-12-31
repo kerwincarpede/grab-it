@@ -107,6 +107,7 @@ import { chooseRecording, probeVideo, type SourceMeta } from "./sources";
 import { clampTrim, emptyEdits, formatTime, isWhole, parseEdits, serializeEdits, trimOf, type RecordingEdits, type Trim } from "./edits";
 import { exportLayers, paintUnderlay, recordingLayout } from "./layout";
 import TrimStrip from "./TrimStrip";
+import { opened } from "./openOrder";
 import { useBackdropPresets } from "./useBackdropPresets";
 import { useFilmstrips } from "./useFilmstrips";
 import { useStable } from "./useStable";
@@ -380,6 +381,8 @@ export default function RecordingEditor() {
   const named = useMemo(() => new Set([...previewSources, ...audioSources]).size > 1, [previewSources, audioSources]);
   const films = useFilmstrips(previewSources);
   const currentMeta = meta[currentSource] as SourceMeta | undefined;
+  const isReady = (source: string) => meta[source] !== undefined || missing.has(source);
+  const openSources = opened(previewSources, currentSource, isReady);
   const cursorOf = (source: string) => (source === own ? (info?.cursor ?? null) : (sourceInfo[source]?.cursor ?? null));
   const cursor = cursorOf(currentSource);
   const mainLocked = mainTrack(tracks).locked === true;
@@ -1850,7 +1853,7 @@ export default function RecordingEditor() {
             {backdrop && <canvas ref={canvasRef} className="recording-backdrop" aria-hidden="true" />}
             <div className="recording-frame" style={frameStyle} data-joined={joined ? "true" : undefined}>
               <div className="recording-fit" style={fitStyle} data-gap={onGap ? "true" : undefined} data-testid="recording-fit">
-              {previewSources.map((source) => {
+              {openSources.map((source) => {
                 const path = pathOf(source);
                 if (!path) return null;
                 const active = source === currentSource;
@@ -1878,7 +1881,7 @@ export default function RecordingEditor() {
                   />
                 );
               })}
-              {ownSound && <TrackAudio clips={heardNow} pathOf={pathOf} currentMs={joined ? currentMs : currentMs - trim.startMs} playing={playing} />}
+              {ownSound && previewSources.every(isReady) && <TrackAudio clips={heardNow} pathOf={pathOf} currentMs={joined ? currentMs : currentMs - trim.startMs} playing={playing} />}
               {picking && selectedZoom?.focus.kind === "area" && (
                 <ZoomAreaPicker
                   scale={selectedZoom.scale}
