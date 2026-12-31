@@ -13,11 +13,12 @@ All figures are from one Apple M5 Pro (macOS 27, built-in display at 120 Hz, 411
 - **The page's own work does not limit the frame rate.** Script takes under 1 ms a move. Switching off the loupe, the tint, the guide lines, their blend mode or the selection, one at a time, gained no frames. The loupe is about half of the GPU process's paint work, which costs power rather than frames.
 - **Painting happens in WebKit's GPU process**, so main-thread timings do not include it.
 - **The frozen image goes to the page as a BMP on macOS**, because WebKit needs about 100 ms to decode a PNG of this size. `encode_bmp` writes a 40-byte `BITMAPINFOHEADER` with `BI_RGB`, which ImageIO decodes in 6 to 7 ms. A V5 header with bit fields takes 21 to 26 ms, and ImageIO refuses a V4 header.
+- **BMP is slower than PNG on WebKitGTK**, because the 8 MB of a 1920 × 1080 image take longer to reach the page than they save in decoding. On a busy eight-core Linux machine with software drawing, the image reached the page after 108 to 275 ms as a BMP and 15 to 64 ms as a PNG, and was painted after 237 to 557 ms against 142 to 293 ms (four or more openings each, taken in turns). Linux therefore keeps PNG.
 - **WindowServer is the largest remaining cost**, at about a third of a core while the overlay is see-through. The page therefore calls `overlay_opaque` two frames after its image is painted, which saved 15 to 20%.
 
 ## Open opportunities
 
-1. **BMP on Windows and Linux.** On X11 the overlay stays hidden until its image is painted, so a faster decode would shorten the visible pause. Measure decoding and transfer in WebView2 and WebKitGTK before changing `encode_for_page`.
+1. **BMP on Windows.** Measure decoding and transfer in WebView2 before changing `encode_for_page`.
 2. **Loupe paint cost.** `getImageData` on each move is a synchronous round trip to the GPU process. Reading the colour from the BMP bytes instead was tried and changed neither CPU nor script time, so look at the readout text and the panel first.
 3. **Check by hand** on a trackpad, with Reduce Motion both on and off, and with a Timelines recording in Safari's Web Inspector. Synthetic events skip WebKit's native event path.
 
