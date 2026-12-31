@@ -73,6 +73,10 @@ mod waveform;
 mod webcam;
 mod windows;
 #[cfg(target_os = "linux")]
+mod x11_focus;
+#[cfg(target_os = "linux")]
+mod x11_hotkeys;
+#[cfg(target_os = "linux")]
 mod x11_shm;
 #[cfg(target_os = "linux")]
 mod x11_windows;
@@ -264,9 +268,8 @@ pub fn run() {
             app.manage(library::open_for_app(&data_dir));
 
             let handle = app.handle();
-            if uses_hotkey_plugin() {
-                handle.plugin(hotkeys::plugin())?;
-            }
+            #[cfg(not(target_os = "linux"))]
+            handle.plugin(hotkeys::plugin())?;
             hotkeys::start(handle, &hotkeys);
             autostart::repair(handle);
             ocr::start(handle, ocr::models_dir(&app.path().resource_dir()?));
@@ -608,17 +611,6 @@ fn permissions_need_welcome(app: &AppHandle) -> bool {
     {
         let _ = app;
         false
-    }
-}
-
-fn uses_hotkey_plugin() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        !portal::is_wayland()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        true
     }
 }
 

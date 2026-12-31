@@ -9,11 +9,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
-use tauri_plugin_global_shortcut::{
-    Code, GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-};
+use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
-use crate::rt::{AppHandle, TauriPlugin};
+use crate::rt::AppHandle;
 use crate::{
     actions::{self, Action},
     commands::{SettingsState, lock},
@@ -252,6 +250,8 @@ pub struct HotkeyState {
     problems: Mutex<Vec<String>>,
     paused: AtomicBool,
     escape: AtomicBool,
+    #[cfg(target_os = "linux")]
+    grabs: std::sync::OnceLock<Result<crate::x11_hotkeys::Grabs, String>>,
 }
 
 impl HotkeyState {
@@ -365,7 +365,7 @@ pub fn pause(app: &AppHandle) {
     if crate::portal::is_wayland() {
         return;
     }
-    if let Err(err) = app.global_shortcut().unregister_all() {
+    if let Err(err) = keys::release_all(app) {
         eprintln!("Grab-it: could not pause hotkeys: {err}");
     }
     state.bound().clear();
@@ -375,10 +375,6 @@ pub fn pause(app: &AppHandle) {
 
 fn escape() -> Shortcut {
     Shortcut::new(None, Code::Escape)
-}
-
-fn shortcuts(app: &AppHandle) -> Option<tauri::State<'_, GlobalShortcut<crate::rt::Rt>>> {
-    app.try_state::<GlobalShortcut<crate::rt::Rt>>()
 }
 
 fn on_main(app: &AppHandle, task: impl FnOnce(&AppHandle) + Send + 'static) {
@@ -418,10 +414,7 @@ pub fn release_escape(app: &AppHandle) {
         if !release(&state) {
             return;
         }
-        if let Some(shortcuts) = shortcuts(app)
-            && shortcuts.is_registered(escape())
-            && let Err(err) = shortcuts.unregister(escape())
-        {
+        if let Err(err) = keys::release(app, escape()) {
             eprintln!("Grab-it: could not release Esc after the scrolling capture: {err}");
         }
     });
@@ -443,13 +436,7 @@ fn register_escape(app: &AppHandle) {
     if crate::portal::is_wayland() {
         return;
     }
-    let Some(shortcuts) = shortcuts(app) else {
-        return;
-    };
-    if shortcuts.is_registered(escape()) {
-        return;
-    }
-    if let Err(err) = shortcuts.register(escape()) {
+    if let Err(err) = keys::hold(app, escape()) {
         eprintln!("Grab-it: could not register Esc to cancel the scrolling capture: {err}");
     }
 }
@@ -486,28 +473,98 @@ pub fn resume_hotkeys(app: AppHandle) {
     resume(&app);
 }
 
-pub fn plugin() -> TauriPlugin {
-    tauri_plugin_global_shortcut::Builder::new()
+fn pressed(app: &AppHandle, shortcut: &Shortcut) {
+    if *shortcut == escape() {
+        crate::scroll::cancel_running(app);
+        return;
+    }
+    if is_paused(app) {
+        return;
+    }
+    let action = app.try_state::<HotkeyState>().and_then(|state| {
+        state
+            .bound()
+            .iter()
+            .find(|(s, _)| s == shortcut)
+            .map(|(_, action)| *action)
+    });
+    if let Some(action) = action {
+        run(app, action);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod keys {
+    use tauri::Manager;
+    use tauri_plugin_global_shortcut::Shortcut;
+
+    use super::{HotkeyState, pressed};
+    use crate::{rt::AppHandle, x11_hotkeys::Grabs};
+
+    fn with<T>(app: &AppHandle, act: impl FnOnce(&Grabs) -> T) -> Result<T, String> {
+        let state = app
+            .try_state::<HotkeyState>()
+            .ok_or("hotkeys are not ready")?;
+        let grabs = state.grabs.get_or_init(|| {
+            let app = app.clone();
+            Grabs::start(move |shortcut| pressed(&app, &shortcut))
+        });
+        grabs.as_ref().map(act).map_err(Clone::clone)
+    }
+
+    pub fn hold(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
+        with(app, |grabs| grabs.grab(shortcut))?
+    }
+
+    pub fn release(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
+        with(app, |grabs| grabs.release(shortcut))
+    }
+
+    pub fn release_all(app: &AppHandle) -> Result<(), String> {
+        with(app, Grabs::release_all)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod keys {
+    use tauri::Manager;
+    use tauri_plugin_global_shortcut::{GlobalShortcut, Shortcut};
+
+    use crate::rt::{AppHandle, Rt};
+
+    fn plugin(app: &AppHandle) -> Result<tauri::State<'_, GlobalShortcut<Rt>>, String> {
+        app.try_state()
+            .ok_or_else(|| "hotkeys are not ready".into())
+    }
+
+    pub fn hold(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
+        let plugin = plugin(app)?;
+        if plugin.is_registered(shortcut) {
+            return Ok(());
+        }
+        plugin.register(shortcut).map_err(|err| err.to_string())
+    }
+
+    pub fn release(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
+        let plugin = plugin(app)?;
+        if !plugin.is_registered(shortcut) {
+            return Ok(());
+        }
+        plugin.unregister(shortcut).map_err(|err| err.to_string())
+    }
+
+    pub fn release_all(app: &AppHandle) -> Result<(), String> {
+        plugin(app)?.unregister_all().map_err(|err| err.to_string())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn plugin() -> crate::rt::TauriPlugin {
+    use tauri_plugin_global_shortcut::{Builder, ShortcutState};
+    Builder::new()
         .with_handler(|app, shortcut, event| {
-            if event.state != ShortcutState::Pressed {
-                return;
-            }
-            if *shortcut == escape() {
-                crate::scroll::cancel_running(app);
-                return;
-            }
-            if is_paused(app) {
-                return;
-            }
-            let action = app.try_state::<HotkeyState>().and_then(|state| {
-                state
-                    .bound()
-                    .iter()
-                    .find(|(s, _)| s == shortcut)
-                    .map(|(_, action)| *action)
-            });
-            if let Some(action) = action {
-                run(app, action);
+            if event.state == ShortcutState::Pressed {
+                pressed(app, shortcut);
             }
         })
         .build()
@@ -522,8 +579,7 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
         ];
     }
 
-    let shortcuts = app.global_shortcut();
-    if let Err(err) = shortcuts.unregister_all() {
+    if let Err(err) = keys::release_all(app) {
         eprintln!("Grab-it: could not clear hotkeys: {err}");
     }
     let mut problems = Vec::new();
@@ -540,7 +596,7 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
                 continue;
             }
         };
-        match shortcuts.register(shortcut) {
+        match keys::hold(app, shortcut) {
             Ok(()) => {
                 bound.push((shortcut, action));
                 labels.push((action, native_label(accelerator)));
