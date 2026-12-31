@@ -88,11 +88,9 @@ pub fn opening(app: &AppHandle, area: Option<(f64, f64)>) -> EditorSize {
 
 pub fn remember(window: &WebviewWindow) {
     let app = window.app_handle();
-    let (Some(path), Ok(size), Ok(scale)) = (
-        size_path(app),
-        window.inner_size(),
-        window.scale_factor(),
-    ) else {
+    let (Some(path), Ok(size), Ok(scale)) =
+        (size_path(app), window.inner_size(), window.scale_factor())
+    else {
         return;
     };
     let logical = size.to_logical::<f64>(scale);
@@ -143,7 +141,10 @@ mod tests {
             size(f64::NAN, f64::INFINITY).within(None),
             size(FIRST.0, FIRST.1)
         );
-        assert_eq!(size(1000.0, 600.0).within(Some((500.0, 300.0))), size(MIN.0, MIN.1));
+        assert_eq!(
+            size(1000.0, 600.0).within(Some((500.0, 300.0))),
+            size(MIN.0, MIN.1)
+        );
     }
 
     #[test]

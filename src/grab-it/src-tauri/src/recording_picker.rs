@@ -22,10 +22,7 @@ pub struct RecordingChoice {
     pub thumb_stale: bool,
 }
 
-fn choices(
-    videos: Vec<Shot>,
-    joinable: impl Fn(&Path) -> Option<String>,
-) -> Vec<RecordingChoice> {
+fn choices(videos: Vec<Shot>, joinable: impl Fn(&Path) -> Option<String>) -> Vec<RecordingChoice> {
     videos
         .into_iter()
         .filter_map(|shot| {

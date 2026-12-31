@@ -60,7 +60,7 @@ fn frame_args(video: &Path, at_ms: u64, width: u32) -> Vec<OsString> {
         "-frames:v",
         "1",
         "-vf",
-        &format!("scale={width}:{TILE_HEIGHT}"),
+        &format!("setpts=PTS-STARTPTS,scale={width}:{TILE_HEIGHT}"),
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -135,18 +135,13 @@ fn filmstrip(
     make: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = cache.and_then(|dir| {
         let cache = MediaCache::new(dir, CACHE_MAGIC, "film");
         let entry = cache.entry(video, 0)?;
         Some((cache, entry))
     });
-    if let Some(strip) = entry
-        .as_ref()
-        .and_then(|(cache, entry)| cache.load(entry))
-    {
+    if let Some(strip) = entry.as_ref().and_then(|(cache, entry)| cache.load(entry)) {
         return Ok(strip);
     }
     let strip = make()?;
@@ -216,7 +211,7 @@ mod tests {
             .collect();
         let line = args.join(" ");
         assert!(line.contains("-skip_frame nokey -noaccurate_seek -ss 1.500 -i /r/a.mp4"));
-        assert!(line.contains("-frames:v 1 -vf scale=170:96"));
+        assert!(line.contains("-frames:v 1 -vf setpts=PTS-STARTPTS,scale=170:96"));
     }
 
     #[test]
