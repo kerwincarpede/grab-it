@@ -160,9 +160,14 @@ pub fn window_position_ignored() -> bool {
 
 pub const GUIDE_LABEL: &str = "guide";
 
+fn guide_window_title(title: &str) -> String {
+    let name = title.strip_prefix("Grab-it Guide ").unwrap_or(title);
+    format!("{name} - Grab-it Guide")
+}
+
 pub fn show_guide(app: &AppHandle, title: &str) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(GUIDE_LABEL) {
-        window.set_title(&format!("{title} - Grab-it Guide"))?;
+        window.set_title(&guide_window_title(title))?;
         window.eval("window.location.reload()")?;
         return bring_to_front(&window);
     }
@@ -172,7 +177,7 @@ pub fn show_guide(app: &AppHandle, title: &str) -> tauri::Result<()> {
         WebviewUrl::App("index.html#/guide".into()),
     )
     .e2e_browser_args()
-    .title(format!("{title} - Grab-it Guide"))
+    .title(guide_window_title(title))
     .inner_size(900.0, 760.0)
     .min_inner_size(560.0, 420.0)
     .center()
@@ -768,9 +773,21 @@ pub fn round_corners(window: &WebviewWindow, radius: f64) -> tauri::Result<()> {
 mod tests {
     use super::{
         Area, EDITOR_BASE_SIZE, EDITOR_MIN_SIZE, EditorSize, MAIN_BASE_SIZE, MAIN_MAX_SIZE,
-        MAIN_MIN_SIZE, cascaded, eased_zoom, editor_min_size, editor_size, fills, main_size,
-        same_size,
+        MAIN_MIN_SIZE, cascaded, eased_zoom, editor_min_size, editor_size, fills,
+        guide_window_title, main_size, same_size,
     };
+
+    #[test]
+    fn a_guide_window_names_the_app_once() {
+        assert_eq!(
+            guide_window_title("Grab-it Guide 2026-01-02 03-04-05"),
+            "2026-01-02 03-04-05 - Grab-it Guide"
+        );
+        assert_eq!(
+            guide_window_title("Set up the printer"),
+            "Set up the printer - Grab-it Guide"
+        );
+    }
 
     #[test]
     fn the_grab_it_window_opens_at_most_of_the_screen() {
