@@ -4,6 +4,12 @@
   background: transparent;
 }
 
+:root.recordbar-solid,
+:root.recordbar-solid body {
+  color-scheme: dark;
+  background: #101113;
+}
+
 .recordbar {
   --rb-bg: #101113;
   --rb-border: #2a2c31;
@@ -35,6 +41,16 @@
 
 .recordbar[data-up="true"] {
   justify-content: flex-end;
+}
+
+.recordbar[data-solid="true"] {
+  gap: 0;
+  padding: 0;
+}
+
+.recordbar[data-solid="true"] :is(.recordbar-pill, .recordbar-menu) {
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px var(--rb-border);
 }
 
 :where(.recordbar) button {
@@ -131,9 +147,45 @@
   animation: recordbar-spin 800ms linear infinite;
 }
 
-.recordbar-menu-wrap {
+.recordbar-below {
   flex: none;
   align-self: stretch;
+}
+
+.recordbar-tip-row {
+  position: relative;
+  height: 28px;
+  pointer-events: none;
+}
+
+.recordbar-tip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  background: var(--rb-bg);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--rb-border);
+  transform: translateX(-50%);
+}
+
+.recordbar[data-solid="true"] .recordbar-tip {
+  box-shadow: none;
+}
+
+.recordbar-tip kbd {
+  padding: 0 5px;
+  font: 500 11px/17px var(--font-mono);
+  color: var(--rb-muted);
+  background: var(--rb-fill-hover);
+  border-radius: 4px;
 }
 
 .recordbar-menu {
@@ -178,6 +230,8 @@
   flex: 1;
 }
 
+.recordbar-item[data-asking="true"],
+.recordbar-item[data-asking="true"] svg,
 .recordbar-danger:hover:not(:disabled),
 .recordbar-danger:hover:not(:disabled) svg {
   color: var(--rb-danger);
@@ -215,12 +269,6 @@
   height: 1px;
   margin: 4px 6px;
   background: var(--rb-border);
-}
-
-@keyframes recordbar-pulse {
-  50% {
-    opacity: 0.55;
-  }
 }
 
 @keyframes recordbar-blink {

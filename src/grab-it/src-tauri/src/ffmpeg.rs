@@ -624,13 +624,11 @@ fn software_encoder(ffmpeg: &Path) -> Option<Encoder> {
     }
 }
 
-pub const MAX_VIDEO_WIDTH: u32 = 1920;
-
-pub fn video_size(input: (u32, u32)) -> (u32, u32) {
+pub fn video_size(input: (u32, u32), max_width: u32) -> (u32, u32) {
     let (width, height) = (input.0.max(2), input.1.max(2));
-    let (width, height) = if width > MAX_VIDEO_WIDTH {
-        let scaled = (f64::from(height) * f64::from(MAX_VIDEO_WIDTH) / f64::from(width)).round();
-        (MAX_VIDEO_WIDTH, scaled as u32)
+    let (width, height) = if width > max_width {
+        let scaled = (f64::from(height) * f64::from(max_width) / f64::from(width)).round();
+        (max_width, scaled as u32)
     } else {
         (width, height)
     };
@@ -1878,11 +1876,13 @@ At least one output file must be specified";
 
     #[test]
     fn videos_are_even_sized_and_at_most_full_hd_wide() {
-        assert_eq!(video_size((800, 600)), (800, 600));
-        assert_eq!(video_size((801, 601)), (800, 600));
-        assert_eq!(video_size((3840, 2160)), (1920, 1080));
-        assert_eq!(video_size((5120, 1441)), (1920, 540));
-        assert_eq!(video_size((1, 1)), (2, 2));
+        assert_eq!(video_size((800, 600), 1920), (800, 600));
+        assert_eq!(video_size((801, 601), 1920), (800, 600));
+        assert_eq!(video_size((3840, 2160), 1920), (1920, 1080));
+        assert_eq!(video_size((3840, 2160), 3840), (3840, 2160));
+        assert_eq!(video_size((5120, 1441), 1920), (1920, 540));
+        assert_eq!(video_size((5120, 2880), 3840), (3840, 2160));
+        assert_eq!(video_size((1, 1), 1920), (2, 2));
     }
 
     #[test]

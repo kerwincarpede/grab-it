@@ -1479,7 +1479,7 @@ function RegionOverlay() {
               <RecordOptionsFields
                 options={recording}
                 up={toolbarEdge === "bottom"}
-                iconsOnly={layout !== "wide"}
+                showsCountdown
                 level={micLevel}
               />
             ) : intent === "color" ? (

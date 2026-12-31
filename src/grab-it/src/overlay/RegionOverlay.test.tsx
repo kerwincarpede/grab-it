@@ -60,7 +60,7 @@ function settings(recording: RecordingSettings): Settings_Serialize {
   return {
     saveFolder: "/home/me/Pictures/Grab-it",
     saveLayout: { byMonth: false, includeAppName: false },
-    hotkeys: { allInOne: "", region: "", window: "", screen: "", text: "", colour: "", library: "", steps: "", scroll: "" },
+    hotkeys: { allInOne: "", region: "", window: "", screen: "", text: "", colour: "", library: "", steps: "", scroll: "", recordPause: "", recordStop: "" },
     editor: {},
     showInDock: true,
     appearance: DEFAULT_APPEARANCE,
@@ -93,7 +93,7 @@ function mockOverlay(
       },
       setup_level_stop: () => undefined,
       setup_level: () => 0.5,
-      recording_microphones: () => [{ id: "usb", name: "USB Microphone", isDefault: false }],
+      recording_microphones: () => ({ microphones: [{ id: "usb", name: "USB Microphone", isDefault: false }], note: null }),
       overlay_info: () =>
         overlayInfo({
           monitorWidth: window.innerWidth * 2,
@@ -2548,6 +2548,33 @@ describe("scrolling capture", () => {
       expect(overlay).toHaveAttribute("data-selected", "true");
     });
 
+    it("closes the innermost open list with Esc, then the panel, and only then the overlay", async () => {
+      const { calls } = await openOverlay(IN_RECORD);
+      const options = await screen.findByTestId("overlay-record-setup");
+      fireEvent.click(within(options).getByRole("button", { name: "Recording options" }));
+      const panel = screen.getByRole("dialog", { name: "Recording options" });
+      fireEvent.click(within(panel).getByRole("button", { name: "Format" }));
+      expect(screen.getByRole("menu", { name: "Format" })).toBeInTheDocument();
+      press("Escape");
+      expect(screen.queryByRole("menu", { name: "Format" })).not.toBeInTheDocument();
+      expect(panel).toBeInTheDocument();
+      press("Escape");
+      expect(screen.queryByRole("dialog", { name: "Recording options" })).not.toBeInTheDocument();
+      expect(calls.map((c) => c.cmd)).not.toContain("overlay_cancel");
+      press("Escape");
+      await waitFor(() => expect(calls.map((c) => c.cmd)).toContain("overlay_cancel"));
+    });
+
+    it("says why there are no microphones instead of listing the error as one", async () => {
+      const note = "No microphones found. Your sound server is not running.";
+      await openOverlay(IN_RECORD, {}, KNOWN_CAMERAS, { recording_microphones: () => ({ microphones: [], note }) });
+      const options = await screen.findByTestId("overlay-record-setup");
+      fireEvent.click(within(options).getByRole("button", { name: "Microphone" }));
+      const menu = screen.getByRole("menu", { name: "Microphone" });
+      expect(await within(menu).findByText(note)).toBeInTheDocument();
+      expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Default", "Off"]);
+    });
+
     it("closes a popover from a toolbar button without moving the focus, so Enter still records", async () => {
       const { calls, overlay } = await openOverlay(IN_RECORD);
       drag(overlay, [100, 100], [300, 200]);
@@ -2573,10 +2600,13 @@ describe("scrolling capture", () => {
         {
           setup_level_start: () => null,
           setup_level: () => 10 ** (-24 / 20),
-          recording_microphones: () => [
-            { id: "built-in", name: "MacBook Pro Microphone", isDefault: true },
-            { id: "usb", name: "USB Microphone", isDefault: false },
-          ],
+          recording_microphones: () => ({
+            microphones: [
+              { id: "built-in", name: "MacBook Pro Microphone", isDefault: true },
+              { id: "usb", name: "USB Microphone", isDefault: false },
+            ],
+            note: null,
+          }),
         },
       );
       const options = await screen.findByTestId("overlay-record-setup");
@@ -2622,7 +2652,7 @@ describe("scrolling capture", () => {
       const at = { top: 300, bottom: 330 };
       fakeLayout(() => at);
       resizeTo(1000, 600);
-      await openOverlay(IN_RECORD, {}, KNOWN_CAMERAS, { recording_microphones: () => microphones });
+      await openOverlay(IN_RECORD, {}, KNOWN_CAMERAS, { recording_microphones: () => ({ microphones, note: null }) });
       const options = await screen.findByTestId("overlay-record-setup");
       fireEvent.click(within(options).getByRole("button", { name: "Microphone" }));
       const menu = screen.getByRole("menu", { name: "Microphone" });

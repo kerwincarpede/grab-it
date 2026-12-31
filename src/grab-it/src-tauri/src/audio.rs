@@ -774,18 +774,48 @@ pub fn microphones(ffmpeg: Option<&Path>) -> Result<Vec<MicrophoneInfo>, String>
 
 #[tauri::command(async)]
 #[specta::specta]
-pub fn recording_microphones(app: AppHandle) -> Vec<MicrophoneInfo> {
+pub fn recording_microphones(app: AppHandle) -> MicrophoneListing {
     let ffmpeg = crate::ffmpeg::ready(&app).map(|ready| ready.path);
-    microphones(ffmpeg.as_deref()).unwrap_or_else(|err| {
+    let listed = microphones(ffmpeg.as_deref());
+    if let Err(err) = &listed {
         eprintln!("Grab-it: could not list the microphones: {err}");
-        Vec::new()
-    })
+    }
+    listing(listed, cfg!(target_os = "linux"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+pub struct MicrophoneListing {
+    pub microphones: Vec<MicrophoneInfo>,
+    pub note: Option<String>,
+}
+
+fn listing(listed: Result<Vec<MicrophoneInfo>, String>, sound_server: bool) -> MicrophoneListing {
+    let (microphones, note) = match listed {
+        Ok(found) if found.is_empty() => (found, Some("No microphones found.")),
+        Ok(found) => (found, None),
+        Err(_) if sound_server => (
+            Vec::new(),
+            Some("No microphones found. Your sound server is not running."),
+        ),
+        Err(_) => (Vec::new(), Some("Your microphones could not be listed.")),
+    };
+    MicrophoneListing {
+        microphones,
+        note: note.map(str::to_owned),
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn pulse_failure(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("Cannot list sources:"))
+        .map(str::trim)
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_pulse_sources(text: &str) -> Vec<MicrophoneInfo> {
     text.lines()
-        .filter(|line| !line.trim_end().ends_with(':'))
+        .filter(|line| line.starts_with(['*', ' ']))
         .filter_map(|line| {
             let line = line.trim_end();
             let (is_default, rest) = match line.strip_prefix('*') {
@@ -867,7 +897,7 @@ mod platform {
 
     use super::{
         Input, MicrophoneInfo, PULSE_RATE, SharedSink, Sink, lock, parse_pulse_sources,
-        pulse_capture_args, pulse_source,
+        pulse_capture_args, pulse_failure, pulse_source,
     };
 
     const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -973,9 +1003,11 @@ mod platform {
             .stdin(Stdio::null())
             .output()
             .map_err(|err| format!("could not start {}: {err}", ffmpeg.display()))?;
-        Ok(parse_pulse_sources(&String::from_utf8_lossy(
-            &output.stdout,
-        )))
+        let text = String::from_utf8_lossy(&output.stdout);
+        match pulse_failure(&text) {
+            Some(err) => Err(err.to_owned()),
+            None => Ok(parse_pulse_sources(&text)),
+        }
     }
 }
 
@@ -1598,6 +1630,29 @@ mod tests {
             ]
         );
         assert_eq!(parse_pulse_sources(""), Vec::new());
+    }
+
+    #[test]
+    fn a_failure_to_list_is_never_a_microphone() {
+        let text = "Auto-detected sources for pulse:\nCannot list sources: Connection refused\n";
+        assert_eq!(parse_pulse_sources(text), Vec::new());
+        assert_eq!(pulse_failure(text), Some("Connection refused"));
+        assert_eq!(pulse_failure("* mic [Mic]"), None);
+
+        let failed = listing(Err("Connection refused".into()), true);
+        assert!(failed.microphones.is_empty());
+        assert_eq!(
+            failed.note.unwrap(),
+            "No microphones found. Your sound server is not running."
+        );
+        assert!(listing(Err("busy".into()), false).note.is_some());
+        assert!(listing(Ok(Vec::new()), true).note.is_some());
+        let mic = MicrophoneInfo {
+            id: "mic".into(),
+            name: "Mic".into(),
+            is_default: true,
+        };
+        assert_eq!(listing(Ok(vec![mic]), true).note, None);
     }
 
     #[test]

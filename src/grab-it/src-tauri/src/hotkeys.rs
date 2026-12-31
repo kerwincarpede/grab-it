@@ -33,6 +33,10 @@ pub struct Hotkeys {
     pub steps: String,
     #[serde(default)]
     pub scroll: String,
+    #[serde(default = "default_record_pause")]
+    pub record_pause: String,
+    #[serde(default = "default_record_stop")]
+    pub record_stop: String,
 }
 
 pub fn default_steps() -> String {
@@ -43,15 +47,37 @@ pub fn default_steps() -> String {
     }
 }
 
+pub fn default_record_pause() -> String {
+    if cfg!(target_os = "macos") {
+        "Ctrl+Cmd+P".into()
+    } else {
+        "Alt+Shift+P".into()
+    }
+}
+
+pub fn default_record_stop() -> String {
+    if cfg!(target_os = "macos") {
+        "Ctrl+Cmd+S".into()
+    } else {
+        "Alt+Shift+S".into()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyAction {
     Capture(Action),
     Library,
+    PauseRecording,
+    StopRecording,
 }
 
 pub fn run(app: &AppHandle, action: HotkeyAction) {
     match action {
         HotkeyAction::Capture(action) => actions::start_from_hotkey(app, action),
+        HotkeyAction::PauseRecording => crate::record::toggle_pause(app),
+        HotkeyAction::StopRecording => {
+            crate::record::stop(app);
+        }
         HotkeyAction::Library => {
             let app = app.clone();
             std::thread::spawn(move || {
@@ -76,6 +102,8 @@ impl Default for Hotkeys {
                 library: "Cmd+Shift+0".into(),
                 steps: default_steps(),
                 scroll: String::new(),
+                record_pause: default_record_pause(),
+                record_stop: default_record_stop(),
             }
         } else {
             Self {
@@ -88,6 +116,8 @@ impl Default for Hotkeys {
                 library: "Alt+Shift+PrintScreen".into(),
                 steps: default_steps(),
                 scroll: String::new(),
+                record_pause: default_record_pause(),
+                record_stop: default_record_stop(),
             }
         }
     }
@@ -179,6 +209,8 @@ impl Hotkeys {
             (&mut self.library, &defaults.library),
             (&mut self.steps, &defaults.steps),
             (&mut self.scroll, &defaults.scroll),
+            (&mut self.record_pause, &defaults.record_pause),
+            (&mut self.record_stop, &defaults.record_stop),
         ] {
             if is_erase_key(current) && free(default) {
                 current.clone_from(default);
@@ -187,8 +219,19 @@ impl Hotkeys {
         self
     }
 
-    pub fn entries(&self) -> [(HotkeyAction, &'static str, &str); 9] {
-        use HotkeyAction::{Capture, Library};
+    pub fn repeats(&self, accelerator: &str) -> bool {
+        let Ok(shortcut) = Shortcut::from_str(accelerator) else {
+            return false;
+        };
+        self.entries()
+            .iter()
+            .filter(|(_, _, other)| Shortcut::from_str(other).is_ok_and(|other| other == shortcut))
+            .count()
+            > 1
+    }
+
+    pub fn entries(&self) -> [(HotkeyAction, &'static str, &str); 11] {
+        use HotkeyAction::{Capture, Library, PauseRecording, StopRecording};
         [
             (
                 Capture(Action::AllInOne),
@@ -211,6 +254,12 @@ impl Hotkeys {
                 "Scrolling capture",
                 self.scroll.as_str(),
             ),
+            (
+                PauseRecording,
+                "Pause or resume recording",
+                self.record_pause.as_str(),
+            ),
+            (StopRecording, "Stop recording", self.record_stop.as_str()),
         ]
     }
 
@@ -225,6 +274,8 @@ impl Hotkeys {
             library: self.library.trim().to_owned(),
             steps: self.steps.trim().to_owned(),
             scroll: self.scroll.trim().to_owned(),
+            record_pause: self.record_pause.trim().to_owned(),
+            record_stop: self.record_stop.trim().to_owned(),
         };
         let mut seen: Vec<(Shortcut, &str)> = Vec::new();
         for (action, name, accelerator) in trimmed.entries() {
@@ -252,6 +303,7 @@ pub struct HotkeyState {
     problems: Mutex<Vec<String>>,
     paused: AtomicBool,
     escape: AtomicBool,
+    recording: AtomicBool,
 }
 
 impl HotkeyState {
@@ -268,7 +320,11 @@ pub type BindingLabels = BTreeMap<String, String>;
 
 impl HotkeyAction {
     pub fn may_be_empty(self) -> bool {
-        self == Self::Capture(Action::Scroll)
+        self == Self::Capture(Action::Scroll) || self.only_while_recording()
+    }
+
+    fn only_while_recording(self) -> bool {
+        matches!(self, Self::PauseRecording | Self::StopRecording)
     }
 
     fn binding_key(self) -> Option<&'static str> {
@@ -282,6 +338,8 @@ impl HotkeyAction {
             Self::Capture(Action::Steps) => Some("steps"),
             Self::Capture(Action::Scroll) => Some("scroll"),
             Self::Library => Some("library"),
+            Self::PauseRecording => Some("recordPause"),
+            Self::StopRecording => Some("recordStop"),
             Self::Capture(_) => None,
         }
     }
@@ -341,7 +399,10 @@ fn binding_labels(bindings: Vec<(HotkeyAction, String)>) -> BindingLabels {
 }
 
 fn publish_labels(app: &AppHandle, bindings: Vec<(HotkeyAction, String)>) {
-    let labels = binding_labels(bindings);
+    publish(app, binding_labels(bindings));
+}
+
+fn publish(app: &AppHandle, labels: BindingLabels) {
     if let Some(state) = app.try_state::<HotkeyState>() {
         *state.labels.lock().unwrap_or_else(|p| p.into_inner()) = labels.clone();
     }
@@ -352,6 +413,16 @@ fn publish_labels(app: &AppHandle, bindings: Vec<(HotkeyAction, String)>) {
 fn is_paused(app: &AppHandle) -> bool {
     app.try_state::<HotkeyState>()
         .is_some_and(|state| state.paused.load(Ordering::SeqCst))
+}
+
+fn let_go(
+    shortcuts: &GlobalShortcut<crate::rt::Rt>,
+    shortcut: Shortcut,
+) -> Result<(), tauri_plugin_global_shortcut::Error> {
+    shortcuts.unregister(shortcut)?;
+    #[cfg(target_os = "linux")]
+    shortcuts.unregister(shortcut)?;
+    Ok(())
 }
 
 pub fn pause(app: &AppHandle) {
@@ -368,6 +439,8 @@ pub fn pause(app: &AppHandle) {
     if let Err(err) = app.global_shortcut().unregister_all() {
         eprintln!("Grab-it: could not pause hotkeys: {err}");
     }
+    #[cfg(target_os = "linux")]
+    let _ = app.global_shortcut().unregister(escape());
     state.bound().clear();
     publish_labels(app, Vec::new());
     restore_escape(app);
@@ -384,7 +457,7 @@ fn shortcuts(app: &AppHandle) -> Option<tauri::State<'_, GlobalShortcut<crate::r
 fn on_main(app: &AppHandle, task: impl FnOnce(&AppHandle) + Send + 'static) {
     let handle = app.clone();
     if let Err(err) = app.run_on_main_thread(move || task(&handle)) {
-        eprintln!("Grab-it: could not change the Esc shortcut: {err}");
+        eprintln!("Grab-it: could not change the shortcuts: {err}");
     }
 }
 
@@ -420,7 +493,7 @@ pub fn release_escape(app: &AppHandle) {
         }
         if let Some(shortcuts) = shortcuts(app)
             && shortcuts.is_registered(escape())
-            && let Err(err) = shortcuts.unregister(escape())
+            && let Err(err) = let_go(&shortcuts, escape())
         {
             eprintln!("Grab-it: could not release Esc after the scrolling capture: {err}");
         }
@@ -452,6 +525,85 @@ fn register_escape(app: &AppHandle) {
     if let Err(err) = shortcuts.register(escape()) {
         eprintln!("Grab-it: could not register Esc to cancel the scrolling capture: {err}");
     }
+}
+
+pub fn hold_recording(app: &AppHandle) {
+    on_main(app, |app| {
+        let Some(state) = app.try_state::<HotkeyState>() else {
+            return;
+        };
+        state.recording.store(true, Ordering::SeqCst);
+        if !is_paused(app) {
+            register_recording(app, &state);
+        }
+    });
+}
+
+pub fn release_recording(app: &AppHandle) {
+    on_main(app, |app| {
+        let Some(state) = app.try_state::<HotkeyState>() else {
+            return;
+        };
+        if !state.recording.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let mut released = Vec::new();
+        state.bound().retain(|(shortcut, action)| {
+            if action.only_while_recording() {
+                released.push(*shortcut);
+            }
+            !action.only_while_recording()
+        });
+        let Some(shortcuts) = shortcuts(app) else {
+            return;
+        };
+        for shortcut in released {
+            if let Err(err) = let_go(&shortcuts, shortcut) {
+                eprintln!("Grab-it: could not release a recording hotkey: {err}");
+            }
+        }
+        let mut labels = effective_hotkeys(state);
+        labels.retain(|key, _| key != "recordPause" && key != "recordStop");
+        publish(app, labels);
+    });
+}
+
+fn register_recording(app: &AppHandle, state: &HotkeyState) {
+    #[cfg(target_os = "linux")]
+    if crate::portal::is_wayland() {
+        return;
+    }
+    let (Some(shortcuts), Some(settings)) = (shortcuts(app), app.try_state::<SettingsState>())
+    else {
+        return;
+    };
+    let hotkeys = lock(&settings).get().hotkeys.clone();
+    let mut held = Vec::new();
+    for (action, name, accelerator) in hotkeys.entries() {
+        if !action.only_while_recording() {
+            continue;
+        }
+        let Ok(shortcut) = Shortcut::from_str(accelerator) else {
+            continue;
+        };
+        if shortcuts.is_registered(shortcut) {
+            continue;
+        }
+        match shortcuts.register(shortcut) {
+            Ok(()) => {
+                state.bound().push((shortcut, action));
+                held.push((action, native_label(accelerator)));
+            }
+            Err(err) => eprintln!("Grab-it: {name} hotkey `{accelerator}`: {err}"),
+        }
+    }
+    let mut labels = state
+        .labels
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    labels.extend(binding_labels(held));
+    publish(app, labels);
 }
 
 pub fn resume(app: &AppHandle) {
@@ -526,6 +678,9 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     if let Err(err) = shortcuts.unregister_all() {
         eprintln!("Grab-it: could not clear hotkeys: {err}");
     }
+    let recording = app
+        .try_state::<HotkeyState>()
+        .is_some_and(|state| state.recording.load(Ordering::SeqCst));
     let mut problems = Vec::new();
     let mut bound = Vec::new();
     let mut labels = Vec::new();
@@ -536,18 +691,27 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
         let shortcut = match Shortcut::from_str(accelerator) {
             Ok(shortcut) => shortcut,
             Err(err) => {
-                problems.push(format!("{name} hotkey `{accelerator}` is not valid: {err}"));
+                eprintln!("Grab-it: {name} hotkey `{accelerator}`: {err}");
+                problems.push(format!("{name} hotkey `{accelerator}` is not valid."));
                 continue;
             }
         };
         match shortcuts.register(shortcut) {
+            Ok(()) if action.only_while_recording() && !recording => {
+                if let Err(err) = let_go(shortcuts, shortcut) {
+                    eprintln!("Grab-it: could not release {name}: {err}");
+                }
+            }
             Ok(()) => {
                 bound.push((shortcut, action));
                 labels.push((action, native_label(accelerator)));
             }
-            Err(err) => problems.push(format!(
-                "{name} hotkey `{accelerator}` could not be registered: {err}"
-            )),
+            Err(err) => {
+                eprintln!("Grab-it: {name} hotkey `{accelerator}`: {err}");
+                problems.push(format!(
+                    "{name} hotkey {accelerator} is already used by another app."
+                ));
+            }
         }
     }
     if let Some(state) = app.try_state::<HotkeyState>() {
@@ -562,10 +726,8 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
 fn with_advice(problems: &[String]) -> Vec<String> {
     let mut shown = problems.to_vec();
     if !shown.is_empty() {
-        shown.push(
-            "Another app may hold the keys. Close it and press Save hotkeys to try again, or pick other keys."
-                .into(),
-        );
+        shown
+            .push("Close that app and press Save hotkeys to try again, or pick other keys.".into());
     }
     shown
 }
@@ -734,6 +896,36 @@ mod tests {
             ..saved.clone()
         };
         assert_eq!(next.refuse_new_typing_keys(&saved), Ok(()));
+    }
+
+    #[test]
+    fn recording_hotkeys_may_stay_empty_and_are_marked_as_only_while_recording() {
+        let none = Hotkeys {
+            record_pause: " ".into(),
+            record_stop: String::new(),
+            ..Hotkeys::default()
+        };
+        let validated = none.validated().unwrap();
+        assert_eq!(validated.record_pause, "");
+        let held: Vec<_> = none
+            .entries()
+            .into_iter()
+            .filter(|(action, _, _)| action.only_while_recording())
+            .map(|(action, _, _)| action.binding_key().unwrap())
+            .collect();
+        assert_eq!(held, ["recordPause", "recordStop"]);
+    }
+
+    #[test]
+    fn a_hotkey_used_twice_is_noticed_however_it_is_written() {
+        let hotkeys = Hotkeys {
+            region: "shift+ctrl+r".into(),
+            screen: "Ctrl+Shift+R".into(),
+            ..Hotkeys::default()
+        };
+        assert!(hotkeys.repeats("Ctrl+Shift+R"));
+        assert!(!hotkeys.repeats(&hotkeys.window));
+        assert!(!hotkeys.repeats(""));
     }
 
     #[test]

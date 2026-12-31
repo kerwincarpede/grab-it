@@ -1052,6 +1052,16 @@
   text-transform: uppercase;
 }
 
+.overlay-chip-note {
+  flex-shrink: 0;
+  max-width: 240px;
+  padding: 4px 10px 6px 32px;
+  color: #8d919a;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
 .overlay-record-note {
   padding: 0 6px;
   color: #8d919a;
