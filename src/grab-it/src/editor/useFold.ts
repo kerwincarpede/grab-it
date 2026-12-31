@@ -1,14 +1,14 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FOLDS, nextFold } from "./barLayout";
 
+const watchWidth = (changed: () => void) => {
+  window.addEventListener("resize", changed);
+  return () => window.removeEventListener("resize", changed);
+};
+const windowWidth = () => window.innerWidth;
+
 export function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth);
-  useLayoutEffect(() => {
-    const measure = () => setWidth(window.innerWidth);
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-  return width;
+  return useSyncExternalStore(watchWidth, windowWidth);
 }
 
 export function useFold(key: string) {

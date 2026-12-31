@@ -39,6 +39,8 @@ vi.mock("react-konva", async () => {
       name,
       text,
       enabledAnchors,
+      padding,
+      shouldOverdrawWholeArea,
       draggable,
       visible,
       onMouseDown,
@@ -66,6 +68,8 @@ vi.mock("react-konva", async () => {
       name?: string;
       text?: string;
       enabledAnchors?: string[];
+      padding?: number;
+      shouldOverdrawWholeArea?: boolean;
       draggable?: boolean;
       visible?: boolean;
       onMouseDown?: (event: unknown) => void;
@@ -96,6 +100,8 @@ vi.mock("react-konva", async () => {
           "data-name": name,
           "data-text": text,
           "data-anchors": enabledAnchors?.join(" "),
+          "data-padding": padding,
+          "data-overdraw": shouldOverdrawWholeArea ? "true" : undefined,
           "data-draggable": draggable === undefined ? undefined : String(draggable),
           "data-visible": visible === undefined ? undefined : String(visible),
           "data-x": x,
@@ -154,6 +160,9 @@ vi.mock("react-konva", async () => {
       ref,
       () => ({
         findOne: () => undefined,
+        getChildren: () => [],
+        on: () => undefined,
+        off: () => undefined,
         toCanvas: (area: { x: number; y: number; width: number; height: number; pixelRatio: number }) => {
           layerRenders.areas.push(area);
           return document.createElement("canvas");
@@ -219,7 +228,9 @@ vi.mock("react-konva", async () => {
         };
       }
       if (!(element instanceof Element) || !element.closest('[data-id], [data-name~="annotation"]')) return stage;
+      const id = element.closest("[data-id]")?.getAttribute("data-id") ?? "";
       return {
+        id: () => id,
         getStage: () => stage,
         getParent: () => null,
         getClassName: () => "Shape",
@@ -951,6 +962,23 @@ describe("EditorWindow", () => {
       await waitFor(() => expect(node()).toHaveAttribute("data-x", "118"));
     });
 
+    it("keeps its hot spot on the canvas, however far it is dragged or nudged", async () => {
+      const saved = mockEditor(null, [], { pointer, stored: { showPointer: true } });
+      await ready();
+      await waitFor(() => expect(node()).not.toBeNull());
+      fireEvent.click(toolButton("Select"));
+      fireEvent.mouseDown(node() as Element);
+      Object.assign(pointerAt, { x: 900, y: -140 });
+      fireEvent(node() as Element, new MouseEvent("drag", { bubbles: true }));
+      expect(placed.at).toEqual({ x: 398, y: -3 });
+      fireEvent(node() as Element, new MouseEvent("dragend", { bubbles: true }));
+      expect(placed.at).toEqual({ x: 398, y: -3 });
+      await waitFor(() => expect(last(saved)?.pointer).toEqual({ shown: true, x: 400, y: 0, scale: 1 }));
+      fireEvent.keyDown(window, { key: "ArrowUp" });
+      fireEvent.keyDown(window, { key: "ArrowLeft" });
+      await waitFor(() => expect(last(saved)?.pointer).toMatchObject({ x: 399, y: 0 }));
+    });
+
     it("swaps for a built-in look that points at the same place, and back", async () => {
       const saved = mockEditor(null, [], { pointer, scaleFactor: 2 });
       await ready();
@@ -1628,7 +1656,7 @@ describe("EditorWindow", () => {
     await ready();
     fireEvent.click(barButton("Rotate right"));
     fireEvent.click(barButton("Flip horizontal"));
-    fireEvent.mouseDown(shapeNode("a1"));
+    select("a1");
     dragHandle("bend", [55, 15]);
     const savedArrow = () => last(saved)?.shapes.find((shape) => shape.id === "a1");
     await waitFor(() => expect(savedArrow()).toHaveProperty("control", [55, -15]));
@@ -2106,6 +2134,70 @@ describe("EditorWindow", () => {
     fireEvent.click(barButton("Send backward"));
     await waitFor(() => expect(last(saved)?.shapes.map((shape) => shape.id)).toEqual(["a1", "t1", "s1", "s2"]));
     expect(last(saved)?.rotation).toBeUndefined();
+  });
+
+  it("brings a shape to the front and sends it to the back with Shift, from the keys or the buttons", async () => {
+    const saved = mockEditor();
+    await ready();
+    const order = () => last(saved)?.shapes.map((shape) => shape.id);
+    select("a1");
+    fireEvent.keyDown(window, { key: "}", code: "BracketRight", ctrlKey: true, altKey: true, shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["t1", "s1", "s2", "a1"]));
+    fireEvent.keyDown(window, { key: "{", code: "BracketLeft", ctrlKey: true, altKey: true, shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["a1", "t1", "s1", "s2"]));
+    fireEvent.click(barButton("Bring forward"), { shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["t1", "s1", "s2", "a1"]));
+    fireEvent.click(barButton("Undo"));
+    await waitFor(() => expect(order()).toEqual(["a1", "t1", "s1", "s2"]));
+    select("a1");
+    fireEvent.click(barButton("Bring forward"));
+    fireEvent.click(barButton("Send backward"), { shiftKey: true });
+    await waitFor(() => expect(order()).toEqual(["a1", "t1", "s1", "s2"]));
+  });
+
+  it("shows the selected shape's colour in the bar, ringing the custom swatch for one of its own", async () => {
+    const shape = (id: string, color: string, x: number): Shape => ({ id, type: "rect", color, strokeWidth: 4, x, y: 20, width: 80, height: 80 });
+    mockEditor({ version: 1, shapes: [shape("green", "#30a46c", 10), shape("own", "#12A594", 200)], crop: null });
+    await ready();
+    const custom = screen.getByLabelText("Custom colour");
+    expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "true");
+    expect(custom).not.toHaveClass("active");
+    select("green");
+    expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
+    expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.mouseUp(stage());
+    select("own");
+    expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "false");
+    expect(custom).toHaveClass("active");
+    expect(custom).toHaveValue("#12a594");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(barButton("Colour #e5484d")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("draws from just inside another shape's edge, and picks that shape on a plain click", async () => {
+    const saved = mockEditor();
+    await ready();
+    const press = (id: string, to: [number, number], keys = {}) => {
+      Object.assign(pointerAt, { x: 50, y: 40 });
+      fireEvent.mouseDown(shapeNode(id), keys);
+      Object.assign(pointerAt, { x: to[0], y: to[1] });
+      fireEvent.mouseMove(stage(), keys);
+      fireEvent.mouseUp(stage(), keys);
+    };
+    fireEvent.click(toolButton("Rectangle"));
+    press("a1", [150, 120]);
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "rect", x: 50, y: 40, width: 100, height: 80 }));
+    expect(last(saved)?.shapes[0]).toEqual(sidecar.shapes[0]);
+
+    press("a1", [51, 41]);
+    expect(lineHandle("bend")).not.toBeNull();
+    expect(document.querySelectorAll('[data-name="picked-outline"]')).toHaveLength(0);
+    fireEvent.click(toolButton("Callout"));
+    select("s1");
+    fireEvent.click(toolButton("Arrow"));
+    press("a1", [50, 40]);
+    await pass(AUTOSAVE_DELAY_MS + 100);
+    expect(last(saved)?.shapes).toHaveLength(5);
   });
 
   it("leaves the arrow keys alone when nothing is selected", async () => {
@@ -2786,6 +2878,16 @@ describe("EditorWindow", () => {
     fireEvent.click(wheel.getByRole("menuitemradio", { name: "Spotlight" }));
     expect(screen.queryByRole("menu", { name: "Tools" })).not.toBeInTheDocument();
     expect(toolButton("Spotlight")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("names the tool under the pointer in the middle of the wheel", async () => {
+    mockEditor();
+    await ready();
+    fireEvent.contextMenu(stage());
+    const name = () => document.querySelector(".wheel-name")?.textContent;
+    expect(name()).toBe("ArrowA");
+    fireEvent.mouseEnter(screen.getByRole("menuitemradio", { name: "Blur" }));
+    expect(name()).toBe("BlurB");
   });
 
   it("closes the tool wheel on Escape or a click away", async () => {

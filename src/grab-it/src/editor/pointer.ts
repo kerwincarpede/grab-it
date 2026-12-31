@@ -1,6 +1,6 @@
 import type { CapturedPointer } from "./api";
 import { pointerThroughCuts } from "./cut";
-import type { Annotations, PointerEdit, PointerLook } from "./model";
+import type { Annotations, PointerEdit, PointerLook, Rect } from "./model";
 
 export const POINTER_ID = "captured-pointer";
 
@@ -119,6 +119,14 @@ export function transformPointer(
     x: Math.round(node.x + sprite.hotX * scale),
     y: Math.round(node.y + sprite.hotY * scale),
     scale,
+  };
+}
+
+export function pointerInside(pointer: PointerEdit, area: Rect): PointerEdit {
+  return {
+    ...pointer,
+    x: Math.min(area.x + area.width, Math.max(area.x, pointer.x)),
+    y: Math.min(area.y + area.height, Math.max(area.y, pointer.y)),
   };
 }
 

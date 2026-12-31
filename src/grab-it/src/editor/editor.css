@@ -96,12 +96,29 @@
   background: var(--ed-accent-hover);
 }
 
+.editor button[data-on="true"] {
+  position: relative;
+}
+
 .editor button[data-on="true"]::after {
   content: "";
+  position: absolute;
+  top: 5px;
+  left: 23px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ed-accent);
+  box-shadow: 0 0 0 2px var(--ed-surface);
+}
+
+.editor .icon-button[data-on="true"]::after {
+  left: 21px;
+}
+
+.editor .more-panel .icon-button[data-on="true"]::after {
+  position: static;
+  box-shadow: none;
 }
 
 .editor-topbar {
@@ -163,6 +180,11 @@
 .annotate-bar .bar-group {
   flex: none;
   white-space: nowrap;
+}
+
+.annotate-bar .backdrop-panel,
+.annotate-bar .resize-note {
+  white-space: normal;
 }
 
 .fold-anchor,
@@ -308,7 +330,8 @@
   transform: scale(1.12);
 }
 
-.editor .swatch[aria-pressed="true"] {
+.editor .swatch[aria-pressed="true"],
+.editor .swatch.custom.active {
   box-shadow:
     0 0 0 2px var(--ed-surface),
     0 0 0 4px var(--ed-accent);
@@ -794,6 +817,28 @@
 .editor .tool-wheel button[aria-checked="true"]:hover:not(:disabled) {
   background: var(--ed-accent);
   color: #ffffff;
+}
+
+.wheel-name {
+  position: absolute;
+  left: -56px;
+  top: -20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 112px;
+  height: 40px;
+  color: var(--ed-text);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.wheel-name kbd {
+  color: var(--ed-muted);
+  font: inherit;
+  font-size: 11px;
 }
 
 .editor-canvas .text-draft {

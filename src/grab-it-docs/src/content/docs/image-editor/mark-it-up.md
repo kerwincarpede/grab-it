@@ -42,7 +42,7 @@ Tap a tool's key and that tool stays picked. **Hold** the key instead, draw, and
 
 ### The tool wheel
 
-**Right-click** anywhere on the screenshot and a wheel of every tool opens around the pointer. Click one to pick it; click anywhere else, or press `Esc`, to close it.
+**Right-click** anywhere on the screenshot and a wheel of every tool opens around the pointer. The middle names the tool you point at, with its key. Click one to pick it; click anywhere else, or press `Esc`, to close it.
 
 ### Draw without switching
 
@@ -54,7 +54,7 @@ Whatever tool you're using:
 
 ### Edit what you've drawn
 
-Something you've just drawn stays selected, with handles, so you can adjust it straight away. With any drawing tool, a drag that starts on an existing shape moves it instead of drawing a new one. See [Select](/grab-it/image-editor/select/) for everything you can do with a selected shape.
+Something you've just drawn stays selected, with handles, so you can adjust it straight away. With any drawing tool, a drag that starts on the selected shape moves it instead of drawing a new one. See [Select](/grab-it/image-editor/select/) for everything you can do with a selected shape.
 
 ## Every key
 
@@ -80,6 +80,7 @@ Something you've just drawn stays selected, with handles, so you can adjust it s
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel or the wheel |
 | `Ctrl/⌘ + D` | Duplicate what's selected |
 | `Ctrl/⌘ + Alt + ]` and `Ctrl/⌘ + Alt + [` | Bring what's selected forward, or send it backward |
+| `Ctrl/⌘ + Alt + Shift + ]` and `Ctrl/⌘ + Alt + Shift + [` | Bring what's selected to the front, or send it to the back |
 | `Ctrl/⌘ + V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Ctrl/⌘ + Z` | Undo |
 | `Ctrl/⌘ + Shift + Z` or `Ctrl/⌘ + Y` | Redo |

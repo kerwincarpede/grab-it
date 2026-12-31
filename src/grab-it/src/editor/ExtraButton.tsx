@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 interface ExtraButtonProps {
   label: string;
   title?: string;
   icon: ReactNode;
-  onClick: () => void;
+  onClick: (event: MouseEvent) => void;
   disabled?: boolean;
   pressed?: boolean;
   open?: boolean;

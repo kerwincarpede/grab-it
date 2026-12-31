@@ -17,7 +17,7 @@ New captures start with the pointer hidden. Turn on **Show the pointer in new ca
 
 With [Select](/grab-it/image-editor/select/), click the pointer to select it:
 
-- Drag it to move it.
+- Drag it to move it, or nudge it with the arrow keys. The point it clicks with always stays on the canvas.
 - Drag a corner to make it bigger or smaller. It keeps its proportions.
 - Press `Delete` to hide it. Click **Pointer** to bring it back.
 

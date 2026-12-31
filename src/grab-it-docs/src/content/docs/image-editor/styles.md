@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-The left of the top bar shows the style for the tool you're using. In a narrow window, the colours fold into one button, and so do longer options. Change it with nothing selected and it applies to what you draw next; change it with a shape selected and that shape changes too. Editing an existing [highlight](/grab-it/image-editor/highlighter/) with **Select** changes only that highlight, leaving your highlighter defaults alone.
+The left of the top bar shows the style for the tool you're using. In a narrow window, the colours fold into one button, and so do longer options. Change it with nothing selected and it applies to what you draw next; change it with a shape selected and that shape changes too. The bar shows the selected shape's own colour and size. Editing an existing [highlight](/grab-it/image-editor/highlighter/) with **Select** changes only that highlight, leaving your highlighter defaults alone.
 
 ## Colour
 

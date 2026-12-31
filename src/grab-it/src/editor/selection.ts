@@ -92,6 +92,11 @@ export function shapesIn(shapes: Shape[], area: Rect, rotation: Rotation = 0): s
   return shapes.filter((shape) => touches(shape, area, rotation)).map((shape) => shape.id);
 }
 
+export function isOutline(shape: Shape): boolean {
+  if (shape.type === "rect" || shape.type === "ellipse") return !shape.fill;
+  return "points" in shape || shape.type === "spotlight";
+}
+
 export type InsideShape = BoxShape | SpotlightShape;
 
 export function insides(shapes: Shape[], picked: string | null): InsideShape[] {
@@ -156,6 +161,12 @@ export function reorderShapes(doc: Annotations, ids: readonly string[], directio
     const neighbour = now.shapes[now.shapes.findIndex((shape) => shape.id === id) + direction];
     return neighbour && !picked.has(neighbour.id) ? reorderShape(now, id, direction) : now;
   }, doc);
+}
+
+export function moveToEnd(doc: Annotations, ids: readonly string[], direction: 1 | -1): Annotations {
+  let now = doc;
+  for (let next = reorderShapes(now, ids, direction); next !== now; next = reorderShapes(now, ids, direction)) now = next;
+  return now;
 }
 
 export function sharedType(shapes: Shape[]): Shape["type"] | null {

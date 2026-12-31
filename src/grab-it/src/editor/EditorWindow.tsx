@@ -168,6 +168,7 @@ import {
   builtInImage,
   changePointerLook,
   movePointer,
+  pointerInside,
   POINTER_ID,
   POINTER_LOOKS,
   pointerBox,
@@ -264,16 +265,19 @@ import {
   dragShapes,
   duplicateShapes,
   insides,
+  isOutline,
+  moveToEnd,
   nodeOrigin,
   nudgeShapes,
   reorderShapes,
   restyleShapes,
   outlineBox,
+  shapeBox,
   shapesIn,
   sharedType,
   toggled,
 } from "./selection";
-import { fitView, hitBandAt, panBy, wheelGesture, wheelZoom, zoomAt, ZOOM_STEP, type WheelGesture } from "./view";
+import { fitView, handleGap, hitBandAt, panBy, wheelGesture, wheelZoom, zoomAt, ZOOM_STEP, type WheelGesture } from "./view";
 import ArrowStylePicker from "./ArrowStylePicker";
 import { arrowStyle, bendElbow, elbowMidpoint, isElbow, type ArrowStyle } from "./arrowStyles";
 
@@ -317,6 +321,16 @@ interface TextDraft {
 }
 
 const CALLOUT_CLICK_PX = 4;
+
+const DRAGGED_OUT = new Set<Tool>(["arrow", "line", "rect", "ellipse", "freehand", "highlighter", "blur", "magnify", "spotlight", "callout"]);
+
+const TYPING_HINT = "Enter finishes, Shift+Enter adds a line";
+
+interface EdgePress {
+  id: string;
+  at: Point | null;
+  before: string[] | null;
+}
 
 const FOLLOWED = new Set<Shape["type"]>(["magnify", "callout", "spotlight"]);
 
@@ -469,6 +483,7 @@ const STEP_MODIFIER = IS_MAC ? "⌥ " : "Alt+";
 const keys = (accelerator: string) => shortcutLabel(accelerator.replace("Mod", IS_MAC ? "Cmd" : "Ctrl"), IS_MAC);
 const REDO_KEYS = keys(IS_MAC ? "Shift+Mod+Z" : "Mod+Shift+Z");
 const ORDER_KEYS = IS_MAC ? "Alt+Mod" : "Mod+Alt";
+const ALL_ORDER_KEYS = IS_MAC ? "Alt+Shift+Mod" : "Mod+Alt+Shift";
 
 function hitTarget(target: Konva.Node): { annotation: Konva.Node | null; handle: boolean; crop: Konva.Node | null } {
   for (let node: Konva.Node | null = target; node; node = node.getParent()) {
@@ -646,6 +661,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const widthScroll = useRef(0);
   const gesture = useRef<WheelGesture | null>(null);
   const nudgeRun = useRef<number | null>(null);
+  const edgePress = useRef<EdgePress | null>(null);
 
   const restoreChoices = useCallback((choices: EditorChoices) => {
     setTool(choices.tool);
@@ -1005,7 +1021,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const hit = hitTarget(event.target);
     if (hit.handle) return;
     const drawWith = override ?? tool;
-    if (override) {
+    const pressed = hit.annotation && !override && DRAGGED_OUT.has(tool) ? doc.shapes.find((shape) => shape.id === hit.annotation?.id()) : undefined;
+    const onEdge = pressed !== undefined && isOutline(pressed) && !pickedIds.includes(pressed.id);
+    edgePress.current = onEdge
+      ? { id: pressed.id, at: stageRef.current?.getPointerPosition() ?? null, before: event.evt.shiftKey ? pickedIds : null }
+      : null;
+    if (override || onEdge) {
       if (hit.annotation) suppressDrag(hit.annotation);
       else if (hit.crop) suppressDrag(hit.crop);
       else if (panning) suppressDrag(event.target.getStage() ?? event.target);
@@ -1076,6 +1097,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     if (suppressedDrag.current) {
       suppressedDrag.current.node.draggable(suppressedDrag.current.draggable);
       suppressedDrag.current = null;
+    }
+    const press = edgePress.current;
+    edgePress.current = null;
+    if (press?.at) {
+      const now = stageRef.current?.getPointerPosition() ?? press.at;
+      if (Math.hypot(now.x - press.at.x, now.y - press.at.y) < CALLOUT_CLICK_PX) {
+        setDraft(null);
+        setCalloutDrag(null);
+        setPicked(press.before ? toggled(press.before, press.id) : [press.id]);
+        return;
+      }
     }
     if (soloOnRelease.current) {
       setSelectedId(soloOnRelease.current);
@@ -1304,6 +1336,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       : optionsFor === "highlighter"
         ? (highlighterColor ?? HIGHLIGHTER_COLOR)
         : style.color;
+  const shownColor = ((lead && "color" in lead ? lead.color : undefined) ?? barColor).toLowerCase();
 
   const changeStyle = useCallback(
     (next: Partial<Pick<Style, "color" | "fill" | "background" | "textStyle" | "blurMode" | "zoom" | "lens" | "lensLine">>, put = commit) => {
@@ -1373,7 +1406,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   };
 
   const saveFavorite = () => {
-    const color = barColor.toLowerCase();
+    const color = shownColor;
     changeFavorites((colors) => (canSaveFavorite(colors, color) ? [...colors, color] : colors));
   };
 
@@ -1474,8 +1507,20 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const commitPointerNode = (node: Konva.Node) => {
     const transform = { x: node.x(), y: node.y(), scaleX: node.scaleX(), scaleY: node.scaleY() };
     node.scale({ x: 1, y: 1 });
-    if (!sprite || !capturePointer) return;
-    commit(withPointer(doc, capturePointer, transformPointer(sprite, capturePointer, transform)));
+    if (!sprite || !capturePointer || !canvas) return;
+    const placedPointer = pointerInside(transformPointer(sprite, capturePointer, transform), canvas);
+    const { x, y } = pointerBox(sprite, placedPointer);
+    node.position({ x, y });
+    commit(withPointer(doc, capturePointer, placedPointer));
+  };
+
+  const holdPointerNode = (node: Konva.Node) => {
+    if (!sprite || !capturePointer || !canvas) return;
+    const { hotX, hotY } = sprite;
+    const { scale } = capturePointer;
+    const held = pointerInside({ ...capturePointer, x: node.x() + hotX * scale, y: node.y() + hotY * scale }, canvas);
+    const { x, y } = pointerBox(sprite, held);
+    node.position({ x, y });
   };
 
   const duplicateSelected = useCallback(() => {
@@ -1488,11 +1533,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const forward = useMemo(() => reorderShapes(doc, pickedIds, 1), [doc, pickedIds]);
   const backward = useMemo(() => reorderShapes(doc, pickedIds, -1), [doc, pickedIds]);
   const reorderSelected = useCallback(
-    (direction: 1 | -1) => {
-      const next = direction === 1 ? forward : backward;
+    (direction: 1 | -1, all = false) => {
+      const next = all ? moveToEnd(doc, pickedIds, direction) : direction === 1 ? forward : backward;
       if (next !== doc) commit(next);
     },
-    [forward, backward, doc, commit],
+    [forward, backward, doc, pickedIds, commit],
   );
 
   const selectAll = useCallback(() => {
@@ -1531,7 +1576,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       const move = toCaptureDelta(by, orientation);
       const next =
         selectedId === POINTER_ID
-          ? capturePointer && withPointer(doc, capturePointer, movePointer(capturePointer, move.x, move.y))
+          ? capturePointer && canvas && withPointer(doc, capturePointer, pointerInside(movePointer(capturePointer, move.x, move.y), canvas))
           : nudgeShapes(doc, pickedIds, move);
       if (!next || next === doc) return;
       if (nudgeRun.current === null) settle();
@@ -1539,7 +1584,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
       previewDoc(next);
     },
-    [pickedIds, selectedId, capturePointer, doc, settle, endNudges, previewDoc, orientation],
+    [pickedIds, selectedId, capturePointer, canvas, doc, settle, endNudges, previewDoc, orientation],
   );
 
   const reorient = useCallback(
@@ -1925,9 +1970,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       } else if (mod && !event.altKey && !event.shiftKey && key === "v") {
         event.preventDefault();
         void pasteImage();
-      } else if (mod && event.altKey && (event.code === "BracketLeft" || event.code === "BracketRight" || event.key === "[" || event.key === "]")) {
+      } else if (mod && event.altKey && (event.code === "BracketLeft" || event.code === "BracketRight" || "[]{}".includes(event.key))) {
         event.preventDefault();
-        reorderSelected(event.code === "BracketRight" || event.key === "]" ? 1 : -1);
+        reorderSelected(event.code === "BracketRight" || event.key === "]" || event.key === "}" ? 1 : -1, event.shiftKey);
       } else if (mod && !event.altKey && (event.key === "[" || event.key === "]" || event.code === "BracketLeft" || event.code === "BracketRight")) {
         event.preventDefault();
         if (image) rotateBy(event.key === "[" || event.code === "BracketLeft" ? -1 : 1);
@@ -2060,6 +2105,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     : pickedIds.length > 1
       ? pickedShapes.map(drag)
       : [];
+  const selectedBox = pointerSelected && sprite && capturePointer ? pointerBox(sprite, capturePointer) : selected ? shapeBox(selected, rotation) : null;
+  const handlePadding = selectedBox ? handleGap(selectedBox, currentView.scale) : 0;
   const tailShown = tailBase && tailing?.id === tailBase.id ? tailing : tailBase;
   const calloutPreview = (() => {
     const shownCorner = calloutDrag?.end ?? (textDraft?.tail ? textDraft.at : null);
@@ -2133,17 +2180,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       <div className="bar-group" role="group" aria-label="Order">
         <ExtraButton
           label="Bring forward"
-          title={`Bring forward (${keys(`${ORDER_KEYS}+]`)})`}
+          title={`Bring forward (${keys(`${ORDER_KEYS}+]`)})\nBring to front: Shift+click (${keys(`${ALL_ORDER_KEYS}+]`)})`}
           icon={<BringForwardIcon />}
           disabled={forward === doc}
-          onClick={() => reorderSelected(1)}
+          onClick={(event) => reorderSelected(1, event.shiftKey)}
         />
         <ExtraButton
           label="Send backward"
-          title={`Send backward (${keys(`${ORDER_KEYS}+[`)})`}
+          title={`Send backward (${keys(`${ORDER_KEYS}+[`)})\nSend to back: Shift+click (${keys(`${ALL_ORDER_KEYS}+[`)})`}
           icon={<SendBackwardIcon />}
           disabled={backward === doc}
-          onClick={() => reorderSelected(-1)}
+          onClick={(event) => reorderSelected(-1, event.shiftKey)}
         />
       </div>
       <div className="bar-group" role="group" aria-label="Captured pointer">
@@ -2202,11 +2249,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     </>
   );
 
+  const customActive = !COLORS.includes(shownColor) && !favorites?.includes(shownColor);
   const widthControl = width && (
     <WidthControl
       kind={width}
       value={shownWidth}
-      color={(lead && "color" in lead ? lead.color : undefined) ?? barColor}
+      color={shownColor}
       onChange={changeWidth}
     />
   );
@@ -2225,7 +2273,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                 label="Colours"
                 shown={
                   <>
-                    <span className="swatch-shown" style={{ background: barColor }} />
+                    <span className="swatch-shown" style={{ background: shownColor }} />
                     <ChevronDownIcon />
                   </>
                 }
@@ -2238,7 +2286,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       className="swatch"
                       style={{ background: color }}
                       aria-label={`Colour ${color}`}
-                      aria-pressed={barColor.toLowerCase() === color}
+                      aria-pressed={shownColor === color}
                       onClick={() => changeStyle({ color })}
                     />
                   ))}
@@ -2250,7 +2298,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       style={{ background: color }}
                       aria-label={`Favourite colour ${color}`}
                       title={`${color} (right-click to remove)`}
-                      aria-pressed={barColor.toLowerCase() === color}
+                      aria-pressed={shownColor === color}
                       onClick={() => changeStyle({ color })}
                       onContextMenu={(event) => {
                         event.preventDefault();
@@ -2267,17 +2315,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                         ? `Up to ${MAX_FAVORITE_COLORS} favourites: right-click one to remove it`
                         : "Save this colour as a favourite"
                     }
-                    disabled={!favorites || !canSaveFavorite(favorites, barColor)}
+                    disabled={!favorites || !canSaveFavorite(favorites, shownColor)}
                     onClick={saveFavorite}
                   >
                     +
                   </button>
                   <input
-                    className="swatch custom"
+                    className={`swatch custom${customActive ? " active" : ""}`}
                     aria-label="Custom colour"
-                    title="Custom colour"
+                    title={customActive ? `Custom colour ${shownColor}` : "Custom colour"}
                     type="color"
-                    value={barColor.toLowerCase()}
+                    value={shownColor}
                     onChange={(event) => changeStyle({ color: event.target.value }, preview)}
                     onClick={settle}
                     onBlur={settle}
@@ -2692,6 +2740,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       listening={editable}
                       onMouseDown={() => setSelectedId(POINTER_ID)}
                       onTap={() => setSelectedId(POINTER_ID)}
+                      onDragMove={(event: Konva.KonvaEventObject<DragEvent>) => holdPointerNode(event.target)}
                       onDragEnd={(event: Konva.KonvaEventObject<DragEvent>) => {
                         event.cancelBubble = true;
                         commitPointerNode(event.target);
@@ -2822,6 +2871,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   rotationSnapTolerance={7.5}
                   shiftBehavior={selected?.type === "stamp" ? "none" : selected?.type === "image" ? "inverted" : "default"}
                   ignoreStroke
+                  padding={handlePadding}
                   flipEnabled={selected?.type !== "magnify" && selected?.type !== "callout" && selected?.type !== "image" && selected?.type !== "stamp" && !pointerSelected}
                   keepRatio={pointerSelected || keepsRatio(selected)}
                   enabledAnchors={pointerSelected ? CORNER_ANCHORS : anchorsFor(selected)}
@@ -2951,7 +3001,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
           </span>
         )}
         <span className="status-message" role="status" title={notice?.detail}>
-          {annotations.closeHeld ? "Could not save your edits. Close again to discard them." : message ?? statusText(annotations.status)}
+          {annotations.closeHeld ? "Could not save your edits. Close again to discard them." : message ?? (draftLook && draftLook.kind !== "keycap" ? TYPING_HINT : statusText(annotations.status))}
         </span>
         <div className="status-zoom" role="group" aria-label="Zoom controls">
           <button type="button" className="icon-button" onClick={() => zoomBy(1 / ZOOM_STEP)} aria-label="Zoom out" title={`Zoom out (${keys("Mod+-")})`}>

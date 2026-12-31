@@ -8,7 +8,7 @@ sidebar:
 **Key: `T`**
 
 1. Click where the text should start. A text box opens there.
-2. Type. The box shows the text in its own size, colour and style. `Shift + Enter` starts a new line.
+2. Type. The box shows the text in its own size, colour and style. `Shift + Enter` starts a new line; the status bar reminds you while you type.
 3. Press `Enter`, or click somewhere else, to place it. `Esc` cancels.
 
 To change text later, **double-click** it. Clearing all of it deletes it.
