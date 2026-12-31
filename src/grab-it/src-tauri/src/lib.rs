@@ -24,7 +24,6 @@ mod frame_overlays;
 mod frames;
 #[cfg(target_os = "windows")]
 mod freeze;
-mod gif_export;
 mod gif_writer;
 mod guide_export;
 mod hotkeys;

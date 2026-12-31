@@ -1,14 +1,19 @@
 use std::{
-    io::{self, Read},
+    fs::File,
+    io::{self, BufWriter, Read},
+    path::Path,
     process::ChildStdout,
     sync::mpsc::{Receiver, SyncSender, channel, sync_channel},
     thread,
+    time::Duration,
 };
 
+use image::RgbaImage;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::{
-    ffmpeg::{FfmpegResult, Video},
+    ffmpeg::Video,
+    gif_writer::GifWriter,
     pixel_format::{ColorOrder, FrameConverter, PixelFormat},
 };
 
@@ -61,68 +66,122 @@ pub fn read_frames(
     })
 }
 
-pub struct FrameWriter {
-    frames: Option<SyncSender<Vec<u8>>>,
-    spare: Receiver<Vec<u8>>,
-    writing: Option<thread::JoinHandle<(Video, FfmpegResult<()>)>>,
-    converter: Option<FrameConverter>,
+pub enum Output {
+    Video {
+        video: Video,
+        converter: Box<FrameConverter>,
+        converted: Vec<u8>,
+    },
+    Gif {
+        writer: Box<GifWriter<BufWriter<File>>>,
+        shown: Duration,
+    },
 }
 
-impl FrameWriter {
-    pub fn new(video: Video, (width, height): (u32, u32), format: PixelFormat) -> Self {
-        let (frames, queued) = sync_channel::<Vec<u8>>(FRAMES_AHEAD);
-        let (spent, spare) = channel();
-        let writing = thread::spawn(move || {
-            let mut video = video;
-            for frame in queued {
-                if let Err(err) = video.write_raw(&frame) {
-                    return (video, Err(err));
-                }
-                let _ = spent.send(frame);
-            }
-            (video, Ok(()))
-        });
-        let size = (width, height);
-        Self {
-            frames: Some(frames),
-            spare,
-            writing: Some(writing),
-            converter: (format != PixelFormat::Rgba)
-                .then(|| FrameConverter::new(size, size, format)),
+impl Output {
+    pub fn video(video: Video, size: (u32, u32), format: PixelFormat) -> Self {
+        Self::Video {
+            video,
+            converter: Box::new(FrameConverter::new(size, size, format)),
+            converted: Vec::new(),
         }
     }
 
-    pub fn write(&mut self, rgba: &[u8]) -> Result<(), String> {
-        let mut buffer = self.spare.try_recv().unwrap_or_default();
-        match &mut self.converter {
-            Some(converter) => converter.convert_pixels(rgba, ColorOrder::Rgba, &mut buffer),
-            None => {
-                buffer.clear();
-                buffer.extend_from_slice(rgba);
+    pub fn gif(path: &Path, fps: u32) -> Result<Self, String> {
+        let file = File::create(path).map_err(|err| format!("could not create the file: {err}"))?;
+        Ok(Self::Gif {
+            writer: Box::new(GifWriter::for_video(BufWriter::new(file))),
+            shown: Duration::from_secs(1) / fps.max(1),
+        })
+    }
+
+    fn write(&mut self, frame: RgbaImage) -> Result<Option<RgbaImage>, String> {
+        match self {
+            Self::Video {
+                video,
+                converter,
+                converted,
+            } => {
+                converter.convert_pixels(&frame, ColorOrder::Rgba, converted);
+                video.write_raw(converted).map_err(|err| err.to_string())?;
+                Ok(Some(frame))
+            }
+            Self::Gif { writer, shown } => {
+                writer.write(frame, *shown)?;
+                Ok(None)
             }
         }
+    }
+
+    fn finish(self, cancelled: impl Fn() -> bool) -> Result<(), String> {
+        match self {
+            Self::Video { video, .. } => video
+                .finish_cancellable(cancelled)
+                .map_err(|err| err.to_string()),
+            Self::Gif { writer, .. } => writer.finish(),
+        }
+    }
+}
+
+pub struct FrameWriter {
+    size: (u32, u32),
+    frames: Option<SyncSender<RgbaImage>>,
+    spare: Receiver<RgbaImage>,
+    writing: Option<thread::JoinHandle<(Output, Result<(), String>)>>,
+}
+
+impl FrameWriter {
+    pub fn new(mut output: Output, size: (u32, u32)) -> Self {
+        let (frames, queued) = sync_channel::<RgbaImage>(FRAMES_AHEAD);
+        let (spent, spare) = channel();
+        let writing = thread::spawn(move || {
+            for frame in queued {
+                match output.write(frame) {
+                    Ok(Some(frame)) => {
+                        let _ = spent.send(frame);
+                    }
+                    Ok(None) => {}
+                    Err(err) => return (output, Err(err)),
+                }
+            }
+            (output, Ok(()))
+        });
+        Self {
+            size,
+            frames: Some(frames),
+            spare,
+            writing: Some(writing),
+        }
+    }
+
+    pub fn canvas(&self) -> RgbaImage {
+        let (width, height) = self.size;
+        self.spare
+            .try_recv()
+            .unwrap_or_else(|_| RgbaImage::new(width, height))
+    }
+
+    pub fn write(&mut self, frame: RgbaImage) -> Result<(), String> {
         let sent = self
             .frames
             .as_ref()
-            .is_some_and(|frames| frames.send(buffer).is_ok());
+            .is_some_and(|frames| frames.send(frame).is_ok());
         if sent {
             return Ok(());
         }
         match self.stop() {
-            Some((_, Err(err))) => Err(err.to_string()),
+            Some((_, Err(err))) => Err(err),
             _ => Err("the video stopped".to_owned()),
         }
     }
 
     pub fn finish(mut self, cancelled: impl Fn() -> bool) -> Result<(), String> {
-        let (video, written) = self.stop().ok_or("the video stopped")?;
-        written.map_err(|err| err.to_string())?;
-        video
-            .finish_cancellable(cancelled)
-            .map_err(|err| err.to_string())
+        let (output, written) = self.stop().ok_or("the video stopped")?;
+        written?;
+        output.finish(cancelled)
     }
 
-    fn stop(&mut self) -> Option<(Video, FfmpegResult<()>)> {
+    fn stop(&mut self) -> Option<(Output, Result<(), String>)> {
         drop(self.frames.take());
         self.writing.take()?.join().ok()
     }

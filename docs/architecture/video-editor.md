@@ -14,7 +14,6 @@ Rust files are in `src/grab-it/src-tauri/src/`, frontend files in `src/grab-it/s
 | `recording_editor.rs` | Which recording each window shows, the `grab-it-video` scheme, the edits sidecar, sound sources, export, subtitle files |
 | `recording_player.rs` | Handing a recording to the page on Linux, and what to say when it cannot be played |
 | `export_frames.rs` | The threads that read, draw and write an export's frames |
-| `gif_export.rs` | The two ffmpeg passes that make a GIF |
 | `zoom.rs` | The zoomed view at a moment, pointer smoothing, drawing a view for export |
 | `recording_suggest.rs` | Pauses in a recording's sound, and short auditions |
 | `waveform.rs` | Peaks for the waveform lanes, and the cache they share with the filmstrips (`MediaCache`) |
@@ -205,13 +204,13 @@ The page sends an `ExportPlan` as URI-encoded JSON in the `x-recording-export` h
 1. The page lays the video out (`recordingLayout`: at most 1920 px on the longer side, or the smaller size chosen from the menu, and even both ways as H.264 needs) and paints the backdrop and the rounded-corner mask at that size. A transparent fill exports as black, because the video has no transparency.
 2. Rust resolves and probes every recording, then settles each clip's sound, before the minutes of encoding begin.
 3. ffmpeg decodes each clip in turn to raw RGBA. Each frame is cut to its zoom, placed in the video box, laid over the backdrop through the mask (`Composer`), covered by the overlays, converted to the encoder's pixel format and piped into one encoder at the quality set for recordings.
-4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. A name is skipped while a GIF, sidecar or thumbnail from an earlier export still uses it (`unused`), or the new video would take over those edits. It joins the Library and shows in Quick Access.
+4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. When no clip has sound, or everything is muted, the silent video is the export and has no sound track. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. A name is skipped while a GIF, sidecar or thumbnail from an earlier export still uses it (`unused`), or the new video would take over those edits. It joins the Library and shows in Quick Access.
 
-Frames are read, drawn and written at the same time. `read_frames` and `FrameWriter` each have a thread and pass a few reused buffers along, so ffmpeg never waits for the drawing. One frame is drawn at a time, its rows shared among a pool of at most half the computer's cores and never more than six (`crew_size`), so the computer stays usable. `benches/export.rs` times the drawing and three whole exports.
+Frames are read, drawn and written at the same time. `read_frames` and `FrameWriter` each have a thread and pass a few reused buffers along, so ffmpeg never waits for the drawing. One frame is drawn at a time, its rows shared among a pool of at most half the computer's cores and never more than six (`crew_size`), so the computer stays usable. The writing thread also converts each frame to the encoder's pixel format, while the next one is drawn. `benches/export.rs` times the drawing and four whole exports.
 
-**GIF.** A GIF has at most 1280 px on the longer side, 10 frames a second and 60 seconds (`MAX_GIF_MS`, also in `exportChoices.ts`), like a GIF recording. The frames go losslessly into the same temporary `.exporting.mp4` name, so the usual clean-up covers it, while ffmpeg chooses one palette for all of them. A second pass writes the GIF. It has no sound, so `add_sound` does not run.
+**GIF.** A GIF has at most 1280 px on the longer side, 10 frames a second and 60 seconds (`MAX_GIF_MS`, also in `exportChoices.ts`), like a GIF recording, and the same `GifWriter` makes it ([recording](recording.md#gif)). `GifWriter::for_video` also leaves out changes too small to see (`VIDEO_NOISE`), because a still part of an H.264 recording is never quite still. Each pixel is compared with the colour it was last drawn from, so a slow fade still shows. The GIF is written under the same temporary `.exporting.mp4` name, so the usual clean-up covers it.
 
-**Progress.** `recording-export-progress` names its stage: `frames`, then `sound` or `gif`. It is sent when the percentage changes and at least every half second. `exportShare` turns the stages into one bar, and `timeLeftMs` estimates from the pace since the first frame, once it has two seconds to go on.
+**Progress.** `recording-export-progress` names its stage: `frames`, then `sound` for an MP4 that has any. It is sent when the percentage changes and at least every half second. `exportShare` turns the stages into one bar, and `timeLeftMs` estimates from the pace since the first frame, once it has two seconds to go on.
 
 Points to preserve:
 

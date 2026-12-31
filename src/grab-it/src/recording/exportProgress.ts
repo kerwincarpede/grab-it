@@ -1,6 +1,6 @@
 import type { ExportProgress } from "./api";
 
-const FRAMES_SHARE = { mp4: 0.95, gif: 0.6 };
+const FRAMES_SHARE = { mp4: 0.95, gif: 1 };
 const SETTLE_MS = 2000;
 const MIN_SHARE = 0.03;
 
@@ -37,12 +37,5 @@ export function timeLeftText(leftMs: number | null): string | null {
 }
 
 export function stageText(stage: ExportProgress["stage"]): string {
-  switch (stage) {
-    case "sound":
-      return "Adding sound…";
-    case "gif":
-      return "Writing the GIF…";
-    default:
-      return "Exporting…";
-  }
+  return stage === "sound" ? "Adding sound…" : "Exporting…";
 }

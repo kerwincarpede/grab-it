@@ -2,12 +2,11 @@ import { describe, expect, it } from "vitest";
 import { exportShare, stageText, timeLeftMs, timeLeftText } from "./exportProgress";
 
 describe("exportShare", () => {
-  it("leaves room for the sound after an MP4's frames, and more for writing a GIF", () => {
+  it("leaves room for the sound after an MP4's frames", () => {
     expect(exportShare({ stage: "frames", done: 0, total: 0 }, "mp4")).toBe(0);
     expect(exportShare({ stage: "frames", done: 100, total: 100 }, "mp4")).toBeCloseTo(0.95);
     expect(exportShare({ stage: "sound", done: 50, total: 100 }, "mp4")).toBeCloseTo(0.975);
-    expect(exportShare({ stage: "frames", done: 100, total: 100 }, "gif")).toBeCloseTo(0.6);
-    expect(exportShare({ stage: "gif", done: 120, total: 100 }, "gif")).toBeCloseTo(1);
+    expect(exportShare({ stage: "frames", done: 120, total: 100 }, "gif")).toBe(1);
   });
 });
 
@@ -43,6 +42,6 @@ describe("timeLeftText", () => {
 
 describe("stageText", () => {
   it("names each stage", () => {
-    expect((["frames", "sound", "gif"] as const).map(stageText)).toEqual(["Exporting…", "Adding sound…", "Writing the GIF…"]);
+    expect((["frames", "sound"] as const).map(stageText)).toEqual(["Exporting…", "Adding sound…"]);
   });
 });

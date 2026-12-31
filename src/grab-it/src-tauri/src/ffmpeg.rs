@@ -756,17 +756,8 @@ impl Video {
         output: &Path,
     ) -> FfmpegResult<Self> {
         let encoder = encoder.for_size(spec.output, || software_encoder(ffmpeg));
-        Self::spawn(ffmpeg, encode_args(encoder, spec, output), spec, output)
-    }
-
-    pub(crate) fn spawn(
-        ffmpeg: &Path,
-        args: Vec<OsString>,
-        spec: &VideoSpec,
-        output: &Path,
-    ) -> FfmpegResult<Self> {
         let mut child = command(ffmpeg)
-            .args(args)
+            .args(encode_args(encoder, spec, output))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

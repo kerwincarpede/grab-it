@@ -77,7 +77,7 @@ export interface ExportOverlayImage extends Omit<ExportOverlay, "bytes"> {
 }
 
 export interface ExportProgress {
-  stage: "frames" | "sound" | "gif";
+  stage: "frames" | "sound";
   done: number;
   total: number;
 }

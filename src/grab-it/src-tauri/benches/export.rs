@@ -16,7 +16,9 @@ use tempfile::TempDir;
 
 const SOURCE: (u32, u32) = (1920, 1080);
 const FRAMED: (u32, u32) = (1800, 1012);
+const GIF: (u32, u32) = (1280, 720);
 const FPS: u32 = 30;
+const GIF_FPS: u32 = 10;
 const CLIP_MS: u64 = 2000;
 
 fn screen((width, height): (u32, u32)) -> RgbaImage {
@@ -166,6 +168,23 @@ fn whole(c: &mut Criterion) {
             });
         });
     }
+    let gif = serde_json::from_value::<ExportPlan>(json!({
+        "clips": [{
+            "source": "clip.mp4", "startMs": 0, "endMs": CLIP_MS,
+            "sourceWidth": SOURCE.0, "sourceHeight": SOURCE.1,
+            "x": 0, "y": 0, "width": GIF.0, "height": GIF.1, "zooms": [],
+        }],
+        "width": GIF.0, "height": GIF.1, "x": 0, "y": 0,
+        "videoWidth": GIF.0, "videoHeight": GIF.1, "backdropBytes": 0, "format": "gif",
+    }))
+    .expect("a plan");
+    let output = dir.path().join("edited.gif");
+    group.bench_function("as a GIF", |b| {
+        b.iter(|| {
+            export_silent_clip(&ffmpeg, encoder, &clip, gif.clone(), None, GIF_FPS, &output)
+                .expect("export the GIF");
+        });
+    });
     group.finish();
 }
 

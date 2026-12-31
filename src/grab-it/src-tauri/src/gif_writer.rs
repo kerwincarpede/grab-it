@@ -13,6 +13,7 @@ const GOOD_ERROR: f64 = 8.0;
 const FAR_OFF: u32 = 400;
 const FEW_FAR_OFF: f64 = 0.002;
 const SHORTEST_DELAY: u64 = 2;
+const VIDEO_NOISE: u32 = 48;
 
 type Rgb = [u8; 3];
 
@@ -192,7 +193,7 @@ impl Bounds {
     }
 }
 
-fn changed_pixels(before: &[u8], after: &[u8], width: usize) -> Vec<usize> {
+fn changed_pixels(before: &[u8], after: &[u8], width: usize, noise: u32) -> Vec<usize> {
     let mut changed = Vec::new();
     let rows = before
         .chunks_exact(width * 4)
@@ -205,7 +206,9 @@ fn changed_pixels(before: &[u8], after: &[u8], width: usize) -> Vec<usize> {
         changed.extend(
             pixels
                 .enumerate()
-                .filter(|(_, (old, new))| old != new)
+                .filter(|(_, ([a, b, c, _], [d, e, f, _]))| {
+                    distance([*a, *b, *c], [*d, *e, *f]) > noise
+                })
                 .map(|(x, _)| y * width + x),
         );
     }
@@ -234,12 +237,14 @@ struct Canvas<W: Write> {
     shown: Vec<Rgb>,
     shared: Palette,
     own: Option<Palette>,
+    noise: u32,
 }
 
 pub struct GifWriter<W: Write> {
     out: Option<W>,
     canvas: Option<Canvas<W>>,
     clock: Clock,
+    noise: u32,
 }
 
 fn write_error(err: impl std::fmt::Display) -> String {
@@ -256,6 +261,14 @@ impl<W: Write> GifWriter<W> {
             out: Some(out),
             canvas: None,
             clock: Clock::default(),
+            noise: 0,
+        }
+    }
+
+    pub fn for_video(out: W) -> Self {
+        Self {
+            noise: VIDEO_NOISE,
+            ..Self::new(out)
         }
     }
 
@@ -265,7 +278,7 @@ impl<W: Write> GifWriter<W> {
             Some(canvas) => canvas.change_to(image, delay)?,
             None => {
                 let out = self.out.take().ok_or("the recording is already finished")?;
-                self.canvas = Some(Canvas::start(out, image, delay)?);
+                self.canvas = Some(Canvas::start(out, image, delay, self.noise)?);
             }
         }
         Ok(Duration::from_millis(u64::from(delay) * 10))
@@ -285,7 +298,7 @@ impl<W: Write> GifWriter<W> {
 }
 
 impl<W: Write> Canvas<W> {
-    fn start(out: W, image: RgbaImage, delay: u16) -> Result<Self, String> {
+    fn start(out: W, image: RgbaImage, delay: u16, noise: u32) -> Result<Self, String> {
         let side = |value: u32| {
             u16::try_from(value).map_err(|_| "the recorded area is too large for a GIF".to_owned())
         };
@@ -321,6 +334,7 @@ impl<W: Write> Canvas<W> {
             shown,
             shared,
             own: None,
+            noise,
         })
     }
 
@@ -329,12 +343,15 @@ impl<W: Write> Canvas<W> {
             return Err("the recorded area changed size".to_owned());
         }
         let width = image.width() as usize;
-        let changed = changed_pixels(self.source.as_raw(), image.as_raw(), width);
+        let changed = changed_pixels(self.source.as_raw(), image.as_raw(), width, self.noise);
         let colours: Vec<Rgb> = changed
             .iter()
             .map(|&at| colour_at(image.as_raw(), at))
             .collect();
-        self.source = image;
+        let source: &mut [u8] = &mut self.source;
+        for (&at, colour) in changed.iter().zip(&colours) {
+            source[at * 4..at * 4 + 3].copy_from_slice(colour);
+        }
 
         let (mut indexes, fit) = self.shared.map(&colours);
         let mut uses_shared = fit.is_close_to(self.shared.best);
@@ -548,6 +565,32 @@ mod tests {
         assert_eq!(frames[1].delay, 6000);
         let played = played(&bytes);
         assert_eq!(played[0].0, played[1].0);
+    }
+
+    #[test]
+    fn a_video_s_noise_is_not_redrawn_but_a_slow_change_is() {
+        let grey = |level: u8| RgbaImage::from_pixel(8, 8, Rgba([level, level, level, 255]));
+        let levels = [100, 102, 100, 103, 104, 106, 108];
+        let mut out = Vec::new();
+        let mut writer = GifWriter::for_video(&mut out);
+        for level in levels {
+            writer
+                .write(grey(level), Duration::from_millis(100))
+                .unwrap();
+        }
+        writer.finish().unwrap();
+        let shown: Vec<u8> = played(&out)
+            .iter()
+            .map(|(frame, _)| frame.get_pixel(3, 3)[0])
+            .collect();
+        assert_eq!(shown[..5], [100; 5]);
+        assert!(shown[6].abs_diff(108) <= 4, "{shown:?}");
+        let frames = stored(&out);
+        assert!(
+            frames[1..5]
+                .iter()
+                .all(|frame| (frame.width, frame.height) == (1, 1))
+        );
     }
 
     #[test]

@@ -28,11 +28,9 @@ use crate::{
     capture::sidecar_path,
     commands::{SettingsState, lock},
     editor::percent_decode,
-    export_frames::{self, FrameWriter},
+    export_frames::{self, FrameWriter, Output},
     ffmpeg::{self, Video, VideoSpec},
-    gif_export,
     media::is_month_folder,
-    pixel_format::PixelFormat,
     quick::{self, QuickItem},
     record::{RECORDINGS_DIR, SoundSource, cursor_path, sound_path},
     settings::RecordingFormat,
@@ -1247,10 +1245,10 @@ impl ExportPlan {
         {
             return Err("an audio clip's volume must be from 0 to 1".to_owned());
         }
-        if self.format == ExportFormat::Gif && self.duration_ms() > gif_export::MAX_GIF_MS {
+        if self.format == ExportFormat::Gif && self.duration_ms() > MAX_GIF_MS {
             return Err(format!(
                 "a GIF can be up to {} seconds long",
-                gif_export::MAX_GIF_MS / 1000
+                MAX_GIF_MS / 1000
             ));
         }
         Ok(())
@@ -1277,7 +1275,6 @@ impl ExportPlan {
 pub enum ExportStage {
     Frames,
     Sound,
-    Gif,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1287,6 +1284,8 @@ pub struct ExportProgress {
     pub total: u64,
 }
 
+const GIF_FPS: u32 = 10;
+const MAX_GIF_MS: u64 = 60_000;
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
 struct Reporter<F> {
@@ -1495,6 +1494,12 @@ pub fn push_clip_sound(
 pub struct PlacedSound<'a> {
     pub at_ms: u64,
     pub sound: ClipSound<'a>,
+}
+
+impl PlacedSound<'_> {
+    fn is_heard(&self) -> bool {
+        self.sound.gain > 0.0 && !matches!(self.sound.from, SoundFrom::Silence)
+    }
 }
 
 const SAMPLES_PER_MS: u64 = 48;
@@ -2097,51 +2102,38 @@ fn render(
     }
     let format = plan.format;
     let silent = sidecar_path(output, EXPORTING_SUFFIX);
-    let palette = gif_export::palette_path();
     let result = (|| -> Result<(), String> {
         let size = (plan.width, plan.height);
-        let pixels = match format {
-            ExportFormat::Mp4 => ready.encoder.pixel_format(),
-            ExportFormat::Gif => PixelFormat::Rgba,
-        };
-        let spec = VideoSpec {
-            input: size,
-            input_format: pixels,
-            output: size,
-            fps,
-            bits_per_pixel,
-        };
-        let video = match format {
-            ExportFormat::Mp4 => Video::start(&ready.path, ready.encoder, &spec, &silent),
-            ExportFormat::Gif => {
-                let args = gif_export::frames_args(&spec, &silent, &palette);
-                Video::spawn(&ready.path, args, &spec, &silent)
+        let frames = match format {
+            ExportFormat::Mp4 => {
+                let spec = VideoSpec {
+                    input: size,
+                    input_format: ready.encoder.pixel_format(),
+                    output: size,
+                    fps,
+                    bits_per_pixel,
+                };
+                let video = Video::start(&ready.path, ready.encoder, &spec, &silent)
+                    .map_err(|err| err.to_string())?;
+                Output::video(video, size, spec.input_format)
             }
-        }
-        .map_err(|err| err.to_string())?;
+            ExportFormat::Gif => Output::gif(&silent, fps)?,
+        };
         let crew = export_frames::crew()?;
-        let mut writer = FrameWriter::new(video, size, pixels);
+        let mut writer = FrameWriter::new(frames, size);
         let total = plan.frames(fps);
         let video_box = (plan.video_width, plan.video_height);
-        let mut canvas = RgbaImage::new(plan.width, plan.height);
         let mut done: u64 = 0;
         let mut reporter = Reporter::new(progress);
         let mut show = |shown: &[u8], done: u64| -> Result<(), String> {
             let ms = frame_ms(done, fps);
-            crew.install(|| {
-                let covered = overlays.iter().any(|overlay| overlay.shows_at(ms));
-                match &composer {
-                    Some(composer) => composer.compose_into(shown, &mut canvas),
-                    None if covered => canvas.copy_from_slice(shown),
-                    None => {}
-                }
-                draw_overlays(&mut canvas, &mut overlays, ms)?;
-                writer.write(if composer.is_some() || covered {
-                    &canvas
-                } else {
-                    shown
-                })
-            })
+            let mut canvas = writer.canvas();
+            match &composer {
+                Some(composer) => crew.install(|| composer.compose_into(shown, &mut canvas)),
+                None => canvas.copy_from_slice(shown),
+            }
+            draw_overlays(&mut canvas, &mut overlays, ms)?;
+            writer.write(canvas)
         };
         let mut end_ms = 0;
         for (entry, source) in plan.clips.iter().zip(&sources) {
@@ -2223,17 +2215,9 @@ fn render(
         let finished = writer.finish(|| cancelled.load(Ordering::Relaxed));
         check_cancelled(cancelled)?;
         finished?;
-        if format == ExportFormat::Gif {
-            let written = gif_export::write_gif(
-                &ready.path,
-                &silent,
-                &palette,
-                output,
-                || cancelled.load(Ordering::Relaxed),
-                |frames| reporter.report(ExportStage::Gif, frames, total),
-            );
-            check_cancelled(cancelled)?;
-            return written.map_err(|err| format!("could not write the GIF: {err}"));
+        if format == ExportFormat::Gif || !sound.iter().any(PlacedSound::is_heard) {
+            return fs::rename(&silent, output)
+                .map_err(|err| format!("could not save the export: {err}"));
         }
         let mux = add_sound(
             &ready.path,
@@ -2248,9 +2232,6 @@ fn render(
         mux.map_err(|err| format!("could not add the sound: {err}"))
     })();
     let _ = fs::remove_file(&silent);
-    if format == ExportFormat::Gif {
-        let _ = fs::remove_file(&palette);
-    }
     if result.is_err() {
         let _ = fs::remove_file(output);
     }
@@ -2414,7 +2395,7 @@ fn export(
     let original = &recording.path;
     let fps = match plan.format {
         ExportFormat::Mp4 => export_fps(&ready.path, original),
-        ExportFormat::Gif => gif_export::GIF_FPS,
+        ExportFormat::Gif => GIF_FPS,
     };
     let report = |progress: ExportProgress| {
         let _ = app.emit_to(
@@ -3182,6 +3163,8 @@ mod tests {
             assert!(last[1] > 200 && last[0] < 40, "last pixel: {last:?}");
         };
         ends_on_last_frame(expected);
+        let exported = ffmpeg::probe_file_cancellable(&ready.path, &output, || false);
+        assert_eq!(exported.audio, audio_tail);
         fs::remove_file(&output).unwrap();
 
         if audio_tail {
@@ -3506,7 +3489,7 @@ mod tests {
             audio_sources: vec![],
             layers: None,
             overlays: Vec::new(),
-            fps: gif_export::GIF_FPS,
+            fps: GIF_FPS,
             bits_per_pixel: 0.1,
             noise_model: None,
         };
@@ -3517,7 +3500,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(stages.first(), Some(&ExportStage::Frames));
-        assert_eq!(stages.last(), Some(&ExportStage::Gif));
+        assert_eq!(stages.last(), Some(&ExportStage::Frames));
         let reader = std::io::BufReader::new(fs::File::open(&output).unwrap());
         let decoder = image::codecs::gif::GifDecoder::new(reader).unwrap();
         let frames = image::AnimationDecoder::into_frames(decoder)
@@ -3806,6 +3789,26 @@ esac
     }
 
     #[test]
+    fn sound_is_heard_unless_it_is_muted_or_there_is_none() {
+        let path = PathBuf::from("clip.mp4");
+        let heard = |gain, from| {
+            PlacedSound {
+                at_ms: 0,
+                sound: ClipSound {
+                    start_ms: 0,
+                    end_ms: 1000,
+                    gain,
+                    from,
+                },
+            }
+            .is_heard()
+        };
+        assert!(heard(0.1, SoundFrom::Video(&path)));
+        assert!(!heard(0.0, SoundFrom::Video(&path)));
+        assert!(!heard(1.0, SoundFrom::Silence));
+    }
+
+    #[test]
     fn a_plan_names_its_format_or_means_an_mp4() {
         let read = |extra: &str| {
             let text = format!(
@@ -3863,9 +3866,8 @@ esac
             let cancelled = AtomicBool::new(false);
             let mut frames = Vec::new();
             let result = render(&ready, fixture_job(&output, gap), &cancelled, |progress| {
-                assert!(silent.is_file());
                 frames.push(progress.done);
-                cancelled.store(true, Ordering::Relaxed);
+                cancel_when_created(&silent, &cancelled);
             });
             assert_eq!(result, Err("Export cancelled".into()));
             assert_eq!(frames, [1]);
@@ -3967,7 +3969,22 @@ esac
         let start = std::time::Instant::now();
         thread::scope(|scope| {
             scope.spawn(|| cancel_when_created(&output, &cancelled));
-            let result = render(&ready, fixture_job(&output, true), &cancelled, |_| {});
+            let mut job = fixture_job(&output, true);
+            job.plan.audio = Some(vec![ExportAudio {
+                source: "clip.mp4".to_owned(),
+                start_ms: 0,
+                end_ms: 1000,
+                at_ms: 0,
+                gain: 1.0,
+            }]);
+            job.audio_sources.push(ClipSource {
+                path: dir.path().join("clip.mp4"),
+                cursor: None,
+                has_audio: true,
+                remove_noise: false,
+                kept: None,
+            });
+            let result = render(&ready, job, &cancelled, |_| {});
             assert_eq!(result, Err("Export cancelled".into()));
         });
         assert!(start.elapsed() < Duration::from_secs(20));
