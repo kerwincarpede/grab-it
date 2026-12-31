@@ -114,6 +114,7 @@ jobs:
           $ignored ffmpeg_boundary
           xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_shm_matches
           xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_windows
+          xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_damage
           xvfb-run -a -s "-screen 0 800x600x16 -noreset" $ignored live_x11_16bpp
           xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM -noreset" $ignored live_x11_falls_back
           xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_key_names

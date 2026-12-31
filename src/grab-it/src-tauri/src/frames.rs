@@ -535,6 +535,7 @@ mod x11 {
             let root_rect = capture_rect_in_root(monitor_rect, rect, root_size)?;
             capturer.prepare_for(root_rect.width, root_rect.height)?;
             capturer.subscribe_randr_changes();
+            capturer.watch(root_rect);
 
             Ok(Self {
                 capturer,
@@ -567,6 +568,9 @@ mod x11 {
         }
 
         fn read(&mut self, may_reuse: bool) -> Result<Option<NativeFrame>, String> {
+            if may_reuse && !self.capturer.may_have_changed(self.root_rect) {
+                return Ok(None);
+            }
             let buffer = std::mem::take(&mut self.buffer);
             let read = self.capturer.read_root_rect(self.root_rect)?;
             if may_reuse && !read.changed {
