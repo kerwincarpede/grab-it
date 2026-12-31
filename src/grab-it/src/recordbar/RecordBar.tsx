@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./recordbar.css";
 import { CountdownRing, Rolling } from "./countdown";
 import { isBareKey, useCountdownTotal } from "./countdownState";
 import { errorText, useBarStatus } from "./useBarStatus";
+import { useAway } from "./useAway";
 import { useTip } from "./useTip";
 import { useEffectiveHotkeys } from "../app/useEffectiveHotkeys";
 import {
@@ -45,6 +46,8 @@ const TIP_INSET = 4;
 const TIP_RADIUS = 8;
 const MENU_RADIUS = 12;
 const ASK_BEFORE_LOSING_MS = 10_000;
+const ASK_FOR_MS = 5_000;
+const CLOSE_MENU_AFTER_MS = 1_500;
 const LEVEL_MS = 100;
 const METER_STEPS = [0.02, 0.08, 0.2, 0.4];
 
@@ -73,6 +76,11 @@ function useLevel(listening: boolean): number {
   return listening ? level : 0;
 }
 
+function inLowerHalf(): boolean {
+  const { availTop = 0, availHeight } = window.screen as Screen & { availTop?: number };
+  return window.screenY + window.outerHeight / 2 > availTop + availHeight / 2;
+}
+
 function keepFocus(event: MouseEvent) {
   event.preventDefault();
 }
@@ -89,7 +97,7 @@ function startDragging() {
 interface ToolProps {
   label: string;
   tip: string;
-  onClick: () => void;
+  onClick: (event: MouseEvent) => void;
   children: ReactNode;
   className?: string;
   pressed?: boolean;
@@ -129,13 +137,24 @@ interface MenuProps {
   status: BarStatus;
   recorded: number;
   wide: boolean;
+  away: boolean;
   onDone: () => void;
 }
 
 type MenuFit = "tall" | "wide" | "over-area";
 
-function Menu({ status, recorded, wide, onDone }: MenuProps) {
+function Menu({ status, recorded, wide, away, onDone }: MenuProps) {
   const [asking, setAsking] = useState<"restart" | "discard" | null>(null);
+  useEffect(() => {
+    if (!asking) return;
+    const timer = window.setTimeout(() => setAsking(null), ASK_FOR_MS);
+    return () => window.clearTimeout(timer);
+  }, [asking]);
+  useEffect(() => {
+    if (!away || asking) return;
+    const timer = window.setTimeout(onDone, CLOSE_MENU_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [away, asking, onDone]);
   const recording = status.phase === "recording";
   const clock = formatClock(recorded);
   const choose = (action: () => Promise<unknown>) => () => {
@@ -171,7 +190,7 @@ function Menu({ status, recorded, wide, onDone }: MenuProps) {
         onClick={chooseToLose("restart", restartRecording)}
       >
         <RestartIcon size={15} />
-        <span className="recordbar-item-label">{asking === "restart" ? `Discard ${clock} and restart?` : "Restart"}</span>
+        <span className="recordbar-item-label">{asking === "restart" ? `Restart, lose ${clock}?` : "Restart"}</span>
       </button>
       <button
         type="button"
@@ -199,10 +218,11 @@ interface RecordBarProps {
 function RecordBar({ status: given }: RecordBarProps) {
   const { status, now } = useBarStatus(given);
   const hotkeys = useEffectiveHotkeys();
-  const { tip, follow, hide } = useTip();
+  const { away, setTyping, stayed, entered, exited } = useAway();
   const [solid] = useState(() => isSolid(window.location.hash));
   const [menuChosen, setMenuOpen] = useState(false);
   const [up, setUp] = useState(false);
+  const { tip, follow, leave, hide } = useTip(() => setUp(inLowerHalf()));
   const [shown, setShown] = useState(false);
   const [menuFit, setMenuFit] = useState<MenuFit>("tall");
   const [, setFontsReady] = useState(false);
@@ -270,7 +290,7 @@ function RecordBar({ status: given }: RecordBarProps) {
     fitted.current = key;
     fitBar(width, height, extra)
       .then((layout) => {
-        setUp(layout.up);
+        if (extra) setUp(layout.up);
         setShown(layout.shown);
         if (extra && !layout.shown && menuOpen) setMenuFit((fit) => (fit === "tall" ? "wide" : "over-area"));
       })
@@ -290,11 +310,18 @@ function RecordBar({ status: given }: RecordBarProps) {
     };
   }, [drawn]);
 
+  const closeMenu = useCallback(() => {
+    setMenuFit("tall");
+    setMenuOpen(false);
+  }, []);
+
   if (!status) return null;
 
-  function openMenu(open: boolean) {
+  function toggleMenu(event: MouseEvent) {
+    if (event.detail === 0) setTyping(true);
+    if (!menuOpen) setUp(inLowerHalf());
     setMenuFit("tall");
-    setMenuOpen(open);
+    setMenuOpen(!menuOpen);
   }
 
   function onPillMouseDown(event: MouseEvent) {
@@ -303,7 +330,7 @@ function RecordBar({ status: given }: RecordBarProps) {
     if ((event.target as HTMLElement).closest("button")) return;
     event.preventDefault();
     if (menuOpen) {
-      openMenu(false);
+      closeMenu();
       return;
     }
     startDragging();
@@ -431,7 +458,7 @@ function RecordBar({ status: given }: RecordBarProps) {
             <span data-shown={paused ? "true" : "false"}>Resume</span>
           </span>
         </button>
-        <Tool label="More" tip="more" className="recordbar-more" expanded={menuOpen} onClick={() => openMenu(!menuOpen)}>
+        <Tool label="More" tip="more" className="recordbar-more" expanded={menuOpen} onClick={toggleMenu}>
           <MoreIcon size={16} />
         </Tool>
         <button
@@ -453,7 +480,7 @@ function RecordBar({ status: given }: RecordBarProps) {
   const shownTip = !menuOpen && tip ? tips[tip.id] : undefined;
   const extra = menuOpen ? (
     <div ref={below} className="recordbar-below" data-shown={shown ? "true" : "false"}>
-      <Menu status={status} recorded={recorded} wide={menuFit !== "tall"} onDone={() => openMenu(false)} />
+      <Menu status={status} recorded={recorded} wide={menuFit !== "tall"} away={away} onDone={closeMenu} />
     </div>
   ) : (
     shownTip && (
@@ -466,7 +493,23 @@ function RecordBar({ status: given }: RecordBarProps) {
     )
   );
   return (
-    <main className="recordbar" data-testid="recordbar" data-up={up ? "true" : "false"} data-solid={solid ? "true" : "false"} onContextMenu={(event) => event.preventDefault()}>
+    <main
+      className="recordbar"
+      data-testid="recordbar"
+      data-up={up ? "true" : "false"}
+      data-solid={solid ? "true" : "false"}
+      onContextMenu={(event) => event.preventDefault()}
+      onMouseMove={stayed}
+      onMouseOver={(event) => {
+        entered();
+        follow(event);
+      }}
+      onMouseLeave={() => {
+        exited();
+        leave();
+      }}
+      onKeyDown={() => setTyping(true)}
+    >
       {up && extra}
       <div
         ref={pill}
@@ -474,8 +517,6 @@ function RecordBar({ status: given }: RecordBarProps) {
         data-phase={status.phase}
         data-paused={paused ? "true" : "false"}
         onMouseDown={onPillMouseDown}
-        onMouseOver={follow}
-        onMouseLeave={hide}
       >
         <span className="recordbar-grip" data-tip="grip" aria-hidden="true">
           <GripIcon size={14} />
