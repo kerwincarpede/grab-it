@@ -201,11 +201,21 @@ use rt::{AppHandle, Rt};
 
 use settings::{SETTINGS_FILE, Settings, SettingsStore};
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn share_heaps_between_threads() {
+    const HEAPS: libc::c_int = 2;
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, HEAPS);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Some(code) = cli::run_command(std::env::args()) {
         std::process::exit(code);
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    share_heaps_between_threads();
     let caller_dir = cli::caller_dir();
     let open_target = cli::requested_target(std::env::args(), &caller_dir).unwrap_or_else(|err| {
         cli::report(&err);
