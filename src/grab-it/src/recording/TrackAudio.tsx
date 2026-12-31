@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { fetchRecording, playsFromBlob, videoSrc } from "./api";
+import { useRecordingSrc } from "./recordingFiles";
 import type { HeardClip } from "./tracks";
 
 const SEEK_S = 0.15;
@@ -30,37 +30,9 @@ export default function TrackAudio({ clips, pathOf, currentMs, playing }: TrackA
   );
 }
 
-const blobs = new Map<string, { url: Promise<string>; users: number }>();
-
-function useSharedBlob(path: string, enabled: boolean): string | null {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let entry = blobs.get(path);
-    if (!entry) {
-      entry = { url: fetchRecording(videoSrc(path)).then((blob) => URL.createObjectURL(blob)), users: 0 };
-      blobs.set(path, entry);
-    }
-    const held = entry;
-    held.users += 1;
-    let closed = false;
-    held.url.then((made) => !closed && setUrl(made)).catch(() => undefined);
-    return () => {
-      closed = true;
-      held.users -= 1;
-      if (held.users > 0) return;
-      blobs.delete(path);
-      held.url.then((made) => URL.revokeObjectURL(made)).catch(() => undefined);
-    };
-  }, [path, enabled]);
-  return enabled ? url : null;
-}
-
 function ClipAudio({ clip, path, currentMs, playing }: { clip: HeardClip; path: string; currentMs: number; playing: boolean }) {
   const ref = useRef<HTMLAudioElement>(null);
-  const fromBlob = playsFromBlob();
-  const blobUrl = useSharedBlob(path, fromBlob);
-  const src = fromBlob ? blobUrl : videoSrc(path);
+  const { src } = useRecordingSrc(path);
 
   useEffect(() => {
     const audio = ref.current;

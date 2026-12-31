@@ -16,9 +16,9 @@ export interface VideoLayout {
 
 const even = (side: number) => Math.max(2, Math.round(side / 2) * 2);
 
-export function recordingLayout(video: { width: number; height: number }, backdrop: Backdrop | null | undefined): VideoLayout {
+export function recordingLayout(video: { width: number; height: number }, backdrop: Backdrop | null | undefined, maxSide = MAX_EXPORT_SIDE): VideoLayout {
   const base = backdropLayout(video, backdrop);
-  const fit = Math.min(1, MAX_EXPORT_SIDE / Math.max(1, base.width, base.height));
+  const fit = Math.min(1, maxSide / Math.max(1, base.width, base.height));
   const width = even(base.width * fit);
   const height = even(base.height * fit);
   if (!backdrop) {

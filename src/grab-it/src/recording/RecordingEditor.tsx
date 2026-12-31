@@ -8,7 +8,7 @@ import { NoiseIcon } from "../app/icons";
 import { MAX_BACKDROP_PRESETS } from "../settings/api";
 import { chooseBackdropImage, saveBackdropPresetImage } from "../editor/api";
 import BackdropPanel from "../editor/BackdropPanel";
-import { BackdropIcon, CopyIcon, ExportIcon, FitIcon, RedoIcon, TrashIcon, UndoIcon, ZoomInIcon, ZoomOutIcon } from "../editor/icons";
+import { BackdropIcon, CopyIcon, FitIcon, RedoIcon, TrashIcon, UndoIcon, ZoomInIcon, ZoomOutIcon } from "../editor/icons";
 import { canRedo, canUndo, commit, initHistory, redo, undo, type History } from "../editor/history";
 import { BACKDROP_FILLS, type Backdrop } from "../editor/model";
 import { presetName } from "../editor/preferences";
@@ -24,6 +24,7 @@ import {
   onTranscribeProgress,
   recordingInfo,
   recordingPickSource,
+  recordingProbe,
   recordingSource,
   recordingTranscribe,
   recordingTranscript,
@@ -105,9 +106,14 @@ import { addTrack, canSplitAt, clipPlaces, deleteTrackClip, exportAudio, flatten
 import RecordingVideo from "./RecordingVideo";
 import { chooseRecording, probeVideo, type SourceMeta } from "./sources";
 import { clampTrim, emptyEdits, formatTime, isWhole, parseEdits, serializeEdits, trimOf, type RecordingEdits, type Trim } from "./edits";
+import ExportButton from "./ExportButton";
+import { exportChoices, type ExportChoice } from "./exportChoices";
+import { exportShare, stageText, timeLeftMs, timeLeftText, type ExportFormat, type ExportStart } from "./exportProgress";
 import { exportLayers, paintUnderlay, recordingLayout } from "./layout";
 import TrimStrip from "./TrimStrip";
 import { opened } from "./openOrder";
+import { LoadingNotice, UnplayableNotice } from "./PreviewNotice";
+import { Seeker } from "./seeker";
 import { useBackdropPresets } from "./useBackdropPresets";
 import { useFilmstrips } from "./useFilmstrips";
 import { useStable } from "./useStable";
@@ -269,6 +275,9 @@ export default function RecordingEditor() {
   const throughGapRef = useRef(false);
   const pendingRef = useRef<{ source: string; sourceMs: number; play: boolean } | null>(null);
   const loadedRef = useRef<string | null>(null);
+  const [seeker] = useState(() => new Seeker());
+  const [loadingShares, setLoadingShares] = useState<Record<string, number>>({});
+  const [unplayable, setUnplayable] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   const [currentMs, setCurrentMs] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [timelineScale, setTimelineScale] = useState<TimelineScale>(null);
@@ -292,6 +301,9 @@ export default function RecordingEditor() {
   const [captionsMessage, setCaptionsMessage] = useState<string | null>(null);
   const [model, setModel] = useState<TranscribeModel | null>(null);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("mp4");
+  const [exportStart, setExportStart] = useState<ExportStart | null>(null);
+  const [exportNowMs, setExportNowMs] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const exporting = progress !== null;
@@ -485,7 +497,7 @@ export default function RecordingEditor() {
     if (video && loadedRef.current === pos.clip.source && video.dataset.source === pos.clip.source) {
       pendingRef.current = null;
       try {
-        video.currentTime = pos.sourceMs / 1000;
+        seeker.seek(video, pos.sourceMs / 1000);
       } catch {
       }
       if (resume && video.paused) {
@@ -512,7 +524,8 @@ export default function RecordingEditor() {
     if (!previewSources.includes(own) && !ownMeta && !requested.current.has(own)) {
       requested.current.add(own);
       probeVideo(info.path)
-        .then((learned) => setMeta((known) => ({ ...known, [own]: learned })))
+        .catch(() => recordingProbe(own))
+        .then(({ durationMs, width, height }) => setMeta((known) => ({ ...known, [own]: { durationMs, width, height } })))
         .catch(() => setMissing((gone) => new Set(gone).add(own)));
     }
   }, [info, previewSources, audioSources, own, ownMeta]);
@@ -696,9 +709,9 @@ export default function RecordingEditor() {
     try {
       const found = await recordingPickSource(picked);
       const name = found.source;
-      const learned = latestRef.current.meta[name] ?? (await probeVideo(found.path));
+      const learned = latestRef.current.meta[name] ?? (await probeVideo(found.path).catch((err: unknown) => recordingProbe(name).catch(() => Promise.reject(err))));
       if (name !== own) setSourceInfo((known) => ({ ...known, [name]: found }));
-      setMeta((known) => ({ ...known, [name]: learned }));
+      setMeta((known) => ({ ...known, [name]: { durationMs: learned.durationMs, width: learned.width, height: learned.height } }));
       requested.current.add(name);
       setMissing((gone) => {
         if (!gone.has(name)) return gone;
@@ -1032,7 +1045,7 @@ export default function RecordingEditor() {
         return;
       }
     } else if (video) {
-      const now = video.currentTime * 1000;
+      const now = seeker.timeOf(video) * 1000;
       if (now < trim.startMs || now >= trim.endMs - 50) seek(trim.startMs);
     }
     if (video) startVideo(video);
@@ -1097,7 +1110,7 @@ export default function RecordingEditor() {
       throughGapRef.current = false;
       gapClockRef.current = null;
       if (video && next.source === loadedRef.current) {
-        video.currentTime = next.startMs / 1000;
+        seeker.seek(video, next.startMs / 1000);
         if (video.paused) startVideo(video);
       } else {
         pendingRef.current = { source: next.source, sourceMs: next.startMs, play: true };
@@ -1136,7 +1149,7 @@ export default function RecordingEditor() {
         frame = requestAnimationFrame(step);
         return;
       }
-      const ms = video.currentTime * 1000;
+      const ms = seeker.timeOf(video) * 1000;
       const now = playRef.current;
       if (now.joined && now.at) {
         if (pendingRef.current) {
@@ -1160,7 +1173,7 @@ export default function RecordingEditor() {
       }
       if (ms >= endRef.current) {
         video.pause();
-        video.currentTime = endRef.current / 1000;
+        seeker.seek(video, endRef.current / 1000);
         setCurrentMs(endRef.current);
         stopRef.current?.end();
         return;
@@ -1170,15 +1183,24 @@ export default function RecordingEditor() {
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [playing, startVideo]);
+  }, [playing, startVideo, seeker]);
+
+  const onVideoLoading = useCallback((source: string, share: number) => setLoadingShares((known) => ({ ...known, [source]: share })), []);
 
   const onVideoFailure = useCallback((source: string, message: string) => {
-    setMissing((gone) => new Set(gone).add(source));
-    setMessage(message);
     if (videoRef.current?.dataset.source === source || pendingRef.current?.source === source) {
       pendingRef.current = null;
       setPlaying(false);
     }
+    recordingProbe(source)
+      .then(({ durationMs, width, height, install }) => {
+        setMeta((known) => ({ ...known, [source]: { durationMs, width, height } }));
+        setUnplayable((known) => new Map(known).set(source, install));
+      })
+      .catch(() => {
+        setMissing((gone) => new Set(gone).add(source));
+        setMessage(message);
+      });
   }, []);
 
   const onMediaReady = (video: HTMLVideoElement) => {
@@ -1197,7 +1219,7 @@ export default function RecordingEditor() {
     pendingRef.current = null;
     const sourceMs = pending?.sourceMs ?? (joined ? shownAt?.sourceMs ?? 0 : keptOf(edits, duration).startMs);
     try {
-      video.currentTime = sourceMs / 1000;
+      seeker.seek(video, sourceMs / 1000);
     } catch {
       pendingRef.current = { source, sourceMs, play: pending?.play ?? false };
       return;
@@ -1557,16 +1579,25 @@ export default function RecordingEditor() {
     }
   };
 
-  const exportNow = async () => {
+  const showProgress = (next: ExportProgress, format: ExportFormat) => {
+    const nowMs = performance.now();
+    if (next.done > 0) setExportStart((start) => start ?? { atMs: nowMs, share: exportShare(next, format) });
+    setExportNowMs(nowMs);
+    setProgress(next);
+  };
+
+  const exportNow = async ({ format, maxSide }: ExportChoice) => {
     if (!videoSize || !layout || exporting || !canExport) return;
     pause();
     setMessage(null);
     setCancelError(null);
-    setProgress({ done: 0, total: 0 });
+    setExportFormat(format);
+    setExportStart(null);
+    setProgress({ stage: "frames", done: 0, total: 0 });
     let unlisten: (() => void) | null = null;
     try {
-      unlisten = await onExportProgress(setProgress).catch(() => null);
-      const shape = recordingLayout(videoSize, edits.backdrop);
+      unlisten = await onExportProgress((next) => showProgress(next, format)).catch(() => null);
+      const shape = recordingLayout(videoSize, edits.backdrop, maxSide);
       const layers = edits.backdrop ? await exportLayers(shape, edits.backdrop, sources()) : null;
       const picture = flattenPicture(tracks);
       const owners = zoomOwners(picture, allZooms, own);
@@ -1600,6 +1631,7 @@ export default function RecordingEditor() {
           videoHeight: shape.videoHeight,
           backdropBytes: 0,
           removeNoise,
+          ...(format === "gif" ? { format } : {}),
           ...(plannedAudio ? { audio: plannedAudio } : {}),
         },
         layers,
@@ -1695,8 +1727,11 @@ export default function RecordingEditor() {
   const fit =
     layout && currentMeta && currentSource !== own ? fitInside(currentMeta.width, currentMeta.height, layout.videoWidth, layout.videoHeight) : null;
   const fitStyle = fit && layout ? { left: share(fit.x, layout.videoWidth), top: share(fit.y, layout.videoHeight), width: share(fit.width, layout.videoWidth), height: share(fit.height, layout.videoHeight) } : { inset: 0 };
-  const percent = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
-  const status = exporting ? `Exporting… ${percent}%` : (message ?? saveText(saveStatus));
+  const exportedShare = progress ? exportShare(progress, exportFormat) : 0;
+  const percent = Math.floor(exportedShare * 100);
+  const exportText = progress ? `${stageText(progress.stage)} ${percent}%` : "";
+  const exportLeft = timeLeftText(timeLeftMs(exportStart, exportNowMs, exportedShare));
+  const status = exporting ? exportText : (message ?? saveText(saveStatus));
   const picking = selectedZoom?.focus.kind === "area" && !playing && !exporting && (!overlay || (shownAt && shown.owner.get(selectedZoom.id) === shownAt.index));
   const zoomLimit = maxZoom(timelineDuration, timelineWidth);
   const shownZoom = zoomFor(timelineScale, timelineDuration, timelineWidth);
@@ -1833,17 +1868,23 @@ export default function RecordingEditor() {
           </button>
         </div>
         <div className="bar-group end">
-          <button type="button" className="primary" onClick={() => void exportNow()}
+          <ExportButton
+            choices={videoSize ? exportChoices(videoSize, edits.backdrop) : []}
+            durationMs={clipMs}
+            exporting={exporting}
             disabled={!videoSize || exporting || !canExport}
             title={missingSource ? `${missingSource} is missing, so the sequence cannot be exported` : "Save the edited recording beside the original"}
-          >
-            <ExportIcon />
-            {exporting ? "Exporting…" : "Export"}
-          </button>
+            onExport={(choice) => void exportNow(choice)}
+          />
         </div>
       </header>
       <div className="recording-workspace">
         <div className="recording-stage-area">
+          {unplayable.has(currentSource) ? (
+            <UnplayableNotice install={unplayable.get(currentSource) ?? null} />
+          ) : (
+            !currentMeta && !missing.has(currentSource) && <LoadingNotice share={loadingShares[currentSource] ?? null} />
+          )}
           <div
             className="recording-stage"
             data-testid="recording-stage"
@@ -1867,14 +1908,18 @@ export default function RecordingEditor() {
                     silent={ownSound}
                     onReady={onMediaReady}
                     onFailure={onVideoFailure}
+                    onLoading={onVideoLoading}
                     style={{ transform: viewTransform(view) }}
                     onPlay={active ? () => setPlaying(true) : undefined}
                     onPause={active ? () => { if (!handingOn()) setPlaying(false); } : undefined}
                     onEnded={active ? () => { if (!handingOn()) setPlaying(false); } : undefined}
-                    onSeeked={active ? () => setFrameTick((tick) => tick + 1) : undefined}
+                    onSeeked={active ? (event) => {
+                      seeker.settled(event.currentTarget);
+                      setFrameTick((tick) => tick + 1);
+                    } : undefined}
                     onTimeUpdate={active ? (event) => {
                       if (playing || pendingRef.current || onGap) return;
-                      const ms = event.currentTarget.currentTime * 1000;
+                      const ms = seeker.timeOf(event.currentTarget) * 1000;
                       setCurrentMs(joined && shownAt ? toSequence(picture, shownAt.index, ms) : ms);
                     } : undefined}
                     onClick={active ? toggle : undefined}
@@ -2044,7 +2089,7 @@ export default function RecordingEditor() {
       </div>
       <div className="recording-transport">
         <div className="transport-play">
-          <button type="button" className="icon-button" onClick={toggle} disabled={!videoSize} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause (Space)" : "Play (Space)"}>
+          <button type="button" className="icon-button" onClick={toggle} disabled={!videoSize || unplayable.has(currentSource)} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause (Space)" : "Play (Space)"}>
             {playing ? <PauseIcon /> : <PlayIcon />}
           </button>
           <span className="recording-time" aria-label="Time">
@@ -2316,10 +2361,11 @@ export default function RecordingEditor() {
       </Timeline>
       {exporting && (
         <section className="recording-export-panel" aria-label="Video export">
-          <strong>Exporting… {percent}%</strong>
+          <strong>{exportText}</strong>
           <div className="recording-progress" role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
             <div style={{ width: `${percent}%` }} />
           </div>
+          {exportLeft && !cancelling && <span className="export-left">{exportLeft}</span>}
           <button type="button" className="text-button" disabled={!progress.total || cancelling} onClick={() => void stopExport()}>
             {cancelling ? "Cancelling…" : "Cancel"}
           </button>

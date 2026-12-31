@@ -111,6 +111,8 @@ export const commands = {
 	editorFaces: (options?: InvokeOptions) => __TAURI_INVOKE<Rect[]>("editor_faces", undefined, options),
 	editorAnnotate: (instruction: string, options?: InvokeOptions) => __TAURI_INVOKE<AnnotateOutcome>("editor_annotate", { instruction }, options),
 	recordingExportCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("recording_export_cancel", undefined, options),
+	recordingOpenFile: (pick: number, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("recording_open_file", { pick, path }, options),
+	recordingProbe: (fileName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingProbe_Serialize>("recording_probe", { fileName }, options),
 	recordingInfo: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingInfo_Serialize>("recording_info", undefined, options),
 	recordingSaveEdits: (edits: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("recording_save_edits", { edits }, options),
 	recordingSource: (fileName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecordingClipSource_Serialize>("recording_source", { fileName }, options),
@@ -895,6 +897,22 @@ export type RecordingPauses_Serialize = {
 	pointer: CursorPath | null,
 };
 
+export type RecordingProbe = RecordingProbe_Serialize | RecordingProbe_Deserialize;
+
+export type RecordingProbe_Deserialize = {
+	durationMs: number,
+	width: number,
+	height: number,
+	install?: string | null,
+};
+
+export type RecordingProbe_Serialize = {
+	durationMs: number,
+	width: number,
+	height: number,
+	install: string | null,
+};
+
 export type RecordingQuality = "low" | "medium" | "high";
 
 export type RecordingSettings = RecordingSettings_Serialize | RecordingSettings_Deserialize;
@@ -1435,6 +1453,8 @@ export type MockCommandHandlers = {
     editorFaces: () => Rect[] | Promise<Rect[]>,
     editorAnnotate: (args: { instruction: string }) => AnnotateOutcome | Promise<AnnotateOutcome>,
     recordingExportCancel: () => void | Promise<void>,
+    recordingOpenFile: (args: { pick: number; path: string }) => null | Promise<null>,
+    recordingProbe: (args: { fileName: string }) => RecordingProbe_Serialize | Promise<RecordingProbe_Serialize>,
     recordingInfo: () => RecordingInfo_Serialize | Promise<RecordingInfo_Serialize>,
     recordingSaveEdits: (args: { edits: Value }) => null | Promise<null>,
     recordingSource: (args: { fileName: string }) => RecordingClipSource_Serialize | Promise<RecordingClipSource_Serialize>,
@@ -1638,6 +1658,8 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "editor_faces": return mockCommandHandler(mockHandlers.editorFaces, "editor_faces", args);
             case "editor_annotate": return mockCommandHandler(mockHandlers.editorAnnotate, "editor_annotate", args);
             case "recording_export_cancel": return mockCommandHandler(mockHandlers.recordingExportCancel, "recording_export_cancel", args);
+            case "recording_open_file": return mockCommandHandler(mockHandlers.recordingOpenFile, "recording_open_file", args);
+            case "recording_probe": return mockCommandHandler(mockHandlers.recordingProbe, "recording_probe", args);
             case "recording_info": return mockCommandHandler(mockHandlers.recordingInfo, "recording_info", args);
             case "recording_save_edits": return mockCommandHandler(mockHandlers.recordingSaveEdits, "recording_save_edits", args);
             case "recording_source": return mockCommandHandler(mockHandlers.recordingSource, "recording_source", args);

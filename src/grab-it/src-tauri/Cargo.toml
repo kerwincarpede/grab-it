@@ -172,6 +172,11 @@ harness = false
 required-features = ["bench"]
 
 [[bench]]
+name = "export"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
 name = "library"
 harness = false
 required-features = ["bench"]

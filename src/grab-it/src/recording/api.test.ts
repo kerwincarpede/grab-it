@@ -21,7 +21,9 @@ describe("fetchRecording", () => {
   it("fetches a long recording a range at a time until it is whole", async () => {
     const file = Uint8Array.from({ length: 10 }, (_, i) => i);
     const fetcher = scheme(file, 4);
-    const blob = await fetchRecording("grab-it-video://localhost/clip.mp4", fetcher as unknown as typeof fetch);
+    const shares: number[] = [];
+    const blob = await fetchRecording("grab-it-video://localhost/clip.mp4", (share) => shares.push(share), fetcher as unknown as typeof fetch);
+    expect(shares).toEqual([0.4, 0.8, 1]);
     expect(fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get("Range"))).toEqual(["bytes=0-", "bytes=4-", "bytes=8-"]);
     expect(blob.type).toBe("video/mp4");
     expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual(Array.from(file));
@@ -29,16 +31,16 @@ describe("fetchRecording", () => {
 
   it("takes a whole file sent at once", async () => {
     const fetcher = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
-    const blob = await fetchRecording("grab-it-video://localhost/clip.mp4", fetcher as unknown as typeof fetch);
+    const blob = await fetchRecording("grab-it-video://localhost/clip.mp4", undefined, fetcher as unknown as typeof fetch);
     expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual([1, 2, 3]);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it("fails on a refusal or a range it did not ask for", async () => {
     const forbidden = vi.fn(async () => new Response("not a recording", { status: 403 }));
-    await expect(fetchRecording("u", forbidden as unknown as typeof fetch)).rejects.toThrow("403");
+    await expect(fetchRecording("u", undefined, forbidden as unknown as typeof fetch)).rejects.toThrow("403");
     const skewed = vi.fn(async () => new Response(new Uint8Array([1]), { status: 206, headers: { "Content-Range": "bytes 5-5/10" } }));
-    await expect(fetchRecording("u", skewed as unknown as typeof fetch)).rejects.toThrow("wrong pieces");
+    await expect(fetchRecording("u", undefined, skewed as unknown as typeof fetch)).rejects.toThrow("wrong pieces");
   });
 });
 

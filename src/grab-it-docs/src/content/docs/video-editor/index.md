@@ -1,12 +1,12 @@
 ---
 title: Video editor
-description: Trim a recording, join others to it, zoom in on what matters and put it on a backdrop, then export a new MP4.
+description: Trim a recording, join others to it, zoom in on what matters and put it on a backdrop, then export a new MP4 or GIF.
 sidebar:
   label: Overview
   order: 0
 ---
 
-The video editor polishes an MP4 [recording](/grab-it/recording/) before you share it: cut its start and end, join other recordings to it, put it on a backdrop with rounded corners and a shadow, and zoom in on the parts that matter. Export saves the result as a new MP4 beside the recording.
+The video editor polishes an MP4 [recording](/grab-it/recording/) before you share it: cut its start and end, join other recordings to it, put it on a backdrop with rounded corners and a shadow, and zoom in on the parts that matter. Export saves the result as a new MP4, or a GIF, beside the recording.
 
 ![The video editor with a gradient backdrop, the timeline and a zoom below it.](../../../assets/video-editor/video-editor.png)
 
@@ -16,6 +16,8 @@ The video editor polishes an MP4 [recording](/grab-it/recording/) before you sha
 - In the [Library](/grab-it/library/), double-click a recording, or click its edit button.
 
 GIFs can't be edited: the card for one has no **Edit**.
+
+The preview says **Loading recording…** until the recording is ready to play. On Linux, it may say [what to install](/grab-it/reference/troubleshooting/#linux-the-video-editor-cant-play-a-recording) first.
 
 ## What's where
 

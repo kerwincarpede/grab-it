@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { commands, type AudioKind, type RecordingChoice_Serialize, type RecordingClipSource_Serialize, type RecordingInfo_Serialize, type RecordingPauses_Serialize, type TranscribeModel, type Value } from "../app/bindings";
+import { commands, type AudioKind, type RecordingChoice_Serialize, type RecordingClipSource_Serialize, type RecordingInfo_Serialize, type RecordingPauses_Serialize, type RecordingProbe_Serialize, type TranscribeModel, type Value } from "../app/bindings";
 import { chooseExportFile } from "../app/exportDialog";
 import type { SubtitleCue, Transcript } from "./captions";
 import type { SidecarEdits } from "./edits";
@@ -9,6 +9,8 @@ import type { CursorPath, Zoom } from "./zooms";
 export type RecordingInfo = Omit<RecordingInfo_Serialize, "cursor"> & { cursor: CursorPath | null };
 
 export type { AudioKind };
+
+export type RecordingProbe = RecordingProbe_Serialize;
 
 export type RecordingSource = Omit<RecordingClipSource_Serialize, "cursor"> & { cursor: CursorPath | null };
 
@@ -57,6 +59,7 @@ export interface ExportPlan {
   removeNoise: boolean;
   overlays?: ExportOverlay[];
   audio?: ExportAudio[];
+  format?: "gif";
 }
 
 export interface ExportOverlay {
@@ -74,6 +77,7 @@ export interface ExportOverlayImage extends Omit<ExportOverlay, "bytes"> {
 }
 
 export interface ExportProgress {
+  stage: "frames" | "sound" | "gif";
   done: number;
   total: number;
 }
@@ -90,6 +94,10 @@ export function recordingPickSource(path: string): Promise<RecordingSource> {
   return commands.recordingPickSource(path) as Promise<RecordingSource>;
 }
 
+export function recordingProbe(source: string): Promise<RecordingProbe> {
+  return commands.recordingProbe(source);
+}
+
 export function videoSrc(path: string): string {
   return convertFileSrc(path, VIDEO_SCHEME);
 }
@@ -103,7 +111,33 @@ function contentRange(header: string | null): { from: number; to: number; total:
   return match ? { from: Number(match[1]), to: Number(match[2]), total: Number(match[3]) } : null;
 }
 
-export async function fetchRecording(url: string, fetcher: typeof fetch = fetch): Promise<Blob> {
+export const PICK_TIMEOUT_MS = 4000;
+let picks = 0;
+
+export function pickRecording(path: string): Promise<File> {
+  const pick = ++picks;
+  const input = document.createElement("input");
+  input.type = "file";
+  input.hidden = true;
+  input.id = `recording-file-${pick}`;
+  input.accept = `video/x-grab-it-${pick}`;
+  document.body.append(input);
+  let timer = 0;
+  return new Promise<File>((resolve, reject) => {
+    timer = window.setTimeout(() => reject(new Error("the recording was not opened in time")), PICK_TIMEOUT_MS);
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (file) resolve(file);
+      else reject(new Error("the recording was not opened"));
+    });
+    commands.recordingOpenFile(pick, path).catch(reject);
+  }).finally(() => {
+    window.clearTimeout(timer);
+    input.remove();
+  });
+}
+
+export async function fetchRecording(url: string, onShare?: (share: number) => void, fetcher: typeof fetch = fetch): Promise<Blob> {
   const parts: ArrayBuffer[] = [];
   let from = 0;
   for (;;) {
@@ -114,6 +148,7 @@ export async function fetchRecording(url: string, fetcher: typeof fetch = fetch)
     if (!range || range.from !== from || range.to < from) throw new Error("the recording came back in the wrong pieces");
     parts.push(await response.arrayBuffer());
     from = range.to + 1;
+    onShare?.(from / range.total);
     if (from >= range.total) return new Blob(parts, { type: "video/mp4" });
   }
 }
