@@ -407,6 +407,8 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
     bring_to_front(&window)
 }
 
+const EDITOR_BACKGROUND: tauri::webview::Color = tauri::webview::Color(0x16, 0x18, 0x1d, 255);
+
 pub fn show_recording_editor(app: &AppHandle, recording: &Path) -> tauri::Result<()> {
     static NEXT_RECORDING: AtomicU32 = AtomicU32::new(1);
 
@@ -429,16 +431,18 @@ pub fn show_recording_editor(app: &AppHandle, recording: &Path) -> tauri::Result
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let size = editor_size::opening(app, primary_work_area(app));
-    let window =
+    let builder =
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#/recording".into()))
             .e2e_browser_args()
             .title(format!("{file_name} - Grab-it Recording Editor"))
+            .background_color(EDITOR_BACKGROUND)
             .inner_size(size.width, size.height)
             .min_inner_size(editor_size::MIN.0, editor_size::MIN.1)
             .maximized(size.maximized)
-            .center()
-            .build();
-    let window = match window {
+            .center();
+    #[cfg(target_os = "linux")]
+    let builder = crate::recording_player::in_own_context(app, builder);
+    let window = match builder.build() {
         Ok(window) => window,
         Err(err) => {
             state.remove(&label);

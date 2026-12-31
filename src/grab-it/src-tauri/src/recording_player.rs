@@ -3,6 +3,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::State;
 
+#[cfg(target_os = "linux")]
+use crate::windows::RECORDING_LABEL_PREFIX;
 use crate::{
     ffmpeg::{self, FfmpegStatus},
     recording_editor::RecordingEditorState,
@@ -15,11 +17,28 @@ const FFMPEG_POLL: Duration = Duration::from_millis(100);
 const PAGE_SCHEME: &str = if cfg!(dev) { "http" } else { "tauri" };
 
 #[cfg(target_os = "linux")]
+const CONTEXT_DIR: &str = "recording-editor";
+
+#[cfg(target_os = "linux")]
+pub fn in_own_context<'a>(
+    app: &AppHandle,
+    builder: tauri::WebviewWindowBuilder<'a, crate::rt::Rt, AppHandle>,
+) -> tauri::WebviewWindowBuilder<'a, crate::rt::Rt, AppHandle> {
+    match tauri::Manager::path(app).app_cache_dir() {
+        Ok(cache) => builder.data_directory(cache.join(CONTEXT_DIR)),
+        Err(_) => builder,
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn plays_files() -> tauri::plugin::TauriPlugin<crate::rt::Rt> {
     use webkit2gtk::{SecurityManagerExt, SettingsExt, WebContextExt, WebViewExt};
 
     tauri::plugin::Builder::new("recording-files")
         .on_webview_ready(|webview| {
+            if !webview.label().starts_with(RECORDING_LABEL_PREFIX) {
+                return;
+            }
             let done = webview.with_webview(|webview| {
                 let view = webview.inner();
                 if let Some(settings) = view.settings() {
