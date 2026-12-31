@@ -349,6 +349,14 @@ export function labelPlacement(box: Box, label: Size, viewport: Size): LabelPlac
   return { side, align: box.x + label.width <= viewport.width ? "start" : "end" };
 }
 
+export function keptIn(centre: Point, size: Size, viewport: Size, margin: number): Point {
+  const along = (at: number, length: number, room: number) => {
+    const half = length / 2 + margin;
+    return half * 2 > room ? room / 2 : Math.min(Math.max(at, half), room - half);
+  };
+  return { x: along(centre.x, size.width, viewport.width), y: along(centre.y, size.height, viewport.height) };
+}
+
 export function floatingPosition(point: Point, panel: Size, viewport: Size, offset: number): Point {
   const place = (at: number, size: number, limit: number) => {
     const after = at + offset;

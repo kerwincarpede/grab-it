@@ -60,7 +60,7 @@ function settings(recording: RecordingSettings): Settings_Serialize {
   return {
     saveFolder: "/home/me/Pictures/Grab-it",
     saveLayout: { byMonth: false, includeAppName: false },
-    hotkeys: { allInOne: "", region: "", window: "", screen: "", text: "", colour: "", library: "", steps: "", scroll: "", recordPause: "", recordStop: "" },
+    hotkeys: { allInOne: "", region: "", window: "", screen: "", text: "", colour: "", library: "", steps: "", scroll: "", recordPause: "", recordStop: "", record: "" },
     editor: {},
     showInDock: true,
     appearance: DEFAULT_APPEARANCE,
@@ -1745,6 +1745,25 @@ describe("RegionOverlay", () => {
       await waitFor(() => expect(finishes(calls)).toHaveLength(1));
       const { rect } = (finishes(calls)[0].payload as { selection: { rect: Box } }).selection;
       expect(rect.height).toBeCloseTo(360, 2);
+    });
+
+    it("keeps a setup toolbar wider than the recording toolbar on the screen", async () => {
+      const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(400);
+      try {
+        await openOverlay({ intent: "record", barCentre: { x: 40, y: 60 } });
+        const bar = await screen.findByRole("toolbar", { name: "Record" });
+        expect(bar.style.transform).toBe("translate3d(208px, 60px, 0) translate(-50%, -50%)");
+      } finally {
+        width.mockRestore();
+      }
+    });
+
+    it("shows no colour loupe or guide lines while a recording is set up", async () => {
+      const { overlay } = await openOverlay({ intent: "record" });
+      await screen.findByRole("toolbar", { name: "Record" });
+      point(overlay, [200, 200]);
+      expect(screen.queryByTestId("overlay-loupe")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("overlay-guide-x")).not.toBeInTheDocument();
     });
 
     it("puts the size chip away while a handle is held, and back after", async () => {

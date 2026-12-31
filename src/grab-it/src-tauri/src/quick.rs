@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -32,7 +32,7 @@ const LINE: f64 = 18.0;
 const LETTERS_IN_TEXT: usize = 46;
 const LETTERS_IN_MESSAGE: usize = 38;
 const MARGIN: f64 = 20.0;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(target_os = "linux", not(test))))]
 const CORNER_RADIUS: f64 = 12.0;
 const THUMB_MAX: u32 = 672;
 const HIDE_LIMIT: Duration = Duration::from_secs(1);
@@ -211,6 +211,7 @@ pub struct QuickState {
     generations: AtomicU64,
     last_capture: Mutex<Option<QuickItem>>,
     deletion: Mutex<Option<Deletion>>,
+    see_through: AtomicBool,
 }
 
 struct Deletion {
@@ -400,7 +401,19 @@ pub fn hide_for_capture(app: &AppHandle) {
 }
 
 fn create_window(app: &AppHandle, height: f64, corner: Corner) -> tauri::Result<()> {
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#/quick".into()))
+    let see_through = cfg!(target_os = "linux") && crate::compositor::is_running();
+    app.state::<QuickState>()
+        .see_through
+        .store(see_through, Ordering::SeqCst);
+    let url = if see_through {
+        "index.html#/quick?clear=1"
+    } else {
+        "index.html#/quick"
+    };
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()));
+    #[cfg(target_os = "linux")]
+    let builder = builder.transparent(see_through);
+    let window = builder
         .e2e_browser_args()
         .title("Grab-it Quick Access")
         .inner_size(WIDTH, height)
@@ -428,6 +441,16 @@ fn resize(window: &WebviewWindow, height: f64) -> tauri::Result<()> {
         window.run_on_main_thread(move || {
             if let Ok(window) = target.gtk_window() {
                 gtk::prelude::WidgetExt::set_size_request(&window, WIDTH as i32, height as i32);
+            }
+            let blended = target
+                .state::<QuickState>()
+                .see_through
+                .load(Ordering::SeqCst)
+                && crate::compositor::is_running();
+            if !blended {
+                let card = (0, 0, WIDTH as i32, height as i32);
+                let corners = crate::compositor::rounded(card, CORNER_RADIUS as i32);
+                crate::compositor::cut(&target, &corners);
             }
         })
     }

@@ -42,3 +42,43 @@ pub fn cut(window: &crate::rt::WebviewWindow, strips: &[Strip]) {
     window.shape_combine_region(Some(&region));
     window.display().flush();
 }
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn rounded((left, top, width, height): Strip, radius: i32) -> Vec<Strip> {
+    let radius = radius.clamp(0, width.min(height) / 2);
+    let inset = |row: i32| {
+        let from_edge = row.min(height - 1 - row);
+        let into = f64::from(radius) - f64::from(from_edge) - 0.5;
+        if into <= 0.0 {
+            return 0;
+        }
+        let across = (f64::from(radius).powi(2) - into * into).max(0.0).sqrt();
+        (f64::from(radius) - across).round() as i32
+    };
+    (0..height.max(0))
+        .map(|row| (left + inset(row), top + row, width - 2 * inset(row), 1))
+        .filter(|(_, _, width, _)| *width > 0)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rounded_shape_loses_only_its_corners() {
+        let strips = rounded((5, 10, 40, 20), 6);
+        assert_eq!(strips.len(), 20);
+        assert_eq!(strips[10], (5, 20, 40, 1));
+        let (left, top, width, _) = strips[0];
+        assert_eq!(top, 10);
+        assert!((8..=10).contains(&left), "{left}");
+        assert_eq!(left - 5, 45 - (left + width));
+        assert_eq!((strips[19].0, strips[19].2), (left, width));
+        assert_eq!(rounded((0, 0, 10, 4), 0), rounded((0, 0, 10, 4), -3));
+        assert!(rounded((0, 0, 0, 0), 5).is_empty());
+        let circle = rounded((0, 0, 50, 50), 999);
+        assert_eq!(circle[25], (0, 25, 50, 1));
+        assert!(circle[0].2 < 16);
+    }
+}

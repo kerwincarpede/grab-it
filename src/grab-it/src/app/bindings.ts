@@ -70,7 +70,7 @@ export const commands = {
 	recordStartNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_start_now", undefined, options),
 	recordBarStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BarStatus_Serialize | null>("record_bar_status", undefined, options),
 	recordBarLevel: (options?: InvokeOptions) => __TAURI_INVOKE<number | null>("record_bar_level", undefined, options),
-	recordBarFit: (width: number | null, height: number | null, menu: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BarLayout>("record_bar_fit", { width, height, menu }, options),
+	recordBarFit: (width: number | null, height: number | null, extra: BarExtra | null, options?: InvokeOptions) => __TAURI_INVOKE<BarLayout>("record_bar_fit", { width, height, extra }, options),
 	recordBarReset: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_bar_reset", undefined, options),
 	recordBarRemember: (centre: CssPoint, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_bar_remember", { centre }, options),
 	stepsBarStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("steps_bar_stop", undefined, options),
@@ -290,8 +290,18 @@ export type BackdropPreset = {
 	backdrop: Value,
 };
 
+export type BarExtra = {
+	height: number | null,
+	gap: number | null,
+	left: number | null,
+	width: number | null,
+	radius: number | null,
+	overArea: boolean,
+};
+
 export type BarLayout = {
 	up: boolean,
+	shown: boolean,
 };
 
 export type BarStatus = BarStatus_Serialize | BarStatus_Deserialize;
@@ -1367,7 +1377,7 @@ export type MockCommandHandlers = {
     recordStartNow: () => void | Promise<void>,
     recordBarStatus: () => BarStatus_Serialize | null | Promise<BarStatus_Serialize | null>,
     recordBarLevel: () => number | null | Promise<number | null>,
-    recordBarFit: (args: { width: number | null; height: number | null; menu: number | null }) => BarLayout | Promise<BarLayout>,
+    recordBarFit: (args: { width: number | null; height: number | null; extra: BarExtra | null }) => BarLayout | Promise<BarLayout>,
     recordBarReset: () => void | Promise<void>,
     recordBarRemember: (args: { centre: CssPoint }) => null | Promise<null>,
     stepsBarStop: () => void | Promise<void>,
