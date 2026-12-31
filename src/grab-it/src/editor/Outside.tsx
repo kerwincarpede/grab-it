@@ -6,9 +6,10 @@ import { outsideScene } from "./outsideScene";
 
 type LayerRef = RefObject<Konva.Layer | null>;
 
-function shownNodes(ids: string[], content: LayerRef, draft: LayerRef): Konva.Node[] {
-  const picked = ids.map((id) => content.current?.findOne(`#${id}`));
-  return [...picked, ...(draft.current?.getChildren() ?? [])].filter((node) => node !== undefined);
+function shownNodes(ids: string[], content: LayerRef, draft: LayerRef, shown?: (id: string) => boolean): Konva.Node[] {
+  const kept = new Set(shown ? ids.filter(shown) : ids);
+  const picked = kept.size > 0 ? (content.current?.find((node: Konva.Node) => kept.has(node.id())) ?? []) : [];
+  return [...picked, ...(draft.current?.getChildren() ?? [])];
 }
 
 interface OutsideProps {
@@ -17,14 +18,15 @@ interface OutsideProps {
   radius: number;
   content: LayerRef;
   draft: LayerRef;
+  shown?: (id: string) => boolean;
 }
 
-export default function Outside({ ids, area, radius, content, draft }: OutsideProps) {
+export default function Outside({ ids, area, radius, content, draft, shown }: OutsideProps) {
   const ref = useRef<Konva.Shape>(null);
   const key = ids.join(" ");
   const scene = useMemo(
-    () => outsideScene(area, radius, () => shownNodes(key.split(" "), content, draft)),
-    [area, radius, key, content, draft],
+    () => outsideScene(area, radius, () => shownNodes(key.split(" "), content, draft, shown)),
+    [area, radius, key, content, draft, shown],
   );
   useEffect(() => {
     const layers = [content.current, draft.current];

@@ -14,6 +14,7 @@ Paths are under `src/grab-it/`.
 | `src/editor/EditorWindow.tsx` | The window: the Konva stage, pointer and keyboard handling, the live preview, output actions |
 | `src/editor/view.ts` | Fitting, zooming and panning, telling a mouse wheel from a trackpad, and the hit band |
 | `src/editor/selection.ts` | What a marquee touches, and every change to a set of shapes |
+| `src/editor/moveSet.ts`, `rough.ts` | Moving a set of shapes without rendering them, and the coarse stand-in for a blur |
 | `src/editor/barLayout.ts`, `useFold.ts`, `Fold.tsx`, `panelPlace.ts` | Keeping the top bar on one row, and its panels inside the window |
 | `src/editor/draftStyle.ts`, `TextDraftBox.tsx` | The box that text is typed in |
 | `src/editor/model.ts` | The document types (`Annotations`, `Shape`, `Backdrop`, `Cut`), presets and `canvasBounds` |
@@ -83,7 +84,9 @@ Solid is a field of its own, not a third `mode`, because an older build drops a 
 
 - An undo step is a whole document, and `commit` ignores a document identical by reference. Operations therefore return the same object when nothing changed (`restyleShape`, `withPointer`, `reorderShape`); breaking that adds empty undo steps and needless saves.
 - Drags on the canvas preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `draggedBy`, `cropEdit`) and commit once when released.
-- A run of nudges also goes through `preview`, and settles as one undo step once the arrow keys rest.
+- A run of nudges of one shape also goes through `preview`, and settles as one undo step once the arrow keys rest.
+- **A set moves without being rendered.** `beginSetMove` finds the Konva nodes of the set once, and `shiftSet` moves them on each step of a drag or nudge; the document changes once, at the end. Rendering hundreds of shapes on every move took most of the frame. Magnify and Spotlight still go through React, because what they draw depends on where they are, and so do blurs under a spotlight, which shade their own part.
+- The document is therefore behind the screen until a run of nudges ends. `endNudges` commits it when the keys rest, and also before any other press, key or wheel (`FINISHING`), before stepping to another capture, and before the last save on closing (`finishEdits`). Anything new that reads the document while a set may be moving must call it first.
 - The colour pickers and the Backdrop panel's sliders change the document as they go, through `preview`. The first preview adds an undo step and the next ones replace it, until `settle` or any other edit ends the run. A colour picker does not say when it closes, and its panel can go before it loses focus, so an unsaved preview could be lost.
 - A crop is held to the canvas when the document is read (`cropInside`), not when a shape is deleted. Undo of a deleted image therefore gives the whole crop back.
 - `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
@@ -125,7 +128,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - `BlurNode` applies its filter by caching the node in an effect, because Konva filters work only on a cached node. Before that effect runs the node shows unblurred pixels, so an off-screen render must wait for a frame and redraw before it flattens, as `renderCapture` does.
 - Blur and Magnify read the joined image, not what is drawn on the stage. A blur draws nothing past the capture's edges, so it cannot hide part of an added image there, and a lens shows its spot unblurred even when a blur covers that spot.
 - A blur must be as solid as the capture under it, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` puts back each pixel's own alpha after the filter, which would otherwise spread the clear pixels of a jagged join or a rounded window corner.
-- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release. The same stand-in shows while a set of shapes is dragged or nudged, since filtering dozens of blurs on every move takes most of the frame. `render` ends a run of nudges first, so a Copy never holds the stand-in. The stand-in is swapped in a layout effect, before the browser paints, so no frame shows the text under it.
+- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release. The same stand-in shows while a set of shapes is dragged or nudged, since filtering dozens of blurs on every move takes most of the frame. It is stretched from averaged copies of the capture (`averaged`), kept for each capture: picking single pixels out of the full picture made the blocks flicker as they moved. `render` ends a run of nudges first, so a Copy never holds the stand-in. The stand-in is swapped in a layout effect, before the browser paints, so no frame shows the text under it.
 - `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only. A blur is drawn above the shade, so `BlurNode` shades its own part again (`dim`).
 
 ### Backdrop

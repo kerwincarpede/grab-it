@@ -259,7 +259,8 @@ import { loadAssetImage, useAssetImages } from "./useAssetImages";
 import { useStampImages } from "./useStampImage";
 import WidthControl from "./WidthControl";
 import Outside from "./Outside";
-import { docCanvas, drawnBox, fitMargin, isOutside, pictureIn, reachesOut, withFitCanvas } from "./canvas";
+import { beginSetMove, shiftSet, type SetMove } from "./moveSet";
+import { docCanvas, drawnBox, fitMargin, isOutside, leaves, pictureIn, reachesOut, withFitCanvas } from "./canvas";
 import Fold, { FoldPanel, FoldValue } from "./Fold";
 import { barLayout } from "./barLayout";
 import { useFold, useWindowWidth } from "./useFold";
@@ -332,6 +333,10 @@ interface TextDraft {
 const CALLOUT_CLICK_PX = 4;
 
 const DRAGGED_OUT = new Set<Tool>(["arrow", "line", "rect", "ellipse", "freehand", "highlighter", "blur", "magnify", "spotlight", "callout"]);
+
+const FINISHING = ["pointerdown", "click", "keydown", "wheel"] as const;
+
+const REDRAWN = new Set<Shape["type"]>(["magnify", "spotlight"]);
 
 const LEFT_OUT = new Set<Shape["type"]>(["blur", "spotlight", "image"]);
 
@@ -586,7 +591,8 @@ export default function EditorWindow() {
 }
 
 function CaptureEditor({ onMoved }: { onMoved: () => void }) {
-  const annotations = useAnnotations();
+  const finishEdits = useRef<() => void>(ignore);
+  const annotations = useAnnotations(finishEdits);
   const { doc: storedDoc, commit: commitDoc, preview: previewDoc, settle, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
   const { image: capture, error: imageError } = useCaptureImage(info !== null);
   const doc = useMemo(() => {
@@ -623,7 +629,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const selectedId = pickedIds.length === 1 ? pickedIds[0] : null;
   const soloOnRelease = useRef<string | null>(null);
   const [marquee, setMarquee] = useState<{ start: Point; end: Point; add: boolean } | null>(null);
-  const [draggedBy, setDraggedBy] = useState<{ lead: string; by: Point } | null>(null);
+  const [draggedBy, setDraggedBy] = useState<{ lead: string | null; by: Point } | null>(null);
   const [draft, setDraft] = useState<Shape | null>(null);
   const [bending, setBending] = useState<LineShape | null>(null);
   const [spotting, setSpotting] = useState<MagnifyShape | null>(null);
@@ -674,7 +680,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const widthScroll = useRef(0);
   const gesture = useRef<WheelGesture | null>(null);
   const nudgeRun = useRef<number | null>(null);
-  const [nudging, setNudging] = useState(false);
+  const setMove = useRef<SetMove | null>(null);
+  const outlinesRef = useRef<Konva.Group>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const [hintSeen, setHintSeen] = useState(false);
   const edgePress = useRef<EdgePress | null>(null);
@@ -717,13 +724,39 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     },
     [commitDoc],
   );
+  const endSetMove = useCallback(() => {
+    const move = setMove.current;
+    if (!move) return null;
+    const { by } = move;
+    shiftSet(move, { x: 0, y: 0 });
+    outlinesRef.current?.position({ x: 0, y: 0 });
+    setMove.current = null;
+    setDraggedBy(null);
+    return { ids: move.ids, by };
+  }, []);
   const endNudges = useCallback(() => {
     if (nudgeRun.current === null) return;
     window.clearTimeout(nudgeRun.current);
     nudgeRun.current = null;
-    setNudging(false);
-    settle();
-  }, [settle]);
+    const move = endSetMove();
+    if (move) commit(nudgeShapes(docRef.current, move.ids, move.by));
+    else settle();
+  }, [settle, commit, endSetMove]);
+  useEffect(() => {
+    finishEdits.current = () => flushSync(endNudges);
+  }, [endNudges, finishEdits]);
+  useEffect(() => {
+    const finish = (event: Event) => {
+      if (nudgeRun.current === null) return;
+      if (event instanceof KeyboardEvent && (event.key === "Shift" || (nudgeDelta(event.key, false) && !event.ctrlKey && !event.metaKey && !event.altKey))) return;
+      flushSync(endNudges);
+      contentRef.current?.drawHit();
+    };
+    for (const type of FINISHING) window.addEventListener(type, finish, true);
+    return () => {
+      for (const type of FINISHING) window.removeEventListener(type, finish, true);
+    };
+  }, [endNudges]);
   useEffect(() => endNudges, [picked, endNudges]);
   const preview = useCallback(
     (next: Annotations) => {
@@ -884,7 +917,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     return doc.shapes.filter((shape) => chosen.has(shape.id));
   }, [doc.shapes, pickedIds]);
   const lead = pickedShapes.length > 0 && sharedType(pickedShapes) ? pickedShapes[0] : null;
-  const settling = pickedIds.length > 1 && (nudging || draggedBy !== null);
+  const settling = draggedBy !== null;
   const pickedSet = useMemo(() => new Set(pickedIds), [pickedIds]);
   const captured = info?.pointer ?? null;
   const capturePointer = useMemo(() => pointerState(doc, captured, pointerByDefault), [doc, captured, pointerByDefault]);
@@ -1314,7 +1347,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const changeShape = useStable((id: string, transform: NodeTransform) => {
     setMoving(null);
-    setDraggedBy(null);
+    endSetMove();
     const by = draggedDelta(id, transform);
     const shape = doc.shapes.find((candidate) => candidate.id === id);
     if (!shape) return;
@@ -1322,10 +1355,23 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     commit(covered(next));
   });
 
+  const spotlit = doc.shapes.some((shape) => shape.type === "spotlight");
+  const redrawn = useMemo(
+    () => new Set(pickedShapes.filter((shape) => REDRAWN.has(shape.type) || (spotlit && shape.type === "blur")).map((shape) => shape.id)),
+    [pickedShapes, spotlit],
+  );
+  const moveSetBy = useStable((lead: string | null, by: Point) => {
+    const started = setMove.current === null;
+    const move = (setMove.current ??= beginSetMove(contentRef.current, pickedIds, lead, redrawn));
+    shiftSet(move, by);
+    outlinesRef.current?.position(by);
+    if (started || redrawn.size > 0) setDraggedBy({ lead, by });
+  });
+
   const moveShapeLive = useStable((id: string, transform: NodeTransform) => {
     soloOnRelease.current = null;
     const by = draggedDelta(id, transform);
-    if (by) setDraggedBy({ lead: id, by });
+    if (by) moveSetBy(id, by);
     else if (id === selectedId && (lineSelected || (selected && FOLLOWED.has(selected.type)))) setMoving({ id, transform });
   });
 
@@ -1606,6 +1652,14 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const nudgeSelected = useCallback(
     (by: Point) => {
       const move = toCaptureDelta(by, orientation);
+      if (pickedIds.length > 1) {
+        if (setMove.current?.lead) return;
+        const from = setMove.current?.by ?? { x: 0, y: 0 };
+        moveSetBy(null, { x: from.x + move.x, y: from.y + move.y });
+        window.clearTimeout(nudgeRun.current ?? undefined);
+        nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
+        return;
+      }
       const next =
         selectedId === POINTER_ID
           ? capturePointer && canvas && sprite && withPointer(doc, capturePointer, pointerInside(sprite, movePointer(capturePointer, move.x, move.y), capturePointer, canvas))
@@ -1614,10 +1668,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       if (nudgeRun.current === null) settle();
       else window.clearTimeout(nudgeRun.current);
       nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
-      setNudging(true);
       previewDoc(next);
     },
-    [pickedIds, selectedId, capturePointer, sprite, canvas, doc, settle, endNudges, previewDoc, orientation],
+    [pickedIds, selectedId, capturePointer, sprite, canvas, doc, settle, endNudges, moveSetBy, previewDoc, orientation],
   );
 
   const reorient = useCallback(
@@ -1730,6 +1783,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const stepCapture = useCallback(
     async (direction: Neighbour) => {
       if (stepping.current) return;
+      flushSync(endNudges);
       if (!(direction === "newer" ? info?.hasNewer : info?.hasOlder)) return;
       stepping.current = true;
       const which = direction === "newer" ? "previous" : "next";
@@ -1748,7 +1802,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         else thaw();
       }
     },
-    [freeze, thaw, info, onMoved, setMessage],
+    [endNudges, freeze, thaw, info, onMoved, setMessage],
   );
 
   const copyAndClose = useCallback(async () => {
@@ -2121,11 +2175,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const cropShown = (cropDrag && shownCanvas ? cropDragBox(cropDrag, shownCanvas) : null) ?? cropEdit ?? shownCrop;
   const stripShown = cutDrag && shownSize ? cutStripBox(cutDrag, shownSize) : null;
   const crop = cropShown ? shownToCapture(cropShown) : null;
-  const dragged = new Set(draggedBy ? pickedIds : []);
-  const drag = (shape: Shape): Shape =>
-    draggedBy && dragged.has(shape.id) ? dragShapes({ ...doc, shapes: [shape] }, [shape.id], draggedBy.by).shapes[0] : shape;
+  const drag = (shape: Shape, { lead: led, by }: { lead: string | null; by: Point }): Shape =>
+    (led === null ? nudgeShapes : dragShapes)({ ...doc, shapes: [shape] }, [shape.id], by).shapes[0];
   const placed = doc.shapes.map((shape) => {
-    if (dragged.has(shape.id) && (shape.id !== draggedBy?.lead || !("points" in shape || shape.type === "callout"))) return drag(shape);
+    if (draggedBy && redrawn.has(shape.id)) return drag(shape, draggedBy);
     if (bending?.id === shape.id) return bending;
     if (spotting?.id === shape.id) return spotting;
     if (tailing?.id === shape.id) return tailing;
@@ -2142,16 +2195,25 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const outlined = marquee
     ? doc.shapes.filter((shape) => marqueeIds.includes(shape.id) || pickedIds.includes(shape.id))
     : pickedIds.length > 1
-      ? pickedShapes.map(drag)
+      ? pickedShapes
       : [];
   const visibleArea = tool === "crop" || tool === "cut" ? canvas : (doc.crop ?? canvas);
   const fadedIds = draft
     ? [draft.id]
-    : selectedId
-      ? [selectedId]
+    : selectedId || settling
+      ? pickedIds
       : visibleArea && pickedIds.length > 0
         ? placed.filter((shape) => pickedSet.has(shape.id) && reachesOut(shape, visibleArea, rotation)).map((shape) => shape.id)
         : [];
+  const pickedBoxes = useMemo(
+    () => (settling ? new Map(pickedShapes.map((shape) => [shape.id, drawnBox(shape, rotation)])) : null),
+    [settling, pickedShapes, rotation],
+  );
+  const pastWhileMoved = useStable((id: string) => {
+    const box = pickedBoxes?.get(id);
+    const by = setMove.current?.by;
+    return Boolean(box && by && visibleArea && leaves({ ...box, x: box.x + by.x, y: box.y + by.y }, visibleArea));
+  });
   const pastEdge = useMemo(
     () => {
       if (!imageSize || !canvas || fitCanvas || doc.crop) return false;
@@ -2826,6 +2888,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               </Layer>
               <Layer
                 ref={contentRef}
+                listening={!settling}
                 clipFunc={clipToArea}
               >
                 <Group name="oriented" {...groupAttrs}>
@@ -2926,7 +2989,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               </Layer>
               <Layer>
                 {frame && fadedIds.length > 0 && (
-                  <Outside ids={fadedIds} area={frame.area} radius={areaRadius} content={contentRef} draft={draftRef} />
+                  <Outside ids={fadedIds} area={frame.area} radius={areaRadius} content={contentRef} draft={draftRef} shown={settling ? pastWhileMoved : undefined} />
                 )}
                 {crop && cropShown && canvas && (tool === "crop" || tool === "cut") && (
                   <>
@@ -2968,9 +3031,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                 )}
                 {(outlined.length > 0 || marqueeArea) && (
                   <Group name="picked-outlines" {...groupAttrs} listening={false}>
-                    {outlined.map((shape) => (
-                      <KonvaRect key={shape.id} name="picked-outline" {...outlineBox(shape, rotation, OUTLINE_GAP / currentView.scale)} stroke={HANDLE_COLOR} strokeWidth={1.5 / currentView.scale} />
-                    ))}
+                    <Group ref={outlinesRef}>
+                      {outlined.map((shape) => (
+                        <KonvaRect key={shape.id} name="picked-outline" {...outlineBox(shape, rotation, OUTLINE_GAP / currentView.scale)} stroke={HANDLE_COLOR} strokeWidth={1.5 / currentView.scale} />
+                      ))}
+                    </Group>
                     {marqueeArea && (
                       <KonvaRect name="marquee" {...marqueeArea} fill="rgba(0, 161, 255, 0.12)" stroke={HANDLE_COLOR} strokeWidth={1 / currentView.scale} />
                     )}

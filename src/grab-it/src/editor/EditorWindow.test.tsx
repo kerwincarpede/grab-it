@@ -1853,6 +1853,16 @@ describe("EditorWindow", () => {
     expect(shapeNode("lit").querySelector('[data-name="spotlight-dim"]')).not.toBeInTheDocument();
   });
 
+  it("keeps a blur lit while it moves along with its spotlight", async () => {
+    const spotlight: Shape = { id: "l1", type: "spotlight", x: 10, y: 10, width: 60, height: 60 };
+    mockEditor({ version: 1, shapes: [spotlight, { id: "b1", type: "blur", x: 10, y: 20, width: 20, height: 20, pixelSize: 12 }], crop: null });
+    await ready();
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+    expect(shapeNode("b1").querySelector('[data-name="blur-draft"]')).toBeInTheDocument();
+    expect(shapeNode("b1").querySelector('[data-name="spotlight-dim"]')).not.toBeInTheDocument();
+  });
+
   it("duplicates and nudges the selected shape from the keyboard", async () => {
     const saved = mockEditor();
     await ready();

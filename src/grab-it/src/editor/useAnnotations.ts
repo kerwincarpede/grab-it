@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type RefObject } from "react";
 import { beforeClose } from "../app/closing";
 import { onLibraryChanged } from "../library/api";
 import { editorInfo, saveAnnotations, type EditorInfo } from "./api";
@@ -55,7 +55,7 @@ function reducer({ history, previewing }: Edits, action: Action): Edits {
   }
 }
 
-export function useAnnotations() {
+export function useAnnotations(finishEdits: RefObject<() => void>) {
   const [{ history }, dispatch] = useReducer(reducer, undefined, () => ({ history: initHistory(emptyAnnotations()), previewing: false }));
   const [info, setInfo] = useState<EditorInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -167,19 +167,23 @@ export function useAnnotations() {
 
   useEffect(() => {
     const stop = beforeClose(async () => {
+      finishEdits.current();
       if ((await flush()) || warned.current) return true;
       warned.current = true;
       setCloseHeld(true);
       return false;
     });
-    const onPageHide = () => void flush();
+    const onPageHide = () => {
+      finishEdits.current();
+      void flush();
+    };
     window.addEventListener("pagehide", onPageHide);
     return () => {
       stop();
       window.removeEventListener("pagehide", onPageHide);
       void flush();
     };
-  }, [flush]);
+  }, [flush, finishEdits]);
 
   const edit = useCallback((action: Action) => {
     if (!frozen.current) dispatch(action);
