@@ -334,6 +334,7 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
     let before = last_editor(app);
     let area = match &before {
         Some(window) => window.current_monitor().ok().flatten(),
+        None if cfg!(test) => None,
         None => app.primary_monitor().ok().flatten(),
     }
     .map(|monitor| Area::of(&monitor));
