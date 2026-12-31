@@ -21,9 +21,9 @@ Each one opens Capture & record… with **Scroll** already picked.
 
 ## Follow the guide
 
-A small panel says what to do next and lets you choose who scrolls. With more than one display, it shows on the display the pointer is on, or on the one where you picked an area. It sits at the bottom of the screen, and moves out of the way if the area you pick lies under it.
+A small panel says what to do next and lets you choose who scrolls. With more than one display, it shows on the display the pointer is on, or on the one where you picked an area. It sits at the bottom of the screen, and moves out of the way if the area you pick lies under it. When the area leaves no room beside it, the panel sits inside as a single line: point at it to open the rest.
 
-1. **Click a window or drag over the part that scrolls.**
+1. **Click a window or drag over the part that scrolls.** If an area is already picked, a click on a window outside it picks that window instead.
 2. **Trim the edges if you like.** Drag the edges in, or use the [arrow keys](/grab-it/reference/keyboard-shortcuts/#capture-overlay). Fixed headers and sidebars are fine: they appear once, at the top.
 3. **Start.** Press `Enter`, or choose **Start scrolling** in the toolbar.
 
@@ -50,7 +50,7 @@ If Grab-it can no longer read the screen, for example because the display was di
 
 ## Finish
 
-While it runs, a capture bar at the top of the screen shows a pulsing blue dot, **Scrolling**, the stitched length so far along the scroll direction (like **4,800 px**), who is scrolling (**Grab-it is scrolling** or **You're scrolling**), a stripe for how far the image is toward its 30,000 px limit, a live preview of the newest part and what to do next. The bar stays out of the image. **Finish**, or `Enter` once you've clicked the bar, saves one stitched image and shows **Saving…** until it is saved; **✕** (Cancel) or `Esc` throws it away. At 30,000 px along the scroll direction the image stops growing and the bar says **Reached the 30,000 px limit. Choose Finish to save it.**
+While it runs, a capture bar at the top of the screen shows a pulsing blue dot, **Scrolling**, the stitched length so far along the scroll direction (like **4,800 px**), who is scrolling (**Grab-it is scrolling** or **You're scrolling**), a stripe for how far the image is toward its 30,000 px limit, a live preview of the newest part and what to do next. The bar stays out of the image. **Finish** or `Enter` saves one stitched image and shows **Saving…** until it is saved; **✕** (Cancel) or `Esc` throws it away. Both keys work wherever the focus is, so neither reaches the page. At 30,000 px along the scroll direction the image stops growing and the bar says **Reached the 30,000 px limit. Choose Finish to save it.**
 
 On Linux (X11) the bar moves outside the area you chose. When the area leaves it no room, it hides briefly for each view Grab-it reads.
 

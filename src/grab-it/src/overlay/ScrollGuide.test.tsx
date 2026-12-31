@@ -17,6 +17,8 @@ function props(overrides: Partial<Props> = {}): Props {
     open: false,
     onOpen: vi.fn(),
     spot: "bottom",
+    folded: false,
+    onInUse: vi.fn(),
     at: { left: 100, bottom: 24 },
     onDocs: vi.fn(),
     ...overrides,
@@ -40,6 +42,18 @@ describe("ScrollGuide", () => {
     expect(screen.getByText("Esc").parentElement).toHaveTextContent("Esc Cancel");
     rerender(<ScrollGuide {...props({ stage: "adjust" })} />);
     expect(step()).toBe("Trim the edges if you like, then press Enter");
+  });
+
+  it("folds to its title, and says when the pointer or the focus is on it", async () => {
+    const { onInUse } = guide({ spot: "inside", folded: true });
+    const panel = screen.getByRole("complementary", { name: "Scrolling capture" });
+    expect(panel).toHaveAttribute("data-folded", "true");
+    await userEvent.hover(panel);
+    expect(onInUse).toHaveBeenLastCalledWith(true);
+    await userEvent.unhover(panel);
+    expect(onInUse).toHaveBeenLastCalledWith(false);
+    act(() => screen.getByRole("radio", { name: "Me" }).focus());
+    expect(onInUse).toHaveBeenLastCalledWith(true);
   });
 
   it("offers Grab-it and Me, and says when to pick the one chosen", async () => {

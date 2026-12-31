@@ -851,13 +851,21 @@ describe("RegionOverlay", () => {
       );
     });
 
-    it("captures every monitor as soon as Screen is picked", async () => {
-      const { calls } = await openOverlay({ allInOne: true });
+    it("captures every monitor in Screen, which only switches the target until then", async () => {
+      const { calls, overlay } = await openOverlay({ allInOne: true });
 
       const button = screen.getByRole("button", { name: "Screen" });
       fireEvent.mouseDown(button, { button: 0 });
       fireEvent.mouseUp(button, { button: 0 });
       fireEvent.click(button);
+      expect(button).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("overlay-screen")).toBeInTheDocument();
+      expect(last(calls)).toEqual({
+        cmd: "overlay_choose",
+        payload: { choice: { intent: "capture", mode: "screen", delaySeconds: 0, scrollByHand: false } },
+      });
+      expect(finishes(calls)).toHaveLength(0);
+      click(overlay, [150, 150]);
       await waitFor(() =>
         expect(last(calls)).toEqual({
           cmd: "overlay_finish",
@@ -891,6 +899,8 @@ describe("RegionOverlay", () => {
       fireEvent.click(timer);
 
       press("3");
+      expect(screen.getByTestId("overlay-confirm")).toHaveAccessibleName("Capture in 5 s");
+      press("Enter");
       await waitFor(() =>
         expect(last(calls).payload).toEqual({
           selection: { kind: "screen" },
@@ -2384,6 +2394,39 @@ describe("scrolling capture", () => {
     expect(guide()).not.toBeInTheDocument();
   });
 
+  it("picks a window outside the held area in one click, and outlines it first", async () => {
+    const { calls, overlay } = await openOverlay({
+      ...IN_SCROLL,
+      lastRegion: { x: 600, y: 500, width: 200, height: 150 },
+    });
+    expect(overlay).toHaveAttribute("data-selected", "true");
+    point(overlay, [700, 600]);
+    expect(screen.queryByTestId("overlay-offered")).not.toBeInTheDocument();
+    point(overlay, [150, 150]);
+    expect(parseFloat(screen.getByTestId("overlay-offered").style.width)).toBeCloseTo(200, 1);
+    click(overlay, [150, 150]);
+    expect(screen.queryByTestId("overlay-offered")).not.toBeInTheDocument();
+    expect(finishes(calls)).toHaveLength(0);
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    const { rect } = (finishes(calls)[0].payload as { selection: { rect: Box } }).selection;
+    expect(Object.values(rect).map(Math.round)).toEqual([100, 100, 200, 150]);
+  });
+
+  it("folds the guide inside a full area until the pointer is on it", async () => {
+    const { overlay } = await openOverlay(IN_SCROLL);
+    expect(guide()).toHaveAttribute("data-folded", "false");
+    drag(overlay, [20, 60], [980, 760]);
+    expect(guide()).toHaveAttribute("data-folded", "true");
+    fireEvent.mouseEnter(guide() as HTMLElement);
+    expect(guide()).toHaveAttribute("data-folded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "How it works" }));
+    fireEvent.mouseLeave(guide() as HTMLElement);
+    expect(guide()).toHaveAttribute("data-folded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "How it works" }));
+    expect(guide()).toHaveAttribute("data-folded", "true");
+  });
+
   it("keeps the guide clear of the area, in place while the area is adjusted", async () => {
     const { overlay } = await openOverlay(IN_SCROLL);
     expect(guide()).toHaveAttribute("data-spot", "bottom");
@@ -2784,7 +2827,15 @@ describe("scrolling capture", () => {
           },
           "Copied the window · Saved",
         ],
-        ["every screen", {}, () => press("3"), "Copied every screen · Saved"],
+        [
+          "every screen",
+          {},
+          () => {
+            press("3");
+            press("Enter");
+          },
+          "Copied every screen · Saved",
+        ],
         [
           "text",
           {},
