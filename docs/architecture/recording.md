@@ -12,7 +12,8 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 | `src/frames.rs` | The `FrameSource` trait and each platform's frame grabber |
 | `src/screencapturekit.rs` | macOS `VideoStream` for recording (also screenshots, see [capture.md](capture.md)) |
 | `src/x11_shm.rs` | X11 MIT-SHM reads for recording (also screen freezes) |
-| `src/pixel_format.rs` | `NativeFrame`, and `FrameConverter` from BGRA/RGBA to the encoder's YUV |
+| `src/pixel_format.rs`, `src/pixel_rows.rs` | `NativeFrame`, and `FrameConverter` from BGRA/RGBA to the encoder's YUV; its inner loops, row by row |
+| `src/gif_writer.rs` | Writing a GIF: palettes, what changed, and delays |
 | `src/pointer.rs` | Reading and drawing the pointer, shared with captures |
 | `src/ffmpeg.rs` | Finding, downloading and probing ffmpeg, encoding (`Video`), muxing sound |
 | `src/audio.rs`, `src/audio/system_mac.rs` | Microphone and system sound to WAV, silence, cutting, the setup level meter |
@@ -20,6 +21,7 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 | `src/input.rs`, `src/frame_overlays.rs` | Global clicks and keys, and drawing them into frames |
 | `src/webcam.rs`, `src/segmentation.rs`, `src/webcam/` (page) | The webcam bubble and its background removal |
 | `src/record_bar.rs`, `src/recordbar/` (page) | The recording toolbar and where it sits |
+| `src/compositor.rs` | Whether see-through windows work here |
 | `src/record_frame.rs`, `src/recordframe/` (page) | The outline around the recorded area, and the countdown number |
 | `src/overlay/RecordSetup.tsx`, `recordOptions.ts`, `recordSources.tsx` | The setup toolbar and recording options in the capture overlay |
 | `benches/record.rs` | Times frame conversion and the ffmpeg pipe (`cargo bench --features bench --bench record`) |
@@ -33,8 +35,8 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 - The format is decided at the start. If the settings ask for MP4 and ffmpeg is not ready, the recording is a GIF, the card says why, and ffmpeg is prepared for next time.
 - The output file is reserved as an empty file straight away (`reserve_recording`). A Library rescan ignores empty recordings for this reason.
 - The order before the first frame matters. Permissions are asked first, then the toolbar, outline and webcam open, then the countdown runs, then at least `SETTLE_DELAY` (200 ms) has passed so that the desktop has repainted without the overlay. The countdown's end is published again once the windows are open, because opening them takes time and the number would otherwise run out before the recording starts. On Linux, where the number is on the recorded screen, the delay counts from when the number was taken away, so it also applies after Start now. The webcam opens before the countdown so that the camera is running by the first frame. The click and key listener connects after the delay, so the click that chose the area is not drawn. What it hears during a pause, including the click on Resume, is dropped (`Overlays::skip_input`).
-- Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and delete it with its sidecars; Restart then starts again on the same area with the same `Choices` (what is muted, and whether the webcam shows), leaving the toolbar and outline open. Everything else is read from the settings again.
-- A recording also stops from the tray, and from the Record or Capture & record… shortcut (`Action::stops_recording`). Every way of closing Grab-it finishes the recording first; see [Closing](#closing-while-something-is-unfinished).
+- Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and move it with its sidecars to the Trash, or delete them where there is none (`discard_recording`). The menu asks once when ten seconds or more would go. Restart then starts again on the same area with the same `Choices` (what is muted, and whether the webcam shows), leaving the toolbar and outline open. Everything else is read from the settings again.
+- A recording also stops from the tray, from its own Stop shortcut, and from the Record or Capture & record… shortcut (`Action::stops_recording`). The Pause and Stop shortcuts are registered only while a session exists; see [settings.md](settings.md#hotkeys). Every way of closing Grab-it finishes the recording first; see [Closing](#closing-while-something-is-unfinished).
 - A failed screen read does not end a recording, because a UAC prompt, the lock screen and a display change all stop reads for a while. The last frame is repeated, and `frames::Lasting` opens the screen again every 2 seconds, falling back like a first open. It opens only a monitor with the same name, size and place, so that another screen is never recorded by mistake. It gives up after 60 seconds, or 10 once that monitor is gone. A recording that ends this way, or because the area changed size, is kept, and its card says it ended early (`Controls::end_early`).
 - If ffmpeg fails while encoding or finishing, the recording is deleted and the failure reported.
 - Every start raises `RecordState::generation`. The clipboard sound takes a `playback_ticket` and stops when the generation changes, and gets no ticket while a session exists, so that Grab-it's own sounds are not recorded, even while paused. Any new sound the app plays needs the same check.
@@ -65,14 +67,30 @@ ScreenCaptureKit ignores `content_protected` from macOS 15 on, so there the filt
 
 GTK keeps a window that may not be resized at the size it was built with. The outline and bubble are therefore built at their final size, and the toolbar, which changes size, is resizable on Linux.
 
+### Without a compositor
+
+An X11 desktop shows see-through windows only while a compositing manager runs. Without one, as in plain i3 or Openbox, every see-through pixel is black, so the outline would black out what is being recorded. `compositor::is_running` asks whether anyone owns `_NET_WM_CM_S<screen>`, and is always true on Windows, macOS and Wayland. Without one:
+
+- The outline's window is cut to its lines, and to the number's disc during the countdown, with an X Shape region (`Outline::strips`). The measurements in `record_frame.rs` must match `recordframe.css`. The window stays empty until its page has loaded, or it would show as a white block, and the page draws a solid edge instead of a dashed one (`solid=1`). `hide_number` cuts the disc away, so that nothing covers the area at the first frame.
+- The toolbar's page is opened with `?solid=1`, which gives it square corners, no shadow and a solid background.
+- The webcam bubble is cut to its shape in the same way (`bubble_strips`), without its shadow, as it is part of the recording.
+- Quick Access paints its page in the card's own colour, so the corners do not show.
+
+It is asked when each window is made, so a compositor started later counts for the next recording.
+
 ### Toolbar
 
 - `BarStatus` is the single source of what the toolbar shows. It goes out through `record_bar_status` and the `record-bar-status` event. The pages subscribe first and read afterwards, so a change in between is not missed.
-- The page measures its pill and calls `record_bar_fit`. The window is fitted to the pill, plus the menu while it is open, because see-through areas still take clicks. `EDGE` in `RecordBar.tsx` must match the padding of `.recordbar`.
+- The page measures its pill and calls `record_bar_fit`. The window is fitted to the pill, plus the menu or tip while one shows, because see-through areas still take clicks. `EDGE` in `RecordBar.tsx` must match the padding of `.recordbar`.
 - `accept_first_mouse` is on because macOS would otherwise spend the first click on activating the window, and Stop would need two.
 - Where it was left is saved per display in `record-bar.json` in the app data directory: `{ "lastDisplay": "<name>", "spots": { "<name>": { "corner": "topLeft", "dx": 20.0, "dy": 12.0 } } }`. The distances are in points from the nearest corner of the work area, so a spot survives a resolution change. Displays are keyed by name, which survives plugging them in in another order.
-- It opens on the display it was last left on, else on the one being recorded, clamped into the work area. On X11, where it would be recorded, `clear_of` moves it just outside the recorded area when there is room.
-- A move within 300 ms of `place` counts as Grab-it's own and is not saved. A drag is saved once the window has been still for 400 ms.
+- It opens on the display it was last left on, else on the one being recorded, clamped into the work area. On X11, where it would be recorded, `clear_of` moves it just outside the recorded area when there is room, above or below before beside it, so that a wider pill does not change sides.
+- The pill changes size as the phase and buttons change. `Home` keeps where the toolbar belongs (display, saved spot, recorded area), and every fit places it again from there, so it stays centred and off the area. Once it has been dragged, it grows from the nearest corner instead. The size last measured is forgotten when the window closes, or the next recording would open centred on the narrow Saving… pill.
+- The menu and tips open on the side with room that is not recorded (`opens_up`).
+- Tips are drawn by the page (`useTip.ts`), because a native one covers the recorded area and keeps its old text while the button changes. They name a shortcut only when it is registered.
+- The window never has the keyboard, so the page's own keys work only if the system gives it focus anyway. Do not promise them anywhere.
+- The dot fades in steps and the clock ticks once a second (`useBarStatus.ts`), because every repaint of a see-through window costs the CPU for as long as the recording lasts.
+- A move within 300 ms of `place`, or to a position that `place` chose, counts as Grab-it's own and is not saved. The time alone is not enough, because a busy computer reports the window's first move later than that. A drag is saved once the window has been still for 400 ms.
 - macOS gives each display's frame in pixels at that display's own scale, so frames of displays with different scales overlap in pixels. Compare displays in points there (`display_in_points`, `pointer_on`). Windows and Linux use one space of pixels.
 
 ### Outline
@@ -81,7 +99,7 @@ GTK keeps a window that may not be resized at the size it was built with. The ou
 - A picked window's outline is rounded only where the outline is left out of the recording (`protected=1`), because a rounded edge bends into the recorded area. Elsewhere it is square.
 - A whole display has no margin, so its corner brackets sit on the area itself. On Linux they go when the countdown ends. `shape_for` treats any rectangle that covers the whole image as a display, because Window and Screen reach the backend as plain rectangles.
 - The countdown number sits inside the area, so it must be gone before the first frame.
-- `set_ignore_cursor_events` is called after `show`, because GTK applies it to the window the system has made by then.
+- `set_ignore_cursor_events` is called after `show`, because GTK applies it to the window the system has made by then. On Linux it is called again once the page has loaded: a window manager that was still wrapping the window in a frame misses the first call, and the frame then takes every click in the recorded area.
 
 ### Setup toolbar
 
@@ -105,13 +123,15 @@ Record shows a setup toolbar in the capture overlay; Capture & record… shows t
 | Windows | DXGI desktop duplication, then GDI through xcap |
 | macOS | ScreenCaptureKit `SCStream` (12.3 and later), then `AVCaptureScreenInput`, then `SCScreenshotManager` (14 and later), then xcap |
 
-Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the recorder write the last converted frame again without copying it. The recorder asks for this only when neither the last frame nor this one has a ring or label drawn in it. X11 cannot tell, so it always copies.
+Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the recorder write the last converted frame again without copying it. The recorder asks for this only when neither the last frame nor this one has a ring or label drawn in it. X11 cannot tell, so `ShmSource` compares each read with the last one, which costs far less than converting it.
 
 **X11**
 
 - MIT-SHM needs a local display, and `GRAB_IT_DISABLE_X11_SHM` turns it off to test the fallbacks. [Capture](capture.md) explains both.
 - `prepare_for` attaches the segment before recording starts, so that a refusal falls back in time.
 - Segments prefer the file descriptor passing of MIT-SHM 1.2, with SysV shared memory as the fallback. A SysV segment is marked `IPC_RMID` only after the server has attached (`.check()`), so the kernel frees it even if the app crashes.
+- Two segments take turns. The last read stays in one while the next goes into the other, and the two are compared where they are. An unchanged read keeps its generation number, provided the pointer has the same place and shape (`Pointer::serial`).
+- `FrameSource::recycle` gives a frame's memory back once it is converted, so that 8 MB are not allocated and cleared for every frame.
 - `ShmSource` watches RandR events. A monitor that moved is followed. One that shrank or was unplugged is not read again until its bounds are known, or a neighbour could be recorded in its place. Any other error switches to xcap for the rest.
 
 **Windows**
@@ -134,7 +154,8 @@ Scrolling capture uses the same sources. It needs `settle` (wait until a source 
 ## MP4
 
 - `FrameConverter` scales and converts each frame in one pass to the encoder's own 4:2:0 format, and ffmpeg only encodes. This sends far fewer bytes down the pipe than RGBA. If the piped format or size stops matching the encoder's, `encode_args` adds a scale or format filter and that saving is lost.
-- The video is at most 1920 px wide, and both sides are even, as 4:2:0 needs. An odd last row or column is trimmed rather than scaled. Colours are BT.709 limited range, and the file is tagged so: players guess the matrix of an untagged file from its size, and guess differently.
+- `pixel_rows.rs` converts blocks of 32 pixels in plain loops that the compiler turns into vector instructions. On x86-64 the same loops are also built for AVX2, chosen when the computer has it; that call is the only `unsafe` part. It runs on the recording thread: spreading a frame over all cores took as long and several times the CPU.
+- `size` is `standard` (at most 1920 px wide) or `full` (at most 3840 px, which every H.264 decoder can be expected to play), and both sides are even, as 4:2:0 needs. An odd last row or column is trimmed rather than scaled. Colours are BT.709 limited range, and the file is tagged so: players guess the matrix of an untagged file from its size, and guess differently.
 - The bitrate is `bits_per_pixel` × pixels × fps: 0.05, 0.1 or 0.2 for low, medium or high quality. There is a keyframe every two seconds for seeking, and `+faststart` moves the index to the front, which rewrites the whole file when the recording stops.
 - Hardware encoders refuse small pictures (NVENC below about 145 px wide), so when either side is under 256 px `Encoder::for_size` takes a software encoder if ffmpeg has one that works. The bitrate never goes below 64 kb/s, which an encoder needs to open at all.
 - `libx264` runs with `-preset veryfast`, because its default cannot keep up with 1080p at 60 fps.
@@ -148,7 +169,14 @@ Finishing has no time limit either, only a stall limit (`Limit::Stalled`), becau
 
 ## GIF
 
-A GIF is encoded in Grab-it at about ten frames a second, at most 1280 px wide, silent and without sidecars, and stops after 60 seconds. Identical consecutive frames become one frame with a longer delay, so quantising is not repeated for a still screen. A pause does not count towards the limit, or towards how long a frame shows.
+A GIF is encoded in Grab-it at about ten frames a second, at most 1280 px wide, silent and without sidecars, and stops after 60 seconds. Identical consecutive frames become one frame with a longer delay. A pause does not count towards the limit, or towards how long a frame shows.
+
+`GifWriter` stores only what changed:
+
+- The first frame is whole and opaque, and its palette is the GIF's global one. Each later frame is cropped to the changed pixels, has the unchanged ones inside that box transparent, and is drawn over the last (`DisposalMethod::Keep`). A still part of the picture is therefore stored once and cannot shimmer.
+- A palette holds the most common colours exactly, so flat backgrounds and text keep theirs, and NeuQuant picks the rest. One index is kept for transparent.
+- A frame uses the global palette while its colours fit about as well as the first frame's did, then the last palette of its own, and gets a new one only when neither fits.
+- A delay is in hundredths of a second. What rounding leaves over is carried to the next frame, so the GIF lasts as long as the recording. No delay is under two hundredths, which browsers would slow down to ten.
 
 ## Sound
 
@@ -160,7 +188,7 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 | Windows | cpal (WASAPI) | cpal, opening the default output for input (loopback) |
 | macOS | cpal (Core Audio) | `SCStream` with sound (macOS 13 and later) |
 
-- On Linux, PipeWire's Pulse server answers ffmpeg's PulseAudio input too. The microphone list is empty until ffmpeg is ready.
+- On Linux, PipeWire's Pulse server answers ffmpeg's PulseAudio input too. The microphone list is empty until ffmpeg is ready. `recording_microphones` returns a `note` beside the list, which says in plain words why it is empty; ffmpeg's own error goes to the log.
 - The macOS stream has to capture the display as well, so it asks for a 2×2 picture once a second and throws it away. It leaves out Grab-it's own sound.
 - Sound capture starts before the first grab, so it covers the first frame. `audio::offset` is the gap between the first frame and the first sample. A negative one is cut with `-ss`, a positive one becomes silence with `adelay`.
 - WASAPI loopback sends nothing while nothing plays. When system sound arrives more than 100 ms later than the samples account for, the stretch is noted as a hole. `Captured::cut` writes the silence afterwards, after removing the video's gaps, so an hour of sleep is never written to disk. The microphone sends silence itself, so a late chunk of it is only late, and is not padded. The exception is a jump of more than a second on Windows, whose clock runs on while the computer sleeps: it becomes a hole too, or cutting the sleep out of the video would cut the narration after it.
@@ -215,6 +243,7 @@ These are drawn into each frame after the pointer and before encoding, so they n
 - The font in `src-tauri/fonts/` is cut down to printable ASCII, Latin-1, Latin Extended-A, accents, the euro, the arrows and the macOS key symbols, so a new label must use only those.
 - **Passwords**: on macOS no key is kept while secure input is on, as it is in a password field. Modifiers are still followed, so that the next label is right. Windows and X11 cannot tell, and the setting's hint says so.
 - A ring is drawn where the pointer was in the first frame after the click, not where rdev says, so it is in the frame's own pixels on every platform.
+- Characters typed within a second of each other join into one label, at most 24 long (`InputKind::Typed`). A shortcut, a click or a pause ends the run.
 - The label is rasterised once and reused until its text changes, rather than 60 times a second.
 - If input cannot be watched, the recording goes ahead without it. The card says so only when macOS refused the permission.
 

@@ -7,7 +7,7 @@ sidebar:
 
 ## Hotkeys
 
-These work from any app, while Grab-it is running.
+These work from any app, while Grab-it is running. It takes the two recording hotkeys only while you record, so other apps can use those keys the rest of the time.
 
 | Action | Windows & Linux | macOS |
 | --- | --- | --- |
@@ -19,6 +19,8 @@ These work from any app, while Grab-it is running.
 | Pick a colour | `Ctrl + Shift + PrintScreen` | `⌘ ⇧ 9` |
 | Start or stop a [step capture](/grab-it/capture/step-capture/) | `Ctrl + Alt + Shift + PrintScreen` | `⌘ ⇧ 8` |
 | Open the Library | `Alt + Shift + PrintScreen` | `⌘ ⇧ 0` |
+| Pause or resume a [recording](/grab-it/recording/toolbar/#from-the-keyboard), while one runs | `Alt + Shift + P` | `⌃ ⌘ P` |
+| Stop and save a recording, while one runs | `Alt + Shift + S` | `⌃ ⌘ S` |
 
 In the hub, use `Tab` or `Shift Tab` to focus an action and `Enter` or `Space` to choose it. This also works for **Repeat last region**, the delays under **Timed** and individual monitors under **Monitor**. In the Library, open **More captures** and use the arrow keys to move between options.
 
@@ -34,7 +36,7 @@ While you're picking an area to capture or record:
 
 | Key | What it does |
 | --- | --- |
-| `Esc` | Cancel. In Capture & record…, the first `Esc` leaves the toolbar if you're in it |
+| `Esc` | Close the open menu or panel; otherwise cancel. In Capture & record…, the first `Esc` leaves the toolbar if you're in it |
 | Hold `Shift` while dragging | Make the selection a square |
 | Hold `Space` while dragging | Move the selection instead of resizing it |
 | `Enter` | Capture (or record) the adjusted selection, in Capture & record… and Record |
