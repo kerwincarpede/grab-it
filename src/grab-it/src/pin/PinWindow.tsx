@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./pin.css";
 import { nudgeDelta } from "../editor/tools";
@@ -29,6 +29,54 @@ function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return "Something went wrong.";
 }
+
+function Icon({ children }: { children: ReactNode }) {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+const ICONS = {
+  opacity: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="9" y="9" width="12" height="12" rx="2" />
+      <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+    </>
+  ),
+  edit: (
+    <>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="5" y="11" width="14" height="9" rx="2" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </>
+  ),
+  smaller: <path d="M5 12h14" />,
+  larger: <path d="M5 12h14M12 5v14" />,
+  close: <path d="M6 6l12 12M18 6 6 18" />,
+};
 
 function PinWindow() {
   const [info, setInfo] = useState<PinInfo | null>(null);
@@ -184,37 +232,42 @@ function PinWindow() {
         onMouseDown={(event) => event.stopPropagation()}
         onDoubleClick={(event) => event.stopPropagation()}
       >
-        <input
-          type="range"
-          className="pin-opacity"
-          aria-label="Opacity"
-          title="Opacity (Ctrl/⌘ + scroll)"
-          min={MIN_OPACITY * 100}
-          max={100}
-          step={OPACITY_STEP * 100}
-          value={Math.round(opacity * 100)}
-          aria-valuetext={`${Math.round(opacity * 100)}%`}
-          onChange={(event) => setOpacity(clampOpacity(Number(event.target.value) / 100))}
-        />
-        <button type="button" onClick={copy} title="Copy (Ctrl+C)">
-          Copy
+        <label className="pin-fade" title="Opacity (Ctrl/⌘ + scroll)">
+          <Icon>{ICONS.opacity}</Icon>
+          <input
+            type="range"
+            className="pin-opacity"
+            aria-label="Opacity"
+            min={MIN_OPACITY * 100}
+            max={100}
+            step={OPACITY_STEP * 100}
+            value={Math.round(opacity * 100)}
+            aria-valuetext={`${Math.round(opacity * 100)}%`}
+            onChange={(event) => setOpacity(clampOpacity(Number(event.target.value) / 100))}
+          />
+        </label>
+        <button type="button" onClick={copy} aria-label="Copy" title="Copy (Ctrl+C)">
+          <Icon>{ICONS.copy}</Icon>
+          <span className="pin-label">Copy</span>
         </button>
         {info?.editable && (
-          <button type="button" onClick={edit} title="Open in the editor">
-            Annotate
+          <button type="button" onClick={edit} aria-label="Annotate" title="Open in the editor">
+            <Icon>{ICONS.edit}</Icon>
+            <span className="pin-label">Annotate</span>
           </button>
         )}
+        <button type="button" onClick={lock} aria-label="Lock" title="Lock: clicks pass through until you unlock it from the tray menu">
+          <Icon>{ICONS.lock}</Icon>
+          <span className="pin-label">Lock</span>
+        </button>
         <button type="button" onClick={() => zoom(1 / ZOOM_STEP)} aria-label="Smaller" title="Smaller (-)">
-          −
+          <Icon>{ICONS.smaller}</Icon>
         </button>
         <button type="button" onClick={() => zoom(ZOOM_STEP)} aria-label="Larger" title="Larger (+)">
-          +
-        </button>
-        <button type="button" onClick={lock} title="Lock: clicks pass through until you unlock it from the tray menu">
-          Lock
+          <Icon>{ICONS.larger}</Icon>
         </button>
         <button type="button" onClick={close} aria-label="Close" title="Close (Esc)">
-          ✕
+          <Icon>{ICONS.close}</Icon>
         </button>
       </div>
       {message && (
