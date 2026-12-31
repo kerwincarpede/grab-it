@@ -307,21 +307,18 @@ pub fn run() {
         eprintln!("Grab-it: could not return to {}: {err}", dir.display());
     }
 
-    app.run(|app, event| {
-        #[cfg(not(target_os = "macos"))]
-        let _ = app;
-        match event {
-            RunEvent::ExitRequested {
-                code: None, api, ..
-            } => api.prevent_exit(),
-            #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => {
-                if let Err(err) = windows::reopen(app) {
-                    eprintln!("Grab-it: {err}");
-                }
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
+        RunEvent::Exit => quick::settle_deletion(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            if let Err(err) = windows::reopen(app) {
+                eprintln!("Grab-it: {err}");
             }
-            _ => {}
         }
+        _ => {}
     });
 }
 
@@ -458,6 +455,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             record_bar::record_bar_reset,
             record_bar::record_bar_remember,
             steps_bar::steps_bar_stop,
+            steps_bar::steps_bar_taken,
             timer_bar::timer_bar_cancel,
             timer_bar::timer_bar_start_now,
             webcam::known_cameras,

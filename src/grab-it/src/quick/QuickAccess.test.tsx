@@ -12,6 +12,7 @@ import {
   formatBytes,
   formatElapsed,
   formatName,
+  UNDO_SECONDS,
   type QuickCode,
   type QuickItem,
 } from "./api";
@@ -365,6 +366,26 @@ describe("QuickAccess", () => {
     await waitFor(() => expect(actions(backend)).toEqual([action]));
   });
 
+  it("offers to undo a deletion for a few seconds, then lets it go", async () => {
+    const backend = mockBackend({ kind: "deleted", fileName: MP4.fileName });
+    render(<QuickAccess />);
+    expect(await screen.findByText("Deleted")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(MP4.fileName);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(actions(backend)).toEqual(["undo"]);
+  });
+
+  it("lets a deletion go when nothing is pressed, and says why Undo failed", async () => {
+    const backend = mockBackend({ kind: "deleted", fileName: MP4.fileName }, { failAction: "too late" });
+    render(<QuickAccess />);
+    await screen.findByText("Deleted");
+    await pass(UNDO_SECONDS * 1000);
+    expect(actions(backend)).toEqual(["close"]);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("too late");
+  });
+
   it("waits for as long as work is under way", async () => {
     const backend = mockBackend({ kind: "working", message: "Reading text…" });
     render(<QuickAccess />);
@@ -443,6 +464,7 @@ describe("quick helpers", () => {
     expect(dismissAfter({ kind: "error", message: "x" }, 3)).toBe(10000);
     expect(dismissAfter(GIF, 3)).toBe(12000);
     expect(dismissAfter(CAPTURE, 0)).toBeNull();
+    expect(dismissAfter({ kind: "deleted", fileName: "x.png" }, 0)).toBe(UNDO_SECONDS * 1000);
   });
 
   it("formats a clock and a file size", () => {

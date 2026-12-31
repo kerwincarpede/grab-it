@@ -80,6 +80,12 @@ const ICONS = {
   ),
   check: <path d="M5 12.5 10 17.5 19 7" />,
   play: <path d="M8 5.5v13l11-6.5Z" fill="currentColor" />,
+  undo: (
+    <>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+    </>
+  ),
   warning: (
     <>
       <path d="M12 4 2.5 20h19Z" />
@@ -190,8 +196,9 @@ function QuickAccess() {
   const run = useCallback((action: QuickAction, done?: string) => {
     const target = latest.current;
     if (!target || busy.current || dragActive.current) return;
-    const ends = action !== "copy" && action !== "copyOriginal" && action !== "copyText" && action !== "reveal";
-    if (ends) busy.current = true;
+    const swaps = action === "delete" || action === "undo";
+    const ends = !swaps && action !== "copy" && action !== "copyOriginal" && action !== "copyText" && action !== "reveal";
+    if (ends || swaps) busy.current = true;
     setError(null);
     quickAction(action, target.generation)
       .then(() => {
@@ -301,6 +308,36 @@ function QuickAccess() {
     const badge = flash ?? (item.copied ? "Copied" : null);
     return (
       <main className="quick quick-capture" data-testid="quick" {...hover}>
+        <header className="quick-head">
+          {badge && (
+            <span className="quick-badge" role="status">
+              <Icon>{ICONS.check}</Icon>
+              {badge}
+            </span>
+          )}
+          {stored?.text.state === "waiting" ? (
+            <button type="button" className="quick-copy-text" disabled>
+              Reading text…
+            </button>
+          ) : (
+            stored &&
+            hasShotText(stored.text) && (
+              <button
+                type="button"
+                className="quick-copy-text"
+                onClick={() => copyText(stored.id)}
+                title="Copy the text in the capture"
+              >
+                <Icon>{ICONS.text}</Icon>
+                Copy text
+              </button>
+            )
+          )}
+          <span className="quick-size">
+            {item.width} × {item.height}
+          </span>
+          {close}
+        </header>
         <div className="quick-stage">
           <button
             type="button"
@@ -321,36 +358,8 @@ function QuickAccess() {
             }}
           >
             {thumbnail && <img src={thumbnail} alt="" draggable={false} />}
-            <span className="quick-size">
-              {item.width} × {item.height}
-            </span>
           </button>
-          {stored?.text.state === "waiting" ? (
-            <button type="button" className="quick-copy-text" disabled>
-              Reading text…
-            </button>
-          ) : (
-            stored &&
-            hasShotText(stored.text) && (
-              <button
-                type="button"
-                className="quick-copy-text"
-                onClick={() => copyText(stored.id)}
-                title="Copy the text in the capture"
-              >
-                <Icon>{ICONS.text}</Icon>
-                Copy text
-              </button>
-            )
-          )}
         </div>
-        {badge && (
-          <span className="quick-badge" role="status">
-            <Icon>{ICONS.check}</Icon>
-            {badge}
-          </span>
-        )}
-        {close}
         {error ? (
           <p className="quick-error" role="alert">
             {error}
@@ -387,6 +396,16 @@ function QuickAccess() {
     const what = video ? "Video" : "GIF";
     return (
       <main className="quick quick-capture quick-recorded" data-testid="quick" {...hover}>
+        <header className="quick-head">
+          <span className="quick-badge" role="status">
+            <Icon>{ICONS.check}</Icon>
+            {what} saved
+          </span>
+          <span className="quick-size">
+            {formatElapsed(item.durationMs)} · {formatBytes(item.bytes)}
+          </span>
+          {close}
+        </header>
         <div className="quick-stage">
           <button
             type="button"
@@ -399,16 +418,8 @@ function QuickAccess() {
             <span className="quick-play" aria-hidden="true">
               <Icon>{ICONS.play}</Icon>
             </span>
-            <span className="quick-size">
-              {formatElapsed(item.durationMs)} · {formatBytes(item.bytes)}
-            </span>
           </button>
         </div>
-        <span className="quick-badge" role="status">
-          <Icon>{ICONS.check}</Icon>
-          {what} saved
-        </span>
-        {close}
         <div className="quick-body quick-recording-details quick-drag-source"
           onPointerDown={beginDrag} onDragStart={(event) => event.preventDefault()}
           title="Drag to share this recording">
@@ -447,6 +458,25 @@ function QuickAccess() {
             </button>
           </div>
         )}
+        {timerBar}
+      </main>
+    );
+  }
+
+  if (item.kind === "deleted") {
+    return (
+      <main className="quick quick-deleted" data-testid="quick" {...hover}>
+        <div className="quick-body" role={error ? "alert" : "status"}>
+          <p className="quick-title">Deleted</p>
+          <p className="quick-detail" title={item.fileName}>
+            <span>{error ?? item.fileName}</span>
+          </p>
+        </div>
+        <button type="button" className="quick-undo" onClick={() => run("undo")} title="Bring it back">
+          <Icon>{ICONS.undo}</Icon>
+          Undo
+        </button>
+        {close}
         {timerBar}
       </main>
     );

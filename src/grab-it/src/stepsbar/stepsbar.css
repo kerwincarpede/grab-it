@@ -8,6 +8,7 @@
   --sb-bg: #101113;
   --sb-border: #2a2c31;
   --sb-text: #ecedef;
+  --sb-muted: #8d919a;
   --sb-accent: #8297ff;
   --sb-rec: #ff4d4f;
 
@@ -52,8 +53,18 @@
 }
 
 .stepsbar-label {
-  margin-right: 4px;
   font-weight: 600;
+}
+
+.stepsbar-count {
+  min-width: 48px;
+  margin-right: 4px;
+  color: var(--sb-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stepsbar-count > [data-taken="true"] {
+  animation: stepsbar-tick 900ms ease-out;
 }
 
 .stepsbar-stop {
@@ -92,7 +103,15 @@
   }
 }
 
+@keyframes stepsbar-tick {
+  0%,
+  40% {
+    color: #fff;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .stepsbar-count > [data-taken="true"],
   .stepsbar-dot {
     animation: none;
   }
