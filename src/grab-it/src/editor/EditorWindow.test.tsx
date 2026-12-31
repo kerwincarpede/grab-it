@@ -2200,6 +2200,26 @@ describe("EditorWindow", () => {
     expect(last(saved)?.shapes).toHaveLength(5);
   });
 
+  it("shows coarse blurs while a set is nudged, and filters them once it rests", async () => {
+    const blur = (id: string, x: number): Shape => ({ id, type: "blur", x, y: 20, width: 60, height: 40, pixelSize: 12 });
+    mockEditor({ version: 1, shapes: [blur("b1", 10), blur("b2", 100), blur("b3", 200)], crop: null });
+    await ready();
+    const coarse = () => document.querySelectorAll('[data-name="blur-draft"]').length;
+    select("b1");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(coarse()).toBe(0);
+    fireEvent.mouseDown(shapeNode("b2"), { shiftKey: true });
+    fireEvent.mouseUp(stage());
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(coarse()).toBe(2);
+    await pass(1100);
+    expect(coarse()).toBe(0);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(coarse()).toBe(2);
+    fireEvent.click(barButton("Copy"));
+    expect(coarse()).toBe(0);
+  });
+
   it("leaves the arrow keys alone when nothing is selected", async () => {
     const saved = mockEditor();
     await ready();

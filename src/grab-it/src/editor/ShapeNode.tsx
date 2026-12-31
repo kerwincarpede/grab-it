@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, type ReactNode } from "react";
 import type Konva from "konva";
 import { Circle, Ellipse, Group, Image as KonvaImage, Label, Line, Path, Rect, Shape as KonvaShape, Tag, Text } from "react-konva";
 import { COLORS, FILL_OPACITY, SOLID_COVER, type BlurShape, type CalloutShape, type Point, type Rect as Box, type Shape, type StampShape, type TextShape, type TextStyle } from "./model";
@@ -84,7 +84,7 @@ function roughBlur(shape: BlurShape, image: CaptureImage, box: Box) {
 function BlurCover({ shape, image, box, at }: { shape: BlurShape; image: CaptureImage; box: Box; at: Point }) {
   const ref = useRef<Konva.Image>(null);
   const smooth = blurMode(shape) === "blur";
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
     node.cache({ pixelRatio: 1 });

@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type Konva from "konva";
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect as KonvaRect, Stage, Transformer } from "react-konva";
+import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chooseExportFile } from "../app/exportDialog";
@@ -661,6 +662,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const widthScroll = useRef(0);
   const gesture = useRef<WheelGesture | null>(null);
   const nudgeRun = useRef<number | null>(null);
+  const [nudging, setNudging] = useState(false);
   const edgePress = useRef<EdgePress | null>(null);
 
   const restoreChoices = useCallback((choices: EditorChoices) => {
@@ -704,6 +706,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     if (nudgeRun.current === null) return;
     window.clearTimeout(nudgeRun.current);
     nudgeRun.current = null;
+    setNudging(false);
     settle();
   }, [settle]);
   useEffect(() => endNudges, [picked, endNudges]);
@@ -854,6 +857,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     return doc.shapes.filter((shape) => chosen.has(shape.id));
   }, [doc.shapes, pickedIds]);
   const lead = pickedShapes.length > 0 && sharedType(pickedShapes) ? pickedShapes[0] : null;
+  const settling = pickedIds.length > 1 && (nudging || draggedBy !== null);
+  const pickedSet = useMemo(() => new Set(pickedIds), [pickedIds]);
   const captured = info?.pointer ?? null;
   const capturePointer = useMemo(() => pointerState(doc, captured, pointerByDefault), [doc, captured, pointerByDefault]);
   const pointerSource = captured && capturePointer ? pointerImageSource(captured, capturePointer, captureScale) : null;
@@ -1582,6 +1587,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       if (nudgeRun.current === null) settle();
       else window.clearTimeout(nudgeRun.current);
       nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
+      setNudging(true);
       previewDoc(next);
     },
     [pickedIds, selectedId, capturePointer, canvas, doc, settle, endNudges, previewDoc, orientation],
@@ -1660,6 +1666,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const render = useCallback(
     async (format: ExportFormat) => {
+      flushSync(endNudges);
       await Promise.all([assetsReady(), stampsReady()]);
       const layer = contentRef.current;
       if (!layer || !imageSize || !canvas) throw new Error("The capture has not loaded yet.");
@@ -1677,7 +1684,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         canvas,
       });
     },
-    [assetsReady, stampsReady, doc.crop, backdrop, imageSize, canvas, captureScale, image, shownCapture, backdropImageEl, rotation, flipX, flipY, outputScale, borders, seeThrough],
+    [endNudges, assetsReady, stampsReady, doc.crop, backdrop, imageSize, canvas, captureScale, image, shownCapture, backdropImageEl, rotation, flipX, flipY, outputScale, borders, seeThrough],
   );
 
   const copy = useCallback(async (): Promise<boolean> => {
@@ -2761,6 +2768,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       editable={editable && shape !== draft}
                       hitBand={hitBand}
                       hidden={shape.id === editingId}
+                      drafting={settling && shape.type === "blur" && pickedSet.has(shape.id)}
                       orientation={oriented ? orientation : undefined}
                       onSelect={pickShape}
                       onChange={changeShape}
