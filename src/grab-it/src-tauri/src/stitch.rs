@@ -685,19 +685,17 @@ fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
     };
     let mut width = 0;
     let mut held = 0;
-    let mut thumb_moved = false;
     for x in (w.saturating_sub(BAR_WIDEST.min(w / 4))..w).rev() {
         let (stayed, moved) = (differs(x, 0), differs(x, m.offset));
         if stayed > moved || stayed * 2 > (to - from.min(to)) as usize {
             break;
         }
-        if moved > stayed {
+        if stayed > 0 && moved > stayed {
             held += 1;
             width = w - x;
-            thumb_moved |= stayed > 0;
         }
     }
-    if held < BAR_NARROWEST || !thumb_moved {
+    if held < BAR_NARROWEST {
         return None;
     }
     let track = (w - width..w)
@@ -1367,6 +1365,32 @@ pub(crate) mod tests {
                     Rgba([240, 240, 245, 255]),
                     "row {y}, {x} from the right"
                 );
+            }
+        }
+    }
+    #[test]
+    fn a_fixed_sidebar_beside_a_scrollbar_is_not_painted_over() {
+        let mark = Rgba([20, 30, 60, 255]);
+        let plain = Rgba([240, 240, 245, 255]);
+        let side = |y: u32| {
+            if (55..65).contains(&y) { mark } else { plain }
+        };
+        let view = |offset: u32| {
+            RgbaImage::from_fn(160, 120, |x, y| match x {
+                0..120 => page(y + offset, x),
+                120..152 => side(y),
+                _ if (10 + offset / 8..30 + offset / 8).contains(&y) => Rgba([193, 193, 193, 255]),
+                _ => Rgba([241, 241, 241, 255]),
+            })
+        };
+        let mut s = Stitcher::new(view(0));
+        for step in 1..=4 {
+            assert_eq!(s.push_with_hint(view(step * 40), Some(40)), Push::Grew);
+        }
+        assert_eq!(s.image.height(), 280);
+        for y in 120..280 {
+            for x in 120..152 {
+                assert_eq!(*s.image.get_pixel(x, y), plain, "row {y}, x {x}");
             }
         }
     }
