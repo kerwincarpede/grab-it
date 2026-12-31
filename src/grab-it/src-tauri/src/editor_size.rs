@@ -41,8 +41,11 @@ impl EditorSize {
         }
     }
 
-    fn closing(self, size: (f64, f64), maximized: bool) -> Self {
-        if maximized {
+    fn closing(self, size: (f64, f64), minimized: bool, maximized: bool) -> Option<Self> {
+        if minimized || size.0 <= 0.0 || size.1 <= 0.0 {
+            return None;
+        }
+        Some(if maximized {
             Self {
                 maximized: true,
                 ..self
@@ -53,7 +56,7 @@ impl EditorSize {
                 height: size.1,
                 maximized: false,
             }
-        }
+        })
     }
 }
 
@@ -94,10 +97,13 @@ pub fn remember(window: &WebviewWindow) {
         return;
     };
     let logical = size.to_logical::<f64>(scale);
-    let next = read(&path).closing(
+    let Some(next) = read(&path).closing(
         (logical.width.round(), logical.height.round()),
+        window.is_minimized().unwrap_or(false),
         window.is_maximized().unwrap_or(false),
-    );
+    ) else {
+        return;
+    };
     if let Err(err) = write(&path, next) {
         eprintln!("Grab-it: could not save the video editor's size: {err}");
     }
@@ -112,7 +118,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data").join(SIZE_FILE);
         assert_eq!(read(&path), EditorSize::default());
-        let left = EditorSize::default().closing((1500.0, 900.0), false);
+        let left = EditorSize::default()
+            .closing((1500.0, 900.0), false, false)
+            .unwrap();
         write(&path, left).unwrap();
         assert_eq!(read(&path), left);
         assert_eq!((left.width, left.height), (1500.0, 900.0));
@@ -120,11 +128,23 @@ mod tests {
 
     #[test]
     fn a_maximized_window_keeps_the_size_it_returns_to() {
-        let before = EditorSize::default().closing((900.0, 700.0), false);
-        let maximized = before.closing((2560.0, 1400.0), true);
+        let before = EditorSize::default()
+            .closing((900.0, 700.0), false, false)
+            .unwrap();
+        let maximized = before.closing((2560.0, 1400.0), false, true).unwrap();
         assert_eq!((maximized.width, maximized.height), (900.0, 700.0));
         assert!(maximized.maximized);
-        assert!(!maximized.closing((800.0, 600.0), false).maximized);
+        let restored = maximized.closing((800.0, 600.0), false, false).unwrap();
+        assert!(!restored.maximized);
+    }
+
+    #[test]
+    fn a_minimized_window_leaves_the_saved_size_alone() {
+        let saved = EditorSize::default();
+        assert_eq!(saved.closing((0.0, 0.0), true, false), None);
+        assert_eq!(saved.closing((160.0, 28.0), true, false), None);
+        assert_eq!(saved.closing((0.0, 600.0), false, false), None);
+        assert_eq!(saved.closing((800.0, 0.0), false, true), None);
     }
 
     #[test]
