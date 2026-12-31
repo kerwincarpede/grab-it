@@ -419,6 +419,13 @@ mod tests {
         rdev::simulate(&rdev::EventType::KeyRelease(rdev::Key::Escape)).unwrap();
         assert_eq!(pressed.recv_timeout(Duration::from_secs(5)), Ok(escape));
 
+        let enter = Shortcut::new(None, Code::Enter);
+        ours.grab(enter).unwrap();
+        ours.grab(Shortcut::new(None, Code::NumpadEnter)).unwrap();
+        rdev::simulate(&rdev::EventType::KeyPress(rdev::Key::Return)).unwrap();
+        rdev::simulate(&rdev::EventType::KeyRelease(rdev::Key::Return)).unwrap();
+        assert_eq!(pressed.recv_timeout(Duration::from_secs(5)), Ok(enter));
+
         ours.release(escape);
         assert!(!ours.holds(escape));
         other.grab(escape).unwrap();
