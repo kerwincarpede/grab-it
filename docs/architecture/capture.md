@@ -254,6 +254,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 ## Pills and timed capture
 
 - `steps_bar::open_pill` makes the small always-on-top windows. They never take focus, so that open menus stay open, and are kept out of captures where the system allows it. On Linux they are resizable, because GTK holds a fixed window at its first size.
+- The timed pill does not hold `Enter` as the scrolling bar does, because the menu being set up needs it. It shows **↵** only while its window has the keyboard.
 - A timed capture closes its pill 150 ms before reading the screen on every platform, because X11 cannot leave a window out.
 - `timer_bar` counts generations: a new countdown, Cancel and the end each raise the number, and only the current one may capture. Its label must be free before a new pill opens, so `destroy_and_wait` runs under the `WINDOW` lock.
 

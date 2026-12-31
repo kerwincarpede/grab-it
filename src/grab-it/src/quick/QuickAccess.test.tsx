@@ -319,6 +319,7 @@ describe("QuickAccess", () => {
     render(<QuickAccess />);
     await screen.findByText("#EF4444");
     await user.hover(screen.getByTestId("quick"));
+    expect(screen.getByTestId("quick")).toHaveAttribute("data-hovered");
     await pass(20_000);
     expect(actions(backend)).toEqual([]);
     await user.unhover(screen.getByTestId("quick"));

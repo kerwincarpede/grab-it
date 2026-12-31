@@ -324,7 +324,7 @@ function QuickAccess() {
       style={{ animationDuration: `${lifetime}ms`, animationPlayState: paused ? "paused" : "running" }}
     />
   );
-  const hover = { onMouseMove: () => setHovered(true), onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) };
+  const hover = { "data-hovered": hovered || undefined, onMouseMove: () => setHovered(true), onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) };
 
   if (!item) {
     return (
