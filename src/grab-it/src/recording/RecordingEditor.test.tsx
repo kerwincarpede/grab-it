@@ -544,6 +544,21 @@ describe("RecordingEditor", () => {
     expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
   });
 
+  it.each(["zoom-segment", "caption-cue"])("closes the panel with Esc from a focused %s, then deselects it", async (id) => {
+    mockBackend({ version: CAPTIONS_VERSION, zooms: [AREA_ZOOM], captions: { burnIn: true, cues: [{ id: "q", startMs: 5000, endMs: 7000, text: "Hello" }] } } as unknown as Value);
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Backdrop");
+    const item = screen.getByTestId(id);
+    act(() => item.focus());
+    expect(item).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Backdrop" })).not.toBeInTheDocument();
+    expect(item).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard("{Escape}");
+    expect(item).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("shows one side panel at a time", async () => {
     mockBackend();
     render(<RecordingEditor />);

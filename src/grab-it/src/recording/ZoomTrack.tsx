@@ -107,10 +107,6 @@ function ZoomTrack({ durationMs, originMs, zooms, view, selectedId, room, canPla
         onCommit(next);
         return;
       }
-      case "Escape":
-        event.preventDefault();
-        onSelect(null);
-        return;
     }
   };
 

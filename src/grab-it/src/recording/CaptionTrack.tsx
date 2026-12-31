@@ -111,10 +111,6 @@ function CaptionTrack({ durationMs, originMs, showings, view, selectedKey, onSel
         event.preventDefault();
         onEdit();
         return;
-      case "Escape":
-        event.preventDefault();
-        onSelect(null);
-        return;
     }
   };
 
