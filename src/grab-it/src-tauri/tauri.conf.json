@@ -40,6 +40,21 @@
       "noise-models/LICENSE.md": "noise-models/LICENSE.md",
       "sounds/LICENSE.md": "sounds/LICENSE.md"
     },
+    "linux": {
+      "deb": {
+        "recommends": ["gstreamer1.0-libav", "gstreamer1.0-plugins-bad"]
+      },
+      "rpm": {
+        "recommends": [
+          "gstreamer1-plugin-libav",
+          "gstreamer1-plugin-openh264",
+          "gstreamer1-plugins-bad-free",
+          "gstreamer-plugins-libav",
+          "gstreamer-plugin-openh264",
+          "gstreamer-plugins-bad"
+        ]
+      }
+    },
     "macOS": {
       "entitlements": "./Entitlements.plist"
     }

@@ -17,6 +17,8 @@ The video editor polishes an MP4 [recording](/grab-it/recording/) before you sha
 
 GIFs can't be edited: the card for one has no **Edit**.
 
+The preview says **Loading recording…** until the recording is ready to play. On Linux, it may say [what to install](/grab-it/reference/troubleshooting/#linux-the-video-editor-cant-play-a-recording) first.
+
 ## What's where
 
 - **Top bar**: **Undo** and **Redo**, **Recording**, **Backdrop**, **Zoom**, **Captions**, the selected zoom's or caption's controls, and **Export** on the right.

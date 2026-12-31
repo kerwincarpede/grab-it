@@ -10,7 +10,7 @@ import { CAPTIONS_VERSION, TRACKS_VERSION } from "./edits";
 import type { AudioKind, BackdropPreset, Value } from "../app/bindings";
 import { mockCommands, type CommandCall } from "../test/mockCommands";
 import { viewAt, viewTransform, type CursorPath, type Zoom } from "./zooms";
-import type { RecordingPauses } from "./api";
+import type { RecordingPauses, RecordingProbe } from "./api";
 import type { Transcript } from "./captions";
 
 const clipOptions = () => {
@@ -41,6 +41,7 @@ const RECORDINGS = "/shots/recordings";
 const OWN = "Grab-it 2026-03-07 09-05-01.mp4";
 const OTHER = "Other take.mp4";
 const OTHER_PATH = "/shots/recordings/Other take.mp4";
+let probed: RecordingProbe | null = null;
 let refused: Partial<Record<"plugin:dialog|open" | "recording_export_cancel" | "recording_info" | "recording_save_edits" | "recording_save_subtitles" | "recording_transcribe" | "recording_transcribe_cancel" | "save_backdrop_preset_image" | "set_backdrop_presets", string>> = {};
 let storedPresets: BackdropPreset[] = [];
 let picked: string | null = null;
@@ -107,6 +108,8 @@ function mockBackend(edits: Value | null = null, cursor: CursorPath | null = nul
         return source(path.slice(RECORDINGS.length + 1));
       },
       recording_export_cancel: () => undefined,
+      recording_open_file: () => Promise.reject("no file chooser"),
+      recording_probe: ({ fileName }) => probed ?? Promise.reject(`ffmpeg cannot read ${fileName}`),
       recording_pauses: ({ noiseDb }) => (typeof heard === "function" ? heard(noiseDb) : typeof heard === "string" ? Promise.reject(heard) : heard),
       recording_audition: () => (auditioned ? auditioned() : new ArrayBuffer(4)),
       recording_waveform: ({ fileName, audio }) => waveform(fileName, audio),
@@ -172,6 +175,7 @@ function stubCanvas(pngs: number[][]) {
 afterEach(() => {
   vi.restoreAllMocks();
   picked = null;
+  probed = null;
   gone = [];
   separate = [];
   storedPresets = [];
@@ -337,8 +341,40 @@ describe("RecordingEditor", () => {
     render(<RecordingEditor />);
     const video = await loadVideo();
     fireEvent.error(video);
-    expect(screen.getByRole("status")).toHaveTextContent("The recording cannot be played.");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The recording cannot be played."));
     expect(button("Export")).toBeDisabled();
+  });
+
+  it("still edits and exports a recording ffmpeg reads but the player cannot, and says what to install", async () => {
+    probed = { durationMs: 9000, width: 1280, height: 720, install: "sudo apt install gstreamer1.0-libav" };
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeInTheDocument();
+    fireEvent.error(await previewVideo(OWN));
+    expect(await screen.findByRole("region", { name: "Preview" })).toHaveTextContent("sudo apt install gstreamer1.0-libav");
+    expect(screen.queryByRole("status", { name: "Preview" })).not.toBeInTheDocument();
+    expect(button("Play")).toBeDisabled();
+    expect(screen.getByRole("slider", { name: "Trim end" })).toHaveAttribute("aria-valuemax", "9000");
+    await press("Export");
+    expect((await exportCall(backend)).plan.clips).toEqual([expect.objectContaining({ source: OWN, startMs: 0, endMs: 9000, sourceWidth: 1280, sourceHeight: 720 })]);
+  });
+
+  it("treats a recording that plays without a picture as one it cannot play", async () => {
+    probed = { durationMs: 9000, width: 1280, height: 720, install: null };
+    mockBackend();
+    render(<RecordingEditor />);
+    const video = await previewVideo(OWN);
+    setVideoMetadata(video, 9, 0, 0);
+    fireEvent.canPlay(video);
+    expect(await screen.findByText("This recording can’t be played here")).toBeInTheDocument();
+  });
+
+  it("says the recording is loading until it is ready", async () => {
+    mockBackend();
+    render(<RecordingEditor />);
+    expect(await screen.findByRole("status", { name: "Preview" })).toHaveTextContent("Loading recording…");
+    await loadVideo();
+    expect(screen.queryByRole("status", { name: "Preview" })).not.toBeInTheDocument();
   });
 
   it("puts the recording on a backdrop, undoably with the keys, and shapes it 9:16", async () => {
@@ -583,6 +619,7 @@ describe("RecordingEditor", () => {
     expect(created[0].size).toBe(10);
     expect(revokeObjectURL).not.toHaveBeenCalled();
     unmount();
+    await act(async () => undefined);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:tauri://localhost/recording-1");
     vi.unstubAllGlobals();
   });
@@ -1710,8 +1747,10 @@ describe("RecordingEditor", () => {
       fireEvent.keyDown(document.body, { key: "Delete" });
       expect(second).not.toBeInTheDocument();
       expect(first).toBeVisible();
+      await act(async () => undefined);
       expect(revokeObjectURL.mock.calls).toEqual([[secondUrl]]);
       unmount();
+      await act(async () => undefined);
       expect(revokeObjectURL.mock.calls).toEqual([[secondUrl], [firstUrl]]);
       vi.unstubAllGlobals();
     });

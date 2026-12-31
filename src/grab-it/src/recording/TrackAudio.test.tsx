@@ -2,10 +2,10 @@ import { act, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TrackAudio from "./TrackAudio";
 
-const api = vi.hoisted(() => ({ fromBlob: false, fetchRecording: vi.fn(async () => new Blob(["x"], { type: "video/mp4" })) }));
+const api = vi.hoisted(() => ({ fromBlob: false, pickRecording: vi.fn<(path: string) => Promise<Blob>>(async () => new Blob(["x"], { type: "video/mp4" })) }));
 vi.mock("./api", () => ({
   playsFromBlob: () => api.fromBlob,
-  fetchRecording: api.fetchRecording,
+  pickRecording: api.pickRecording,
   videoSrc: (path: string) => `grab-it-video://localhost${path}`,
 }));
 
@@ -14,7 +14,7 @@ const clip = (id: string, atMs: number) => ({ id, source: "a.mp4", startMs: 1000
 afterEach(() => {
   vi.restoreAllMocks();
   api.fromBlob = false;
-  api.fetchRecording.mockClear();
+  api.pickRecording.mockClear();
 });
 
 describe("TrackAudio", () => {
@@ -60,7 +60,7 @@ describe("TrackAudio", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(api.fetchRecording).toHaveBeenCalledTimes(1);
+    expect(api.pickRecording).toHaveBeenCalledTimes(1);
     expect([...container.querySelectorAll("audio")].map((audio) => audio.getAttribute("src"))).toEqual(["blob:a", "blob:a"]);
     unmount();
     await act(async () => {

@@ -1,0 +1,63 @@
+.recording-stage-area {
+  position: relative;
+}
+
+.preview-notice {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(560px, calc(100% - 32px));
+  margin: 0;
+  transform: translate(-50%, -50%);
+  color: var(--ed-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+section.preview-notice {
+  padding: 14px 18px;
+  border-radius: var(--ed-radius);
+  background: var(--ed-surface);
+}
+
+.preview-notice p {
+  margin: 0;
+}
+
+.preview-notice strong {
+  color: var(--ed-text);
+}
+
+.preview-notice code {
+  padding: 6px 10px;
+  border-radius: var(--ed-radius);
+  background: var(--ed-raised);
+  color: var(--ed-text);
+  font-size: 12px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.preview-loading {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  animation: preview-loading-shown 0s linear 0.3s both;
+}
+
+@keyframes preview-loading-shown {
+  from {
+    visibility: hidden;
+  }
+
+  to {
+    visibility: visible;
+  }
+}

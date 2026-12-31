@@ -49,6 +49,7 @@ mod record;
 mod record_bar;
 mod record_frame;
 mod recording_editor;
+mod recording_player;
 mod recording_suggest;
 mod rt;
 mod save_dialog;
@@ -491,6 +492,8 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             editor::editor_faces,
             annotate::editor_annotate,
             recording_editor::recording_export_cancel,
+            recording_player::recording_open_file,
+            recording_player::recording_probe,
             recording_editor::recording_info,
             recording_editor::recording_save_edits,
             recording_editor::recording_source,

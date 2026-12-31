@@ -62,6 +62,17 @@ MP4 needs ffmpeg. Open **Settings → Recording** and look at **Video encoder**:
 
 Until ffmpeg works, recordings are saved as GIFs.
 
+## Linux: the video editor can't play a recording
+
+The preview says **This recording can't be played here** when your computer lacks the H.264 and AAC decoders, and gives the command that installs them:
+
+- **Debian, Ubuntu:** `sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad`
+- **Fedora:** `sudo dnf install gstreamer1-plugin-libav gstreamer1-plugin-openh264`
+- **openSUSE:** `sudo zypper install gstreamer-plugins-libav gstreamer-plugin-openh264`
+- **Arch:** `sudo pacman -S gst-libav gst-plugins-bad`
+
+Then restart Grab-it. Until you do, you can still edit the recording and export it, without the preview.
+
 ## The Library says "Could not describe captures"
 
 The AI provider didn't answer.
