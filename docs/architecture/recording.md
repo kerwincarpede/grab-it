@@ -12,6 +12,7 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 | `src/frames.rs` | The `FrameSource` trait and each platform's frame grabber |
 | `src/screencapturekit.rs` | macOS `VideoStream` for recording (also screenshots, see [capture.md](capture.md)) |
 | `src/x11_shm.rs` | X11 MIT-SHM reads for recording (also screen freezes) |
+| `src/x11_damage.rs` | Asking XDamage whether the recorded area was drawn on |
 | `src/pixel_format.rs`, `src/pixel_rows.rs` | `NativeFrame`, and `FrameConverter` from BGRA/RGBA to the encoder's YUV; its inner loops, row by row |
 | `src/gif_writer.rs` | Writing a GIF: palettes, what changed, and delays |
 | `src/pointer.rs` | Reading and drawing the pointer, shared with captures |
@@ -72,21 +73,23 @@ GTK keeps a window that may not be resized at the size it was built with. The ou
 An X11 desktop shows see-through windows only while a compositing manager runs. Without one, as in plain i3 or Openbox, every see-through pixel is black, so the outline would black out what is being recorded. `compositor::is_running` asks whether anyone owns `_NET_WM_CM_S<screen>`, and is always true on Windows, macOS and Wayland. Without one:
 
 - The outline's window is cut to its lines, and to the number's disc during the countdown, with an X Shape region (`Outline::strips`). The measurements in `record_frame.rs` must match `recordframe.css`. The window stays empty until its page has loaded, or it would show as a white block, and the page draws a solid edge instead of a dashed one (`solid=1`). `hide_number` cuts the disc away, so that nothing covers the area at the first frame.
-- The toolbar's page is opened with `?solid=1`, which gives it square corners, no shadow and a solid background.
+- The toolbar's page is opened with `?solid=1`, which gives it no margin, no shadow and a solid background, and its window is cut to the pill and to the menu or tip beside it (`shape_of`). The page sends their place with `record_bar_fit`. Until then the window is empty, or it would show as a black box while the page loads.
 - The webcam bubble is cut to its shape in the same way (`bubble_strips`), without its shadow, as it is part of the recording.
-- Quick Access paints its page in the card's own colour, so the corners do not show.
+- The Quick Access card is cut to its rounded corners (`compositor::rounded`). With a compositor its window is see-through instead (`?clear=1`), which gives smooth corners. On Windows and macOS the system rounds the window.
 
-It is asked when each window is made, so a compositor started later counts for the next recording.
+It is asked when each window is made, so a compositor started later counts for the next recording. The card's window is kept, so it asks again at each size, in case the compositor has gone.
 
 ### Toolbar
 
 - `BarStatus` is the single source of what the toolbar shows. It goes out through `record_bar_status` and the `record-bar-status` event. The pages subscribe first and read afterwards, so a change in between is not missed.
-- The page measures its pill and calls `record_bar_fit`. The window is fitted to the pill, plus the menu or tip while one shows, because see-through areas still take clicks. `EDGE` in `RecordBar.tsx` must match the padding of `.recordbar`.
+- The page measures its pill and calls `record_bar_fit`. The window is fitted to the pill, plus the menu or tip while one shows, because see-through areas still take clicks. `EDGE` in `RecordBar.tsx` and in `record_bar.rs` must match the padding of `.recordbar`. It measures again when its fonts have loaded, because the pill gets narrower then.
+- Shadows have to end inside that margin, or the window's edge cuts them off in a rectangle. The same goes for the 8 points around the step capture, scrolling capture and timer bars.
 - `accept_first_mouse` is on because macOS would otherwise spend the first click on activating the window, and Stop would need two.
 - Where it was left is saved per display in `record-bar.json` in the app data directory: `{ "lastDisplay": "<name>", "spots": { "<name>": { "corner": "topLeft", "dx": 20.0, "dy": 12.0 } } }`. The distances are in points from the nearest corner of the work area, so a spot survives a resolution change. Displays are keyed by name, which survives plugging them in in another order.
 - It opens on the display it was last left on, else on the one being recorded, clamped into the work area. On X11, where it would be recorded, `clear_of` moves it just outside the recorded area when there is room, above or below before beside it, so that a wider pill does not change sides.
 - The pill changes size as the phase and buttons change. `Home` keeps where the toolbar belongs (display, saved spot, recorded area), and every fit places it again from there, so it stays centred and off the area. Once it has been dragged, it grows from the nearest corner instead. The size last measured is forgotten when the window closes, or the next recording would open centred on the narrow Saving… pill.
-- The menu and tips open on the side with room that is not recorded (`opens_up`).
+- The see-through margin may reach over the recorded area, but the pill may not. `within(edge)` leaves the margin out where the two are compared.
+- The menu and tips open on the side with room that is not recorded (`side_for`). When neither side is free, a tip is not shown, because on X11 it would be in the video. The menu tries two columns first, which need half the height, and opens over the area only if that does not fit either (`overArea`), because it was asked for.
 - Tips are drawn by the page (`useTip.ts`), because a native one covers the recorded area and keeps its old text while the button changes. They name a shortcut only when it is registered.
 - The window never has the keyboard, so the page's own keys work only if the system gives it focus anyway. Do not promise them anywhere.
 - The dot fades in steps and the clock ticks once a second (`useBarStatus.ts`), because every repaint of a see-through window costs the CPU for as long as the recording lasts.
@@ -123,7 +126,7 @@ Record shows a setup toolbar in the capture overlay; Capture & record… shows t
 | Windows | DXGI desktop duplication, then GDI through xcap |
 | macOS | ScreenCaptureKit `SCStream` (12.3 and later), then `AVCaptureScreenInput`, then `SCScreenshotManager` (14 and later), then xcap |
 
-Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the recorder write the last converted frame again without copying it. The recorder asks for this only when neither the last frame nor this one has a ring or label drawn in it. X11 cannot tell, so `ShmSource` compares each read with the last one, which costs far less than converting it.
+Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the recorder write the last converted frame again without copying it. The recorder asks for this only when neither the last frame nor this one has a ring or label drawn in it. On X11 `ShmSource` asks XDamage first, and then compares what it read with the last read, which costs far less than converting it.
 
 **X11**
 
@@ -131,6 +134,8 @@ Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the 
 - `prepare_for` attaches the segment before recording starts, so that a refusal falls back in time.
 - Segments prefer the file descriptor passing of MIT-SHM 1.2, with SysV shared memory as the fallback. A SysV segment is marked `IPC_RMID` only after the server has attached (`.check()`), so the kernel frees it even if the app crashes.
 - Two segments take turns. The last read stays in one while the next goes into the other, and the two are compared where they are. An unchanged read keeps its generation number, provided the pointer has the same place and shape (`Pointer::serial`).
+- `x11_damage::Watch` asks the X server, before each read, whether anything was drawn on the recorded rectangle since the last time. If nothing was, the read is skipped. The question empties the list before the read, on the same connection, so a change drawn between the two is in the picture and is also reported again: it can cost a needless read, but it cannot be lost.
+- Some drivers draw without telling XDamage. The area is therefore read and compared every 200 ms whatever XDamage says. If that finds a change that was not reported, XDamage is not used again until Grab-it restarts, and every frame is compared as before. The same happens where the extension is missing or fails.
 - `FrameSource::recycle` gives a frame's memory back once it is converted, so that 8 MB are not allocated and cleared for every frame.
 - `ShmSource` watches RandR events. A monitor that moved is followed. One that shrank or was unplugged is not read again until its bounds are known, or a neighbour could be recorded in its place. Any other error switches to xcap for the rest.
 
@@ -161,7 +166,7 @@ Scrolling capture uses the same sources. It needs `settle` (wait until a source 
 - `libx264` runs with `-preset veryfast`, because its default cannot keep up with 1080p at 60 fps.
 - ffmpeg's stderr is always read on its own thread, or it would fill up and block ffmpeg.
 
-`Pacer` keeps the frame rate constant. A slow grab repeats the previous frame for each frame time that went by, up to half a second of repeats, and Stop is checked between them. Frame times further behind than that are dropped, so that a fresh frame is always grabbed soon after ffmpeg falls behind or the computer sleeps. The video is then shorter than the recording took. Each dropped stretch, and each pause, is kept as a `Gap` and cut out of the sound.
+`Pacer` keeps the frame rate constant. A slow grab repeats the previous frame for each frame time that went by, up to half a second of repeats, and Stop is checked between them. Frame times further behind than that are dropped, so that a fresh frame is always grabbed soon after ffmpeg falls behind or the computer sleeps. The video is then shorter than the recording took. Each dropped stretch, and each pause, is kept as a `Gap` and cut out of the sound. When more than 2% of the recording went missing this way, and at least half a second, the card says how much and what to try (`too_slow_note`). A single jump of more than ten seconds is taken for a computer that slept, and is not counted.
 
 There is no time limit.
 

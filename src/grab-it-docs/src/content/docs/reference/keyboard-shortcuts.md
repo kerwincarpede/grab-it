@@ -7,7 +7,7 @@ sidebar:
 
 ## Hotkeys
 
-These work from any app, while Grab-it is running. It takes the two recording hotkeys only while you record, so other apps can use those keys the rest of the time.
+These work from any app, while Grab-it is running. It takes the pause and stop hotkeys only while you record, so other apps can use those keys the rest of the time.
 
 | Action | Windows & Linux | macOS |
 | --- | --- | --- |
@@ -19,7 +19,9 @@ These work from any app, while Grab-it is running. It takes the two recording ho
 | Pick a colour | `Ctrl + Shift + PrintScreen` | `⌘ ⇧ 9` |
 | Start or stop a [step capture](/grab-it/capture/step-capture/) | `Ctrl + Alt + Shift + PrintScreen` | `⌘ ⇧ 8` |
 | Open the Library | `Alt + Shift + PrintScreen` | `⌘ ⇧ 0` |
+| Set up a [recording](/grab-it/recording/record/), or stop the one that runs | None until you choose one | None until you choose one |
 | Pause or resume a [recording](/grab-it/recording/toolbar/#from-the-keyboard), while one runs | `Alt + Shift + P` | `⌃ ⌘ P` |
+| Start recording at once, during the countdown | `Alt + Shift + P` | `⌃ ⌘ P` |
 | Stop and save a recording, while one runs | `Alt + Shift + S` | `⌃ ⌘ S` |
 
 In the hub, use `Tab` or `Shift Tab` to focus an action and `Enter` or `Space` to choose it. This also works for **Repeat last region**, the delays under **Timed** and individual monitors under **Monitor**. In the Library, open **More captures** and use the arrow keys to move between options.
