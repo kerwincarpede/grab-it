@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   advanceDrag,
+  arrowDelta,
   cutoutPath,
   hintTop,
   boxFromPoints,
@@ -22,6 +23,7 @@ import {
   labelTransform,
   monitorToCss,
   moveTo,
+  nudgeBox,
   ratioHead,
   resizeBox,
   snapToImage,
@@ -34,6 +36,7 @@ import {
   withRatio,
   withSize,
   type Box,
+  type Point,
 } from "./geometry";
 
 describe("boxFromPoints", () => {
@@ -593,5 +596,47 @@ describe("clipToView", () => {
 
   it("is nothing for a box off screen", () => {
     expect(clipToView({ x: 1200, y: 0, width: 100, height: 100 }, view)).toBeNull();
+  });
+});
+
+describe("nudgeBox", () => {
+  const image = { width: 1000, height: 800 };
+  const at = (x: number, y: number, width: number, height: number, scale = 1) =>
+    fromImagePixels({ x, y, width, height }, scale);
+  const pixels = (box: Box, scale = 1) => [
+    Math.floor(box.x * scale),
+    Math.floor(box.y * scale),
+    ...Object.values(imageSize(box, scale, image)),
+  ];
+  const nudged = (box: Box, key: string, options: Partial<Parameters<typeof nudgeBox>[2]> = {}, fast = false) =>
+    nudgeBox(box, arrowDelta(key, fast) as Point, { scale: 1, image, resize: false, ...options });
+
+  it("knows the arrow keys alone", () => {
+    expect(arrowDelta("ArrowLeft", false)).toEqual({ x: -1, y: 0 });
+    expect(arrowDelta("ArrowDown", true)).toEqual({ x: 0, y: 10 });
+    expect(arrowDelta("Enter", false)).toBeNull();
+  });
+
+  it("moves by whole image pixels and stops at the edges", () => {
+    expect(pixels(nudged(at(5, 5, 100, 50), "ArrowRight"))).toEqual([6, 5, 100, 50]);
+    expect(pixels(nudged(at(5, 5, 100, 50), "ArrowUp", {}, true))).toEqual([5, 0, 100, 50]);
+    expect(pixels(nudged(at(895, 5, 100, 50), "ArrowRight", {}, true))).toEqual([900, 5, 100, 50]);
+    expect(pixels(nudged(at(5, 5, 100, 50, 1.5), "ArrowRight", { scale: 1.5 }), 1.5)).toEqual([6, 5, 100, 50]);
+  });
+
+  it("resizes from the bottom right corner within the image", () => {
+    const resize = true;
+    expect(pixels(nudged(at(5, 5, 100, 50), "ArrowRight", { resize }))).toEqual([5, 5, 101, 50]);
+    expect(pixels(nudged(at(5, 5, 100, 50), "ArrowUp", { resize }, true))).toEqual([5, 5, 100, 40]);
+    expect(pixels(nudged(at(5, 5, 8, 50), "ArrowLeft", { resize }, true))).toEqual([5, 5, 4, 50]);
+    expect(pixels(nudged(at(5, 745, 100, 50), "ArrowDown", { resize }, true))).toEqual([5, 745, 100, 55]);
+  });
+
+  it("keeps the shape while it resizes, and stays put where the shape has no room", () => {
+    const options = { resize: true, ratio: 2 };
+    expect(pixels(nudged(at(5, 5, 100, 50), "ArrowRight", options, true))).toEqual([5, 5, 110, 55]);
+    expect(pixels(nudged(at(5, 5, 100, 50), "ArrowDown", options, true))).toEqual([5, 5, 120, 60]);
+    const last = at(5, 749, 100, 50);
+    expect(nudged(last, "ArrowRight", options, true)).toBe(last);
   });
 });
