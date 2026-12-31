@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type Konva from "konva";
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect as KonvaRect, Stage, Transformer } from "react-konva";
+import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chooseExportFile } from "../app/exportDialog";
@@ -63,6 +64,9 @@ import {
   exportArea,
   reachesPast,
   roundedRectPath,
+  ROUNDED,
+  roundedClip,
+  drawPictures,
   shadowPlate,
   shadowShift,
   type ExportFormat,
@@ -82,6 +86,7 @@ import {
   PrivateIcon,
   EyedropperIcon,
   FillIcon,
+  FitCanvasIcon,
   FitIcon,
   FlipHorizontalIcon,
   FlipVerticalIcon,
@@ -97,7 +102,9 @@ import {
   TrashIcon,
   UndoIcon,
   BringForwardIcon,
+  BringToFrontIcon,
   SendBackwardIcon,
+  SendToBackIcon,
   ZoomInIcon,
   ZoomOutIcon,
 } from "./icons";
@@ -108,6 +115,9 @@ import {
   HIGHLIGHTER_COLOR,
   sameBackdrop,
   TOOLS,
+  sizeFor,
+  toPixels,
+  toPoints,
   widthFor,
   widthKind,
   type Annotations,
@@ -127,7 +137,6 @@ import {
   type TextShape,
   type Tool,
   type Widths,
-  canvasBounds,
   cropInside,
   DEFAULT_PIXEL_SIZE,
   isGrown,
@@ -165,6 +174,7 @@ import {
   builtInImage,
   changePointerLook,
   movePointer,
+  pointerInside,
   POINTER_ID,
   POINTER_LOOKS,
   pointerBox,
@@ -248,8 +258,11 @@ import { useBackdropImage } from "./useBackdropImage";
 import { loadAssetImage, useAssetImages } from "./useAssetImages";
 import { useStampImages } from "./useStampImage";
 import WidthControl from "./WidthControl";
+import Outside from "./Outside";
+import { beginSetMove, shiftSet, type SetMove } from "./moveSet";
+import { docCanvas, drawnBox, fitMargin, isOutside, leaves, pictureIn, reachesOut, withFitCanvas } from "./canvas";
 import Fold, { FoldPanel, FoldValue } from "./Fold";
-import { barLayout, FOLDS } from "./barLayout";
+import { barLayout } from "./barLayout";
 import { useFold, useWindowWidth } from "./useFold";
 import { useStable } from "./useStable";
 import { useSpotlightDim } from "./useSpotlightDim";
@@ -260,17 +273,21 @@ import {
   deleteShapes,
   dragShapes,
   duplicateShapes,
+  grow,
   insides,
+  isOutline,
+  moveToEnd,
   nodeOrigin,
   nudgeShapes,
   reorderShapes,
   restyleShapes,
   outlineBox,
+  shapeBox,
   shapesIn,
   sharedType,
   toggled,
 } from "./selection";
-import { fitView, hitBandAt, panBy, wheelGesture, wheelZoom, zoomAt, ZOOM_STEP, type WheelGesture } from "./view";
+import { fitView, handleGap, hitBandAt, panBy, wheelGesture, wheelZoom, zoomAt, ZOOM_STEP, type WheelGesture } from "./view";
 import ArrowStylePicker from "./ArrowStylePicker";
 import { arrowStyle, bendElbow, elbowMidpoint, isElbow, type ArrowStyle } from "./arrowStyles";
 
@@ -315,25 +332,43 @@ interface TextDraft {
 
 const CALLOUT_CLICK_PX = 4;
 
+const DRAGGED_OUT = new Set<Tool>(["arrow", "line", "rect", "ellipse", "freehand", "highlighter", "blur", "magnify", "spotlight", "callout"]);
+
+const FINISHING = ["pointerdown", "click", "keydown", "wheel"] as const;
+
+const REDRAWN = new Set<Shape["type"]>(["magnify", "spotlight"]);
+
+const LEFT_OUT = new Set<Shape["type"]>(["blur", "spotlight", "image"]);
+
+const HINT_MS = 12000;
+
+const TYPING_HINT = "Enter finishes, Shift+Enter adds a line";
+
+interface EdgePress {
+  id: string;
+  at: Point | null;
+  before: string[] | null;
+}
+
 const FOLLOWED = new Set<Shape["type"]>(["magnify", "callout", "spotlight"]);
 
 const ROTATION_SNAPS = Array.from({ length: 24 }, (_, i) => i * 15);
 
-function shapeWidth(shape: Shape, fallback: number): number {
+function shapePoints(shape: Shape, fallback: number, scale: number): number {
   switch (shape.type) {
     case "text":
     case "callout":
-      return shape.fontSize;
+      return toPoints(shape.fontSize, scale);
     case "step":
-      return shape.radius;
+      return toPoints(shape.radius, scale);
     case "stamp":
-      return shape.size;
+      return toPoints(shape.size, scale);
     case "blur":
-      return shape.pixelSize;
+      return toPoints(shape.pixelSize, scale);
     case "highlighter":
-      return highlighterPreset(shape);
+      return highlighterPreset(shape, scale);
     default:
-      return "strokeWidth" in shape ? shape.strokeWidth : fallback;
+      return "strokeWidth" in shape ? toPoints(shape.strokeWidth, scale) : fallback;
   }
 }
 
@@ -466,6 +501,7 @@ const STEP_MODIFIER = IS_MAC ? "⌥ " : "Alt+";
 const keys = (accelerator: string) => shortcutLabel(accelerator.replace("Mod", IS_MAC ? "Cmd" : "Ctrl"), IS_MAC);
 const REDO_KEYS = keys(IS_MAC ? "Shift+Mod+Z" : "Mod+Shift+Z");
 const ORDER_KEYS = IS_MAC ? "Alt+Mod" : "Mod+Alt";
+const ALL_ORDER_KEYS = IS_MAC ? "Alt+Shift+Mod" : "Mod+Alt+Shift";
 
 function hitTarget(target: Konva.Node): { annotation: Konva.Node | null; handle: boolean; crop: Konva.Node | null } {
   for (let node: Konva.Node | null = target; node; node = node.getParent()) {
@@ -555,13 +591,14 @@ export default function EditorWindow() {
 }
 
 function CaptureEditor({ onMoved }: { onMoved: () => void }) {
-  const annotations = useAnnotations();
+  const finishEdits = useRef<() => void>(ignore);
+  const annotations = useAnnotations(finishEdits);
   const { doc: storedDoc, commit: commitDoc, preview: previewDoc, settle, adopt, info, undo: undoDoc, redo: redoDoc, freeze, thaw } = annotations;
   const { image: capture, error: imageError } = useCaptureImage(info !== null);
   const doc = useMemo(() => {
     if (!capture) return storedDoc;
     const cuts = validCuts(capture, storedDoc.cuts);
-    const crop = storedDoc.crop ? cropInside(storedDoc.crop, canvasBounds(joinedSize(capture, cuts), storedDoc.shapes)) : storedDoc.crop;
+    const crop = storedDoc.crop ? cropInside(storedDoc.crop, docCanvas(joinedSize(capture, cuts), storedDoc)) : storedDoc.crop;
     const cutsFit = cuts.length === (storedDoc.cuts?.length ?? 0);
     return cutsFit && crop === storedDoc.crop ? storedDoc : { ...storedDoc, ...(cutsFit ? {} : { cuts }), crop };
   }, [capture, storedDoc]);
@@ -592,7 +629,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const selectedId = pickedIds.length === 1 ? pickedIds[0] : null;
   const soloOnRelease = useRef<string | null>(null);
   const [marquee, setMarquee] = useState<{ start: Point; end: Point; add: boolean } | null>(null);
-  const [draggedBy, setDraggedBy] = useState<{ lead: string; by: Point } | null>(null);
+  const [draggedBy, setDraggedBy] = useState<{ lead: string | null; by: Point } | null>(null);
   const [draft, setDraft] = useState<Shape | null>(null);
   const [bending, setBending] = useState<LineShape | null>(null);
   const [spotting, setSpotting] = useState<MagnifyShape | null>(null);
@@ -643,6 +680,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const widthScroll = useRef(0);
   const gesture = useRef<WheelGesture | null>(null);
   const nudgeRun = useRef<number | null>(null);
+  const setMove = useRef<SetMove | null>(null);
+  const outlinesRef = useRef<Konva.Group>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const [hintSeen, setHintSeen] = useState(false);
+  const edgePress = useRef<EdgePress | null>(null);
+  const draftRef = useRef<Konva.Layer>(null);
 
   const restoreChoices = useCallback((choices: EditorChoices) => {
     setTool(choices.tool);
@@ -681,12 +724,39 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     },
     [commitDoc],
   );
+  const endSetMove = useCallback(() => {
+    const move = setMove.current;
+    if (!move) return null;
+    const { by } = move;
+    shiftSet(move, { x: 0, y: 0 });
+    outlinesRef.current?.position({ x: 0, y: 0 });
+    setMove.current = null;
+    setDraggedBy(null);
+    return { ids: move.ids, by };
+  }, []);
   const endNudges = useCallback(() => {
     if (nudgeRun.current === null) return;
     window.clearTimeout(nudgeRun.current);
     nudgeRun.current = null;
-    settle();
-  }, [settle]);
+    const move = endSetMove();
+    if (move) commit(nudgeShapes(docRef.current, move.ids, move.by));
+    else settle();
+  }, [settle, commit, endSetMove]);
+  useEffect(() => {
+    finishEdits.current = () => flushSync(endNudges);
+  }, [endNudges, finishEdits]);
+  useEffect(() => {
+    const finish = (event: Event) => {
+      if (nudgeRun.current === null) return;
+      if (event instanceof KeyboardEvent && (event.key === "Shift" || (nudgeDelta(event.key, false) && !event.ctrlKey && !event.metaKey && !event.altKey))) return;
+      flushSync(endNudges);
+      contentRef.current?.drawHit();
+    };
+    for (const type of FINISHING) window.addEventListener(type, finish, true);
+    return () => {
+      for (const type of FINISHING) window.removeEventListener(type, finish, true);
+    };
+  }, [endNudges]);
   useEffect(() => endNudges, [picked, endNudges]);
   const preview = useCallback(
     (next: Annotations) => {
@@ -696,19 +766,30 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     [previewDoc, endNudges],
   );
 
+  const captureScale = info?.scaleFactor && info.scaleFactor > 0 ? info.scaleFactor : fallbackScale();
+  const drawnSize = useCallback((of: Tool) => sizeFor(widths, of, captureScale), [widths, captureScale]);
   const drawStyle = (drawWith: Tool): Style => ({
     ...style,
     color: drawWith === "highlighter" ? (highlighterColor ?? HIGHLIGHTER_COLOR) : style.color,
-    strokeWidth: widthFor(widths, drawWith),
+    strokeWidth: drawnSize(drawWith),
+    captureScale,
     arrowStyle: nextArrowStyle,
-    fontSize: widthFor(widths, "text"),
-    stepRadius: widthFor(widths, "step"),
-    stampSize: widthFor(widths, "stamp"),
-    blurStrength: Math.max(widthFor(widths, "blur"), Math.round(DEFAULT_PIXEL_SIZE * captureScale)),
+    fontSize: drawnSize("text"),
+    stepRadius: drawnSize("step"),
+    stampSize: drawnSize("stamp"),
+    blurStrength: Math.round(Math.max(widthFor(widths, "blur"), DEFAULT_PIXEL_SIZE) * captureScale),
   });
 
   const imageSize = useMemo(() => (image ? { width: image.width, height: image.height } : null), [image]);
-  const canvas = useMemo(() => (imageSize ? canvasBounds(imageSize, doc.shapes) : null), [imageSize, doc.shapes]);
+  const { shapes: docShapes, fitCanvas, rotation: docRotation } = doc;
+  const canvas = useMemo(
+    () => (imageSize ? docCanvas(imageSize, { shapes: docShapes, fitCanvas, rotation: docRotation }) : null),
+    [imageSize, docShapes, fitCanvas, docRotation],
+  );
+  const picture = useMemo(
+    () => (imageSize && canvas ? pictureIn(imageSize, { shapes: docShapes, fitCanvas, crop: doc.crop }, canvas) : null),
+    [imageSize, canvas, docShapes, fitCanvas, doc.crop],
+  );
   const grown = Boolean(canvas && imageSize && isGrown(canvas, imageSize));
   const { images: stampImages, ready: stampsReady } = useStampImages(doc.shapes);
   const { images: assetImages, seed: seedAssetImage, ready: assetsReady } = useAssetImages(doc.shapes);
@@ -744,7 +825,6 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     return grown ? withCaptureBorders(lines, shownSize) : lines;
   }, [captureEdges, imageSize, shownSize, grown, rotation, flipX, flipY]);
   const backdrop = doc.backdrop ?? null;
-  const captureScale = info?.scaleFactor && info.scaleFactor > 0 ? info.scaleFactor : fallbackScale();
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
   const balance = backdrop?.balance === true;
   const borders = useMemo(() => {
@@ -757,17 +837,21 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     if (!imageSize || !canvas) return null;
     const o = { rotation, flipX, flipY };
     const whole = orientRect(canvas, imageSize, o);
-    if (tool === "crop" || tool === "cut") return { area: whole, bounds: whole, layout: null };
+    if (tool === "crop" || tool === "cut") return { area: whole, bounds: whole, layout: null, picture: whole };
     const area = doc.crop ? orientRect(doc.crop, imageSize, o) : whole;
-    if (!backdrop) return { area, bounds: area, layout: null };
-    const layout = backdropLayout(area, backdrop, captureScale, borders);
-    return { area, bounds: { x: area.x - layout.x, y: area.y - layout.y, width: layout.width, height: layout.height }, layout };
-  }, [imageSize, canvas, backdrop, tool, doc.crop, captureScale, rotation, flipX, flipY, borders]);
+    if (!backdrop) return { area, bounds: area, layout: null, picture: area };
+    const shown = picture ? orientRect(picture, imageSize, o) : null;
+    const layout = backdropLayout(area, backdrop, captureScale, borders, shown);
+    return { area, bounds: { x: area.x - layout.x, y: area.y - layout.y, width: layout.width, height: layout.height }, layout, picture: shown };
+  }, [imageSize, canvas, picture, backdrop, tool, doc.crop, captureScale, rotation, flipX, flipY, borders]);
+  const layoutRadius = frame?.layout?.radius ?? 0;
+  const areaRadius = fitCanvas ? 0 : layoutRadius;
   const clipToArea = useMemo(() => {
     if (!frame) return undefined;
-    const { area, layout } = frame;
-    return (ctx: Konva.Context) => roundedRectPath(ctx, area, layout?.radius ?? 0);
-  }, [frame]);
+    const { area } = frame;
+    return (ctx: Konva.Context) => roundedRectPath(ctx, area, areaRadius);
+  }, [frame, areaRadius]);
+  const round = useMemo(() => (fitCanvas && picture && layoutRadius > 0 ? roundedClip(picture, layoutRadius) : undefined), [fitCanvas, picture, layoutRadius]);
   const paint = useMemo(() => (frame?.layout && backdrop ? backdropPaint(backdrop, frame.layout) : []), [frame, backdrop]);
   const shownCapture = useMemo(() => {
     if (!image || !imageSize || backdrop?.fill !== BACKDROP_FILLS.blur) return image;
@@ -788,14 +872,14 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
   }, [shownCapture, shownSize, frame, backdrop?.fill]);
   const shadowCaster = useMemo(() => {
-    if (!seeThrough || !image || !imageSize || !frame?.layout?.shadow) return null;
+    if (!seeThrough || !image || !imageSize || !picture || !frame?.layout?.shadow) return null;
     try {
-      return orientedCanvas(image, doc.crop ?? { x: 0, y: 0, ...imageSize }, imageSize, { rotation, flipX, flipY });
+      return orientedCanvas(image, picture, imageSize, { rotation, flipX, flipY });
     } catch {
       return null;
     }
-  }, [seeThrough, image, imageSize, frame, doc.crop, rotation, flipX, flipY]);
-  const clearParts = Boolean(frame?.layout?.shadow && imageSize && reachesPast(frame.area, imageSize, { rotation, flipX, flipY }));
+  }, [seeThrough, image, imageSize, picture, frame, rotation, flipX, flipY]);
+  const clearParts = Boolean(frame?.layout?.shadow && imageSize && frame.picture && reachesPast(frame.picture, imageSize, { rotation, flipX, flipY }));
   const [shadowShape, setShadowShape] = useState<HTMLCanvasElement | null>(null);
   const outputBase = useMemo(() => {
     if (!imageSize || !canvas) return null;
@@ -833,6 +917,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     return doc.shapes.filter((shape) => chosen.has(shape.id));
   }, [doc.shapes, pickedIds]);
   const lead = pickedShapes.length > 0 && sharedType(pickedShapes) ? pickedShapes[0] : null;
+  const settling = draggedBy !== null;
+  const pickedSet = useMemo(() => new Set(pickedIds), [pickedIds]);
   const captured = info?.pointer ?? null;
   const capturePointer = useMemo(() => pointerState(doc, captured, pointerByDefault), [doc, captured, pointerByDefault]);
   const pointerSource = captured && capturePointer ? pointerImageSource(captured, capturePointer, captureScale) : null;
@@ -921,7 +1007,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     if (textDraft.keycap) {
       if (label) {
-        const keycap = placeStamp({ name: KEYCAP.name, label }, textDraft.keycap, { color: style.color, stampSize: widthFor(widths, "stamp") });
+        const keycap = placeStamp({ name: KEYCAP.name, label }, textDraft.keycap, { color: style.color, stampSize: drawnSize("stamp") });
         commit(addShape(doc, keycap));
         setSelectedId(keycap.id);
       }
@@ -942,7 +1028,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       Object.assign(edited, lines);
       commit(value ? replaceShape(doc, edited) : deleteShape(doc, existing.id));
     } else if (value && textDraft.tail) {
-      const fontSize = widthFor(widths, "callout");
+      const fontSize = drawnSize("callout");
       const at = corner(fontSize);
       const callout: CalloutShape = {
         id: newId(),
@@ -959,7 +1045,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       commit(addShape(doc, callout));
       setSelectedId(callout.id);
     } else if (value) {
-      const at = corner(widthFor(widths, "text"));
+      const at = corner(drawnSize("text"));
       const text: TextShape = {
         id: newId(),
         type: "text",
@@ -967,7 +1053,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         x: at.x,
         y: at.y,
         text: value,
-        fontSize: widthFor(widths, "text"),
+        fontSize: drawnSize("text"),
         ...lines,
         ...textLookFields(textLook(style)),
       };
@@ -975,7 +1061,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       setSelectedId(text.id);
     }
     setTextDraft(null);
-  }, [textDraft, doc, commit, style, widths, imageSize, orientation, setSelectedId]);
+  }, [textDraft, doc, commit, style, drawnSize, imageSize, orientation, setSelectedId]);
 
   const suppressDrag = (node: Konva.Node) => {
     suppressedDrag.current = { node, draggable: node.draggable() };
@@ -1000,7 +1086,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const hit = hitTarget(event.target);
     if (hit.handle) return;
     const drawWith = override ?? tool;
-    if (override) {
+    const pressed = hit.annotation && !override && DRAGGED_OUT.has(tool) ? doc.shapes.find((shape) => shape.id === hit.annotation?.id()) : undefined;
+    const onEdge = pressed !== undefined && isOutline(pressed) && !pickedIds.includes(pressed.id);
+    edgePress.current = onEdge
+      ? { id: pressed.id, at: stageRef.current?.getPointerPosition() ?? null, before: event.evt.shiftKey ? pickedIds : null }
+      : null;
+    if (override || onEdge) {
       if (hit.annotation) suppressDrag(hit.annotation);
       else if (hit.crop) suppressDrag(hit.crop);
       else if (panning) suppressDrag(event.target.getStage() ?? event.target);
@@ -1072,6 +1163,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       suppressedDrag.current.node.draggable(suppressedDrag.current.draggable);
       suppressedDrag.current = null;
     }
+    const press = edgePress.current;
+    edgePress.current = null;
+    if (press?.at) {
+      const now = stageRef.current?.getPointerPosition() ?? press.at;
+      if (Math.hypot(now.x - press.at.x, now.y - press.at.y) < CALLOUT_CLICK_PX) {
+        setDraft(null);
+        setCalloutDrag(null);
+        setPicked(press.before ? toggled(press.before, press.id) : [press.id]);
+        return;
+      }
+    }
     if (soloOnRelease.current) {
       setSelectedId(soloOnRelease.current);
       soloOnRelease.current = null;
@@ -1087,7 +1189,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     if (calloutDrag) {
       const end = shownPointer() ?? calloutDrag.end;
       const clicked = Math.hypot(end.x - calloutDrag.start.x, end.y - calloutDrag.start.y) * currentView.scale < CALLOUT_CLICK_PX;
-      const offset = defaultTailOffset(widthFor(widths, "callout"));
+      const offset = defaultTailOffset(drawnSize("callout"));
       const shownTip = { x: end.x + offset.x, y: end.y + offset.y };
       const tail = clicked ? (imageSize ? toCapture(shownTip, imageSize, orientation) : shownTip) : calloutDrag.tip;
       setTextDraft({ at: end, value: "", tail });
@@ -1103,7 +1205,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       if (finished?.type === "highlighter") {
         const band = image ? imageTextBand(image, finished.points, bandReach(finished.strokeWidth)) : null;
         shape = band
-          ? fitToBand(finished, band, widthFor(widths, "highlighter"))
+          ? fitToBand(finished, band, drawnSize("highlighter"))
           : { ...finished, points: straightenPath(finished.points, finished.strokeWidth) };
       }
       if (finished?.type === "blur" && image) {
@@ -1245,7 +1347,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const changeShape = useStable((id: string, transform: NodeTransform) => {
     setMoving(null);
-    setDraggedBy(null);
+    endSetMove();
     const by = draggedDelta(id, transform);
     const shape = doc.shapes.find((candidate) => candidate.id === id);
     if (!shape) return;
@@ -1253,10 +1355,23 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     commit(covered(next));
   });
 
+  const spotlit = doc.shapes.some((shape) => shape.type === "spotlight");
+  const redrawn = useMemo(
+    () => new Set(pickedShapes.filter((shape) => REDRAWN.has(shape.type) || (spotlit && shape.type === "blur")).map((shape) => shape.id)),
+    [pickedShapes, spotlit],
+  );
+  const moveSetBy = useStable((lead: string | null, by: Point) => {
+    const started = setMove.current === null;
+    const move = (setMove.current ??= beginSetMove(contentRef.current, pickedIds, lead, redrawn));
+    shiftSet(move, by);
+    outlinesRef.current?.position(by);
+    if (started || redrawn.size > 0) setDraggedBy({ lead, by });
+  });
+
   const moveShapeLive = useStable((id: string, transform: NodeTransform) => {
     soloOnRelease.current = null;
     const by = draggedDelta(id, transform);
-    if (by) setDraggedBy({ lead: id, by });
+    if (by) moveSetBy(id, by);
     else if (id === selectedId && (lineSelected || (selected && FOLLOWED.has(selected.type)))) setMoving({ id, transform });
   });
 
@@ -1299,6 +1414,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       : optionsFor === "highlighter"
         ? (highlighterColor ?? HIGHLIGHTER_COLOR)
         : style.color;
+  const shownColor = ((lead && "color" in lead ? lead.color : undefined) ?? barColor).toLowerCase();
 
   const changeStyle = useCallback(
     (next: Partial<Pick<Style, "color" | "fill" | "background" | "textStyle" | "blurMode" | "zoom" | "lens" | "lensLine">>, put = commit) => {
@@ -1368,7 +1484,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   };
 
   const saveFavorite = () => {
-    const color = barColor.toLowerCase();
+    const color = shownColor;
     changeFavorites((colors) => (canSaveFavorite(colors, color) ? [...colors, color] : colors));
   };
 
@@ -1383,15 +1499,16 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const colourless = COLOURLESS.has(optionsFor) || (optionsFor === "stamp" && !takesColor(pickedStamp({ stamp: shownStamp }).name));
   const shownBlur = lead?.type === "blur" ? blurMode(lead) : (style.blurMode ?? "pixelate");
   const width = optionsFor === "blur" && shownBlur === "solid" ? null : widthKind(optionsFor);
-  const shownWidth = Math.round(lead ? shapeWidth(lead, widthFor(widths, optionsFor)) : widthFor(widths, optionsFor));
+  const shownWidth = lead ? shapePoints(lead, widthFor(widths, optionsFor), captureScale) : Math.round(widthFor(widths, optionsFor));
 
   const changeWidth = useCallback(
     (next: number) => {
       if (!width) return;
       if (!editingHighlight) setWidths((now) => ({ ...now, [optionsFor]: next }));
-      restyleSelected({ [WIDTH_FIELDS[width.preview]]: next });
+      const drawn = toPixels(next, captureScale);
+      restyleSelected({ [WIDTH_FIELDS[width.preview]]: width.preview === "strength" ? Math.round(drawn) : drawn, captureScale });
     },
-    [width, editingHighlight, optionsFor, restyleSelected],
+    [width, editingHighlight, optionsFor, restyleSelected, captureScale],
   );
 
   const stepWidth = useCallback(
@@ -1468,25 +1585,37 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const commitPointerNode = (node: Konva.Node) => {
     const transform = { x: node.x(), y: node.y(), scaleX: node.scaleX(), scaleY: node.scaleY() };
     node.scale({ x: 1, y: 1 });
-    if (!sprite || !capturePointer) return;
-    commit(withPointer(doc, capturePointer, transformPointer(sprite, capturePointer, transform)));
+    if (!sprite || !capturePointer || !canvas) return;
+    const placedPointer = pointerInside(sprite, transformPointer(sprite, capturePointer, transform), capturePointer, canvas);
+    const { x, y } = pointerBox(sprite, placedPointer);
+    node.position({ x, y });
+    commit(withPointer(doc, capturePointer, placedPointer));
+  };
+
+  const holdPointerNode = (node: Konva.Node) => {
+    if (!sprite || !capturePointer || !canvas) return;
+    const { hotX, hotY } = sprite;
+    const { scale } = capturePointer;
+    const held = pointerInside(sprite, { ...capturePointer, x: node.x() + hotX * scale, y: node.y() + hotY * scale }, capturePointer, canvas);
+    const { x, y } = pointerBox(sprite, held);
+    node.position({ x, y });
   };
 
   const duplicateSelected = useCallback(() => {
-    const copies = duplicateShapes(doc, pickedIds, toCaptureDelta({ x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET }, orientation));
+    const copies = duplicateShapes(doc, pickedIds, toCaptureDelta({ x: DUPLICATE_OFFSET * captureScale, y: DUPLICATE_OFFSET * captureScale }, orientation));
     if (copies.ids.length === 0) return;
     commit(copies.doc);
     setPicked(copies.ids);
-  }, [pickedIds, doc, commit, orientation]);
+  }, [pickedIds, doc, commit, orientation, captureScale]);
 
   const forward = useMemo(() => reorderShapes(doc, pickedIds, 1), [doc, pickedIds]);
   const backward = useMemo(() => reorderShapes(doc, pickedIds, -1), [doc, pickedIds]);
   const reorderSelected = useCallback(
-    (direction: 1 | -1) => {
-      const next = direction === 1 ? forward : backward;
+    (direction: 1 | -1, all = false) => {
+      const next = all ? moveToEnd(doc, pickedIds, direction) : direction === 1 ? forward : backward;
       if (next !== doc) commit(next);
     },
-    [forward, backward, doc, commit],
+    [forward, backward, doc, pickedIds, commit],
   );
 
   const selectAll = useCallback(() => {
@@ -1523,9 +1652,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const nudgeSelected = useCallback(
     (by: Point) => {
       const move = toCaptureDelta(by, orientation);
+      if (pickedIds.length > 1) {
+        if (setMove.current?.lead) return;
+        const from = setMove.current?.by ?? { x: 0, y: 0 };
+        moveSetBy(null, { x: from.x + move.x, y: from.y + move.y });
+        window.clearTimeout(nudgeRun.current ?? undefined);
+        nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
+        return;
+      }
       const next =
         selectedId === POINTER_ID
-          ? capturePointer && withPointer(doc, capturePointer, movePointer(capturePointer, move.x, move.y))
+          ? capturePointer && canvas && sprite && withPointer(doc, capturePointer, pointerInside(sprite, movePointer(capturePointer, move.x, move.y), capturePointer, canvas))
           : nudgeShapes(doc, pickedIds, move);
       if (!next || next === doc) return;
       if (nudgeRun.current === null) settle();
@@ -1533,7 +1670,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
       previewDoc(next);
     },
-    [pickedIds, selectedId, capturePointer, doc, settle, endNudges, previewDoc, orientation],
+    [pickedIds, selectedId, capturePointer, sprite, canvas, doc, settle, endNudges, moveSetBy, previewDoc, orientation],
   );
 
   const reorient = useCallback(
@@ -1609,6 +1746,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const render = useCallback(
     async (format: ExportFormat) => {
+      flushSync(endNudges);
       await Promise.all([assetsReady(), stampsReady()]);
       const layer = contentRef.current;
       if (!layer || !imageSize || !canvas) throw new Error("The capture has not loaded yet.");
@@ -1624,9 +1762,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         borders,
         seeThrough,
         canvas,
+        ...(fitCanvas ? { picture } : {}),
       });
     },
-    [assetsReady, stampsReady, doc.crop, backdrop, imageSize, canvas, captureScale, image, shownCapture, backdropImageEl, rotation, flipX, flipY, outputScale, borders, seeThrough],
+    [endNudges, assetsReady, stampsReady, doc.crop, backdrop, imageSize, canvas, picture, fitCanvas, captureScale, image, shownCapture, backdropImageEl, rotation, flipX, flipY, outputScale, borders, seeThrough],
   );
 
   const copy = useCallback(async (): Promise<boolean> => {
@@ -1644,6 +1783,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const stepCapture = useCallback(
     async (direction: Neighbour) => {
       if (stepping.current) return;
+      flushSync(endNudges);
       if (!(direction === "newer" ? info?.hasNewer : info?.hasOlder)) return;
       stepping.current = true;
       const which = direction === "newer" ? "previous" : "next";
@@ -1662,7 +1802,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         else thaw();
       }
     },
-    [freeze, thaw, info, onMoved, setMessage],
+    [endNudges, freeze, thaw, info, onMoved, setMessage],
   );
 
   const copyAndClose = useCallback(async () => {
@@ -1919,9 +2059,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       } else if (mod && !event.altKey && !event.shiftKey && key === "v") {
         event.preventDefault();
         void pasteImage();
-      } else if (mod && event.altKey && (event.code === "BracketLeft" || event.code === "BracketRight" || event.key === "[" || event.key === "]")) {
+      } else if (mod && event.altKey && (event.code === "BracketLeft" || event.code === "BracketRight" || "[]{}".includes(event.key))) {
         event.preventDefault();
-        reorderSelected(event.code === "BracketRight" || event.key === "]" ? 1 : -1);
+        reorderSelected(event.code === "BracketRight" || event.key === "]" || event.key === "}" ? 1 : -1, event.shiftKey);
       } else if (mod && !event.altKey && (event.key === "[" || event.key === "]" || event.code === "BracketLeft" || event.code === "BracketRight")) {
         event.preventDefault();
         if (image) rotateBy(event.key === "[" || event.code === "BracketLeft" ? -1 : 1);
@@ -2027,15 +2167,18 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     };
   }, [addImage, setMessage]);
 
+  useEffect(() => {
+    railRef.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [tool, size.height]);
+
   const error = annotations.error ?? imageError;
   const cropShown = (cropDrag && shownCanvas ? cropDragBox(cropDrag, shownCanvas) : null) ?? cropEdit ?? shownCrop;
   const stripShown = cutDrag && shownSize ? cutStripBox(cutDrag, shownSize) : null;
   const crop = cropShown ? shownToCapture(cropShown) : null;
-  const dragged = new Set(draggedBy ? pickedIds : []);
-  const drag = (shape: Shape): Shape =>
-    draggedBy && dragged.has(shape.id) ? dragShapes({ ...doc, shapes: [shape] }, [shape.id], draggedBy.by).shapes[0] : shape;
+  const drag = (shape: Shape, { lead: led, by }: { lead: string | null; by: Point }): Shape =>
+    (led === null ? nudgeShapes : dragShapes)({ ...doc, shapes: [shape] }, [shape.id], by).shapes[0];
   const placed = doc.shapes.map((shape) => {
-    if (dragged.has(shape.id) && (shape.id !== draggedBy?.lead || !("points" in shape || shape.type === "callout"))) return drag(shape);
+    if (draggedBy && redrawn.has(shape.id)) return drag(shape, draggedBy);
     if (bending?.id === shape.id) return bending;
     if (spotting?.id === shape.id) return spotting;
     if (tailing?.id === shape.id) return tailing;
@@ -2052,8 +2195,42 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const outlined = marquee
     ? doc.shapes.filter((shape) => marqueeIds.includes(shape.id) || pickedIds.includes(shape.id))
     : pickedIds.length > 1
-      ? pickedShapes.map(drag)
+      ? pickedShapes
       : [];
+  const visibleArea = tool === "crop" || tool === "cut" ? canvas : (doc.crop ?? canvas);
+  const fadedIds = draft
+    ? [draft.id]
+    : selectedId || settling
+      ? pickedIds
+      : visibleArea && pickedIds.length > 0
+        ? placed.filter((shape) => pickedSet.has(shape.id) && reachesOut(shape, visibleArea, rotation)).map((shape) => shape.id)
+        : [];
+  const pickedBoxes = useMemo(
+    () => (settling ? new Map(pickedShapes.map((shape) => [shape.id, drawnBox(shape, rotation)])) : null),
+    [settling, pickedShapes, rotation],
+  );
+  const pastWhileMoved = useStable((id: string) => {
+    const box = pickedBoxes?.get(id);
+    const by = setMove.current?.by;
+    return Boolean(box && by && visibleArea && leaves({ ...box, x: box.x + by.x, y: box.y + by.y }, visibleArea));
+  });
+  const pastEdge = useMemo(
+    () => {
+      if (!imageSize || !canvas || fitCanvas || doc.crop) return false;
+      const kept = grow(canvas, fitMargin(imageSize));
+      return docShapes.some((shape) => !LEFT_OUT.has(shape.type) && reachesOut(shape, kept, docRotation));
+    },
+    [imageSize, canvas, fitCanvas, doc.crop, docShapes, docRotation],
+  );
+  const edgeHint = pastEdge && annotations.canUndo && !hintSeen && !textDraft && !message;
+  useEffect(() => {
+    if (!edgeHint) return;
+    const timer = window.setTimeout(() => setHintSeen(true), HINT_MS);
+    return () => window.clearTimeout(timer);
+  }, [edgeHint]);
+  const selectedBox = pointerSelected && sprite && capturePointer ? pointerBox(sprite, capturePointer) : selected ? shapeBox(selected, rotation) : null;
+  const handlePadding = selectedBox ? handleGap(selectedBox, currentView.scale) : 0;
+  const outOfSight = Boolean(selected && visibleArea && isOutside(drawnBox(selected, rotation), visibleArea));
   const tailShown = tailBase && tailing?.id === tailBase.id ? tailing : tailBase;
   const calloutPreview = (() => {
     const shownCorner = calloutDrag?.end ?? (textDraft?.tail ? textDraft.at : null);
@@ -2073,7 +2250,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const dim = useSpotlightDim(imageSize, shapes);
   const inside = editable && tool === "select" ? insides(shapes, selectedId) : [];
   const hitBand = hitBandAt(currentView.scale);
-  const framed = frame?.layout ? { area: frame.area, bounds: frame.bounds, layout: frame.layout } : null;
+  const framed = frame?.layout ? { bounds: frame.bounds, layout: frame.layout } : null;
+  const shadow = frame?.layout?.shadow && frame.picture ? { ...frame.layout.shadow, picture: frame.picture } : null;
+  const shadowX = shadow && framed ? shadowShift(shadow.picture.x - framed.bounds.x + shadow.picture.width, shadow.blur) : 0;
+  const openEdge = frame && imageSize && paint.length === 0 && reachesPast(frame.area, imageSize, orientation) ? frame.bounds : null;
   const output = outputBase ? scaledSize(outputBase, outputScale) : null;
 
   const boxOptions = optionsFor === "rect" || optionsFor === "ellipse";
@@ -2092,22 +2272,23 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       return { kind: "callout", color: editing.color, fontSize: editing.fontSize, look: editing.background ? "pill" : "plain" };
     }
     if (editing?.type === "stamp") return { kind: "keycap", color: editing.color ?? style.color, fontSize: editing.size * KEYCAP_FONT, look: "plain" };
-    if (textDraft.keycap) return { kind: "keycap", color: style.color, fontSize: widthFor(widths, "stamp") * KEYCAP_FONT, look: "plain" };
-    if (textDraft.tail) return { kind: "callout", color: style.color, fontSize: widthFor(widths, "callout"), look: style.background ? "pill" : "plain" };
-    return { kind: "text", color: style.color, fontSize: widthFor(widths, "text"), look: textLook(style) };
+    if (textDraft.keycap) return { kind: "keycap", color: style.color, fontSize: drawnSize("stamp") * KEYCAP_FONT, look: "plain" };
+    if (textDraft.tail) return { kind: "callout", color: style.color, fontSize: drawnSize("callout"), look: style.background ? "pill" : "plain" };
+    return { kind: "text", color: style.color, fontSize: drawnSize("text"), look: textLook(style) };
   })();
 
   useEffect(() => {
     let frameId = 0;
     const draw = () => {
       const layer = contentRef.current;
-      if (!clearParts || !frame?.layout || !imageSize || !canvas || !layer) {
+      if (!clearParts || !frame?.layout || !imageSize || !picture || !layer) {
         setShadowShape(null);
         return;
       }
       try {
-        const area = exportArea(doc.crop, imageSize, currentView, orientation, canvas);
-        const content = layer.toCanvas({ ...area, pixelRatio: 1 });
+        const area = exportArea(picture, imageSize, currentView, orientation);
+        const draw = () => layer.toCanvas({ ...area, pixelRatio: 1 });
+        const content = fitCanvas ? drawPictures(layer, draw) : draw();
         setShadowShape(shadowPlate(content, content, frame.layout.radius * currentView.scale));
       } catch {
         setShadowShape(null);
@@ -2115,29 +2296,48 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     };
     frameId = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(frameId);
-  }, [clearParts, frame, imageSize, canvas, doc, assetImages, image, currentView, orientation]);
+  }, [clearParts, frame, imageSize, picture, fitCanvas, doc, assetImages, image, currentView, orientation]);
 
   const bar = barLayout(useWindowWidth());
-  const { slot, content: slotContent, fold } = useFold(
+  const { slot, content: slotContent, folded } = useFold(
     [window.innerWidth, optionsFor, favorites?.length ?? 0, Boolean(doc.crop), tool === "arrow", shownBlur].join("|"),
   );
 
+  const cropHoldsCanvas = Boolean(doc.crop) && !doc.fitCanvas;
   const extras = (
     <>
       <div className="bar-group" role="group" aria-label="Order">
         <ExtraButton
           label="Bring forward"
           title={`Bring forward (${keys(`${ORDER_KEYS}+]`)})`}
+          keys={keys(`${ORDER_KEYS}+]`)}
           icon={<BringForwardIcon />}
           disabled={forward === doc}
-          onClick={() => reorderSelected(1)}
+          onClick={(event) => reorderSelected(1, event.shiftKey)}
         />
         <ExtraButton
           label="Send backward"
           title={`Send backward (${keys(`${ORDER_KEYS}+[`)})`}
+          keys={keys(`${ORDER_KEYS}+[`)}
           icon={<SendBackwardIcon />}
           disabled={backward === doc}
-          onClick={() => reorderSelected(-1)}
+          onClick={(event) => reorderSelected(-1, event.shiftKey)}
+        />
+        <ExtraButton
+          label="Bring to front"
+          title={`Bring to front (${keys(`${ALL_ORDER_KEYS}+]`)})`}
+          keys={keys(`${ALL_ORDER_KEYS}+]`)}
+          icon={<BringToFrontIcon />}
+          disabled={forward === doc}
+          onClick={() => reorderSelected(1, true)}
+        />
+        <ExtraButton
+          label="Send to back"
+          title={`Send to back (${keys(`${ALL_ORDER_KEYS}+[`)})`}
+          keys={keys(`${ALL_ORDER_KEYS}+[`)}
+          icon={<SendToBackIcon />}
+          disabled={backward === doc}
+          onClick={() => reorderSelected(-1, true)}
         />
       </div>
       <div className="bar-group" role="group" aria-label="Captured pointer">
@@ -2159,8 +2359,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         />
       </div>
       <div className="bar-group" role="group" aria-label="Orientation">
-        <ExtraButton label="Rotate left" title={`Rotate left (${keys("Mod+[")})`} icon={<RotateLeftIcon />} disabled={!image} onClick={() => rotateBy(-1)} />
-        <ExtraButton label="Rotate right" title={`Rotate right (${keys("Mod+]")})`} icon={<RotateRightIcon />} disabled={!image} onClick={() => rotateBy(1)} />
+        <ExtraButton label="Rotate left" title={`Rotate left (${keys("Mod+[")})`} keys={keys("Mod+[")} icon={<RotateLeftIcon />} disabled={!image} onClick={() => rotateBy(-1)} />
+        <ExtraButton label="Rotate right" title={`Rotate right (${keys("Mod+]")})`} keys={keys("Mod+]")} icon={<RotateRightIcon />} disabled={!image} onClick={() => rotateBy(1)} />
         <ExtraButton
           label="Flip horizontal"
           icon={<FlipHorizontalIcon />}
@@ -2178,6 +2378,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       </div>
       <div className="bar-group" role="group" aria-label="Capture">
         <ExtraButton label="Resize" icon={<ResizeIcon />} disabled={!image} open={panel === "resize"} on={outputScale !== 1} onClick={() => togglePanel("resize")} />
+        <ExtraButton
+          label="Fit canvas"
+          title={cropHoldsCanvas ? "Reset the crop to fit the canvas to annotations" : "Fit canvas to annotations: make room for what lies past the edge"}
+          icon={<FitCanvasIcon />}
+          disabled={!image || cropHoldsCanvas}
+          pressed={Boolean(doc.fitCanvas)}
+          onClick={() => {
+            commit(withFitCanvas(doc, !doc.fitCanvas));
+            setPanel(null);
+          }}
+        />
         {stored && hasShotText(stored.text) && (
           <ExtraButton label="Copy text" title="Copy the text in the capture" icon={<CopyTextIcon />} onClick={() => void copyText()} />
         )}
@@ -2196,11 +2407,12 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     </>
   );
 
+  const customActive = !COLORS.includes(shownColor) && !favorites?.includes(shownColor);
   const widthControl = width && (
     <WidthControl
       kind={width}
       value={shownWidth}
-      color={(lead && "color" in lead ? lead.color : undefined) ?? barColor}
+      color={shownColor}
       onChange={changeWidth}
     />
   );
@@ -2215,11 +2427,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
             )}
             {!colourless && (
               <Fold
-                folded={fold >= FOLDS.colours}
+                folded={folded.colours}
                 label="Colours"
                 shown={
                   <>
-                    <span className="swatch-shown" style={{ background: barColor }} />
+                    <span className="swatch-shown" style={{ background: shownColor }} />
                     <ChevronDownIcon />
                   </>
                 }
@@ -2232,7 +2444,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       className="swatch"
                       style={{ background: color }}
                       aria-label={`Colour ${color}`}
-                      aria-pressed={barColor.toLowerCase() === color}
+                      aria-pressed={shownColor === color}
                       onClick={() => changeStyle({ color })}
                     />
                   ))}
@@ -2244,7 +2456,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       style={{ background: color }}
                       aria-label={`Favourite colour ${color}`}
                       title={`${color} (right-click to remove)`}
-                      aria-pressed={barColor.toLowerCase() === color}
+                      aria-pressed={shownColor === color}
                       onClick={() => changeStyle({ color })}
                       onContextMenu={(event) => {
                         event.preventDefault();
@@ -2261,17 +2473,17 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                         ? `Up to ${MAX_FAVORITE_COLORS} favourites: right-click one to remove it`
                         : "Save this colour as a favourite"
                     }
-                    disabled={!favorites || !canSaveFavorite(favorites, barColor)}
+                    disabled={!favorites || !canSaveFavorite(favorites, shownColor)}
                     onClick={saveFavorite}
                   >
                     +
                   </button>
                   <input
-                    className="swatch custom"
+                    className={`swatch custom${customActive ? " active" : ""}`}
                     aria-label="Custom colour"
-                    title="Custom colour"
+                    title={customActive ? `Custom colour ${shownColor}` : "Custom colour"}
                     type="color"
-                    value={barColor.toLowerCase()}
+                    value={shownColor}
                     onChange={(event) => changeStyle({ color: event.target.value }, preview)}
                     onClick={settle}
                     onBlur={settle}
@@ -2294,7 +2506,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
             {(optionsFor === "arrow" || tool === "arrow") && (
               <ArrowStylePicker
                 value={lead?.type === "arrow" ? arrowStyle(lead.arrowStyle) : nextArrowStyle}
-                compact={fold >= FOLDS.options}
+                compact={folded.options}
                 onPick={(preset) => {
                   if (lead?.type === "arrow") restyleSelected({ arrowStyle: preset });
                   else setNextArrowStyle(preset);
@@ -2309,7 +2521,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               </div>
             )}
             {optionsFor === "text" && (
-              <Fold folded={fold >= FOLDS.options} label="Text styles" shown={<FoldValue text={TEXT_LOOKS.find(({ look }) => look === shownLook)?.label} />}>
+              <Fold folded={folded.options} label="Text styles" shown={<FoldValue text={TEXT_LOOKS.find(({ look }) => look === shownLook)?.label} />}>
                 <div className="bar-group segmented" role="group" aria-label="Text style">
                   {TEXT_LOOKS.map(({ look, label, title }) => (
                     <button key={look} type="button" title={title} aria-pressed={shownLook === look} onClick={() => changeStyle(textLookStyle(look))}>
@@ -2334,7 +2546,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               </div>
             )}
             {optionsFor === "blur" && (
-              <Fold folded={fold >= FOLDS.options} label="Blur styles" shown={<FoldValue text={BLUR_MODES.find(({ mode }) => mode === shownBlur)?.label} />}>
+              <Fold folded={folded.options} label="Blur styles" shown={<FoldValue text={BLUR_MODES.find(({ mode }) => mode === shownBlur)?.label} />}>
                 <div className="bar-group segmented" role="group" aria-label="Blur style">
                   {BLUR_MODES.map(({ mode, label }) => (
                     <button key={mode} type="button" aria-pressed={shownBlur === mode} onClick={() => changeStyle({ blurMode: mode })}>
@@ -2346,7 +2558,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
             )}
             {optionsFor === "blur" && widthControl}
             {optionsFor === "magnify" && (
-              <Fold folded={fold >= FOLDS.options} label="Lens" shown={<FoldValue text={`${lensZoom}x`} />}>
+              <Fold folded={folded.options} label="Lens" shown={<FoldValue text={`${lensZoom}x`} />}>
                 <div className="bar-group segmented" role="group" aria-label="Lens shape">
                   {(["round", "square"] as const).map((value) => (
                     <button key={value} type="button" aria-pressed={lens === value} onClick={() => changeStyle({ lens: value })}>
@@ -2369,7 +2581,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               </Fold>
             )}
             {optionsFor === "crop" && (
-              <Fold folded={fold >= FOLDS.options} label="Crop ratios" shown={<FoldValue text={CROP_ASPECTS.find(({ aspect }) => aspect === cropAspect)?.label} />}>
+              <Fold folded={folded.options} label="Crop ratios" shown={<FoldValue text={CROP_ASPECTS.find(({ aspect }) => aspect === cropAspect)?.label} />}>
                 <div className="bar-group segmented" role="group" aria-label="Crop ratio">
                   {CROP_ASPECTS.map(({ aspect, label }) => (
                     <button key={aspect} type="button" aria-pressed={cropAspect === aspect} onClick={() => pickCropAspect(aspect)}>
@@ -2388,7 +2600,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               </div>
             )}
             {optionsFor === "cut" && (
-              <Fold folded={fold >= FOLDS.options} label="Strips" shown={<FoldValue text={STRIP_DIRECTIONS.find(({ direction }) => direction === cutDirection)?.label} />}>
+              <Fold folded={folded.options} label="Strips" shown={<FoldValue text={STRIP_DIRECTIONS.find(({ direction }) => direction === cutDirection)?.label} />}>
                 <div className="bar-group segmented" role="group" aria-label="Strip direction">
                   {STRIP_DIRECTIONS.map(({ direction, label }) => (
                     <button key={direction} type="button" aria-pressed={cutDirection === direction} onClick={() => setCutDirection(direction)}>
@@ -2446,10 +2658,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   type="button"
                   className="icon-button"
                   aria-label="More"
-                  title="More: order, pointer, rotate and resize"
+                  title="More: order, pointer, rotate, resize and fit canvas"
                   aria-haspopup="dialog"
                   aria-expanded={panel === "more"}
-                  data-on={outputScale !== 1 || (aiPreview && aiPreview.length > 0) ? "true" : undefined}
+                  data-on={outputScale !== 1 || doc.fitCanvas || (aiPreview && aiPreview.length > 0) ? "true" : undefined}
                   onClick={() => togglePanel("more")}
                 >
                   <MoreIcon />
@@ -2575,7 +2787,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         </div>
       </div>
       <div className="editor-body">
-        <div className="editor-rail" role="toolbar" aria-label="Annotation tools" aria-orientation="vertical">
+        <div ref={railRef} className="editor-rail" role="toolbar" aria-label="Annotation tools" aria-orientation="vertical">
           {TOOLS.map(({ tool: entry, label, key, group }, i) => (
             <Fragment key={entry}>
               {i > 0 && TOOLS[i - 1].group !== group && <span className="rail-separator" role="separator" />}
@@ -2620,48 +2832,55 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               onWheel={onWheel}
             >
               <Layer name="backdrop" listening={false}>
+                {openEdge && (
+                  <KonvaRect
+                    name="canvas-edge"
+                    {...grow(openEdge, 0.5 / currentView.scale)}
+                    fill="rgba(255, 255, 255, 0.04)"
+                    stroke="rgba(255, 255, 255, 0.3)"
+                    strokeWidth={1 / currentView.scale}
+                  />
+                )}
                 {framed && (
                   <>
                     {paint.map((layer, i) => (
                       <PaintNode key={i} layer={layer} bounds={framed.bounds} blurred={blurredFill} image={backdropImageEl} />
                     ))}
-                    {framed.layout.shadow && clearParts && shadowShape && (
+                    {shadow && clearParts && shadowShape && (
                       <Group name="backdrop-shadow" clipX={framed.bounds.x} clipY={framed.bounds.y} clipWidth={framed.bounds.width} clipHeight={framed.bounds.height}>
                         <KonvaImage
                           image={shadowShape}
-                          x={framed.area.x - shadowShift(framed.area.width, framed.layout.shadow.blur)}
-                          y={framed.area.y}
-                          width={framed.area.width}
-                          height={framed.area.height}
+                          {...shadow.picture}
+                          x={shadow.picture.x - shadowX}
                           shadowColor="#000000"
-                          shadowBlur={framed.layout.shadow.blur}
-                          shadowOffsetX={shadowShift(framed.area.width, framed.layout.shadow.blur)}
-                          shadowOffsetY={framed.layout.shadow.offsetY}
-                          shadowOpacity={framed.layout.shadow.opacity}
+                          shadowBlur={shadow.blur}
+                          shadowOffsetX={shadowX}
+                          shadowOffsetY={shadow.offsetY}
+                          shadowOpacity={shadow.opacity}
                         />
                       </Group>
                     )}
-                    {framed.layout.shadow && !clearParts && shadowCaster && (
+                    {shadow && !clearParts && shadowCaster && (
                       <KonvaImage
                         name="backdrop-shadow"
                         image={shadowCaster}
-                        {...framed.area}
+                        {...shadow.picture}
                         cornerRadius={framed.layout.radius}
                         shadowColor="#000000"
-                        shadowBlur={framed.layout.shadow.blur}
-                        shadowOffsetY={framed.layout.shadow.offsetY}
-                        shadowOpacity={framed.layout.shadow.opacity}
+                        shadowBlur={shadow.blur}
+                        shadowOffsetY={shadow.offsetY}
+                        shadowOpacity={shadow.opacity}
                       />
                     )}
-                    {framed.layout.shadow && !clearParts && !shadowCaster && (
+                    {shadow && !clearParts && !shadowCaster && (
                       <KonvaRect
-                        {...framed.area}
+                        {...shadow.picture}
                         cornerRadius={framed.layout.radius}
                         fill="#000000"
                         shadowColor="#000000"
-                        shadowBlur={framed.layout.shadow.blur}
-                        shadowOffsetY={framed.layout.shadow.offsetY}
-                        shadowOpacity={framed.layout.shadow.opacity}
+                        shadowBlur={shadow.blur}
+                        shadowOffsetY={shadow.offsetY}
+                        shadowOpacity={shadow.opacity}
                       />
                     )}
                   </>
@@ -2669,10 +2888,13 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
               </Layer>
               <Layer
                 ref={contentRef}
+                listening={!settling}
                 clipFunc={clipToArea}
               >
                 <Group name="oriented" {...groupAttrs}>
-                  <CaptureNode image={image} listening={tool === "select"} />
+                  <Group name={ROUNDED} clipFunc={round}>
+                    <CaptureNode image={image} listening={tool === "select"} />
+                  </Group>
                   {inside.map((shape) => (
                     <ShapeInside key={shape.id} shape={shape} onSelect={pickShape} onMove={moveInside} onChange={changeShape} />
                   ))}
@@ -2686,6 +2908,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       listening={editable}
                       onMouseDown={() => setSelectedId(POINTER_ID)}
                       onTap={() => setSelectedId(POINTER_ID)}
+                      onDragMove={(event: Konva.KonvaEventObject<DragEvent>) => holdPointerNode(event.target)}
                       onDragEnd={(event: Konva.KonvaEventObject<DragEvent>) => {
                         event.cancelBubble = true;
                         commitPointerNode(event.target);
@@ -2693,7 +2916,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       onTransformEnd={(event: Konva.KonvaEventObject<Event>) => commitPointerNode(event.target)}
                     />
                   )}
-                  <SpotlightDim dim={dim} />
+                  <Group name={ROUNDED} clipFunc={round}>
+                    <SpotlightDim dim={dim} />
+                  </Group>
                   {shapes.map((shape) => (
                     <ShapeNode
                       key={shape.id}
@@ -2703,9 +2928,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       stampImages={stampImages}
                       step={steps.get(shape.id)}
                       dim={shape.type === "blur" ? dim : undefined}
+                      round={round}
                       editable={editable && shape !== draft}
                       hitBand={hitBand}
                       hidden={shape.id === editingId}
+                      drafting={settling && shape.type === "blur" && pickedSet.has(shape.id)}
                       orientation={oriented ? orientation : undefined}
                       onSelect={pickShape}
                       onChange={changeShape}
@@ -2743,7 +2970,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   )}
                 </Group>
               </Layer>
-              <Layer name="draft" listening={false} clipFunc={clipToArea}>
+              <Layer ref={draftRef} name="draft" listening={false} clipFunc={clipToArea}>
                 {draft && !inPlace && (
                   <Group {...groupAttrs}>
                     <ShapeNode
@@ -2761,6 +2988,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                 )}
               </Layer>
               <Layer>
+                {frame && fadedIds.length > 0 && (
+                  <Outside ids={fadedIds} area={frame.area} radius={areaRadius} content={contentRef} draft={draftRef} shown={settling ? pastWhileMoved : undefined} />
+                )}
                 {crop && cropShown && canvas && (tool === "crop" || tool === "cut") && (
                   <>
                   <Group name="oriented-crop" {...groupAttrs}>
@@ -2801,9 +3031,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                 )}
                 {(outlined.length > 0 || marqueeArea) && (
                   <Group name="picked-outlines" {...groupAttrs} listening={false}>
-                    {outlined.map((shape) => (
-                      <KonvaRect key={shape.id} name="picked-outline" {...outlineBox(shape, rotation, OUTLINE_GAP / currentView.scale)} stroke={HANDLE_COLOR} strokeWidth={1.5 / currentView.scale} />
-                    ))}
+                    <Group ref={outlinesRef}>
+                      {outlined.map((shape) => (
+                        <KonvaRect key={shape.id} name="picked-outline" {...outlineBox(shape, rotation, OUTLINE_GAP / currentView.scale)} stroke={HANDLE_COLOR} strokeWidth={1.5 / currentView.scale} />
+                      ))}
+                    </Group>
                     {marqueeArea && (
                       <KonvaRect name="marquee" {...marqueeArea} fill="rgba(0, 161, 255, 0.12)" stroke={HANDLE_COLOR} strokeWidth={1 / currentView.scale} />
                     )}
@@ -2816,6 +3048,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   rotationSnapTolerance={7.5}
                   shiftBehavior={selected?.type === "stamp" ? "none" : selected?.type === "image" ? "inverted" : "default"}
                   ignoreStroke
+                  padding={handlePadding}
+                  shouldOverdrawWholeArea={outOfSight}
                   flipEnabled={selected?.type !== "magnify" && selected?.type !== "callout" && selected?.type !== "image" && selected?.type !== "stamp" && !pointerSelected}
                   keepRatio={pointerSelected || keepsRatio(selected)}
                   enabledAnchors={pointerSelected ? CORNER_ANCHORS : anchorsFor(selected)}
@@ -2945,8 +3179,14 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
           </span>
         )}
         <span className="status-message" role="status" title={notice?.detail}>
-          {annotations.closeHeld ? "Could not save your edits. Close again to discard them." : message ?? statusText(annotations.status)}
+          {annotations.closeHeld ? "Could not save your edits. Close again to discard them." : message ?? (draftLook && draftLook.kind !== "keycap" ? TYPING_HINT : edgeHint ? "Past the edge is left out" : statusText(annotations.status))}
         </span>
+        {edgeHint && !annotations.closeHeld && (
+          <button type="button" className="status-action" title="Make room for what lies past the edge" onClick={() => commit(withFitCanvas(doc, true))}>
+            <FitCanvasIcon />
+            Fit canvas
+          </button>
+        )}
         <div className="status-zoom" role="group" aria-label="Zoom controls">
           <button type="button" className="icon-button" onClick={() => zoomBy(1 / ZOOM_STEP)} aria-label="Zoom out" title={`Zoom out (${keys("Mod+-")})`}>
             <ZoomOutIcon />

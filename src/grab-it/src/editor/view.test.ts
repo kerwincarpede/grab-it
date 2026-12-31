@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampZoom, fitView, hitBandAt, MAX_ZOOM, MIN_ZOOM, panBy, wheelGesture, wheelZoom, zoomAt, ZOOM_STEP, type WheelInput } from "./view";
+import { clampZoom, fitView, handleGap, hitBandAt, MAX_ZOOM, MIN_ZOOM, panBy, wheelGesture, wheelZoom, zoomAt, ZOOM_STEP, type WheelInput } from "./view";
 
 const wheel = (overrides: Partial<WheelInput> = {}): WheelInput => ({ deltaX: 0, deltaY: 0, deltaMode: 0, ctrlKey: false, metaKey: false, ...overrides });
 const size = { width: 1000, height: 600 };
@@ -81,5 +81,14 @@ describe("how close a click has to be", () => {
       expect(onScreen).toBeGreaterThanOrEqual(12 - 1e-9);
       expect(onScreen).toBeLessThan(17);
     }
+  });
+});
+
+describe("where the handles sit", () => {
+  it("is on a large shape's corners, and clear of a small one so its body can be dragged", () => {
+    expect(handleGap({ width: 200, height: 100 }, 0.5)).toBe(0);
+    expect(handleGap({ width: 200, height: -100 }, 0.25)).toBe(9.5);
+    expect(handleGap({ width: 24, height: 24 }, 0.7)).toBeCloseTo(13.6);
+    expect(handleGap({ width: 39, height: 80 }, 1)).toBe(8);
   });
 });

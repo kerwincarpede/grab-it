@@ -14,9 +14,12 @@ Paths are under `src/grab-it/`.
 | `src/editor/EditorWindow.tsx` | The window: the Konva stage, pointer and keyboard handling, the live preview, output actions |
 | `src/editor/view.ts` | Fitting, zooming and panning, telling a mouse wheel from a trackpad, and the hit band |
 | `src/editor/selection.ts` | What a marquee touches, and every change to a set of shapes |
+| `src/editor/moveSet.ts`, `rough.ts` | Moving a set of shapes without rendering them, and the coarse stand-in for a blur |
 | `src/editor/barLayout.ts`, `useFold.ts`, `Fold.tsx`, `panelPlace.ts` | Keeping the top bar on one row, and its panels inside the window |
 | `src/editor/draftStyle.ts`, `TextDraftBox.tsx` | The box that text is typed in |
 | `src/editor/model.ts` | The document types (`Annotations`, `Shape`, `Backdrop`, `Cut`), presets and `canvasBounds` |
+| `src/editor/canvas.ts` | `docCanvas`: how big the canvas is, `pictureIn`: where the pictures on it lie, and what of the drawing lies past it |
+| `src/editor/Outside.tsx`, `outsideScene.ts` | The faded view of what lies past the canvas |
 | `src/editor/sidecar.ts` | Parsing and serializing the sidecar |
 | `src/editor/useAnnotations.ts`, `history.ts` | Loading, undo and redo, autosave |
 | `src/editor/tools.ts` | Pure shape and crop operations: drawing, resizing, restyling, snapping |
@@ -52,7 +55,7 @@ Paths are under `src/grab-it/`.
 
 ## The document
 
-`<name>.annotations.json` holds one `Annotations` object: `version` (1), `shapes`, `crop`, and the optional `cuts`, `backdrop`, `rotation`, `flipX`, `flipY`, `scale` and `pointer`. The original PNG is never written. The compatibility rules are in [saved data](../standards/saved-data.md).
+`<name>.annotations.json` holds one `Annotations` object: `version` (1), `shapes`, `crop`, and the optional `cuts`, `backdrop`, `rotation`, `flipX`, `flipY`, `scale`, `pointer` and `fitCanvas`. The original PNG is never written. The compatibility rules are in [saved data](../standards/saved-data.md).
 
 - **Two validators.** Rust (`validate_annotations`) checks only the version and that `shapes` is a list. `parseAnnotations` checks everything else.
 - **An unknown version or unreadable file is an error**, and `useAnnotations` writes nothing until a document has loaded, so such a file is never overwritten.
@@ -81,7 +84,9 @@ Solid is a field of its own, not a third `mode`, because an older build drops a 
 
 - An undo step is a whole document, and `commit` ignores a document identical by reference. Operations therefore return the same object when nothing changed (`restyleShape`, `withPointer`, `reorderShape`); breaking that adds empty undo steps and needless saves.
 - Drags on the canvas preview in separate state (`bending`, `spotting`, `tailing`, `moving`, `draggedBy`, `cropEdit`) and commit once when released.
-- A run of nudges also goes through `preview`, and settles as one undo step once the arrow keys rest.
+- A run of nudges of one shape also goes through `preview`, and settles as one undo step once the arrow keys rest.
+- **A set moves without being rendered.** `beginSetMove` finds the Konva nodes of the set once, and `shiftSet` moves them on each step of a drag or nudge; the document changes once, at the end. Rendering hundreds of shapes on every move took most of the frame. Magnify and Spotlight still go through React, because what they draw depends on where they are, and so do blurs under a spotlight, which shade their own part.
+- The document is therefore behind the screen until a run of nudges ends. `endNudges` commits it when the keys rest, and also before any other press, key or wheel (`FINISHING`), before stepping to another capture, and before the last save on closing (`finishEdits`). Anything new that reads the document while a set may be moving must call it first.
 - The colour pickers and the Backdrop panel's sliders change the document as they go, through `preview`. The first preview adds an undo step and the next ones replace it, until `settle` or any other edit ends the run. A colour picker does not say when it closes, and its panel can go before it loses focus, so an unsaved preview could be lost.
 - A crop is held to the canvas when the document is read (`cropInside`), not when a shape is deleted. Undo of a deleted image therefore gives the whole crop back.
 - `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
@@ -97,12 +102,17 @@ Solid is a field of its own, not a third `mode`, because an older build drops a 
 
 The Konva group named `oriented` applies the turn and mirror (`groupTransform`), so its children use capture pixels. Text, badges and stamps undo it about their own centres (`uprightTransform`) and always read upright. `textCorner` and `shownTextCorner` convert between the stored corner of a text and the one on show.
 
-Sizes "in points" use the capture's `scaleFactor` from `meta.json`. Captures too old to have one use the window's `devicePixelRatio` (`fallbackScale`). The zoom label's 100% is the size the capture had on screen, not one image pixel per CSS pixel.
+Sizes are picked in points and stored in capture pixels, multiplied once by the capture's scale (`sizeFor`, `toPixels`). A shape's saved size is therefore never read against a scale, so older sidecars and builds draw it the same, and the remembered sizes mean what they meant on a 1x capture. The widths, text, badge, stamp and callout sizes, blur strength, the fixed part of a highlighter's thickness and the offset of a duplicate all follow the scale. The teeth of a zigzag or torn cut do not, since saved shapes depend on where they fall.
+
+That scale is the capture's `scaleFactor` from `meta.json`. Captures too old to have one use the window's `devicePixelRatio` (`fallbackScale`). The Library is zoomed by the text size setting, which changes that ratio, so `library_annotations` hands over the window's real scale instead. The zoom label's 100% is the size the capture had on screen, not one image pixel per CSS pixel.
 
 ### The canvas
 
-- The canvas is the smallest box around the capture and every `image` shape (`canvasBounds`). It is derived and never saved. Other shapes do not grow it.
+- The canvas is the smallest box around the capture and every `image` shape (`canvasBounds`). It is derived and never saved. Other shapes grow it only when the document has `fitCanvas: true`, which **Fit canvas** sets. Always ask `docCanvas`, not `canvasBounds`, how big the canvas is. It adds a margin (`fitMargin`) on the sides that annotations grow, and none on the others.
+- `drawnBox` measures a shape as it is drawn, with its stroke, arrow head, pill, outline or shadow. Blurs and spotlights take no room, because they draw nothing past the capture. A crop wins over `fitCanvas`, so the button is greyed out while there is one. An older build ignores the field and exports without the extra room; saving there drops it and keeps every shape.
 - Display space stays anchored on the capture, so the canvas may start at a negative `x` or `y`. Crop helpers take their `Bounds` from it, and `withCaptureBorders` adds the capture's own edges as snap lines once the canvas has grown.
+- With `fitCanvas`, the **picture** is smaller than the canvas: it is the capture and the added images, held to the crop (`pictureIn`). The backdrop's corners and shadow belong to the picture. Without `fitCanvas` the two are the same.
+- Without a backdrop, a thin outline marks a canvas that reaches past the capture, since clear room looks like the empty window. It is on the backdrop layer, which is never exported.
 - Without a crop, the whole canvas is exported, and what nothing covers stays transparent.
 
 ## Rendering
@@ -110,7 +120,7 @@ Sizes "in points" use the capture's `scaleFactor` from `meta.json`. Captures too
 The edits apply in a fixed order: cuts, annotations, crop, rotation and mirroring, backdrop, then `scale`.
 
 - **The stage has four layers**: the backdrop, the content, the shape being drawn, and the handles with the crop outline. The shape being drawn has a layer of its own so that a move redraws that shape alone, not the capture and every other shape. `ShapeNode` is memoized for the same reason, so give it stable callbacks (`useStable`). Keep every function and list on the content layer's nodes stable too, `sceneFunc` and `clipFunc` above all: a new one is a change to Konva, and one change repaints the whole layer. The content layer draws the joined image, the captured pointer, the spotlight shade, then `doc.shapes`.
-- **Copy, Pin and Export render the live content layer** (`flatten` calls `layer.toCanvas`). It puts the stage at 1:1 for the draw and back afterwards, all in one task, so nothing shows. Undoing the zoom with a pixel ratio of `1 / view.scale` leaves a rounding error, and the webview draws text on whole pixels, so a baseline halfway between two moved by a pixel with the window's size. Whatever is on that layer is exported, so put handles and guides on the last layer. The callout guide line and the faded AI suggestions are on the content layer and are included in a Copy made while they show.
+- **Copy, Pin and Export render the live content layer** (`flatten` calls `layer.toCanvas`). It puts the stage at 1:1 for the draw and back afterwards, all in one task, so nothing shows. Undoing the zoom with a pixel ratio of `1 / view.scale` leaves a rounding error, and the webview draws text on whole pixels, so a baseline halfway between two moved by a pixel with the window's size. Whatever is on that layer is exported, so put handles and guides on the last layer. The parts of shapes past the canvas are drawn faded by `Outside`, which is on the last layer for that reason: it draws the live nodes again, clipped to what the content layer leaves out. The callout guide line and the faded AI suggestions are on the content layer and are included in a Copy made while they show.
 - The content layer is clipped to what will be exported, so nothing shows in the editor that Export would leave out. With Crop or Cut out picked it shows the whole canvas instead, with the crop's outside dimmed.
 - The capture is drawn with hard pixels once one of its pixels covers two on screen (`CaptureNode`), and smoothed below that. This changes only the view.
 - `render` first waits for `assetsReady` and `stampsReady`, which resolve only after React has committed the loaded images to the layer. A missing or unreadable image counts as finished and draws nothing.
@@ -118,7 +128,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - `BlurNode` applies its filter by caching the node in an effect, because Konva filters work only on a cached node. Before that effect runs the node shows unblurred pixels, so an off-screen render must wait for a frame and redraw before it flattens, as `renderCapture` does.
 - Blur and Magnify read the joined image, not what is drawn on the stage. A blur draws nothing past the capture's edges, so it cannot hide part of an added image there, and a lens shows its spot unblurred even when a blur covers that spot.
 - A blur must be as solid as the capture under it, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` puts back each pixel's own alpha after the filter, which would otherwise spread the clear pixels of a jagged join or a rounded window corner.
-- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release.
+- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release. The same stand-in shows while a set of shapes is dragged or nudged, since filtering dozens of blurs on every move takes most of the frame. It is stretched from averaged copies of the capture (`averaged`), kept for each capture: picking single pixels out of the full picture made the blocks flicker as they moved. `render` ends a run of nudges first, so a Copy never holds the stand-in. The stand-in is swapped in a layout effect, before the browser paints, so no frame shows the text under it.
 - `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only. A blur is drawn above the shade, so `BlurNode` shades its own part again (`dim`).
 
 ### Backdrop
@@ -127,6 +137,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - `fill` is a gradient or mesh ID, a hex colour, or one of `BACKDROP_FILLS`. An `image` fill stores an absolute path, and a file that has moved leaves the plain underlay showing.
 - **Balance** shares the padding unevenly so the content inside the capture's plain border looks centred. `plainBorders` counts rows first and then measures columns only between them, so a title bar does not hide a side margin. Balance is off when the exported area reaches past the capture.
 - **The shadow has three forms.** An opaque plate casts it for an ordinary capture. With zigzag or torn cuts, the image itself casts it, so the backdrop shows through the gaps. When the area reaches past the capture (`reachesPast`), a black silhouette with the content's own alpha casts it (`shadowPlate`). The silhouette is drawn out of sight with its shadow offset back (`shadowShift`); otherwise it would darken see-through pixels and give clear areas a shadow.
+- **With `fitCanvas`, only pictures are rounded and cast a shadow.** The capture, the spotlight's shade, blurs and added images each sit in a group named `rounded`, clipped to the picture's corners in the editor and, for the export, by `withRounding`. Annotations are outside those groups, so the corners do not cut them. `composeBackdrop` gets the picture's place as `fitted`, and a silhouette is drawn from the pictures alone (`drawPictures`). Without `fitCanvas` the whole area is rounded and casts the shadow, as it was before the field existed.
+- `shadowShift` must take the right-hand edge of what casts the shadow, not its width. With only the width, part of the silhouette showed beside a picture on a wide backdrop.
 - The blurred fill samples only the capture's part of the area (`blurArea`). Where the webview has no canvas `filter`, it shrinks the image hard and stretches it back.
 
 ### Rendering without an editor
@@ -157,8 +169,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - The text box opens on mouse up, because the default action of mouse down would blur it straight away. `Enter` and the blur it causes both commit, so `committedDraft` guards against saving the same text twice.
 - The text box shows the draft in the shape's own font, size, colour and style at the view's scale, and the shape being edited is hidden meanwhile, so nothing jumps on `Enter`. `draftStyle` must follow what `ShapeNode` draws.
 - Hit bands are 12 to 17 screen pixels wide at any zoom (`hitBandAt`). The band changes in steps, because each new value renders every shape again.
-- Spotlights and unfilled rectangles and ellipses are hit on their edge only, so what is inside stays free to draw on. With Select, `ShapeInside` takes clicks and drags inside the unfilled ones, and inside a spotlight once it is picked. These insides lie under every shape and under the pointer, so whatever else is there comes first, and the smallest lies on top (`insides`).
-- Every selection is a list of ids. `selection.ts` applies a change to all of them and returns the same document when nothing changed, so a set takes one undo step. Handles show for a single shape only; a set shows outlines.
+- Spotlights and unfilled rectangles and ellipses are hit on their edge only, so what is inside stays free to draw on. With a tool that draws by dragging, a press on the edge of one that is not selected, or on a line or arrow, draws too (`edgePress`), and a release within `CALLOUT_CLICK_PX` picks that shape instead. With Select, `ShapeInside` takes clicks and drags inside the unfilled ones, and inside a spotlight once it is picked. These insides lie under every shape and under the pointer, so whatever else is there comes first, and the smallest lies on top (`insides`).
+- Every selection is a list of ids. `selection.ts` applies a change to all of them and returns the same document when nothing changed, so a set takes one undo step. Handles show for a single shape only; a set shows outlines. On a shape that is small on screen the handles stand off by `handleGap`, or they would cover it and every drag would resize it.
 - A mouse wheel zooms and a trackpad's two-finger scroll pans; a pinch arrives as a wheel event with `ctrlKey`. The webview does not say which device it was, so `wheelGesture` judges the first event by its size (a mouse turns in whole notches of 120) and keeps that answer until the wheel rests for 250 ms.
 - Konva leaves a dragged node under the pointer, and react-konva reapplies `x` and `y` only when they change. Code that snaps a drag must set the node's position itself, as `LineHandles` and `placeCropBox` do. `takeTransform` resets scale, and position for point shapes, for the same reason.
 - The drawing tools can also select and move shapes. Drags with `⌘`/`Ctrl` or `⌥`/`Alt` draw a rectangle or an arrow instead, so `suppressDrag` turns the node's own drag off until mouse up. With Crop and Cut out, `⌥`/`Alt` turns snapping off.
@@ -181,7 +193,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 ### The top bar
 
 - The bar is always one row of a fixed height, so the canvas never moves when the tool changes. The options for the tool have a slot of their own at the left, and everything after it stays put.
-- `barLayout` decides by the window's width what is in the bar, what is under **More**, and which buttons keep their labels. Within the slot, `useFold` measures the options and folds first the colours, then the longer options, into a button each.
+- `barLayout` decides by the window's width what is in the bar, what is under **More**, and which buttons keep their labels. Within the slot, `useFold` measures the options and folds the colours, the longer options, or both, into a button each. It takes the first of `FOLDS` that fits, so a tool with long options, such as Magnify, folds those and keeps its colours.
 - `usePanelPlace` moves a panel left until it fits in the window and limits its height.
 
 ### Added images
@@ -199,7 +211,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 ### The captured pointer
 
-`meta.json` keeps the mouse pointer apart from the pixels; see [capture](capture.md). The sidecar's `pointer` (`shown`, `x`, `y`, `scale`, `look`) is written only once the user changes it. Until then `pointerState` takes the captured place, moves it through the cuts, and shows it when **Show the pointer in new captures** is on. `x`, `y` is the hot spot, so a different `look` points at the same place. A cut that removes the hot spot hides the pointer, and restoring strips does not show an edited pointer again.
+`meta.json` keeps the mouse pointer apart from the pixels; see [capture](capture.md). The sidecar's `pointer` (`shown`, `x`, `y`, `scale`, `look`) is written only once the user changes it. Until then `pointerState` takes the captured place, moves it through the cuts, and shows it when **Show the pointer in new captures** is on. `x`, `y` is the hot spot, so a different `look` points at the same place. A cut that removes the hot spot hides the pointer, and restoring strips does not show an edited pointer again. Dragging and nudging keep half of the pointer on the canvas (`pointerInside`), since it cannot be found again once it is out of the picture. One that was captured nearer the edge than that is not moved in.
 
 ## Blur private details
 

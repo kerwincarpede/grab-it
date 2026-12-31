@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasBounds, cropInside, isGrown, type Shape } from "./model";
+import { canvasBounds, cropInside, isGrown, sizeFor, toPixels, toPoints, type Shape } from "./model";
 
 const capture = { width: 400, height: 300 };
 const image = (x: number, y: number, width: number, height: number): Shape => ({ id: `${x},${y}`, type: "image", src: "a.png", x, y, width, height });
@@ -24,6 +24,14 @@ describe("canvasBounds", () => {
       width: 512,
       height: 341,
     });
+  });
+});
+
+describe("sizes in points", () => {
+  it("are as many capture pixels as the screen had to a point", () => {
+    expect([sizeFor({}, "arrow", 1), sizeFor({}, "arrow", 2), sizeFor({ text: 20 }, "text", 1.5)]).toEqual([4, 8, 30]);
+    expect(toPixels(3, 1.1)).toBe(3.3);
+    expect([toPoints(8, 2), toPoints(33.4, 1), toPoints(3.3, 1.1), toPoints(1, 3)]).toEqual([4, 33, 3, 1]);
   });
 });
 

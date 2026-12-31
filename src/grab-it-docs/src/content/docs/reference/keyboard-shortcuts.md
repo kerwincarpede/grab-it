@@ -108,6 +108,7 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | `Delete` or `Backspace` | Delete what's selected |
 | `⌘ D` | Duplicate what's selected |
 | `⌘ ⌥ ]` and `⌘ ⌥ [` | Bring what's selected forward, and send it backward |
+| `⌘ ⌥ ⇧ ]` and `⌘ ⌥ ⇧ [` | Bring what's selected to the front, and send it to the back |
 | `⌘ V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel |
 

@@ -96,12 +96,29 @@
   background: var(--ed-accent-hover);
 }
 
+.editor button[data-on="true"] {
+  position: relative;
+}
+
 .editor button[data-on="true"]::after {
   content: "";
+  position: absolute;
+  top: 5px;
+  left: 23px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ed-accent);
+  box-shadow: 0 0 0 2px var(--ed-surface);
+}
+
+.editor .icon-button[data-on="true"]::after {
+  left: 21px;
+}
+
+.editor .more-panel .icon-button[data-on="true"]::after {
+  position: static;
+  box-shadow: none;
 }
 
 .editor-topbar {
@@ -163,6 +180,11 @@
 .annotate-bar .bar-group {
   flex: none;
   white-space: nowrap;
+}
+
+.annotate-bar .backdrop-panel,
+.annotate-bar .resize-note {
+  white-space: normal;
 }
 
 .fold-anchor,
@@ -230,7 +252,7 @@
 .editor .more-panel .icon-button {
   justify-content: flex-start;
   gap: 10px;
-  width: 190px;
+  width: 264px;
   height: 30px;
   padding: 0 10px;
 }
@@ -239,6 +261,17 @@
   display: inline;
   flex: 1;
   text-align: left;
+}
+
+.fold-keys {
+  display: none;
+}
+
+.more-panel .fold-keys {
+  display: inline;
+  color: var(--ed-muted);
+  font: inherit;
+  font-size: 11px;
 }
 
 .swatch-shown {
@@ -308,7 +341,8 @@
   transform: scale(1.12);
 }
 
-.editor .swatch[aria-pressed="true"] {
+.editor .swatch[aria-pressed="true"],
+.editor .swatch.custom.active {
   box-shadow:
     0 0 0 2px var(--ed-surface),
     0 0 0 4px var(--ed-accent);
@@ -796,6 +830,28 @@
   color: #ffffff;
 }
 
+.wheel-name {
+  position: absolute;
+  left: -56px;
+  top: -20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 112px;
+  height: 40px;
+  color: var(--ed-text);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.wheel-name kbd {
+  color: var(--ed-muted);
+  font: inherit;
+  font-size: 11px;
+}
+
 .editor-canvas .text-draft {
   position: absolute;
   box-sizing: border-box;
@@ -868,6 +924,14 @@
   .editor .swatch:hover:not(:disabled) {
     transform: none;
   }
+}
+
+.editor-status .status-action {
+  height: 20px;
+  margin-left: -8px;
+  padding: 0 8px;
+  color: var(--ed-text);
+  font-size: 12px;
 }
 
 .status-zoom {

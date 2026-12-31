@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-The left of the top bar shows the style for the tool you're using. In a narrow window, the colours fold into one button, and so do longer options. Change it with nothing selected and it applies to what you draw next; change it with a shape selected and that shape changes too. Editing an existing [highlight](/grab-it/image-editor/highlighter/) with **Select** changes only that highlight, leaving your highlighter defaults alone.
+The left of the top bar shows the style for the tool you're using. In a narrow window, the colours fold into one button, and so do longer options. Change it with nothing selected and it applies to what you draw next; change it with a shape selected and that shape changes too. The bar shows the selected shape's own colour and size. Editing an existing [highlight](/grab-it/image-editor/highlighter/) with **Select** changes only that highlight, leaving your highlighter defaults alone.
 
 ## Colour
 
@@ -26,13 +26,15 @@ The button after the colours sets how big the tool draws. Click it for a preview
 - `[` makes it one step smaller, `]` one step bigger.
 - `Alt/⌥ + scroll` over the screenshot does the same: scroll up for bigger.
 
-| For | It's called | Steps (pixels) | To start with |
+| For | It's called | Steps (points) | To start with |
 | --- | --- | --- | --- |
 | Arrow, Line, Rectangle, Ellipse, Freehand, Highlighter | **Width** | 1, 2, 3, 4, 6, 8, 12, 16, 24 | 4 |
 | Text, Callout | **Text size** | 12, 16, 20, 24, 30, 36, 48, 64, 96 | 30 |
 | Step | **Badge size** | 10, 12, 14, 16, 20, 24, 30, 36, 48 | 20 |
 | Stamp | **Stamp size** | 24, 32, 40, 48, 64, 80, 96, 128, 160 | 48 |
 | Blur | **Strength** | 8, 12, 16, 24, 32, 48, 64, 96, 128, 192 | 12, or more for larger text |
+
+Sizes are in points, as they look on the screen the screenshot came from. On an ordinary screen a point is one pixel; on a Retina display, or one set to 200%, it is two. So a **Width** of 4 looks as thick on a 5K screenshot as on a small one. A blur's **Strength** follows the screen in the same way. What you drew before keeps its size.
 
 **Each tool keeps its own size.** A thick highlighter doesn't make your arrows thick. The [highlighter](/grab-it/image-editor/highlighter/) draws wider than its width so it covers a line of text, and adds your chosen width to highlights fitted to text.
 

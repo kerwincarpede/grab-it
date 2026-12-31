@@ -85,3 +85,12 @@ const HIT_PX = 12;
 export function hitBandAt(scale: number): number {
   return HIT_PX / 2 ** (Math.floor(Math.log2(scale) * 2) / 2);
 }
+
+export const SMALL_SIDE_PX = 40;
+const HANDLE_ROOM_PX = 44;
+const MIN_GAP_PX = 8;
+
+export function handleGap(box: { width: number; height: number }, scale: number): number {
+  const side = Math.min(Math.abs(box.width), Math.abs(box.height)) * scale;
+  return side < SMALL_SIDE_PX ? Math.max(MIN_GAP_PX, (HANDLE_ROOM_PX - side) / 2) : 0;
+}

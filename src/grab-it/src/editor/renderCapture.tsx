@@ -3,9 +3,10 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Group, Image as KonvaImage, Layer, Stage } from "react-konva";
 import { backdropImage, type CapturedPointer } from "./api";
+import { docCanvas } from "./canvas";
 import { hasCutGaps, joinedImage, joinedSize, validCuts } from "./cut";
-import { flatten, measureBorders } from "./flatten";
-import { canvasBounds, cropInside, type Shape } from "./model";
+import { flatten, measureBorders, ROUNDED } from "./flatten";
+import { cropInside, type Shape } from "./model";
 import { groupTransform, orientedCanvas } from "./orient";
 import { pointerBox, pointerImageSource, pointerSprite, pointerState } from "./pointer";
 import { renderPlan } from "./render";
@@ -65,7 +66,7 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, part
   if (doc.cuts) doc.cuts = validCuts(original, doc.cuts);
   const image = joinedImage(original, doc.cuts);
   const size = joinedSize({ width: original.naturalWidth || original.width, height: original.naturalHeight || original.height }, doc.cuts);
-  if (doc.crop) doc.crop = cropInside(doc.crop, canvasBounds(size, doc.shapes));
+  if (doc.crop) doc.crop = cropInside(doc.crop, docCanvas(size, doc));
   const plan = renderPlan(doc, size, parts.scaleFactor);
   const fill = plan.backdropImage ? await backdropImage(plan.backdropImage).then(loadImage, () => null) : null;
   const captured = parts.pointer ?? null;
@@ -101,11 +102,17 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, part
             }}
           >
             <Group {...groupTransform(size, plan.orientation)}>
-              <KonvaImage name="capture" image={image} />
+              <Group name={ROUNDED}>
+                <KonvaImage name="capture" image={image} />
+              </Group>
               {captured && pointer && pointerImage && (
                 <KonvaImage name="captured-pointer" image={pointerImage} {...pointerBox(pointerSprite(captured, pointer, plan.captureScale), pointer)} />
               )}
-              {spotlights.length > 0 && <SpotlightDim dim={dim} />}
+              {spotlights.length > 0 && (
+                <Group name={ROUNDED}>
+                  <SpotlightDim dim={dim} />
+                </Group>
+              )}
               {doc.shapes.map((shape) => (
                 <ShapeNode
                   key={shape.id}
@@ -138,6 +145,7 @@ export async function renderCapture(png: ArrayBuffer, annotations: unknown, part
       borders,
       seeThrough: hasCutGaps(doc.cuts),
       canvas: plan.canvas,
+      picture: plan.picture,
     });
   } finally {
     root.unmount();

@@ -44,11 +44,11 @@ export default function WidthControl({ kind, value, color, onChange }: WidthCont
         aria-label={kind.label}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={`${kind.label}: ${value}px ([ and ], or ${isMacPlatform() ? "⌥" : "Alt"} + scroll)`}
+        title={`${kind.label}: ${value}pt ([ and ], or ${isMacPlatform() ? "⌥" : "Alt"} + scroll)`}
         onClick={() => setOpen(!open)}
       >
         <span className="width-line" style={{ height: Math.max(1, Math.min(value, 8)) }} />
-        <span className="width-value">{value}px</span>
+        <span className="width-value">{value}pt</span>
       </button>
       {open && (
         <FoldPanel className="width-panel" label={kind.label}>
@@ -78,14 +78,14 @@ export default function WidthControl({ kind, value, color, onChange }: WidthCont
             <input
               type="range"
               aria-label={kind.label}
-              aria-valuetext={`${kind.presets[index]}px`}
+              aria-valuetext={`${kind.presets[index]}pt`}
               min={0}
               max={kind.presets.length - 1}
               step={1}
               value={index}
               onChange={(event) => onChange(kind.presets[Number(event.target.value)])}
             />
-            <output>{value}px</output>
+            <output>{value}pt</output>
           </label>
           {kind.preview === "strength" && <p className="resize-note">New blurs get stronger when the text under them needs it.</p>}
         </FoldPanel>

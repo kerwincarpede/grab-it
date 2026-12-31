@@ -1,12 +1,13 @@
-import { memo, useEffect, useRef, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, type ReactNode } from "react";
 import type Konva from "konva";
 import { Circle, Ellipse, Group, Image as KonvaImage, Label, Line, Path, Rect, Shape as KonvaShape, Tag, Text } from "react-konva";
 import { COLORS, FILL_OPACITY, SOLID_COVER, type BlurShape, type CalloutShape, type Point, type Rect as Box, type Shape, type StampShape, type TextShape, type TextStyle } from "./model";
 import { arrowGeometry } from "./arrowStyles";
 import { pixelateFilter, smoothFilter } from "./blurFilters";
 import { calloutBubble, calloutOutline, calloutWedge, labelPadding, labelRadius } from "./callout";
-import { roundedRectPath } from "./flatten";
+import { ADDED_IMAGE, ROUNDED, roundedRectPath, type Clip } from "./flatten";
 import type { CaptureImage } from "./cut";
+import { roughCells } from "./rough";
 import SpotlightDim from "./SpotlightDim";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
 import { displaySize, groupTransform, isIdentity, orientationOf, textSize, uprightTransform, type Orientation } from "./orient";
@@ -29,6 +30,7 @@ interface ShapeNodeProps {
   stampImages?: ReadonlyMap<string, HTMLImageElement>;
   assets?: ReadonlyMap<string, HTMLImageElement>;
   dim?: Box[];
+  round?: Clip;
 }
 
 const NO_DIM: Box[] = [];
@@ -64,19 +66,20 @@ function textLookProps(shape: Pick<TextShape, "color" | "fontSize" | "background
   }
 }
 
-let scratch: HTMLCanvasElement | null = null;
-
-function roughBlur(shape: BlurShape, image: CaptureImage, box: Box) {
-  return (ctx: Konva.Context) => {
-    const width = Math.max(1, Math.round(box.width / shape.pixelSize));
-    const height = Math.max(1, Math.round(box.height / shape.pixelSize));
-    scratch ??= document.createElement("canvas");
-    scratch.width = width;
-    scratch.height = height;
-    scratch.getContext("2d")?.drawImage(image, box.x, box.y, box.width, box.height, 0, 0, width, height);
+function roughBlur(shape: BlurShape, image: CaptureImage) {
+  return (ctx: Konva.Context, node: Konva.Shape) => {
+    const at = node.getParent()?.position() ?? shape;
+    const box = wholePixels({ ...at, width: shape.width, height: shape.height }, image);
+    if (!box) return;
+    if (shape.solid) {
+      ctx.setAttr("fillStyle", SOLID_COVER);
+      ctx.fillRect(box.x - at.x, box.y - at.y, box.width, box.height);
+      return;
+    }
+    const cells = roughCells(image, box, shape.pixelSize);
     ctx.save();
     ctx.setAttr("imageSmoothingEnabled", blurMode(shape) === "blur");
-    ctx.drawImage(scratch, 0, 0, width, height, box.x - shape.x, box.y - shape.y, box.width, box.height);
+    ctx.drawImage(cells, 0, 0, cells.width, cells.height, box.x - at.x, box.y - at.y, box.width, box.height);
     ctx.restore();
   };
 }
@@ -84,7 +87,7 @@ function roughBlur(shape: BlurShape, image: CaptureImage, box: Box) {
 function BlurCover({ shape, image, box, at }: { shape: BlurShape; image: CaptureImage; box: Box; at: Point }) {
   const ref = useRef<Konva.Image>(null);
   const smooth = blurMode(shape) === "blur";
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
     node.cache({ pixelRatio: 1 });
@@ -112,9 +115,9 @@ function BlurNode({ shape, image, dim, common, drafting }: { shape: BlurShape; i
   const box = wholePixels(rect, image);
   const at = box ? { x: box.x - rect.x, y: box.y - rect.y } : { x: 0, y: 0 };
   const cover = () => {
+    if (drafting) return <KonvaShape name="blur-draft" listening={false} sceneFunc={roughBlur({ ...shape, ...rect }, image)} />;
     if (!box) return null;
     if (shape.solid) return <Rect name="solid-cover" {...at} width={box.width} height={box.height} fill={SOLID_COVER} />;
-    if (drafting) return <KonvaShape name="blur-draft" listening={false} sceneFunc={roughBlur({ ...shape, ...rect }, image, box)} />;
     return <BlurCover shape={shape} image={image} box={box} at={at} />;
   };
   return (
@@ -262,7 +265,7 @@ function calloutScene(shape: CalloutShape, bubble: Box) {
   };
 }
 
-function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden = false, drafting = false, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = NO_DIM }: ShapeNodeProps) {
+function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden = false, drafting = false, onSelect, onChange, onMove, onEditText, orientation, assets, stampImages, dim = NO_DIM, round }: ShapeNodeProps) {
   const upright = orientation && !isIdentity(orientation) ? uprightTransform(orientation) : null;
   const common = {
     id: shape.id,
@@ -387,20 +390,31 @@ function ShapeNode({ shape, image, step, editable, hitBand = HIT_WIDTH, hidden =
       );
     }
     case "blur":
-      return <BlurNode shape={shape} image={image} dim={dim} common={common} drafting={drafting} />;
+      return (
+        <Group name={ROUNDED} clipFunc={round}>
+          <BlurNode shape={shape} image={image} dim={dim} common={common} drafting={drafting} />
+        </Group>
+      );
     case "image": {
       const element = assets?.get(shape.src);
       const box = normalizeRect(shape);
       const own = orientationOf(shape);
-      if (element && !isIdentity(own)) {
-        const size = displaySize(box, own);
-        return (
-          <Group {...common} x={box.x} y={box.y}>
-            <KonvaImage image={element} {...size} {...groupTransform(size, own)} />
-          </Group>
-        );
-      }
-      return element ? <KonvaImage {...common} image={element} {...box} /> : <Rect {...common} {...box} fill="transparent" />;
+      const named = { ...common, name: `annotation ${ADDED_IMAGE}` };
+      const size = displaySize(box, own);
+      const drawn = !element ? (
+        <Rect {...named} {...box} fill="transparent" />
+      ) : isIdentity(own) ? (
+        <KonvaImage {...named} image={element} {...box} />
+      ) : (
+        <Group {...named} x={box.x} y={box.y}>
+          <KonvaImage image={element} {...size} {...groupTransform(size, own)} />
+        </Group>
+      );
+      return (
+        <Group name={ROUNDED} clipFunc={round}>
+          {drawn}
+        </Group>
+      );
     }
     case "spotlight":
       return <Rect {...common} {...normalizeRect(shape)} fillEnabled={false} stroke="transparent" strokeWidth={1} hitStrokeWidth={hitBand} />;

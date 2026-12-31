@@ -14,4 +14,4 @@ Drag from one end of the line to the other. Line works just like [Arrow](/grab-i
 - Hold **`Shift`** to keep it at 45° steps.
 - Select it to get its handles: drag the **middle** one to curve it (drag it back to straighten it), or an **end** to move that end (with `Shift` for 45° steps).
 
-**Options:** colour, and a width from 1 to 24 pixels. See [Colours and sizes](/grab-it/image-editor/styles/).
+**Options:** colour, and a width from 1 to 24 points. See [Colours and sizes](/grab-it/image-editor/styles/).

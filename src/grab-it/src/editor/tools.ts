@@ -31,12 +31,12 @@ import { BAND_MAX_ANGLE } from "./textBand";
 export const DUPLICATE_OFFSET = 12;
 export const MIN_SIZE = 3;
 export const HIGHLIGHTER_WIDTH = 18;
-export function highlighterWidth(strokeWidth: number): number {
-  return strokeWidth * 3 + 6;
+export function highlighterWidth(strokeWidth: number, scale = 1): number {
+  return strokeWidth * 3 + 6 * scale;
 }
-export function highlighterPreset(shape: Pick<PathShape, "strokeWidth" | "band">, presets: number[] = STROKE_WIDTHS): number {
-  const raw = shape.band !== undefined ? shape.strokeWidth - shape.band : (shape.strokeWidth - 6) / 3;
-  return presets[nearestPreset(presets, raw)];
+export function highlighterPreset(shape: Pick<PathShape, "strokeWidth" | "band">, scale = 1, presets: number[] = STROKE_WIDTHS): number {
+  const drawn = shape.band !== undefined ? shape.strokeWidth - shape.band : (shape.strokeWidth - 6 * scale) / 3;
+  return presets[nearestPreset(presets, drawn / scale)];
 }
 let nextId = 0;
 export function newId(): string {
@@ -74,7 +74,7 @@ export function beginShape(tool: Tool, at: Point, style: Style, id = newId()): S
     case "freehand":
       return { id, type: "freehand", color, strokeWidth, points: [at.x, at.y] };
     case "highlighter":
-      return { id, type: "highlighter", color, strokeWidth: highlighterWidth(strokeWidth), points: [at.x, at.y] };
+      return { id, type: "highlighter", color, strokeWidth: highlighterWidth(strokeWidth, style.captureScale), points: [at.x, at.y] };
     case "rect":
     case "ellipse":
       return { id, type: tool, color, strokeWidth, x: at.x, y: at.y, width: 0, height: 0, ...(style.fill ? { fill: true } : {}) };
@@ -704,7 +704,7 @@ function restyled(shape: Shape, style: Partial<Style>): Shape {
       next.type === "highlighter"
         ? next.band !== undefined
           ? next.band + style.strokeWidth
-          : highlighterWidth(style.strokeWidth)
+          : highlighterWidth(style.strokeWidth, style.captureScale)
         : style.strokeWidth;
     if (strokeWidth !== next.strokeWidth) next = { ...next, strokeWidth };
   }
