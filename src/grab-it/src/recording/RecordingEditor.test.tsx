@@ -3161,6 +3161,19 @@ describe("RecordingEditor", () => {
       }
     });
 
+    it("marks a missing recording on Video 2, and its sound", async () => {
+      gone = [OTHER];
+      mockBackend(withOverlay([{ id: "v", source: OTHER, startMs: 0, endMs: 2000, atMs: 1000, link: "L" }], [{ id: "a", source: OWN, startMs: 0, endMs: 8000 }], [{ id: "s", source: OTHER, startMs: 0, endMs: 2000, atMs: 1000, link: "L" }]));
+      render(<RecordingEditor />);
+      await showVideo(OWN);
+      const marked = await screen.findAllByRole("option", { name: `${OTHER} (missing), 0:02.0 at 0:01.0, linked` });
+      expect(marked).toHaveLength(2);
+      for (const clip of marked) {
+        expect(clip).toHaveAttribute("data-missing", "true");
+        expect(clip).toHaveTextContent("Missing: Other take");
+      }
+    });
+
     it("holds Export back when a recording used only for sound is missing", async () => {
       gone = [OTHER];
       mockBackend(SOUND_OVER_GAP);
