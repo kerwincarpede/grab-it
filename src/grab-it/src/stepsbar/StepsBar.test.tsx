@@ -9,6 +9,7 @@ import { STEPS_TAKEN_EVENT } from "./api";
 function backend(fail = false) {
   return mockCommands(
     {
+      steps_bar_taken: () => ({ taken: 0, failed: 0 }),
       steps_bar_stop: () => {
         if (fail) throw new Error("no step capture");
       },
@@ -29,15 +30,31 @@ describe("StepsBar", () => {
     expect(calls.filter((call) => call.cmd === "steps_bar_stop")).toHaveLength(1);
   });
 
-  it("counts the steps as they are taken", async () => {
-    mockCommands({ steps_bar_taken: () => 1 }, { shouldMockEvents: true, otherwise: () => null });
+  it("counts the steps as they are taken, whatever order the counts arrive in", async () => {
+    mockCommands(
+      { steps_bar_taken: () => ({ taken: 1, failed: 0 }) },
+      { shouldMockEvents: true, otherwise: () => null },
+    );
     render(<StepsBar />);
     expect(screen.getByRole("status")).toHaveTextContent("0 steps");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("1 step"));
-    await act(() => emit(STEPS_TAKEN_EVENT, 3));
+    await act(() => emit(STEPS_TAKEN_EVENT, { taken: 3, failed: 0 }));
     expect(screen.getByRole("status")).toHaveTextContent("3 steps");
-    await act(() => emit(STEPS_TAKEN_EVENT, 2));
+    await act(() => emit(STEPS_TAKEN_EVENT, { taken: 2, failed: 0 }));
     expect(screen.getByRole("status")).toHaveTextContent("3 steps");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes steps that could not be saved off the count and says so", async () => {
+    mockCommands(
+      { steps_bar_taken: () => ({ taken: 4, failed: 0 }) },
+      { shouldMockEvents: true, otherwise: () => null },
+    );
+    render(<StepsBar />);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("4 steps"));
+    await act(() => emit(STEPS_TAKEN_EVENT, { taken: 5, failed: 2 }));
+    expect(screen.getByRole("status")).toHaveTextContent("3 steps");
+    expect(screen.getByRole("alert")).toHaveTextContent("2 not saved");
   });
 
   it("can be pressed again when stopping failed", async () => {

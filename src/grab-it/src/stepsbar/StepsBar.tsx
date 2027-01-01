@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import "./stepsbar.css";
 import { StopIcon } from "../app/icons";
-import { onStepsTaken, stepsTaken, stopSteps } from "./api";
+import { onStepsTaken, stepsTaken, stopSteps, type StepsTally } from "./api";
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -9,13 +9,18 @@ function errorText(err: unknown): string {
 
 function StepsBar() {
   const [stopping, setStopping] = useState(false);
-  const [taken, setTaken] = useState(0);
+  const [tally, setTally] = useState<StepsTally>({ taken: 0, failed: 0 });
+  const saved = tally.taken - tally.failed;
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
-    const count = (steps: number) => {
-      if (!cancelled) setTaken((current) => Math.max(current, steps));
+    const count = (next: StepsTally) => {
+      if (cancelled) return;
+      setTally((current) => ({
+        taken: Math.max(current.taken, next.taken),
+        failed: Math.max(current.failed, next.failed),
+      }));
     };
     onStepsTaken(count)
       .then((stop) => {
@@ -53,10 +58,16 @@ function StepsBar() {
     <main className="stepsbar">
       <div className="stepsbar-pill">
         <span className="stepsbar-dot" aria-hidden="true" />
-        <span className="stepsbar-label">Step capture</span>
+        {tally.failed > 0 ? (
+          <span className="stepsbar-label stepsbar-failed" role="alert">
+            {tally.failed} not saved
+          </span>
+        ) : (
+          <span className="stepsbar-label">Step capture</span>
+        )}
         <span className="stepsbar-count" role="status">
-          <span key={taken} data-taken={taken > 0 ? "true" : "false"}>
-            {taken === 1 ? "1 step" : `${taken} steps`}
+          <span key={saved} data-taken={saved > 0 ? "true" : "false"}>
+            {saved === 1 ? "1 step" : `${saved} steps`}
           </span>
         </span>
         <button type="button" className="stepsbar-stop" title="Stop and open the guide" disabled={stopping} onClick={stop}>

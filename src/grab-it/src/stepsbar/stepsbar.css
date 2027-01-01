@@ -56,6 +56,10 @@
   font-weight: 600;
 }
 
+.stepsbar-failed {
+  color: var(--sb-rec);
+}
+
 .stepsbar-count {
   min-width: 48px;
   margin-right: 4px;
