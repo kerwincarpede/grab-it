@@ -44,6 +44,8 @@ pub struct PixelLayout {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RandrMonitor {
+    pub id: u32,
+    pub primary: bool,
     pub rect: Rect,
     pub outputs: Vec<u32>,
 }
@@ -127,10 +129,10 @@ pub fn required_shm_bytes(
     Some(total)
 }
 
-pub fn resolve_monitor_rect(monitors: &[RandrMonitor], output_id: u32) -> Option<Rect> {
+pub fn resolve_monitor_rect(monitors: &[RandrMonitor], id: u32) -> Option<Rect> {
     monitors
         .iter()
-        .find(|monitor| monitor.outputs.contains(&output_id))
+        .find(|monitor| monitor.id == id)
         .map(|monitor| monitor.rect)
 }
 
@@ -190,6 +192,8 @@ fn randr_monitors(conn: &RustConnection, root: u32) -> Result<Vec<RandrMonitor>,
         .monitors
         .into_iter()
         .map(|monitor| RandrMonitor {
+            id: monitor.name,
+            primary: monitor.primary,
             rect: Rect {
                 x: i32::from(monitor.x),
                 y: i32::from(monitor.y),
@@ -201,10 +205,43 @@ fn randr_monitors(conn: &RustConnection, root: u32) -> Result<Vec<RandrMonitor>,
         .collect())
 }
 
-pub fn output_rect(output_id: u32) -> Option<Rect> {
-    let (conn, screen) = x11rb::connect(None).ok()?;
-    let root = conn.setup().roots.get(screen)?.root;
-    resolve_monitor_rect(&randr_monitors(&conn, root).ok()?, output_id)
+pub fn listed_monitors() -> Result<Vec<(RandrMonitor, String)>, String> {
+    let (conn, screen) = x11rb::connect(None).map_err(|err| err.to_string())?;
+    let root = conn.setup().roots[screen].root;
+    randr_monitors(&conn, root)?
+        .into_iter()
+        .map(|monitor| {
+            let name = conn
+                .get_atom_name(monitor.id)
+                .map_err(|err| err.to_string())?
+                .reply()
+                .map_err(|err| err.to_string())?
+                .name;
+            Ok((monitor, String::from_utf8_lossy(&name).into_owned()))
+        })
+        .collect()
+}
+
+pub fn read_without_shm(area: Rect) -> Result<RgbaImage, String> {
+    let (conn, screen) = x11rb::connect(None).map_err(|err| err.to_string())?;
+    let root = conn.setup().roots[screen].root;
+    let short = |value: i32| i16::try_from(value).map_err(|err| err.to_string());
+    let long = |value: u32| u16::try_from(value).map_err(|err| err.to_string());
+    let reply = conn
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            root,
+            short(area.x)?,
+            short(area.y)?,
+            long(area.width)?,
+            long(area.height)?,
+            !0,
+        )
+        .map_err(|err| err.to_string())?
+        .reply()
+        .map_err(|err| err.to_string())?;
+    let layout = layout_of(&conn, screen, reply.depth, reply.visual)?;
+    decode_zpixmap(&reply.data, area.width, area.height, layout)
 }
 
 pub fn capture_rect_in_root(
@@ -601,10 +638,10 @@ impl X11ShmCapturer {
         Ok((u32::from(reply.width), u32::from(reply.height)))
     }
 
-    pub fn monitor_rect(&self, output_id: u32) -> Result<Rect, String> {
+    pub fn monitor_rect(&self, id: u32) -> Result<Rect, String> {
         let monitors = self.randr_monitors()?;
-        resolve_monitor_rect(&monitors, output_id)
-            .ok_or_else(|| format!("monitor output {output_id} is no longer connected"))
+        resolve_monitor_rect(&monitors, id)
+            .ok_or_else(|| format!("monitor {id} is no longer connected"))
     }
 
     pub fn prepare_for(&mut self, width: u32, height: u32) -> Result<(), String> {
@@ -895,17 +932,17 @@ impl X11ShmCapturer {
         })
     }
 
-    fn capture_outputs_inner(&mut self, output_ids: &[u32]) -> Result<Vec<RgbaImage>, ShmError> {
-        if output_ids.is_empty() {
+    fn capture_outputs_inner(&mut self, ids: &[u32]) -> Result<Vec<RgbaImage>, ShmError> {
+        if ids.is_empty() {
             return Ok(Vec::new());
         }
         let monitors = self.randr_monitors().map_err(ShmError::Transient)?;
         let root_size = self.root_size().map_err(ShmError::Transient)?;
-        let rects: Vec<Rect> = output_ids
+        let rects: Vec<Rect> = ids
             .iter()
             .map(|&id| {
                 let monitor = resolve_monitor_rect(&monitors, id).ok_or_else(|| {
-                    ShmError::Transient(format!("monitor output {id} is no longer connected"))
+                    ShmError::Transient(format!("monitor {id} is no longer connected"))
                 })?;
                 monitor_rect_in_root(monitor, root_size).map_err(ShmError::Transient)
             })
@@ -949,7 +986,7 @@ enum PoolState {
 
 static MONITOR_POOL: Mutex<PoolState> = Mutex::new(PoolState::Uninit);
 
-pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
+pub fn capture_outputs(ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
     if !should_use() {
         return Err("X11 MIT-SHM is disabled or running on Wayland".to_owned());
     }
@@ -995,7 +1032,7 @@ pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
         }
 
         let result = match &mut *pool {
-            PoolState::Ready { capturer, .. } => capturer.capture_outputs_inner(output_ids),
+            PoolState::Ready { capturer, .. } => capturer.capture_outputs_inner(ids),
             _ => unreachable!(),
         };
 
@@ -1019,8 +1056,8 @@ pub fn capture_outputs(output_ids: &[u32]) -> Result<Vec<RgbaImage>, String> {
     Err("MIT-SHM capture failed".to_owned())
 }
 
-pub fn capture_output(output_id: u32) -> Result<RgbaImage, String> {
-    capture_outputs(&[output_id])?
+pub fn capture_output(id: u32) -> Result<RgbaImage, String> {
+    capture_outputs(&[id])?
         .into_iter()
         .next()
         .ok_or_else(|| "MIT-SHM returned no monitor image".to_owned())
@@ -1110,6 +1147,8 @@ mod tests {
                     width: 1920,
                     height: 1080,
                 },
+                id: 1,
+                primary: true,
                 outputs: vec![66],
             },
             RandrMonitor {
@@ -1119,10 +1158,12 @@ mod tests {
                     width: 2560,
                     height: 1440,
                 },
+                id: 2,
+                primary: false,
                 outputs: vec![67, 68],
             },
         ];
-        let secondary = resolve_monitor_rect(&monitors, 68).unwrap();
+        let secondary = resolve_monitor_rect(&monitors, 2).unwrap();
         assert_eq!(
             secondary,
             Rect {
@@ -1630,7 +1671,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a live X11 display without MIT-SHM (run under Xvfb -extension MIT-SHM)"]
-    fn live_x11_falls_back_to_xcap_when_mit_shm_is_unavailable() {
+    fn live_x11_falls_back_to_a_plain_read_when_mit_shm_is_unavailable() {
         assert!(
             X11ShmCapturer::connect().is_err(),
             "expected MIT-SHM to be absent on this Xvfb"

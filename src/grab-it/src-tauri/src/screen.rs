@@ -1,5 +1,10 @@
 use image::RgbaImage;
-use xcap::{Monitor, Window};
+use xcap::Window;
+
+#[cfg(target_os = "linux")]
+pub use crate::x11_monitors::Monitor;
+#[cfg(not(target_os = "linux"))]
+pub use xcap::Monitor;
 
 use crate::capture::{Foreground, Rect, Tile, stitch};
 
@@ -27,16 +32,8 @@ fn err(context: &str, error: impl std::fmt::Display) -> String {
     format!("{context}: {error}")
 }
 
-fn monitor_rect(monitor: &Monitor, scale_factor: f64) -> Result<Rect, String> {
-    #[cfg(target_os = "linux")]
-    if scale_factor != 1.0
-        && let Some(rect) = monitor.id().ok().and_then(crate::x11_shm::output_rect)
-    {
-        return Ok(rect);
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = scale_factor;
-    let read = |e: xcap::XCapError| err("could not read a monitor", e);
+fn monitor_rect(monitor: &Monitor) -> Result<Rect, String> {
+    let read = |e| err("could not read a monitor", e);
     Ok(Rect {
         x: monitor.x().map_err(read)?,
         y: monitor.y().map_err(read)?,
@@ -47,7 +44,7 @@ fn monitor_rect(monitor: &Monitor, scale_factor: f64) -> Result<Rect, String> {
 
 fn monitor_info(index: usize, monitor: &Monitor) -> Result<MonitorInfo, String> {
     let scale_factor = monitor.scale_factor().map(f64::from).unwrap_or(1.0);
-    let rect = monitor_rect(monitor, scale_factor)?;
+    let rect = monitor_rect(monitor)?;
     Ok(MonitorInfo {
         index,
         name: monitor
@@ -80,7 +77,12 @@ pub fn monitors() -> Result<Vec<MonitorInfo>, String> {
 
 fn monitor_image(monitor: &Monitor, context: &str) -> Result<RgbaImage, String> {
     #[cfg(feature = "e2e")]
-    if let Some(image) = fixture::stand_in(|| Ok((monitor.width()?, monitor.height()?))) {
+    if let Some(image) = fixture::stand_in(|| {
+        let size = monitor
+            .width()
+            .and_then(|width| Ok((width, monitor.height()?)));
+        size.map_err(|e| e.to_string())
+    }) {
         return image.map_err(|e| err(context, e));
     }
     #[cfg(target_os = "linux")]
@@ -95,7 +97,12 @@ fn monitor_image(monitor: &Monitor, context: &str) -> Result<RgbaImage, String> 
 
 fn window_image(window: &Window, context: &str) -> Result<RgbaImage, String> {
     #[cfg(feature = "e2e")]
-    if let Some(image) = fixture::stand_in(|| Ok((window.width()?, window.height()?))) {
+    if let Some(image) = fixture::stand_in(|| {
+        let size = window
+            .width()
+            .and_then(|width| Ok((width, window.height()?)));
+        size.map_err(|e| e.to_string())
+    }) {
         return image.map_err(|e| err(context, e));
     }
     window.capture_image().map_err(|e| err(context, e))
@@ -115,11 +122,13 @@ fn using_e2e_fixture() -> bool {
 
 #[cfg(all(feature = "bench", target_os = "linux"))]
 pub fn capture_monitors_xcap() -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
+    let listed = xcap::Monitor::all().map_err(|e| err("could not list monitors", e))?;
     all_monitors()?
         .iter()
         .enumerate()
-        .map(|(index, monitor)| {
-            let image = monitor
+        .zip(&listed)
+        .map(|((index, monitor), xcap)| {
+            let image = xcap
                 .capture_image()
                 .map_err(|e| err("could not capture the screen", e))?;
             Ok((monitor_info(index, monitor)?, image))
@@ -308,14 +317,10 @@ mod fixture {
 
     #[cfg(feature = "e2e")]
     pub fn stand_in(
-        size: impl FnOnce() -> xcap::XCapResult<(u32, u32)>,
+        size: impl FnOnce() -> Result<(u32, u32), String>,
     ) -> Option<Result<RgbaImage, String>> {
         let path = std::env::var_os(CAPTURE_VAR).filter(|path| !path.is_empty())?;
-        Some(
-            size()
-                .map_err(|e| e.to_string())
-                .and_then(|(width, height)| load(Path::new(&path), width, height)),
-        )
+        Some(size().and_then(|(width, height)| load(Path::new(&path), width, height)))
     }
 
     pub fn load(path: &Path, width: u32, height: u32) -> Result<RgbaImage, String> {

@@ -88,7 +88,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 | --- | --- | --- |
 | macOS 14 and later | `SCScreenshotManager`, for displays (all at once) and windows | xcap, for one display or for all |
 | Windows | GDI into a layered window (`freeze.rs`) for the overlay, xcap for the rest | xcap over the live desktop |
-| X11 | MIT-SHM (`x11_shm.rs`) for monitors, the window's frame (`x11_windows.rs`) for windows | xcap |
+| X11 | MIT-SHM (`x11_shm.rs`) for monitors, the window's frame (`x11_windows.rs`) for windows | `GetImage` (`read_without_shm`) for monitors, xcap for windows |
 | Wayland | The Screenshot portal | |
 
 - ScreenCaptureKit is linked weakly in `build.rs`, because it does not exist before macOS 12.3 and the app must still start there. Check `screenshot_available` before calling it.
@@ -102,7 +102,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - KWin paints title bars straight onto the screen and leaves the frame's own window unpainted, so an image read from it showed what was there before. With its compositor on, `take_frame_from_screen` reads the frame from the screen and the inside from the window. The part of a frame that is off the screen cannot be read and stays transparent, and a window that covers the frame shows in it.
 - X11 windows on other workspaces are normally unmapped, so a window that is not viewable is left out. GNOME, Cinnamon and KDE can keep them mapped, so there the window's desktop is compared too. It is not compared under other window managers: tiling ones show a different desktop on each monitor.
 - Xfce, MATE and KDE draw the wallpaper in a window of type `DESKTOP`, which spans every monitor on the first two. It is left out on X11, so that a click on the wallpaper takes the display, as it does elsewhere.
-- X11 positions are always in pixels. xcap divides a monitor's, but not a window's, by the display scale, so `monitor_rect` reads the monitor from RandR when the scale is not 1.
+- X11 positions are always in pixels. xcap divides a monitor's by the display scale, and lists outputs, not monitors, so half of one split with `xrandr --setmonitor` was missing. `x11_monitors.rs` therefore lists RandR's monitors itself and knows each by its name's atom. GDK leaves out a monitor without an output, so the overlay for one is placed by RandR's own position.
 - `MIN_VISIBLE` (16 points) ignores windows that show less than that. AeroSpace parks hidden windows with one corner on the screen.
 - **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by position: in points first on macOS, because the pixels of a 2x display can equal the points of the one beside it. Captured images are in pixels, so an image is larger than its monitor's size in points.
 - In an `e2e` build, `GRAB_IT_E2E_CAPTURE` names a PNG that stands in for every monitor and window. Windows then skips the frozen screens, which would show the real desktop.
