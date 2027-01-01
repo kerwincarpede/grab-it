@@ -233,6 +233,11 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         DELETE FROM shots_fts; ",
         fts_split_row!("s.id")
     ),
+    "CREATE TABLE last_shot (id INTEGER NOT NULL);
+    INSERT INTO last_shot SELECT coalesce(max(id), 0) FROM shots;
+    CREATE TRIGGER shots_last_id AFTER INSERT ON shots BEGIN
+        UPDATE last_shot SET id = new.id WHERE id < new.id;
+    END;",
 ];
 
 #[cfg(test)]
@@ -464,6 +469,16 @@ impl Library {
 
     fn init(conn: Connection) -> LibraryResult<Self> {
         conn.pragma_update(None, "foreign_keys", true)?;
+        Self::add_functions(&conn)?;
+        let mut library = Self {
+            conn,
+            skips_found: false,
+        };
+        library.migrate()?;
+        Ok(library)
+    }
+
+    fn add_functions(conn: &Connection) -> LibraryResult<()> {
         conn.create_scalar_function(
             "folded",
             1,
@@ -478,12 +493,7 @@ impl Library {
                 | FunctionFlags::SQLITE_INNOCUOUS,
             |context| Ok(split_for_search(&context.get::<String>(0)?)),
         )?;
-        let mut library = Self {
-            conn,
-            skips_found: false,
-        };
-        library.migrate()?;
-        Ok(library)
+        Ok(())
     }
 
     pub(crate) fn connection(&self) -> &Connection {
@@ -2100,9 +2110,9 @@ fn bring_back(conn: &Connection, ids: &[i64], skips_found: bool) -> LibraryResul
 fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64> {
     let recording = shot.kind.is_recording();
     conn.execute(
-        "INSERT INTO shots (path, thumb_path, captured_at, mode, app, window_title, width, height,
+        "INSERT INTO shots (id, path, thumb_path, captured_at, mode, app, window_title, width, height,
                             kind, duration_ms, bytes, ocr_text, ocr_state, ai_state, modified_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+         VALUES ((SELECT id + 1 FROM last_shot), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
                  CASE WHEN ?12 THEN '' END, CASE WHEN ?12 THEN 1 ELSE 0 END,
                  CASE WHEN ?12 THEN 3 ELSE 0 END, ?13)
          ON CONFLICT (path) DO UPDATE SET
@@ -4669,6 +4679,61 @@ mod tests {
         let shot = library.list(0, MAX_PAGE).unwrap().shots.remove(0);
         assert_eq!(shot.kind, ShotKind::Image);
         assert_eq!((shot.duration_ms, shot.bytes), (None, None));
+    }
+
+    #[test]
+    fn a_deleted_captures_id_is_never_given_to_another() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join(LIBRARY_FILE);
+        let mut library = Library::open(&db).unwrap();
+        let first = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let deleted = library.add_capture(&shoot(dir.path(), 2, (8, 8))).unwrap();
+        library.delete(deleted.id).unwrap();
+        let next = library.add_capture(&shoot(dir.path(), 3, (8, 8))).unwrap();
+        assert!(next.id > deleted.id);
+        assert!(matches!(
+            library.set_ai_description(deleted.id, &AiDescription::default(), "test"),
+            Err(LibraryError::NotFound(_))
+        ));
+
+        library.delete(next.id).unwrap();
+        library.delete(first.id).unwrap();
+        drop(library);
+        let mut library = Library::open(&db).unwrap();
+        let last = library.add_capture(&shoot(dir.path(), 4, (8, 8))).unwrap();
+        assert!(last.id > next.id);
+        assert_eq!(library.add_capture(&last.path).unwrap().id, last.id);
+    }
+
+    #[test]
+    fn a_library_that_gave_ids_again_keeps_its_captures_and_stops() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join(LIBRARY_FILE);
+        let png = canonical(&shoot(dir.path(), 1, (8, 8)));
+        {
+            let conn = Connection::open(&db).unwrap();
+            Library::add_functions(&conn).unwrap();
+            for (index, sql) in MIGRATIONS.iter().take(9).enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", index as i64 + 1)
+                    .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO shots (id, path, thumb_path, captured_at, notes, keep, ocr_text, ocr_state)
+                 VALUES (41, ?1, '', 0, 'the invoice', 1, 'total due', 1)",
+                [path_text(&png)],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO shot_tags VALUES (41, 'tax')", [])
+                .unwrap();
+        }
+        let mut library = Library::open(&db).unwrap();
+        let kept = library.get(41).unwrap();
+        assert!(has_marks(&kept));
+        assert_eq!(library.ocr_text(41).unwrap().as_deref(), Some("total due"));
+        library.delete(41).unwrap();
+        let next = library.add_capture(&shoot(dir.path(), 2, (8, 8))).unwrap();
+        assert_eq!(next.id, 42);
     }
 
     #[test]
