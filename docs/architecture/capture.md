@@ -306,6 +306,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 ## Pins
 
 - A pin's window is never smaller than `MIN_WINDOW`, the room its toolbar and a message need, so the image can be smaller than its window. `Pin.shown` holds the size the image was last given; zooming starts from there, unless the user has resized the window by hand.
+- Without a compositor on X11 a faded pin turns black instead of see-through, so `PinInfo.can_fade` takes the slider away and stops the wheel from fading. It is read when the pin opens.
 - The edge is a dark line around a light one, drawn over the image, so that it shows on any background. An inset shadow on the pin itself is covered by the image.
 - A wheel zoom keeps the point under the pointer in place, the keys keep the middle, and the buttons keep the corner their toolbar hangs from, so that it stays under the pointer. Wheel events come faster than the window manager answers, so for 400 ms after a zoom `pin_zoom` works from the place it last asked for (`Zooming`), not from the window's. Wayland ignores the place, and the pin grows from its corner.
 - The largest size is set because Windows otherwise stops a resizable window at the size of the desktop, which held back tall pins.

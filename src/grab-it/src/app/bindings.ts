@@ -757,6 +757,7 @@ export type PinInfo = {
 	height: number,
 	editable: boolean,
 	warnCovered: boolean,
+	canFade: boolean,
 	shown: PinSize,
 };
 
