@@ -1,0 +1,7 @@
+disallowed-macros = [
+    { path = "std::eprintln", reason = "it panics when nobody can read the output; the crate's own eprintln! does not" },
+    { path = "std::eprint", reason = "it panics when nobody can read the output; use eprintln!" },
+    { path = "std::println", reason = "it panics when nobody can read the output; write to std::io::stdout()" },
+    { path = "std::print", reason = "it panics when nobody can read the output; write to std::io::stdout()" },
+    { path = "std::dbg", reason = "it panics when nobody can read the output; use eprintln!" },
+]

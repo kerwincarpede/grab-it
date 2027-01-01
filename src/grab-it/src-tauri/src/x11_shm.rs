@@ -1457,7 +1457,7 @@ mod tests {
             still > 20 && changed > 200 && painted > 500,
             "{still} still, {changed} changed, {painted} painted"
         );
-        println!("{still} still, {changed} changed, {painted} painted");
+        eprintln!("{still} still, {changed} changed, {painted} painted");
     }
 
     #[test]

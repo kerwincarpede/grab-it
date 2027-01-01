@@ -591,7 +591,7 @@ where
     attach_console();
     let code = match parsed {
         Ok(Some(Command::Help)) => {
-            print!("{USAGE}");
+            let _ = std::io::stdout().write_all(USAGE.as_bytes());
             0
         }
         Ok(Some(Command::Request(request))) => {

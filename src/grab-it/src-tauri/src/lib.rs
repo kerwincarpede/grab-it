@@ -1,3 +1,6 @@
+#[macro_use]
+mod log;
+
 mod actions;
 mod agent;
 mod ai;

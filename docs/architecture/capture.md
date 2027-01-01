@@ -25,6 +25,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `quick.rs`, `quick/`; `pin.rs`, `pin/` | The Quick Access card; pinned captures |
 | `tray.rs`, `hub.rs`, `hub/` | The tray icon and menu; the small window a tray click opens |
 | `panel.rs`, `windows.rs` | macOS windows that take keys without activating the app; opening the main, editor and guide windows |
+| `log.rs` | The `eprintln!` the whole crate uses |
 | `file_clipboard.rs`, `clipboard_sound.rs` | Every clipboard write, and the sound that confirms it |
 | `feedback.rs` | The prefilled issue form that Send feedback opens. Its `version` and `os` query keys must match the field ids in `.github/ISSUE_TEMPLATE/` |
 
@@ -43,6 +44,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 - An AppImage runs in its own mount, so `cli::caller_dir` reads the caller's folder from `OWD`. The plugin sends the working directory, so `enter_caller_dir` moves there until the app is built. It moves back because the bundled WebKit finds its helpers relative to the mount.
 - On macOS, opening the app again (`RunEvent::Reopen`) always shows the Grab-it window. macOS counts pins and editors as visible windows, so its `has_visible_windows` says nothing about ours.
 - Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
+- **The crate has its own `eprintln!`** (`log.rs`), which hides the standard one in every module. The standard one panics when nobody can read the output, as after the terminal that started Grab-it has closed, and a panic ends a release build. `clippy.toml` refuses the standard macros.
 
 ## Starting a capture
 
