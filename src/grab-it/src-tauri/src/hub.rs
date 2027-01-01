@@ -302,7 +302,7 @@ fn hub_position(
 ) -> (f64, f64) {
     let centred = icon.x + icon.width / 2.0 - width / 2.0;
     let max_x = (area.x + area.width - width - gap).max(area.x);
-    let x = centred.clamp(area.x + gap, max_x);
+    let x = centred.clamp((area.x + gap).min(max_x), max_x);
     let below = icon.y + icon.height / 2.0 < screen_middle;
     let y = if below {
         (icon.y + icon.height + gap).max(area.y + gap)
@@ -622,6 +622,21 @@ mod tests {
             ..area
         };
         assert_eq!(hub_size((320.0, 540.0), GAP, roomy), (320.0, 540.0));
+    }
+
+    #[test]
+    fn hub_opens_on_a_display_hardly_wider_than_itself() {
+        for width in [300.0, 320.0, 325.0, 330.0, 342.0] {
+            let area = Bounds {
+                x: 1000.0,
+                y: 0.0,
+                width,
+                height: 192.0,
+            };
+            let (x, _) = hub_position(icon(1250.0, 200.0), (WIDTH, 180.0), GAP, area, 96.0);
+            assert!(x >= area.x, "{width}: {x}");
+            assert!(x == area.x || x + WIDTH <= area.x + width, "{width}: {x}");
+        }
     }
 
     fn displays_206() -> Vec<Display> {
