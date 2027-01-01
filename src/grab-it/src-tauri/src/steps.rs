@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -446,7 +446,47 @@ fn with_marker(image: &RgbaImage, marker: (f64, f64), radius: f64) -> RgbaImage 
     marked
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+pub struct StepsTally {
+    pub taken: u32,
+    pub failed: u32,
+}
+
+#[derive(Default)]
+struct Tally(Mutex<(StepsTally, Option<String>)>);
+
+impl Tally {
+    fn counts(&self) -> StepsTally {
+        lock(&self.0).0
+    }
+
+    fn took(&self) -> StepsTally {
+        let mut tally = lock(&self.0);
+        tally.0.taken += 1;
+        tally.0
+    }
+
+    fn lost(&self, err: &str) -> StepsTally {
+        let mut tally = lock(&self.0);
+        tally.0.failed += 1;
+        tally.1.get_or_insert_with(|| err.to_owned());
+        tally.0
+    }
+
+    fn missing(&self) -> Option<String> {
+        let tally = lock(&self.0);
+        let err = tally.1.as_ref()?;
+        Some(match tally.0.failed {
+            1 => format!("1 step could not be saved, so the guide lacks it. ({err})"),
+            failed => {
+                format!("{failed} steps could not be saved, so the guide lacks them. ({err})")
+            }
+        })
+    }
+}
+
 struct Session {
+    tally: Arc<Tally>,
     stop: Arc<AtomicBool>,
     stopped_by_click: Arc<AtomicBool>,
     guide: PathBuf,
@@ -454,16 +494,19 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
-static TAKEN: AtomicU32 = AtomicU32::new(0);
+static STARTING: AtomicBool = AtomicBool::new(false);
 static GUIDE_WRITE: Mutex<()> = Mutex::new(());
 static OPEN_GUIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn is_running() -> bool {
-    lock(&SESSION).is_some()
+    STARTING.load(Ordering::SeqCst) || lock(&SESSION).is_some()
 }
 
-pub fn taken() -> u32 {
-    TAKEN.load(Ordering::SeqCst)
+pub fn tally() -> StepsTally {
+    lock(&SESSION)
+        .as_ref()
+        .map(|session| session.tally.counts())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -480,6 +523,9 @@ pub fn toggle(app: &AppHandle, trigger: Trigger) {
 }
 
 fn start(app: &AppHandle) {
+    if crate::scroll::holds_back_another(app) {
+        return;
+    }
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
         actions::report_failure(
@@ -499,23 +545,54 @@ fn start(app: &AppHandle) {
     std::thread::spawn(move || begin(&app));
 }
 
-fn begin(app: &AppHandle) {
-    let mut session = lock(&SESSION);
-    if session.is_some() {
-        return;
+struct Starting;
+
+impl Starting {
+    fn claim() -> Option<Self> {
+        (!STARTING.swap(true, Ordering::SeqCst)).then_some(Self)
     }
-    let capture = match input::Capture::start(true, false) {
-        Ok(capture) => capture,
-        Err(err) => return actions::report_failure(app, &err),
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn open_session(open: impl FnOnce() -> Result<Session, String>) -> Result<bool, String> {
+    let Some(_starting) = Starting::claim() else {
+        return Ok(false);
     };
+    if lock(&SESSION).is_some() {
+        return Ok(false);
+    }
+    let session = open()?;
+    *lock(&SESSION) = Some(session);
+    Ok(true)
+}
+
+fn begin(app: &AppHandle) {
+    match open_session(|| prepare(app)) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => return actions::report_failure(app, &err),
+    }
+    tray::set_steps(app, true);
+    crate::steps_bar::show(app);
+    if !is_running() {
+        tray::set_steps(app, false);
+        crate::steps_bar::close(app);
+    }
+}
+
+fn prepare(app: &AppHandle) -> Result<Session, String> {
+    let capture = input::Capture::start(true, false)?;
     crate::quick::hide_for_capture(app);
     let folder = save_folder(app);
     let guide = guide_path(&folder, &Local::now());
-    if let Err(err) = write_guide(&guide, &Guide::default()) {
-        return actions::report_failure(app, &err);
-    }
+    write_guide(&guide, &Guide::default())?;
     tray::reset_hover();
-    TAKEN.store(0, Ordering::SeqCst);
+    let tally = Arc::new(Tally::default());
     let stop = Arc::new(AtomicBool::new(false));
     let stopped_by_click = Arc::new(AtomicBool::new(false));
     let thread = {
@@ -523,29 +600,32 @@ fn begin(app: &AppHandle) {
         let stop = stop.clone();
         let stopped_by_click = stopped_by_click.clone();
         let guide = guide.clone();
+        let tally = tally.clone();
         std::thread::Builder::new()
             .name("grab-it-steps".into())
-            .spawn(move || run(&app, &capture, &stop, &stopped_by_click, &folder, &guide))
+            .spawn(move || {
+                run(
+                    &app,
+                    &capture,
+                    &stop,
+                    &stopped_by_click,
+                    &folder,
+                    &guide,
+                    &tally,
+                );
+            })
     };
-    let thread = match thread {
-        Ok(thread) => thread,
-        Err(err) => {
-            let _ = fs::remove_file(&guide);
-            return actions::report_failure(app, &format!("could not start step capture: {err}"));
-        }
-    };
-    *session = Some(Session {
+    let thread = thread.map_err(|err| {
+        let _ = fs::remove_file(&guide);
+        format!("could not start step capture: {err}")
+    })?;
+    Ok(Session {
+        tally,
         stop,
         stopped_by_click,
         guide,
         thread: Some(thread),
-    });
-    drop(session);
-    tray::set_steps(app, true);
-    crate::steps_bar::show(app);
-    if !is_running() {
-        crate::steps_bar::close(app);
-    }
+    })
 }
 
 fn end(app: &AppHandle, trigger: Trigger) -> Option<Session> {
@@ -595,23 +675,47 @@ pub(crate) fn stop(app: &AppHandle, trigger: Trigger) -> bool {
             let _ = thread.join();
         }
         let guide = session.guide;
-        let steps = read_guide(&guide)
-            .map(|guide| guide.steps.len())
-            .unwrap_or(0);
-        if steps == 0 {
+        let end = ending(&read_guide(&guide), &session.tally);
+        if end.discards {
             let _ = fs::remove_file(&guide);
-            quick::show(
-                &app,
-                QuickItem::Notice {
-                    title: "No steps captured".into(),
-                    message: "Click through the task while step capture runs.".into(),
-                },
-            );
-        } else if let Err(err) = show_guide(&app, &guide) {
+        }
+        if end.opens
+            && let Err(err) = show_guide(&app, &guide)
+        {
             eprintln!("Grab-it: could not open the guide: {err}");
+        }
+        if let Some(item) = end.says {
+            quick::show(&app, item);
         }
     });
     true
+}
+
+struct Ending {
+    opens: bool,
+    discards: bool,
+    says: Option<QuickItem>,
+}
+
+fn ending(guide: &Result<Guide, String>, tally: &Tally) -> Ending {
+    let steps = guide.as_ref().map_or(0, |guide| guide.steps.len());
+    let missing = match guide {
+        Err(err) if tally.counts().taken > 0 => Some(format!("The steps were not kept: {err}")),
+        _ => tally.missing(),
+    };
+    let says = match missing {
+        Some(message) => Some(QuickItem::Error { message }),
+        None if steps == 0 => Some(QuickItem::Notice {
+            title: "No steps captured".into(),
+            message: "Click through the task while step capture runs.".into(),
+        }),
+        None => None,
+    };
+    Ending {
+        opens: steps > 0,
+        discards: guide.is_ok() && steps == 0,
+        says,
+    }
 }
 
 fn save_folder(app: &AppHandle) -> PathBuf {
@@ -730,6 +834,7 @@ fn run(
     stopped_by_click: &AtomicBool,
     folder: &Path,
     guide: &Path,
+    tally: &Arc<Tally>,
 ) {
     let (jobs, queue) = mpsc::channel::<DescribeJob>();
     {
@@ -742,20 +847,9 @@ fn run(
         let app = app.clone();
         let folder = folder.to_path_buf();
         let guide = guide.to_path_buf();
+        let tally = tally.clone();
         std::thread::spawn(move || {
-            for (index, grabbed) in received.into_iter().enumerate() {
-                match save_step(&app, &folder, &guide, &grabbed, index + 1) {
-                    Ok(job) if ai::current_settings(&app).describes() => {
-                        let _ = jobs.send(job);
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        eprintln!("Grab-it: could not save a step: {err}");
-                        let steps = TAKEN.fetch_sub(1, Ordering::SeqCst) - 1;
-                        crate::steps_bar::taken(&app, steps);
-                    }
-                }
-            }
+            save_steps(&app, &folder, &guide, received, Some(&jobs), &tally);
         })
     };
     let mut last: Option<LastStep> = None;
@@ -784,8 +878,7 @@ fn run(
             match grab(position, event.at, last.as_ref()) {
                 Ok(Some((step, grabbed))) => {
                     last = Some(step);
-                    let steps = TAKEN.fetch_add(1, Ordering::SeqCst) + 1;
-                    crate::steps_bar::taken(app, steps);
+                    crate::steps_bar::taken(app, tally.took());
                     held.push_back(Held {
                         at: event.at,
                         shell: grabbed.shell,
@@ -798,7 +891,11 @@ fn run(
                     }
                 }
                 Ok(None) => {}
-                Err(err) => eprintln!("Grab-it: could not take a step: {err}"),
+                Err(err) => {
+                    eprintln!("Grab-it: could not take a step: {err}");
+                    tally.took();
+                    crate::steps_bar::taken(app, tally.lost(&err));
+                }
             }
         }
     };
@@ -923,13 +1020,41 @@ fn grab(
     )))
 }
 
+fn save_steps(
+    app: &AppHandle,
+    folder: &Path,
+    guide: &Path,
+    grabs: impl IntoIterator<Item = Grabbed>,
+    jobs: Option<&mpsc::Sender<DescribeJob>>,
+    tally: &Tally,
+) {
+    for grabbed in grabs {
+        match save_step(app, folder, guide, &grabbed) {
+            Ok(job) => {
+                if let Some(jobs) = jobs
+                    && ai::current_settings(app).describes()
+                {
+                    let _ = jobs.send(job);
+                }
+            }
+            Err(err) => {
+                eprintln!("Grab-it: could not save a step: {err}");
+                crate::steps_bar::taken(app, tally.lost(&err));
+            }
+        }
+    }
+}
+
 fn save_step(
     app: &AppHandle,
     folder: &Path,
     guide: &Path,
     grabbed: &Grabbed,
-    number: usize,
 ) -> Result<DescribeJob, String> {
+    let number = {
+        let _writing = lock(&GUIDE_WRITE);
+        read_guide(guide)?.steps.len() + 1
+    };
     let destination = SaveDestination {
         folder: folder.to_owned(),
         layout: lock_settings(&app.state::<SettingsState>())
@@ -956,7 +1081,7 @@ fn save_step(
     let capture = relative_capture(folder, &saved.path);
     {
         let _writing = lock(&GUIDE_WRITE);
-        let mut current = read_guide(guide).unwrap_or_default();
+        let mut current = read_guide(guide)?;
         current.steps.push(GuideStep {
             capture: capture.clone(),
             description: fallback.clone(),
@@ -1486,6 +1611,128 @@ mod tests {
         };
         assert_eq!(marker_at(150.0, 80.0, &area, (400, 300)), (50.0, 30.0));
         assert_eq!(marker_at(150.0, 80.0, &area, (800, 600)), (100.0, 60.0));
+    }
+
+    fn grabbed(shade: u8) -> Grabbed {
+        Grabbed {
+            image: RgbaImage::from_pixel(40, 30, Rgba([shade, 9, 9, 255])),
+            marker: (10.0, 10.0),
+            radius: 4.0,
+            image_per_point: 1.0,
+            mode: CaptureMode::Window,
+            foreground: Foreground::default(),
+            shell: None,
+            maybe_icon: false,
+        }
+    }
+
+    #[test]
+    fn steps_that_cannot_be_saved_are_counted_told_and_leave_no_gap_in_the_badges() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Shots");
+        let app = tauri::test::mock_builder()
+            .manage(Mutex::new(crate::settings::SettingsStore::open_with_keys(
+                dir.path().join("settings.json"),
+                crate::settings::Settings::defaults(dir.path()),
+                Box::new(crate::keychain::MemoryKeyStore::default()),
+            )))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let guide = folder.join(GUIDES_DIR).join("a.guide.json");
+        write_guide(&guide, &Guide::default()).unwrap();
+        let tally = Tally::default();
+        let save = |shades: &[u8]| {
+            for _ in shades {
+                tally.took();
+            }
+            let steps: Vec<Grabbed> = shades.iter().map(|&shade| grabbed(shade)).collect();
+            save_steps(app.handle(), &folder, &guide, steps, None, &tally);
+        };
+        let (kept, lost) = (folder.join("originals"), folder.join("away"));
+
+        save(&[1]);
+        fs::rename(&kept, &lost).unwrap();
+        fs::write(&kept, b"in the way").unwrap();
+        save(&[2, 3]);
+        fs::remove_file(&kept).unwrap();
+        fs::rename(&lost, &kept).unwrap();
+        save(&[4]);
+
+        let counts = tally.counts();
+        assert_eq!((counts.taken, counts.failed), (4, 2));
+        let saved = read_guide(&guide);
+        let badges: Vec<Value> = saved
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .map(|step| {
+                let png = resolve_capture(&folder, &step.capture).unwrap();
+                editor::read_annotations(&png).unwrap().unwrap()["shapes"][0]["number"].clone()
+            })
+            .collect();
+        assert_eq!(badges, [json!(1), json!(2)]);
+        let end = ending(&saved, &tally);
+        assert!(end.opens && !end.discards);
+        assert!(
+            matches!(end.says, Some(QuickItem::Error { message }) if message.starts_with("2 steps could not be saved"))
+        );
+
+        fs::remove_dir_all(&folder).unwrap();
+        save(&[5]);
+        assert_eq!(tally.counts().failed, 3);
+        assert!(!folder.exists());
+        let end = ending(&read_guide(&guide), &tally);
+        assert!(!end.opens && !end.discards);
+        assert!(matches!(end.says, Some(QuickItem::Error { .. })));
+    }
+
+    #[test]
+    fn a_step_capture_that_is_starting_never_holds_up_the_main_thread() {
+        let (send, answered) = mpsc::channel();
+        let opened = open_session(|| {
+            std::thread::spawn(move || {
+                let running = is_running();
+                let again = open_session(|| Err("a second start".into()));
+                let _ = send.send((running, tally(), again));
+            });
+            let answer = answered.recv_timeout(Duration::from_secs(5));
+            assert_eq!(answer, Ok((true, StepsTally::default(), Ok(false))));
+            Err("only a test".into())
+        });
+        assert_eq!(opened, Err("only a test".into()));
+        assert!(!is_running());
+    }
+
+    #[test]
+    fn only_a_step_capture_without_clicks_says_no_steps_were_captured() {
+        let empty = Ok(Guide::default());
+        let end = ending(&empty, &Tally::default());
+        assert!(end.discards && !end.opens);
+        assert!(matches!(end.says, Some(QuickItem::Notice { .. })));
+
+        let tally = Tally::default();
+        tally.took();
+        tally.lost("the disk is full");
+        let end = ending(&empty, &tally);
+        assert!(end.discards && !end.opens);
+        assert!(
+            matches!(end.says, Some(QuickItem::Error { message }) if message.contains("the disk is full"))
+        );
+
+        let tally = Tally::default();
+        tally.took();
+        let end = ending(
+            &Ok(Guide {
+                version: 1,
+                steps: vec![GuideStep {
+                    capture: "a".into(),
+                    description: String::new(),
+                }],
+            }),
+            &tally,
+        );
+        assert!(end.opens && !end.discards && end.says.is_none());
     }
 
     fn flat(value: u8) -> GrayImage {

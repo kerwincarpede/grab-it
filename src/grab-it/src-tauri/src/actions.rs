@@ -140,6 +140,9 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     if toggle_chooser && overlay::cancel_chooser(app) {
         return;
     }
+    if crate::scroll::holds_back_another(app) {
+        return;
+    }
     if action == Action::Scroll
         && let Err(message) = scroll_available()
     {

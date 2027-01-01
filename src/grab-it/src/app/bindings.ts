@@ -77,7 +77,7 @@ export const commands = {
 	recordBarReset: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_bar_reset", undefined, options),
 	recordBarRemember: (centre: CssPoint, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_bar_remember", { centre }, options),
 	stepsBarStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("steps_bar_stop", undefined, options),
-	stepsBarTaken: (options?: InvokeOptions) => __TAURI_INVOKE<number>("steps_bar_taken", undefined, options),
+	stepsBarTaken: (options?: InvokeOptions) => __TAURI_INVOKE<StepsTally>("steps_bar_taken", undefined, options),
 	timerBarCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_cancel", undefined, options),
 	timerBarStartNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_start_now", undefined, options),
 	knownCameras: (options?: InvokeOptions) => __TAURI_INVOKE<Camera[]>("known_cameras", undefined, options),
@@ -1283,6 +1283,11 @@ export type SnippetPart = {
 	hit: boolean,
 };
 
+export type StepsTally = {
+	taken: number,
+	failed: number,
+};
+
 export type SubtitleCue = {
 	startMs: number,
 	endMs: number,
@@ -1449,7 +1454,7 @@ export type MockCommandHandlers = {
     recordBarReset: () => void | Promise<void>,
     recordBarRemember: (args: { centre: CssPoint }) => null | Promise<null>,
     stepsBarStop: () => void | Promise<void>,
-    stepsBarTaken: () => number | Promise<number>,
+    stepsBarTaken: () => StepsTally | Promise<StepsTally>,
     timerBarCancel: () => void | Promise<void>,
     timerBarStartNow: () => void | Promise<void>,
     knownCameras: () => Camera[] | Promise<Camera[]>,

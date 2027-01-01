@@ -19,6 +19,8 @@ Step capture turns doing a task into a how-to guide. While it runs, every click 
 
 While a step capture runs, a small **Step capture** pill sits at the top centre of the display the pointer was on when it started, with a **Stop** button and the number of steps taken so far. The tray icon's tooltip reads **Grab-it — step capture on**. On Windows and macOS the pill is left out of the steps' captures. X11 can't keep a window out of captures, so there it shows in any step whose frame covers it. Clicking the pill isn't a step.
 
+If a step can't be saved, for example because the disk is full or the save folder is gone, the pill says how many were **not saved**. When you stop, a message says so again, with the reason, and the guide opens with the steps that were saved.
+
 Step capture watches the mouse across the whole desktop. On macOS it asks for **Input Monitoring** the first time, as **Show clicks** does for recordings. It can't run during a recording, and a recording can't start during a step capture.
 
 :::note
