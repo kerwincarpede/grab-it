@@ -10,7 +10,7 @@ use tauri::State;
 
 use crate::ffmpeg;
 use crate::recording_editor::{
-    AudioKind, ClipSound, KeptSound, NO_NOISE_MODEL, RecordingEditorState, SoundFrom,
+    AtSoundEnd, AudioKind, ClipSound, KeptSound, NO_NOISE_MODEL, RecordingEditorState, SoundFrom,
     audio_sources, clip_sound_file, kept_sound, push_clip_sound,
 };
 use crate::rt::{AppHandle, WebviewWindow};
@@ -224,7 +224,7 @@ pub fn audition_args(clip: &ClipSound<'_>, output: &Path) -> Vec<OsString> {
         0
     });
     let mut filters = Vec::new();
-    push_clip_sound(&mut filters, clip, input, 0);
+    push_clip_sound(&mut filters, clip, input, 0, AtSoundEnd::Silence);
     args.push("-filter_complex".into());
     args.push(filters.join(";").into());
     for arg in ["-map", "[a0]", "-c:a", "pcm_s16le", "-f", "wav"] {

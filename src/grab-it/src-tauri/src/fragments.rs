@@ -43,6 +43,22 @@ fn part_at(file: &mut File, at: u64, limit: u64) -> io::Result<Option<Part>> {
         }))
 }
 
+pub fn is_cut_short(video: &Path) -> bool {
+    let found = || -> io::Result<bool> {
+        let mut file = File::open(video)?;
+        let length = file.metadata()?.len();
+        let mut at = 0;
+        while let Some(part) = part_at(&mut file, at, u64::MAX)? {
+            if part.end > length {
+                return Ok(matches!(&part.kind, b"mdat" | b"moof"));
+            }
+            at = part.end;
+        }
+        Ok(false)
+    };
+    found().unwrap_or(false)
+}
+
 fn frames_in(file: &mut File, from: u64, to: u64) -> io::Result<u64> {
     let mut frames = 0;
     let mut at = from;
@@ -205,6 +221,33 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
         assert!(keep_whole(&dir.path().join("missing.mp4")).is_err());
+    }
+
+    #[test]
+    fn a_file_that_ends_inside_its_media_is_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.mp4");
+        let start = [part(b"ftyp", b"isom"), part(b"moov", &[0; 40])].concat();
+        let whole = [&start[..], &part(b"mdat", &[7; 100])].concat();
+        let mut to_the_end = whole.clone();
+        to_the_end[start.len()..start.len() + 4].fill(0);
+        for (bytes, cut) in [
+            (whole.clone(), false),
+            (whole[..whole.len() - 1].to_vec(), true),
+            (whole[..start.len() + 8].to_vec(), true),
+            (to_the_end, false),
+            ([&whole[..], b"left over bytes"].concat(), false),
+            ([&start[..], &fragment(60)].concat(), false),
+            (
+                [&start[..], &fragment(60), &fragment(60)[..50]].concat(),
+                true,
+            ),
+            (Vec::new(), false),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(is_cut_short(&path), cut, "{bytes:?}");
+        }
+        assert!(!is_cut_short(&dir.path().join("missing.mp4")));
     }
 
     fn header(version: u8, timescale: u32, length: &[u8]) -> Vec<u8> {

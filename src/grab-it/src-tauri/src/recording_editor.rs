@@ -30,6 +30,7 @@ use crate::{
     editor::percent_decode,
     export_frames::{self, FrameWriter, Output},
     ffmpeg::{self, Video, VideoSpec},
+    fragments::is_cut_short,
     media::is_month_folder,
     quick::{self, QuickItem},
     record::{RECORDINGS_DIR, SoundSource, cursor_path, sound_path},
@@ -1354,7 +1355,7 @@ fn seconds(ms: u64) -> String {
 const TICKS_PER_FRAME: u128 = 1_000_000;
 
 fn decode_args(
-    input: &Path,
+    source: &ClipSource,
     clip: &ExportClip,
     fps: u32,
     first_sample_tick: u128,
@@ -1376,7 +1377,7 @@ fn decode_args(
     args.push(seconds((first_sample_tick / (ticks_per_second / 1000)) as u64).into());
     args.push("-noaccurate_seek".into());
     args.push("-i".into());
-    args.push(input.as_os_str().to_owned());
+    args.push(source.path.as_os_str().to_owned());
     let mut push = |arg: &str| args.push(OsString::from(arg));
     push("-frames:v");
     push(&count.to_string());
@@ -1384,8 +1385,13 @@ fn decode_args(
         push(arg);
     }
     let (width, height) = clip.decode_size();
+    let hold = if source.cut_short {
+        ""
+    } else {
+        "tpad=stop=-1:stop_mode=clone,"
+    };
     push(&format!(
-        "settb=1/{ticks_per_second},setpts=PTS-{first_sample_tick},tpad=stop=-1:stop_mode=clone,fps={fps}:start_time=0:round=up,scale={width}:{height}:flags=bicubic,format=rgba"
+        "settb=1/{ticks_per_second},setpts=PTS-{first_sample_tick},{hold}fps={fps}:start_time=0:round=up,scale={width}:{height}:flags=bicubic,format=rgba"
     ));
     for arg in ["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"] {
         push(arg);
@@ -1469,11 +1475,18 @@ pub fn clip_sound_file<'a>(clip: &ClipSound<'a>) -> Option<&'a Path> {
 const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
      pan=stereo|FL<FL+FC|FR<FR+FC";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtSoundEnd {
+    Silence,
+    Stop,
+}
+
 pub fn push_clip_sound(
     filters: &mut Vec<String>,
     clip: &ClipSound<'_>,
     input: Option<usize>,
     index: usize,
+    at_end: AtSoundEnd,
 ) {
     match input {
         Some(inputs) => {
@@ -1508,9 +1521,13 @@ pub fn push_clip_sound(
             } else {
                 format!("volume={},", clip.gain)
             };
+            let fill = match at_end {
+                AtSoundEnd::Silence => "apad,",
+                AtSoundEnd::Stop => "",
+            };
             filters.push(format!(
                 "{sound}aresample=48000:first_pts=0,{STEREO},{volume}\
-                 apad,atrim=duration={}[a{index}]",
+                 {fill}atrim=duration={}[a{index}]",
                 seconds(clip.duration_ms())
             ));
         }
@@ -1538,7 +1555,7 @@ const SAMPLE_BYTES: usize = 8;
 const BLOCK_SAMPLES: u64 = 4800;
 const SEEK_MARGIN_MS: u64 = 1000;
 
-pub fn clip_sound_args(clip: &ClipSound<'_>) -> Option<Vec<OsString>> {
+pub fn clip_sound_args(clip: &ClipSound<'_>, at_end: AtSoundEnd) -> Option<Vec<OsString>> {
     let file = clip_sound_file(clip)?;
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error"]
         .into_iter()
@@ -1558,7 +1575,7 @@ pub fn clip_sound_args(clip: &ClipSound<'_>) -> Option<Vec<OsString>> {
         gain: clip.gain,
         from: clip.from,
     };
-    push_clip_sound(&mut filters, &after_seek, Some(0), 0);
+    push_clip_sound(&mut filters, &after_seek, Some(0), 0, at_end);
     args.push("-filter_complex".into());
     args.push(filters.join(";").into());
     for arg in ["-map", "[a0]", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"] {
@@ -1642,6 +1659,7 @@ struct PlayingSound {
     end: u64,
     stdout: ChildStdout,
     said: thread::JoinHandle<String>,
+    at_end: AtSoundEnd,
 }
 
 impl PlayingSound {
@@ -1651,7 +1669,15 @@ impl PlayingSound {
         placed: &PlacedSound<'_>,
         decoders: &Mutex<Decoders>,
     ) -> Result<Option<Self>, String> {
-        let Some(args) = clip_sound_args(&placed.sound) else {
+        let Some(file) = clip_sound_file(&placed.sound) else {
+            return Ok(None);
+        };
+        let at_end = if is_cut_short(file) {
+            AtSoundEnd::Stop
+        } else {
+            AtSoundEnd::Silence
+        };
+        let Some(args) = clip_sound_args(&placed.sound, at_end) else {
             return Ok(None);
         };
         let mut decoders = held(decoders);
@@ -1675,6 +1701,7 @@ impl PlayingSound {
             end: at + placed.sound.duration_ms() * SAMPLES_PER_MS,
             stdout: stdout.ok_or("ffmpeg gave no sound")?,
             said,
+            at_end,
         }))
     }
 
@@ -1709,6 +1736,9 @@ impl PlayingSound {
         let status = ffmpeg::wait_for(&mut child, Duration::from_secs(10));
         let said = self.said.join().unwrap_or_default();
         match status {
+            Some(status) if status.success() && self.at_end == AtSoundEnd::Stop => {
+                Err("the recording is damaged and its sound ends too early".to_owned())
+            }
             Some(status) if status.success() => Ok(()),
             _ => Err(ffmpeg::last_line(&said).unwrap_or("it stopped").to_owned()),
         }
@@ -2001,12 +2031,14 @@ fn backdrop_and_mask(
     )))
 }
 
+#[derive(Default)]
 struct ClipSource {
     path: PathBuf,
     cursor: Option<CursorPath>,
     has_audio: bool,
     remove_noise: bool,
     kept: Option<KeptSound>,
+    cut_short: bool,
 }
 
 struct ExportJob<'a> {
@@ -2023,7 +2055,7 @@ struct ExportJob<'a> {
 
 fn decode_clip(
     ffmpeg_path: &Path,
-    input: &Path,
+    source: &ClipSource,
     clip: &ExportClip,
     fps: u32,
     first_sample_tick: u128,
@@ -2031,7 +2063,7 @@ fn decode_clip(
     frame: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = ffmpeg::command(ffmpeg_path)
-        .args(decode_args(input, clip, fps, first_sample_tick, count))
+        .args(decode_args(source, clip, fps, first_sample_tick, count))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2227,7 +2259,7 @@ fn render(
             };
             let frames = decode_clip(
                 &ready.path,
-                &source.path,
+                source,
                 clip,
                 fps,
                 first_sample,
@@ -2286,10 +2318,7 @@ pub fn export_silent_clip(
         .map(|entry| {
             entry.clip().map(|_| ClipSource {
                 path: input.to_path_buf(),
-                cursor: None,
-                has_audio: false,
-                remove_noise: false,
-                kept: None,
+                ..ClipSource::default()
             })
         })
         .collect();
@@ -2409,6 +2438,7 @@ fn probe_source(
         has_audio: probe.audio,
         remove_noise: sidecar_remove_noise(&path),
         kept: kept_sound(&path),
+        cut_short: is_cut_short(&path),
         path,
     })
 }
@@ -2754,13 +2784,13 @@ mod tests {
     fn sounding(remove_noise: bool, kept: bool) -> ClipSource {
         ClipSource {
             path: PathBuf::from("/rec/clip.mp4"),
-            cursor: None,
             has_audio: true,
             remove_noise,
             kept: kept.then(|| KeptSound {
                 file: PathBuf::from("/rec/clip.sound.m4a"),
                 system: true,
             }),
+            ..ClipSource::default()
         }
     }
 
@@ -2847,7 +2877,7 @@ mod tests {
             },
         );
         assert_eq!(
-            strings(clip_sound_args(&sound).unwrap()),
+            strings(clip_sound_args(&sound, AtSoundEnd::Silence).unwrap()),
             "-hide_banner -loglevel error -ss 0.250 \
              -i /rec/clip.sound.m4a -filter_complex \
              [0:a:0]atrim=start=1.000:end=9.250,asetpts=PTS-1.000/TB,\
@@ -2888,7 +2918,7 @@ mod tests {
             };
             for _ in 0..10 {
                 let output = ffmpeg::command(&ready.path)
-                    .args(clip_sound_args(&sound).unwrap())
+                    .args(clip_sound_args(&sound, AtSoundEnd::Silence).unwrap())
                     .output()
                     .unwrap();
                 assert_eq!(
@@ -2917,7 +2947,7 @@ mod tests {
             },
         };
         assert_eq!(
-            strings(clip_sound_args(&sound).unwrap()),
+            strings(clip_sound_args(&sound, AtSoundEnd::Silence).unwrap()),
             "-hide_banner -loglevel error -i /rec/clip.sound.m4a -filter_complex \
              [0:a:0]atrim=start=0.500:end=9.500,asetpts=PTS-0.500/TB,\
              aresample=48000:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
@@ -2985,7 +3015,7 @@ mod tests {
             },
         };
         let mut filters = Vec::new();
-        push_clip_sound(&mut filters, &sound, Some(0), 0);
+        push_clip_sound(&mut filters, &sound, Some(0), 0, AtSoundEnd::Silence);
         assert!(
             filters[2].ends_with(
                 "pan=stereo|FL<FL+FC|FR<FR+FC,volume=0.25,\
@@ -3350,7 +3380,7 @@ mod tests {
 
     fn sides_of(ffmpeg: &Path, sound: &ClipSound<'_>) -> [Vec<f32>; 2] {
         let heard = ffmpeg::command(ffmpeg)
-            .args(clip_sound_args(sound).unwrap())
+            .args(clip_sound_args(sound, AtSoundEnd::Silence).unwrap())
             .output()
             .unwrap();
         let samples: Vec<f32> = heard
@@ -3652,10 +3682,7 @@ mod tests {
             sources: vec![
                 Some(ClipSource {
                     path: input,
-                    cursor: None,
-                    has_audio: false,
-                    remove_noise: false,
-                    kept: None,
+                    ..ClipSource::default()
                 }),
                 None,
             ],
@@ -3726,11 +3753,85 @@ mod tests {
             source_height: 32,
             ..clip()
         };
-        let error = decode_clip(&ffmpeg, &input, &cut, 30, 0, 60, |_, _| Ok(())).unwrap_err();
+        let source = ClipSource {
+            path: input,
+            ..ClipSource::default()
+        };
+        let error = decode_clip(&ffmpeg, &source, &cut, 30, 0, 60, |_, _| Ok(())).unwrap_err();
         assert!(
             error.starts_with("ffmpeg could not read clip.mp4:"),
             "{error}"
         );
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_rejects_a_recording_that_was_cut_short() {
+        let ffmpeg = installed_ffmpeg();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("clip.mp4");
+        let silent = dir.path().join("edited.exporting.mp4");
+        make(
+            &ffmpeg,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=32x32:r=30:d=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=d=4",
+                "-c:v",
+                "libx264",
+                "-movflags",
+                "+faststart",
+            ],
+            &input,
+        );
+        fs::copy(&input, &silent).unwrap();
+        let bytes = fs::read(&input).unwrap();
+        let media = bytes.windows(4).position(|chunk| chunk == b"mdat").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let exports = |end_ms: u64| {
+            let source = probe_source(&ffmpeg, dir.path(), "clip.mp4", &cancelled).unwrap();
+            let cut = ExportClip {
+                start_ms: 0,
+                end_ms,
+                width: 32,
+                height: 32,
+                source_width: 32,
+                source_height: 32,
+                ..clip()
+            };
+            let count = frames_until(end_ms, 30);
+            let frames = decode_clip(&ffmpeg, &source, &cut, 30, 0, count, |_, _| Ok(()));
+            let sound = add_sound(
+                &ffmpeg,
+                &silent,
+                &[PlacedSound {
+                    at_ms: 0,
+                    sound: ClipSound {
+                        start_ms: 0,
+                        end_ms,
+                        gain: 1.0,
+                        from: SoundFrom::Video(&input),
+                    },
+                }],
+                end_ms,
+                &dir.path().join("edited.mp4"),
+                &cancelled,
+                &mut |_, _| {},
+            );
+            (frames == Ok(count), sound.is_ok())
+        };
+        assert_eq!(exports(4000), (true, true));
+        for part in 20..40 {
+            let end = media + (bytes.len() - media) * part / 41;
+            fs::write(&input, &bytes[..end]).unwrap();
+            assert_eq!(exports(4000), (false, false), "cut at {end}");
+        }
+        assert_eq!(exports(1000), (true, true));
     }
 
     #[test]
@@ -3894,10 +3995,7 @@ esac
                 clip.into(),
                 Some(ClipSource {
                     path: output.with_file_name("clip.mp4"),
-                    cursor: None,
-                    has_audio: false,
-                    remove_noise: false,
-                    kept: None,
+                    ..ClipSource::default()
                 }),
             )
         };
@@ -4152,10 +4250,8 @@ esac
             }]);
             job.audio_sources.push(ClipSource {
                 path: dir.path().join("clip.mp4"),
-                cursor: None,
                 has_audio: true,
-                remove_noise: false,
-                kept: None,
+                ..ClipSource::default()
             });
             let result = render(&ready, job, &cancelled, |_| {});
             assert_eq!(result, Err("Export cancelled".into()));
@@ -4331,10 +4427,9 @@ esac
     fn heard_at(path: &str, kept: Option<KeptSound>) -> ClipSource {
         ClipSource {
             path: PathBuf::from(path),
-            cursor: None,
             has_audio: true,
-            remove_noise: false,
             kept,
+            ..ClipSource::default()
         }
     }
 
@@ -4885,7 +4980,7 @@ esac
         let gap = ExportEntry::Gap(ExportGap { gap_ms: 1500 });
         let sound = ClipSound::of(&gap, SoundFrom::Video(Path::new("/rec/clip.mp4")));
         assert_eq!(sound.duration_ms(), 1500);
-        assert_eq!(clip_sound_args(&sound), None);
+        assert_eq!(clip_sound_args(&sound, AtSoundEnd::Silence), None);
     }
 
     #[test]
@@ -4934,7 +5029,7 @@ esac
     fn trimmed_frames_are_decoded_at_the_size_they_take_on_the_backdrop() {
         assert_eq!(
             strings(decode_args(
-                Path::new("/rec/clip.mp4"),
+                &sounding(false, false),
                 &clip(),
                 60,
                 75_000_000,
@@ -4996,7 +5091,7 @@ esac
         assert_eq!(zoomed(vec![area_zoom(4.0)]).decode_size(), (1920, 1080));
         assert!(
             strings(decode_args(
-                Path::new("/rec/clip.mp4"),
+                &sounding(false, false),
                 &zoomed(vec![area_zoom(1.5)]),
                 60,
                 75_000_000,
