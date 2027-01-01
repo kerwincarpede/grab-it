@@ -207,6 +207,20 @@ pub struct Progress {
 
 pub type RemoveFiles<'a> = dyn Fn(&[PathBuf], Removal) -> io::Result<()> + Sync + 'a;
 
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    trash::delete(path).or_else(|err| {
+        eprintln!("Grab-it: Finder did not move a file to the Trash: {err}");
+        let mut without_finder = trash::TrashContext::new();
+        without_finder.set_delete_method(DeleteMethod::NsFileManager);
+        without_finder.delete(path)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+use trash::delete as move_to_trash;
+
 pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     let Some((main, sidecars)) = files.split_first() else {
         return Ok(());
@@ -214,12 +228,12 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     match removal {
         Removal::Trash => {
             if main.exists() {
-                trash::delete(main).map_err(io::Error::other)?;
+                move_to_trash(main).map_err(io::Error::other)?;
             } else {
                 require_reachable(main)?;
             }
             for sidecar in sidecars.iter().filter(|path| path.exists()) {
-                if let Err(err) = trash::delete(sidecar) {
+                if let Err(err) = move_to_trash(sidecar) {
                     eprintln!(
                         "Grab-it: could not move {} to the Trash: {err}",
                         sidecar.display()
