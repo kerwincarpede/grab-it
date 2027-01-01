@@ -124,7 +124,10 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Copy and Pin go through `finished.ts`, which renders saved edits, so that a blurred detail never leaks from the Library. Only actions that name the original or the file hand out the unedited image. An unreadable sidecar is an error, never a reason to use the original.
 - Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
 - A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
-- A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer.
+- `.tile-main` sets `align-items: stretch`. WebKit as of Safari 18.2 starts a flex button's children at their own width, which is nothing for a picture frame.
+- A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer. The details can open under the pointer as well, so a second click that lands on them (`detail` above 1) presses nothing there and opens the tile.
+- The grid is one `Tab` stop: only the tile last focused, or else the selected or first one, keeps its buttons in the `Tab` order, and the arrow keys move between tiles. Otherwise the details, which come after the grid, are hundreds of presses away. **More actions** in the details opens the tile menu, because Macs have no Menu key.
+- `NoteDrafts` keeps each note from the first key until it is saved, outside the details, so that it outlives them. It is saved when the field loses the focus, when the details close or show another capture, and before the window closes (`beforeClose`).
 - Tag saves are queued one at a time and build on the latest saved tags, so that quick edits do not overwrite each other. Bulk actions run item by item, carry on past failures and report them as one error.
 - The window works without any of its events or status commands: a failed listener leaves that part out.
 
@@ -141,7 +144,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Cleanup
 
 - Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
-- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run.
+- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run. So is one whose note is being typed: the page says so with `library_note_typing`, because a note reaches the database only when it is saved.
 - **Cleanup removes only what Grab-it made** (`is_proven`), because the save folder may be one that other programs fill too. The proof is `shots.mode`, which a file without proof does not have:
   - a screenshot gets it from its `meta.json`;
   - a recording gets it when Grab-it saves it. A rescan gives it to an MP4 with a `.cursor.json`, which every MP4 recording has, or with a name only Grab-it gives: one from an earlier version, or an edited export. A GIF needs a name in Grab-it's form. An MP4 named only by its date and time proves nothing, as OBS uses the same name;

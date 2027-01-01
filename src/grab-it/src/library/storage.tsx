@@ -332,7 +332,7 @@ export function StoragePill({ count, version, onCleanUp, onOpenSettings }: Stora
         onClick={() => setOpen((was) => !was)}
       >
         <Ring className="storage-ring-mini" storage={storage} size={16} radius={6} width={3} gap={1} />
-        <span>{countText}</span>
+        <span className="storage-pill-count">{countText}</span>
         <span aria-hidden="true">·</span>
         <b>{formatSize(total)}</b>
       </button>

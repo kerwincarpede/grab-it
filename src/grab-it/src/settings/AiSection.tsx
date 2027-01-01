@@ -27,7 +27,6 @@ function errorMessage(err: unknown): string {
 
 interface Props {
   saved: AiPreferences;
-  disabled: boolean;
   onSave: (ai: AiPreferences) => Promise<boolean>;
 }
 
@@ -73,7 +72,7 @@ const PRIVACY: Record<AiProvider, string> = {
     "With a local endpoint such as LM Studio or Ollama nothing leaves this computer; a cloud endpoint receives your screenshots.",
 };
 
-function AiSection({ saved, disabled, onSave }: Props) {
+function AiSection({ saved, onSave }: Props) {
   const [draft, updateDraft] = useState<Draft>(() => draftOf(saved));
   const [savedKey, setSavedKey] = useState(saved.apiKey ?? "");
   if (savedKey !== (saved.apiKey ?? "")) {
@@ -106,7 +105,7 @@ function AiSection({ saved, disabled, onSave }: Props) {
   const typedValid = draft.endpoint.trim().length > 0 && draft.model.trim().length > 0;
   const edited = editable(draft) !== editable(draftOf(saved));
   const valid = !usesEndpoint || typedValid;
-  const busy = disabled || testing || listing;
+  const busy = testing || listing;
   const missing =
     clis === null
       ? null
@@ -135,7 +134,7 @@ function AiSection({ saved, disabled, onSave }: Props) {
   async function save() {
     setConfirmation(null);
     const next = preferences();
-    if (await onSave(next)) setDraft(draftOf(next));
+    if (await onSave(next)) updateDraft((current) => (current === draft ? draftOf(next) : current));
   }
 
   async function confirmCount(action: "save" | "describe") {

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -266,6 +267,7 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
 pub struct CleanupLock {
     run: Mutex<RunState>,
     last_failed: AtomicU32,
+    notes_being_typed: Mutex<HashSet<i64>>,
 }
 
 #[derive(Debug, Default)]
@@ -295,6 +297,25 @@ impl CleanupLock {
         let mut state = self.state();
         state.stop = state.running;
         state.running
+    }
+
+    pub fn set_note_being_typed(&self, id: i64, typing: bool) {
+        let mut notes = self.notes();
+        if typing {
+            notes.insert(id);
+        } else {
+            notes.remove(&id);
+        }
+    }
+
+    fn is_note_being_typed(&self, id: i64) -> bool {
+        self.notes().contains(&id)
+    }
+
+    fn notes(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.notes_being_typed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn stop_requested(&self) -> bool {
@@ -392,6 +413,7 @@ pub fn cleanup(
             is_old(shot, &retention, now_ms)
                 && is_proven(shot)
                 && !is_protected(shot)
+                && !running.is_note_being_typed(shot.id)
                 && !is_joined(shot, &mut joined)
         }) {
             match remove(&trashed_files(&shot), removal) {
@@ -548,6 +570,14 @@ pub async fn library_clean_up(
 pub fn library_stop_clean_up(app: AppHandle) {
     if let Some(running) = app.try_state::<CleanupLock>() {
         running.request_stop();
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn library_note_typing(id: i64, typing: bool, app: AppHandle) {
+    if let Some(cleanup) = app.try_state::<CleanupLock>() {
+        cleanup.set_note_being_typed(id, typing);
     }
 }
 
@@ -1114,6 +1144,39 @@ mod tests {
         assert_eq!(cleaned.count, 1);
         assert!(state.lock().get(second.id).is_ok());
         assert!(second.path.exists());
+    }
+
+    #[test]
+    fn a_capture_is_spared_while_its_note_is_typed() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let first = aged(&mut library, dir.path(), ShotKind::Image, "a.png", 60);
+        let second = aged(&mut library, dir.path(), ShotKind::Image, "b.png", 50);
+        let state = LibraryState::new(library);
+        let running = CleanupLock::default();
+        let clean = |remove: &RemoveFiles<'_>| {
+            cleanup(
+                &running,
+                &state,
+                &always(&keep(Some(30), None, None), Removal::Permanent),
+                NOW,
+                remove,
+                &mut |_| {},
+                None,
+            )
+            .unwrap()
+        };
+        let cleaned = clean(&|files, removal| {
+            running.set_note_being_typed(second.id, true);
+            remove_files(files, removal)
+        });
+        assert_eq!((cleaned.count, cleaned.failed), (1, 0));
+        assert!(!first.path.exists());
+        assert!(second.path.exists());
+
+        running.set_note_being_typed(second.id, false);
+        assert_eq!(clean(&remove_files).count, 1);
+        assert!(!second.path.exists());
     }
 
     #[test]

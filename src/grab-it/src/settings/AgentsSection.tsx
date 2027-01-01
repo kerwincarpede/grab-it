@@ -9,7 +9,6 @@ function errorMessage(err: unknown): string {
 
 interface Props {
   access: boolean;
-  disabled: boolean;
   onAccess: (enabled: boolean) => void;
 }
 
@@ -20,7 +19,7 @@ function skillsFolder(path: string): string {
   return `~/${parts[index - 1]}/skills`;
 }
 
-function AgentsSection({ access, disabled, onAccess }: Props) {
+function AgentsSection({ access, onAccess }: Props) {
   const [skill, setSkill] = useState<AgentSkill | null>(null);
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,7 +78,6 @@ function AgentsSection({ access, disabled, onAccess }: Props) {
             role="switch"
             className="switch"
             checked={access}
-            disabled={disabled}
             onChange={(event) => onAccess(event.target.checked)}
           />
         </label>

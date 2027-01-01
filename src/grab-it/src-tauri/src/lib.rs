@@ -590,6 +590,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             storage::library_storage,
             storage::library_clean_up,
             storage::library_stop_clean_up,
+            storage::library_note_typing,
             search::library_search,
             search::library_filter_options,
             ocr::ocr_status,

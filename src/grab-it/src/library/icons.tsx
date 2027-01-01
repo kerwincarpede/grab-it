@@ -87,6 +87,14 @@ export const TextIcon = () => (
   </Icon>
 );
 
+export const MoreIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}>
+    <circle cx="5" cy="12" r="1" />
+    <circle cx="12" cy="12" r="1" />
+    <circle cx="19" cy="12" r="1" />
+  </Icon>
+);
+
 export const PinIcon = () => (
   <Icon>
     <path d="M9 3.5h6l-1 6 3.5 3.5h-11L10 9.5z" />

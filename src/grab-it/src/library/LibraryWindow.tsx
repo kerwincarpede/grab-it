@@ -5,11 +5,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
+import { beforeClose } from "../app/closing";
 import { isComposing } from "../app/composing";
 import { shortcutKey } from "../app/shortcutKey";
 import { chooseExportFile } from "../app/exportDialog";
@@ -69,7 +73,6 @@ import {
   revealShot,
   searchShots,
   setShotKeep,
-  setShotNotes,
   removeAiTag,
   setShotTags,
   shotText,
@@ -101,6 +104,7 @@ import {
   GridLargeIcon,
   GridSmallIcon,
   ImageIcon,
+  MoreIcon,
   PinIcon,
   PlayIcon,
   LayersIcon,
@@ -111,6 +115,7 @@ import {
   TextIcon,
   TrashIcon,
 } from "./icons";
+import { NoteDrafts } from "./noteDrafts";
 import { useInView, useThumbnail } from "./thumbnails";
 import { copyFinished, pinFinished } from "./finished";
 import { tagStyle } from "./tagColor";
@@ -607,6 +612,8 @@ interface TileProps {
   hit: SearchHit | undefined;
   selected: boolean;
   index: number;
+  tabStop: boolean;
+  onFocus: (id: number) => void;
   onSelect: (id: number, how: SelectHow) => void;
   onOpen: (id: number) => void;
   onDoubleOpen: (id: number) => void;
@@ -619,15 +626,17 @@ interface TileProps {
 
 const keepTitle = (shot: Shot) => (shot.keep ? "Kept forever: cleanup never removes it" : "Keep forever");
 
-const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, onDoubleOpen, onAction, onKeep, menuOpen, onMenu, aiMark }: TileProps) {
+const Tile = memo(function Tile({ shot, hit, selected, index, tabStop, onFocus, onSelect, onOpen, onDoubleOpen, onAction, onKeep, menuOpen, onMenu, aiMark }: TileProps) {
   const style = { "--i": Math.min(index, 18) } as CSSProperties;
   const tags = allTags(shot);
   const recording = isRecording(shot);
+  const tabIndex = tabStop ? 0 : -1;
   const meta = recording ? [recordingLabel(shot), formatTime(shot.capturedAt)] : [shot.app, formatTime(shot.capturedAt)];
   return (
     <li
       className={`tile${selected ? " is-selected" : ""}${recording ? " is-recording" : ""}${menuOpen ? " is-menu-open" : ""}${aiMark === "working" ? " is-analysing" : ""}`}
       style={style}
+      onFocus={() => onFocus(shot.id)}
       onContextMenu={(event) => {
         event.preventDefault();
         const main = event.currentTarget.querySelector<HTMLElement>(".tile-main") ?? event.currentTarget;
@@ -642,6 +651,7 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       <button
         type="button"
         className="tile-main"
+        tabIndex={tabIndex}
         data-shot-id={shot.id}
         aria-pressed={selected}
         aria-haspopup="menu"
@@ -679,6 +689,7 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       </button>
       <button
         type="button"
+        tabIndex={tabIndex}
         className={`tile-star${shot.keep ? " is-on" : ""}`}
         aria-label={`Keep ${shot.fileName} forever`}
         aria-pressed={shot.keep === true}
@@ -689,36 +700,37 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       </button>
       {recording ? (
         <span className="tile-actions">
-          <button type="button" className="tile-action" aria-label={`Play ${shot.fileName}`} title="Play" onClick={() => onAction(shot, "play")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Play ${shot.fileName}`} title="Play" onClick={() => onAction(shot, "play")}>
             <PlayIcon />
           </button>
           {shot.kind === "video" && (
-            <button type="button" className="tile-action" aria-label={`Edit ${shot.fileName}`} title="Open in the recording editor" onClick={() => onOpen(shot.id)}>
+            <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Edit ${shot.fileName}`} title="Open in the recording editor" onClick={() => onOpen(shot.id)}>
               <EditIcon />
             </button>
           )}
-          <button type="button" className="tile-action" aria-label={`Show ${shot.fileName} in its folder`} title="Show in folder" onClick={() => onAction(shot, "reveal")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Show ${shot.fileName} in its folder`} title="Show in folder" onClick={() => onAction(shot, "reveal")}>
             <FolderIcon />
           </button>
         </span>
       ) : (
         <span className="tile-actions">
-          <button type="button" className="tile-action" aria-label={`Copy ${shot.fileName}`} title="Copy to the clipboard" onClick={() => onAction(shot, "copy")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Copy ${shot.fileName}`} title="Copy to the clipboard" onClick={() => onAction(shot, "copy")}>
             <CopyIcon />
           </button>
           <button
             type="button"
             className="tile-action"
+            tabIndex={tabIndex}
             aria-label={`Copy the text in ${shot.fileName}`}
             title="Copy the text in this image"
             onClick={() => onAction(shot, "text")}
           >
             <TextIcon />
           </button>
-          <button type="button" className="tile-action" aria-label={`Edit ${shot.fileName}`} title="Open in editor" onClick={() => onOpen(shot.id)}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Edit ${shot.fileName}`} title="Open in editor" onClick={() => onOpen(shot.id)}>
             <EditIcon />
           </button>
-          <button type="button" className="tile-action" aria-label={`Pin ${shot.fileName}`} title="Pin to screen" onClick={() => onAction(shot, "pin")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Pin ${shot.fileName}`} title="Pin to screen" onClick={() => onAction(shot, "pin")}>
             <PinIcon />
           </button>
         </span>
@@ -744,12 +756,16 @@ function stepKeyDelta(event: KeyboardEvent<HTMLElement>): -1 | 1 | null {
 interface DetailsProps {
   shot: Shot;
   aiOff: boolean;
+  noteDrafts: NoteDrafts;
+  onSaveNote: (id: number) => void;
   onUpdated: (shot: Shot) => void;
   onDeleted: (id: number) => void;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
   onClose: () => void;
   onStep: (delta: -1 | 1) => void;
+  menuOpen: boolean;
+  onMenu: (shot: Shot, x: number, y: number, from: HTMLElement) => void;
   canStep: { back: boolean; forward: boolean };
   focusOnOpenRef: RefObject<boolean>;
   width: number;
@@ -773,15 +789,17 @@ function useShotText(shot: Shot): ShotText | null {
   return loaded && loaded.shot.id === shot.id ? loaded.text : null;
 }
 
-function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onClose, onStep, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
+function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted, onError, onNotice, onClose, onStep, menuOpen, onMenu, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
   const pane = useRef<HTMLElement>(null);
+  const pressClosesMenu = useRef(false);
   useEffect(() => {
     if (!focusOnOpenRef.current) return;
     focusOnOpenRef.current = false;
     pane.current?.focus({ preventScroll: true });
   }, [focusOnOpenRef]);
   const [tags, setTags] = useState(shot.tags);
-  const [notes, setNotes] = useState(shot.notes);
+  const notes = useSyncExternalStore(noteDrafts.subscribe, () => noteDrafts.get(shot.id)) ?? shot.notes;
+  useEffect(() => () => onSaveNote(shot.id), [onSaveNote, shot.id]);
   const [tagSaves, setTagSaves] = useState(0);
   const [shownTags, setShownTags] = useState(shot.tags);
   if (shownTags !== shot.tags) {
@@ -815,15 +833,6 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
         .catch((err: unknown) => onError(errorMessage(err)))
         .finally(() => setTagSaves((count) => count - 1)),
     );
-  }
-
-  async function saveNotes() {
-    if (notes === shot.notes) return;
-    try {
-      onUpdated(await setShotNotes(shot.id, notes));
-    } catch (err) {
-      onError(errorMessage(err));
-    }
   }
 
   async function act(action: (id: number) => Promise<void>, done?: string) {
@@ -914,6 +923,26 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
           onClick={() => void toggleKeep()}
         >
           <StarIcon filled={shot.keep === true} size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="More actions"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="More actions"
+          onPointerDown={() => {
+            pressClosesMenu.current = menuOpen;
+          }}
+          onClick={(event) => {
+            const closes = pressClosesMenu.current;
+            pressClosesMenu.current = false;
+            if (closes) return;
+            const box = event.currentTarget.getBoundingClientRect();
+            onMenu(shot, box.left, box.bottom + 4, event.currentTarget);
+          }}
+        >
+          <MoreIcon size={15} />
         </button>
         <button type="button" className="icon-button" aria-label="Previous capture" disabled={!canStep.back} onClick={() => onStep(-1)}>
           <ChevronUpIcon size={15} />
@@ -1109,11 +1138,8 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
               rows={3}
               value={notes}
               placeholder="Add a note…"
-              onChange={(event) => setNotes(event.target.value)}
-              onBlur={() => void saveNotes()}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") void saveNotes();
-              }}
+              onChange={(event) => noteDrafts.write(shot.id, event.target.value)}
+              onBlur={() => onSaveNote(shot.id)}
             />
           </div>
 
@@ -1275,6 +1301,7 @@ function LibraryWindow({
   const [selection, setSelection] = useState<number[]>([]);
   const anchor = useRef<number | null>(null);
   const [menu, setMenu] = useState<{ id: number; x: number; y: number } | null>(null);
+  const [focusedId, setFocusedId] = useState<number | null>(null);
   const menuFrom = useRef<HTMLElement | null>(null);
   const [canOpenWith, setCanOpenWith] = useState(false);
   const [reloads, setReloads] = useState(0);
@@ -1584,12 +1611,33 @@ function LibraryWindow({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function updated(shot: Shot) {
-    setError(null);
-    setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
-    setOptionReloads((count) => count + 1);
-    onShotChanged?.();
-  }
+  const updated = useCallback(
+    (shot: Shot) => {
+      setError(null);
+      setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
+      setOptionReloads((count) => count + 1);
+      onShotChanged?.();
+    },
+    [onShotChanged],
+  );
+
+  const [noteDrafts] = useState(() => new NoteDrafts());
+  const noteSaved = useCallback((shot: Shot) => flushSync(() => updated(shot)), [updated]);
+  const saveNote = useCallback(
+    (id: number) => void noteDrafts.save(id, noteSaved).catch((err: unknown) => setError(errorMessage(err))),
+    [noteDrafts, noteSaved],
+  );
+  useEffect(() => {
+    let warnedFor = "";
+    return beforeClose(async () => {
+      await Promise.allSettled(noteDrafts.unsaved().map(([id]) => noteDrafts.save(id, noteSaved)));
+      const left = JSON.stringify(noteDrafts.unsaved());
+      if (left === "[]" || left === warnedFor) return true;
+      warnedFor = left;
+      setError("Could not save the note. Close again to discard it.");
+      return false;
+    });
+  }, [noteDrafts, noteSaved]);
 
   function dismissNotice() {
     setAiNotice(null);
@@ -1630,6 +1678,7 @@ function LibraryWindow({
 
   function deleted(id: number, trashed = false) {
     const gone = shots.find((shot) => shot.id === id);
+    noteDrafts.drop(id);
     setError(null);
     setShots((current) => current.filter((shot) => shot.id !== id));
     setTotal((count) => Math.max(0, count - 1));
@@ -1688,6 +1737,13 @@ function LibraryWindow({
     [select],
   );
   const openTile = useCallback((id: number) => open(pressed.current ?? id), [open]);
+  function finishDoubleClick(event: MouseEvent) {
+    if (event.detail < 2) pressed.current = null;
+    if (pressed.current === null || !(event.target as HTMLElement).closest(".details")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === "dblclick") open(pressed.current);
+  }
 
   const toggleKeep = useCallback((shot: Shot) => {
     setShotKeep(shot.id, !shot.keep).then(
@@ -1737,6 +1793,7 @@ function LibraryWindow({
   function removedMany(gone: Shot[], trashed: boolean) {
     if (gone.length === 0) return;
     const ids = new Set(gone.map((item) => item.id));
+    ids.forEach((id) => noteDrafts.drop(id));
     setShots((current) => current.filter((item) => !ids.has(item.id)));
     setTotal((count) => Math.max(0, count - gone.length));
     setSelection((current) => current.filter((item) => !ids.has(item)));
@@ -1917,6 +1974,7 @@ function LibraryWindow({
     const next = shots[selectedIndex + delta];
     if (!next) return;
     focusDetails.current = true;
+    setFocusedId(next.id);
     selectOnly(next.id);
     scroller.current
       ?.querySelector<HTMLElement>(`[data-shot-id="${next.id}"]`)
@@ -1924,6 +1982,7 @@ function LibraryWindow({
   }
   const sidebarPicksOne = [appFilter, tagFilter, kindFilter].filter(Boolean).length === 1;
   let tileIndex = 0;
+  const tabStopId = shots.some((shot) => shot.id === focusedId) ? focusedId : (selected ?? shots[0])?.id;
 
   return (
     <main className="library" style={{ "--row-h": `${rowHeight}px` } as CSSProperties}>
@@ -1982,7 +2041,11 @@ function LibraryWindow({
         )}
       </header>
 
-      <div className="library-body">
+      <div
+        className="library-body"
+        onClickCapture={finishDoubleClick}
+        onDoubleClickCapture={finishDoubleClick}
+      >
         <div className="library-main">
         <section
           className="library-scroll"
@@ -2011,6 +2074,8 @@ function LibraryWindow({
                       hit={hits[shot.id]}
                       selected={selectedIds.has(shot.id)}
                       index={tileIndex++}
+                      tabStop={shot.id === tabStopId}
+                      onFocus={setFocusedId}
                       onSelect={pressTile}
                       onOpen={open}
                       onDoubleOpen={openTile}
@@ -2054,6 +2119,8 @@ function LibraryWindow({
             key={selected.id}
             shot={selected}
             aiOff={ai?.state === "off"}
+            noteDrafts={noteDrafts}
+            onSaveNote={saveNote}
             onUpdated={updated}
             onDeleted={deleted}
             onError={setError}
@@ -2061,6 +2128,8 @@ function LibraryWindow({
             onClose={() => selectOnly(null)}
             canStep={{ back: selectedIndex > 0, forward: selectedIndex < shots.length - 1 }}
             onStep={step}
+            menuOpen={menu?.id === selected.id}
+            onMenu={openMenu}
             focusOnOpenRef={focusDetails}
             width={detailsWidth}
             onWidth={setDetailsWidth}

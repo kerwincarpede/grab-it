@@ -22,11 +22,10 @@ const MAY_BE_EMPTY: ReadonlySet<keyof Hotkeys> = new Set(["scroll", "record", "r
 
 interface HotkeysSectionProps {
   saved: Hotkeys;
-  disabled: boolean;
   onSave: (hotkeys: Hotkeys) => Promise<HotkeysUpdate | null>;
 }
 
-function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
+function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
   const [draft, setDraft] = useState<Hotkeys | null>(null);
   const [busy, setBusy] = useState(false);
   const [saves, setSaves] = useState(0);
@@ -98,9 +97,8 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
 
   function record(field: keyof Hotkeys) {
     return (event: KeyboardEvent<HTMLInputElement>) => {
-      const plainTab =
-        event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey;
-      if (plainTab) return;
+      const movesFocus = event.key === "Tab" && !event.ctrlKey && !event.metaKey;
+      if (movesFocus) return;
       if (event.code === "PrintScreen") printScreenDown.current = field;
       apply(field, event);
     };
@@ -161,7 +159,6 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
                 type="button"
                 className="pill"
                 aria-label={`Clear the ${label} hotkey`}
-                disabled={disabled}
                 onClick={() => change(key, "")}
               >
                 Clear
@@ -182,7 +179,6 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
                 setRefused(null);
                 resume(event);
               }}
-              disabled={disabled}
               aria-describedby="hotkeys-hint"
             />
           </div>
@@ -202,7 +198,7 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
             <button type="button" className="pill" onClick={() => { setDraft(null); setRefused(null); }} disabled={busy || !changed}>
               Revert
             </button>
-            <button type="button" className="pill is-primary" onClick={save} disabled={disabled || busy || (!changed && problems.length === 0)}>
+            <button type="button" className="pill is-primary" onClick={save} disabled={busy || (!changed && problems.length === 0)}>
               Save hotkeys
             </button>
           </span>

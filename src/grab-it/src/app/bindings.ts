@@ -156,6 +156,7 @@ export const commands = {
 	libraryStorage: (candidate: Retention_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<LibraryStorage_Serialize>("library_storage", { candidate }, options),
 	libraryCleanUp: (removal: Removal, confirmed: KindUsage, retention: Retention_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<Cleaned>("library_clean_up", { removal, confirmed, retention }, options),
 	libraryStopCleanUp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("library_stop_clean_up", undefined, options),
+	libraryNoteTyping: (id: number, typing: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("library_note_typing", { id, typing }, options),
 	librarySearch: (query: SearchQuery_Deserialize, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<SearchPage_Serialize>("library_search", { query, offset, limit }, options),
 	libraryFilterOptions: (options?: InvokeOptions) => __TAURI_INVOKE<FilterOptions>("library_filter_options", undefined, options),
 	ocrStatus: (options?: InvokeOptions) => __TAURI_INVOKE<OcrStatus>("ocr_status", undefined, options),
@@ -1523,6 +1524,7 @@ export type MockCommandHandlers = {
     libraryStorage: (args: { candidate: Retention_Deserialize | null }) => LibraryStorage_Serialize | Promise<LibraryStorage_Serialize>,
     libraryCleanUp: (args: { removal: Removal; confirmed: KindUsage; retention: Retention_Deserialize | null }) => Cleaned | Promise<Cleaned>,
     libraryStopCleanUp: () => void | Promise<void>,
+    libraryNoteTyping: (args: { id: number; typing: boolean }) => void | Promise<void>,
     librarySearch: (args: { query: SearchQuery_Deserialize; offset: number; limit: number }) => SearchPage_Serialize | Promise<SearchPage_Serialize>,
     libraryFilterOptions: () => FilterOptions | Promise<FilterOptions>,
     ocrStatus: () => OcrStatus | Promise<OcrStatus>,
@@ -1730,6 +1732,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "library_storage": return mockCommandHandler(mockHandlers.libraryStorage, "library_storage", args);
             case "library_clean_up": return mockCommandHandler(mockHandlers.libraryCleanUp, "library_clean_up", args);
             case "library_stop_clean_up": return mockCommandHandler(mockHandlers.libraryStopCleanUp, "library_stop_clean_up", args);
+            case "library_note_typing": return mockCommandHandler(mockHandlers.libraryNoteTyping, "library_note_typing", args);
             case "library_search": return mockCommandHandler(mockHandlers.librarySearch, "library_search", args);
             case "library_filter_options": return mockCommandHandler(mockHandlers.libraryFilterOptions, "library_filter_options", args);
             case "ocr_status": return mockCommandHandler(mockHandlers.ocrStatus, "ocr_status", args);
