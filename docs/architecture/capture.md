@@ -309,6 +309,7 @@ All writes go through `file_clipboard.rs`, so that each plays the sound once.
 Apps cannot read the screen or watch the mouse there, so the desktop's portals do the work.
 
 - The Screenshot portal takes the picture. It opens the desktop's own picker for region, window and monitor captures, but not for the whole screen. Capture & record… opens the picker too. The portal's temporary file is deleted once it has been read.
+- GNOME must allow whole-screen captures once, and shows its question only to the app in front. A hotkey or the tray has no window, so the request is refused (`Other`). `ask_to_capture` then opens a small window, asks again, closes it and takes the picture anew, because the first one shows that window. It asks once per run. After that, or after **Deny**, the error says where GNOME keeps the permission. Other desktops ask without a window, so there a refusal only gets a message.
 - The picker does not report a region, an app, a scale or the pointer. Repeat last region is unavailable, and `meta.json` lacks those fields.
 - Recording, scrolling capture and step capture are refused with a message.
 - Shortcuts go through the GlobalShortcuts portal; see [settings.md](settings.md#hotkeys).

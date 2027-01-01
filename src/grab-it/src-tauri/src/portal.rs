@@ -1,4 +1,10 @@
-use std::{fs, os::fd::AsFd, path::Path};
+use std::{
+    fs,
+    os::fd::AsFd,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use ashpd::desktop::{
     global_shortcuts::{GlobalShortcuts, NewShortcut, Shortcut},
@@ -6,31 +12,51 @@ use ashpd::desktop::{
     screenshot::Screenshot,
 };
 use futures_util::StreamExt;
+use gtk::{glib, prelude::*};
 use image::RgbaImage;
 
 use crate::{
     actions::Action,
     capture::CaptureMode,
     hotkeys::{HotkeyAction, Hotkeys},
+    rt::AppHandle,
 };
+
+const ASKING: &str =
+    "Grab-it needs your permission to capture the screen.\nYour desktop asks for it once.";
+const REFUSED: &str = "Your desktop did not let Grab-it capture the screen. If it asked for permission before, allow it in the desktop's settings, under the permissions of Grab-it.";
+const REFUSED_BY_GNOME: &str = "GNOME does not let Grab-it capture the screen. Turn on Screenshots in GNOME's Settings, under Apps → Grab-it, then capture again.";
+const ASK_MARGIN: i32 = 32;
+const FOCUS_PATIENCE: Duration = Duration::from_secs(2);
+const WINDOW_FADE: Duration = Duration::from_millis(500);
 
 pub fn is_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
 }
 
-pub async fn screenshot(mode: CaptureMode) -> Result<Option<RgbaImage>, String> {
+pub async fn screenshot(app: &AppHandle, mode: CaptureMode) -> Result<Option<RgbaImage>, String> {
     let interactive = !matches!(mode, CaptureMode::Screen);
-    let response = Screenshot::request()
+    let taken = match request_screenshot(interactive).await {
+        Err(err) if !interactive && is_refused(&err) => ask_to_capture(app).await?,
+        taken => taken,
+    };
+    match taken {
+        Ok(response) => read_screenshot(&response).map(Some),
+        Err(err) if is_cancelled(&err) => Ok(None),
+        Err(err) => Err(format!("the screenshot portal failed: {err}")),
+    }
+}
+
+async fn request_screenshot(interactive: bool) -> ashpd::Result<Screenshot> {
+    Screenshot::request()
         .interactive(interactive)
         .modal(true)
         .send()
         .await
-        .and_then(|request| request.response());
-    let response = match response {
-        Ok(response) => response,
-        Err(err) if is_cancelled(&err) => return Ok(None),
-        Err(err) => return Err(format!("the screenshot portal failed: {err}")),
-    };
+        .and_then(|request| request.response())
+}
+
+fn read_screenshot(response: &Screenshot) -> Result<RgbaImage, String> {
     let path = response
         .uri()
         .to_file_path()
@@ -38,13 +64,107 @@ pub async fn screenshot(mode: CaptureMode) -> Result<Option<RgbaImage>, String> 
     let image = image::open(&path)
         .map_err(|err| format!("could not read the portal's screenshot: {err}"))?
         .to_rgba8();
-    if let Err(err) = fs::remove_file(&path) {
+    remove_portal_copy(&path);
+    Ok(image)
+}
+
+fn remove_portal_copy(path: &Path) {
+    if let Err(err) = fs::remove_file(path) {
         eprintln!(
             "Grab-it: could not remove the portal's copy {}: {err}",
             path.display()
         );
     }
-    Ok(Some(image))
+}
+
+async fn ask_to_capture(app: &AppHandle) -> Result<ashpd::Result<Screenshot>, String> {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !is_gnome(&desktop) {
+        return Err(REFUSED.to_owned());
+    }
+    if ASKED.swap(true, Ordering::Relaxed) {
+        return Err(REFUSED_BY_GNOME.to_owned());
+    }
+    let window = AskWindow::open(app).await?;
+    let asked = request_screenshot(false).await;
+    let was_in_front = window.was_in_front;
+    window.close().await;
+    match asked {
+        Ok(with_window) => {
+            if let Ok(path) = with_window.uri().to_file_path() {
+                remove_portal_copy(&path);
+            }
+            Ok(request_screenshot(false).await)
+        }
+        Err(err) if is_refused(&err) || is_cancelled(&err) => {
+            ASKED.store(was_in_front, Ordering::Relaxed);
+            Err(REFUSED_BY_GNOME.to_owned())
+        }
+        Err(err) => Ok(Err(err)),
+    }
+}
+
+fn is_gnome(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("GNOME"))
+}
+
+struct AskWindow {
+    app: AppHandle,
+    window: glib::SendWeakRef<gtk::Window>,
+    was_in_front: bool,
+}
+
+impl AskWindow {
+    async fn open(app: &AppHandle) -> Result<Self, String> {
+        let fail = || "could not open a window to ask for permission".to_owned();
+        let (opened, mut windows) = tauri::async_runtime::channel(1);
+        let (answered, mut in_front) = tauri::async_runtime::channel(1);
+        app.run_on_main_thread(move || {
+            let window = gtk::Window::new(gtk::WindowType::Toplevel);
+            window.set_title("Grab-it");
+            window.set_resizable(false);
+            window.set_position(gtk::WindowPosition::Center);
+            let text = gtk::Label::new(Some(ASKING));
+            text.set_margin(ASK_MARGIN);
+            window.add(&text);
+            let gave_up = answered.clone();
+            glib::timeout_add_local_once(FOCUS_PATIENCE, move || {
+                let _ = gave_up.try_send(false);
+            });
+            window.connect_is_active_notify(move |window| {
+                if window.is_active() {
+                    let _ = answered.try_send(true);
+                }
+            });
+            window.show_all();
+            window.present();
+            let _ = opened.try_send(glib::SendWeakRef::from(window.downgrade()));
+        })
+        .map_err(|_| fail())?;
+        Ok(Self {
+            app: app.clone(),
+            window: windows.recv().await.ok_or_else(fail)?,
+            was_in_front: in_front.recv().await.unwrap_or(false),
+        })
+    }
+
+    async fn close(self) {
+        let window = self.window;
+        let (gone, mut wait) = tauri::async_runtime::channel::<()>(1);
+        let closing = self.app.run_on_main_thread(move || {
+            if let Some(window) = window.upgrade() {
+                unsafe { window.destroy() };
+            }
+            glib::timeout_add_local_once(WINDOW_FADE, move || drop(gone));
+        });
+        if closing.is_ok() {
+            wait.recv().await;
+        }
+    }
 }
 
 pub async fn pick_colour() -> Result<Option<[u8; 3]>, String> {
@@ -74,6 +194,13 @@ pub async fn open_with(path: &Path) -> Result<(), String> {
         Err(err) if is_cancelled(&err) => Ok(()),
         Err(err) => Err(format!("could not ask which app to open it with: {err}")),
     }
+}
+
+fn is_refused(err: &ashpd::Error) -> bool {
+    matches!(
+        err,
+        ashpd::Error::Response(ashpd::desktop::ResponseError::Other)
+    )
 }
 
 fn is_cancelled(err: &ashpd::Error) -> bool {
@@ -276,6 +403,15 @@ mod tests {
                 format!("CTRL+{keysym}")
             );
         }
+    }
+
+    #[test]
+    fn gnome_is_known_by_any_of_the_desktops_names() {
+        assert!(is_gnome("GNOME"));
+        assert!(is_gnome("ubuntu:GNOME"));
+        assert!(!is_gnome("KDE"));
+        assert!(!is_gnome("GNOME-Flashback"));
+        assert!(!is_gnome(""));
     }
 
     #[test]
