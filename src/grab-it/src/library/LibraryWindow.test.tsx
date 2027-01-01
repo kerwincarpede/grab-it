@@ -999,6 +999,20 @@ describe("LibraryWindow", () => {
     await waitFor(() => expect(tile("Grab-it 4.png")).toHaveFocus());
   });
 
+  it("selects no page text with Ctrl A outside a field, only the text found in an image when that has the focus", async () => {
+    mockBackend([shot(1)]).ocr[1] = "Invoice 42";
+    render(<LibraryWindow />);
+    await openTile("Grab-it 1.png");
+    expect(fireEvent.keyDown(tile("Grab-it 1.png"), { key: "a", ctrlKey: true })).toBe(false);
+    expect(String(getSelection())).toBe("");
+    expect(fireEvent.keyDown(screen.getByLabelText("Notes"), { key: "a", ctrlKey: true })).toBe(true);
+
+    const found = await screen.findByLabelText("Text found in the image");
+    expect(fireEvent.keyDown(found, { key: "a", ctrlKey: true })).toBe(false);
+    expect(String(getSelection())).toBe(found.textContent);
+    getSelection()?.removeAllRanges();
+  });
+
   it("loads more captures a page at a time", async () => {
     const backend = mockBackend([shot(1), shot(2), shot(3)]);
     backend.pageSize = 2;

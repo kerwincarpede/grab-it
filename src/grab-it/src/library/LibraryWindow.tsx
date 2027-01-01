@@ -1618,6 +1618,10 @@ function LibraryWindow({
       if (shortcutKey(event) === "/" && !typing) {
         event.preventDefault();
         searchBox.current?.focus();
+      } else if (shortcutKey(event) === "a" && (event.ctrlKey || event.metaKey) && !event.altKey && !typing) {
+        event.preventDefault();
+        const readable = target?.closest(".details-text");
+        if (readable) getSelection()?.selectAllChildren(readable);
       } else if (event.key === "Escape" && !event.defaultPrevented) {
         setSelection([]);
       }
