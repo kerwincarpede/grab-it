@@ -87,6 +87,7 @@ function keyName(event: KeyPress, platform: Platform): string | null {
   const { code } = event;
   if (code in NAMED_CODES) return NAMED_CODES[code];
   if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  if (/^F(1[3-9]|2[0-4])$/.test(event.key)) return event.key;
   if (/^Numpad[0-9]$/.test(code)) return code;
   if (code.startsWith("Numpad")) return null;
   if (platform === "mac") return positionName(code);
@@ -106,7 +107,11 @@ export interface KeyPress {
 }
 
 export function isModifier({ key, code }: Pick<KeyPress, "key" | "code">): boolean {
-  return MODIFIER_KEYS.has(key) || /^(?:Control|Shift|Alt|Meta|OS)(?:Left|Right)$/.test(code);
+  return MODIFIER_KEYS.has(key) || isSuper({ key, code }) || /^(?:Control|Shift|Alt)(?:Left|Right)$/.test(code);
+}
+
+export function isSuper({ key, code }: Pick<KeyPress, "key" | "code">): boolean {
+  return key === "Super" || /^(?:Meta|OS)(?:Left|Right)$/.test(code);
 }
 
 export function acceleratorFromEvent(event: KeyPress, platform: Platform): string | null {

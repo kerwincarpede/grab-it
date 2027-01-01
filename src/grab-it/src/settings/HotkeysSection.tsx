@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import PrintScreenNotice from "../app/PrintScreenNotice";
-import { acceleratorFromEvent, currentPlatform, isMacPlatform, isModifier, worksEverywhere } from "./accelerator";
+import { acceleratorFromEvent, currentPlatform, isMacPlatform, isModifier, isSuper, worksEverywhere } from "./accelerator";
 import { hotkeyProblems, pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
 
 const FIELDS: { key: keyof Hotkeys; label: string }[] = [
@@ -36,6 +36,7 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
   const changed = FIELDS.some(({ key }) => current[key] !== saved[key]);
   const paused = useRef(false);
   const printScreenDown = useRef<keyof Hotkeys | null>(null);
+  const superDown = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -76,13 +77,19 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
       .catch(() => undefined);
   }
 
-  function clearPrintScreenDown() {
+  function forgetHeldKeys() {
     printScreenDown.current = null;
+    superDown.current = false;
   }
 
   function apply(field: keyof Hotkeys, event: KeyboardEvent<HTMLInputElement>) {
     event.preventDefault();
-    const accelerator = acceleratorFromEvent(event, currentPlatform());
+    const { key, code, keyCode, ctrlKey, altKey, shiftKey } = event;
+    const metaKey = event.metaKey || superDown.current;
+    const accelerator = acceleratorFromEvent(
+      { key, code, keyCode, ctrlKey, altKey, shiftKey, metaKey },
+      currentPlatform(),
+    );
     if (!accelerator) return isModifier(event) ? undefined : setRefused({ field, keys: null });
     const erases = accelerator === "Backspace" || accelerator === "Delete";
     if (erases && MAY_BE_EMPTY.has(field)) return change(field, "");
@@ -97,6 +104,7 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
 
   function record(field: keyof Hotkeys) {
     return (event: KeyboardEvent<HTMLInputElement>) => {
+      if (isSuper(event)) superDown.current = true;
       const movesFocus = event.key === "Tab" && !event.ctrlKey && !event.metaKey;
       if (movesFocus) return;
       if (event.code === "PrintScreen") printScreenDown.current = field;
@@ -104,8 +112,9 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
     };
   }
 
-  function recordPrintScreen(field: keyof Hotkeys) {
+  function letGo(field: keyof Hotkeys) {
     return (event: KeyboardEvent<HTMLInputElement>) => {
+      if (isSuper(event)) superDown.current = false;
       if (event.code !== "PrintScreen") return;
       const sawKeyDown = printScreenDown.current === field;
       printScreenDown.current = null;
@@ -172,10 +181,10 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
               placeholder="None"
               data-hotkey-field=""
               onKeyDown={record(key)}
-              onKeyUp={recordPrintScreen(key)}
+              onKeyUp={letGo(key)}
               onFocus={pause}
               onBlur={(event) => {
-                clearPrintScreenDown();
+                forgetHeldKeys();
                 setRefused(null);
                 resume(event);
               }}

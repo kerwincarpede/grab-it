@@ -700,11 +700,32 @@ describe("SettingsWindow hotkeys", () => {
     expect(screen.getByRole("button", { name: "Clear the Record hotkey" })).toBeInTheDocument();
   });
 
+  it("records Super, which WebKitGTK sends only as a key of its own", async () => {
+    await openPage("hotkeys");
+    const region = field("Region");
+    await user.click(region);
+    fireEvent.keyDown(region, { key: "Control", code: "ControlLeft", ctrlKey: true });
+    fireEvent.keyDown(region, { key: "Super", code: "OSLeft", ctrlKey: true });
+    expect(region).toHaveValue("PrintScreen");
+    fireEvent.keyDown(region, { key: "m", code: "KeyM", ctrlKey: true });
+    expect(region).toHaveValue("Ctrl+Super+M");
+    fireEvent.keyUp(region, { key: "Super", code: "OSLeft", ctrlKey: true });
+    fireEvent.keyDown(region, { key: "k", code: "KeyK", ctrlKey: true });
+    expect(region).toHaveValue("Ctrl+K");
+
+    fireEvent.keyDown(region, { key: "Super", code: "OSLeft" });
+    await user.click(field("Window"));
+    await user.click(region);
+    fireEvent.keyDown(region, { key: "m", code: "KeyM", ctrlKey: true });
+    expect(region).toHaveValue("Ctrl+M");
+  });
+
   it("says so when it cannot name the key", async () => {
     await openPage("hotkeys");
     const region = field("Region");
     await user.click(region);
     fireEvent.keyDown(region, { key: "Super", code: "MetaLeft" });
+    fireEvent.keyUp(region, { key: "Super", code: "MetaLeft" });
     expect(screen.getByRole("alert")).toBeEmptyDOMElement();
     fireEvent.keyDown(region, { key: "ö", code: "Semicolon", ctrlKey: true });
     expect(region).toHaveValue("PrintScreen");

@@ -161,7 +161,7 @@ Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an
 
 On Windows and Linux, a hotkey with a letter is the key that types that letter in your keyboard layout. On Linux it moves with the letter when you switch layouts, and keys such as `ö` can't be used.
 
-If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works.
+If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works. It also says when your keyboard, or macOS, has no such key, as for `F21` to `F24` on a Mac.
 
 The defaults for each system are in [Keyboard shortcuts](/grab-it/reference/keyboard-shortcuts/).
 
