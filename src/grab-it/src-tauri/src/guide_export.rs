@@ -7,6 +7,8 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+use crate::whole_file::{WholeFile, replace};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub description: String,
@@ -72,14 +74,22 @@ pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result
             let images = format!("{stem} images");
             let dir = path.parent().unwrap_or(Path::new(".")).join(&images);
             fs::create_dir_all(&dir).map_err(fail)?;
-            for (index, picture) in pictures(steps) {
-                fs::write(dir.join(image_name(index)), &picture.png).map_err(fail)?;
-            }
-            fs::write(path, markdown(title, steps, &images)).map_err(fail)
+            let mut written = pictures(steps)
+                .map(|(index, picture)| {
+                    WholeFile::write(&dir.join(image_name(index)), &picture.png)
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(fail)?;
+            let text = markdown(title, steps, &images);
+            written.push(WholeFile::write(path, text.as_bytes()).map_err(fail)?);
+            written
+                .into_iter()
+                .try_for_each(WholeFile::put_in_place)
+                .map_err(fail)
         }
-        Format::Html => fs::write(path, html(title, steps)).map_err(fail),
-        Format::Docx => fs::write(path, docx(title, steps)?).map_err(fail),
-        Format::Pptx => fs::write(path, pptx(title, steps)?).map_err(fail),
+        Format::Html => replace(path, html(title, steps).as_bytes()).map_err(fail),
+        Format::Docx => replace(path, &docx(title, steps)?).map_err(fail),
+        Format::Pptx => replace(path, &pptx(title, steps)?).map_err(fail),
     }
 }
 
@@ -580,6 +590,25 @@ mod tests {
             assert!(images.join(name).is_file(), "{name}");
         }
         assert!(fs::read_to_string(&path).unwrap().contains("step-03.png"));
+    }
+
+    #[test]
+    fn an_export_never_writes_into_the_file_it_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        for (format, name) in [
+            (Format::Markdown, "guide.md"),
+            (Format::Html, "guide.html"),
+            (Format::Docx, "guide.docx"),
+            (Format::Pptx, "guide.pptx"),
+        ] {
+            let path = dir.path().join(name);
+            let old = dir.path().join(format!("old {name}"));
+            fs::write(&path, b"old").unwrap();
+            fs::hard_link(&path, &old).unwrap();
+            write(format, &path, "My guide", &steps()).unwrap();
+            assert_ne!(fs::read(&path).unwrap(), b"old", "{name}");
+            assert_eq!(fs::read(&old).unwrap(), b"old", "{name}");
+        }
     }
 
     #[test]

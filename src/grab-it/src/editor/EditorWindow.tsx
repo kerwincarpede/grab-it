@@ -6,7 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chooseExportFile } from "../app/exportDialog";
 import "./editor.css";
-import { getEditorPreferences, MAX_BACKDROP_PRESETS, MAX_FAVORITE_COLORS, setBackdropPresets, setFavoriteColors } from "../settings/api";
+import { getEditorPreferences, getSettings, MAX_BACKDROP_PRESETS, MAX_FAVORITE_COLORS, onSettingsChanged, setBackdropPresets, setFavoriteColors } from "../settings/api";
 import { isMacPlatform } from "../settings/accelerator";
 import { shortcutLabel } from "../hub/keys";
 import Loupe from "../overlay/Loupe";
@@ -25,13 +25,14 @@ import {
   type Neighbour,
 } from "./api";
 import { settleFocus } from "../app/closing";
+import { shortcutDigit, shortcutKey } from "../app/shortcutKey";
 import BackdropPanel from "./BackdropPanel";
 import AiAnnotatePanel from "./AiAnnotatePanel";
 import { applySuggestions, pendingSuggestions, requestAnnotations, suggestedMessage, suggestionShapes, type PendingSuggestion } from "./aiAnnotate";
 import { SparkleIcon } from "../library/icons";
 import { openMain } from "../app/api";
 import { defaultTailOffset } from "./callout";
-import { aiStatus, copyShotText, hasShotText, onAiStatus, textCopied, watchShotText, type OcrLine, type ShotText } from "../library/api";
+import { copyShotText, hasShotText, textCopied, watchShotText, type OcrLine, type ShotText } from "../library/api";
 import { capturePixel, pixelColor } from "./eyedropper";
 import { blursFor, findDetails, findWord, privateReport, wordAt } from "./redact";
 import { imageEdges, NO_EDGES, orientEdges, type Edges } from "./edges";
@@ -252,6 +253,7 @@ import {
   type NodeTransform,
   type Placing,
 } from "./tools";
+import { middleOf, neighbourId, resizeShape, seenPart, shapeIn, stepCropSize } from "./keyDraw";
 import { useAnnotations } from "./useAnnotations";
 import { useEditorPreferences } from "./useEditorPreferences";
 import { useBackdropImage } from "./useBackdropImage";
@@ -291,6 +293,7 @@ import { fitView, handleGap, hitBandAt, panBy, wheelGesture, wheelZoom, zoomAt, 
 import ArrowStylePicker from "./ArrowStylePicker";
 import { arrowStyle, bendElbow, elbowMidpoint, isElbow, type ArrowStyle } from "./arrowStyles";
 
+const IS_MAC = isMacPlatform();
 const MESSAGE_MS = 4000;
 const WARNING_MS = 15000;
 const BLUR_MODES: { mode: BlurMode; label: string }[] = [
@@ -343,6 +346,14 @@ const LEFT_OUT = new Set<Shape["type"]>(["blur", "spotlight", "image"]);
 const HINT_MS = 12000;
 
 const TYPING_HINT = "Enter finishes, Shift+Enter adds a line";
+
+type CanvasKeys = "off" | "ready" | "on";
+
+const KEY_HINT = `Arrow keys move it, ${IS_MAC ? "⌥" : "Alt"} with arrow keys resizes it`;
+const MOUSE_ONLY = new Set<Tool>(["freehand", "cut"]);
+const KEY_DRAWN_SHARE = 1 / 3;
+const KEY_CROP_SHARE = 0.8;
+const toolLabel = (of: Tool | Shape["type"]) => TOOLS.find((entry) => entry.tool === of)?.label ?? "Image";
 
 interface EdgePress {
   id: string;
@@ -496,7 +507,6 @@ const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   ((target.tagName === "INPUT" && !isControl(target)) || target.tagName === "TEXTAREA" || target.isContentEditable);
 
-const IS_MAC = isMacPlatform();
 const STEP_MODIFIER = IS_MAC ? "⌥ " : "Alt+";
 const keys = (accelerator: string) => shortcutLabel(accelerator.replace("Mod", IS_MAC ? "Cmd" : "Ctrl"), IS_MAC);
 const REDO_KEYS = keys(IS_MAC ? "Shift+Mod+Z" : "Mod+Shift+Z");
@@ -680,6 +690,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const widthScroll = useRef(0);
   const gesture = useRef<WheelGesture | null>(null);
   const nudgeRun = useRef<number | null>(null);
+  const nudgedFrom = useRef<Annotations | null>(null);
+  const canvasKeys = useRef<CanvasKeys>("off");
   const setMove = useRef<SetMove | null>(null);
   const outlinesRef = useRef<Konva.Group>(null);
   const railRef = useRef<HTMLDivElement>(null);
@@ -734,21 +746,32 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     setDraggedBy(null);
     return { ids: move.ids, by };
   }, []);
+  const coverMoved = useCallback(
+    (from: Annotations, to: Annotations, picked = 0) => (image ? coverChanged(from, to, (rect) => imageTextHeight(image, rect), picked) : to),
+    [image],
+  );
   const endNudges = useCallback(() => {
     if (nudgeRun.current === null) return;
     window.clearTimeout(nudgeRun.current);
     nudgeRun.current = null;
+    const from = nudgedFrom.current ?? docRef.current;
+    nudgedFrom.current = null;
     const move = endSetMove();
-    if (move) commit(nudgeShapes(docRef.current, move.ids, move.by));
-    else settle();
-  }, [settle, commit, endSetMove]);
+    if (move) {
+      commit(coverMoved(docRef.current, nudgeShapes(docRef.current, move.ids, move.by)));
+      return;
+    }
+    const next = coverMoved(from, docRef.current);
+    if (next !== docRef.current) previewDoc(next);
+    settle();
+  }, [settle, commit, previewDoc, endSetMove, coverMoved]);
   useEffect(() => {
     finishEdits.current = () => flushSync(endNudges);
   }, [endNudges, finishEdits]);
   useEffect(() => {
     const finish = (event: Event) => {
       if (nudgeRun.current === null) return;
-      if (event instanceof KeyboardEvent && (event.key === "Shift" || (nudgeDelta(event.key, false) && !event.ctrlKey && !event.metaKey && !event.altKey))) return;
+      if (event instanceof KeyboardEvent && (event.key === "Shift" || (nudgeDelta(event.key, false) && !event.ctrlKey && !event.metaKey))) return;
       flushSync(endNudges);
       contentRef.current?.drawHit();
     };
@@ -758,6 +781,26 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     };
   }, [endNudges]);
   useEffect(() => endNudges, [picked, endNudges]);
+  const setCanvasKeys = useCallback((next: CanvasKeys) => {
+    canvasKeys.current = next;
+    container.current?.toggleAttribute("data-keys", next === "on");
+  }, []);
+  useEffect(() => {
+    const onTab = (event: KeyboardEvent) => {
+      if (event.key === "Tab") setCanvasKeys("on");
+    };
+    const onPress = () => setCanvasKeys("off");
+    window.addEventListener("keydown", onTab, true);
+    window.addEventListener("pointerdown", onPress, true);
+    return () => {
+      window.removeEventListener("keydown", onTab, true);
+      window.removeEventListener("pointerdown", onPress, true);
+    };
+  }, [setCanvasKeys]);
+  const typingOnCanvas = textDraft !== null;
+  useEffect(() => {
+    if (!typingOnCanvas && canvasKeys.current === "on" && document.activeElement === document.body) container.current?.focus({ preventScroll: true });
+  }, [typingOnCanvas]);
   const preview = useCallback(
     (next: Annotations) => {
       endNudges();
@@ -971,13 +1014,15 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   useEffect(() => {
     let live = true;
-    const show = (state: string) => {
-      if (live) setAiOff(state === "off");
+    const load = () => {
+      getSettings()
+        .then((settings) => {
+          if (live) setAiOff(!settings.ai?.enabled);
+        })
+        .catch(ignore);
     };
-    aiStatus()
-      .then((status) => show(status.state))
-      .catch(ignore);
-    const listening = onAiStatus((status) => show(status.state)).catch(() => null);
+    load();
+    const listening = onSettingsChanged(load).catch(() => null);
     return () => {
       live = false;
       listening.then((stop) => stop?.()).catch(ignore);
@@ -1158,6 +1203,24 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     followDrag(event.evt);
   };
 
+  const addDrawn = (drawn: Shape): boolean => {
+    const finished = finishShape(drawn);
+    if (!finished) return false;
+    let shape = finished;
+    if (finished.type === "highlighter") {
+      const band = image ? imageTextBand(image, finished.points, bandReach(finished.strokeWidth)) : null;
+      shape = band
+        ? fitToBand(finished, band, drawnSize("highlighter"))
+        : { ...finished, points: straightenPath(finished.points, finished.strokeWidth) };
+    }
+    if (finished.type === "blur" && image) {
+      shape = { ...finished, pixelSize: coverStrength(imageTextHeight(image, finished), finished.pixelSize, blurMode(finished)) };
+    }
+    commit(addShape(doc, shape));
+    setSelectedId(shape.id);
+    return true;
+  };
+
   const onMouseUp = () => {
     if (suppressedDrag.current) {
       suppressedDrag.current.node.draggable(suppressedDrag.current.draggable);
@@ -1200,23 +1263,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       keycapAt.current = null;
     }
     if (draft) {
-      const finished = finishShape(draft);
-      let shape = finished;
-      if (finished?.type === "highlighter") {
-        const band = image ? imageTextBand(image, finished.points, bandReach(finished.strokeWidth)) : null;
-        shape = band
-          ? fitToBand(finished, band, drawnSize("highlighter"))
-          : { ...finished, points: straightenPath(finished.points, finished.strokeWidth) };
-      }
-      if (finished?.type === "blur" && image) {
-        shape = { ...finished, pixelSize: coverStrength(imageTextHeight(image, finished), finished.pixelSize, blurMode(finished)) };
-      }
-      if (shape) {
-        commit(addShape(doc, shape));
-        setSelectedId(shape.id);
-      } else if (draft.type === "blur") {
-        void blurWord({ x: draft.x, y: draft.y });
-      }
+      if (!addDrawn(draft) && draft.type === "blur") void blurWord({ x: draft.x, y: draft.y });
       setDraft(null);
     }
     if (cropDrag && shownCanvas) {
@@ -1341,8 +1388,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const pickedStrength = drawStyle("blur").blurStrength ?? DEFAULT_PIXEL_SIZE;
   const covered = useCallback(
-    (next: Annotations) => (image ? coverChanged(doc, next, (rect) => imageTextHeight(image, rect), pickedStrength) : next),
-    [doc, image, pickedStrength],
+    (next: Annotations) => coverMoved(doc, next, pickedStrength),
+    [doc, coverMoved, pickedStrength],
   );
 
   const changeShape = useStable((id: string, transform: NodeTransform) => {
@@ -1649,6 +1696,19 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
   }, [addImage, setMessage]);
 
+  const previewNudge = useCallback(
+    (next: Annotations) => {
+      if (next === doc) return;
+      if (nudgeRun.current === null) {
+        settle();
+        nudgedFrom.current = doc;
+      } else window.clearTimeout(nudgeRun.current);
+      nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
+      previewDoc(next);
+    },
+    [doc, settle, endNudges, previewDoc],
+  );
+
   const nudgeSelected = useCallback(
     (by: Point) => {
       const move = toCaptureDelta(by, orientation);
@@ -1664,14 +1724,76 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         selectedId === POINTER_ID
           ? capturePointer && canvas && sprite && withPointer(doc, capturePointer, pointerInside(sprite, movePointer(capturePointer, move.x, move.y), capturePointer, canvas))
           : nudgeShapes(doc, pickedIds, move);
-      if (!next || next === doc) return;
-      if (nudgeRun.current === null) settle();
-      else window.clearTimeout(nudgeRun.current);
-      nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
-      previewDoc(next);
+      if (next) previewNudge(next);
     },
-    [pickedIds, selectedId, capturePointer, sprite, canvas, doc, settle, endNudges, moveSetBy, previewDoc, orientation],
+    [pickedIds, selectedId, capturePointer, sprite, canvas, doc, endNudges, moveSetBy, previewNudge, orientation],
   );
+
+  const pickNeighbour = (direction: 1 | -1) => {
+    const ids = [...doc.shapes.map((shape) => shape.id), ...(capturePointer?.shown ? [POINTER_ID] : [])];
+    const next = neighbourId(ids, selectedId, direction);
+    if (next === null) return;
+    setSelectedId(next);
+    const shape = doc.shapes.find((candidate) => candidate.id === next);
+    setMessage(`${shape ? toolLabel(shape.type) : "Pointer"}, ${ids.indexOf(next) + 1} of ${ids.length}`);
+  };
+
+  const drawWithKeys = () => {
+    if (!image || !imageSize || !frame || textDraft) return;
+    const seen = seenPart(frame.area, currentView, size);
+    const middle = { x: Math.round(seen.x + seen.width / 2), y: Math.round(seen.y + seen.height / 2) };
+    const at = toCapture(middle, imageSize, orientation);
+    if (tool === "crop") {
+      if (!doc.crop) {
+        const box = middleOf(seen, KEY_CROP_SHARE);
+        commit({ ...doc, crop: shownToCapture(cropRatio ? fitCropToRatio(box, cropRatio) : box) });
+      }
+      setMessage(KEY_HINT);
+    } else if (MOUSE_ONLY.has(tool)) {
+      setMessage(`${toolLabel(tool)} needs a mouse`);
+    } else if (tool === "text") {
+      setTextDraft({ at: middle, value: "" });
+    } else if (tool === "callout") {
+      const offset = defaultTailOffset(drawnSize("callout"));
+      setTextDraft({ at: middle, value: "", tail: toCapture({ x: middle.x + offset.x, y: middle.y + offset.y }, imageSize, orientation) });
+    } else if (tool === "stamp" && needsLabel(pickedStamp(style))) {
+      setTextDraft({ at: middle, value: "", keycap: at });
+    } else if (tool === "step" || tool === "stamp") {
+      const shape = beginShape(tool, at, drawStyle(tool));
+      if (shape) addDrawn(shape);
+    } else {
+      const shape = shapeIn(tool, middleOf(seen, KEY_DRAWN_SHARE), drawStyle(tool), imageSize, orientation);
+      if (shape && addDrawn(shape)) setMessage(KEY_HINT);
+    }
+  };
+
+  const takeCanvasKey = useStable((event: KeyboardEvent): boolean => {
+    if (canvasKeys.current === "off" || event.target !== container.current || event.defaultPrevented || eyedropper) return false;
+    if (event.key === "Enter" && !event.altKey && tool !== "pan") {
+      event.preventDefault();
+      if (event.repeat) return true;
+      if (hold.current) hold.current.used = true;
+      setCanvasKeys("on");
+      if (tool === "select") pickNeighbour(event.shiftKey ? -1 : 1);
+      else drawWithKeys();
+      return true;
+    }
+    const by = canvasKeys.current === "on" ? nudgeDelta(event.key, event.shiftKey) : null;
+    if (!by || !imageSize) return false;
+    if (tool === "crop" && shownCrop && shownCanvas) {
+      event.preventDefault();
+      const next = event.altKey
+        ? stepCropSize(shownCrop, by, shownCanvas, cropRatio)
+        : moveCrop(shownCrop, { x: shownCrop.x + by.x, y: shownCrop.y + by.y }, shownCanvas);
+      const moved = next.x !== shownCrop.x || next.y !== shownCrop.y || next.width !== shownCrop.width || next.height !== shownCrop.height;
+      if (moved) previewNudge({ ...doc, crop: shownToCapture(next) });
+      return true;
+    }
+    if (!event.altKey || pickedIds.length === 0) return false;
+    event.preventDefault();
+    if (selected) previewNudge(replaceShape(doc, resizeShape(selected, by, imageSize, orientation)));
+    return true;
+  });
 
   const reorient = useCallback(
     (next: Orientation) => {
@@ -2014,6 +2136,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         void copyAndClose();
         return;
       }
+      if (!mod && takeCanvasKey(event)) return;
       const typing = isTyping(event.target);
       if (!event.defaultPrevented && !mod && !event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         const target = event.target;
@@ -2025,9 +2148,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         }
       }
       if (typing || (isControl(event.target) && !mod && !event.altKey && (nudgeDelta(event.key, false) || event.key === " " || event.key === "Enter"))) return;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event);
+      const digit = shortcutDigit(event);
       const nudge = mod || event.altKey ? null : nudgeDelta(event.key, event.shiftKey);
-      const swatch = mod || event.altKey ? null : colorForKey(event.key);
+      const swatch = mod || event.altKey || digit === null ? null : colorForKey(digit);
       if (mod && key === "z") {
         event.preventDefault();
         if (event.shiftKey) redoDoc();
@@ -2047,10 +2171,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       } else if (mod && !event.altKey && (key === "=" || key === "+" || key === "-")) {
         event.preventDefault();
         zoomBy(key === "-" ? 1 / ZOOM_STEP : ZOOM_STEP);
-      } else if (mod && !event.altKey && key === "0") {
+      } else if (mod && !event.altKey && digit === "0") {
         event.preventDefault();
         setView(null);
-      } else if (mod && !event.altKey && key === "1") {
+      } else if (mod && !event.altKey && digit === "1") {
         event.preventDefault();
         zoomToActual();
       } else if (mod && key === "d") {
@@ -2085,8 +2209,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       } else if (event.key === " ") {
         event.preventDefault();
         setSpaceHeld(true);
-      } else if (!mod && !event.altKey && (event.key === "[" || event.key === "]")) {
-        stepWidth(event.key === "[" ? -1 : 1);
+      } else if (!mod && !event.altKey && (key === "[" || key === "]")) {
+        stepWidth(key === "[" ? -1 : 1);
       } else if (swatch) {
         changeStyle({ color: swatch });
       } else if (!mod && !event.altKey && key === "i") {
@@ -2096,6 +2220,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         if (!match || event.repeat) return;
         hold.current = { key, previous: tool, downAt: Date.now(), used: false };
         pickTool(match.tool);
+        const focused = document.activeElement;
+        if (focused === document.body || focused === container.current || railRef.current?.contains(focused)) {
+          if (canvasKeys.current === "off") setCanvasKeys("ready");
+          container.current?.focus({ preventScroll: true });
+        }
       }
     };
     const endHold = () => {
@@ -2106,7 +2235,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === " ") setSpaceHeld(false);
       if (event.key === "Shift") setShiftHeld(false);
-      if (hold.current?.key === event.key.toLowerCase()) endHold();
+      if (hold.current?.key === shortcutKey(event)) endHold();
     };
     const onBlur = () => {
       endHold();
@@ -2121,7 +2250,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [undoDoc, redoDoc, copy, copyAndClose, stepCapture, removeSelected, duplicateSelected, nudgeSelected, reorderSelected, pasteImage, pickedIds, selectAll, exportAs, zoomBy, zoomToActual, setSelectedId, changeStyle, stepWidth, pickTool, restoreTool, tool, image, rotateBy, eyedropper, stopEyedropper, toggleEyedropper]);
+  }, [undoDoc, redoDoc, copy, copyAndClose, stepCapture, removeSelected, duplicateSelected, nudgeSelected, reorderSelected, pasteImage, pickedIds, selectAll, exportAs, zoomBy, zoomToActual, setSelectedId, changeStyle, stepWidth, pickTool, restoreTool, tool, image, rotateBy, eyedropper, stopEyedropper, toggleEyedropper, takeCanvasKey, setCanvasKeys]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -2807,6 +2936,9 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         <div
           ref={container}
           className={`editor-canvas tool-${panning ? "pan" : tool}${eyedropper && !panning ? " picking" : ""}`}
+          role="application"
+          aria-label="Canvas"
+          tabIndex={0}
           onContextMenu={onContextMenu}
           onMouseLeave={() => setDropperAt(null)}
         >

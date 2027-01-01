@@ -29,7 +29,7 @@ Switch with a blur selected to change it, or before you draw to change the next 
 
 **Strength**, beside the style, sets the size of the blocks or the softness, from 8 to 192. It changes only the look: everything is hidden at any strength. `[` and `]`, or `Alt/⌥ + scroll`, change it too.
 
-A new blur over large text gets a higher strength than you picked, to suit the size of the text. So does one you stretch over larger text or switch to another style. You can then make it weaker or stronger yourself. **Solid** covers everything, so it has no strength. Blur has no colour.
+A new blur over large text gets a higher strength than you picked, to suit the size of the text. So does one you move or stretch over larger text or switch to another style. You can then make it weaker or stronger yourself. **Solid** covers everything, so it has no strength. Blur has no colour.
 
 ## Blur private details
 

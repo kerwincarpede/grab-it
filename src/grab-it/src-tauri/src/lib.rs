@@ -84,6 +84,7 @@ mod unspaced;
 mod update;
 mod waveform;
 mod webcam;
+mod whole_file;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11_damage;

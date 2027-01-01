@@ -1236,6 +1236,32 @@ fn set_recording_saves_the_recording_settings() {
 }
 
 #[test]
+fn turning_ai_on_or_off_tells_the_other_windows() {
+    use tauri::Listener;
+
+    let h = Harness::new();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = told.clone();
+    h.app
+        .listen_any(crate::commands::SETTINGS_CHANGED_EVENT, move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    let save = |enabled: bool, model: &str| {
+        let ai = json!({ "enabled": enabled, "automaticDescriptions": false, "provider": "claudeCode", "claudeModel": model });
+        h.ok(
+            "set_preferences",
+            json!({ "preferences": { "afterCapture": "nothing", "copyToClipboard": false, "ai": ai } }),
+        );
+    };
+    save(true, "haiku");
+    save(true, "sonnet");
+    save(false, "sonnet");
+    wait_for("the other windows to be told", || {
+        told.load(std::sync::atomic::Ordering::SeqCst) == 2
+    });
+}
+
+#[test]
 fn a_saved_recording_setting_tells_the_other_windows() {
     use tauri::Listener;
 

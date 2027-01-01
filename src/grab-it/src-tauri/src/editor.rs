@@ -10,7 +10,7 @@ use serde_json::Value;
 use tauri::{Emitter, Manager, State, ipc::InvokeBody};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
-use image::RgbaImage;
+use image::{DynamicImage, ImageDecoder, RgbaImage, metadata::Orientation};
 
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::{
@@ -511,7 +511,7 @@ pub fn editor_export(
     let target = PathBuf::from(target);
     check_export_target(&capture, &target)?;
     let bytes = encode_export(raw_body(&request)?, &target)?;
-    fs::write(&target, bytes).map_err(|err| format!("could not export: {err}"))
+    crate::whole_file::replace(&target, &bytes).map_err(|err| format!("could not export: {err}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -684,16 +684,43 @@ pub fn capture_lines(
     png: &Path,
     read: impl FnOnce(&RgbaImage) -> Result<Vec<OcrLine>, String>,
 ) -> Result<Vec<OcrLine>, String> {
-    if let Some(lines) = library.and_then(|library| stored_lines(library, png)) {
+    if let Some(lines) = library.and_then(|library| stored_lines(library, png))
+        && !picture_decoder(png).is_ok_and(|(_, turn)| turn != Orientation::NoTransforms)
+    {
         return Ok(lines);
     }
-    read(&open_capture(png)?)
+    read(&open_as_shown(png)?.into_rgba8())
 }
 
-fn open_capture(png: &Path) -> Result<RgbaImage, String> {
-    Ok(crate::picture::open(png)
-        .map_err(|err| format!("could not open {}: {err}", png.display()))?
-        .into_rgba8())
+fn page_turns(format: image::ImageFormat) -> bool {
+    match format {
+        image::ImageFormat::Jpeg => true,
+        image::ImageFormat::Png => cfg!(not(target_os = "linux")),
+        _ => cfg!(target_os = "macos"),
+    }
+}
+
+fn picture_decoder(path: &Path) -> Result<(impl ImageDecoder, Orientation), String> {
+    let fail = |err: &dyn std::fmt::Display| format!("could not open {}: {err}", path.display());
+    let mut reader = image::ImageReader::open(path)
+        .and_then(|reader| reader.with_guessed_format())
+        .map_err(|err| fail(&err))?;
+    reader.limits(crate::picture::limits());
+    let turns = reader.format().is_some_and(page_turns);
+    let mut decoder = reader.into_decoder().map_err(|err| fail(&err))?;
+    let turn = (!turns)
+        .then_some(Orientation::NoTransforms)
+        .or_else(|| decoder.orientation().ok())
+        .unwrap_or(Orientation::NoTransforms);
+    Ok((decoder, turn))
+}
+
+pub(crate) fn open_as_shown(path: &Path) -> Result<DynamicImage, String> {
+    let (decoder, turn) = picture_decoder(path)?;
+    let mut image = crate::picture::from_decoder(decoder)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    image.apply_orientation(turn);
+    Ok(image)
 }
 
 #[tauri::command(async)]
@@ -718,7 +745,7 @@ pub fn editor_faces(
     state: State<'_, EditorState>,
 ) -> Result<Vec<Rect>, String> {
     let path = state.path_for(window.label())?;
-    let image = open_capture(&path)?;
+    let image = open_as_shown(&path)?.into_rgba8();
     crate::faces::detect_now(&app, &image).map_err(|err| err.to_string())
 }
 
@@ -779,6 +806,75 @@ mod tests {
         });
         assert_eq!(read, Ok(vec![word_line("fresh", 8)]));
         assert_eq!(seen, Some((64, 32)));
+    }
+
+    #[test]
+    fn a_picture_opened_as_shown_has_the_shared_memory_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.png");
+        for (width, height, refused) in [(5120, 30_000, false), (60_000, 60_000, true)] {
+            std::fs::write(&path, crate::picture::tests::png_claiming(width, height)).unwrap();
+            let err = open_as_shown(&path).expect_err("the file holds four pixels");
+            assert_eq!(err.contains("Memory limit exceeded"), refused, "{err}");
+        }
+    }
+
+    fn turned_photo(path: &Path) {
+        use image::ImageEncoder;
+        let mut photo = image::RgbImage::from_pixel(64, 32, image::Rgb([255, 255, 255]));
+        for (x, y) in (0..16).flat_map(|x| (0..16).map(move |y| (x, y))) {
+            photo.put_pixel(x, y, image::Rgb([0, 0, 0]));
+        }
+        let turned_right = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let file = fs::File::create(path).unwrap();
+        if path.extension().unwrap() == "png" {
+            let mut encoder = image::codecs::png::PngEncoder::new(file);
+            encoder.set_exif_metadata(turned_right.to_vec()).unwrap();
+            encoder
+                .write_image(&photo, 64, 32, image::ExtendedColorType::Rgb8)
+                .unwrap();
+        } else {
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new(file);
+            encoder.set_exif_metadata(turned_right.to_vec()).unwrap();
+            encoder
+                .write_image(&photo, 64, 32, image::ExtendedColorType::Rgb8)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_photo_is_read_the_way_up_that_the_page_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.jpg");
+        turned_photo(&photo);
+        capture_lines(None, &photo, |image| {
+            assert_eq!(image.dimensions(), (32, 64));
+            assert!(image.get_pixel(28, 4).0[0] < 60);
+            assert!(image.get_pixel(4, 4).0[0] > 200);
+            Ok(vec![])
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stored_boxes_of_a_picture_the_page_turns_are_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, png, id) = library_with_capture(dir.path());
+        library
+            .lock()
+            .set_ocr_lines(id, &[word_line("stored", 4)])
+            .unwrap();
+        turned_photo(&png);
+        let read = capture_lines(Some(&library), &png, |image| {
+            assert_eq!(image.dimensions(), (32, 64));
+            Ok(vec![word_line("fresh", 8)])
+        });
+        let expected = if cfg!(target_os = "linux") {
+            "stored"
+        } else {
+            "fresh"
+        };
+        assert_eq!(read.unwrap()[0].text, expected);
     }
 
     #[test]

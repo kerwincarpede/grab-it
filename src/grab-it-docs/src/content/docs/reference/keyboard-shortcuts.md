@@ -5,6 +5,8 @@ sidebar:
   order: 1
 ---
 
+On a keyboard without Latin letters, such as a Russian or Greek one, a shortcut inside a Grab-it window is the key in the same place as on a US keyboard.
+
 ## Hotkeys
 
 These work from any app, while Grab-it is running. It takes the pause and stop hotkeys only while you record, so other apps can use those keys the rest of the time.
@@ -113,6 +115,19 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | `⌘ ⌥ ⇧ ]` and `⌘ ⌥ ⇧ [` | Bring what's selected to the front, and send it to the back |
 | `⌘ V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel |
+
+**Without a mouse**
+
+Press a tool's key, or `Tab` until a line shows around the canvas. These keys work there; a click with the mouse ends it.
+
+| Key | What it does |
+| --- | --- |
+| `Enter` with a drawing tool | Draw its shape in the middle of what you see, selected |
+| `Enter` with Text or Callout | Open the text box |
+| `Enter` with Crop | Start a crop |
+| `Enter` and `Shift Enter` with Select | Select the next shape, or the one before |
+| Arrow keys | Move the selected shape, or the crop with Crop picked, 1 pixel; with `Shift`, 10 pixels |
+| `⌥` (`Alt`) and arrow keys | Resize it, 1 pixel; with `Shift`, 10 pixels |
 
 **The whole capture**
 

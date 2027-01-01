@@ -3,7 +3,9 @@ use std::{
     path::Path,
 };
 
-use image::{DynamicImage, ImageFormat, ImageReader, ImageResult, Limits, Rgb, RgbImage};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader, ImageResult, Limits, Rgb, RgbImage,
+};
 
 const MAX_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -26,6 +28,17 @@ pub fn from_png(bytes: &[u8]) -> ImageResult<DynamicImage> {
     ))
 }
 
+pub fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_MEMORY);
+    limits
+}
+
+pub fn from_decoder(decoder: impl ImageDecoder) -> ImageResult<DynamicImage> {
+    limits().reserve(decoder.total_bytes())?;
+    DynamicImage::from_decoder(decoder)
+}
+
 pub fn on_white(image: &DynamicImage) -> RgbImage {
     if !image.color().has_alpha() {
         return image.to_rgb8();
@@ -42,9 +55,7 @@ pub fn on_white(image: &DynamicImage) -> RgbImage {
 }
 
 fn decode<R: BufRead + Seek>(mut reader: ImageReader<R>) -> ImageResult<DynamicImage> {
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_MEMORY);
-    reader.limits(limits);
+    reader.limits(limits());
     reader.decode()
 }
 

@@ -56,6 +56,16 @@ Whatever tool you're using:
 
 Something you've just drawn stays selected, with handles, so you can adjust it straight away. With any drawing tool, a drag that starts on the selected shape moves it instead of drawing a new one. See [Select](/grab-it/image-editor/select/) for everything you can do with a selected shape.
 
+### Draw without a mouse
+
+1. Press a tool's key, such as `R`.
+2. Press `Enter`. The shape appears in the middle of what you see, selected. With Text or Callout, the text box opens instead.
+3. Move it with the arrow keys, and resize it with `Alt/⌥` and the arrow keys. Hold `Shift` for 10 pixels at a time.
+
+To change a shape you drew before, press `V`, then `Enter` until it is selected. `Shift + Enter` goes back. You can [crop](/grab-it/image-editor/crop/#without-a-mouse) this way too. Freehand and Cut out need a mouse.
+
+A line around the canvas shows that these keys work. A click with the mouse ends it, and `Tab`, or a tool's key and `Enter`, brings it back.
+
 ## Every key
 
 | Key | What it does |

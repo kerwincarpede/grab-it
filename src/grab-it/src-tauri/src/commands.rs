@@ -94,6 +94,9 @@ pub fn set_preferences(
         .set_preferences(preferences)
         .map_err(|err| err.to_string())?;
     crate::ai::settings_saved(&app, &before, &settings.preferences.ai);
+    if before.enabled != settings.preferences.ai.enabled {
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, ());
+    }
     Ok(settings)
 }
 

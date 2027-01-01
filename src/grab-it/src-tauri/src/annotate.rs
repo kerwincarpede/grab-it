@@ -547,8 +547,7 @@ pub fn editor_annotate(
         return Ok(AnnotateOutcome::NeedsProvider);
     }
     let path = state.path_for(window.label())?;
-    let image = crate::picture::open(&path)
-        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    let image = crate::editor::open_as_shown(&path)?;
     let library = app.try_state::<LibraryState>();
     let lines = capture_lines(library.as_deref(), &path, |image| {
         crate::ocr::read_now(&app, image).map_err(|err| err.to_string())
