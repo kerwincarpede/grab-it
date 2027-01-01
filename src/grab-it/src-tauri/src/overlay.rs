@@ -1003,6 +1003,21 @@ fn cover_monitor(window: &WebviewWindow, size: PhysicalSize<u32>, scale: f64) ->
     })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn is_overlay(label: &str) -> bool {
+    label.starts_with(LABEL_PREFIX)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn page_ended(app: &AppHandle, label: &str) {
+    if take_session(app, |s| s.frames.contains_key(label), |_| true).is_some() {
+        actions::report_failure(app, "The capture overlay stopped working. Try again.");
+    }
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.destroy();
+    }
+}
+
 fn forget(app: &AppHandle, label: &str) {
     app.state::<SpareState>()
         .lock()

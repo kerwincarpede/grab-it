@@ -425,9 +425,10 @@ pub fn permission_finish(app: AppHandle) {
     save_setup(&app, |setup| setup.resume = false);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn permission_restart(app: AppHandle) {
+    crate::closing::save_windows(&app);
     app.restart();
 }
 

@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_macros)]
+
 use std::{
     env,
     hint::black_box,

@@ -370,6 +370,15 @@ pub fn quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         crate::record::finish_before_quitting(&app, || ask_about_exports(&app));
+        if let Err(refused) = crate::closing::finish_windows(&app, crate::steps::Trigger::Click) {
+            crate::record::go_on_after_quitting(&app);
+            #[cfg(target_os = "macos")]
+            mac::stay_open();
+            if let Some(window) = app.get_webview_window(&refused) {
+                let _ = crate::windows::bring_to_front(&window);
+            }
+            return;
+        }
         #[cfg(target_os = "macos")]
         mac::leave(&app);
         #[cfg(not(target_os = "macos"))]
@@ -415,7 +424,7 @@ fn ask_about_exports(app: &AppHandle) {
             app.state::<RecordingEditorState>().cancel_all();
         } else {
             #[cfg(target_os = "macos")]
-            mac::stay_until_saved();
+            mac::stay_open();
         }
     });
 }
@@ -482,7 +491,7 @@ mod mac {
         });
     }
 
-    pub(super) fn stay_until_saved() {
+    pub(super) fn stay_open() {
         DispatchQueue::main().exec_async(|| reply(false));
     }
 
@@ -492,7 +501,11 @@ mod mac {
         _: *mut AnyObject,
     ) -> NSApplicationTerminateReply {
         match APP.get() {
-            Some(app) if crate::record::unfinished(app) => {
+            Some(app)
+                if crate::record::unfinished(app)
+                    || crate::closing::has_windows(app)
+                    || crate::steps::is_running() =>
+            {
                 let waiting = REPLY_OWED.swap(true, Ordering::SeqCst);
                 quit(app);
                 if waiting {

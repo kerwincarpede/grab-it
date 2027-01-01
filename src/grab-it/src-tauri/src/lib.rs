@@ -1,3 +1,6 @@
+#[macro_use]
+mod log;
+
 mod actions;
 mod agent;
 mod ai;
@@ -10,6 +13,7 @@ mod capture;
 mod clear_background;
 mod cli;
 mod clipboard_sound;
+mod closing;
 mod codes;
 mod commands;
 mod compositor;
@@ -84,6 +88,8 @@ mod unfinished;
 mod unspaced;
 mod update;
 mod waveform;
+#[cfg(target_os = "linux")]
+mod web_process;
 mod webcam;
 mod whole_file;
 mod windows;
@@ -270,6 +276,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder
         .plugin(recording_player::plays_files())
+        .plugin(web_process::outlived_by_windows())
         .register_uri_scheme_protocol(recording_player::PAGE_SCHEME, |ctx, request| {
             recording_player::serve_page(ctx.app_handle(), &request)
         });
@@ -392,6 +399,7 @@ fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
         .manage(transcribe::TranscribeState::default())
         .manage(update::UpdateState::default())
         .manage(hub::HubState::default())
+        .manage(closing::ClosingState::default())
 }
 
 fn invoke_handler() -> impl Fn(Invoke<Rt>) -> bool + Send + Sync + 'static {
@@ -475,6 +483,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             commands::set_update_channel,
             agent::agent_skill_status,
             agent::install_agent_skill,
+            closing::edits_saved,
             hub::hub_capture,
             hotkeys::effective_hotkeys,
             hotkeys::hotkey_problems,

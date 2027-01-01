@@ -268,6 +268,32 @@ fn fills(size: (f64, f64), area: Area) -> bool {
     size.0 >= area.width - 1.0 && size.1 >= area.room().1 - 1.0
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
+pub fn content_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let size = window
+        .inner_size()
+        .ok()?
+        .to_logical::<f64>(window.scale_factor().ok()?);
+    Some((size.width, size.height))
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+pub fn content_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+    use gtk::prelude::GtkWindowExt;
+
+    let (send, size) = std::sync::mpsc::channel();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if let Ok(window) = target.gtk_window() {
+                let _ = send.send(window.size());
+            }
+        })
+        .ok()?;
+    let (width, height) = size.recv_timeout(Duration::from_secs(1)).ok()?;
+    Some((f64::from(width), f64::from(height)))
+}
+
 fn settled_size(window: &WebviewWindow) -> Option<(f64, f64)> {
     let odd = window.is_maximized().unwrap_or(true)
         || window.is_minimized().unwrap_or(true)
@@ -275,11 +301,7 @@ fn settled_size(window: &WebviewWindow) -> Option<(f64, f64)> {
     if odd {
         return None;
     }
-    let size = window
-        .inner_size()
-        .ok()?
-        .to_logical::<f64>(window.scale_factor().ok()?);
-    let size = (size.width, size.height);
+    let size = content_size(window)?;
     let area = window
         .current_monitor()
         .ok()
@@ -560,6 +582,17 @@ pub fn show_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
         window,
         ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
     );
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        use gtk::prelude::GtkWindowExt;
+
+        let target = window.clone();
+        window.run_on_main_thread(move || {
+            if let Ok(window) = target.gtk_window() {
+                window.set_focus_on_map(false);
+            }
+        })?;
+    }
     #[cfg(not(all(target_os = "windows", not(test))))]
     window.show()
 }

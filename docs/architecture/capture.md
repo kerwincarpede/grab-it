@@ -25,6 +25,9 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `quick.rs`, `quick/`; `pin.rs`, `pin/` | The Quick Access card; pinned captures |
 | `tray.rs`, `hub.rs`, `hub/` | The tray icon and menu; the small window a tray click opens |
 | `panel.rs`, `windows.rs` | macOS windows that take keys without activating the app; opening the main, editor and guide windows |
+| `closing.rs`, `app/closing.ts` | Asking every window to save what is being typed, before Grab-it ends |
+| `web_process.rs` | Linux: what happens to a window whose page process ends |
+| `log.rs` | The `eprintln!` the whole crate uses |
 | `file_clipboard.rs`, `clipboard_sound.rs` | Every clipboard write, and the sound that confirms it |
 | `feedback.rs` | The prefilled issue form that Send feedback opens. Its `version` and `os` query keys must match the field ids in `.github/ISSUE_TEMPLATE/` |
 
@@ -43,6 +46,15 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 - An AppImage runs in its own mount, so `cli::caller_dir` reads the caller's folder from `OWD`. The plugin sends the working directory, so `enter_caller_dir` moves there until the app is built. It moves back because the bundled WebKit finds its helpers relative to the mount.
 - On macOS, opening the app again (`RunEvent::Reopen`) always shows the Grab-it window. macOS counts pins and editors as visible windows, so its `has_visible_windows` says nothing about ours.
 - Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
+- **The crate has its own `eprintln!`** (`log.rs`), which hides the standard one in every module. The standard one panics when nobody can read the output, as after the terminal that started Grab-it has closed, and a panic ends a release build. `clippy.toml` refuses the standard macros.
+- On Linux a window outlives its page's process, which the system may end when memory runs out. Nobody then answers the close request, so the window could not be closed. `web_process.rs` loads the page again, or closes the window if the page ends twice within 30 s. An overlay is closed instead, because its page is used only once, and a capture under way ends with a message. On macOS Tauri loads the page again by itself.
+
+### Saving before Grab-it ends
+
+- Exiting does not close windows, so a field being typed in never loses the focus that saves it. Quit, an update and a restart for a permission therefore call `closing::save_windows` first. It sends `save-edits` to the main window, the image and video editors and the guide. Each page leaves its field, runs whatever it registered with `beforeClose`, and answers through `edits_saved`. A window that should be asked only needs `beforeClose`; `main.tsx` answers for a page that has nothing registered.
+- The windows stay open, so that a failed update loses nothing. A window that gives no answer within 5 s is given up on.
+- A page whose save failed refuses, as it refuses its first close. Quit then stays open and brings that window forward, and the update fails with a message. Trying again goes ahead, like a second close.
+- `closing::finish_windows` also ends a step capture first and waits up to 10 s for its last clicks. Call neither on the main thread: the pages' answers arrive there.
 
 ## Starting a capture
 
@@ -68,7 +80,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - A capture started in the Library hides the Library, polls until everything has been quiet for a second, and brings it back with any new editor kept in front. This does not happen on Wayland, nor when the action only stops a recording.
 - `hub_size` makes the hub shorter where it would not fit the work area, and its list scrolls.
 - The Monitor submenu is listed again when the pointer reaches the icon, and on Linux, which has no such event, when GDK reports a change of monitors. Each entry is matched to the display it named (`monitor_named`), not to its index alone. The work runs on its own thread, because changing the menu waits for the main one.
-- Quit runs off the main thread and first lets a running recording finish.
+- Quit runs off the main thread. It first lets a running recording finish, and then [the windows save](#saving-before-grab-it-ends).
 
 ## Reading the screen
 
@@ -272,6 +284,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 - **Show last capture** shows the capture remembered for this run. When there is none, or its file was renamed or deleted, it shows the Library's newest one. The card never says *Copied* then, because nothing was.
 - There is one window, hidden and used again, that never takes focus. It opens on the display `steps_bar::pointer_display` finds, and is placed in points on macOS.
 - On Windows, tao forgets that a window was built unfocused, so its `show()` activates it. Windows that must never take focus go through `windows::show_without_focus`, which calls `ShowWindow` directly. tao then doesn't know the window is visible: hide it with `windows::hide_unfocused`, and call anything that changes its style, such as `set_ignore_cursor_events`, before it is shown.
+- On X11, tao lets such a window take the focus once it has been drawn, so that it can be clicked. Xfwm and KWin then gave it the keyboard the next time it was shown, or while it was still appearing. `show_without_focus` turns off GTK's focus on map, which sets the window's user time to 0 and asks the window manager to leave the focus alone. Wayland has no such request: the desktop decides.
 - `hide_for_capture` takes the card off the screen before a capture, step capture or agent recording starts, and waits until the desktop has redrawn. The item stays in `current`, so **Show last capture** brings it back.
 - **The card checks that the pointer is really on it.** It swaps its content and moves under the pointer, and a `mouseleave` can be lost, which held the timer for good. While it thinks it is hovered, the page asks `quick_hovered` once a second, which on X11 reads the pointer from the server. The page's own `:hover` is no help: WebKit keeps it until the next mouse event.
 - For half a second after Delete or Undo the new card ignores clicks. **Pin** appears where **Undo** was, and a double click pinned the capture.

@@ -468,6 +468,13 @@ fn exporting(app: &AppHandle) -> bool {
         .is_some_and(|state| state.exporting())
 }
 
+pub(crate) fn go_on_after_quitting(app: &AppHandle) {
+    if let Some(state) = app.try_state::<RecordState>() {
+        state.quitting.store(false, Ordering::SeqCst);
+        state.closing.store(false, Ordering::SeqCst);
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn unfinished(app: &AppHandle) -> bool {
     app.try_state::<RecordState>()
@@ -520,6 +527,8 @@ pub(crate) fn finish_on_sigterm(app: &AppHandle) {
             cancel_exports(&app);
             if begin_quitting(&app) {
                 finish_before_quitting(&app, || cancel_exports(&app));
+                crate::steps::finish(&app, crate::steps::Trigger::Keys);
+                crate::closing::save_windows(&app);
                 app.exit(0);
             }
         });
@@ -2197,6 +2206,9 @@ mod tests {
         app.state::<RecordState>().refuse_new();
         stay_open(app);
         assert!(closing(app));
+        go_on_after_quitting(app);
+        assert!(!closing(app));
+        assert!(begin_quitting(app), "quitting can be tried again");
     }
 
     #[test]
