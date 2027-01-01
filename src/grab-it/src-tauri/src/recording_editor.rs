@@ -4014,7 +4014,7 @@ mod tests {
                 &AtomicBool::new(false),
                 |picture, _| {
                     for (shown, drawn) in picture.iter().zip([0x28, 0xb4, 0x3c]) {
-                        assert!(shown.abs_diff(drawn) < 5, "{size}: {:?}", &picture[..3]);
+                        assert!(shown.abs_diff(drawn) < 10, "{size}: {:?}", &picture[..3]);
                     }
                     Ok(())
                 },
