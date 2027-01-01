@@ -8,6 +8,7 @@ use std::{
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver},
     },
     thread,
     time::{Duration, Instant},
@@ -26,6 +27,7 @@ pub const CODEX_NAME: &str = "Codex";
 const SHELL_PATH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(25);
+const QUIET_AFTER_EXIT: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 const PATH_MARK: &str = "__GRAB_IT_PATH__";
 
@@ -183,14 +185,39 @@ struct Output {
     stderr: String,
 }
 
-fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
+fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ = pipe.take(MAX_OUTPUT_BYTES).read_to_end(&mut bytes);
+        let Some(pipe) = pipe else { return };
+        let mut pipe = pipe.take(MAX_OUTPUT_BYTES);
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if sender.send(buffer[..read].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
         }
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+    });
+    receiver
+}
+
+fn output_of_ended(pipe: &Receiver<Vec<u8>>, until: Instant) -> String {
+    let mut bytes = Vec::new();
+    loop {
+        let quiet = until
+            .saturating_duration_since(Instant::now())
+            .min(QUIET_AFTER_EXIT);
+        match pipe.recv_timeout(quiet) {
+            Ok(read) => bytes.extend(read),
+            Err(_) => return String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
 }
 
 fn display_name(program: &Path) -> String {
@@ -273,10 +300,11 @@ fn run(
             }
         }
     };
+    let until = (started + timeout).max(Instant::now() + QUIET_AFTER_EXIT);
     Ok(Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: output_of_ended(&stdout, until),
+        stderr: output_of_ended(&stderr, until),
     })
 }
 
