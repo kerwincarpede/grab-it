@@ -116,7 +116,8 @@ const MISREAD_AT = [
 const DIGIT_RUN = /\d+(?:[ -]\d+)*/g;
 const DATE = /(?<![\w+.-])(?:(?:19|20)\d{2}([-./])\d{1,2}\1\d{1,2}|\d{1,2}([-./])\d{1,2}\2(?:19|20)\d{2})(?![\w-]|\.\d)/g;
 const TIME = /(?<![\w+.:-])\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?![\w:-])/g;
-const PHONE = /(?<![\w+.-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{1,4}(?:[ .-]?\d{2,4}){1,5}(?![\w-])/g;
+const PHONE = /(?<![\w+.-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{1,4}(?:[ .-]?\d{2,4}){1,5}(?: ?(?:x|ext\.?) ?\d{1,6})?(?![\w-])/gi;
+const EXTENSION = / ?(?:x|ext\.?) ?\d{1,6}$/i;
 const DATE_LIKE = /^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})$/;
 const STREET_SUFFIXES = [
   "Street", "St", "Avenue", "Ave", "Road", "Rd", "Boulevard", "Blvd", "Lane", "Ln", "Drive", "Dr",
@@ -136,6 +137,7 @@ const CENTS = /^,\d{2}(?!\d)/;
 const CURRENCY = String.raw`(?:[$€£¥₹₩₦₽₺]|(?<![A-Za-z])(?:R|Rs|kr|CHF|ZAR|USD|EUR|GBP|AUD|CAD|NZD|JPY|CNY|INR|NGN|KES|BWP|NAD))`;
 const CURRENCY_BEFORE = new RegExp(`${CURRENCY}[ ]?-?$`);
 const CURRENCY_AFTER = new RegExp(`^(?:,\\d{2})?[ ]?${CURRENCY}(?![A-Za-z])`);
+const NEXT_AMOUNT = /^ ?(?:[$£¥₹₦]|Rs?(?![A-Za-z])) ?-?\d/;
 
 export function isAmount(text: string, start: number, end: number): boolean {
   const number = text.slice(start, end);
@@ -144,7 +146,8 @@ export function isAmount(text: string, start: number, end: number): boolean {
   if (groups && (/\d,\d{2}$/.test(number) || CENTS.test(after))) return true;
   if (groups && groups[1] === " " && /\.\d{2}$/.test(number)) return true;
   if (!groups && !PLAIN_AMOUNT.test(number)) return false;
-  return !number.startsWith("0") && (CURRENCY_BEFORE.test(text.slice(Math.max(0, start - 8), start)) || CURRENCY_AFTER.test(after));
+  const unit = CURRENCY_AFTER.test(after) && (groups !== null || !NEXT_AMOUNT.test(after));
+  return !number.startsWith("0") && (CURRENCY_BEFORE.test(text.slice(Math.max(0, start - 8), start)) || unit);
 }
 
 function digitCount(text: string): number {
@@ -181,6 +184,30 @@ function emailSpans(text: string): Span[] {
     look(new RegExp(String.raw`${WORD_START}(?:[A-Z]\w*\. )?[A-Z][\w.%+-]+(?<![.-])${misread}(?![\w@-])`, "gi"));
   }
   return found;
+}
+
+const PHONE_IN_RUN = new RegExp(
+  String.raw`(?<![\w+.-])(?:${[
+    String.raw`0\d{2}[ .-]\d{3}[ .-]\d{4}`,
+    String.raw`0\d{2}[ .-]\d{4}[ .-]\d{4}`,
+    String.raw`0\d{3}[ .-]\d{3}[ .-]\d{4}`,
+    String.raw`0\d{4}[ .-]\d{3}[ .-]?\d{3}`,
+    String.raw`0\d[ .-]\d{4}[ .-]\d{4}`,
+    String.raw`0\d(?:[ .-]\d{2}){4}`,
+    String.raw`[2-9]\d{2}(?:-\d{3}-|\.\d{3}\.|[ .-][2-9]\d{2}[ .-])\d{4}`,
+    String.raw`\+\d{1,3}(?:[ .-]?\d{2,4}){2,3}`,
+    String.raw`\d{10,12}`,
+  ].join("|")})(?![\w-])`,
+  "g",
+);
+
+function phoneSpans(text: string, cards: Span[]): Span[] {
+  const isPhone = (match: string) => {
+    const digits = digitCount(match.replace(EXTENSION, ""));
+    return digits >= 7 && digits <= 15 && !DATE_LIKE.test(match);
+  };
+  const whole = spans(without(text, cards), PHONE, "phone", isPhone);
+  return [...whole, ...spans(without(text, whole), PHONE_IN_RUN, "phone", isPhone)].filter(({ start, end }) => !isAmount(text, start, end));
 }
 
 function isCard(number: string): boolean {
@@ -228,10 +255,7 @@ export function findDetails(lines: OcrLine[]): Detail[] {
   const emails = emailSpans(text);
   const undated = blank(blank(without(text, emails), DATE), TIME);
   const cards = cardSpans(undated);
-  const phones = spans(without(undated, cards), PHONE, "phone", (match) => {
-    const digits = digitCount(match);
-    return digits >= 7 && digits <= 15 && !DATE_LIKE.test(match);
-  }).filter(({ start, end }) => !isAmount(undated, start, end));
+  const phones = phoneSpans(undated, cards);
   const addresses = spans(text, ADDRESS, "address", (match) => match.split("\n").length <= 2);
   return [...emails, ...cards, ...phones, ...addresses]
     .sort((a, b) => a.start - b.start)

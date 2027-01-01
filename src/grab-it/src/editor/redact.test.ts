@@ -156,6 +156,34 @@ describe("findDetails", () => {
   });
 });
 
+describe("phone numbers beside other numbers", () => {
+  const phones = (...texts: string[]) => findDetails(lines(...texts)).map((detail) => [detail.kind, detail.text]);
+
+  it.each([
+    ["100234 082 123 4567 Paid", ["082 123 4567"]],
+    ["Mia Lopez 5551234567 $45.00", ["5551234567"]],
+    ["27821234567 R 120.00", ["27821234567"]],
+    ["082 123 4567 083 765 4321", ["082 123 4567", "083 765 4321"]],
+    ["555-123-4567 555-987-6543", ["555-123-4567", "555-987-6543"]],
+    ["100234 +27 82 123 4567 Paid", ["+27 82 123 4567"]],
+    ["555-123-4567x89", ["555-123-4567x89"]],
+    ["(555) 987-6543 ext. 210", ["(555) 987-6543 ext. 210"]],
+  ])("finds the numbers in %s", (text, numbers) => {
+    expect(phones(text)).toEqual(numbers.map((number) => ["phone", number]));
+  });
+
+  it.each([
+    ["100234 100235 100236 100237"],
+    ["4500000 ZAR 3900000 ZAR"],
+    ["12 450 000 ZAR"],
+    ["1920 1080 3840 2160 5120 2880"],
+    ["Order 100234 2026-11-17 R 1 200.00"],
+    ["Order 100234 17/11/2026 $45.00 $120.00"],
+  ])("leaves %s alone", (text) => {
+    expect(phones(text)).toEqual([]);
+  });
+});
+
 describe("text read in pieces", () => {
   function pieces(height: number, ...parts: [string, number][]): OcrLine[] {
     return parts.map(([text, x], i) => {
