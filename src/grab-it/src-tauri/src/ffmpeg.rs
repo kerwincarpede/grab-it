@@ -871,7 +871,10 @@ fn denoise(track: &AudioTrack<'_>, model: Option<&Path>) -> String {
 }
 
 pub fn noise_filter(model: &Path) -> String {
-    format!("arnndn=m={}", escape_filter_value(&model.to_string_lossy()))
+    format!(
+        "aresample=48000,asetnsamples=n=480:p=1,arnndn=m={}",
+        escape_filter_value(&model.to_string_lossy())
+    )
 }
 
 pub const MIX_FORMAT: &str = "aformat=sample_rates=48000:channel_layouts=stereo";
@@ -1574,6 +1577,63 @@ pub fn ffmpeg_retry(app: AppHandle) -> FfmpegStatus {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub(crate) fn installed() -> Option<Ready> {
+        let path = find_in(
+            &system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            executable_name(),
+        )
+        .into_iter()
+        .next()?;
+        let encoder = choose_encoder(&path)?;
+        Some(Ready { path, encoder })
+    }
+
+    pub(crate) fn tone(wav: &Path, millis: u64, sample_rate: u32) {
+        let samples: Vec<i16> = (0..millis * u64::from(sample_rate) / 1000)
+            .map(|at| {
+                let turn = at as f64 * 300.0 * std::f64::consts::TAU / f64::from(sample_rate);
+                (turn.sin() * 8_000.0) as i16
+            })
+            .collect();
+        let mut writer =
+            crate::audio::WavWriter::new(fs::File::create(wav).unwrap(), 1, sample_rate).unwrap();
+        writer.write(&samples).unwrap();
+        writer.finish().unwrap();
+    }
+
+    pub(crate) fn loudest(ffmpeg: &Path, file: &Path) -> f32 {
+        let output = command(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(file)
+            .args(["-map", "0:a:0", "-f", "f32le", "pipe:1"])
+            .output()
+            .unwrap();
+        loudest_of(&output.stdout)
+    }
+
+    pub(crate) fn loudest_of(f32le: &[u8]) -> f32 {
+        assert!(!f32le.is_empty());
+        f32le
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes).abs())
+            .fold(0.0, |loudest, sample| {
+                if sample.is_nan() {
+                    f32::INFINITY
+                } else {
+                    loudest.max(sample)
+                }
+            })
+    }
+}
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -2091,7 +2151,8 @@ At least one output file must be specified";
         let args = denoised(false, "/opt/grab-it/noise-models/bd.rnnn");
         assert_eq!(
             after(&args, "-af"),
-            "arnndn=m=/opt/grab-it/noise-models/bd.rnnn,adelay=delays=120:all=1,apad"
+            "aresample=48000,asetnsamples=n=480:p=1,arnndn=m=/opt/grab-it/noise-models/bd.rnnn,\
+             adelay=delays=120:all=1,apad"
         );
     }
 
@@ -2101,12 +2162,43 @@ At least one output file must be specified";
         let graph = after(&args, "-filter_complex");
         assert_eq!(
             graph,
-            "[1:a]arnndn=m=/opt/grab-it/noise-models/bd.rnnn,adelay=delays=120:all=1,\
+            "[1:a]aresample=48000,asetnsamples=n=480:p=1,\
+             arnndn=m=/opt/grab-it/noise-models/bd.rnnn,adelay=delays=120:all=1,\
              aformat=sample_rates=48000:channel_layouts=stereo[a0];\
              [2:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];\
              [a0][a1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,apad[mix]"
         );
         assert_eq!(graph.matches("arnndn").count(), 1);
+    }
+
+    #[test]
+    fn a_denoised_recording_keeps_its_last_moment_clean() {
+        let Some(ready) = testing::installed() else {
+            return;
+        };
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("noise-models/bd.rnnn");
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("video.mp4");
+        write_probe_video(&ready.path, ready.encoder, &video).unwrap();
+        let wav = dir.path().join("microphone.wav");
+        let output = dir.path().join("mixed.mp4");
+        for sample_rate in [48_000, 44_100] {
+            testing::tone(&wav, 2_302, sample_rate);
+            let microphone = AudioTrack {
+                wav: &wav,
+                offset: 0.0,
+                microphone: true,
+            };
+            for tracks in [vec![microphone], vec![microphone, microphone]] {
+                for _ in 0..10 {
+                    let length = Duration::from_millis(2_500);
+                    let args = mux_args(&video, &tracks, Some(&model), length, &output);
+                    run(&ready.path, args, PROBE_TIMEOUT).unwrap();
+                    let loudest = testing::loudest(&ready.path, &output);
+                    assert!(loudest < 1.0, "{loudest}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2135,7 +2227,7 @@ At least one output file must be specified";
         let graph = after(&args, "-filter_complex");
         assert!(
             graph.starts_with(
-                r"[1:a]arnndn=m=C\\:\\\\Program Files\\\\Grab-it\\\\noise-models\\\\bd.rnnn,adelay="
+                r"[1:a]aresample=48000,asetnsamples=n=480:p=1,arnndn=m=C\\:\\\\Program Files\\\\Grab-it\\\\noise-models\\\\bd.rnnn,adelay="
             ),
             "{graph}"
         );

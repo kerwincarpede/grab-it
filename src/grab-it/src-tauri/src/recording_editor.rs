@@ -2811,7 +2811,8 @@ mod tests {
             "-hide_banner -loglevel error -ss 0.250 \
              -i /rec/clip.sound.m4a -filter_complex \
              [0:a:0]atrim=start=1.000:end=9.250,asetpts=PTS-STARTPTS,\
-             arnndn=m=/opt/bd.rnnn,aformat=sample_rates=48000:channel_layouts=stereo[m0];\
+             aresample=48000,asetnsamples=n=480:p=1,arnndn=m=/opt/bd.rnnn,\
+             aformat=sample_rates=48000:channel_layouts=stereo[m0];\
              [0:a:1]atrim=start=1.000:end=9.250,asetpts=PTS-STARTPTS,\
              aformat=sample_rates=48000:channel_layouts=stereo[s0];\
              [m0][s0]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,\
@@ -2819,6 +2820,44 @@ mod tests {
              apad,atrim=duration=8.250[a0] \
              -map [a0] -c:a pcm_f32le -f f32le pipe:1"
         );
+    }
+
+    #[test]
+    fn a_denoised_clip_of_any_length_ends_cleanly() {
+        let Some(ready) = ffmpeg::testing::installed() else {
+            return;
+        };
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("noise-models/bd.rnnn");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip.wav");
+        ffmpeg::testing::tone(&file, 4_000, 48_000);
+        let kept = KeptSound {
+            file,
+            system: false,
+        };
+        for end_ms in [2_302, 2_303, 2_853] {
+            let sound = ClipSound {
+                start_ms: 0,
+                end_ms,
+                gain: 1.0,
+                from: SoundFrom::Kept {
+                    kept: &kept,
+                    noise_model: Some(&model),
+                },
+            };
+            for _ in 0..10 {
+                let output = ffmpeg::command(&ready.path)
+                    .args(clip_sound_args(&sound).unwrap())
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    output.stdout.len() as u64,
+                    end_ms * SAMPLES_PER_MS * SAMPLE_BYTES as u64
+                );
+                let loudest = ffmpeg::testing::loudest_of(&output.stdout);
+                assert!(loudest < 1.0, "{loudest}");
+            }
+        }
     }
 
     #[test]

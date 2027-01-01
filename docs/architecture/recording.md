@@ -216,6 +216,7 @@ To check the result, `ffprobe -v error -show_entries stream=codec_name,duration 
 `removeNoise` runs ffmpeg's `arnndn` filter (RNNoise) on the microphone alone. System sound and the sound sidecar are never filtered.
 
 - The filter goes before the delay and padding, so that silence is not run through the model.
+- `arnndn` works on blocks of 480 samples at 48 kHz and reads past the end of a shorter last one, which fails the mux or ends the sound with a bang. `ffmpeg::noise_filter`, which recordings and exports share, therefore brings the sound to 48 kHz and fills up the last block with silence first. The up to 10 ms that adds is cut off by the length set afterwards.
 - The model's path is escaped twice (`escape_filter_value`), once for the option and once for the filter graph, because a Windows path holds `\` and `:`.
 - If the filtered mux fails, as with an ffmpeg older than 4.3, which has no `arnndn`, the sound is muxed again unfiltered. `removeNoise` in the sidecar is therefore written only when the filter ran.
 - The model is `src-tauri/noise-models/bd.rnnn`, with its source in `LICENSE.md` beside it. Its SHA-256 is pinned in `noise.rs` tests and in that file. `.gitattributes` marks it `-text`, because changed line endings on Windows would break the checksum.
