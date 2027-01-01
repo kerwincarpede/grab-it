@@ -67,7 +67,7 @@ The image editor, Library and guide share the last folder you chose for export. 
 
 ## Open a guide again
 
-Each guide is saved in your save folder as `guides/Grab-it Guide YYYY-MM-DD HH-MM-SS.guide.json`. To open one again, run:
+Each guide is saved in your save folder as `guides/Grab-it Guide YYYY-MM-DD HH-MM-SS.guide.json`. Quitting Grab-it during a step capture ends it and keeps its guide there. To open one again, run:
 
 ```sh
 grab-it --open guide ~/Pictures/Grab-it/guides/"Grab-it Guide 2026-11-17 09-30-00.guide.json"

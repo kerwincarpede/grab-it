@@ -11,6 +11,7 @@ mod autostart;
 mod capture;
 mod cli;
 mod clipboard_sound;
+mod closing;
 mod codes;
 mod commands;
 mod compositor;
@@ -386,6 +387,7 @@ fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
 }
 
 fn invoke_handler() -> impl Fn(Invoke<Rt>) -> bool + Send + Sync + 'static {
+        .manage(closing::ClosingState::default())
     let typed = specta_builder();
     let bytes = byte_handler();
     move |invoke| {
@@ -467,6 +469,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             hub::hub_capture,
             hotkeys::effective_hotkeys,
             hotkeys::hotkey_problems,
+            closing::edits_saved,
             hub::hub_monitors,
             hub::hub_open,
             hub::hub_check_updates,

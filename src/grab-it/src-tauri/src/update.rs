@@ -527,6 +527,7 @@ fn install_and_restart(app: &AppHandle, update: &Update, data_dir: &Path, librar
     };
     set_status(app, installing(0, None), true);
     let _ = crate::record::stop_and_wait(app);
+    crate::steps::stop(app, crate::steps::Trigger::Keys);
 
     let downloaded = Cell::new(0u64);
     let total = Cell::new(None::<u64>);
@@ -546,13 +547,18 @@ fn install_and_restart(app: &AppHandle, update: &Update, data_dir: &Path, librar
     .map_err(|err| err.to_string())
     .and_then(|bytes| {
         crate::record::finish_before_update(app)?;
+        crate::closing::finish_windows(app, crate::steps::Trigger::Keys)
+            .map_err(|_| crate::closing::NOT_SAVED)?;
         install_with_restore(data_dir, &update.version, library_open, || {
             update.install(bytes)
         })
         .map_err(|err| err.to_string())
     });
     match installed {
-        Ok(()) => app.restart(),
+        Ok(()) => {
+            crate::closing::save_windows(app);
+            app.restart()
+        }
         Err(err) => {
             eprintln!("Grab-it: could not install the update: {err}");
             crate::record::stay_open(app);

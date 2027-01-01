@@ -25,6 +25,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `quick.rs`, `quick/`; `pin.rs`, `pin/` | The Quick Access card; pinned captures |
 | `tray.rs`, `hub.rs`, `hub/` | The tray icon and menu; the small window a tray click opens |
 | `panel.rs`, `windows.rs` | macOS windows that take keys without activating the app; opening the main, editor and guide windows |
+| `closing.rs`, `app/closing.ts` | Asking every window to save what is being typed, before Grab-it ends |
 | `log.rs` | The `eprintln!` the whole crate uses |
 | `file_clipboard.rs`, `clipboard_sound.rs` | Every clipboard write, and the sound that confirms it |
 | `feedback.rs` | The prefilled issue form that Send feedback opens. Its `version` and `os` query keys must match the field ids in `.github/ISSUE_TEMPLATE/` |
@@ -45,6 +46,13 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 - On macOS, opening the app again (`RunEvent::Reopen`) always shows the Grab-it window. macOS counts pins and editors as visible windows, so its `has_visible_windows` says nothing about ours.
 - Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
 - **The crate has its own `eprintln!`** (`log.rs`), which hides the standard one in every module. The standard one panics when nobody can read the output, as after the terminal that started Grab-it has closed, and a panic ends a release build. `clippy.toml` refuses the standard macros.
+
+### Saving before Grab-it ends
+
+- Exiting does not close windows, so a field being typed in never loses the focus that saves it. Quit, an update and a restart for a permission therefore call `closing::save_windows` first. It sends `save-edits` to the main window, the image and video editors and the guide. Each page leaves its field, runs whatever it registered with `beforeClose`, and answers through `edits_saved`. A window that should be asked only needs `beforeClose`; `main.tsx` answers for a page that has nothing registered.
+- The windows stay open, so that a failed update loses nothing. A window that gives no answer within 5 s is given up on.
+- A page whose save failed refuses, as it refuses its first close. Quit then stays open and brings that window forward, and the update fails with a message. Trying again goes ahead, like a second close.
+- `closing::finish_windows` also ends a step capture first and waits up to 10 s for its last clicks. Call neither on the main thread: the pages' answers arrive there.
 
 ## Starting a capture
 
@@ -70,7 +78,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - A capture started in the Library hides the Library, polls until everything has been quiet for a second, and brings it back with any new editor kept in front. This does not happen on Wayland, nor when the action only stops a recording.
 - `hub_size` makes the hub shorter where it would not fit the work area, and its list scrolls.
 - The Monitor submenu is listed again when the pointer reaches the icon, and on Linux, which has no such event, when GDK reports a change of monitors. Each entry is matched to the display it named (`monitor_named`), not to its index alone. The work runs on its own thread, because changing the menu waits for the main one.
-- Quit runs off the main thread and first lets a running recording finish.
+- Quit runs off the main thread. It first lets a running recording finish, and then [the windows save](#saving-before-grab-it-ends).
 
 ## Reading the screen
 

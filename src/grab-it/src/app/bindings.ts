@@ -37,6 +37,7 @@ export const commands = {
 	setUpdateChannel: (channel: UpdateChannel, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_update_channel", { channel }, options),
 	agentSkillStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("agent_skill_status", undefined, options),
 	installAgentSkill: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("install_agent_skill", undefined, options),
+	editsSaved: (request: number, saved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("edits_saved", { request, saved }, options),
 	hubCapture: (kind: string, delaySeconds: number | null, monitor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_capture", { kind, delaySeconds, monitor }, options),
 	effectiveHotkeys: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("effective_hotkeys", undefined, options),
 	hotkeyProblems: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("hotkey_problems", undefined, options),
@@ -1403,6 +1404,7 @@ export type MockCommandHandlers = {
     setUpdateChannel: (args: { channel: UpdateChannel }) => Settings_Serialize | Promise<Settings_Serialize>,
     agentSkillStatus: () => AgentSkill | Promise<AgentSkill>,
     installAgentSkill: () => AgentSkill | Promise<AgentSkill>,
+    editsSaved: (args: { request: number; saved: boolean }) => void | Promise<void>,
     hubCapture: (args: { kind: string; delaySeconds: number | null; monitor: number | null }) => null | Promise<null>,
     effectiveHotkeys: () => { [key in string]: string } | Promise<{ [key in string]: string }>,
     hotkeyProblems: () => string[] | Promise<string[]>,
@@ -1609,6 +1611,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "set_update_channel": return mockCommandHandler(mockHandlers.setUpdateChannel, "set_update_channel", args);
             case "agent_skill_status": return mockCommandHandler(mockHandlers.agentSkillStatus, "agent_skill_status", args);
             case "install_agent_skill": return mockCommandHandler(mockHandlers.installAgentSkill, "install_agent_skill", args);
+            case "edits_saved": return mockCommandHandler(mockHandlers.editsSaved, "edits_saved", args);
             case "hub_capture": return mockCommandHandler(mockHandlers.hubCapture, "hub_capture", args);
             case "effective_hotkeys": return mockCommandHandler(mockHandlers.effectiveHotkeys, "effective_hotkeys", args);
             case "hotkey_problems": return mockCommandHandler(mockHandlers.hotkeyProblems, "hotkey_problems", args);

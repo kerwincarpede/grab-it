@@ -454,6 +454,13 @@ fn exporting(app: &AppHandle) -> bool {
         .is_some_and(|state| state.exporting())
 }
 
+pub(crate) fn go_on_after_quitting(app: &AppHandle) {
+    if let Some(state) = app.try_state::<RecordState>() {
+        state.quitting.store(false, Ordering::SeqCst);
+        state.closing.store(false, Ordering::SeqCst);
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn unfinished(app: &AppHandle) -> bool {
     app.try_state::<RecordState>()
@@ -1978,6 +1985,9 @@ mod tests {
         app.state::<RecordState>().refuse_new();
         stay_open(app);
         assert!(closing(app));
+        go_on_after_quitting(app);
+        assert!(!closing(app));
+        assert!(begin_quitting(app), "quitting can be tried again");
     }
 
     #[test]

@@ -56,6 +56,7 @@ const HELD_STEPS: usize = 2;
 const HELD_STEPS: usize = STOP_CLICKS_OUTSIDE;
 const STOP_GESTURE: Duration = Duration::from_secs(15);
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
+const FINISH_LIMIT: Duration = Duration::from_secs(10);
 const MAX_DESCRIPTION_CHARS: usize = 200;
 
 const STEP_SYSTEM_PROMPT: &str = "You write short, clear how-to guides from screenshots.";
@@ -547,15 +548,46 @@ fn begin(app: &AppHandle) {
     }
 }
 
-fn stop(app: &AppHandle, trigger: Trigger) -> bool {
-    let Some(mut session) = lock(&SESSION).take() else {
-        return false;
-    };
+fn end(app: &AppHandle, trigger: Trigger) -> Option<Session> {
+    let session = lock(&SESSION).take()?;
     session
         .stopped_by_click
         .store(trigger == Trigger::Click, Ordering::SeqCst);
     session.stop.store(true, Ordering::SeqCst);
     tray::set_steps(app, false);
+    Some(session)
+}
+
+pub(crate) fn finish(app: &AppHandle, trigger: Trigger) -> Option<PathBuf> {
+    let session = end(app, trigger)?;
+    crate::steps_bar::close(app);
+    finished_guide(&session, FINISH_LIMIT)
+}
+
+fn finished_guide(session: &Session, limit: Duration) -> Option<PathBuf> {
+    let deadline = Instant::now() + limit;
+    while session
+        .thread
+        .as_ref()
+        .is_some_and(|run| !run.is_finished())
+    {
+        if Instant::now() >= deadline {
+            eprintln!("Grab-it: gave up waiting for the last steps");
+            return Some(session.guide.clone());
+        }
+        std::thread::sleep(POLL);
+    }
+    if read_guide(&session.guide).is_ok_and(|guide| guide.steps.is_empty()) {
+        let _ = fs::remove_file(&session.guide);
+        return None;
+    }
+    Some(session.guide.clone())
+}
+
+pub(crate) fn stop(app: &AppHandle, trigger: Trigger) -> bool {
+    let Some(mut session) = end(app, trigger) else {
+        return false;
+    };
     let app = app.clone();
     std::thread::spawn(move || {
         crate::steps_bar::close(&app);
@@ -1219,6 +1251,49 @@ mod tests {
             "Grab-it Guide 2026-03-04 05-06-07 (2).guide.json"
         );
         assert_eq!(guide_title(&first), "Grab-it Guide 2026-03-04 05-06-07");
+    }
+
+    fn ending_session(guide: &Path, last_steps: impl FnOnce() + Send + 'static) -> Session {
+        write_guide(guide, &Guide::default()).unwrap();
+        Session {
+            stop: Arc::new(AtomicBool::new(true)),
+            stopped_by_click: Arc::new(AtomicBool::new(false)),
+            guide: guide.to_path_buf(),
+            thread: Some(std::thread::spawn(last_steps)),
+        }
+    }
+
+    #[test]
+    fn closing_waits_for_the_last_steps_but_not_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.guide.json");
+        let saved = path.clone();
+        let (go_on, held) = mpsc::channel::<()>();
+        let session = ending_session(&path, move || {
+            let _ = held.recv();
+            let step = GuideStep {
+                capture: "originals/a.png".into(),
+                description: "Click".into(),
+            };
+            let mut guide = Guide::default();
+            guide.steps.push(step);
+            write_guide(&saved, &guide).unwrap();
+        });
+        let soon = Duration::from_millis(50);
+        assert_eq!(finished_guide(&session, soon), Some(path.clone()));
+        assert!(read_guide(&path).unwrap().steps.is_empty());
+        go_on.send(()).unwrap();
+        assert_eq!(finished_guide(&session, FINISH_LIMIT), Some(path.clone()));
+        assert_eq!(read_guide(&path).unwrap().steps.len(), 1);
+    }
+
+    #[test]
+    fn closing_leaves_no_guide_without_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.guide.json");
+        let session = ending_session(&path, || {});
+        assert_eq!(finished_guide(&session, FINISH_LIMIT), None);
+        assert!(!path.exists());
     }
 
     #[test]

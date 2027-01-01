@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "@fontsource-variable/instrument-sans";
 import "@fontsource-variable/geist-mono";
 import App from "./App";
+import { answerSaveRequests } from "./app/closing";
 import { isInstantOverlay, isWindowsOverlay } from "./overlay/api";
 import { routeFromHash } from "./routes";
 
@@ -11,6 +12,8 @@ if (isInstantOverlay() || isWindowsOverlay()) {
 }
 if (routeFromHash(window.location.hash) === "pin") document.documentElement.classList.add("pin-clear");
 if (window.location.hash === "#/quick?clear=1") document.documentElement.classList.add("quick-clear");
+
+answerSaveRequests().catch(() => undefined);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

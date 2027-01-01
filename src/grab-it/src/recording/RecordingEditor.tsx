@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
 import "./recording.css";
+import { beforeClose } from "../app/closing";
 import { isComposing } from "../app/composing";
 import { tip } from "../app/tip";
 import Tips from "../app/Tips";
@@ -937,13 +937,14 @@ export default function RecordingEditor() {
       flushSync(settleBackdrop);
       return savingRef.current;
     };
-    const listening = Promise.resolve()
-      .then(() => getCurrentWindow().onCloseRequested(saveDrafts))
-      .catch(() => undefined);
+    const stop = beforeClose(async () => {
+      await saveDrafts();
+      return true;
+    });
     const onPageHide = () => void saveDrafts();
     window.addEventListener("pagehide", onPageHide);
     return () => {
-      listening.then((stop) => stop?.()).catch(() => undefined);
+      stop();
       window.removeEventListener("pagehide", onPageHide);
     };
   }, [settleBackdrop]);
