@@ -289,6 +289,11 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let restore_library =
                 update::take_library_restore(&data_dir, &app.package_info().version);
+            update::note_appimage_version(
+                &data_dir,
+                &app.package_info().version,
+                std::env::var_os("APPIMAGE").as_deref(),
+            );
             app.manage(library::open_for_app(&data_dir));
             let describing = commands::lock(&app.state::<commands::SettingsState>())
                 .get()
