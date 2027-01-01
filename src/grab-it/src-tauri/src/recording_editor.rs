@@ -3839,7 +3839,16 @@ mod tests {
                 ..clip()
             };
             let count = frames_until(end_ms, 30);
-            let frames = decode_clip(&ffmpeg, &source, &cut, 30, 0, count, |_, _| Ok(()));
+            let frames = decode_clip(
+                &ffmpeg,
+                &source,
+                &cut,
+                30,
+                0,
+                count,
+                &AtomicBool::new(false),
+                |_, _| Ok(()),
+            );
             let sound = add_sound(
                 &ffmpeg,
                 &silent,
@@ -3909,10 +3918,19 @@ mod tests {
             };
             let first_sample = u128::from(frame) * TICKS_PER_FRAME;
             let mut shown = Vec::new();
-            decode_clip(&ffmpeg, &source, &cut, 30, first_sample, 3, |picture, _| {
-                shown.push(f64::from(picture[0]));
-                Ok(())
-            })
+            decode_clip(
+                &ffmpeg,
+                &source,
+                &cut,
+                30,
+                first_sample,
+                3,
+                &AtomicBool::new(false),
+                |picture, _| {
+                    shown.push(f64::from(picture[0]));
+                    Ok(())
+                },
+            )
             .unwrap();
             for (at, level) in shown.iter().enumerate() {
                 let expected = (16 + 2 * (frame + at as u64)) as f64;
@@ -3955,12 +3973,21 @@ mod tests {
                 source_height: 720,
                 ..clip()
             };
-            decode_clip(&ffmpeg, &source, &cut, 30, 0, 1, |picture, _| {
-                for (shown, drawn) in picture.iter().zip([0x28, 0xb4, 0x3c]) {
-                    assert!(shown.abs_diff(drawn) < 5, "{size}: {:?}", &picture[..3]);
-                }
-                Ok(())
-            })
+            decode_clip(
+                &ffmpeg,
+                &source,
+                &cut,
+                30,
+                0,
+                1,
+                &AtomicBool::new(false),
+                |picture, _| {
+                    for (shown, drawn) in picture.iter().zip([0x28, 0xb4, 0x3c]) {
+                        assert!(shown.abs_diff(drawn) < 5, "{size}: {:?}", &picture[..3]);
+                    }
+                    Ok(())
+                },
+            )
             .unwrap();
         }
     }

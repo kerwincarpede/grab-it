@@ -2415,7 +2415,7 @@ fn edit_state(kind: ShotKind, path: &Path, thumb: &Path) -> (Option<i64>, bool) 
     (Some(edited_at), stale)
 }
 
-fn modified_at(path: &Path) -> Option<i64> {
+pub(crate) fn modified_at(path: &Path) -> Option<i64> {
     fs::metadata(path)
         .ok()
         .filter(|meta| meta.is_file())
@@ -5098,8 +5098,8 @@ mod tests {
             let (_, gif, mp4) = recordings_named_demo(dir.path());
             let video = mp4.path.with_extension(ending);
             fs::rename(&mp4.path, &video).unwrap();
-            assert_eq!(own_files(&gif), [gif.thumb_path.clone()]);
-            assert_eq!(loose_files(&gif.path), [gif.path.clone()]);
+            assert_eq!(own_files(&gif), std::slice::from_ref(&gif.thumb_path));
+            assert_eq!(loose_files(&gif.path), std::slice::from_ref(&gif.path));
             let mut taken = gif.clone();
             taken.path = gif.path.with_file_name("other.gif");
             assert!(sibling_recording(&gif, None).is_some());

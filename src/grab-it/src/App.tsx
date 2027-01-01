@@ -21,6 +21,7 @@ import { iconPlace } from "./settings/api";
 
 const EditorWindow = lazy(() => import("./editor/EditorWindow"));
 const RecordingEditor = lazy(() => import("./recording/RecordingEditor"));
+const DrawingWindow = lazy(() => import("./drawing/DrawingWindow"));
 const GuideWindow = lazy(() => import("./guide/GuideWindow"));
 
 interface AppProps {
@@ -73,6 +74,12 @@ function App({ route = routeFromHash(window.location.hash) }: AppProps) {
       return (
         <Suspense fallback={null}>
           <GuideWindow />
+        </Suspense>
+      );
+    case "drawing":
+      return (
+        <Suspense fallback={null}>
+          <DrawingWindow />
         </Suspense>
       );
     default:

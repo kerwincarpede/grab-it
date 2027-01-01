@@ -1367,6 +1367,40 @@ fn set_last_export_folder_keeps_the_chosen_absolute_path() {
 }
 
 #[test]
+fn turning_agent_access_off_stops_an_agents_recording_and_no_other() {
+    use crate::record;
+    for by_agent in [true, false] {
+        let h = Harness::new();
+        h.ok("set_agent_access", json!({ "enabled": true }));
+        if by_agent {
+            record::mark_test_agent_recording(h.app.handle());
+        } else {
+            record::mark_test_recording(h.app.handle(), None);
+        }
+        h.ok("set_agent_access", json!({ "enabled": true }));
+        assert_eq!(h.ok("record_bar_status", json!({}))["phase"], "recording");
+        h.ok("set_agent_access", json!({ "enabled": false }));
+        assert_eq!(
+            h.ok("record_bar_status", json!({}))["phase"],
+            if by_agent { "saving" } else { "recording" }
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_agent_cannot_stop_the_users_recording() {
+    let h = Harness::new();
+    if crate::portal::is_wayland() {
+        return;
+    }
+    crate::record::mark_test_recording(h.app.handle(), None);
+    let refused = crate::agent::run(h.app.handle(), crate::control::Request::Stop).unwrap_err();
+    assert!(refused.contains("the user's own"), "{refused}");
+    assert_eq!(h.ok("record_bar_status", json!({}))["phase"], "recording");
+}
+
+#[test]
 fn set_agent_access_saves_the_switch() {
     let h = Harness::new();
     let settings = h.ok("set_agent_access", json!({ "enabled": true }));
@@ -3530,5 +3564,72 @@ fn a_pin_keeps_its_image_and_explains_annotate_once_its_capture_is_deleted() {
     assert_eq!(
         h.err("pin_edit", json!({})),
         "This capture is no longer in the Library."
+    );
+}
+
+fn describe_with(h: &Harness, enabled: bool, endpoint: &str) {
+    h.ok(
+        "set_preferences",
+        json!({ "preferences": {
+            "afterCapture": "nothing",
+            "copyToClipboard": false,
+            "ai": {
+                "enabled": enabled,
+                "automaticDescriptions": true,
+                "provider": "endpoint",
+                "endpoint": endpoint,
+                "model": "vision",
+            },
+        } }),
+    );
+}
+
+#[test]
+fn a_step_capture_follows_the_ai_settings_while_it_runs() {
+    use crate::ai::tests::{Reply, serve};
+
+    let reply = || Reply::Chat(r#"{"description": "Click Save."}"#.into());
+    let h = Harness::new();
+    let (old, new) = (serve(vec![reply(), reply()]), serve(vec![reply()]));
+    describe_with(&h, true, &old.endpoint);
+    let (steps, received) = std::sync::mpsc::channel();
+    let app = h.app.handle().clone();
+    let guide = h.dir.path().join("guide.json");
+    let describing =
+        std::thread::spawn(move || crate::steps::describe_test_steps(&app, &guide, received));
+
+    steps.send(vec![1]).unwrap();
+    wait_for("the first step", || old.requests().len() == 1);
+    describe_with(&h, true, &new.endpoint);
+    steps.send(vec![2]).unwrap();
+    wait_for("the new provider", || new.requests().len() == 1);
+    describe_with(&h, false, &new.endpoint);
+    steps.send(vec![3]).unwrap();
+    drop(steps);
+    describing.join().unwrap();
+    assert_eq!((old.requests().len(), new.requests().len()), (1, 1));
+}
+
+#[test]
+fn a_drawn_capture_reaches_whoever_asked_for_it_and_its_window_goes() {
+    let h = Harness::new();
+    let app = h.app.handle();
+    let expected = crate::drawing::expect_test_picture(app, LABEL);
+    h.invoke_raw("drawing_done", vec![1, 2], HeaderMap::new())
+        .unwrap();
+    assert_eq!(expected.recv_timeout(WAIT).unwrap(), Ok(vec![1, 2]));
+    let expected = crate::drawing::expect_test_picture(app, LABEL);
+    h.ok("drawing_failed", json!({ "message": "no" }));
+    assert_eq!(expected.recv_timeout(WAIT).unwrap(), Err("no".into()));
+    assert!(!h.err("drawing_done", json!({})).is_empty());
+
+    assert_eq!(
+        crate::drawing::test_picture(app, 1),
+        Err("it took too long".into())
+    );
+    assert!(
+        !app.webview_windows()
+            .keys()
+            .any(|label| label.starts_with(crate::drawing::LABEL_PREFIX))
     );
 }

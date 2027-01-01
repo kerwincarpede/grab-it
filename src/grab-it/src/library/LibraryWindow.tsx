@@ -373,6 +373,13 @@ function AiBanner({ status, onSettings, onCancel }: { status: AiStatus; onSettin
       </div>
     );
   }
+  if (status.state === "idle" && status.error) {
+    return (
+      <div className="ocr-status ocr-status-error ai-status" role="status">
+        <span>Could not describe {status.error}</span>
+      </div>
+    );
+  }
   return null;
 }
 

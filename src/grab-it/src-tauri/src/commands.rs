@@ -241,11 +241,16 @@ pub fn set_last_export_folder(
 #[specta::specta]
 pub fn set_agent_access(
     enabled: bool,
+    app: AppHandle,
     state: State<'_, SettingsState>,
 ) -> Result<Settings, String> {
-    lock(&state)
+    let settings = lock(&state)
         .set_agent_access(enabled)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    if !enabled {
+        crate::agent::access_turned_off(&app);
+    }
+    Ok(settings)
 }
 
 #[tauri::command]

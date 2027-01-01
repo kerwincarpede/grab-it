@@ -161,6 +161,7 @@ export const commands = {
 	librarySearch: (query: SearchQuery_Deserialize, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<SearchPage_Serialize>("library_search", { query, offset, limit }, options),
 	libraryFilterOptions: (options?: InvokeOptions) => __TAURI_INVOKE<FilterOptions>("library_filter_options", undefined, options),
 	ocrStatus: (options?: InvokeOptions) => __TAURI_INVOKE<OcrStatus>("ocr_status", undefined, options),
+	drawingFailed: (message: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("drawing_failed", { message }, options),
 	aiStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AiStatus_Serialize>("ai_status", undefined, options),
 	aiRedescribe: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_redescribe", { id }, options),
 	aiClear: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_clear", { id }, options),
@@ -1532,6 +1533,7 @@ export type MockCommandHandlers = {
     librarySearch: (args: { query: SearchQuery_Deserialize; offset: number; limit: number }) => SearchPage_Serialize | Promise<SearchPage_Serialize>,
     libraryFilterOptions: () => FilterOptions | Promise<FilterOptions>,
     ocrStatus: () => OcrStatus | Promise<OcrStatus>,
+    drawingFailed: (args: { message: string }) => void | Promise<void>,
     aiStatus: () => AiStatus_Serialize | Promise<AiStatus_Serialize>,
     aiRedescribe: (args: { id: number }) => null | Promise<null>,
     aiClear: (args: { id: number }) => null | Promise<null>,
@@ -1741,6 +1743,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "library_search": return mockCommandHandler(mockHandlers.librarySearch, "library_search", args);
             case "library_filter_options": return mockCommandHandler(mockHandlers.libraryFilterOptions, "library_filter_options", args);
             case "ocr_status": return mockCommandHandler(mockHandlers.ocrStatus, "ocr_status", args);
+            case "drawing_failed": return mockCommandHandler(mockHandlers.drawingFailed, "drawing_failed", args);
             case "ai_status": return mockCommandHandler(mockHandlers.aiStatus, "ai_status", args);
             case "ai_redescribe": return mockCommandHandler(mockHandlers.aiRedescribe, "ai_redescribe", args);
             case "ai_clear": return mockCommandHandler(mockHandlers.aiClear, "ai_clear", args);

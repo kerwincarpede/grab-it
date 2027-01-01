@@ -14,6 +14,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | `src/annotate.rs` | Annotation suggestions: prompt, text regions, placement |
 | `src/settings.rs` | `AiSettings` and where the API key is stored |
 | `src/keychain.rs` | The operating system's credential store |
+| `src/drawing.rs`, `drawing/DrawingWindow.tsx` | The hidden window that draws an edited capture before it is described |
 | `src/net.rs` | `tls_config`, used for every HTTPS request Grab-it makes itself |
 | `src/control.rs` | The local socket or pipe that agents connect to |
 | `src/agent.rs` | What each agent request does |
@@ -25,7 +26,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ## When AI may be used
 
-- **AI is off until the user turns it on, and Grab-it never turns it on itself.** Every feature checks its setting in the backend at the moment it runs.
+- **AI is off until the user turns it on, and Grab-it never turns it on itself.** Every feature checks its setting in the backend at the moment it runs. Work that sends more than once, or that waits first, asks `current_settings` again before each request and never keeps an earlier answer: a step guide for every click, and the queue after it has drawn an edited capture.
 - `ai.enabled` (**Use an AI provider**) allows any use. Annotate with AI needs only this, as the user asks for it each time.
 - `AiSettings::describes()` also needs `automaticDescriptions`. It covers the Library queue and the drafts in step guides.
 - `AiSettings::tidies_text()` also needs `tidyText`. It does not depend on descriptions.
@@ -46,6 +47,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - `CLAUDECODE` is removed from the environment, or Claude Code takes the run for a nested session and refuses.
 - Codex writes its reply to a file, and its reason for failing is at the end of standard error after the progress lines, so the tail is what users see.
 - Output is limited to 4 MiB and read on separate threads, so that a full pipe cannot block the CLI. The process is killed at the timeout.
+- The end of the output is not waited for once the program has ended, because a program that it, or the login shell, left running holds the pipe open. What was written is read until the pipe has been quiet for a second (`QUIET_AFTER_EXIT`). What was left running is not killed, as it may be the user's.
 - Desktop apps start with a short `PATH`. `ai_cli.rs` looks in its own `PATH`, then the login shell's (asked once, for at most 3 seconds), then the usual install folders. The CLI's own folder goes first in the child's `PATH`, so that an npm-installed `claude` finds its `node`.
 - The CLI is looked up again before each queued capture, so installing it needs no restart.
 
@@ -77,7 +79,10 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### Errors
 
-- `AiError::Image` and `AiError::Response` concern one capture: it is marked failed and the queue goes on. With `AiError::Away` the file could not be reached, and the capture [stays waiting](library.md#the-queue) while the queue goes on. `AiError::Endpoint` concerns the provider: the queue stops and the capture stays waiting. A budget that is still too small after the raise is an `Endpoint` error, as every capture would fail the same way.
+- `AiError::Image`, `AiError::Undrawn` and `AiError::Response` concern one capture: it is marked failed and the queue goes on. With `AiError::Away` the file could not be reached, and the capture [stays waiting](library.md#the-queue) while the queue goes on. `AiError::Endpoint` concerns the provider: the queue stops and the capture stays waiting.
+- `AiError::Refused` can be either. A 400, 413 or 500 may mean a picture that is too large or was flagged, or a provider that is set up wrong, and servers word them too differently to tell. So the queue sets the capture aside and tries the next one (`Refusals`). Once another capture has been described, the refused one is sent once more, and a second refusal marks it failed. Three refusals in a row, or nothing else to try, stop the queue with every capture still waiting. After that, captures that were not refused go first, or three bad ones would hold up the rest for good.
+- The Library says which capture failed, and why, when the queue is done: an idle `AiStatus` with an `error`. It stays until a later capture has been described.
+- A budget that is still too small after the raise is an `Endpoint` error, as every capture would fail the same way.
 - `endpoint_error` puts what the user can fix first, then the server's own text after `Details:`.
 - A model without vision is recognised by the server's message. The model's name is taken out of that message first, since a name such as `llama3.2-vision` would match by itself.
 - **Test connection** sends a bundled image with the unsaved draft and stores nothing. It cannot detect a server that silently drops the image, or one that answers with whichever model is loaded (LM Studio and llama.cpp do).
@@ -92,6 +97,10 @@ How the key is stored, and how a save changes it together with its endpoint, is 
 ## Descriptions
 
 - One thread (`grab-it-ai`) describes captures, newest first and one at a time, once their text has been read or has failed. The recognised text goes with the image.
+- **A capture with edits is sent as the user edited it, never as it was taken**, since a cover or a crop may hide something. `edits_of` counts any annotations sidecar as edits, even one that cannot be read. The editor's renderer is the only one that draws every edit, so `drawing::draw` opens a hidden window for the capture, which draws it as the Library's Copy does and hands the picture back. The window is destroyed afterwards.
+- Its text is read again from that picture, so that it holds nothing the picture does not show. Its window title is left out, because it often repeats what was covered.
+- **Where that cannot be done, nothing is sent** and the capture is marked failed: the sidecar cannot be read, an added image is missing, an edit comes from a newer version (`whole` in `renderCapture`), or the window does not answer within 60 seconds.
+- The sidecar's time is compared before and after drawing. Edits saved meanwhile, or AI settings that changed, send the capture through the queue again.
 - Images are reduced to 1,568 px on the long side (`MAX_IMAGE_EDGE`), the size at which several vision APIs would shrink them anyway.
 - The library is not locked during a request. `step` checks that the capture is still waiting before it stores the reply, so the answer for a capture that was deleted or cancelled meanwhile is dropped. Cancelling does not interrupt the request in progress.
 - After a provider error the queue tries again when the settings change, when the user asks for a description, or on a new capture at least 60 seconds later (`RETRY_AFTER`). It does not poll.
@@ -120,7 +129,8 @@ How the key is stored, and how a save changes it together with its endpoint, is 
 
 ### Security
 
-- `agentAccess` (**Let AI agents use Grab-it**) is off by default. It is checked before a request is parsed.
+- `agentAccess` (**Let AI agents use Grab-it**) is off by default. It is checked before a request is parsed, and again whenever a request has waited or worked for a while: during a delay, before anything is saved, and before the reply. Ask `control::allowed` each time rather than keep its answer. Turning it off also stops a recording an agent is making, and keeps what was recorded, so that the user can see it.
+- **An agent can stop only its own recording** (`Session::by_agent`), and the error it gets while the user records must not suggest `stop`.
 - Only the user who runs Grab-it can connect. On Unix this is a socket, `control.sock` in the app data directory, with mode 0600. macOS cannot create it with that mode, so it is set straight after. On Windows it is a named pipe whose security descriptor admits only its owner.
 - **A notice always tells the user what an agent captured or recorded**, whatever the notification settings. Captures are tagged `agent` in the Library. They are never copied to the clipboard or opened.
 - Agent recordings have no sound, webcam, clicks or keystrokes (`AgentOptions::apply`), whatever the user's recording settings.
@@ -141,6 +151,8 @@ How the key is stored, and how a save changes it together with its endpoint, is 
 
 - On Wayland only `gif` and `frames` work. The others need to capture without asking, and the portal always asks.
 - `--region` is in desktop coordinates, and the display that holds most of it is captured. `--window` takes an id first, then the frontmost window whose app or title matches.
+- `frames` does not seek to the middle of the first part, because a seek drops a frame that began earlier, and a GIF may show its first frame for most of its length. The `fps` filter starts there instead. `round=up` gives the frame on show at each moment, and `tpad` keeps the last one on show to the end. ffmpeg knows no length for a GIF of a single frame without a delay, so `is_still_gif` counts its frames.
+- Each request has its own thread, so a working file needs a name that no other request can get in the same millisecond (`sheet_path`).
 - A recording falls back to GIF when ffmpeg is not ready, as in [recording.md](recording.md).
 
 ### The skill
