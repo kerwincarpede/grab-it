@@ -211,6 +211,7 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 | Windows | cpal (WASAPI) | cpal, opening the default output for input (loopback) |
 | macOS | cpal (Core Audio) | `SCStream` with sound (macOS 13 and later) |
 
+- A Mac without a microphone names device 0 as its default input, and cpal cannot format a device whose name it cannot read. `label` returns nothing for it, where `to_string` would panic.
 - On Linux, PipeWire's Pulse server answers ffmpeg's PulseAudio input too. The microphone list is empty until ffmpeg is ready. `recording_microphones` returns a `note` beside the list, which says in plain words why it is empty; ffmpeg's own error goes to the log.
 - The macOS stream has to capture the display as well, so it asks for a 2×2 picture once a second and throws it away. It leaves out Grab-it's own sound.
 - Sound capture starts before the first grab, so it covers the first frame. `audio::offset` is the gap between the first frame and the first sample. A negative one is cut with `-ss`, a positive one becomes silence with `adelay`.

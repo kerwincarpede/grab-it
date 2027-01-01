@@ -40,6 +40,30 @@ pub fn decode(image: &RgbaImage) -> Vec<Code> {
     decode_with_rxing(image)
 }
 
+const MAXICODE_SMALLEST: u32 = 33;
+const SMALL_FORMATS: [BarcodeFormat; 20] = [
+    BarcodeFormat::AZTEC,
+    BarcodeFormat::CODABAR,
+    BarcodeFormat::CODE_39,
+    BarcodeFormat::CODE_93,
+    BarcodeFormat::CODE_128,
+    BarcodeFormat::DATA_MATRIX,
+    BarcodeFormat::EAN_8,
+    BarcodeFormat::EAN_13,
+    BarcodeFormat::ITF,
+    BarcodeFormat::PDF_417,
+    BarcodeFormat::QR_CODE,
+    BarcodeFormat::MICRO_QR_CODE,
+    BarcodeFormat::RECTANGULAR_MICRO_QR_CODE,
+    BarcodeFormat::RSS_14,
+    BarcodeFormat::RSS_EXPANDED,
+    BarcodeFormat::TELEPEN,
+    BarcodeFormat::UPC_A,
+    BarcodeFormat::UPC_E,
+    BarcodeFormat::UPC_EAN_EXTENSION,
+    BarcodeFormat::DXFilmEdge,
+];
+
 fn decode_with_rxing(image: &RgbaImage) -> Vec<Code> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -48,6 +72,7 @@ fn decode_with_rxing(image: &RgbaImage) -> Vec<Code> {
     let luma = image::imageops::grayscale(image).into_raw();
     let mut hints = DecodeHints {
         AlsoInverted: Some(true),
+        PossibleFormats: (width.min(height) < MAXICODE_SMALLEST).then(|| SMALL_FORMATS.into()),
         ..DecodeHints::default()
     };
     let Ok(results) =
@@ -520,6 +545,52 @@ pub(crate) mod tests {
         );
         assert!(decode(&shapes).is_empty());
         assert!(decode(&RgbaImage::new(0, 0)).is_empty());
+    }
+
+    fn ring_icons(height: u32, rings: u32, thickness: f32) -> RgbaImage {
+        let pitch = 48;
+        RgbaImage::from_fn(5 * pitch, height, |x, y| {
+            let across = (x % pitch) as f32 - pitch as f32 / 2.0;
+            let down = y as f32 - height as f32 / 2.0;
+            let ring = (across.hypot(down) / thickness) as u32;
+            let shade = if ring < 2 * rings && ring.is_multiple_of(2) {
+                230
+            } else {
+                20
+            };
+            Rgba([shade, shade, shade, 255])
+        })
+    }
+
+    #[test]
+    fn a_thin_strip_of_ring_icons_is_read_without_a_crash() {
+        for height in 14..=32 {
+            for rings in 3..=5 {
+                for tenths in 10..=20 {
+                    let strip = ring_icons(height, rings, tenths as f32 / 10.0);
+                    for image in [imageops::rotate90(&strip), strip] {
+                        assert_eq!(decode_with_rxing(&image), vec![]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reads_codes_in_pictures_smaller_than_a_maxicode() {
+        for (format, width, height) in [
+            (BarcodeFormat::QR_CODE, 29, 29),
+            (BarcodeFormat::DATA_MATRIX, 28, 28),
+            (BarcodeFormat::AZTEC, 30, 30),
+            (BarcodeFormat::CODE_128, 200, 30),
+        ] {
+            let code = draw("GRAB", format, width, height);
+            let mut image = canvas(code.width() + 4, 32);
+            let top = (32 - code.height().min(32)) / 2;
+            imageops::overlay(&mut image, &code, 2, i64::from(top));
+            let wanted = vec![Code::new(format_name(&format), "GRAB")];
+            assert_eq!(decode_with_rxing(&image), wanted, "{format}");
+        }
     }
 
     #[test]
