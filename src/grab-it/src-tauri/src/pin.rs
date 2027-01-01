@@ -306,6 +306,7 @@ pub struct PinInfo {
     pub height: u32,
     pub editable: bool,
     pub warn_covered: bool,
+    pub can_fade: bool,
     pub shown: PinSize,
 }
 
@@ -355,11 +356,13 @@ pub fn pin_info(window: WebviewWindow, state: State<'_, PinState>) -> Result<Pin
     static WARNED: AtomicBool = AtomicBool::new(false);
 
     let warn_covered = windows::desktop_places_windows() && !WARNED.swap(true, Ordering::Relaxed);
+    let can_fade = crate::compositor::is_running();
     with_pin(&window, &state, |pin| PinInfo {
         width: pin.size.0,
         height: pin.size.1,
         editable: !pin.temporary,
         warn_covered,
+        can_fade,
         shown: PinSize::of(pin.shown),
     })
 }

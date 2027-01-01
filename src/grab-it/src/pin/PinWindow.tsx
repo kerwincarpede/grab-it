@@ -146,6 +146,7 @@ function PinWindow() {
   }
 
   function fade(deltaY: number) {
+    if (!info?.canFade) return;
     setOpacity((current) => wheelOpacity(current, deltaY));
   }
 
@@ -237,20 +238,22 @@ function PinWindow() {
         onMouseDown={(event) => event.stopPropagation()}
         onDoubleClick={(event) => event.stopPropagation()}
       >
-        <label className="pin-fade" title="Opacity (Ctrl/⌘ + scroll)">
-          <Icon>{ICONS.opacity}</Icon>
-          <input
-            type="range"
-            className="pin-opacity"
-            aria-label="Opacity"
-            min={MIN_OPACITY * 100}
-            max={100}
-            step={OPACITY_STEP * 100}
-            value={Math.round(opacity * 100)}
-            aria-valuetext={`${Math.round(opacity * 100)}%`}
-            onChange={(event) => setOpacity(clampOpacity(Number(event.target.value) / 100))}
-          />
-        </label>
+        {info?.canFade && (
+          <label className="pin-fade" title="Opacity (Ctrl/⌘ + scroll)">
+            <Icon>{ICONS.opacity}</Icon>
+            <input
+              type="range"
+              className="pin-opacity"
+              aria-label="Opacity"
+              min={MIN_OPACITY * 100}
+              max={100}
+              step={OPACITY_STEP * 100}
+              value={Math.round(opacity * 100)}
+              aria-valuetext={`${Math.round(opacity * 100)}%`}
+              onChange={(event) => setOpacity(clampOpacity(Number(event.target.value) / 100))}
+            />
+          </label>
+        )}
         <button type="button" onClick={copy} aria-label="Copy" title="Copy (Ctrl+C)">
           <Icon>{ICONS.copy}</Icon>
           <span className="pin-label">Copy</span>
