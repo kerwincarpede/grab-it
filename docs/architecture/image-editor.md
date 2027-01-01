@@ -91,7 +91,7 @@ Solid is a field of its own, not a third `mode`, because an older build drops a 
 - The colour pickers and the Backdrop panel's sliders change the document as they go, through `preview`. The first preview adds an undo step and the next ones replace it, until `settle` or any other edit ends the run. A colour picker does not say when it closes, and its panel can go before it loses focus, so an unsaved preview could be lost.
 - A crop is held to the canvas when the document is read (`cropInside`), not when a shape is deleted. Undo of a deleted image therefore gives the whole crop back.
 - `adopt` replaces the document without an undo step. It applies the automatic backdrop to a capture that has no sidecar yet, unless the user has already done something.
-- Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending: it is tried again every 5 s (`SAVE_RETRY_MS`) and with the next edit.
+- Autosave waits 400 ms (`AUTOSAVE_DELAY_MS`). Writes run one after another, and a failed one stays pending: it is tried again every 5 s (`SAVE_RETRY_MS`) and with the next edit. One that fails while newer edits wait to be written is given up, or its retry would replace them.
 - Closing a Tauri window destroys the webview without unmounting React, so the close request is held until `flush` finishes. Unmounting alone would lose the last edit. `beforeClose` (`src/app/closing.ts`) first takes the focus from the field being typed in, since fields commit when they lose it. If the save fails, the first close is refused and the status bar says so; closing again before a save succeeds discards the edits, so a full disk cannot trap anyone in the window.
 
 ## Coordinate spaces

@@ -64,6 +64,7 @@ export function useAnnotations(finishEdits: RefObject<() => void>) {
   const [closeHeld, setCloseHeld] = useState(false);
   const warned = useRef(false);
   const saved = useRef<Annotations | null>(null);
+  const onDisk = useRef<Annotations | null>(null);
   const pending = useRef<Annotations | null>(null);
   const frozen = useRef(false);
   const untouched = useRef<string | null>(null);
@@ -75,6 +76,7 @@ export function useAnnotations(finishEdits: RefObject<() => void>) {
         if (cancelled) return;
         const doc = parseAnnotations(next.annotations);
         saved.current = doc;
+        onDisk.current = doc;
         untouched.current = next.annotations === null || next.annotations === undefined ? JSON.stringify(serializeAnnotations(doc)) : null;
         setInfo(next);
         dispatch({ type: "load", doc });
@@ -120,7 +122,6 @@ export function useAnnotations(finishEdits: RefObject<() => void>) {
         return kept;
       });
     }
-    const before = saved.current;
     pending.current = null;
     saved.current = doc;
     setStatus("saving");
@@ -131,13 +132,15 @@ export function useAnnotations(finishEdits: RefObject<() => void>) {
       })
       .then(
         () => {
+          onDisk.current = doc;
           warned.current = false;
           setCloseHeld(false);
           setStatus((now) => (now === "saving" ? "saved" : now));
           return true;
         },
         () => {
-          if (saved.current === doc) saved.current = before;
+          if (saved.current !== doc) return false;
+          saved.current = onDisk.current;
           pending.current ??= doc;
           setStatus("error");
           setFailures((count) => count + 1);
