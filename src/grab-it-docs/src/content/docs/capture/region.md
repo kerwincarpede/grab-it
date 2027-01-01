@@ -28,6 +28,10 @@ While you drag:
 
 When the toolbar is off, a hint at the top of the screen lists these keys too. It fades after 2 seconds, or as soon as your pointer comes near it, and shows again only if something goes wrong.
 
+## With the keyboard
+
+Press an arrow key to place a selection over the middle of the display with the pointer. The arrow keys then move it, and with `Alt` (`⌥`) they resize it; hold `Shift` for bigger steps. Press `Enter` to capture it. **Capture text**, **Record** and **Capture & record…** work the same way.
+
 ## The magnifier
 
 A magnifier follows your pointer. It shows the pixels around it, enlarged, with the pixel under the pointer marked in the middle, its colour as a hex code and its position. Use it to start and end a selection on exactly the right pixel.

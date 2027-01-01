@@ -11,6 +11,8 @@ sidebar:
 2. Move the pointer over the window you want. It's highlighted, with its title beside it.
 3. Click. That window is captured.
 
+Without a mouse, press an arrow key to go through the windows that show on the display with the pointer, then `Enter` to capture the highlighted one.
+
 `Esc` or right-click cancels. Grab-it's own Library, editor and guide windows can be captured too.
 
 The window is captured with its title bar and borders, **as it looked when the screen froze**, so an open menu or a hover state stays in the picture. A window that spills over onto another monitor is captured on its own instead, so no part of it is cut off.

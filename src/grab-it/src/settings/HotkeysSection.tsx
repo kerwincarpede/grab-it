@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import PrintScreenNotice from "../app/PrintScreenNotice";
-import { acceleratorFromEvent, isMacPlatform, worksEverywhere } from "./accelerator";
+import { acceleratorFromEvent, currentPlatform, isMacPlatform, isModifier, worksEverywhere } from "./accelerator";
 import { hotkeyProblems, pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
 
 const FIELDS: { key: keyof Hotkeys; label: string }[] = [
@@ -30,7 +30,7 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
   const [busy, setBusy] = useState(false);
   const [saves, setSaves] = useState(0);
   const [resumes, setResumes] = useState(0);
-  const [refused, setRefused] = useState<{ field: keyof Hotkeys; keys: string } | null>(null);
+  const [refused, setRefused] = useState<{ field: keyof Hotkeys; keys: string | null } | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const current = draft ?? saved;
   const changed = FIELDS.some(({ key }) => current[key] !== saved[key]);
@@ -82,8 +82,8 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
 
   function apply(field: keyof Hotkeys, event: KeyboardEvent<HTMLInputElement>) {
     event.preventDefault();
-    const accelerator = acceleratorFromEvent(event, isMacPlatform());
-    if (!accelerator) return;
+    const accelerator = acceleratorFromEvent(event, currentPlatform());
+    if (!accelerator) return isModifier(event) ? undefined : setRefused({ field, keys: null });
     const erases = accelerator === "Backspace" || accelerator === "Delete";
     if (erases && MAY_BE_EMPTY.has(field)) return change(field, "");
     if (!worksEverywhere(accelerator)) return setRefused({ field, keys: accelerator });
@@ -190,7 +190,8 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
               pause and stop hotkeys are taken only while you record.
             </span>
             <span className="status-error" role="alert">
-              {refused &&
+              {refused?.keys === null && "Grab-it can't use that key. Press another one."}
+              {refused?.keys &&
                 `${refused.keys} would stop working in every other app. Add ${modifiers} to it.`}
             </span>
           </span>

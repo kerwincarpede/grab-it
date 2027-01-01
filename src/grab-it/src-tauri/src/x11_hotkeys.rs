@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -17,7 +17,7 @@ use xkeysym::key;
 
 struct Grab {
     shortcut: Shortcut,
-    keycode: Keycode,
+    keys: Vec<Keycode>,
     mods: ModMask,
     down: bool,
 }
@@ -55,31 +55,138 @@ impl Shared {
         }
     }
 
-    fn keycode(&self, keysym: u32) -> Result<Option<Keycode>, String> {
+    fn keys(&self, code: Code) -> Result<Vec<Keycode>, String> {
+        let (layouts, active) = match self.layouts() {
+            Some(layouts) => layouts,
+            None => (self.core_mapping()?, 0),
+        };
+        Ok(keys_for(code, &layouts, active))
+    }
+
+    fn layouts(&self) -> Option<(Vec<Key>, usize)> {
+        let keyboard = xkb::ID::USE_CORE_KBD.into();
+        let none = xkb::MapPart::default();
+        let state = xkb::ConnectionExt::xkb_get_state(&self.conn, keyboard).ok()?;
+        let map = xkb::ConnectionExt::xkb_get_map(
+            &self.conn,
+            keyboard,
+            xkb::MapPart::KEY_SYMS,
+            none,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            xkb::VMod::default(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+        .ok()?
+        .reply()
+        .ok()?;
+        let keys = (map.first_key_sym..=Keycode::MAX)
+            .zip(map.map.syms_rtrn?)
+            .map(|(code, key)| Key {
+                code,
+                layouts: key
+                    .syms
+                    .chunks(usize::from(key.width).max(1))
+                    .map(<[u32]>::to_vec)
+                    .collect(),
+            })
+            .collect();
+        Some((keys, usize::from(u8::from(state.reply().ok()?.group))))
+    }
+
+    fn core_mapping(&self) -> Result<Vec<Key>, String> {
         let setup = self.conn.setup();
         let first = setup.min_keycode;
-        let count = setup.max_keycode - first + 1;
         let mapping = self
             .conn
-            .get_keyboard_mapping(first, count)
+            .get_keyboard_mapping(first, setup.max_keycode - first + 1)
             .map_err(|err| err.to_string())?
             .reply()
             .map_err(|err| err.to_string())?;
         let per_key = usize::from(mapping.keysyms_per_keycode).max(1);
-        Ok(mapping
-            .keysyms
-            .chunks(per_key)
-            .position(|keysyms| keysyms.contains(&keysym))
-            .and_then(|at| u8::try_from(at).ok())
-            .map(|at| first + at))
+        Ok((first..=setup.max_keycode)
+            .zip(mapping.keysyms.chunks(per_key))
+            .map(|(code, keysyms)| Key {
+                code,
+                layouts: vec![keysyms.to_vec()],
+            })
+            .collect())
+    }
+
+    fn take(&self, keycode: Keycode, mods: ModMask) -> Result<(), String> {
+        for variant in locked_variants(mods) {
+            let grabbed = self
+                .conn
+                .grab_key(
+                    false,
+                    self.root,
+                    variant,
+                    keycode,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )
+                .map_err(|err| err.to_string())?
+                .check();
+            if let Err(err) = grabbed {
+                self.ungrab(keycode, mods);
+                self.sync();
+                return Err(match err {
+                    ReplyError::X11Error(err) if err.error_kind == ErrorKind::Access => {
+                        "another app already uses it".into()
+                    }
+                    err => err.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn follow_layout(&self) {
+        let mut grabs = self.grabs();
+        let before = held(&grabs);
+        for grab in grabs.values_mut() {
+            match self.keys(grab.shortcut.key) {
+                Ok(keys) if !keys.is_empty() => grab.keys = keys,
+                Ok(_) => {}
+                Err(err) => eprintln!("Grab-it: could not read the keyboard layout: {err}"),
+            }
+        }
+        let after = held(&grabs);
+        for &(keycode, mods) in before.difference(&after) {
+            self.ungrab(keycode, mods.into());
+        }
+        for &(keycode, mods) in after.difference(&before) {
+            if let Err(err) = self.take(keycode, mods.into()) {
+                eprintln!("Grab-it: could not hold a hotkey in this keyboard layout: {err}");
+            }
+        }
+        self.sync();
     }
 
     fn pressed(&self, keycode: Keycode, state: KeyButMask) -> Option<Shortcut> {
         let mods = shortcut_mods(state);
-        self.grabs()
+        let mut grabs = self.grabs();
+        grabs
             .values_mut()
-            .find(|grab| grab.keycode == keycode && grab.mods == mods && !grab.down)
-            .map(|grab| {
+            .filter(|grab| grab.mods == mods)
+            .filter_map(|grab| {
+                let at = grab.keys.iter().position(|key| *key == keycode)?;
+                Some((at, grab))
+            })
+            .min_by_key(|(at, _)| *at)
+            .filter(|(_, grab)| !grab.down)
+            .map(|(_, grab)| {
                 grab.down = true;
                 grab.shortcut
             })
@@ -87,11 +194,89 @@ impl Shared {
 
     fn released(&self, keycode: Keycode) {
         for grab in self.grabs().values_mut() {
-            if grab.keycode == keycode {
+            if grab.keys.contains(&keycode) {
                 grab.down = false;
             }
         }
     }
+}
+
+struct Key {
+    code: Keycode,
+    layouts: Vec<Vec<u32>>,
+}
+
+fn keys_for(code: Code, keyboard: &[Key], active: usize) -> Vec<Keycode> {
+    let Some(symbol) = keysym(code) else {
+        return Vec::new();
+    };
+    let plain = if (key::A..=key::Z).contains(&symbol) {
+        symbol + (key::a - key::A)
+    } else {
+        symbol
+    };
+    let typed_now = keyboard.iter().find(|key| {
+        let layouts = key.layouts.len().max(1);
+        key.layouts
+            .get(active % layouts)
+            .and_then(|symbols| symbols.first())
+            .is_some_and(|first| *first == plain || *first == symbol)
+    });
+    let typed_anywhere = keyboard
+        .iter()
+        .find(|key| key.layouts.iter().flatten().any(|each| *each == symbol));
+    let mut keys: Vec<Keycode> = typed_now
+        .into_iter()
+        .chain(typed_anywhere)
+        .map(|key| key.code)
+        .collect();
+    keys.dedup();
+    if keys.is_empty() {
+        keys.extend(letter_position(code));
+    }
+    keys
+}
+
+fn letter_position(code: Code) -> Option<Keycode> {
+    Some(match code {
+        Code::KeyQ => 24,
+        Code::KeyW => 25,
+        Code::KeyE => 26,
+        Code::KeyR => 27,
+        Code::KeyT => 28,
+        Code::KeyY => 29,
+        Code::KeyU => 30,
+        Code::KeyI => 31,
+        Code::KeyO => 32,
+        Code::KeyP => 33,
+        Code::KeyA => 38,
+        Code::KeyS => 39,
+        Code::KeyD => 40,
+        Code::KeyF => 41,
+        Code::KeyG => 42,
+        Code::KeyH => 43,
+        Code::KeyJ => 44,
+        Code::KeyK => 45,
+        Code::KeyL => 46,
+        Code::KeyZ => 52,
+        Code::KeyX => 53,
+        Code::KeyC => 54,
+        Code::KeyV => 55,
+        Code::KeyB => 56,
+        Code::KeyN => 57,
+        Code::KeyM => 58,
+        _ => return None,
+    })
+}
+
+fn held(grabs: &HashMap<u32, Grab>) -> BTreeSet<(Keycode, u16)> {
+    grabs
+        .values()
+        .flat_map(|grab| {
+            let mods = u16::from(grab.mods);
+            grab.keys.iter().map(move |key| (*key, mods))
+        })
+        .collect()
 }
 
 fn shortcut_mods(state: KeyButMask) -> ModMask {
@@ -137,12 +322,33 @@ fn report_held_keys_once(conn: &RustConnection) -> Option<()> {
     Some(())
 }
 
+fn watch_layout(conn: &RustConnection) -> Option<()> {
+    xkb::ConnectionExt::xkb_select_events(
+        conn,
+        xkb::ID::USE_CORE_KBD.into(),
+        xkb::EventType::default(),
+        xkb::EventType::NEW_KEYBOARD_NOTIFY | xkb::EventType::MAP_NOTIFY,
+        xkb::MapPart::KEY_SYMS,
+        xkb::MapPart::KEY_SYMS,
+        &xkb::SelectEventsAux::new().state_notify(xkb::SelectEventsAuxStateNotify {
+            affect_state: xkb::StatePart::GROUP_STATE,
+            state_details: xkb::StatePart::GROUP_STATE,
+        }),
+    )
+    .ok()?
+    .check()
+    .ok()
+}
+
 impl Grabs {
     pub fn start(on_press: impl Fn(Shortcut) + Send + 'static) -> Result<Self, String> {
         let (conn, screen) = x11rb::connect(None).map_err(|err| err.to_string())?;
         let root = conn.setup().roots[screen].root;
         if report_held_keys_once(&conn).is_none() {
             eprintln!("Grab-it: this X server repeats a held hotkey");
+        }
+        if watch_layout(&conn).is_none() {
+            eprintln!("Grab-it: hotkeys will not follow a change of keyboard layout");
         }
         let shared = Arc::new(Shared {
             conn,
@@ -161,6 +367,10 @@ impl Grabs {
                             }
                         }
                         Event::KeyRelease(event) => listening.released(event.detail),
+                        Event::XkbStateNotify(_)
+                        | Event::XkbMapNotify(_)
+                        | Event::XkbNewKeyboardNotify(_)
+                        | Event::MappingNotify(_) => listening.follow_layout(),
                         _ => {}
                     }
                 }
@@ -174,41 +384,21 @@ impl Grabs {
             return Ok(());
         }
         let shared = &self.0;
-        let keycode = keysym(shortcut.key)
-            .map(|keysym| shared.keycode(keysym))
-            .transpose()?
-            .flatten()
-            .ok_or("this keyboard has no such key")?;
+        let mut grabs = shared.grabs();
+        let keys = shared.keys(shortcut.key)?;
+        let (first, others) = keys.split_first().ok_or("this keyboard has no such key")?;
         let mods = mods_of(shortcut.mods);
-        for variant in locked_variants(mods) {
-            let grabbed = shared
-                .conn
-                .grab_key(
-                    false,
-                    shared.root,
-                    variant,
-                    keycode,
-                    GrabMode::ASYNC,
-                    GrabMode::ASYNC,
-                )
-                .map_err(|err| err.to_string())?
-                .check();
-            if let Err(err) = grabbed {
-                shared.ungrab(keycode, mods);
-                shared.sync();
-                return Err(match err {
-                    ReplyError::X11Error(err) if err.error_kind == ErrorKind::Access => {
-                        "another app already uses it".into()
-                    }
-                    err => err.to_string(),
-                });
-            }
-        }
-        shared.grabs().insert(
+        shared.take(*first, mods)?;
+        let others = others
+            .iter()
+            .copied()
+            .filter(|key| shared.take(*key, mods).is_ok());
+        let keys = std::iter::once(*first).chain(others).collect();
+        grabs.insert(
             shortcut.id(),
             Grab {
                 shortcut,
-                keycode,
+                keys,
                 mods,
                 down: false,
             },
@@ -217,18 +407,22 @@ impl Grabs {
     }
 
     pub fn release(&self, shortcut: Shortcut) {
-        let grab = self.0.grabs().remove(&shortcut.id());
-        if let Some(grab) = grab {
-            self.0.ungrab(grab.keycode, grab.mods);
+        let mut grabs = self.0.grabs();
+        let before = held(&grabs);
+        if grabs.remove(&shortcut.id()).is_some() {
+            for &(keycode, mods) in before.difference(&held(&grabs)) {
+                self.0.ungrab(keycode, mods.into());
+            }
             self.0.sync();
         }
     }
 
     pub fn release_all(&self) {
-        let grabs = std::mem::take(&mut *self.0.grabs());
-        for grab in grabs.values() {
-            self.0.ungrab(grab.keycode, grab.mods);
+        let mut grabs = self.0.grabs();
+        for (keycode, mods) in held(&grabs) {
+            self.0.ungrab(keycode, mods.into());
         }
+        grabs.clear();
         self.0.sync();
     }
 
@@ -434,5 +628,133 @@ mod tests {
         ours.release_all();
         other.grab(region).unwrap();
         other.release_all();
+    }
+
+    fn keyboard(rows: &[(Keycode, &[&str])]) -> Vec<Key> {
+        rows.iter()
+            .map(|(code, layouts)| Key {
+                code: *code,
+                layouts: layouts
+                    .iter()
+                    .map(|symbols| symbols.chars().map(u32::from).collect())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_letter_is_the_key_that_types_it_in_the_layout_in_use() {
+        let french = keyboard(&[(24, &["aA"]), (38, &["qQ"])]);
+        assert_eq!(keys_for(Code::KeyA, &french, 0), [24]);
+        assert_eq!(keys_for(Code::KeyQ, &french, 0), [38]);
+
+        let turkish = keyboard(&[(31, &["\u{131}I"]), (48, &["i\u{130}"])]);
+        assert_eq!(keys_for(Code::KeyI, &turkish, 0), [48, 31]);
+    }
+
+    #[test]
+    fn with_two_layouts_the_key_a_saved_hotkey_had_before_stays_second() {
+        let both = keyboard(&[(24, &["qQ", "aA"]), (38, &["aA", "qQ"])]);
+        assert_eq!(keys_for(Code::KeyA, &both, 0), [38, 24]);
+        assert_eq!(keys_for(Code::KeyA, &both, 1), [24]);
+        assert_eq!(keys_for(Code::KeyQ, &both, 0), [24]);
+    }
+
+    #[test]
+    fn a_letter_no_layout_types_is_found_by_its_position() {
+        let russian = keyboard(&[(13, &["4;"]), (38, &["\u{6c6}\u{6e6}"])]);
+        assert_eq!(keys_for(Code::KeyA, &russian, 0), [38]);
+        assert_eq!(keys_for(Code::Semicolon, &russian, 0), [13]);
+        assert_eq!(keys_for(Code::F24, &russian, 0), [0; 0]);
+    }
+
+    #[test]
+    #[ignore = "needs an X server whose keyboard layout it may change"]
+    fn live_x11_layout_moves_hotkeys_with_their_letters() {
+        let set = |layout: &str| {
+            let status = std::process::Command::new("setxkbmap")
+                .args(["-layout", layout])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        let (sent, pressed) = mpsc::channel();
+        let ours = Grabs::start(move |shortcut| {
+            let _ = sent.send(shortcut);
+        })
+        .unwrap();
+        let hit = |keycode: u32| {
+            for kind in [
+                rdev::EventType::KeyPress(rdev::Key::ControlLeft),
+                rdev::EventType::KeyPress(rdev::Key::Unknown(keycode)),
+                rdev::EventType::KeyRelease(rdev::Key::Unknown(keycode)),
+                rdev::EventType::KeyRelease(rdev::Key::ControlLeft),
+            ] {
+                rdev::simulate(&kind).unwrap();
+            }
+        };
+        let lands = |keycode: u32, shortcut: Shortcut| {
+            hit(keycode);
+            assert_eq!(
+                pressed.recv_timeout(Duration::from_secs(5)),
+                Ok(shortcut),
+                "key {keycode}"
+            );
+        };
+        let follows = |keycode: u32, shortcut: Shortcut| {
+            let followed = (0..50).any(|_| {
+                hit(keycode);
+                pressed.recv_timeout(Duration::from_millis(100)) == Ok(shortcut)
+            });
+            assert!(followed, "{shortcut} is not on key {keycode}");
+            while pressed.recv_timeout(Duration::from_millis(100)).is_ok() {}
+        };
+        let a = Shortcut::from_str("Ctrl+A").unwrap();
+        let q = Shortcut::from_str("Ctrl+Q").unwrap();
+
+        set("us,fr");
+        ours.grab(a).unwrap();
+        lands(38, a);
+        lands(24, a);
+        ours.grab(q).unwrap();
+        lands(24, q);
+        ours.release(q);
+        lands(24, a);
+
+        set("de");
+        ours.release_all();
+        let z = Shortcut::from_str("Ctrl+Z").unwrap();
+        ours.grab(z).unwrap();
+        lands(29, z);
+        set("us");
+        follows(52, z);
+
+        set("us,de");
+        let (conn, _) = x11rb::connect(None).unwrap();
+        xkb::ConnectionExt::xkb_use_extension(&conn, 1, 0)
+            .unwrap()
+            .reply()
+            .unwrap();
+        xkb::ConnectionExt::xkb_latch_lock_state(
+            &conn,
+            xkb::ID::USE_CORE_KBD.into(),
+            ModMask::default(),
+            ModMask::default(),
+            true,
+            xkb::Group::M2,
+            ModMask::default(),
+            false,
+            0,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        follows(29, z);
+
+        set("ru");
+        ours.release_all();
+        ours.grab(a).unwrap();
+        lands(38, a);
+        set("us");
     }
 }

@@ -43,7 +43,7 @@ Click a mode or target, or press its number while the chooser is open. You can s
 | Key | Mode | What it does |
 | --- | --- | --- |
 | `1` | **Capture → Region** | Drag a region, or click a window ([Region](/grab-it/capture/region/)) |
-| `2` | **Capture → Window** | Click a window, or press `Enter` for the one under the pointer ([Window](/grab-it/capture/window/)) |
+| `2` | **Capture → Window** | Click a window, or press `Enter` for the one under the pointer or picked with the arrow keys ([Window](/grab-it/capture/window/)) |
 | `3` | **Capture → Screen** | Captures every monitor straight away, as it was frozen ([Screen and monitor](/grab-it/capture/screen/)) |
 | `4` | **Text** | Drag over text or a code to copy it ([Text and codes](/grab-it/capture/text-and-codes/)) |
 | `5` | **Colour** | Click a pixel, or press `Enter`, to copy the colour under the pointer ([Pick a colour](/grab-it/capture/colour/)) |
@@ -67,6 +67,7 @@ In **Region** and **Text**, a region you drag doesn't capture when you let go. I
 | --- | --- |
 | Resize it | Drag a handle on any corner or edge, or press `Alt` (`⌥`) and an arrow key |
 | Move it | Drag inside it, or press an arrow key (hold `Shift` for bigger steps) |
+| Place one without the mouse | Press an arrow key with nothing selected |
 | Start over | Drag anywhere outside it |
 | Pick a window instead | Click outside it to let it go, then click a window |
 | Capture it | Press `Enter`, or the **Capture** button in the toolbar (**Copy text** in Text mode) |
