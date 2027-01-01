@@ -2039,15 +2039,16 @@ fn library_rename_moves_the_file_and_its_sidecars() {
     assert_eq!(same["path"], shot["path"]);
 }
 
-fn answer_save_requests(
-    window: &tauri::WebviewWindow<MockRuntime>,
+fn answer_when_asked_to_save<T: Send + 'static>(
+    window: &WebviewWindow,
     saves: bool,
-    asked: impl Fn() + Send + 'static,
-) {
+    seen: impl Fn() -> T + Send + 'static,
+) -> std::sync::mpsc::Receiver<T> {
     use tauri::Listener;
+    let (send, when_asked) = std::sync::mpsc::channel();
     let page = window.clone();
     window.listen(crate::closing::SAVE_EDITS_EVENT, move |event| {
-        asked();
+        send.send(seen()).unwrap();
         let request = event.payload().parse().unwrap();
         let page = page.clone();
         std::thread::spawn(move || {
@@ -2055,6 +2056,7 @@ fn answer_save_requests(
             crate::closing::edits_saved(request, saves, page.clone(), state);
         });
     });
+    when_asked
 }
 
 fn open_editor_page(h: &Harness, path: &Path, saves: bool) -> std::sync::mpsc::Receiver<bool> {
@@ -2065,10 +2067,8 @@ fn open_editor_page(h: &Harness, path: &Path, saves: bool) -> std::sync::mpsc::R
     h.app
         .state::<EditorState>()
         .insert(label, path.to_path_buf());
-    let (send, files_when_asked) = std::sync::mpsc::channel();
     let path = path.to_path_buf();
-    answer_save_requests(&window, saves, move || send.send(path.is_file()).unwrap());
-    files_when_asked
+    answer_when_asked_to_save(&window, saves, move || path.is_file())
 }
 
 #[test]
@@ -2079,6 +2079,40 @@ fn an_open_editor_saves_what_is_being_typed_before_its_capture_is_renamed() {
     let rename = json!({ "id": seeded.invoice, "name": "New" });
     assert_eq!(h.ok("library_rename", rename)["fileName"], "New.png");
     assert_eq!(files_when_asked.try_iter().collect::<Vec<_>>(), [true]);
+}
+
+#[test]
+fn the_open_guide_saves_what_is_being_typed_before_another_takes_its_window() {
+    let _alone = crate::steps::alone_with_no_open_guide();
+    let h = Harness::new();
+    let app = h.app.handle();
+    let guide = |name: &str| {
+        let path = h.dir.path().join(format!("{name}.guide.json"));
+        fs::write(&path, json!({ "version": 1, "steps": [] }).to_string()).unwrap();
+        path
+    };
+    crate::steps::show_guide(app, &guide("First")).unwrap();
+    let window = app.get_webview_window(crate::windows::GUIDE_LABEL).unwrap();
+    let title = |app: &crate::rt::AppHandle| crate::steps::guide_info(app.clone()).unwrap().title;
+    let page = app.clone();
+    let titles = answer_when_asked_to_save(&window, true, move || title(&page));
+    crate::steps::show_guide(app, &guide("Second")).unwrap();
+    assert_eq!(titles.try_iter().collect::<Vec<_>>(), ["First"]);
+    assert_eq!(title(app), "Second");
+}
+
+#[test]
+fn a_guide_that_cannot_be_saved_keeps_its_window() {
+    let _alone = crate::steps::alone_with_no_open_guide();
+    let h = Harness::new();
+    let app = h.app.handle();
+    let guide = h.dir.path().join("First.guide.json");
+    fs::write(&guide, json!({ "version": 1, "steps": [] }).to_string()).unwrap();
+    crate::steps::show_guide(app, &guide).unwrap();
+    let window = app.get_webview_window(crate::windows::GUIDE_LABEL).unwrap();
+    let _asked = answer_when_asked_to_save(&window, false, || ());
+    crate::steps::show_guide(app, &h.dir.path().join("Second.guide.json")).unwrap();
+    assert_eq!(h.ok("guide_info", json!({}))["title"], "First");
 }
 
 #[test]
@@ -2127,7 +2161,7 @@ fn a_recording_is_not_renamed_or_removed_while_it_is_exported() {
     use crate::recording_editor::RecordingEditorState;
     let h = Harness::new();
     let video = h.open_recording("tour.mp4");
-    answer_save_requests(&h.webview, true, || ());
+    let _asked = answer_when_asked_to_save(&h.webview, true, || ());
     library::record_recording(h.app.handle(), &video, 1000);
     let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
     let editors = h.app.state::<RecordingEditorState>();
@@ -2155,7 +2189,7 @@ fn a_transcript_follows_its_recording_and_goes_with_it() {
     use crate::transcribe::{TranscribeState, silent_transcript, transcript_path};
     let h = Harness::new();
     let video = h.open_recording("talk.mp4");
-    answer_save_requests(&h.webview, true, || ());
+    let _asked = answer_when_asked_to_save(&h.webview, true, || ());
     library::record_recording(h.app.handle(), &video, 1000);
     let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
     let transcribing = h.app.state::<TranscribeState>();

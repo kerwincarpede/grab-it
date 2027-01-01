@@ -23,6 +23,7 @@ use crate::rt::AppHandle;
 use crate::{
     actions, ai,
     capture::{self, CaptureMode, Foreground, Rect},
+    closing,
     commands::{SettingsState, lock as lock_settings},
     editor, guide_export,
     input::{self, InputKind},
@@ -57,6 +58,7 @@ const HELD_STEPS: usize = STOP_CLICKS_OUTSIDE;
 const STOP_GESTURE: Duration = Duration::from_secs(15);
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
 const FINISH_LIMIT: Duration = Duration::from_secs(10);
+const OPEN_GUIDE_NOT_SAVED: &str = "The open guide could not be saved, so the other one was not opened. It is in the guides folder of your save folder.";
 const MAX_DESCRIPTION_CHARS: usize = 200;
 
 const STEP_SYSTEM_PROMPT: &str = "You write short, clear how-to guides from screenshots.";
@@ -1203,6 +1205,12 @@ pub(crate) fn alone_with_no_open_guide() -> MutexGuard<'static, ()> {
 }
 
 pub fn show_guide(app: &AppHandle, guide: &Path) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(windows::GUIDE_LABEL)
+        && closing::save_window(&window) == closing::Edits::Refused
+    {
+        actions::report_failure(app, OPEN_GUIDE_NOT_SAVED);
+        return windows::bring_to_front(&window);
+    }
     *lock(&OPEN_GUIDE) = Some(guide.to_path_buf());
     windows::show_guide(app, &guide_title(guide))
 }
