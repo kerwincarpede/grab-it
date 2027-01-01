@@ -17,7 +17,7 @@ How a merge becomes an Edge release, how the owner promotes one to Stable, how i
 
 ## Edge releases
 
-- Every push to `main` that changes more than docs (the site, `docs/` or Markdown) becomes a GitHub pre-release, never marked as the latest. Only copies on the Edge channel offer it. This run is also `main`'s CI, so each merge is built once and those installers are the release.
+- Every push to `main` that changes more than docs (the site, `docs/`, or Markdown outside `src-tauri/`, as the app has `SKILL.md` built in) becomes a GitHub pre-release, never marked as the latest. Only copies on the Edge channel offer it. This run is also `main`'s CI, so each merge is built once and those installers are the release.
 - The version job reserves a version by opening a draft, and is the only serial step. Two installer pipelines can then run at once. Every code merge keeps its release, even when a later one finishes first.
 - The tag is created only when the draft is published, after every check and build has passed. A failed run leaves its draft, so its version stays reserved, and retrying the same commit reuses it.
 - Once a later version is out, unfinished drafts for lower versions are deleted after a day. Retrying such a commit reserves its version again.

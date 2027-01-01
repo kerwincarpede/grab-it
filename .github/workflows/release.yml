@@ -3,10 +3,12 @@ name: Release
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - src/grab-it-docs/**
-      - docs/**
-      - '**/*.md'
+    paths:
+      - '**'
+      - '!src/grab-it-docs/**'
+      - '!docs/**'
+      - '!**/*.md'
+      - 'src/grab-it/src-tauri/**/*.md'
   workflow_dispatch:
     inputs:
       bump:
