@@ -156,6 +156,32 @@ describe("findDetails", () => {
   });
 });
 
+describe("text read in pieces", () => {
+  function pieces(height: number, ...parts: [string, number][]): OcrLine[] {
+    return parts.map(([text, x], i) => {
+      const box = { x, y: i % 2, width: text.length * 10, height };
+      return { text, ...box, words: [{ text, ...box }] };
+    });
+  }
+
+  it("finds a card and a phone number whose groups came back as lines of their own", () => {
+    const card = findDetails(pieces(20, ["4111", 0], ["1111", 50], ["1111", 100], ["1111", 150]));
+    expect(card.map((detail) => [detail.kind, detail.text])).toEqual([["card", "4111 1111 1111 1111"]]);
+    expect(card[0].rects).toEqual([{ x: 0, y: 0, width: 190, height: 21 }]);
+    const phone = findDetails(pieces(20, ["082", 0], ["555", 40], ["0100", 80]));
+    expect(phone.map((detail) => detail.text)).toEqual(["082 555 0100"]);
+  });
+
+  it("keeps table columns and separate rows apart", () => {
+    expect(findDetails(pieces(20, ["4111", 0], ["1111", 150], ["1111", 300], ["1111", 450]))).toEqual([]);
+    expect(findDetails(lines("082", "555", "0100"))).toEqual([]);
+  });
+
+  it("covers the first name when a space was read after its dot", () => {
+    expect(findDetails(lines("Mail bill. lee@example.com now")).map((detail) => detail.text)).toEqual(["bill. lee@example.com"]);
+  });
+});
+
 describe("emails whose text was misread", () => {
   const emails = (...texts: string[]) => findDetails(lines(...texts)).map((detail) => [detail.kind, detail.text]);
 

@@ -17,6 +17,30 @@ interface TextIndex {
   words: IndexedWord[];
 }
 
+function continues(line: Rect, next: Rect): boolean {
+  const overlap = Math.min(line.y + line.height, next.y + next.height) - Math.max(line.y, next.y);
+  const right = line.x + line.width;
+  if (overlap <= 0 || overlap * 2 < Math.min(line.height, next.height)) return false;
+  if (next.x < line.x || next.x + next.width <= right) return false;
+  const height = (line.height + next.height) / 2;
+  const gap = next.x - right;
+  return gap >= -height * 0.5 && gap <= height * 1.1;
+}
+
+function joinFragments(lines: OcrLine[]): Pick<OcrLine, "words">[] {
+  const joined: { rect: Rect; words: OcrLine["words"] }[] = [];
+  for (const line of lines) {
+    const last = joined[joined.length - 1];
+    if (last && continues(last.rect, line)) {
+      last.rect = union(last.rect, line);
+      last.words = [...last.words, ...line.words];
+    } else {
+      joined.push({ rect: rectOf(line), words: line.words });
+    }
+  }
+  return joined;
+}
+
 const LOOKALIKES: Record<string, string> = {
   А: "A", В: "B", С: "C", Е: "E", Н: "H", І: "I", К: "K", М: "M", О: "O", Р: "P", Т: "T", Х: "X",
   а: "a", с: "c", е: "e", і: "i", о: "o", р: "p", х: "x", у: "y",
@@ -25,7 +49,7 @@ const LOOKALIKES: Record<string, string> = {
 function indexText(lines: OcrLine[]): TextIndex {
   let text = "";
   const words: IndexedWord[] = [];
-  lines.forEach((line, lineIndex) => {
+  joinFragments(lines).forEach((line, lineIndex) => {
     if (lineIndex > 0) text += "\n";
     line.words.forEach((word, wordIndex) => {
       if (wordIndex > 0) text += " ";
