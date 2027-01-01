@@ -289,7 +289,18 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let restore_library =
                 update::take_library_restore(&data_dir, &app.package_info().version);
+            update::note_appimage_version(
+                &data_dir,
+                &app.package_info().version,
+                std::env::var_os("APPIMAGE").as_deref(),
+            );
             app.manage(library::open_for_app(&data_dir));
+            let describing = commands::lock(&app.state::<commands::SettingsState>())
+                .get()
+                .preferences
+                .ai
+                .clone();
+            ai::skip_found_captures(app.handle(), &describing);
 
             let handle = app.handle();
             #[cfg(not(target_os = "linux"))]
@@ -531,6 +542,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             transcribe::recording_transcript,
             transcribe::recording_transcribe_cancel,
             transcribe::recording_transcribe,
+            library::library_unopened,
             library::library_list,
             library::library_set_tags,
             search::library_sidebar,

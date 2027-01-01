@@ -42,7 +42,7 @@ Each screenshot goes scaled down to at most 1568 pixels on its long edge, with u
 
 ## Old captures
 
-**Only describe new captures** is on by default, so turning describing on leaves earlier captures alone. Turn it off to describe the whole library; **Save** first says how many screenshots that is and waits for you to confirm.
+**Only describe new captures** is on by default, so turning describing on leaves earlier captures alone. That includes captures Grab-it finds later, such as when you choose another save folder, move it or connect its drive again, and copies you make with **Duplicate**. To describe one of those, right-click it and choose **Analyse again**. Turn it off to describe the whole library; **Save** first says how many screenshots that is and waits for you to confirm.
 
 **Analyse all again…** under **Your library** describes every capture again, replacing the current descriptions. It's useful after switching to a better model. It asks first, saying how many screenshots it will describe, and you can **Cancel** it from the Library.
 

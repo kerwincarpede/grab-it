@@ -2314,6 +2314,7 @@ dependencies = [
  "tempfile",
  "tiff",
  "trash",
+ "unicode-normalization",
  "ureq",
  "webkit2gtk",
  "widestring",

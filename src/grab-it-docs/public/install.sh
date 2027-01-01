@@ -9,7 +9,8 @@ APP_ID="com.kerwincarpede.grabit"
 
 usage() {
   cat <<'EOF'
-Install the latest Grab-it on macOS or Linux, then open it.
+Install the latest Stable Grab-it on macOS or Linux, then open it.
+A newer copy that is already installed is left alone.
 
 Usage:
   curl -fsSL https://kerwincarpede.github.io/grab-it/install.sh | sh
@@ -97,6 +98,45 @@ detect_arch() {
   fi
 }
 
+is_newer() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, x, /[^0-9]+/)
+    split(b, y, /[^0-9]+/)
+    for (i = 1; i <= 3; i++) {
+      if (x[i] + 0 > y[i] + 0) exit 0
+      if (x[i] + 0 < y[i] + 0) exit 1
+    }
+    exit 1
+  }'
+}
+
+keep_newer() {
+  case "$1" in
+    [0-9]*.[0-9]*) ;;
+    *) return 0 ;;
+  esac
+  if is_newer "$1" "$version"; then
+    say "Grab-it $1 is already installed, and it is newer than $version, the latest Stable version."
+    say "Nothing was changed: an older Grab-it may not be able to read your Library."
+    say "To go back anyway, $2, then run this again."
+    exit 0
+  fi
+}
+
+appimage_version() {
+  data="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_ID"
+  if [ -f "$data/version" ]; then
+    head -n 1 "$data/version"
+    return
+  fi
+  [ -f "$data/library.db" ] || return 0
+  format=$(dd if="$data/library.db" bs=1 skip=63 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
+  case "$format" in
+    7) echo 0.20.3 ;;
+    8 | 9) echo 0.20.4 ;;
+  esac
+}
+
 no_build() {
   fail "the latest release ($version) has no $1 for this computer ($os-$arch).
 See $RELEASES_URL for the downloads it does have."
@@ -106,6 +146,10 @@ install_macos() {
   url=$(platform_url "darwin-$arch-app")
   [ -n "$url" ] || no_build "macOS app"
 
+  dest="/Applications/Grab-it.app"
+  keep_newer "$(defaults read "$dest/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)" \
+    "move $dest to the Trash"
+
   say "Downloading Grab-it $version for macOS..."
   download "$url" "$tmp/Grab-it.app.tar.gz"
   mkdir "$tmp/app"
@@ -113,7 +157,6 @@ install_macos() {
   app=$(find "$tmp/app" -maxdepth 1 -name '*.app' | head -n 1)
   [ -n "$app" ] || fail "the download has no .app in it."
 
-  dest="/Applications/Grab-it.app"
   run=""
   if [ ! -w /Applications ] || { [ -e "$dest" ] && [ ! -w "$dest" ]; }; then
     say "/Applications is not writable by you, so this step uses sudo."
@@ -150,7 +193,16 @@ pick_linux_native() {
   [ -n "$url" ] || kind=""
 }
 
+native_version() {
+  case "$kind" in
+    deb) dpkg-query -W -f='${db:Status-Status} ${Version}\n' grab-it 2>/dev/null | sed -n 's/^installed //p' ;;
+    rpm) rpm -q --qf '%{VERSION}\n' grab-it 2>/dev/null | grep '^[0-9]' | tail -n 1 ;;
+  esac
+}
+
 install_linux_native() {
+  keep_newer "$(native_version || true)" "remove the grab-it package"
+
   say "Downloading Grab-it $version (.$kind)..."
   pkg="$tmp/grab-it.$kind"
   download "$url" "$pkg"
@@ -186,6 +238,9 @@ install_linux_appimage() {
   apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
   icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/128x128/apps"
   appimage="$bin_dir/Grab-it.AppImage"
+  if [ -f "$appimage" ]; then
+    keep_newer "$(appimage_version || true)" "delete $appimage"
+  fi
 
   say "Downloading Grab-it $version (AppImage)..."
   download "$url" "$tmp/Grab-it.AppImage"

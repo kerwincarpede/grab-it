@@ -33,6 +33,7 @@ import {
   type LibraryStorage,
   type MatchField,
   type OcrStatus,
+  type Unopened,
   type SearchHit,
   type SearchQuery,
   type Shot,
@@ -104,12 +105,14 @@ interface Backend {
   ocr: Record<number, string>;
   unread?: Record<number, string>;
   ocrStatus: OcrStatus;
+  unopened?: Unopened;
   aiStatus: AiStatus;
   aiNotice: boolean;
   aiEnabled?: boolean;
   aiProvider?: "claudeCode" | "codex" | null;
   disk?: { free: number; total: number } | null;
   storageFails?: boolean;
+  unproven?: number;
   due?: Partial<Record<"image" | "gif" | "video", { count: number; bytes: number }>>;
   removal?: Removal;
   pageSize?: number;
@@ -215,6 +218,7 @@ function mockBackend(shots: Shot[]): Backend {
         video: usage("video"),
         disk: backend.disk ?? null,
         failed: backend.failed ?? 0,
+        unproven: backend.unproven ?? 0,
         ...(due ? { due } : {}),
       } as LibraryStorage;
     },
@@ -319,6 +323,7 @@ function mockBackend(shots: Shot[]): Backend {
       ].sort(),
     }),
     ocr_status: () => backend.ocrStatus,
+    library_unopened: () => backend.unopened ?? null,
     ai_status: () => backend.aiStatus,
     ai_redescribe: opened,
     ai_cancel: () => null,
@@ -1126,6 +1131,12 @@ describe("LibraryWindow cleanup", () => {
     await within(dialog).findByText(/older than your Keep settings\.$/);
     return dialog;
   }
+
+  it("says in Clean up how many files stay because Grab-it may not have made them", async () => {
+    dueBackend().unproven = 1;
+    render(<LibraryWindow />);
+    expect(await openCleanUp()).toHaveTextContent("1 more item stays, because Grab-it can't tell whether it made it.");
+  });
 
   it("shows what Clean up frees in the popover's footer, and stripes what is due", async () => {
     dueBackend();
@@ -2408,6 +2419,24 @@ describe("LibraryWindow search", () => {
 
     await send(OCR_STATUS_EVENT, { state: "idle" });
     expect(screen.queryByText(/Reading text/)).not.toBeInTheDocument();
+  });
+
+  it("says when the Library's own database could not be opened, and why", async () => {
+    const backend = mockBackend([shot(1)]);
+    const opened = render(<LibraryWindow />);
+    await waitFor(() => expect(backend.calls.some(({ cmd }) => cmd === "library_unopened")).toBe(true));
+    expect(screen.queryByText(/stars, tags and notes don't show/)).not.toBeInTheDocument();
+    opened.unmount();
+
+    backend.unopened = "newer";
+    const newer = render(<LibraryWindow />);
+    const alert = (await screen.findByText(/A newer Grab-it wrote this Library/)).closest("[role=alert]");
+    expect(alert).toHaveTextContent("any you add now are lost when Grab-it quits. Update Grab-it to get them back.");
+    newer.unmount();
+
+    backend.unopened = "unreadable";
+    render(<LibraryWindow />);
+    expect(await screen.findByText("Grab-it couldn't open the Library's database.")).toBeInTheDocument();
   });
 
   it("says to reinstall when the bundled models cannot be loaded", async () => {

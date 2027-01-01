@@ -26,7 +26,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
 - `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`, 9 the index rebuilt for scripts without spaces.
-- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
+- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`). `LibraryState::unopened` keeps which of the two it was, and the window shows it in a banner that stays, because an empty-looking Library gives no other sign and notes added then are lost. The file itself is left as it is.
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
 - Adding a known path again (`insert_prepared`) refreshes its metadata and keeps its tags, notes, text and description. An unknown width, duration or size never overwrites a known one.
@@ -50,6 +50,15 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`). Nothing says when the other app is done, and it may save more than once, so a capture is compared for 24 hours after it was last opened that way. Later changes wait for a rescan.
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
+### Moved and renamed files
+
+- A disk that ignores capitals or the form of an accent finds a file under more than one spelling. `settle_spelling` compares each row's path with the folder listing and gives the row the spelling on disk. When two rows turn out to be one file, `take_over` merges their marks into the row with the right spelling and the other row goes. Without that, deleting the second row would delete the only file. A symlinked file is never treated as another spelling.
+- `find_origins` matches files that are new to the Library with rows that lost their file, so that moving the save folder or renaming a file elsewhere keeps its star, tags, notes, text and description. Kind and size in bytes must be equal, and then:
+  - two captures that both have a `meta.json` are the same only if their capture times are equal to the millisecond;
+  - otherwise the modified times must be equal, or within two seconds when the file name is the same too, because some drives store coarse times. A time in whole seconds is not enough without the name.
+- **A file that could belong to more than one row, and a row that could belong to more than one file, gets nothing.** Marks on the wrong file are worse than marks left on a hidden row. An equal name settles a tie, and a row lost in this scan goes before one hidden earlier.
+- The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too.
+
 ### Missing files
 
 - A row whose file cannot be found is hidden with `missing = 1`, not deleted, so that its star, tags and notes are there when the file is back. **Every query that lists, counts, queues or changes shots must leave out `missing` rows.** To the rest of the app they do not exist.
@@ -57,7 +66,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A row whose file is gone, or was moved to the Trash, loses its text and AI description, so that nothing read from a deleted picture stays in the database. A rescan then deletes the row unless it has a star, tag or note.
 - Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
 - Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
-- A new capture, a rename or a duplicate that takes a hidden row's path deletes that row, so that it never inherits another capture's marks.
+- A new capture, a rename or a duplicate that takes a hidden row's path, in any spelling that reaches the same file, deletes that row, so that it never inherits another capture's marks. For the same reason a hidden row does not come back while a visible row holds its file.
 
 ### Changing files
 
@@ -110,8 +119,14 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Cleanup
 
 - Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
-- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor is left for the next run.
+- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run.
+- **Cleanup removes only what Grab-it made** (`is_proven`), because the save folder may be one that other programs fill too. The proof is `shots.mode`, which a file without proof does not have:
+  - a screenshot gets it from its `meta.json`;
+  - a recording gets it when Grab-it saves it. A rescan gives it to an MP4 with a `.cursor.json`, which every MP4 recording has, or with a name only Grab-it gives: one from an earlier version, or an edited export. A GIF needs a name in Grab-it's form. An MP4 named only by its date and time proves nothing, as OBS uses the same name;
+  - a rename, a move and a duplicate keep it. A new file that may belong to a starred row, but could not be matched, gets `unclear`, which counts as no proof.
+- Old files left for lack of proof are counted in `LibraryStorage::unproven`. Settings and the Clean up dialogs show the count, so that recordings kept this way are no surprise.
 - Each item is read and checked again just before removal, so starring or editing it during a run spares it.
+- The Keep and removal settings are read again before each item as well (`KeepRules`), so a choice saved in Settings counts for everything a run has not reached yet.
 - The Clean up dialog sends the count and size it showed as `confirmed`. When more is due by then, nothing is removed and the user is asked again.
 - **Purge now** is the same command with zero days for the chosen kinds. Protected items stay.
 - An item that cannot be removed stays and is counted in `Cleaned::failed`. The dialog and the Library's notice say so, and `CleanupLock` keeps the last run's count for the Storage popover, because an automatic run usually has no window to tell.

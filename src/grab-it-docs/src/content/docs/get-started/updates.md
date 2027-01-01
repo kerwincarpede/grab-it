@@ -20,7 +20,9 @@ Grab-it updates from one of two channels. Pick one with **Update channel** in **
 - **Stable** (default) — Get updates after they’ve been tried on Edge.
 - **Edge** — Get new features and fixes sooner. You may run into bugs. The Grab-it window's sidebar shows an **Edge** badge next to the version.
 
-Switching channel forgets any update the old channel offered and checks the new one straight away. Grab-it never installs an older version, so moving from Edge back to Stable keeps the version you have until Stable passes it.
+Switching channel forgets any update the old channel offered and checks the new one straight away. Grab-it never installs an older version, so moving from Edge back to Stable keeps the version you have until Stable passes it. The [install command](/grab-it/get-started/install/) leaves a newer copy alone as well.
+
+Installing an older version by hand can leave it unable to read your Library. Grab-it then says so at the top of the Library, and everything is back once you update.
 
 :::note[Older Edge copies]
 If checking for updates on Edge fails, [download the newest versioned release from GitHub](https://github.com/kerwincarpede/grab-it/releases) and install it once. Older Edge copies read an update address that cannot be repaired because GitHub locked that release. Current copies find the newest published version directly.

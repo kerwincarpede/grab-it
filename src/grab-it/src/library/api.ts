@@ -23,6 +23,7 @@ export type {
   NameCount,
   OcrLine,
   OcrStatus,
+  Unopened,
   OcrWord,
   ShotKind,
   ShotText,
@@ -30,7 +31,7 @@ export type {
   SnippetPart,
   Usage,
 } from "../app/bindings";
-import type { Cleaned, FilterOptions, KindUsage, MatchField, OcrLine, OcrStatus, ShotKind, ShotText, SidebarSummary } from "../app/bindings";
+import type { Cleaned, FilterOptions, KindUsage, MatchField, OcrLine, OcrStatus, ShotKind, ShotText, SidebarSummary, Unopened } from "../app/bindings";
 import { aiDescribes } from "../settings/api";
 
 export type Shot = Shot_Serialize;
@@ -107,6 +108,12 @@ export function dueTotal(storage: LibraryStorage): KindUsage | null {
     count: due.image.count + due.gif.count + due.video.count,
     bytes: due.image.bytes + due.gif.bytes + due.video.bytes,
   };
+}
+
+export function unprovenNote(count: number): string {
+  return count === 1
+    ? "1 more item stays, because Grab-it can't tell whether it made it. You can delete it in the Library."
+    : `${count.toLocaleString()} more items stay, because Grab-it can't tell whether it made them. You can delete them in the Library.`;
 }
 
 export function storageTotal(storage: LibraryStorage): number {
@@ -425,6 +432,10 @@ export function searchShots(query: SearchQuery, offset: number, limit: number): 
 
 export function filterOptions(): Promise<FilterOptions> {
   return commands.libraryFilterOptions();
+}
+
+export function libraryUnopened(): Promise<Unopened | null> {
+  return commands.libraryUnopened();
 }
 
 export const OCR_STATUS_EVENT = "ocr-status";

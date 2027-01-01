@@ -11,8 +11,8 @@ use crate::commands::{SettingsState, lock};
 use crate::joins::Joined;
 use crate::library::{
     LIBRARY_CHANGED_EVENT, Library, LibraryError, LibraryResult, LibraryState, SHOT_COLUMNS, Shot,
-    ShotKind, current_save_folder, remove_if_present, remove_original, require_reachable,
-    shot_from_row, trashed_files,
+    ShotKind, UNCLEAR_MODE, current_save_folder, remove_if_present, remove_original,
+    require_reachable, shot_from_row, trashed_files,
 };
 use crate::rt::AppHandle;
 use crate::settings::{Removal, Retention};
@@ -54,6 +54,7 @@ pub struct LibraryStorage {
     pub video: KindUsage,
     pub disk: Option<DiskSpace>,
     pub due: Usage,
+    pub unproven: u32,
     pub failed: u32,
 }
 
@@ -105,7 +106,34 @@ fn has_edits(shot: &Shot) -> bool {
         || (shot.kind.is_recording() && crate::recording_editor::edits_path(&shot.path).exists())
 }
 
+fn cutoff(retention: &Retention, kind: ShotKind, now_ms: i64) -> Option<i64> {
+    Some(match retention.days(kind)? {
+        0 => i64::MAX,
+        days => now_ms.saturating_sub(i64::from(days) * DAY_MS),
+    })
+}
+
+fn is_old(shot: &Shot, retention: &Retention, now_ms: i64) -> bool {
+    cutoff(retention, shot.kind, now_ms).is_some_and(|cutoff| shot.captured_at < cutoff)
+}
+
+fn is_proven(shot: &Shot) -> bool {
+    shot.mode
+        .as_deref()
+        .is_some_and(|mode| mode != UNCLEAR_MODE)
+}
+
 pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Vec<Shot>> {
+    let mut shots = old_and_unprotected(library, retention, now_ms)?;
+    shots.retain(is_proven);
+    Ok(shots)
+}
+
+fn old_and_unprotected(
+    library: &Library,
+    retention: &Retention,
+    now_ms: i64,
+) -> LibraryResult<Vec<Shot>> {
     let mut stmt = library.connection().prepare(&format!(
         "SELECT {SHOT_COLUMNS} FROM shots s
          WHERE s.missing = 0 AND s.kind = ?1 AND s.captured_at < ?2 AND s.keep = 0
@@ -116,13 +144,8 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
     let mut due = Vec::new();
     let mut joined = Joined::default();
     for kind in [ShotKind::Image, ShotKind::Gif, ShotKind::Video] {
-        let Some(days) = retention.days(kind) else {
+        let Some(cutoff) = cutoff(retention, kind, now_ms) else {
             continue;
-        };
-        let cutoff = if days == 0 {
-            i64::MAX
-        } else {
-            now_ms.saturating_sub(i64::from(days) * DAY_MS)
         };
         let shots = stmt
             .query_map(rusqlite::params![kind.as_str(), cutoff], shot_from_row)?
@@ -136,9 +159,18 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
     Ok(due)
 }
 
-pub fn due_usage(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Usage> {
+pub fn due_usage(
+    library: &Library,
+    retention: &Retention,
+    now_ms: i64,
+) -> LibraryResult<(Usage, u32)> {
     let mut usage = Usage::default();
-    for shot in due(library, retention, now_ms)? {
+    let mut unproven = 0;
+    for shot in old_and_unprotected(library, retention, now_ms)? {
+        if !is_proven(&shot) {
+            unproven += 1;
+            continue;
+        }
         let slot = match shot.kind {
             ShotKind::Image => &mut usage.image,
             ShotKind::Gif => &mut usage.gif,
@@ -147,7 +179,7 @@ pub fn due_usage(library: &Library, retention: &Retention, now_ms: i64) -> Libra
         slot.count += 1;
         slot.bytes += shot.bytes.unwrap_or(0);
     }
-    Ok(usage)
+    Ok((usage, unproven))
 }
 
 pub fn now_ms() -> i64 {
@@ -298,12 +330,13 @@ impl From<LibraryError> for CleanupError {
     }
 }
 
+pub type KeepRules<'a> = dyn Fn() -> Retention + 'a;
+
 #[allow(clippy::too_many_arguments)]
 pub fn cleanup(
     running: &CleanupLock,
     library: &LibraryState,
-    retention: &Retention,
-    removal: Removal,
+    keep: &KeepRules<'_>,
     now_ms: i64,
     remove: &RemoveFiles<'_>,
     progress: &mut dyn FnMut(Progress),
@@ -313,7 +346,8 @@ pub fn cleanup(
         return Err(CleanupError::Unopened);
     }
     let _guard = running.try_begin().ok_or(CleanupError::Busy)?;
-    let items = due(&library.lock(), retention, now_ms)?;
+    let retention = keep();
+    let items = due(&library.lock(), &retention, now_ms)?;
     let total = items.len() as u32;
     if let Some(confirmed) = confirmed {
         let found = KindUsage {
@@ -335,8 +369,14 @@ pub fn cleanup(
             Err(LibraryError::NotFound(_)) => None,
             Err(err) => return Err(err.into()),
         };
-        if let Some(shot) = shot.filter(|shot| !is_protected(shot) && !is_joined(shot, &mut joined))
-        {
+        let retention = keep();
+        let removal = retention.removal;
+        if let Some(shot) = shot.filter(|shot| {
+            is_old(shot, &retention, now_ms)
+                && is_proven(shot)
+                && !is_protected(shot)
+                && !is_joined(shot, &mut joined)
+        }) {
             match remove(&trashed_files(&shot), removal) {
                 Ok(()) => {
                     if let Err(err) = remove_if_present(&shot.thumb_path) {
@@ -395,11 +435,12 @@ pub fn start(app: &AppHandle, save_folder: PathBuf) {
 }
 
 pub fn clean_up_automatically(app: &AppHandle) {
-    let retention = lock(&app.state::<SettingsState>()).get().retention;
+    let saved = || lock(&app.state::<SettingsState>()).get().retention;
+    let retention = saved();
     if retention.image.is_none() && retention.gif.is_none() && retention.video.is_none() {
         return;
     }
-    match clean_up(app, &retention, retention.removal, None) {
+    match clean_up(app, &saved, None) {
         Ok(cleaned) if cleaned.count > 0 || cleaned.failed > 0 => {
             let _ = app.emit(LIBRARY_CLEANED_EVENT, cleaned);
         }
@@ -410,8 +451,7 @@ pub fn clean_up_automatically(app: &AppHandle) {
 
 fn clean_up(
     app: &AppHandle,
-    retention: &Retention,
-    removal: Removal,
+    keep: &KeepRules<'_>,
     confirmed: Option<KindUsage>,
 ) -> Result<Cleaned, CleanupError> {
     let (Some(running), Some(library)) = (
@@ -422,17 +462,18 @@ fn clean_up(
     };
     let remove = |files: &[PathBuf], removal: Removal| -> io::Result<()> {
         if let Some(main) = files.first()
-            && is_open_in_editor(app, main)
+            && is_in_use(app, main)
         {
-            return Err(io::Error::other("it is open in an editor"));
+            return Err(io::Error::other(
+                "it is open in an editor or still recording",
+            ));
         }
         remove_files(files, removal)
     };
     let result = cleanup(
         &running,
         &library,
-        retention,
-        removal,
+        keep,
         now_ms(),
         &remove,
         &mut |progress| {
@@ -468,9 +509,11 @@ pub async fn library_clean_up(
     app: AppHandle,
 ) -> Result<Cleaned, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let retention =
-            retention.unwrap_or_else(|| lock(&app.state::<SettingsState>()).get().retention);
-        clean_up(&app, &retention, removal, Some(confirmed))
+        let keep = || Retention {
+            removal,
+            ..retention.unwrap_or_else(|| lock(&app.state::<SettingsState>()).get().retention)
+        };
+        clean_up(&app, &keep, Some(confirmed))
     })
     .await
     .map_err(|err| err.to_string())?
@@ -485,9 +528,13 @@ pub fn library_stop_clean_up(app: AppHandle) {
     }
 }
 
-fn is_open_in_editor(app: &AppHandle, path: &Path) -> bool {
-    app.try_state::<crate::editor::EditorState>()
-        .is_some_and(|editors| editors.label_for(path).is_some())
+fn is_in_use(app: &AppHandle, path: &Path) -> bool {
+    let recording = crate::record::session(app)
+        .is_some_and(|session| crate::library::same_file(session.path(), path));
+    recording
+        || app
+            .try_state::<crate::editor::EditorState>()
+            .is_some_and(|editors| editors.label_for(path).is_some())
         || app
             .try_state::<crate::recording_editor::RecordingEditorState>()
             .is_some_and(|editors| editors.label_for(path).is_some())
@@ -502,12 +549,12 @@ pub fn library_storage(
     settings: State<'_, SettingsState>,
 ) -> Result<LibraryStorage, String> {
     let retention = candidate.unwrap_or_else(|| lock(&settings).get().retention);
-    let (usage, due) = {
+    let (usage, (due, unproven)) = {
         let temporary = state.is_temporary();
         let library = state.lock();
         let usage = usage(&library).map_err(|err| err.to_string())?;
         let due = if temporary {
-            Usage::default()
+            (Usage::default(), 0)
         } else {
             due_usage(&library, &retention, now_ms()).map_err(|err| err.to_string())?
         };
@@ -520,6 +567,7 @@ pub fn library_storage(
         video: usage.video,
         disk,
         due,
+        unproven,
         failed: app
             .try_state::<CleanupLock>()
             .map_or(0, |cleanup| cleanup.last_failed.load(Ordering::SeqCst)),
@@ -617,6 +665,7 @@ mod tests {
                 },
                 ..Usage::default()
             },
+            unproven: 2,
             failed: 4,
         };
         assert_eq!(
@@ -631,6 +680,7 @@ mod tests {
                     "gif": { "count": 1, "bytes": 10 },
                     "video": { "count": 0, "bytes": 0 },
                 },
+                "unproven": 2,
                 "failed": 4,
             })
         );
@@ -649,7 +699,7 @@ mod tests {
                 path,
                 thumb_path,
                 captured_at: NOW - days_old * DAY_MS,
-                mode: None,
+                mode: Some("region".into()),
                 app: None,
                 window_title: None,
                 width: 10,
@@ -667,6 +717,14 @@ mod tests {
             video,
             removal: Removal::Trash,
         }
+    }
+
+    fn always(retention: &Retention, removal: Removal) -> impl Fn() -> Retention {
+        let fixed = Retention {
+            removal,
+            ..*retention
+        };
+        move || fixed
     }
 
     fn ids(shots: &[Shot]) -> Vec<i64> {
@@ -689,7 +747,7 @@ mod tests {
             vec![old_image.id, old_gif.id]
         );
         assert_eq!(
-            due_usage(&library, &retention, NOW).unwrap(),
+            due_usage(&library, &retention, NOW).unwrap().0,
             Usage {
                 image: KindUsage {
                     count: 1,
@@ -811,8 +869,7 @@ mod tests {
             let result = cleanup(
                 &CleanupLock::default(),
                 &state,
-                &keep(None, None, Some(0)),
-                Removal::Permanent,
+                &always(&keep(None, None, Some(0)), Removal::Permanent),
                 NOW,
                 &remove_files,
                 &mut |_| {},
@@ -855,8 +912,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &retention,
-            Removal::Permanent,
+            &always(&retention, Removal::Permanent),
             NOW,
             &remove,
             &mut |_| {},
@@ -885,8 +941,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             library,
-            retention,
-            removal,
+            &always(retention, removal),
             NOW,
             &remove,
             &mut |progress| seen.push(progress),
@@ -991,8 +1046,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(None, Some(30), None),
-            Removal::Trash,
+            &always(&keep(None, Some(30), None), Removal::Trash),
             NOW,
             &refuse,
             &mut |_| {},
@@ -1027,8 +1081,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove,
             &mut |_| {},
@@ -1038,6 +1091,119 @@ mod tests {
         assert_eq!(cleaned.count, 1);
         assert!(state.lock().get(second.id).is_ok());
         assert!(second.path.exists());
+    }
+
+    #[test]
+    fn cleanup_leaves_files_grab_it_did_not_make() {
+        let dir = TempDir::new().unwrap();
+        let put = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if name.ends_with("png") {
+                image::RgbaImage::new(4, 4).save(&path).unwrap();
+            } else {
+                std::fs::write(&path, b"frames").unwrap();
+            }
+            path
+        };
+        let others = [
+            "recordings/Wedding 2019.mp4",
+            "recordings/2024-05-01 20-15-33.mp4",
+            "recordings/party.gif",
+            "originals/scan of passport.png",
+        ]
+        .map(put);
+        let own = [
+            "recordings/2026-03-07 09-05-01.mp4",
+            "recordings/demo.mp4",
+            "recordings/2026-03-07 09-05-01 (edited).mp4",
+            "recordings/Grab-it 2026-03-07 09-05-02.mp4",
+            "recordings/2026-03-07 09-05-03 \u{2013} Firefox.gif",
+        ]
+        .map(put);
+        for video in &own[..2] {
+            std::fs::write(crate::record::cursor_path(video), b"{}").unwrap();
+        }
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        library
+            .connection()
+            .execute("UPDATE shots SET mode = NULL", [])
+            .unwrap();
+        library.rescan(dir.path()).unwrap();
+        let everything = keep(Some(0), Some(0), Some(0));
+        let (usage, unproven) = due_usage(&library, &everything, NOW).unwrap();
+        assert_eq!((usage.video.count, usage.gif.count), (4, 1));
+        assert_eq!(usage.image.count, 0);
+        assert_eq!(unproven, 4);
+
+        let state = LibraryState::new(library);
+        let cleaned = cleanup(
+            &CleanupLock::default(),
+            &state,
+            &always(&everything, Removal::Permanent),
+            NOW,
+            &remove_files,
+            &mut |_| {},
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(cleaned.count, 5);
+        assert!(others.iter().all(|path| path.is_file()));
+        assert!(!own.iter().any(|path| path.exists()));
+    }
+
+    #[test]
+    fn a_recording_stays_due_after_a_new_name_and_as_a_copy() {
+        let dir = TempDir::new().unwrap();
+        let gif = dir.path().join("recordings/2026-03-07 09-05-01.gif");
+        std::fs::create_dir_all(gif.parent().unwrap()).unwrap();
+        std::fs::write(&gif, b"frames").unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        let id = library.list(0, 9).unwrap().shots[0].id;
+        library.rename(id, "demo").unwrap();
+        let state = LibraryState::new(library);
+        state.duplicate(id).unwrap();
+        state.rescan(dir.path(), None).unwrap();
+        let due = due(&state.lock(), &keep(None, Some(0), None), NOW).unwrap();
+        assert_eq!(due.len(), 2);
+    }
+
+    #[test]
+    fn each_item_is_removed_by_the_settings_of_that_moment() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        for (name, days) in [("a.png", 90), ("b.png", 80), ("c.png", 40)] {
+            aged(&mut library, dir.path(), ShotKind::Image, name, days);
+        }
+        let state = LibraryState::new(library);
+        let saved = std::cell::Cell::new(Retention {
+            removal: Removal::Permanent,
+            ..keep(Some(30), None, None)
+        });
+        let used = Mutex::new(Vec::new());
+        let cleaned = cleanup(
+            &CleanupLock::default(),
+            &state,
+            &|| saved.get(),
+            NOW,
+            &|files: &[PathBuf], removal: Removal| {
+                used.lock().unwrap().push(removal);
+                remove_files(files, Removal::Permanent)
+            },
+            &mut |_| saved.set(keep(Some(60), None, None)),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(cleaned.count, 2);
+        assert_eq!(
+            used.into_inner().unwrap(),
+            [Removal::Permanent, Removal::Trash]
+        );
+        assert!(dir.path().join("c.png").exists(), "it is kept for 60 days");
     }
 
     #[test]
@@ -1053,8 +1219,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |progress| {
@@ -1079,8 +1244,7 @@ mod tests {
         let busy = cleanup(
             &running,
             &state,
-            &Retention::default(),
-            Removal::Trash,
+            &always(&Retention::default(), Removal::Trash),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1093,8 +1257,7 @@ mod tests {
             cleanup(
                 &running,
                 &state,
-                &Retention::default(),
-                Removal::Trash,
+                &always(&Retention::default(), Removal::Trash),
                 NOW,
                 &remove_files,
                 &mut |_| {},
@@ -1122,8 +1285,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(Some(30), Some(30), None),
-            Removal::Permanent,
+            &always(&keep(Some(30), Some(30), None), Removal::Permanent),
             NOW,
             &remove,
             &mut |progress| seen.push(progress),
@@ -1197,8 +1359,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Trash,
+            &always(&keep(Some(30), None, None), Removal::Trash),
             NOW,
             &|files: &[PathBuf], _: Removal| {
                 if removed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
@@ -1221,8 +1382,7 @@ mod tests {
         let rest = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1248,8 +1408,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1282,8 +1441,7 @@ mod tests {
         let busy = cleanup(
             &running,
             &state,
-            &Retention::default(),
-            Removal::Trash,
+            &always(&Retention::default(), Removal::Trash),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1307,8 +1465,7 @@ mod tests {
         let more = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(None, None, Some(7)),
-            Removal::Permanent,
+            &always(&keep(None, None, Some(7)), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1326,8 +1483,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(None, None, Some(30)),
-            Removal::Permanent,
+            &always(&keep(None, None, Some(30)), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},
