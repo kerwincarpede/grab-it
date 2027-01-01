@@ -23,6 +23,7 @@ These apply to `src/grab-it/src/`: React, strict TypeScript and Vite.
 
 - Colours come from the tokens in `App.css` (`--bg`, `--text`, `--accent`), which are redefined for dark mode. Never hard-code a colour that has a token, and check new UI in light and dark.
 - A window's stylesheet uses the shared tokens and does not redefine them.
+- Text needs a contrast of 4.5 against what is behind it, hovered too. `--text-faint` is the faintest text allowed, and white text goes on `--solid-blue` or `--solid-red`, not on the lighter accents.
 - Windows contrast themes (`forced-colors`) replace backgrounds and drop shadows, so a control whose state shows only in those needs a rule in `forcedColours.css`, in system colours. It uses `!important` because the windows' stylesheets load after it. A pressed button, a chosen radio and a `.switch` are covered already.
 - Move anything that follows the pointer with `transform`, and give it no transition. For `prefers-reduced-motion`, use `transition: none`, because even a 0.01 ms transition paints a frame late.
 

@@ -6,7 +6,7 @@
   --border-strong: #cdd1d8;
   --text: #16181c;
   --text-muted: #5f6570;
-  --text-faint: #8b9099;
+  --text-faint: #636872;
   --accent: #4b62e3;
   --accent-hover: #3f55d2;
   --accent-soft: rgb(75 98 227 / 11%);
@@ -14,8 +14,12 @@
   --on-accent: #ffffff;
   --success: #1f8a4c;
   --tag-sat: 58%;
-  --tag-ink: 38%;
-  --danger: #d13b44;
+  --tag-ink: 26%;
+  --danger: #be2f39;
+  --solid-blue: #2b6be0;
+  --solid-blue-hover: #2460cd;
+  --solid-red: #d6353a;
+  --solid-red-hover: #c22d32;
   --warning: #8f5b00;
   --radius: 7px;
   --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 4px 12px rgb(16 24 40 / 6%);
@@ -95,7 +99,7 @@
     --border-strong: #34373e;
     --text: #ecedef;
     --text-muted: #8d919a;
-    --text-faint: #5f636c;
+    --text-faint: #898d96;
     --accent: #8297ff;
     --accent-hover: #97a9ff;
     --accent-soft: rgb(130 151 255 / 13%);
@@ -257,7 +261,7 @@ button.secondary:where(:hover:not(:disabled)) {
 }
 
 button.danger {
-  color: #fff;
+  color: var(--on-accent);
   background: var(--danger);
 }
 
@@ -972,7 +976,7 @@ label:has(input:checked) .corner-card::after {
 }
 
 .btn-danger {
-  color: #fff;
+  color: var(--on-accent);
   background: var(--danger);
   border-color: transparent;
 }

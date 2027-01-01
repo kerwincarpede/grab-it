@@ -1,6 +1,6 @@
 .recording-editor {
   --border-strong: #454c59;
-  --text-faint: #5d6575;
+  --text-faint: var(--ed-muted);
   --ed-lane: #16181d;
   --ed-span: #242932;
   --ed-clip-video: #5b8def;
@@ -1265,7 +1265,7 @@
 }
 
 .recording-editor .suggest-actions .text-button.primary {
-  background: var(--ed-accent);
+  background: var(--solid-blue);
 }
 
 .recording-editor .suggest-audition .text-button[aria-pressed="true"] {
