@@ -2806,7 +2806,7 @@ mod tests {
         let controls = Controls::default();
         let began = Instant::now();
         let (length, _) =
-            record_busy(&ready, &path, &controls, Some((160, Box::new(kill)))).unwrap();
+            record_busy(&ready, &path, &controls, Some((240, Box::new(kill)))).unwrap();
         assert!(length >= Duration::from_secs(2), "{length:?}");
         assert!(length < began.elapsed(), "{length:?}");
         assert!(
