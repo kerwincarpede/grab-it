@@ -23,7 +23,7 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const FRAME_SIDE: u32 = 640;
 const FRAME_QUALITY: u8 = 90;
 const FILMSTRIPS_DIR: &str = "filmstrips";
-const CACHE_MAGIC: &[u8; 8] = b"GIFILM01";
+const CACHE_MAGIC: &[u8; 8] = b"GIFILM02";
 
 fn tile_count(duration_ms: u64) -> u64 {
     duration_ms.div_ceil(MS_PER_TILE).clamp(1, MAX_TILES)

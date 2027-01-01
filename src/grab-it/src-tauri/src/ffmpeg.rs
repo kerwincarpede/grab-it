@@ -1284,6 +1284,22 @@ pub struct Probe {
     pub untagged_hd: bool,
 }
 
+fn is_on_its_side(said: &str) -> bool {
+    said.lines()
+        .skip_while(|line| !(line.contains("Stream #") && line.contains("Video:")))
+        .skip(1)
+        .take_while(|line| !line.contains("Stream #"))
+        .find_map(|line| {
+            line.split_once("rotation of ")?
+                .1
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .is_some_and(|degrees: f64| (degrees.abs() - 90.0).abs() < 45.0)
+}
+
 fn has_colour_matrix(stream: &str) -> bool {
     let Some((_, format)) = stream.split_once(" yuv") else {
         return true;
@@ -1327,6 +1343,13 @@ pub fn parse_probe(said: &str) -> Probe {
                 let height: u32 = height.parse().ok()?;
                 (width > 0 && height > 0).then_some((width, height))
             })
+        })
+        .map(|(width, height)| {
+            if is_on_its_side(said) {
+                (height, width)
+            } else {
+                (width, height)
+            }
         });
     let audio = said
         .lines()
@@ -1750,6 +1773,29 @@ At least one output file must be specified";
             }
         );
         assert_eq!(parse_probe(""), Probe::default());
+    }
+
+    #[test]
+    fn a_probe_gives_the_size_an_upright_video_is_shown_at() {
+        let said = |turn: &str| {
+            format!(
+                "  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 1920x1080, 30 fps
+    Metadata:
+      encoder         : HEVC
+    Side data:
+      {turn}
+  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp"
+            )
+        };
+        for (turn, size) in [
+            ("displaymatrix: rotation of -90.00 degrees", (1080, 1920)),
+            ("Display Matrix: rotation of 90.00 degrees", (1080, 1920)),
+            ("displaymatrix: rotation of 180.00 degrees", (1920, 1080)),
+            ("displaymatrix: rotation of -0.00 degrees", (1920, 1080)),
+            ("displaymatrix: rotation of nan degrees", (1920, 1080)),
+        ] {
+            assert_eq!(parse_probe(&said(turn)).size, Some(size), "{turn}");
+        }
     }
 
     #[test]
