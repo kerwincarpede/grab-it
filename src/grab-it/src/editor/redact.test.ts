@@ -156,6 +156,62 @@ describe("findDetails", () => {
   });
 });
 
+describe("emails whose text was misread", () => {
+  const emails = (...texts: string[]) => findDetails(lines(...texts)).map((detail) => [detail.kind, detail.text]);
+
+  it.each([
+    "bill.lee?example.com",
+    "bill.lee©example.com",
+    "bill.leeGexample.com",
+    "user1001Gexample.com",
+    "bill.lee0example.com",
+    "bill.lee@example. com",
+    "bill.lee@ example.com",
+    "bill.lee@example.c0m",
+    "b\u0456ll.lee@example.com",
+  ])("finds %s", (address) => {
+    expect(emails(`Mail ${address} now`)).toHaveLength(1);
+    expect(emails(`Mail ${address} now`)[0][0]).toBe("email");
+  });
+
+  it("finds an address that lost its @ when the page has others at that domain", () => {
+    expect(emails("ann@example.com", "bill.leeexample.com")).toEqual([
+      ["email", "ann@example.com"],
+      ["email", "bill.leeexample.com"],
+    ]);
+    expect(emails("bill.leeexample.com")).toEqual([]);
+  });
+
+  it.each([
+    "Read TheGuardian.com and www.example.com",
+    "Open https://example.com/search?example.com now",
+    "https://shop.example.co.uk/cart?id=12&ref=mail.com",
+    "AT&T Inc. and R&D. Done",
+    "api.example.com and docs.google.com",
+    "BBCGoodFood.com recipes",
+    "Is it ready? example.com is down",
+    "Copyright © example.com 2026",
+    "Costs €20 at example.com",
+    "main.rs lib.rs index.html config.dev",
+    "version2.0 node.io v10.15.io",
+    "Hello. World",
+    "ping 10.0.0.1 from web01.example.com",
+    "office365.com photo500px.com",
+  ])("takes no address from %s", (text) => {
+    expect(emails(text)).toEqual([]);
+  });
+
+  it("leaves web addresses alone beside an email at the same domain", () => {
+    expect(emails("ann@example.com", "www.example.com", "https://example.com/a", "shop.example.com").map(([, text]) => text)).toEqual(["ann@example.com"]);
+  });
+
+  it("stays quick on long text without spaces", () => {
+    const started = performance.now();
+    findDetails(lines("a.b-".repeat(5000), "a".repeat(20000), "x0".repeat(5000), "a1. ".repeat(3000).trim()));
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
 describe("privateReport", () => {
   it("counts what was blurred", () => {
     expect(privateReport({ blurred: 1 })).toEqual({ text: "Blurred 1 private detail" });

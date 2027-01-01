@@ -25,6 +25,7 @@ use crate::{
 };
 
 const MAX_INDENT_CHARS: f64 = 8.0;
+const WORD_MARGIN: f32 = 0.2;
 
 pub const MODELS_DIR: &str = "ocr-models";
 pub const MODELS_DIR_ENV: &str = "GRAB_IT_OCR_MODELS";
@@ -138,7 +139,19 @@ impl Ocr {
         let source = ImageSource::from_bytes(image.as_raw(), size).map_err(engine_error)?;
         let input = self.engine.prepare_input(source).map_err(engine_error)?;
         let words = self.engine.detect_words(&input).map_err(engine_error)?;
-        let lines = self.engine.find_text_lines(&input, &words);
+        let lines: Vec<Vec<_>> = self
+            .engine
+            .find_text_lines(&input, &words)
+            .into_iter()
+            .map(|line| {
+                line.into_iter()
+                    .map(|word| {
+                        let margin = word.width().min(word.height()) * WORD_MARGIN;
+                        word.expanded(margin, margin)
+                    })
+                    .collect()
+            })
+            .collect();
         let lines = self
             .engine
             .recognize_text(&input, &lines)

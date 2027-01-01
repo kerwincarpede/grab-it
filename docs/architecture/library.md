@@ -152,6 +152,10 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - The engine reports no confidence, so only single-character lines are dropped, as with ocrs.
 - Its own line text has a space between every word, and it returns each Chinese or Japanese character as a word. `line_text` joins the words itself: `unspaced::runs_on` says which take no space, and a gap as wide as the line is high keeps one.
 
+### ocrs
+
+- ocrs boxes a word so tightly that the edge of a wide character, such as the `@` of a monospace font, is cut off and read as `?`, `0` or `G`. `read_with_ocrs` widens each box by `WORD_MARGIN` before it is read.
+
 ### Large images
 
 - Vision shrinks a very large image until ordinary text is unreadable, and Windows refuses a side over `OcrEngine::MaxImageDimension`. Images over 4096 px a side (Vision) or that limit (Windows) are read in tiles that overlap by at least 128 px.
