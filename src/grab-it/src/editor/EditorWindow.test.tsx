@@ -59,6 +59,7 @@ vi.mock("react-konva", async () => {
       onDragEnd,
       onTransformEnd,
       rotateEnabled,
+      flipEnabled,
       keepRatio,
       rotationSnaps,
       stroke,
@@ -90,6 +91,7 @@ vi.mock("react-konva", async () => {
       onDragEnd?: (event: unknown) => void;
       onTransformEnd?: (event: unknown) => void;
       rotateEnabled?: boolean;
+      flipEnabled?: boolean;
       keepRatio?: boolean;
       rotationSnaps?: number[];
       stroke?: string;
@@ -119,6 +121,7 @@ vi.mock("react-konva", async () => {
           "data-scale-x": scaleX,
           "data-scale-y": scaleY,
           "data-rotate-enabled": rotateEnabled === undefined ? undefined : String(rotateEnabled),
+          "data-flips": flipEnabled,
           "data-keep-ratio": keepRatio === undefined ? undefined : String(keepRatio),
           "data-rotation-snaps": rotationSnaps?.length,
           "data-stroke": stroke,
@@ -2521,6 +2524,16 @@ describe("EditorWindow", () => {
     Object.assign(transformTo, { x: 100, y: 40, scaleX: 1, scaleY: -1, rotation: -180 });
     fireEvent.transitionEnd(shapeNode("f"));
     await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ x: 40, y: 40, width: 60, height: 40 }));
+  });
+
+  it("turns over what has no upright side only, so that a text or a step stays upright when pulled past its opposite corner", async () => {
+    mockEditor({ ...sidecar, shapes: [...sidecar.shapes, { id: "b1", type: "blur", x: 100, y: 40, width: 60, height: 40, pixelSize: 12 }] });
+    await ready();
+    const flips = (id: string) => {
+      select(id);
+      return document.querySelector('[data-konva="Transformer"]')?.getAttribute("data-flips");
+    };
+    expect([flips("t1"), flips("s1"), flips("b1")]).toEqual(["false", "false", "true"]);
   });
 
   it("leaves a stroke where it is seen after a side is pulled past the opposite one", async () => {

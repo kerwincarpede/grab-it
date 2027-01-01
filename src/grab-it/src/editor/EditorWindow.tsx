@@ -245,6 +245,7 @@ import {
   stepNumbers,
   stepStrokeWidth,
   straightenPath,
+  turnsOver,
   STRAIGHTEN_SNAP,
   textLook,
   textLookFields,
@@ -3182,7 +3183,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   ignoreStroke
                   padding={handlePadding}
                   shouldOverdrawWholeArea={outOfSight}
-                  flipEnabled={selected?.type !== "magnify" && selected?.type !== "callout" && selected?.type !== "image" && selected?.type !== "stamp" && !pointerSelected}
+                  flipEnabled={turnsOver(selected?.type)}
                   keepRatio={pointerSelected || keepsRatio(selected)}
                   enabledAnchors={pointerSelected ? CORNER_ANCHORS : anchorsFor(selected)}
                 />

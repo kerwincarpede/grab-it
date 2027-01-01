@@ -12,7 +12,7 @@ import SpotlightDim from "./SpotlightDim";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
 import { displaySize, groupTransform, isIdentity, orientationOf, textSize, uprightTransform, type Orientation } from "./orient";
 import { KEYCAP_FONT, stampBox, stampDef, type IconPart } from "./stamps";
-import { blurMode, contrastColor, curvePoints, normalizeRect, overlaps, textLook, textShadowColor, wholePixels, withAlpha, type NodeTransform } from "./tools";
+import { blurMode, contrastColor, curvePoints, normalizeRect, overlaps, textLook, textShadowColor, turnsOver, wholePixels, withAlpha, type NodeTransform } from "./tools";
 
 interface ShapeNodeProps {
   shape: Shape;
@@ -36,17 +36,15 @@ interface ShapeNodeProps {
 const NO_DIM: Box[] = [];
 const HIT_WIDTH = 12;
 
-const MIRRORED = new Set<Shape["type"]>(["arrow", "line", "freehand", "highlighter", "rect", "ellipse", "blur", "spotlight"]);
-
 function placeOf(node: Konva.Node, type: Shape["type"]): NodeTransform {
-  const turn = MIRRORED.has(type) && Math.abs(node.rotation()) > 90 ? -1 : 1;
+  const turn = turnsOver(type) && Math.abs(node.rotation()) > 90 ? -1 : 1;
   return { x: node.x(), y: node.y(), scaleX: node.scaleX() * turn, scaleY: node.scaleY() * turn };
 }
 
 function takeTransform(node: Konva.Node, shape: Shape): NodeTransform {
   const transform = placeOf(node, shape.type);
   if (shape.type === "stamp") transform.rotation = node.rotation();
-  if (MIRRORED.has(shape.type)) node.rotation(0);
+  if (turnsOver(shape.type)) node.rotation(0);
   node.scale({ x: 1, y: 1 });
   if ("points" in shape) node.position({ x: 0, y: 0 });
   return transform;
