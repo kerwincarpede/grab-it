@@ -699,13 +699,11 @@ fn run(
     folder: &Path,
     guide: &Path,
 ) {
-    let ai = ai::current_settings(app);
     let (jobs, queue) = mpsc::channel::<DescribeJob>();
-    let describes = ai.describes();
-    if describes {
+    {
         let app = app.clone();
         let guide = guide.to_path_buf();
-        std::thread::spawn(move || describe_steps(&app, &ai, &guide, &queue));
+        std::thread::spawn(move || describe_steps(&app, &guide, &queue));
     }
     let (frames, received) = mpsc::channel::<Grabbed>();
     let saver = {
@@ -715,7 +713,7 @@ fn run(
         std::thread::spawn(move || {
             for (index, grabbed) in received.into_iter().enumerate() {
                 match save_step(&app, &folder, &guide, &grabbed, index + 1) {
-                    Ok(job) if describes => {
+                    Ok(job) if ai::current_settings(&app).describes() => {
                         let _ = jobs.send(job);
                     }
                     Ok(_) => {}
@@ -974,13 +972,8 @@ pub fn apply_description(
     }
 }
 
-fn describe_steps(
-    app: &AppHandle,
-    ai: &crate::settings::AiSettings,
-    guide: &Path,
-    queue: &mpsc::Receiver<DescribeJob>,
-) {
-    let clients = ai::Clients::new(DESCRIBE_TIMEOUT);
+fn describe_steps(app: &AppHandle, guide: &Path, queue: &mpsc::Receiver<DescribeJob>) {
+    let mut clients = None;
     let schema = json!({
         "type": "object",
         "properties": { "description": { "type": "string" } },
@@ -991,9 +984,13 @@ fn describe_steps(
         if job.png.is_empty() {
             continue;
         }
+        let ai = ai::current_settings(app);
+        if !ai.describes() {
+            continue;
+        }
         let reply = ai::ask(
-            &clients,
-            ai,
+            clients.get_or_insert_with(|| ai::Clients::new(DESCRIBE_TIMEOUT)),
+            &ai,
             &ai::Ask {
                 system: STEP_SYSTEM_PROMPT,
                 prompt: STEP_PROMPT,
@@ -1023,6 +1020,21 @@ fn describe_steps(
             let _ = app.emit(GUIDE_CHANGED_EVENT, guide);
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn describe_test_steps(app: &AppHandle, guide: &Path, steps: mpsc::Receiver<Vec<u8>>) {
+    let (jobs, queue) = mpsc::channel();
+    std::thread::spawn(move || {
+        for png in steps {
+            let _ = jobs.send(DescribeJob {
+                capture: "step.png".into(),
+                fallback: String::new(),
+                png,
+            });
+        }
+    });
+    describe_steps(app, guide, &queue);
 }
 
 #[cfg(test)]
