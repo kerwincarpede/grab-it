@@ -9,12 +9,11 @@ from contextlib import closing
 from pathlib import Path
 
 INSTALL_SH = Path(__file__).resolve().parents[2] / "src/grab-it-docs/public/install.sh"
-TOOLS = "awk cat chmod dd find grep head id mkdir mktemp mv od rm sed tail tr".split()
+TOOLS = "awk cat chmod cp dd find grep head id mkdir mktemp mv od rm sed tail tr".split()
 APP_ID = "com.kerwincarpede.grabit"
 
 
-@unittest.skipUnless(shutil.which("sh"), "needs a POSIX shell")
-class KeepsANewerCopy(unittest.TestCase):
+class Sandbox(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -24,6 +23,13 @@ class KeepsANewerCopy(unittest.TestCase):
         self.bin.mkdir()
         self.data = self.home / ".local/share" / APP_ID
         self.data.mkdir(parents=True)
+        self.applications = self.root / "Applications"
+        self.applications.mkdir()
+        script = INSTALL_SH.read_text()
+        self.assertIn("/Applications", script)
+        self.script = self.root / "install.sh"
+        script = script.replace("/Applications", str(self.applications))
+        self.script.write_text(script)
         for tool in TOOLS:
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.fake("tar", "exit 9")
@@ -36,6 +42,7 @@ class KeepsANewerCopy(unittest.TestCase):
 
     def fake(self, name, body):
         path = self.bin / name
+        path.unlink(missing_ok=True)
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
@@ -44,7 +51,7 @@ class KeepsANewerCopy(unittest.TestCase):
         log = self.root / "log"
         log.write_text("")
         done = subprocess.run(
-            [shutil.which("sh"), str(INSTALL_SH)],
+            [shutil.which("sh"), str(self.script)],
             env={"PATH": str(self.bin), "HOME": str(self.home), "LOG": str(log), "TMPDIR": str(self.root)},
             capture_output=True,
             text=True,
@@ -52,6 +59,9 @@ class KeepsANewerCopy(unittest.TestCase):
         )
         return done, "example.invalid" in log.read_text()
 
+
+@unittest.skipUnless(shutil.which("sh"), "needs a POSIX shell")
+class KeepsANewerCopy(Sandbox):
     def assert_kept(self, system, version):
         done, downloaded = self.run_installer(system)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -120,6 +130,52 @@ class KeepsANewerCopy(unittest.TestCase):
                     self.assert_kept("Linux", kept)
                 else:
                     self.assert_goes_on("Linux")
+
+
+@unittest.skipUnless(shutil.which("sh"), "needs a POSIX shell")
+class InstallsSafely(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.fake(
+            "curl",
+            'echo "$*" >> "$LOG"\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\necho new > "$out"',
+        )
+        self.fake("sudo", '"$@"')
+        self.fake("id", "echo 1000")
+
+    def calls(self):
+        return (self.root / "log").read_text()
+
+    def test_deb_with_a_dead_package_source(self):
+        self.fake("dpkg", "exit 9")
+        self.fake("dpkg-query", "exit 1")
+        self.fake("dpkg-deb", "exit 0")
+        self.fake("apt-get", 'echo "apt-get $*" >> "$LOG"\n[ "$1" != update ] || exit 100')
+        done, _ = self.run_installer("Linux")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("apt-get install -y", self.calls())
+        self.assertIn("Grab-it 0.17.10 is installed", done.stdout)
+        self.fake("apt-get", "exit 100")
+        done, _ = self.run_installer("Linux")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("is installed", done.stdout)
+
+    def test_dnf_with_a_dead_package_source(self):
+        self.fake("rpm", "exit 1")
+        self.fake("dnf", 'case "$*" in *"*.skip_if_unavailable=1"*) exit 0 ;; esac; exit 1')
+        done, _ = self.run_installer("Linux")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.fake("dnf", "exit 1")
+        done, _ = self.run_installer("Linux")
+        self.assertNotEqual(done.returncode, 0)
+
+    def test_zypper_with_a_dead_package_source(self):
+        self.fake("rpm", "exit 1")
+        for code, works in [(0, True), (106, True), (4, False), (104, False)]:
+            self.fake("zypper", f"exit {code}")
+            with self.subTest(code):
+                done, _ = self.run_installer("Linux")
+                self.assertEqual(done.returncode == 0, works, done.stdout + done.stderr)
 
 
 if __name__ == "__main__":

@@ -212,15 +212,24 @@ install_linux_native() {
   [ "$(id -u)" -eq 0 ] || say "Installing the package needs sudo."
   case "$kind" in
     deb)
-      as_root apt-get update
+      as_root apt-get update ||
+        say "Some package sources could not be refreshed. Going on with the others."
       as_root apt-get install -y "$pkg"
       bin=$(dpkg-deb -c "$pkg" | awk '{print $NF}' | sed -n 's|^\./usr/bin/|/usr/bin/|p' | head -n 1)
       ;;
     rpm)
       if has dnf; then
-        as_root dnf install -y "$pkg"
+        as_root dnf install -y "$pkg" || {
+          say "Trying again without the package sources that do not answer..."
+          as_root dnf install -y --setopt='*.skip_if_unavailable=1' "$pkg"
+        }
       else
-        as_root zypper --non-interactive install --allow-unsigned-rpm "$pkg"
+        code=0
+        as_root zypper --non-interactive install --allow-unsigned-rpm "$pkg" || code=$?
+        case "$code" in
+          0 | 106) ;;
+          *) fail "zypper could not install the package." ;;
+        esac
       fi
       bin=$(rpm -qlp "$pkg" 2>/dev/null | grep '^/usr/bin/' | head -n 1 || true)
       ;;
