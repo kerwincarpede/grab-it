@@ -1353,6 +1353,8 @@ export default function RecordingEditor() {
     setTrackSelection(new Set());
     setSelectedZoomId(null);
     setSelectedCueKey(null);
+    setSoundDraft(null);
+    setZoomDraft(null);
     const focused = document.activeElement;
     if (onTimelineItem(focused)) focused.blur();
   };

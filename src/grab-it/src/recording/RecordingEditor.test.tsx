@@ -1327,6 +1327,26 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toEqual([]);
     });
 
+    it.each([
+      { name: "volume", open: () => tap(screen.getByRole("option", { name: /at 0:04.0, linked$/ }), 0), slider: "Clip volume", to: "40", shown: "40%" },
+      { name: "zoom scale", open: () => tap(screen.getByTestId("zoom-segment"), 0), slider: "Zoom scale", to: "3", shown: "3×" },
+    ])("puts the saved $name back when Esc interrupts its slider", async ({ open, slider, to, shown }) => {
+      const backend = mockBackend({ ...JOINED, zooms: [AREA_ZOOM] } as unknown as Value);
+      render(<RecordingEditor />);
+      await loadSequence();
+      open();
+      const control = screen.getByRole("slider", { name: slider });
+      const before = control.getAttribute("value");
+      act(() => control.focus());
+      fireEvent.change(control, { target: { value: to } });
+      expect(screen.getByText(shown, { selector: "output" })).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      open();
+      expect(screen.getByRole("slider", { name: slider })).toHaveAttribute("value", before);
+      expect(screen.queryByText(shown)).not.toBeInTheDocument();
+      expect(saved(backend)).toEqual([]);
+    });
+
     it("moves a clicked trim handle with the arrows", async () => {
       const backend = mockBackend();
       render(<RecordingEditor />);
