@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::State;
+#[cfg(target_os = "linux")]
+use tauri::http::{Request, Response, StatusCode, header};
+use tauri::{State, WebviewUrl};
 
 #[cfg(target_os = "linux")]
 use crate::windows::RECORDING_LABEL_PREFIX;
@@ -14,20 +16,36 @@ use crate::{
 const FFMPEG_PATIENCE: Duration = Duration::from_secs(15);
 const FFMPEG_POLL: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
-const PAGE_SCHEME: &str = if cfg!(dev) { "http" } else { "tauri" };
-
+pub const PAGE_SCHEME: &str = "grab-it-player";
 #[cfg(target_os = "linux")]
-const CONTEXT_DIR: &str = "recording-editor";
-
+const LOCAL_SCHEME: &str = if cfg!(dev) { "http" } else { PAGE_SCHEME };
 #[cfg(target_os = "linux")]
-pub fn in_own_context<'a>(
-    app: &AppHandle,
-    builder: tauri::WebviewWindowBuilder<'a, crate::rt::Rt, AppHandle>,
-) -> tauri::WebviewWindowBuilder<'a, crate::rt::Rt, AppHandle> {
-    match tauri::Manager::path(app).app_cache_dir() {
-        Ok(cache) => builder.data_directory(cache.join(CONTEXT_DIR)),
-        Err(_) => builder,
+const PAGE_ORIGIN: &str = "grab-it-player://localhost";
+
+pub fn page_url() -> WebviewUrl {
+    const PAGE: &str = "index.html#/recording";
+
+    #[cfg(target_os = "linux")]
+    if !cfg!(dev)
+        && let Ok(url) = format!("{PAGE_ORIGIN}/{PAGE}").parse()
+    {
+        return WebviewUrl::CustomProtocol(url);
     }
+    WebviewUrl::App(PAGE.into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn serve_page(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let Some(asset) = app.asset_resolver().get(request.uri().path().to_owned()) else {
+        let mut missing = Response::default();
+        *missing.status_mut() = StatusCode::NOT_FOUND;
+        return missing;
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, asset.mime_type())
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, PAGE_ORIGIN)
+        .body(asset.bytes().to_vec())
+        .unwrap_or_default()
 }
 
 #[cfg(target_os = "linux")]
@@ -36,16 +54,17 @@ pub fn plays_files() -> tauri::plugin::TauriPlugin<crate::rt::Rt> {
 
     tauri::plugin::Builder::new("recording-files")
         .on_webview_ready(|webview| {
-            if !webview.label().starts_with(RECORDING_LABEL_PREFIX) {
+            let plays = webview.label().starts_with(RECORDING_LABEL_PREFIX);
+            if cfg!(dev) && !plays {
                 return;
             }
-            let done = webview.with_webview(|webview| {
+            let done = webview.with_webview(move |webview| {
                 let view = webview.inner();
-                if let Some(settings) = view.settings() {
+                if plays && let Some(settings) = view.settings() {
                     settings.set_allow_file_access_from_file_urls(true);
                 }
                 if let Some(security) = view.context().and_then(|web| web.security_manager()) {
-                    security.register_uri_scheme_as_local(PAGE_SCHEME);
+                    security.register_uri_scheme_as_local(LOCAL_SCHEME);
                 }
             });
             if let Err(err) = done {

@@ -3,6 +3,8 @@ import path from "node:path";
 
 export const SANDBOX_VAR = "GRAB_IT_E2E_SANDBOX";
 
+export const RECORDING_FIXTURE = "recording.mp4";
+
 const IDENTIFIER = "com.kerwincarpede.grabit";
 
 export function windowsAppDataFolders(): { roaming: string; local: string } {
@@ -31,6 +33,7 @@ export interface Sandbox {
   settingsFile: string;
   saveFolder: string;
   originals: string;
+  recordings: string;
   exports: string;
 }
 
@@ -48,6 +51,7 @@ export function sandboxAt(root: string): Sandbox {
     settingsFile: path.join(appData, "settings.json"),
     saveFolder,
     originals: path.join(saveFolder, "originals"),
+    recordings: path.join(saveFolder, "recordings"),
     exports: path.join(root, "exports"),
   };
 }
