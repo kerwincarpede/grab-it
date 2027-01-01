@@ -564,6 +564,14 @@ impl Library {
         Ok(known)
     }
 
+    pub fn has_old_contents(&self, id: i64) -> bool {
+        self.known_images(&[id]).is_ok_and(|shots| {
+            shots
+                .iter()
+                .any(|shot| matches!(new_contents(shot), Ok(Some(_))))
+        })
+    }
+
     pub fn apply(&mut self, scan: &ScanResult) -> LibraryResult<RescanReport> {
         let mut report = RescanReport::default();
         let tx = self.conn.transaction()?;
@@ -1948,15 +1956,35 @@ fn find_origins(files: &[PreparedShot], lost: &[&KnownShot]) -> Vec<Origin> {
     origins
 }
 
-fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
+struct NewContents {
+    bytes: i64,
+    modified: i64,
+    resized: bool,
+}
+
+fn new_contents(shot: &KnownShot) -> LibraryResult<Option<NewContents>> {
     let bytes = fs::metadata(&shot.path)?.len() as i64;
     let Some(modified) = modified_at(&shot.path) else {
         return Ok(None);
     };
     let resized = shot.bytes.is_some_and(|known| known != bytes);
-    if !resized && shot.modified_at.is_none_or(|known| known == modified) {
+    let same = !resized && shot.modified_at.is_none_or(|known| known == modified);
+    Ok((!same).then_some(NewContents {
+        bytes,
+        modified,
+        resized,
+    }))
+}
+
+fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
+    let Some(NewContents {
+        bytes,
+        modified,
+        resized,
+    }) = new_contents(shot)?
+    else {
         return Ok(None);
-    }
+    };
     let image = crate::picture::open(&shot.path)?;
     if is_edited(&shot.path) {
         remove_if_present(&shot.thumb_path)?;

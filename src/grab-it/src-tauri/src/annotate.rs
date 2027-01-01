@@ -556,6 +556,7 @@ pub fn editor_annotate(
         eprintln!("Grab-it: Annotate with AI goes without text regions: {err}");
         Vec::new()
     });
+    state.check_still_shown(window.label(), &path)?;
     let clients = Clients::new(ANNOTATE_TIMEOUT);
     let (suggestions, skipped) =
         annotate(&clients, &ai, image, &lines, instruction).map_err(|err| err.to_string())?;

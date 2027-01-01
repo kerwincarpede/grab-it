@@ -3047,6 +3047,30 @@ fn editor_image_sends_the_original_bytes() {
 }
 
 #[test]
+fn words_are_not_read_from_a_picture_another_app_has_changed() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let path = seeded.invoice_path();
+    h.edit(&path);
+    let shown = h.bytes("editor_image", json!({}));
+    let words = h.ok("editor_words", json!({}));
+    assert_ne!(words, json!([]));
+
+    write_png(&path, 30, 20);
+    for command in ["editor_words", "editor_faces"] {
+        assert_starts_with(
+            &h.err(command, json!({})),
+            "Another app has changed this picture.",
+        );
+    }
+    fs::write(&path, shown).unwrap();
+    assert_eq!(
+        h.app.state::<EditorState>().check_still_shown(LABEL, &path),
+        Ok(())
+    );
+}
+
+#[test]
 fn editor_add_image_file_copies_the_image_beside_the_capture() {
     let h = Harness::new();
     let seeded = h.seed();

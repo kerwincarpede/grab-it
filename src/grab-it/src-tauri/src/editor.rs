@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -24,6 +26,7 @@ pub const EXPORT_PATH_HEADER: &str = "x-export-path";
 
 struct OpenCapture {
     path: PathBuf,
+    shown: Option<u64>,
     has_window: bool,
 }
 
@@ -35,6 +38,12 @@ pub enum Claim {
     Taken,
     Opening,
     OpenIn(String),
+}
+
+fn digest(picture: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    picture.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn label_of(open: &HashMap<String, OpenCapture>, path: &Path) -> Option<String> {
@@ -59,6 +68,7 @@ impl EditorState {
     pub fn insert(&self, label: &str, path: PathBuf) {
         let open = OpenCapture {
             path,
+            shown: None,
             has_window: true,
         };
         self.lock().insert(label.to_owned(), open);
@@ -74,6 +84,7 @@ impl EditorState {
         }
         let claimed = OpenCapture {
             path: path.to_path_buf(),
+            shown: None,
             has_window: false,
         };
         open.insert(label.to_owned(), claimed);
@@ -92,6 +103,30 @@ impl EditorState {
 
     pub fn label_for(&self, path: &Path) -> Option<String> {
         label_of(&self.lock(), path)
+    }
+
+    fn show(&self, label: &str, path: &Path, picture: &[u8]) {
+        if let Some(open) = self.lock().get_mut(label).filter(|open| open.path == path) {
+            open.shown = Some(digest(picture));
+        }
+    }
+
+    pub(crate) fn check_still_shown(&self, label: &str, path: &Path) -> Result<(), String> {
+        let shown = self
+            .lock()
+            .get(label)
+            .filter(|open| open.path == path)
+            .and_then(|open| open.shown);
+        let Some(shown) = shown else {
+            return Ok(());
+        };
+        match fs::read(path).is_ok_and(|picture| digest(&picture) == shown) {
+            true => Ok(()),
+            false => Err(
+                "Another app has changed this picture. Close the editor and open it again."
+                    .to_owned(),
+            ),
+        }
     }
 
     pub(crate) fn path_for(&self, label: &str) -> Result<PathBuf, String> {
@@ -506,6 +541,7 @@ pub fn editor_image(
     let path = state.path_for(window.label())?;
     let bytes =
         fs::read(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    state.show(window.label(), &path, &bytes);
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -717,6 +753,9 @@ fn pdf_with_image(image: &image::RgbImage) -> Result<Vec<u8>, String> {
 pub fn stored_lines(library: &LibraryState, png: &Path) -> Option<Vec<OcrLine>> {
     let library = library.lock();
     let id = library.id_for_path(png).ok().flatten()?;
+    if library.has_old_contents(id) {
+        return None;
+    }
     library.lines(id).ok().flatten()
 }
 
@@ -772,10 +811,13 @@ pub fn editor_words(
     state: State<'_, EditorState>,
 ) -> Result<Vec<OcrLine>, String> {
     let path = state.path_for(window.label())?;
+    state.check_still_shown(window.label(), &path)?;
     let library = app.try_state::<LibraryState>();
-    capture_lines(library.as_deref(), &path, |image| {
+    let lines = capture_lines(library.as_deref(), &path, |image| {
         crate::ocr::read_now(&app, image).map_err(|err| err.to_string())
-    })
+    })?;
+    state.check_still_shown(window.label(), &path)?;
+    Ok(lines)
 }
 
 #[tauri::command(async)]
@@ -787,6 +829,7 @@ pub fn editor_faces(
 ) -> Result<Vec<Rect>, String> {
     let path = state.path_for(window.label())?;
     let image = open_as_shown(&path)?.into_rgba8();
+    state.check_still_shown(window.label(), &path)?;
     crate::faces::detect_now(&app, &image).map_err(|err| err.to_string())
 }
 
@@ -834,6 +877,20 @@ mod tests {
             panic!("the stored boxes should be used")
         });
         assert_eq!(read, Ok(lines));
+    }
+
+    #[test]
+    fn stored_boxes_of_a_picture_changed_since_are_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, png, id) = library_with_capture(dir.path());
+        library
+            .lock()
+            .set_ocr_lines(id, &[word_line("stored", 4)])
+            .unwrap();
+        RgbaImage::new(90, 70).save(&png).unwrap();
+        let fresh = vec![word_line("fresh", 9)];
+        let read = capture_lines(Some(&library), &png, |_| Ok(fresh.clone()));
+        assert_eq!(read, Ok(fresh));
     }
 
     #[test]
