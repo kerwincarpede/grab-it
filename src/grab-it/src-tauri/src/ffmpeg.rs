@@ -1622,6 +1622,7 @@ pub fn prepare_in_background(app: &AppHandle) {
             };
             state.lock().busy = false;
             set_status(&handle, status);
+            crate::unfinished::finish_left_behind(&handle);
         });
     if let Err(err) = spawned {
         state.lock().busy = false;

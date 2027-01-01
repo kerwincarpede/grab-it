@@ -19,7 +19,7 @@ use tauri::Manager;
 use crate::rt::AppHandle;
 use crate::{
     actions,
-    audio::{self, Gap, Input, Sound},
+    audio::{self, Captured, Gap, Input, Sound},
     capture::{self, Rect},
     commands::{SettingsState, lock},
     ffmpeg::{self, FileProgress, FileWatch, Video, VideoSpec},
@@ -34,6 +34,7 @@ use crate::{
     screen::MonitorInfo,
     settings::{RecordingFormat, RecordingSettings, Removal},
     storage::disk_space,
+    unfinished::Journal,
 };
 
 pub const RECORDINGS_DIR: &str = "recordings";
@@ -495,6 +496,28 @@ pub(crate) fn finish_before_quitting(app: &AppHandle, ask_about_exports: impl Fn
     wait_for_exports(app);
 }
 
+fn cancel_exports(app: &AppHandle) {
+    if let Some(state) = app.try_state::<RecordingEditorState>() {
+        state.cancel_all();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_on_sigterm(app: &AppHandle) {
+    let app = app.clone();
+    gtk::glib::unix_signal_add(libc::SIGTERM, move || {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            cancel_exports(&app);
+            if begin_quitting(&app) {
+                finish_before_quitting(&app, || cancel_exports(&app));
+                app.exit(0);
+            }
+        });
+        gtk::glib::ControlFlow::Continue
+    });
+}
+
 pub(crate) fn finish_before_update(app: &AppHandle) -> Result<(), String> {
     if let Some(state) = app.try_state::<RecordState>() {
         while let Some(running) = state.refuse_new_unless_running() {
@@ -865,7 +888,7 @@ pub enum SoundSource {
 }
 
 impl SoundSource {
-    fn of(input: &Input) -> Self {
+    pub(crate) fn of(input: &Input) -> Self {
         match input {
             Input::Microphone(_) => Self::Microphone,
             Input::System => Self::System,
@@ -1134,6 +1157,7 @@ fn start_session(
                     Output::Mp4(ready) => {
                         frames::open_lasting(monitor, rect, recording.fps, recording.show_cursor)
                             .and_then(|mut source| {
+                                let unfinished_dir = crate::unfinished::dir(&handle);
                                 record_mp4(
                                     source.as_mut(),
                                     &path,
@@ -1143,6 +1167,7 @@ fn start_session(
                                     inputs,
                                     refused,
                                     noise_model.as_deref(),
+                                    unfinished_dir.as_deref(),
                                     &mut overlays,
                                     &mut |lost| {
                                         session.update(&handle, |status| {
@@ -1462,6 +1487,7 @@ fn record_mp4(
     inputs: Vec<Input>,
     refused: Vec<(&'static str, String)>,
     noise_model: Option<&Path>,
+    unfinished_dir: Option<&Path>,
     overlays: &mut Overlays,
     on_microphone_lost: &mut dyn FnMut(bool),
 ) -> Result<(Duration, Option<String>), String> {
@@ -1524,6 +1550,15 @@ fn record_mp4(
     let mut track = CursorTrack::new(grabbed_size, &spec);
     let started = Instant::now();
     let mut pacer = Pacer::new(spec.fps);
+    let mut journal = unfinished_dir
+        .filter(|_| !sounds.is_empty())
+        .and_then(|dir| {
+            Journal::start(dir, path, spec.fps, noise_model.is_some(), &sounds)
+                .inspect_err(|err| {
+                    eprintln!("Grab-it: this recording's sound is lost if Grab-it ends: {err}");
+                })
+                .ok()
+        });
     let written = 'recording: loop {
         if let Err(err) = video.write_raw(&mut encoded_frame) {
             break Err(err);
@@ -1555,6 +1590,9 @@ fn record_mp4(
             }
         }
         mute(&sounds);
+        if let Some(journal) = &mut journal {
+            journal.update(started, pacer.gaps(), &sounds);
+        }
         let lost = sounds
             .iter()
             .any(|sound| matches!(sound.input(), Input::Microphone(_)) && sound.lost().is_some());
@@ -1641,48 +1679,13 @@ fn record_mp4(
     let sources: Vec<SoundSource> = captured.iter().map(|(source, _, _)| *source).collect();
     let kept = !captured.is_empty();
     let muxed = if kept {
-        let tracks: Vec<ffmpeg::AudioTrack<'_>> = captured
-            .iter()
-            .map(|(source, sound, offset)| ffmpeg::AudioTrack {
-                wav: &sound.wav,
-                offset: *offset,
-                microphone: *source == SoundSource::Microphone,
-            })
-            .collect();
-        let has_mic = sources.contains(&SoundSource::Microphone);
-        let noise_for_mux = noise_model.filter(|_| has_mic);
-        let sidecar = sound_path(path);
-        let ((muxed, denoised), sidecar_err) = std::thread::scope(|scope| {
-            let sidecar_job = has_mic.then(|| {
-                let ffmpeg_path = &ready.path;
-                let tracks = &tracks;
-                let duration = length;
-                let sidecar = &sidecar;
-                scope.spawn(move || ffmpeg::write_sound(ffmpeg_path, tracks, duration, sidecar))
-            });
-            let mux_result = mux_removing_noise(noise_for_mux, |model| {
-                ffmpeg::add_audio(&ready.path, path, &tracks, model, length)
-            });
-            let sidecar_err = sidecar_job.and_then(|job| match job.join() {
-                Ok(Ok(())) => None,
-                Ok(Err(err)) => Some(err.to_string()),
-                Err(_) => Some("sound sidecar worker panicked".to_owned()),
-            });
-            (mux_result, sidecar_err)
-        });
-        let muxed = muxed.map_err(|err| why_sound_was_not_added(path, err));
+        let (muxed, denoised) = add_sounds(&ready.path, path, &captured, noise_model, length);
         track.remove_noise = denoised;
-        if muxed.is_err() {
-            if has_mic {
-                let _ = fs::remove_file(&sidecar);
-            }
-        } else if let Some(err) = sidecar_err {
-            eprintln!("Grab-it: no sound sidecar: {err}");
-        }
         muxed
     } else {
         Ok(())
     };
+    drop(journal);
     if (!kept || muxed.is_err())
         && let Err(err) = ffmpeg::join_fragments(&ready.path, path)
     {
@@ -1703,6 +1706,83 @@ fn record_mp4(
         eprintln!("Grab-it: no pointer sidecar: {err}");
     }
     Ok((length, note))
+}
+
+fn add_sounds(
+    ffmpeg: &Path,
+    path: &Path,
+    captured: &[(SoundSource, Captured, f64)],
+    noise_model: Option<&Path>,
+    length: Duration,
+) -> (Result<(), String>, bool) {
+    let tracks: Vec<ffmpeg::AudioTrack<'_>> = captured
+        .iter()
+        .map(|(source, sound, offset)| ffmpeg::AudioTrack {
+            wav: &sound.wav,
+            offset: *offset,
+            microphone: *source == SoundSource::Microphone,
+        })
+        .collect();
+    let has_mic = captured
+        .iter()
+        .any(|(source, _, _)| *source == SoundSource::Microphone);
+    let noise_for_mux = noise_model.filter(|_| has_mic);
+    let sidecar = sound_path(path);
+    let ((muxed, denoised), sidecar_err) = std::thread::scope(|scope| {
+        let sidecar_job = has_mic.then(|| {
+            let tracks = &tracks;
+            let sidecar = &sidecar;
+            scope.spawn(move || ffmpeg::write_sound(ffmpeg, tracks, length, sidecar))
+        });
+        let mux_result = mux_removing_noise(noise_for_mux, |model| {
+            ffmpeg::add_audio(ffmpeg, path, &tracks, model, length)
+        });
+        let sidecar_err = sidecar_job.and_then(|job| match job.join() {
+            Ok(Ok(())) => None,
+            Ok(Err(err)) => Some(err.to_string()),
+            Err(_) => Some("sound sidecar worker panicked".to_owned()),
+        });
+        (mux_result, sidecar_err)
+    });
+    let muxed = muxed.map_err(|err| why_sound_was_not_added(path, err));
+    if muxed.is_err() {
+        if has_mic {
+            let _ = fs::remove_file(&sidecar);
+        }
+    } else if let Some(err) = sidecar_err {
+        eprintln!("Grab-it: no sound sidecar: {err}");
+    }
+    (muxed, denoised)
+}
+
+pub(crate) fn add_left_behind(
+    ffmpeg: &Path,
+    path: &Path,
+    mut captured: Vec<(SoundSource, Captured, f64)>,
+    noise_model: Option<&Path>,
+    fps: u32,
+    length: Duration,
+) -> Result<(), String> {
+    captured.sort_by_key(|(source, _, _)| *source);
+    let (muxed, remove_noise) = add_sounds(ffmpeg, path, &captured, noise_model, length);
+    muxed?;
+    if let Some((width, height)) = ffmpeg::probe_file(ffmpeg, path).size {
+        let frames = (length.as_secs_f64() * f64::from(fps)).round() as usize;
+        let track = CursorTrack {
+            version: 1,
+            width,
+            height,
+            fps,
+            positions: vec![None; frames],
+            audio: Some(captured.iter().map(|(source, _, _)| *source).collect()),
+            remove_noise,
+            grabbed: (width, height),
+        };
+        if let Err(err) = track.save(path) {
+            eprintln!("Grab-it: no pointer sidecar: {err}");
+        }
+    }
+    Ok(())
 }
 
 fn mux_removing_noise<E: std::fmt::Display>(
@@ -2131,6 +2211,7 @@ mod tests {
                 &RecordingSettings::default(),
                 Vec::new(),
                 Vec::new(),
+                None,
                 None,
                 &mut Overlays::none(),
                 &mut |_| {},
@@ -2842,6 +2923,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             None,
+            None,
             &mut Overlays::none(),
             &mut |_| (),
         )
@@ -3163,6 +3245,7 @@ mod tests {
             &recording,
             Vec::new(),
             Vec::new(),
+            None,
             None,
             &mut overlays,
             &mut |_| panic!("no microphone was recorded"),

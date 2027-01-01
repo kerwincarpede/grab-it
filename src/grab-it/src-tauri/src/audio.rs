@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::rt::AppHandle;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -225,7 +225,7 @@ impl Sink {
         sample_rate: u32,
         gaps: Gaps,
     ) -> Result<SharedSink, String> {
-        let file = File::create(wav)
+        let file = create_private(wav)
             .map_err(|err| format!("could not create {}: {err}", wav.display()))?;
         let writer = WavWriter::new(BufWriter::new(file), channels, sample_rate)
             .map_err(|err| format!("could not write {}: {err}", wav.display()))?;
@@ -412,6 +412,29 @@ pub fn offset(first_frame: Instant, first_sample: Instant) -> f64 {
     }
 }
 
+pub fn create_private(path: &Path) -> io::Result<File> {
+    if let Err(err) = fs::remove_file(path)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err);
+    }
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+pub fn is_scratch(name: &str) -> bool {
+    ["grab-it-microphone-", "grab-it-system-"]
+        .iter()
+        .any(|start| name.starts_with(start))
+        && name.ends_with(".wav")
+}
+
 fn scratch_wav(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
@@ -431,6 +454,26 @@ pub struct Captured {
 }
 
 impl Captured {
+    pub fn copy_of(
+        wav: &Path,
+        (channels, sample_rate): (u16, u32),
+        gaps: &[Gap],
+        offset: f64,
+        holes: &[(u64, u64)],
+    ) -> io::Result<Self> {
+        let copy = Self {
+            wav: wav.with_extension("kept.wav"),
+            first_sample: Instant::now(),
+            channels,
+            sample_rate,
+            holes: Vec::new(),
+            lost: None,
+        };
+        let ranges = gap_frames(gaps, offset, sample_rate);
+        cut_wav(wav, &copy.wav, channels, sample_rate, &ranges, holes)?;
+        Ok(copy)
+    }
+
     pub fn cut(&self, gaps: &[Gap], offset: f64) -> io::Result<()> {
         let ranges = gap_frames(gaps, offset, self.sample_rate);
         if ranges.is_empty() && self.holes.is_empty() {
@@ -453,7 +496,7 @@ impl Captured {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gap {
     pub start: Duration,
     pub length: Duration,
@@ -498,7 +541,7 @@ fn cut_wav(
         .saturating_sub(u64::from(WAV_HEADER_BYTES))
         / frame_bytes;
     let total = file_frames + holes.iter().map(|(from, to)| to - from).sum::<u64>();
-    let mut writer = WavWriter::new(BufWriter::new(File::create(to)?), channels, sample_rate)?;
+    let mut writer = WavWriter::new(BufWriter::new(create_private(to)?), channels, sample_rate)?;
     let mut buffer = vec![0u8; 64 * 1024];
     for (start, end) in kept_ranges(ranges, total) {
         let mut at = start;
@@ -617,6 +660,17 @@ impl Sound {
 
     pub fn input(&self) -> &Input {
         &self.input
+    }
+
+    pub fn scratch(&self) -> (PathBuf, u16, u32) {
+        let sink = lock(&self.sink);
+        (self.wav.clone(), sink.channels, sink.sample_rate)
+    }
+
+    pub fn noted(&self, holes: usize) -> (Option<Instant>, Vec<(u64, u64)>) {
+        let sink = lock(&self.sink);
+        let new = sink.holes.get(holes..).unwrap_or_default().to_vec();
+        (sink.first_sample, new)
     }
 
     pub fn set_muted(&self, muted: bool) {
