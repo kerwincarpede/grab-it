@@ -77,7 +77,8 @@ const HOP: usize = 160;
 const N_MELS: usize = 80;
 pub const WINDOW_SAMPLES: usize = 30 * SAMPLE_RATE;
 const WINDOW_FRAMES: usize = WINDOW_SAMPLES / HOP;
-const MAX_TOKENS: usize = 224;
+const DECODER_TOKENS: usize = 448;
+const MAX_TOKENS: usize = DECODER_TOKENS - 4;
 const LANGUAGE_LEAD_MS: u64 = 1000;
 
 const END_OF_TEXT: TokenId = 50257;
