@@ -119,6 +119,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM -noreset" $ignored live_x11_falls_back
           xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_key_names
           xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_hotkeys
+          xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored live_x11_layout
           xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored gtk_drag
           xvfb-run -a -s "-screen 0 1280x800x24 -noreset" $ignored gtk_save_dialog
       - name: Write the Rust coverage reports

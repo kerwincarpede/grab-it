@@ -698,6 +698,21 @@ describe("SettingsWindow hotkeys", () => {
     expect(screen.getByRole("button", { name: "Clear the Record hotkey" })).toBeInTheDocument();
   });
 
+  it("says so when it cannot name the key", async () => {
+    await openPage("hotkeys");
+    const region = field("Region");
+    await user.click(region);
+    fireEvent.keyDown(region, { key: "Super", code: "MetaLeft" });
+    expect(screen.getByRole("alert")).toBeEmptyDOMElement();
+    fireEvent.keyDown(region, { key: "ö", code: "Semicolon", ctrlKey: true });
+    expect(region).toHaveValue("PrintScreen");
+    expect(screen.getByRole("alert")).toHaveTextContent("Grab-it can't use that key. Press another one.");
+    fireEvent.keyDown(region, { key: "Control", code: "ControlLeft", ctrlKey: true });
+    fireEvent.keyDown(region, { key: "a", code: "KeyQ", ctrlKey: true });
+    expect(region).toHaveValue("Ctrl+A");
+    expect(screen.getByRole("alert")).toBeEmptyDOMElement();
+  });
+
   it("refuses keys people type with, and says why until good ones are pressed", async () => {
     await openPage("hotkeys");
     await user.click(field("Region"));

@@ -137,6 +137,8 @@ Settings from an earlier version are kept: a provider you had on stays on, with 
 
 Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen`, `Pause`, `ScrollLock` or a function key. **Scrolling capture**, **Record** and the pause and stop hotkeys can have none: press `Backspace` in the field, or **Clear**. **Scrolling capture** and **Record** have none until you choose one. The pause and stop hotkeys are taken only while you record.
 
+On Windows and Linux, a hotkey with a letter is the key that types that letter in your keyboard layout. On Linux it moves with the letter when you switch layouts, and keys such as `ö` can't be used.
+
 If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works.
 
 The defaults for each system are in [Keyboard shortcuts](/grab-it/reference/keyboard-shortcuts/).
