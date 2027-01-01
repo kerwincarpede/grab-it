@@ -202,7 +202,7 @@ export function cuesFromTranscript(
     const segmentStart = Math.max(0, segment.startMs);
     const segmentEnd = Math.min(segment.endMs, lengthMs);
     if (!(segmentEnd > segmentStart)) continue;
-    const words: Piece[] = timedWords(segment, segmentStart, segmentEnd).flatMap(piecesOf);
+    const words: Piece[] = wholeLetters(timedWords(segment, segmentStart, segmentEnd).flatMap(piecesOf));
     const made: Cue[] = [];
     let group: Piece[] = [];
     const flush = () => {
@@ -242,7 +242,7 @@ const WIDE_PUNCTUATION = /[\u3001-\u3004\u3008-\u3020\u3030\u30FB\uFF01-\uFF0F\u
 
 function piecesOf(word: TranscriptWord): Piece[] {
   const text = word.text.trim();
-  const chars = Array.from(text);
+  const chars = graphemes(text);
   if (!UNSPACED.test(text) && chars.length <= MAX_LINE_CHARS) return [{ ...word, text, glued: false }];
   const step = (word.endMs - word.startMs) / Math.max(1, chars.length);
   return chars.map((char, index) => ({
@@ -251,6 +251,17 @@ function piecesOf(word: TranscriptWord): Piece[] {
     endMs: word.startMs + step * (index + 1),
     glued: index > 0,
   }));
+}
+
+function wholeLetters(pieces: Piece[]): Piece[] {
+  const whole: Piece[] = [];
+  for (const piece of pieces) {
+    const last = whole[whole.length - 1];
+    const belongs = last && runsOn(last.text, piece.text) && graphemes(last.text + piece.text).length === graphemes(last.text).length;
+    if (belongs) whole[whole.length - 1] = { ...last, text: last.text + piece.text, endMs: piece.endMs };
+    else whole.push(piece);
+  }
+  return whole;
 }
 
 const joinPieces = (pieces: Piece[]) =>
