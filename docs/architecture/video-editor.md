@@ -247,6 +247,7 @@ Points to preserve:
 
 - `recording_waveform` returns one byte for each 10 ms from the start of the file, the loudest sample scaled to 0–255. `audio` is an index into `audio_sources`. Lanes show the sound as recorded, before noise removal.
 - Peaks are cached in `waveforms/` in the app cache folder, under a hash of the sound file's path, length, modified time and stream. The name is taken before the file is read, so a file that changes meanwhile is read again next time.
+- `sweep_media_caches` removes cached peaks and filmstrips that belong to no recording in the Library. It runs after the rescan at startup and after a recording is deleted, moved to the Trash or cleaned up. Those of a recording on an unplugged drive go too, and are made again when it is opened.
 - A request made before ffmpeg is ready fails and starts preparing it. The lanes ask again for what failed once ffmpeg reports that it is ready.
 - A lane must redraw only when its clips, peaks, view or height change. `WaveformLanes` keeps its segments' identity by comparing them as JSON, because the editor renders on every frame while playing.
 

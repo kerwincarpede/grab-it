@@ -2530,7 +2530,7 @@ fn export(
     };
     render(ready, job, cancelled, report)?;
     let output = publish(&unfinished, original, format)?;
-    crate::library::record_recording(app, &output, duration_ms);
+    let unlisted = crate::library::record_recording(app, &output, duration_ms);
     let bytes = fs::metadata(&output).map(|meta| meta.len()).unwrap_or(0);
     quick::show(
         app,
@@ -2546,7 +2546,7 @@ fn export(
                 ExportFormat::Mp4 => RecordingFormat::Mp4,
                 ExportFormat::Gif => RecordingFormat::Gif,
             },
-            fallback: None,
+            fallback: unlisted,
         },
     );
     Ok(output)

@@ -47,6 +47,8 @@ pub enum QuickItem {
         width: u32,
         height: u32,
         copied: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Text {
         text: String,
@@ -143,7 +145,15 @@ impl QuickItem {
             width: size.0,
             height: size.1,
             copied,
+            note: None,
         }
+    }
+
+    pub fn noted(mut self, text: Option<String>) -> Self {
+        if let Self::Capture { note, .. } = &mut self {
+            *note = text;
+        }
+        self
     }
 
     pub fn text(text: String) -> Self {
@@ -1289,6 +1299,9 @@ mod tests {
         assert_eq!(json["fileName"], "shot.png");
         assert_eq!(json["width"], 30);
         assert_eq!(json["copied"], true);
+        assert!(json.get("note").is_none());
+        let noted = serde_json::to_value(item.noted(Some("Not added".into()))).unwrap();
+        assert_eq!(noted["note"], "Not added");
         let text = serde_json::to_value(QuickItem::text("hi".into())).unwrap();
         assert_eq!(text, serde_json::json!({ "kind": "text", "text": "hi" }));
         let tidied = serde_json::to_value(QuickItem::Text {

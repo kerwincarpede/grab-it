@@ -22,8 +22,12 @@ const JPEG_QUALITY: u8 = 72;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const FRAME_SIDE: u32 = 640;
 const FRAME_QUALITY: u8 = 90;
-const FILMSTRIPS_DIR: &str = "filmstrips";
+pub const FILMSTRIPS_DIR: &str = "filmstrips";
 const CACHE_MAGIC: &[u8; 8] = b"GIFILM02";
+
+pub fn strips_cache(dir: PathBuf) -> MediaCache {
+    MediaCache::new(dir, CACHE_MAGIC, "film")
+}
 
 fn tile_count(duration_ms: u64) -> u64 {
     duration_ms.div_ceil(MS_PER_TILE).clamp(1, MAX_TILES)
@@ -184,7 +188,7 @@ fn filmstrip(
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = cache.and_then(|dir| {
-        let cache = MediaCache::new(dir, CACHE_MAGIC, "film");
+        let cache = strips_cache(dir);
         let entry = cache.entry(video, 0)?;
         Some((cache, entry))
     });

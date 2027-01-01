@@ -347,29 +347,38 @@ pub fn finish(
         pointer,
     };
     let destination = SaveDestination::current(app);
+    let mut note = None;
     let saved = save(
         &destination,
         shot,
         preferences.copy_to_clipboard,
         show_pointer,
         |saved, meta, bytes| {
-            crate::library::record_capture_image(app, &saved.path, image, meta, bytes);
+            note = crate::library::record_capture_image(app, &saved.path, image, meta, bytes);
         },
         |image, png| file_clipboard::copy_image_with_png(app, image, png),
     );
     match saved {
         Ok((saved, copied)) => {
             let _ = app.emit(CAPTURE_SAVED_EVENT, &saved);
-            let item = QuickItem::capture(&saved.path, image.dimensions(), copied);
+            let noted = note.is_some();
+            let item = QuickItem::capture(&saved.path, image.dimensions(), copied).noted(note);
             match preferences.after_capture {
                 AfterCapture::QuickAccess => {
                     quick::show(app, item);
                 }
                 AfterCapture::Editor => {
-                    quick::remember(app, item);
+                    if noted {
+                        quick::show(app, item);
+                    } else {
+                        quick::remember(app, item);
+                    }
                     if let Err(err) = windows::show_editor(app, &saved.path) {
                         eprintln!("Grab-it: saved, but could not open the editor: {err}");
                     }
+                }
+                AfterCapture::Nothing if noted => {
+                    quick::show(app, item);
                 }
                 AfterCapture::Nothing => quick::remember(app, item),
             }

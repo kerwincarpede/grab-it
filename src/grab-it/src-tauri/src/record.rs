@@ -1297,7 +1297,11 @@ fn start_session(
                     })
                 }
                 Some(Ok((duration, note))) => {
-                    crate::library::record_recording(&handle, &path, duration.as_millis() as u64);
+                    let unlisted = crate::library::record_recording(
+                        &handle,
+                        &path,
+                        duration.as_millis() as u64,
+                    );
                     let bytes = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
                     quick::show(
                         &handle,
@@ -1313,7 +1317,7 @@ fn start_session(
                             fallback: join_notes(
                                 controls.ended_early(),
                                 join_notes(
-                                    fallback.or(note),
+                                    join_notes(unlisted, fallback.or(note)),
                                     choices
                                         .kept_previous
                                         .then(|| PREVIOUS_NOT_TRASHED.to_owned()),

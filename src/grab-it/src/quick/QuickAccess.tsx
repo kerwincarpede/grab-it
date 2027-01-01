@@ -407,6 +407,12 @@ function QuickAccess() {
             {thumbnail && <img src={thumbnail} alt="" draggable={false} />}
           </button>
         </div>
+        {item.note && (
+          <p className="quick-note" title={item.note}>
+            <Icon>{ICONS.warning}</Icon>
+            <span>{item.note}</span>
+          </p>
+        )}
         {error ? (
           <p className="quick-error" role="alert">
             {error}

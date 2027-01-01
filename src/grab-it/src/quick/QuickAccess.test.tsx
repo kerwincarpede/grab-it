@@ -461,6 +461,14 @@ describe("QuickAccess", () => {
     expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
   });
 
+  it("says when a saved capture is not in the Library", async () => {
+    const note = "Not added to the Library: the disk is full. Grab-it tries again when it next starts.";
+    mockBackend({ ...CAPTURE, note } as QuickItem);
+    render(<QuickAccess />);
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+  });
+
   it("shows a saved GIF, without Edit, and says why an MP4 recording became one", async () => {
     const fallback = "Saved as a GIF: ffmpeg, which MP4 needs, is still downloading.";
     mockBackend({ ...GIF, fallback });
