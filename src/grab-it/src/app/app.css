@@ -729,3 +729,28 @@ button.update-card {
   user-select: text;
   -webkit-user-select: text;
 }
+
+@media (max-width: 740px) {
+  .settings-body .settings-content {
+    padding-inline: 20px;
+  }
+
+  .settings-body .settings-title {
+    padding-left: 20px;
+  }
+
+  .settings-body .row:has(> .row-field, > .row-control, > input[data-hotkey-field]) {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+
+  .settings-body .row > .row-text:has(~ .row-field, ~ .row-control) {
+    flex-basis: 100%;
+  }
+
+  .settings-body .row > :is(.row-field, input[data-hotkey-field]) {
+    flex: 1 1 160px;
+    width: auto;
+    min-width: 0;
+  }
+}
