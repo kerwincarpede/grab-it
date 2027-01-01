@@ -736,6 +736,10 @@ pub fn encode_args(
     for arg in ["-an", "-movflags", layout] {
         push(arg);
     }
+    if layout == IN_FRAGMENTS {
+        args.push("-flush_packets".into());
+        args.push("1".into());
+    }
     args.push(output.as_os_str().to_owned());
     args
 }
@@ -2936,6 +2940,34 @@ At least one output file must be specified";
         .unwrap();
         assert!(usable_encoder(&unlucky).is_ok(), "one failure is not proof");
         assert!(failed.exists());
+    }
+
+    #[test]
+    fn a_still_recording_is_on_the_disk_when_its_ffmpeg_is_killed() {
+        let Some(ready) = testing::installed() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("still.mp4");
+        let spec = VideoSpec {
+            input: (256, 256),
+            input_format: ready.encoder.pixel_format(),
+            output: (256, 256),
+            fps: 30,
+            bits_per_pixel: 0.1,
+        };
+        let mut video = Video::start_recording(&ready.path, ready.encoder, &spec, &output).unwrap();
+        let mut frame = vec![90; spec.input_format.frame_bytes(256, 256)];
+        for _ in 0..600 {
+            video.write_raw(&mut frame).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::metadata(&output).map_or(0, |file| file.len()) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        end(&mut video.child);
+        drop(video);
+        assert!(crate::fragments::keep_whole(&output).unwrap() > 0);
     }
 
     #[cfg(unix)]
