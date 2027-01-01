@@ -37,6 +37,7 @@ mod media;
 mod net;
 mod noise;
 mod ocr;
+mod ocr_tiles;
 mod ocr_vision;
 mod ocr_windows;
 mod overlay;
