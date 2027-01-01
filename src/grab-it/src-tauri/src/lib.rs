@@ -261,7 +261,11 @@ pub fn run() {
             },
         );
     #[cfg(target_os = "linux")]
-    let builder = builder.plugin(recording_player::plays_files());
+    let builder = builder
+        .plugin(recording_player::plays_files())
+        .register_uri_scheme_protocol(recording_player::PAGE_SCHEME, |ctx, request| {
+            recording_player::serve_page(ctx.app_handle(), &request)
+        });
     #[cfg(target_os = "macos")]
     let builder = builder.menu(tray::app_menu);
     let app = manage_states(builder)

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { checkWindowsAppData, createSandbox, SANDBOX_VAR } from "./support/sandbox";
+import { checkWindowsAppData, createSandbox, RECORDING_FIXTURE, sandboxAt, SANDBOX_VAR } from "./support/sandbox";
 
 const e2eDir = import.meta.dirname;
 const projectDir = path.resolve(e2eDir, "..");
@@ -204,6 +204,12 @@ async function saveFailureScreenshot(parent: string | undefined, title: string):
   }
 }
 
+function addRecording(sandboxRoot: string): void {
+  const { recordings } = sandboxAt(sandboxRoot);
+  fs.mkdirSync(recordings, { recursive: true });
+  fs.copyFileSync(path.join(e2eDir, "fixtures", RECORDING_FIXTURE), path.join(recordings, RECORDING_FIXTURE));
+}
+
 function appEnvironment(sandboxRoot: string): NodeJS.ProcessEnv {
   const sandbox = createSandbox(sandboxRoot);
   const env: NodeJS.ProcessEnv = {
@@ -280,6 +286,7 @@ export const config: WebdriverIO.Config = {
   beforeSession: async (config, _capabilities, specs, cid) => {
     const sandboxRoot = path.join(runDir, `session-${cid}`);
     process.env[SANDBOX_VAR] = sandboxRoot;
+    if (path.basename(specs[0] ?? "") === "recording.ts") addRecording(sandboxRoot);
     const [port, nativePort] = await freePorts(2);
     config.port = port;
     process.once("exit", stopTauriDriver);

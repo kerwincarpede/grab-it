@@ -22,12 +22,14 @@ Your desktop's own screenshot picker shows instead of Grab-it's overlay:
 | Capture | On Wayland |
 | --- | --- |
 | **Region**, **Window**, **Monitor**, **Text** | The desktop's picker asks for the area, window or monitor |
-| **Screen** | Captures straight away, with no picker |
+| **Screen** | Captures straight away, with no picker. The desktop may ask for your permission the first time |
 | **Capture & record…** | The desktop's picker shows instead, as for Region; there's no toolbar |
 | **Pick a colour** | The desktop's own colour picker shows |
 | **Repeat last region** | Not available: the desktop always asks you to pick |
 | **Record** | Not available yet |
 | **Step capture** | Not available: apps can't watch clicks |
+
+If you answered **Deny** when GNOME asked to allow screenshots, **Screen** fails until you turn on **Screenshots** in GNOME's **Settings → Apps → Grab-it**.
 
 Backing out of the desktop's picker simply cancels; it isn't an error.
 

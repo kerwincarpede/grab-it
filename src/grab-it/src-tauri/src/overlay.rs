@@ -957,6 +957,8 @@ fn create_window(
         render_at_display_rate(&window)?;
     }
     place_window(&window, position, size, scale)?;
+    #[cfg(target_os = "linux")]
+    cover_monitor(&window, size, scale)?;
 
     let app = app.clone();
     let label = label.to_owned();
@@ -966,6 +968,21 @@ fn create_window(
         }
     });
     Ok(window)
+}
+
+#[cfg(target_os = "linux")]
+fn cover_monitor(window: &WebviewWindow, size: PhysicalSize<u32>, scale: f64) -> tauri::Result<()> {
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+
+    let target = window.clone();
+    let size = size.to_logical::<i32>(scale);
+    window.run_on_main_thread(move || {
+        if let Ok(window) = target.gtk_window() {
+            window.set_size_request(size.width, size.height);
+            window.set_resizable(false);
+            window.fullscreen();
+        }
+    })
 }
 
 fn forget(app: &AppHandle, label: &str) {

@@ -107,6 +107,7 @@ npm run e2e:run    # runs the specs against the last e2e build
 
 When writing specs:
 
+- `recording.ts` starts with `fixtures/recording.mp4` in its Library.
 - Find windows by route and content (`switchToPage`), never by the order of handles.
 - Read text from the DOM (`waitForText`, `markByText`). WebKitWebDriver does not answer Get Element Text reliably.
 - Use `clickHidingElement` for a button that hides its own window. A WebDriver click there waits for a redraw that never comes.

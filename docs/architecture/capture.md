@@ -155,6 +155,7 @@ Each monitor has one borderless window showing its own frozen image, so that men
 - `READY_TIMEOUT` is 4 s on Windows and 1.5 s elsewhere. A page that has not answered by then ends the session with an error on macOS and Windows. On X11 the windows are shown instead, so that the user can see and cancel them.
 - **Windows**: frozen screens never activate, or the open menu being captured would close. On dismissal they close before the overlays, or the desktop flashes without its tint. `without_transitions` turns off the system's fade. `fit_windows_overlay` measures the window and applies the place again, up to twice, because moving it to a monitor with another scale makes Windows resize it.
 - **macOS**: windows are placed in points (`logical_frame`), because tao converts pixels with the scale of the display the window is on now. The size goes before the position there, since macOS resizes from the bottom-left corner; on Windows the position goes first. The window level is raised before placing, or the window cannot cover the menu bar.
+- **X11**: `cover_monitor` asks for fullscreen, or KWin and Mutter keep the window out of a panel's space and the frozen picture is squeezed, and KWin takes presses in the screen's corner. It also fixes the size before the window is first shown. tao does so only after the first configure event: until then a press within 5 px of an edge starts a resize, and GTK's default of 800×600 stays as a minimum, which is too tall for a 1080p monitor at 200%.
 - `render_at_display_rate` turns off WebKit's preference for 60 frames a second through private selectors, each checked first.
 - `top_inset` keeps the toolbar clear of the menu bar and the notch.
 
@@ -309,6 +310,7 @@ All writes go through `file_clipboard.rs`, so that each plays the sound once.
 Apps cannot read the screen or watch the mouse there, so the desktop's portals do the work.
 
 - The Screenshot portal takes the picture. It opens the desktop's own picker for region, window and monitor captures, but not for the whole screen. Capture & record… opens the picker too. The portal's temporary file is deleted once it has been read.
+- GNOME must allow whole-screen captures once, and shows its question only to the app in front. A hotkey or the tray has no window, so the request is refused (`Other`). `ask_to_capture` then opens a small window, asks again, closes it and takes the picture anew, because the first one shows that window. It asks once per run. After that, or after **Deny**, the error says where GNOME keeps the permission. Other desktops ask without a window, so there a refusal only gets a message.
 - The picker does not report a region, an app, a scale or the pointer. Repeat last region is unavailable, and `meta.json` lacks those fields.
 - Recording, scrolling capture and step capture are refused with a message.
 - Shortcuts go through the GlobalShortcuts portal; see [settings.md](settings.md#hotkeys).
