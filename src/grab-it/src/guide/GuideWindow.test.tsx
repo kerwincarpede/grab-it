@@ -252,6 +252,7 @@ describe("GuideWindow", () => {
 
 describe("GuideWindow's pictures", () => {
   beforeEach(() => {
+    drawing.drawn.length = 0;
     Object.assign(URL, { createObjectURL: () => "blob:step", revokeObjectURL: () => {} });
   });
 
@@ -271,6 +272,63 @@ describe("GuideWindow's pictures", () => {
     { description: "Click Close", png: null },
   ];
   const payloads = (calls: CommandCall[], name: string) => calls.filter(({ cmd }) => cmd === name).map(({ payload }) => payload);
+
+
+  const blurred = (number: number) => ({
+    ...badge(number),
+    shapes: [...badge(number).shapes, { id: "b", type: "blur", x: 1, y: 2, width: 30, height: 10, pixelSize: 12 }],
+  });
+  const hides = (entry: Drawn) => entry.annotations.shapes.some((shape) => shape.type === "blur");
+
+  it("draws a step again once the editor has saved a blur on it, and only that step", async () => {
+    let current = info;
+    mockGuide({ guide_info: () => current });
+    await open();
+    await waitFor(() => expect(drawn()).toHaveLength(2));
+    current = { ...info, steps: info.steps.map((step, at) => (at === 0 ? { ...step, saved: saved(blurred(1)) } : step)) };
+    await act(() => emit("library-changed"));
+    await waitFor(() => expect(drawn()).toHaveLength(3));
+    expect(hides(drawn()[2])).toBe(true);
+  });
+
+  it("takes away a picture whose edits can no longer be read", async () => {
+    let current = info;
+    mockGuide({ guide_info: () => current });
+    await open();
+    await screen.findByRole("button", { name: "View step 1 larger" });
+    current = { ...info, steps: info.steps.map((step, at) => (at === 0 ? { ...step, saved: null, error: "damaged" } : step)) };
+    await act(() => emit("library-changed"));
+    expect(await screen.findByText("Could not read this step's edits")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View step 1 larger" })).not.toBeInTheDocument();
+  });
+
+  it.each(["Copy", "Export"])("%s holds the latest blur, even on a renamed capture and before the window has heard of it", async (way) => {
+    let current = info;
+    const { calls } = mockGuide({ guide_info: () => current });
+    await open();
+    await waitFor(() => expect(drawn()).toHaveLength(2));
+    current = { ...info, steps: info.steps.map((step, at) => (at === 0 ? { ...step, capture: "originals/new.png", saved: saved(blurred(1)) } : step)) };
+    click(way);
+    if (way === "Export") fireEvent.click(screen.getByRole("menuitem", { name: /HTML/ }));
+    await waitFor(() => expect(calls.map(({ cmd }) => cmd)).toContain(way === "Copy" ? "guide_copy" : "guide_export"));
+    expect(drawn()).toHaveLength(3);
+    expect(hides(drawn()[2])).toBe(true);
+  });
+
+  it("copies nothing when the latest edits cannot be read", async () => {
+    let fails = false;
+    const { calls } = mockGuide({
+      guide_info: () => {
+        if (fails) throw "the guide file is missing";
+        return info;
+      },
+    });
+    await open();
+    fails = true;
+    click("Copy");
+    expect(await screen.findByRole("alert")).toHaveTextContent("the guide file is missing");
+    expect(calls.map(({ cmd }) => cmd)).not.toContain("guide_copy");
+  });
 
   it("exports a guide from the shared folder, remembers its destination and names the steps without a picture", async () => {
     const { calls } = mockGuide({ guide_export: () => null });

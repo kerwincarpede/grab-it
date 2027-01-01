@@ -51,7 +51,7 @@ A guide keeps its pictures when you rename a capture in the Library or choose an
 | See a step's image large | Click the image. Press `Esc` or click outside it to close it. |
 | Remove a step | **Delete**. The step leaves the guide only; its capture stays in the Library. |
 | Bring a deleted step back | **Undo** in the notice that appears, or press `⌘ Z` (`Ctrl Z` on Windows and Linux). Each press brings back the last step you deleted, in its old place, while the Guide window is open. |
-| Mark up a step | **Open in editor**. Reopen the guide afterwards to see your changes in the export. |
+| Mark up a step | **Open in editor**. The guide shows your changes as soon as they are saved, and **Export** and **Copy** always use the latest ones. |
 | Copy the guide | **Copy** puts it on the clipboard as formatted text with its images, and as Markdown text for apps that take only text. |
 
 The image editor, Library and guide share the last folder you chose for export. The first time, the dialog opens in your Grab-it save folder.

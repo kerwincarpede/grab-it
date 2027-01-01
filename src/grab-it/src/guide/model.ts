@@ -82,6 +82,21 @@ export function mergeDescriptions(
   });
 }
 
+const drawnFrom = ({ annotations, parts, exists, problem }: GuideStep) => JSON.stringify([annotations, parts, exists, problem]);
+
+export function mergeEdits(steps: readonly GuideStep[], arrived: readonly GuideStepInfo_Serialize[]): GuideStep[] {
+  const latest = new Map(arrived.map((step) => [step.capture, step]));
+  const shown = new Set(steps.map((step) => step.capture));
+  const renamed = (index: number) => (arrived.length === steps.length && !shown.has(arrived[index].capture) ? arrived[index] : undefined);
+  return steps.map((step, index) => {
+    const found = latest.get(step.capture) ?? renamed(index);
+    if (!found) return step;
+    const { annotations, parts, exists, problem } = readStep(found);
+    const next = { ...step, annotations, parts, exists, problem };
+    return drawnFrom(next) === drawnFrom(step) ? step : next;
+  });
+}
+
 export function toBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunk = 0x8000;
