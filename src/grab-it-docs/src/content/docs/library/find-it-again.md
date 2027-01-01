@@ -51,6 +51,8 @@ The sidebar's **Apps**, **Tags** and **Recordings** combine with the search box 
 
 Grab-it reads text in the background, one capture at a time, newest first. While it works, the Library says *Reading text in 3 captures…*.
 
+On Linux, and on Windows without the text recognition for one of your languages, Grab-it reads only the letters of English. An accented letter is stored as a question mark, so search for a word without one, or add a tag or note.
+
 Recordings are never read or described, so search finds them by their app, window title, tags and notes.
 
 :::note

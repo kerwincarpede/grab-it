@@ -544,6 +544,21 @@ fn normalise_ellipses(text: &str) -> String {
     out
 }
 
+pub fn misses_letters(text: &str) -> bool {
+    has_unread_letters(text)
+        && !crate::ocr_vision::is_available()
+        && !crate::ocr_windows::is_available()
+}
+
+fn has_unread_letters(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|word| !word.contains(['/', '=']))
+        .any(|word| {
+            word.match_indices('?')
+                .any(|(at, _)| word[at + 1..].starts_with(char::is_alphabetic))
+        })
+}
+
 pub fn with_codes(text: &str, codes: &[Code]) -> String {
     let values = codes::values(codes);
     if values.is_empty() {
@@ -978,6 +993,34 @@ pub(crate) mod tests {
             text.to_lowercase().contains(FIXTURE_WORD),
             "ocrs read {text:?}"
         );
+    }
+
+    #[test]
+    fn letters_ocrs_does_not_know_are_noticed() {
+        let fixture = fixture_png().with_file_name("ocr-accents.png");
+        let image = image::open(fixture).unwrap().into_rgb8();
+        let text = lines_text(&engine().read_with_ocrs(&image).unwrap());
+        assert!(has_unread_letters(&text), "ocrs read {text:?}");
+
+        for text in ["D?j? pay?, tr?s bien", "El ni?o", "??p"] {
+            assert!(has_unread_letters(text), "{text}");
+        }
+        for text in [
+            "Are you there? Yes",
+            "a ? b : c",
+            "x?.y ?? z",
+            "https://example.com/find?q=1",
+            "What??",
+            "",
+        ] {
+            assert!(!has_unread_letters(text), "{text}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_engine_misses_no_letters() {
+        assert!(!misses_letters("Gr??e ?bertragen"));
     }
 
     #[test]

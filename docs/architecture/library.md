@@ -173,6 +173,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 ### ocrs
 
 - ocrs boxes a word so tightly that the edge of a wide character, such as the `@` of a monospace font, is cut off and read as `?`, `0` or `G`. `read_tile` widens each box by `WORD_MARGIN` before it is read.
+- The bundled model knows ASCII only and puts `?` for any other letter. When no system engine is available, `misses_letters` looks for a `?` in front of a letter, and the card then says so. A `?` at the end of a word cannot be told from a question, so a lone `caf?` gets no hint.
 
 ### Large images
 

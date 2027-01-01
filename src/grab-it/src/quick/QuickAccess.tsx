@@ -581,6 +581,9 @@ function QuickAccess() {
               {tidy.by} could not tidy it up
             </p>
           )}
+          {item.missesLetters && (
+            <p className="quick-detail">Grab-it can't read letters such as é or ü on this computer, and put a ? instead.</p>
+          )}
         </div>
         <pre className={`quick-text-preview${isStructured(done?.format) ? " is-code" : ""}`}>{item.text}</pre>
         {error && (

@@ -230,6 +230,18 @@ describe("QuickAccess", () => {
     expect(screen.getByText(/Invoice 2026-03/)).toBeInTheDocument();
   });
 
+  it("says when letters were read as question marks", async () => {
+    mockBackend({ kind: "text", text: "Gr??e", missesLetters: true });
+    const { unmount } = render(<QuickAccess />);
+    expect(await screen.findByText(/can't read letters such as é or ü/)).toBeInTheDocument();
+    unmount();
+
+    mockBackend({ kind: "text", text: "Size" });
+    render(<QuickAccess />);
+    expect(await screen.findByText("Text copied")).toBeInTheDocument();
+    expect(screen.queryByText(/can't read letters/)).not.toBeInTheDocument();
+  });
+
   it("says the AI is tidying the text, and stays until it is done", async () => {
     mockBackend({ kind: "text", text: "{a: l}", tidy: { state: "working", by: "Claude Code" } });
     render(<QuickAccess />);

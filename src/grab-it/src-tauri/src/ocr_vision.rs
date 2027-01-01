@@ -295,6 +295,16 @@ fn into_rows(mut lines: Block) -> Vec<Block> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn is_available() -> bool {
+    mac::is_available()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn is_available() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
 pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
     mac::read(image)
 }
@@ -1072,6 +1082,10 @@ mod mac {
     };
     use crate::ocr::{OcrLine, OcrWord};
     use crate::ocr_tiles::{merge_tiles, tile_lines};
+
+    pub fn is_available() -> bool {
+        AnyClass::get(c"VNRecognizeTextRequest").is_some()
+    }
 
     pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
         AnyClass::get(c"VNRecognizeTextRequest")?;
