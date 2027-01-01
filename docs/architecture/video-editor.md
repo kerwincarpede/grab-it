@@ -200,9 +200,9 @@ Rules for changing it:
 | --- | --- |
 | `audio` in `<name>.cursor.json`, and the sound sidecar `<name>.sound.m4a` | One for each entry, at the same stream number in the sidecar |
 | `audio`, but no sound sidecar | The MP4's one track: the single entry, or `mixed` when there are two |
-| No readable `audio` (an older recording) | `mixed` if ffmpeg finds a sound stream in the MP4, otherwise none. None before ffmpeg is ready |
+| No readable `audio` (an older recording) | `mixed` if ffmpeg finds a sound stream in the MP4, otherwise none. `mixed` too before ffmpeg is ready |
 
-- A joined recording that cannot be probed yet, because ffmpeg is not ready, is taken to have sound (`hasAudio`), even when its list of sources is empty.
+- A recording that cannot be probed yet, because ffmpeg is not ready, is taken to have sound. A track edit saves the list of sound clips, so the answer "none" would keep the recording silent for good. A sound clip whose recording has no sound exports as silence.
 - The microphone can be edited apart from system sound only when it is `a:0` of the sound sidecar (`kept_sound`). System sound is then `a:1`. Both are unfiltered.
 - `sound_from` picks what the export reads for each clip. It uses the MP4's track when that already matches `removeNoise`, or when there is no separate microphone, and mixes the kept sound again otherwise. Removing noise uses the bundled model and changes only the microphone. If the model is missing, the export fails before it encodes anything.
 - `push_clip_sound` builds the filter graph for both the export and the auditions, so an audition sounds as the export will. It trims before it removes noise, so only the kept stretch goes through the model.

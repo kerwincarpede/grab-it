@@ -349,6 +349,8 @@ fn recording_editor_uses_the_opened_recordings_root_for_streams_and_sources() {
     let info = h.ok("recording_info", json!({}));
     assert_eq!(info["fileName"], "same.mp4");
     assert_eq!(info["source"], "2026-03/same.mp4");
+    assert_eq!(info["audio"], json!(["mixed"]));
+    assert_eq!(info["separateMicrophone"], false);
     assert_eq!(
         info["recordingsFolder"],
         json!(fs::canonicalize(&recordings).unwrap())

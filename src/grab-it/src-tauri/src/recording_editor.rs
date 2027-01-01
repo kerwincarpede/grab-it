@@ -131,7 +131,11 @@ impl RecordingEditorState {
         source_file(&recording.recordings_folder, source)
     }
 
-    pub(crate) fn begin_export(&self, label: &str, original: &Path) -> Result<Arc<AtomicBool>, String> {
+    pub(crate) fn begin_export(
+        &self,
+        label: &str,
+        original: &Path,
+    ) -> Result<Arc<AtomicBool>, String> {
         let mut exports = self.exports.lock().unwrap_or_else(|err| err.into_inner());
         if exports.contains_key(label) || exports.values().any(|export| export.original == original)
         {
@@ -584,7 +588,7 @@ pub fn kept_sound(video: &Path) -> Option<KeptSound> {
 
 pub fn audio_sources(video: &Path, ffmpeg: Option<&Path>) -> Vec<AudioSource> {
     audio_sources_with(video, || {
-        ffmpeg.is_some_and(|ffmpeg| ffmpeg::probe_file(ffmpeg, video).audio)
+        ffmpeg.is_none_or(|ffmpeg| ffmpeg::probe_file(ffmpeg, video).audio)
     })
 }
 
@@ -2694,7 +2698,10 @@ mod tests {
             audio_sources_with(&video, || true),
             [source(AudioKind::Mixed, &video, 0)]
         );
-        assert!(audio_sources(&video, None).is_empty());
+        assert_eq!(
+            audio_sources(&video, None),
+            [source(AudioKind::Mixed, &video, 0)]
+        );
     }
 
     #[test]
