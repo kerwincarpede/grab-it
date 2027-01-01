@@ -5,15 +5,21 @@ import { fromPreferences, PREFERENCES_DELAY_MS, toPreferences, type EditorChoice
 export function useEditorPreferences(choices: EditorChoices, restore: (choices: EditorChoices) => void) {
   const key = JSON.stringify(toPreferences(choices));
   const saved = useRef<string | null>(null);
+  const stored = useRef<string | null>(null);
   const pending = useRef<string | null>(null);
 
   const flush = useCallback(() => {
     const next = pending.current;
-    if (next === null) return;
+    const before = stored.current;
+    if (next === null || before === null) return;
     pending.current = null;
     saved.current = next;
     try {
-      setEditorPreferences(JSON.parse(next) as EditorPreferences).catch(() => undefined);
+      setEditorPreferences(JSON.parse(before) as EditorPreferences, JSON.parse(next) as EditorPreferences)
+        .then(() => {
+          stored.current = next;
+        })
+        .catch(() => undefined);
     } catch {
     }
   }, []);
@@ -27,10 +33,11 @@ export function useEditorPreferences(choices: EditorChoices, restore: (choices: 
       loading = Promise.reject(err);
     }
     loading
-      .then((stored) => {
+      .then((loaded) => {
         if (cancelled) return;
-        const next = fromPreferences(stored);
+        const next = fromPreferences(loaded);
         saved.current = JSON.stringify(toPreferences(next));
+        stored.current = saved.current;
         restore(next);
       })
       .catch(() => undefined);

@@ -358,6 +358,7 @@ const sidecar: Annotations = {
 interface PreferencesMock {
   stored?: EditorPreferences | Error;
   saved?: EditorPreferences[];
+  before?: EditorPreferences[];
   picked?: string | null;
   scaleFactor?: number;
   shotText?: ShotText;
@@ -418,6 +419,7 @@ function mockEditor(
       set_editor_preferences: (payload) => {
         const sent = fromWire(payload.preferences);
         preferences.saved?.push(sent);
+        preferences.before?.push(fromWire(payload.before));
         return toWire(sent);
       },
       set_backdrop_presets: ({ presets }) => {
@@ -2901,7 +2903,8 @@ describe("EditorWindow", () => {
 
   it("saves changed preferences once they settle, or as the window goes away", async () => {
     const saved: EditorPreferences[] = [];
-    mockEditor(sidecar, [], { stored: {}, saved });
+    const before: EditorPreferences[] = [];
+    mockEditor(sidecar, [], { stored: {}, saved, before });
     await ready();
     await pass(PREFERENCES_DELAY_MS + 100);
     expect(saved).toEqual([]);
@@ -2919,10 +2922,13 @@ describe("EditorWindow", () => {
       blurMode: "pixelate",
     });
 
+    expect(before[0]).toEqual({ color: "#e5484d", tool: "arrow", widths: {}, fill: false, textBackground: false, blurMode: "pixelate" });
+
     fireEvent.keyDown(window, { key: "1" });
     fireEvent(window, new Event("pagehide"));
     expect(saved).toHaveLength(2);
     expect(saved[1]).toMatchObject({ color: "#e5484d", tool: "rect" });
+    expect(before[1]).toEqual(saved[0]);
   });
 
   it("opens with the text style saved last time, and remembers the one picked", async () => {

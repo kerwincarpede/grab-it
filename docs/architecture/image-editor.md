@@ -281,7 +281,8 @@ The editor's choices are the `editor` section of `settings.json`; see [settings]
 
 - `fromPreferences` checks each value separately and falls back to the default. It never restores Crop or Cut out as the tool, because both hide the backdrop. Nothing is saved until loading succeeds, so unreadable preferences are not replaced with defaults.
 - Arrow style, lens options, crop ratio and cut style last for the session only.
-- Backdrop presets and favourite colours have their own commands, and `set_editor_preferences` keeps the stored ones. Several editors can be open, so each change is applied again to the list as stored at that moment, one after another (`presetsQueue`, `favoritesQueue`). Do not save a window's own copy.
+- Several editors can be open, and each keeps the choices it opened with. `set_editor_preferences` therefore takes the choices before and after, and stores only what changed between them, each width by itself. The look of a text is one choice in two fields.
+- Backdrop presets and favourite colours have their own commands, and `set_editor_preferences` keeps the stored ones. Each change is applied again to the list as stored at that moment, one after another (`presetsQueue`, `favoritesQueue`). Do not save a window's own copy.
 - A preset with an image fill keeps its own copy of the file in `backdrop-presets/` in the app data directory. These copies are never deleted, because captures framed with a deleted preset still use them.
 
 ## Shared with other windows

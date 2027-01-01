@@ -1400,7 +1400,7 @@ fn editor_preferences_round_trip() {
     });
     let saved = h.ok(
         "set_editor_preferences",
-        json!({ "preferences": preferences }),
+        json!({ "before": {}, "preferences": preferences }),
     );
     assert_eq!(saved, preferences);
     assert_eq!(h.ok("get_editor_preferences", json!({})), preferences);
@@ -1414,7 +1414,7 @@ fn set_editor_preferences_keeps_what_settings_owns() {
     h.ok("set_favorite_colors", json!({ "colors": ["#123456"] }));
     let saved = h.ok(
         "set_editor_preferences",
-        json!({ "preferences": {
+        json!({ "before": {}, "preferences": {
             "tool": "rect",
             "autoBackdrop": false,
             "favoriteColors": [],
@@ -1427,12 +1427,48 @@ fn set_editor_preferences_keeps_what_settings_owns() {
 }
 
 #[test]
+fn an_editor_saves_only_the_choices_it_changed() {
+    let h = Harness::new();
+    let before = json!({ "tool": "blur", "blurMode": "blur", "widths": { "arrow": 4, "text": 24, "step": 9 }, "textBackground": false, "fill": false });
+    h.ok(
+        "set_editor_preferences",
+        json!({ "before": {}, "preferences": before }),
+    );
+    let mut first = before.clone();
+    first["blurMode"] = json!("solid");
+    first["widths"]["text"] = json!(30);
+    first["textBackground"] = json!(true);
+    let mut second = before.clone();
+    second["tool"] = json!("text");
+    second["widths"]["arrow"] = json!(12);
+    second["widths"].as_object_mut().unwrap().remove("step");
+    for change in [first, second.clone()] {
+        h.ok(
+            "set_editor_preferences",
+            json!({ "before": before, "preferences": change }),
+        );
+    }
+    assert_eq!(
+        h.ok("get_editor_preferences", json!({})),
+        json!({ "tool": "text", "blurMode": "solid", "widths": { "arrow": 12, "text": 30 }, "textBackground": true, "fill": false })
+    );
+
+    second["textStyle"] = json!("outline");
+    let saved = h.ok(
+        "set_editor_preferences",
+        json!({ "before": before, "preferences": second }),
+    );
+    assert_eq!(saved["textStyle"], "outline");
+    assert_eq!(saved["textBackground"], false);
+}
+
+#[test]
 fn set_editor_preferences_refuses_invalid_preferences() {
     let h = Harness::new();
     assert_invalid_arg(
         &h.err(
             "set_editor_preferences",
-            json!({ "preferences": { "widths": { "arrow": -1 } } }),
+            json!({ "before": {}, "preferences": { "widths": { "arrow": -1 } } }),
         ),
         "set_editor_preferences",
         "preferences",
@@ -1441,7 +1477,7 @@ fn set_editor_preferences_refuses_invalid_preferences() {
     assert!(
         !h.err(
             "set_editor_preferences",
-            json!({ "preferences": { "tool": "arrow" } }),
+            json!({ "before": {}, "preferences": { "tool": "arrow" } }),
         )
         .is_empty()
     );

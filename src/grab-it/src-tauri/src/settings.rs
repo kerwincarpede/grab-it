@@ -327,7 +327,43 @@ impl BackdropPreset {
     }
 }
 
+fn changed<T: Clone + PartialEq>(stored: &T, before: &T, now: T) -> T {
+    if now == *before { stored.clone() } else { now }
+}
+
 impl EditorPreferences {
+    fn with_changes(&self, before: &Self, now: Self) -> Self {
+        let mut widths = self.widths.clone();
+        widths.retain(|tool, _| now.widths.contains_key(tool) || !before.widths.contains_key(tool));
+        for (tool, width) in &now.widths {
+            if before.widths.get(tool) != Some(width) {
+                widths.insert(tool.clone(), *width);
+            }
+        }
+        let (text_background, text_style) = changed(
+            &(self.text_background, self.text_style.clone()),
+            &(before.text_background, before.text_style.clone()),
+            (now.text_background, now.text_style),
+        );
+        Self {
+            color: changed(&self.color, &before.color, now.color),
+            highlighter_color: changed(
+                &self.highlighter_color,
+                &before.highlighter_color,
+                now.highlighter_color,
+            ),
+            tool: changed(&self.tool, &before.tool, now.tool),
+            widths,
+            fill: changed(&self.fill, &before.fill, now.fill),
+            text_background,
+            text_style,
+            blur_mode: changed(&self.blur_mode, &before.blur_mode, now.blur_mode),
+            stamp: changed(&self.stamp, &before.stamp, now.stamp),
+            backdrop: changed(&self.backdrop, &before.backdrop, now.backdrop),
+            ..self.clone()
+        }
+    }
+
     fn from_stored(value: serde_json::Value) -> Self {
         let text = |key: &str| {
             value
@@ -1500,17 +1536,11 @@ impl SettingsStore {
 
     pub fn set_editor_preferences(
         &mut self,
-        editor: EditorPreferences,
+        before: &EditorPreferences,
+        now: EditorPreferences,
     ) -> Result<EditorPreferences, SettingsError> {
         let next = Settings {
-            editor: EditorPreferences {
-                auto_backdrop: self.current.editor.auto_backdrop,
-                show_pointer: self.current.editor.show_pointer,
-                backdrop_presets: self.current.editor.backdrop_presets.clone(),
-                favorite_colors: self.current.editor.favorite_colors.clone(),
-                window_size: self.current.editor.window_size,
-                ..editor
-            },
+            editor: self.current.editor.with_changes(before, now),
             ..self.current.clone()
         };
         save(&self.path, &next)?;
@@ -3767,7 +3797,9 @@ mod tests {
             })
             .unwrap();
 
-        let saved = store.set_editor_preferences(editor_preferences()).unwrap();
+        let saved = store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
 
         assert_eq!(saved, editor_preferences());
         let loaded = load(&path, defaults(&dir)).unwrap();
@@ -3860,7 +3892,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
         let mut store = open_store(path.clone(), defaults(&dir));
-        store.set_editor_preferences(editor_preferences()).unwrap();
+        store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
         store
             .set_save_folder(dir.path().join("Elsewhere").to_str().unwrap())
             .unwrap();
@@ -3891,7 +3925,9 @@ mod tests {
 
         store.set_editor_window_size((1400, 900)).unwrap();
         store.set_editor_window_size((1400, 900)).unwrap();
-        let saved = store.set_editor_preferences(editor_preferences()).unwrap();
+        let saved = store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
         assert_eq!(saved.window_size, Some((1400, 900)));
         let loaded = load(&path, defaults(&dir)).unwrap();
         assert_eq!(loaded.editor.window_size, Some((1400, 900)));
@@ -3914,7 +3950,9 @@ mod tests {
 
         let updated = store.set_show_pointer(true).unwrap();
         assert_eq!(updated.editor.show_pointer, Some(true));
-        let saved = store.set_editor_preferences(editor_preferences()).unwrap();
+        let saved = store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
         assert_eq!(saved.show_pointer, Some(true));
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -3932,17 +3970,22 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
         let mut store = open_store(path.clone(), defaults(&dir));
-        store.set_editor_preferences(editor_preferences()).unwrap();
+        store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
 
         let updated = store.set_auto_backdrop(true).unwrap();
         assert_eq!(updated.editor.auto_backdrop, Some(true));
         assert_eq!(updated.editor.backdrop, editor_preferences().backdrop);
 
         let saved = store
-            .set_editor_preferences(EditorPreferences {
-                color: Some("#0090ff".into()),
-                ..editor_preferences()
-            })
+            .set_editor_preferences(
+                &editor_preferences(),
+                EditorPreferences {
+                    color: Some("#0090ff".into()),
+                    ..editor_preferences()
+                },
+            )
             .unwrap();
         assert_eq!(saved.auto_backdrop, Some(true));
         assert_eq!(saved.color.as_deref(), Some("#0090ff"));
@@ -4014,7 +4057,9 @@ mod tests {
             .set_backdrop_presets(vec![preset("p1", "House")])
             .unwrap();
 
-        let saved = store.set_editor_preferences(editor_preferences()).unwrap();
+        let saved = store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
         assert_eq!(saved.backdrop_presets, vec![preset("p1", "House")]);
         assert_eq!(saved.color, editor_preferences().color);
         let loaded = load(&path, defaults(&dir)).unwrap();
@@ -4026,7 +4071,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
         let mut store = open_store(path.clone(), defaults(&dir));
-        store.set_editor_preferences(editor_preferences()).unwrap();
+        store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
         store.set_auto_backdrop(true).unwrap();
 
         let kept = store
@@ -4117,7 +4164,9 @@ mod tests {
         let mut store = open_store(path.clone(), defaults(&dir));
         store.set_favorite_colors(vec!["#ff8800".into()]).unwrap();
 
-        let saved = store.set_editor_preferences(editor_preferences()).unwrap();
+        let saved = store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
         assert_eq!(saved.favorite_colors, vec!["#ff8800"]);
         assert_eq!(saved.color, editor_preferences().color);
         let loaded = load(&path, defaults(&dir)).unwrap();
@@ -4129,7 +4178,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = settings_path(&dir);
         let mut store = open_store(path.clone(), defaults(&dir));
-        store.set_editor_preferences(editor_preferences()).unwrap();
+        store
+            .set_editor_preferences(&EditorPreferences::default(), editor_preferences())
+            .unwrap();
         store
             .set_backdrop_presets(vec![preset("p1", "House")])
             .unwrap();
