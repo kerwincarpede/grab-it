@@ -86,6 +86,11 @@ It is asked when each window is made, so a compositor started later counts for t
 ### Toolbar
 
 - `BarStatus` is the single source of what the toolbar shows. It goes out through `record_bar_status` and the `record-bar-status` event. The pages subscribe first and read afterwards, so a change in between is not missed.
+A compositor can also stop during a recording, which would turn the recorded area black:
+
+- The outline's window is cut to its lines under a compositor too, from the moment the countdown's number goes. No change has to be noticed, so not one frame is black.
+- The bubble is cut when GTK reports the change (`cut_while_absent`), and whole again once a compositor is back.
+
 - The page measures its pill and calls `record_bar_fit`. The window is fitted to the pill, plus the menu or tip while one shows, because see-through areas still take clicks. `EDGE` in `RecordBar.tsx` and in `record_bar.rs` must match the padding of `.recordbar`. It measures again when its fonts have loaded, because the pill gets narrower then.
 - Shadows have to end inside that margin, or the window's edge cuts them off in a rectangle. The same goes for the 8 points around the step capture, scrolling capture and timer bars.
 - `accept_first_mouse` is on because macOS would otherwise spend the first click on activating the window, and Stop would need two.

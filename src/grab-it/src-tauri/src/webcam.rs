@@ -144,15 +144,13 @@ fn try_open(
     let (position, size) = with_shadow_room(bubble, bubble_size, monitor.scale_factor);
 
     #[cfg(target_os = "linux")]
-    let cut = (!crate::compositor::is_running()).then(|| {
-        bubble_strips(
-            recording.webcam_shape,
-            (
-                logical(bubble_size.width, monitor.scale_factor) as i32,
-                logical(bubble_size.height, monitor.scale_factor) as i32,
-            ),
-        )
-    });
+    let strips = std::sync::Mutex::new(Some(bubble_strips(
+        recording.webcam_shape,
+        (
+            logical(bubble_size.width, monitor.scale_factor) as i32,
+            logical(bubble_size.height, monitor.scale_factor) as i32,
+        ),
+    )));
     let builder =
         WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(page_url(recording).into()))
             .e2e_browser_args()
@@ -173,9 +171,17 @@ fn try_open(
             .visible(false)
             .on_page_load(move |window, payload| {
                 #[cfg(target_os = "linux")]
-                if let Some(strips) = &cut {
-                    let loaded = payload.event() == tauri::webview::PageLoadEvent::Finished;
-                    crate::compositor::cut(&window, if loaded { strips } else { &[] });
+                {
+                    let mut strips = strips
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                        if let Some(strips) = strips.take() {
+                            crate::compositor::cut_while_absent(&window, strips);
+                        }
+                    } else if strips.is_some() && !crate::compositor::is_running() {
+                        crate::compositor::cut(&window, &[]);
+                    }
                 }
                 #[cfg(not(target_os = "linux"))]
                 let _ = (window, payload);
