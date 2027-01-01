@@ -159,6 +159,14 @@ describe("applyCuts", () => {
     expect(spans([{ startMs: 2000, endMs: 4000 }, { startMs: 4500, endMs: 6000 }])).toEqual([[2000, 4000], [4500, 6000]]);
   });
 
+  it("leaves half a second between two cuts, keeping the longer one", () => {
+    const spans = (pauses: { startMs: number; endMs: number }[]) =>
+      proposeCuts(whole, OWN, "microphone", pauses, null, { minCutMs: 1000, padMs: 0 }).map((each) => [each.startMs, each.endMs]);
+    expect(spans([{ startMs: 2000, endMs: 4000 }, { startMs: 4200, endMs: 8000 }])).toEqual([[4200, 8000]]);
+    expect(spans([{ startMs: 2000, endMs: 5000 }, { startMs: 5499, endMs: 7000 }, { startMs: 7100, endMs: 9000 }])).toEqual([[2000, 5000], [7100, 9000]]);
+    expect(spans([{ startMs: 2000, endMs: 4000 }, { startMs: 4500, endMs: 6000 }])).toEqual([[2000, 4000], [4500, 6000]]);
+  });
+
   it("skips a cut that no longer lies inside a clip", () => {
     const clips: Clip[] = [{ id: "a", source: OWN, startMs: 0, endMs: 5000 }];
     expect(isValidCut(clips, cut(4000, 6000, "a"))).toBe(false);
