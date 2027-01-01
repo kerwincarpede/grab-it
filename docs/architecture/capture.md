@@ -63,7 +63,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - Linux trays report no clicks, so `CLICK_OPENS_HUB` is off there and the icon shows its menu.
 - Clicking the icon while the hub is open takes the hub's focus first, which hides it. `REOPEN_GUARD` (300 ms) stops that same click from opening it again.
 - The hub hides and `HIDE_SETTLE` (180 ms) passes before a capture, so that it is not in the picture. A timed delay covers this wait.
-- On macOS the icon's rectangle arrives in pixels of an unknown display. `icon_display` tries each display's own scale to find the right one, and the hub is then placed in points.
+- On macOS the icon's rectangle arrives in pixels of an unknown display. `icon_display` tries each display's own scale to find the right one. Where several fit, as with a 2x display beside a 1x one, the display with the pointer wins, because the icon was just clicked. Then the hub is then placed in points.
 - `hub_open` hides the hub only after the main window is up. Hiding Grab-it's only focused window first lets another app become active, and the main window opens behind it.
 - A capture started in the Library hides the Library, polls until everything has been quiet for a second, and brings it back with any new editor kept in front. This does not happen on Wayland, nor when the action only stops a recording.
 - `hub_size` makes the hub shorter where it would not fit the work area, and its list scrolls.

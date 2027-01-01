@@ -147,7 +147,16 @@ fn place(app: &AppHandle, window: &WebviewWindow, anchor: Option<Rect>, zoom: f6
 fn place_under(app: &AppHandle, window: &WebviewWindow, icon: Bounds, zoom: f64) -> bool {
     let monitors = app.available_monitors().unwrap_or_default();
     let displays: Vec<Display> = monitors.iter().map(display_of).collect();
-    let monitor = match icon_display(icon, &displays) {
+    let main_scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map_or(1.0, |main| main.scale_factor());
+    let pointer = app
+        .cursor_position()
+        .ok()
+        .map(|at| (at.x / main_scale, at.y / main_scale));
+    let monitor = match icon_display(icon, &displays, pointer) {
         Some(index) => monitors[index].clone(),
         None => match app.primary_monitor().ok().flatten() {
             Some(monitor) => monitor,
@@ -246,7 +255,7 @@ fn display_of(monitor: &tauri::Monitor) -> Display {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn icon_display(icon: Bounds, displays: &[Display]) -> Option<usize> {
+fn icon_display(icon: Bounds, displays: &[Display], pointer: Option<(f64, f64)>) -> Option<usize> {
     let centre = icon.x + icon.width / 2.0;
     displays
         .iter()
@@ -255,9 +264,13 @@ fn icon_display(icon: Bounds, displays: &[Display]) -> Option<usize> {
             let x = centre / display.scale;
             x >= display.bounds.x && x < display.bounds.x + display.bounds.width
         })
-        .map(|(index, display)| (index, (icon.y / display.scale - display.bounds.y).abs()))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(index, _)| index)
+        .map(|(index, display)| {
+            let clicked = pointer.is_some_and(|at| display.bounds.contains(at));
+            let off = (icon.y / display.scale - display.bounds.y).abs();
+            (index, !clicked, off)
+        })
+        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
+        .map(|(index, ..)| index)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -266,6 +279,13 @@ struct Bounds {
     y: f64,
     width: f64,
     height: f64,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Bounds {
+    fn contains(&self, (x, y): (f64, f64)) -> bool {
+        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+    }
 }
 
 fn hub_size((width, height): (f64, f64), gap: f64, area: Bounds) -> (f64, f64) {
@@ -632,12 +652,48 @@ mod tests {
 
     #[test]
     fn the_icon_is_on_the_main_display_with_the_menu_bar_shown() {
-        assert_eq!(icon_display(icon_206(0.0), &displays_206()), Some(0));
+        assert_eq!(icon_display(icon_206(0.0), &displays_206(), None), Some(0));
     }
 
     #[test]
     fn the_icon_is_on_the_main_display_with_the_menu_bar_hidden() {
-        assert_eq!(icon_display(icon_206(-54.0), &displays_206()), Some(0));
+        assert_eq!(
+            icon_display(icon_206(-54.0), &displays_206(), None),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_icon_is_on_the_display_that_was_clicked() {
+        let display = |x, width, height, scale| Display {
+            bounds: Bounds {
+                x,
+                y: 0.0,
+                width,
+                height,
+            },
+            scale,
+        };
+        let displays = [
+            display(0.0, 1512.0, 982.0, 2.0),
+            display(1512.0, 1920.0, 1080.0, 1.0),
+        ];
+        let on_the_monitor = Bounds {
+            x: 2500.0,
+            y: 0.0,
+            width: 35.0,
+            height: 24.0,
+        };
+        let clicked = Some((2510.0, 12.0));
+        assert_eq!(icon_display(on_the_monitor, &displays, clicked), Some(1));
+        let on_the_macbook = Bounds {
+            x: 2000.0,
+            width: 70.0,
+            height: 74.0,
+            ..on_the_monitor
+        };
+        let clicked = Some((1010.0, 12.0));
+        assert_eq!(icon_display(on_the_macbook, &displays, clicked), Some(0));
     }
 
     #[test]
@@ -646,14 +702,14 @@ mod tests {
             x: 20000.0,
             ..icon_206(0.0)
         };
-        assert_eq!(icon_display(icon, &displays_206()), None);
-        assert_eq!(icon_display(icon_206(0.0), &[]), None);
+        assert_eq!(icon_display(icon, &displays_206(), None), None);
+        assert_eq!(icon_display(icon_206(0.0), &[], None), None);
     }
 
     #[test]
     fn hub_centres_under_the_icon_in_points() {
         let displays = displays_206();
-        let display = displays[icon_display(icon_206(-54.0), &displays).unwrap()];
+        let display = displays[icon_display(icon_206(-54.0), &displays, None).unwrap()];
         let scale = display.scale;
         let icon = icon_206(-54.0);
         let icon = Bounds {
