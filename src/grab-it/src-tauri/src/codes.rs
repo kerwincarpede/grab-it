@@ -7,6 +7,8 @@ use rxing::{
 };
 use serde::Serialize;
 
+use crate::clear_background::{on_paper, papers};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Code {
@@ -27,6 +29,23 @@ impl Code {
 }
 
 pub fn decode(image: &RgbaImage) -> Vec<Code> {
+    let papers = papers(image);
+    if papers.is_empty() {
+        return decode_opaque(image);
+    }
+    let mut codes: Vec<Code> = Vec::new();
+    for paper in papers {
+        let sheet = image::DynamicImage::ImageRgb8(on_paper(image, paper)).into_rgba8();
+        for code in decode_opaque(&sheet) {
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+    }
+    codes
+}
+
+fn decode_opaque(image: &RgbaImage) -> Vec<Code> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return Vec::new();
@@ -536,6 +555,26 @@ pub(crate) mod tests {
         imageops::invert(&mut image);
         let values: Vec<_> = decode(&image).into_iter().map(|code| code.value).collect();
         assert_eq!(values, ["inverted"]);
+    }
+
+    #[test]
+    fn reads_codes_on_a_clear_background() {
+        for (format, width, height) in [
+            (BarcodeFormat::QR_CODE, 240, 240),
+            (BarcodeFormat::CODE_128, 480, 120),
+        ] {
+            let mut image = draw("clear", format, width, height);
+            for pixel in image.pixels_mut() {
+                *pixel = Rgba([0, 0, 0, 255 - pixel.0[0]]);
+            }
+            let wanted = [Code::new(format_name(&format), "clear")];
+            assert_eq!(decode(&image), wanted, "{format}");
+            for pixel in image.pixels_mut() {
+                let [.., alpha] = pixel.0;
+                *pixel = Rgba([alpha, alpha, alpha, alpha]);
+            }
+            assert_eq!(decode(&image), wanted, "white {format}");
+        }
     }
 
     #[test]

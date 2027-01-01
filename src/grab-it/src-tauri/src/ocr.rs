@@ -19,6 +19,7 @@ use image::RgbaImage;
 use crate::rt::AppHandle;
 use crate::{
     capture::Rect,
+    clear_background::{on_paper, papers},
     codes::{self, Code},
     library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState},
     ocr_tiles::{merge_tiles, tile_lines, tiles},
@@ -119,8 +120,29 @@ impl Ocr {
 
     pub fn read_capture(&self, png: &Path) -> OcrResult<(Vec<OcrLine>, RgbaImage)> {
         let image = image::open(png)?.into_rgba8();
-        let lines = self.read_image(&image::DynamicImage::ImageRgba8(image.clone()).into_rgb8())?;
+        let lines = self.read_picture(&image)?;
         Ok((lines, image))
+    }
+
+    pub fn read_picture(&self, image: &RgbaImage) -> OcrResult<Vec<OcrLine>> {
+        let papers = papers(image);
+        let Some((first, others)) = papers.split_first() else {
+            return self.read_image(&image::DynamicImage::ImageRgba8(image.clone()).into_rgb8());
+        };
+        let mut lines = self.read_image(&on_paper(image, *first))?;
+        for paper in others {
+            let known = lines.len();
+            for line in self.read_image(&on_paper(image, *paper))? {
+                if !lines[..known]
+                    .iter()
+                    .any(|seen| covers(&seen.rect, &line.rect))
+                {
+                    lines.push(line);
+                }
+            }
+            lines = reading_order(lines);
+        }
+        Ok(lines)
     }
 
     pub fn read_image(&self, image: &image::RgbImage) -> OcrResult<Vec<OcrLine>> {
@@ -209,6 +231,16 @@ pub struct OcrWord {
     pub text: String,
     #[serde(flatten)]
     pub rect: Rect,
+}
+
+fn covers(seen: &Rect, line: &Rect) -> bool {
+    let shared = |a: i32, a_length: u32, b: i32, b_length: u32| {
+        let end = (i64::from(a) + i64::from(a_length)).min(i64::from(b) + i64::from(b_length));
+        (end - i64::from(a.max(b))).max(0)
+    };
+    let both = shared(seen.x, seen.width, line.x, line.width)
+        * shared(seen.y, seen.height, line.y, line.height);
+    2 * both >= i64::from(line.width) * i64::from(line.height)
 }
 
 fn clamped(item: &impl TextItem, (width, height): (u32, u32)) -> Rect {
@@ -702,8 +734,7 @@ impl TextOcr {
 
 pub fn read_now(app: &AppHandle, image: &image::RgbaImage) -> OcrResult<Vec<OcrLine>> {
     let engine = app.state::<TextOcr>().engine()?;
-    let rgb = image::DynamicImage::ImageRgba8(image.clone()).into_rgb8();
-    let read = engine.read_image(&rgb);
+    let read = engine.read_picture(image);
     wake(app);
     read
 }
@@ -1456,6 +1487,37 @@ pub(crate) mod tests {
             .save(&blank)
             .unwrap();
         assert_eq!(engine().read_capture(&blank).unwrap().0, vec![]);
+    }
+
+    #[test]
+    fn text_on_a_clear_background_is_read_whatever_its_colour() {
+        let fixture = image::open(fixture_png()).unwrap().into_luma8();
+        let (width, height) = fixture.dimensions();
+        let written = |shades: &[u8]| {
+            let height = height * shades.len() as u32;
+            RgbaImage::from_fn(width, height, |x, y| {
+                let shade = shades[(y / fixture.height()) as usize];
+                let ink = 255 - fixture.get_pixel(x, y % fixture.height()).0[0];
+                let shade = if ink == 0 { 0 } else { shade };
+                image::Rgba([shade, shade, shade, ink])
+            })
+        };
+        for shades in [&[0][..], &[70], &[255], &[0, 255], &[255, 0]] {
+            let image = written(shades);
+            let words = |lines: Vec<OcrLine>| {
+                lines_text(&lines)
+                    .to_lowercase()
+                    .matches(FIXTURE_WORD)
+                    .count()
+            };
+            let read = engine().read_picture(&image).unwrap();
+            assert_eq!(words(read), shades.len(), "{shades:?}");
+            let ocrs: usize = papers(&image)
+                .into_iter()
+                .map(|paper| words(engine().read_with_ocrs(&on_paper(&image, paper)).unwrap()))
+                .sum();
+            assert_eq!(ocrs, shades.len(), "{shades:?} with ocrs");
+        }
     }
 
     #[test]

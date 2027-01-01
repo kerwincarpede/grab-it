@@ -6,6 +6,7 @@ mod annotate;
 mod audio;
 mod autostart;
 mod capture;
+mod clear_background;
 mod cli;
 mod clipboard_sound;
 mod codes;

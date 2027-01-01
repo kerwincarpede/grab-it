@@ -14,6 +14,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
 | `src/ocr_vision.rs`, `src/ocr_windows.rs` | The system engines on macOS and Windows |
 | `src/ocr_tiles.rs` | Reading a large image in tiles, and joining what they found |
+| `src/clear_background.rs` | Putting a picture with clear parts on white or black before it is read |
 | `src/codes.rs` | QR codes and barcodes |
 | `ocr-models/` | The bundled ocrs models with their licence and checksums |
 | `library/LibraryWindow.tsx` | The window: grid, filters, details, selection and bulk actions |
@@ -137,6 +138,8 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Text recognition
 
 Everything that reads text (the Library queue, Capture text, **Copy text**, Annotate with AI and Blur private details) goes through `Ocr::read_image`. It uses Vision on macOS and Windows.Media.Ocr on Windows, and falls back to [ocrs](https://github.com/robertknight/ocrs) when the system engine is unavailable or fails. Linux always uses ocrs. Nothing leaves the computer.
+
+The engines and the code readers take no transparency, and dropping it turns most clear backgrounds black, which hides black text. `papers` therefore looks at the colours that border a clearer part: dark ones are read on white, light ones on black, and a picture with both is read twice. `read_picture` keeps a line of the second reading only where the first found none.
 
 ### The queue
 
