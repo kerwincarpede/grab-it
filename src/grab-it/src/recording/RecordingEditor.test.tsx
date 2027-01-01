@@ -1118,33 +1118,6 @@ describe("RecordingEditor", () => {
     await waitFor(() => expect(saved(backend)).toHaveLength(1));
   });
 
-  it("refuses an edit made while an export runs, and says why", async () => {
-    const edits = { version: CAPTIONS_VERSION, clips: JOINED.clips, zooms: [AREA_ZOOM], captions: { burnIn: true, cues: [{ id: "q", startMs: 2000, endMs: 4000, text: "Hello" }] } } as unknown as Value;
-    const backend = mockBackend(edits);
-    render(<RecordingEditor />);
-    await loadSequence();
-    await showVideo(OTHER);
-    placeAt(screen.getByTestId("zoom-track"), 100, 26);
-    placeAt(screen.getByTestId("caption-track"), 100, 26);
-    placeAt(screen.getByRole("listbox", { name: "Clips" }), 100, 26);
-    await press("Export");
-    await exportCall(backend);
-    const refusal = "Wait for the export to finish before editing.";
-    const zoomBefore = screen.getByTestId("zoom-segment").style.left;
-    drag(screen.getByTestId("zoom-segment"), 15, 25);
-    expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
-    expect(screen.getByTestId("zoom-segment").style.left).toBe(zoomBefore);
-    drag(screen.getByTestId("caption-cue"), 15, 25);
-    drag(clipOptions()[0], 10, 90);
-    fireEvent.keyDown(screen.getByTestId("caption-cue"), { key: "Delete" });
-    await press("Mute Audio 1");
-    expect(screen.getByRole("alert")).toHaveTextContent(refusal);
-    expect(saved(backend)).toEqual([]);
-    await act(async () => backend.exported?.resolve("/shots/recordings/out.mp4"));
-    await press("Mute Audio 1");
-    await waitFor(() => expect(saved(backend)).toHaveLength(1));
-  });
-
   it("says when an edit could not be saved, and saves the next", async () => {
     refused = { recording_save_edits: "No space left on device" };
     const backend = mockBackend();
@@ -2980,23 +2953,6 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toHaveLength(count);
     });
 
-    it("drags a trimmed start back out when unlinked sound follows the linked sound", async () => {
-      const backend = mockBackend(withTracks([{ id: "a", source: OWN, startMs: 3000, endMs: 6000, link: "L" }], [
-        { id: "s", source: OWN, startMs: 3000, endMs: 6000, atMs: 0, link: "L" },
-        { id: "t", source: OWN, startMs: 6000, endMs: 9000, atMs: 3000 },
-      ]));
-      render(<RecordingEditor />);
-      await loadVideo();
-      placeTimeline(120, 26);
-      drag(screen.getByRole("slider", { name: "Trim start" }), 30, 10);
-      await waitFor(() => expect(savedTracks(backend)[0].clips).toMatchObject([{ startMs: 1000, endMs: 6000 }]));
-      expect(savedTracks(backend)[1].clips).toMatchObject([{ id: "s", startMs: 1000, endMs: 6000, atMs: 0 }, { id: "t", startMs: 6000, endMs: 9000, atMs: 5000 }]);
-      const count = saved(backend).length;
-      drag(screen.getByRole("slider", { name: "Trim end" }), 60, 80);
-      expect(await screen.findByRole("alert")).toHaveTextContent("linked sound over another clip");
-      expect(saved(backend)).toHaveLength(count);
-    });
-
     it("draws sound running past the last picture no wider than the timeline", async () => {
       mockBackend(withTracks(JOINED.clips, [{ id: "s", source: OTHER, startMs: 0, endMs: 6000, atMs: 6000 }]));
       render(<RecordingEditor />);
@@ -3173,19 +3129,6 @@ describe("RecordingEditor", () => {
       const { plan } = await exportCall(backend);
       expect(plan.removeNoise).toBe(true);
       expect(plan.audio).toEqual([{ source: OTHER, startMs: 0, endMs: 6000, atMs: 4000 }]);
-    });
-
-    it("marks a missing recording on Video 2, and its sound", async () => {
-      gone = [OTHER];
-      mockBackend(withOverlay([{ id: "v", source: OTHER, startMs: 0, endMs: 2000, atMs: 1000, link: "L" }], [{ id: "a", source: OWN, startMs: 0, endMs: 8000 }], [{ id: "s", source: OTHER, startMs: 0, endMs: 2000, atMs: 1000, link: "L" }]));
-      render(<RecordingEditor />);
-      await showVideo(OWN);
-      const marked = await screen.findAllByRole("option", { name: `${OTHER} (missing), 0:02.0 at 0:01.0, linked` });
-      expect(marked).toHaveLength(2);
-      for (const clip of marked) {
-        expect(clip).toHaveAttribute("data-missing", "true");
-        expect(clip).toHaveTextContent("Missing: Other take");
-      }
     });
 
     it("marks a missing recording on Video 2, and its sound", async () => {

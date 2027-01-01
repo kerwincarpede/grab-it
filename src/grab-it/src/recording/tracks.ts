@@ -650,14 +650,6 @@ export function trimLone(timeline: Timeline, trimmed: Clip, hasAudio: (source: s
   return realign(shiftUnlinked({ ...result, tracks }, result.main[0].startMs - timeline.main[0].startMs));
 }
 
-export function trimLone(timeline: Timeline, trimmed: Clip, hasAudio: (source: string) => boolean, durationOf: (source: string) => number): Timeline | null {
-  const linkedOnly = { ...timeline, tracks: timeline.tracks.map((track) => ({ ...track, clips: track.clips.filter((clip) => clip.link) })) };
-  const result = reconcile(linkedOnly, [trimmed], hasAudio, undefined, durationOf);
-  if (!result) return null;
-  const tracks = result.tracks.map((track, index) => ({ ...track, clips: [...track.clips, ...timeline.tracks[index].clips.filter((clip) => !clip.link)] }));
-  return realign(shiftUnlinked({ ...result, tracks }, result.main[0].startMs - timeline.main[0].startMs));
-}
-
 export function renameTrack(timeline: Timeline, id: string, name: string): Timeline {
   const trimmed = name.trim();
   if (!trimmed) return timeline;

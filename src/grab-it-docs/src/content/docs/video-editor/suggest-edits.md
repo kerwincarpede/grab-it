@@ -15,7 +15,7 @@ Everything happens on your computer: Grab-it listens to the sound with its own c
 - **When the microphone wasn't kept on its own**, for example recorded together with system sound, the whole track is listened to.
 - **In a silent recording**, or one with only system sound, a pause is where the pointer rests for at least two seconds.
 
-Each cut keeps a little of the pause at both ends, so words are never clipped. Stretches you've already cut aren't proposed again, and a cut is never proposed if it would leave less than half a second of a clip.
+Each cut keeps a little of the pause at both ends, so words are never clipped. Stretches you've already cut aren't proposed again, and a cut is never proposed if it would leave less than half a second of a clip. Of two pauses with less than that between them, only the longer is cut.
 
 ## Tune the proposals
 

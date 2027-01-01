@@ -26,7 +26,7 @@ The export goes beside the recording, in the `recordings` folder of your save fo
 2026-03-07 09-05-01 (edited 2).mp4 the next one
 ```
 
-A GIF is named the same way, with `.gif` on the end. Each export makes a new file, so exporting again never replaces an earlier export, and never the recording itself.
+A GIF is named the same way, with `.gif` on the end. You can play and look around the timeline while an export runs, but edits wait until it ends. Each export makes a new file, so exporting again never replaces an earlier export, and never the recording itself.
 
 When it's done, the status bar says **Exported** and the file name, and the Quick Access card shows the new video, ready to play, show in its folder or edit. It's in your [Library](/grab-it/library/) too.
 
