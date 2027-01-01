@@ -161,7 +161,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - Vision's boxes are normalised with the origin at the bottom left. `pixel_rect` converts them, and word ranges are counted in UTF-16 units (`word_ranges`).
 - Images of at most 2048 × 2048 px are upscaled 2× first, because Vision drops or mangles 11–13 px UI text and dark monospace lines. The filter is bilinear, as bicubic leaves halos on thin light-on-dark strokes.
 - Text that looks like code (`is_code_like`) is read again without language correction, so that operators and identifiers keep their spelling. That read is kept only when it has at least as many lines. Without correction Vision can put Cyrillic lookalikes inside Latin words, which `normalise_mixed_script_homoglyphs` fixes while leaving wholly Cyrillic words alone.
-- Icons are often read as letters. Single characters are dropped, two-character lines need a confidence of 0.5, and `strip_leading_icons` removes an icon from the front of a short label. Lone `}`, `{`, `)`, `]` and `;` are kept when they line up with nearby text (`filter_structural_lines`), because code needs them.
+- Icons are often read as letters. Single characters are dropped, two-character lines need a confidence of 0.5, and `strip_leading_icons` removes an icon from the front of a short label. Vision's text and boxes cannot tell the `J` of `J Smith` or a bullet from an icon, so `starts_with_text` measures the pixels first: a character keeps the size it has in the label's own font (`is_drawn_like`), while an icon is taller or wider. A tick looks the same either way and is removed. Lone `}`, `{`, `)`, `]` and `;` are kept when they line up with nearby text (`filter_structural_lines`), because code needs them.
 
 ### Windows
 
