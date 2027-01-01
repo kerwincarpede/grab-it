@@ -2025,19 +2025,29 @@ fn forget_unmarked(conn: &Connection, id: i64) -> LibraryResult<()> {
 }
 
 fn forget_missing_at(conn: &Connection, path: &Path) -> LibraryResult<()> {
-    conn.execute(
-        "DELETE FROM shots WHERE path = ?1 AND missing = 1",
-        [path_text(path)],
-    )?;
-    for other in other_spellings(conn, &[path])? {
-        if same_file(&other.path, path) {
-            conn.execute(
-                "DELETE FROM shots WHERE id = ?1 AND missing = 1",
-                [other.id],
-            )?;
-        }
+    for id in rows_at(conn, path)? {
+        conn.execute("DELETE FROM shots WHERE id = ?1 AND missing = 1", [id])?;
     }
     Ok(())
+}
+
+fn rows_at(conn: &Connection, path: &Path) -> LibraryResult<Vec<i64>> {
+    let mut rows: Vec<i64> = conn
+        .query_row(
+            "SELECT id FROM shots WHERE path = ?1",
+            [path_text(path)],
+            |row| row.get(0),
+        )
+        .optional()?
+        .into_iter()
+        .collect();
+    rows.extend(
+        other_spellings(conn, &[path])?
+            .iter()
+            .filter(|other| same_file(&other.path, path))
+            .map(|other| other.id),
+    );
+    Ok(rows)
 }
 
 struct OtherSpelling {
@@ -3400,8 +3410,18 @@ impl LibraryState {
             mode: shot.mode.clone(),
             ..copy_files(&shot, &target)?
         };
+        self.add_copy(&shot, &prepared)
+    }
+
+    fn add_copy(&self, shot: &Shot, prepared: &PreparedShot) -> LibraryResult<Shot> {
         let mut library = self.lock();
-        let copy = library.insert(&prepared)?;
+        let tx = library.conn.transaction()?;
+        for id in rows_at(&tx, &prepared.path)? {
+            tx.execute("DELETE FROM shots WHERE id = ?1", [id])?;
+        }
+        let id = insert_prepared(&tx, prepared)?;
+        tx.commit()?;
+        let copy = library.get(id)?;
         if library.skips_found {
             skip_if_waiting(&library.conn, copy.id)?;
         }
@@ -5017,6 +5037,24 @@ mod tests {
             assert!(sibling_recording(&gif, None).is_some());
             assert!(sibling_recording(&taken, None).is_none());
         }
+    }
+
+    #[test]
+    fn a_duplicate_found_half_made_inherits_nothing() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let shot = state.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let first = state.duplicate(shot.id).unwrap();
+        star(&mut state.lock(), &first.path);
+        state.trash(first.id, &delete_for_good).unwrap();
+
+        let target = state.lock().copy_target(&shot).unwrap();
+        assert_eq!(target.path, first.path);
+        let prepared = copy_files(&shot, &target).unwrap();
+        assert!(state.look_again().unwrap(), "the window got the focus");
+        let copy = state.add_copy(&shot, &prepared).unwrap();
+        assert!(!copy.keep && copy.tags.is_empty() && copy.notes.is_empty());
+        assert_eq!(state.lock().count().unwrap(), 2);
     }
 
     #[test]
