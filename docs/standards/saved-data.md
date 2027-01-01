@@ -28,6 +28,7 @@ A capture in `originals/` and a recording in `recordings/` are never modified. E
 - Adding an optional field needs no new version. Changing what a field means does.
 - Within a known version, readers skip annotation shapes, zooms and tracks they do not recognise. Rust's `validate_edits` is stricter about clips and cues: one malformed entry refuses the whole file, so new kinds of clip or cue need a new version.
 - Write the lowest version that can hold the content, so that older builds open what they can. `versionForEdits` does this for `edits.json`; the versions are listed in [video editor](../architecture/video-editor.md#edits-sidecar).
+- The edits of a picture that is not a PNG, which only `--open editor` can open, are in `<name>.<ending>.annotations.json`, so that `IMG_1.jpg` and `IMG_1.png` do not share them. Older versions wrote `<name>.annotations.json` for both. A PNG still uses that name, and `write_annotations` marks the file with `"format": "png"`. Without the mark it may belong to either picture, so both find it, and the first save for the PNG leaves a copy for the others (`keep_for_namesakes`).
 - A new kind of sidecar must be added to `library::extra_files` and `SaveDestination::reserve`, so that it is moved, renamed and deleted with its capture and never adopted by another.
 
 ### Transcripts

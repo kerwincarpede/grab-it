@@ -2885,7 +2885,8 @@ fn editor_save_annotations_round_trips_the_sidecar() {
     );
     let sidecar = capture::annotations_path(&path);
     let saved: Value = serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
-    assert_eq!(saved, annotations);
+    assert_eq!(saved["shapes"], annotations["shapes"]);
+    assert_eq!(saved["backdrop"], annotations["backdrop"]);
     assert_eq!(h.ok("editor_info", json!({}))["annotations"], annotations);
 
     let read = h.ok("library_annotations", json!({ "id": seeded.invoice }));

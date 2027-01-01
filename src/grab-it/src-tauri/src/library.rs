@@ -2796,6 +2796,14 @@ fn loose_files(path: &Path) -> Vec<PathBuf> {
     if kind == ShotKind::Gif && path.with_extension("mp4").is_file() {
         return files;
     }
+    if kind == ShotKind::Image {
+        files.extend(crate::editor::annotation_files(path));
+        if crate::editor::shares_its_name(path) {
+            return files;
+        }
+        files.extend([capture::assets_dir(path), capture::meta_path(path)]);
+        return files;
+    }
     files.push(capture::assets_dir(path));
     files.extend(
         companion_files(path, kind, &thumb)
@@ -6922,10 +6930,16 @@ mod tests {
             loose_files(&png),
             [
                 png.clone(),
+                capture::annotations_path(&png),
                 capture::assets_dir(&png),
                 capture::meta_path(&png),
-                capture::annotations_path(&png),
             ]
+        );
+        let jpg = folder.join("shot.jpg");
+        fs::write(&jpg, b"jpg").unwrap();
+        assert_eq!(
+            loose_files(&png),
+            [png.clone(), capture::annotations_path(&png)]
         );
         let mp4 = folder.join("clip.mp4");
         let with_mp4 = loose_files(&mp4);

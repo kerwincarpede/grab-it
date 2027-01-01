@@ -305,24 +305,113 @@ pub fn read_asset(capture: &Path, name: &str) -> Result<Vec<u8>, String> {
     read_checked_image(&path, "image")
 }
 
-pub fn read_annotations(png: &Path) -> Result<Option<Value>, String> {
-    let path = annotations_path(png);
-    let text = match fs::read_to_string(&path) {
+const PICTURE_FORMAT: &str = "format";
+
+fn is_png(picture: &Path) -> bool {
+    image_extension(picture) == "png"
+}
+
+fn own_annotations_path(picture: &Path) -> PathBuf {
+    if is_png(picture) {
+        return annotations_path(picture);
+    }
+    let name = picture.file_name().unwrap_or_default().to_string_lossy();
+    picture.with_file_name(format!("{name}{}", crate::capture::ANNOTATIONS_SUFFIX))
+}
+
+fn namesakes(picture: &Path) -> Vec<PathBuf> {
+    let folder = picture.parent().unwrap_or_else(|| Path::new(""));
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| picture.with_file_name(entry.file_name()))
+        .filter(|other| other.file_name() != picture.file_name())
+        .filter(|other| other.file_stem() == picture.file_stem())
+        .filter(|other| image::ImageFormat::from_path(other).is_ok())
+        .collect()
+}
+
+pub(crate) fn annotation_files(picture: &Path) -> Vec<PathBuf> {
+    let own = own_annotations_path(picture);
+    let shared = annotations_path(picture);
+    if namesakes(picture).is_empty() {
+        let mut files = vec![shared.clone()];
+        files.extend((own != shared).then_some(own));
+        files
+    } else if own == shared && is_for_any_format(&shared) {
+        Vec::new()
+    } else {
+        vec![own]
+    }
+}
+
+pub(crate) fn shares_its_name(picture: &Path) -> bool {
+    !namesakes(picture).is_empty()
+}
+
+fn read_json(path: &Path) -> Result<Option<Value>, String> {
+    let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("could not read {}: {err}", path.display())),
     };
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|err| format!("could not parse {}: {err}", path.display()))?;
-    validate_annotations(&value)?;
-    Ok(Some(value))
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|err| format!("could not parse {}: {err}", path.display()))
 }
 
-pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> {
+fn is_for_any_format(shared: &Path) -> bool {
+    matches!(read_json(shared), Ok(Some(saved)) if saved.get(PICTURE_FORMAT).is_none())
+}
+
+pub fn read_annotations(picture: &Path) -> Result<Option<Value>, String> {
+    let saved = match read_json(&own_annotations_path(picture))? {
+        None if !is_png(picture) => read_json(&annotations_path(picture))?
+            .filter(|shared| shared.get(PICTURE_FORMAT).is_none()),
+        saved => saved,
+    };
+    let Some(mut saved) = saved else {
+        return Ok(None);
+    };
+    validate_annotations(&saved)?;
+    if let Some(saved) = saved.as_object_mut() {
+        saved.remove(PICTURE_FORMAT);
+    }
+    Ok(Some(saved))
+}
+
+fn keep_for_namesakes(png: &Path) -> Result<(), String> {
+    let shared = annotations_path(png);
+    if !is_for_any_format(&shared) {
+        return Ok(());
+    }
+    for other in namesakes(png) {
+        let own = own_annotations_path(&other);
+        if own != shared && !own.exists() {
+            let saved = fs::read(&shared).map_err(|err| err.to_string())?;
+            crate::whole_file::replace(&own, &saved)
+                .map_err(|err| format!("could not save annotations: {err}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn write_annotations(picture: &Path, annotations: &Value) -> Result<(), String> {
     validate_annotations(annotations)?;
-    let path = annotations_path(png);
+    let mut annotations = annotations.clone();
+    if is_png(picture) {
+        keep_for_namesakes(picture)?;
+        annotations[PICTURE_FORMAT] = "png".into();
+    }
+    let path = own_annotations_path(picture);
     let tmp = path.with_extension("json.tmp");
-    let mut json = serde_json::to_string_pretty(annotations).map_err(|err| err.to_string())?;
+    let mut json = serde_json::to_string_pretty(&annotations).map_err(|err| err.to_string())?;
     json.push('\n');
     fs::write(&tmp, json)
         .and_then(|()| fs::rename(&tmp, &path))
@@ -330,7 +419,10 @@ pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> 
 }
 
 pub fn clear_annotations(png: &Path) -> Result<(), String> {
-    match fs::remove_file(annotations_path(png)) {
+    if is_png(png) {
+        keep_for_namesakes(png)?;
+    }
+    match fs::remove_file(own_annotations_path(png)) {
         Ok(()) => {
             let _ = fs::remove_file(crate::library::thumb_path(png));
             Ok(())
@@ -383,6 +475,7 @@ pub fn check_export_target(capture: &Path, target: &Path) -> Result<(), String> 
     let protected = [
         capture.to_path_buf(),
         annotations_path(capture),
+        own_annotations_path(capture),
         crate::capture::meta_path(capture),
     ];
     if protected.iter().any(|path| same(path, target)) {
@@ -1243,6 +1336,50 @@ mod tests {
         assert!(!dir.path().join("shot.annotations.json.tmp").exists());
         assert_eq!(read_annotations(&png), Ok(Some(doc)));
         assert_eq!(fs::read(&png).unwrap(), b"png");
+    }
+
+    #[test]
+    fn pictures_that_differ_only_in_their_ending_have_edits_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let [png, jpg] = ["IMG_1.png", "IMG_1.jpg"].map(|name| dir.path().join(name));
+        let blur = |x: i32| json!({"version": 1, "shapes": [{"id": "a", "type": "blur", "x": x}]});
+        fs::write(&png, b"png").unwrap();
+        write_annotations(&png, &blur(1)).unwrap();
+        fs::write(&jpg, b"jpg").unwrap();
+        assert_eq!(read_annotations(&jpg), Ok(None));
+        write_annotations(&jpg, &blur(2)).unwrap();
+        assert_eq!(read_annotations(&png), Ok(Some(blur(1))));
+        assert_eq!(read_annotations(&jpg), Ok(Some(blur(2))));
+        assert_eq!(annotation_files(&png), [annotations_path(&png)]);
+        assert_eq!(
+            annotation_files(&jpg),
+            [dir.path().join("IMG_1.jpg.annotations.json")]
+        );
+        clear_annotations(&jpg).unwrap();
+        assert_eq!(read_annotations(&jpg), Ok(None));
+        assert_eq!(read_annotations(&png), Ok(Some(blur(1))));
+    }
+
+    #[test]
+    fn edits_an_older_version_saved_are_found_from_either_picture_and_then_part() {
+        let blur = |x: i32| json!({"version": 1, "shapes": [{"id": "a", "type": "blur", "x": x}]});
+        for first in ["png", "jpg"] {
+            let dir = tempfile::tempdir().unwrap();
+            let [png, jpg] = ["IMG_1.png", "IMG_1.jpg"].map(|name| dir.path().join(name));
+            let (edited, other) = match first {
+                "png" => (&png, &jpg),
+                _ => (&jpg, &png),
+            };
+            fs::write(&png, b"png").unwrap();
+            fs::write(&jpg, b"jpg").unwrap();
+            fs::write(annotations_path(&png), blur(1).to_string()).unwrap();
+            assert_eq!(annotation_files(&png), Vec::<PathBuf>::new());
+            assert_eq!(read_annotations(&png), Ok(Some(blur(1))));
+            assert_eq!(read_annotations(&jpg), Ok(Some(blur(1))));
+            write_annotations(edited, &blur(2)).unwrap();
+            assert_eq!(read_annotations(edited), Ok(Some(blur(2))));
+            assert_eq!(read_annotations(other), Ok(Some(blur(1))), "{first}");
+        }
     }
 
     #[test]
