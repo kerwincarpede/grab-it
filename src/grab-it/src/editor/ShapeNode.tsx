@@ -36,9 +36,17 @@ interface ShapeNodeProps {
 const NO_DIM: Box[] = [];
 const HIT_WIDTH = 12;
 
+const MIRRORED = new Set<Shape["type"]>(["arrow", "line", "freehand", "highlighter", "rect", "ellipse", "blur", "spotlight"]);
+
+function placeOf(node: Konva.Node, type: Shape["type"]): NodeTransform {
+  const turn = MIRRORED.has(type) && Math.abs(node.rotation()) > 90 ? -1 : 1;
+  return { x: node.x(), y: node.y(), scaleX: node.scaleX() * turn, scaleY: node.scaleY() * turn };
+}
+
 function takeTransform(node: Konva.Node, shape: Shape): NodeTransform {
-  const transform: NodeTransform = { x: node.x(), y: node.y(), scaleX: node.scaleX(), scaleY: node.scaleY() };
+  const transform = placeOf(node, shape.type);
   if (shape.type === "stamp") transform.rotation = node.rotation();
+  if (MIRRORED.has(shape.type)) node.rotation(0);
   node.scale({ x: 1, y: 1 });
   if ("points" in shape) node.position({ x: 0, y: 0 });
   return transform;
@@ -69,7 +77,8 @@ function textLookProps(shape: Pick<TextShape, "color" | "fontSize" | "background
 function roughBlur(shape: BlurShape, image: CaptureImage, onlyOnceMoved = false) {
   return (ctx: Konva.Context, node: Konva.Shape) => {
     const group = node.getParent();
-    const at = { x: group?.x() ?? shape.x, y: group?.y() ?? shape.y, scaleX: group?.scaleX() || 1, scaleY: group?.scaleY() || 1 };
+    const at = group ? placeOf(group, shape.type) : { x: shape.x, y: shape.y, scaleX: 1, scaleY: 1 };
+    if (at.scaleX === 0 || at.scaleY === 0) return;
     if (onlyOnceMoved && at.x === shape.x && at.y === shape.y && at.scaleX === 1 && at.scaleY === 1) return;
     const covered = coveredBox(shape, at, image);
     if (!covered) return;

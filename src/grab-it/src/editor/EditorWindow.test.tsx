@@ -140,6 +140,7 @@ vi.mock("react-konva", async () => {
       y: () => pointerAt.y,
       scaleX: () => 1,
       scaleY: () => 1,
+      rotation: () => 0,
       scale: () => undefined,
       setAttrs: () => undefined,
       position: (to?: { x: number; y: number }) => {
@@ -2340,6 +2341,26 @@ describe("EditorWindow", () => {
     expect(coarse()).toBe(2);
     fireEvent.click(barButton("Copy"));
     expect(coarse()).toBe(0);
+  });
+
+  it.each<[string, Shape]>([
+    ["blur", { id: "f", type: "blur", x: 100, y: 40, width: 60, height: 40, pixelSize: 12 }],
+    ["rectangle", { id: "f", type: "rect", color: "#e5484d", strokeWidth: 2, x: 100, y: 40, width: 60, height: 40 }],
+    ["spotlight", { id: "f", type: "spotlight", x: 100, y: 40, width: 60, height: 40 }],
+  ])("leaves a %s where it is seen after a side is pulled past the opposite one", async (_name, shape) => {
+    const saved = mockEditor({ version: 1, shapes: [shape], crop: null });
+    await ready();
+    Object.assign(transformTo, { x: 100, y: 40, scaleX: 1, scaleY: -1, rotation: -180 });
+    fireEvent.transitionEnd(shapeNode("f"));
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ x: 40, y: 40, width: 60, height: 40 }));
+  });
+
+  it("leaves a stroke where it is seen after a side is pulled past the opposite one", async () => {
+    const saved = mockEditor({ version: 1, shapes: [{ id: "f", type: "freehand", color: "#e5484d", strokeWidth: 2, points: [10, 20, 30, 50] }], crop: null });
+    await ready();
+    Object.assign(transformTo, { x: 100, y: 0, scaleX: 1, scaleY: -1, rotation: 180 });
+    fireEvent.transitionEnd(shapeNode("f"));
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ points: [90, 20, 70, 50] }));
   });
 
   it("keeps a cover ready under a blur that starts past the edge, for while it is dragged in", async () => {
