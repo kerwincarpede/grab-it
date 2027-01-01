@@ -269,9 +269,14 @@ const joinPieces = (pieces: Piece[]) =>
     .filter((piece) => piece.text)
     .reduce((text, piece) => (text === "" ? piece.text : piece.glued || runsOn(text, piece.text) ? text + piece.text : `${text} ${piece.text}`), "");
 
+const PLAIN_PUNCTUATION = /[,.!?:;]/;
+const WIDE_SCRIPT = /[\u3000-\u30FF\u3400-\u9FFF\uF900-\uFAFF\u{20000}-\u{2FFFF}]/u;
+
 const runsOn = (text: string, next: string) => {
-  const before = Array.from(text).pop() ?? "";
+  const [beforeLast = "", before = ""] = ["", ...Array.from(text)].slice(-2);
   const after = Array.from(next)[0] ?? "";
+  if (WIDE_SCRIPT.test(before) && PLAIN_PUNCTUATION.test(after)) return true;
+  if (WIDE_SCRIPT.test(beforeLast) && PLAIN_PUNCTUATION.test(before) && WIDE_SCRIPT.test(after)) return true;
   return (UNSPACED.test(before) && UNSPACED.test(after)) || WIDE_PUNCTUATION.test(before) || WIDE_PUNCTUATION.test(after);
 };
 

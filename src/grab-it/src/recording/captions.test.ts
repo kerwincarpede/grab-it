@@ -120,7 +120,11 @@ describe("cues from a transcript", () => {
     [["你", "好", "，", "Kim", "！"], "你好，Kim！"],
     [["𠮷", "野", "家"], "𠮷野家"],
     [["Hello,", "world!"], "Hello, world!"],
-  ])("puts no space around full-width punctuation in %j", (texts, text) => {
+    [["你", "好", ",", "世", "界", "!"], "你好,世界!"],
+    [["你", "好,", "世", "界"], "你好,世界"],
+    [["我", "用", "Rust,", "你", "呢", "?"], "我用 Rust, 你呢?"],
+    [["你", "好", ",", "Kim"], "你好, Kim"],
+  ])("puts no space around full-width punctuation or plain punctuation in Chinese in %j", (texts, text) => {
     const words = texts.map((each, index) => ({ text: each, startMs: index * 500, endMs: (index + 1) * 500 }));
     const transcript = { version: 1, model: "whisper-base", language: null, segments: [{ startMs: 0, endMs: texts.length * 500, text, words }] };
     expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids()).map((cue) => cue.text)).toEqual([text]);
