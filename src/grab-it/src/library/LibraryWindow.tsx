@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -795,6 +796,7 @@ function useShotText(shot: Shot): ShotText | null {
 function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted, onError, onNotice, onClose, onStep, menuOpen, onMenu, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
   const pane = useRef<HTMLElement>(null);
   const pressClosesMenu = useRef(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!focusOnOpenRef.current) return;
     focusOnOpenRef.current = false;
@@ -884,6 +886,11 @@ function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted
 
   const aiTags = shot.aiTags ?? [];
   const described = !!shot.aiDescription || !!shot.aiCategory || aiTags.length > 0;
+
+  function keep() {
+    flushSync(() => setConfirming(false));
+    deleteButton.current?.focus();
+  }
 
   async function remove() {
     setBusy(true);
@@ -1155,13 +1162,13 @@ function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted
                   <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void remove()}>
                     Delete permanently
                   </button>
-                  <button type="button" className="btn" disabled={busy} onClick={() => setConfirming(false)}>
+                  <button type="button" className="btn" autoFocus disabled={busy} onClick={keep}>
                     Cancel
                   </button>
                 </div>
               </>
             ) : (
-              <button type="button" className="link-button link-danger" onClick={() => setConfirming(true)}>
+              <button type="button" ref={deleteButton} className="link-button link-danger" onClick={() => setConfirming(true)}>
                 <TrashIcon />
                 Delete…
               </button>
@@ -1707,8 +1714,15 @@ function LibraryWindow({
   }, [say]);
 
   const shownShots = useRef(shots);
-  useEffect(() => {
+  const inUse = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const before = shownShots.current;
     shownShots.current = shots;
+    const index = before.findIndex((shot) => shot.id === inUse.current);
+    const left = new Set(shots.map((shot) => shot.id));
+    if (index < 0 || left.has(before[index].id) || document.activeElement !== document.body) return;
+    const next = [...before.slice(index + 1), ...before.slice(0, index).reverse()].find((shot) => left.has(shot.id));
+    if (next) scroller.current?.querySelector<HTMLElement>(`[data-shot-id="${next.id}"]`)?.focus();
   });
 
   const selectOnly = useCallback((id: number | null) => {
@@ -2061,6 +2075,13 @@ function LibraryWindow({
 
       <div
         className="library-body"
+        onFocus={(event) => {
+          const from = event.target.closest(".tile")?.querySelector<HTMLElement>(".tile-main");
+          inUse.current = from ? Number(from.dataset.shotId) : event.target.closest(".details") && selected ? selected.id : null;
+        }}
+        onBlur={() => {
+          inUse.current = null;
+        }}
         onClickCapture={finishDoubleClick}
         onDoubleClickCapture={finishDoubleClick}
       >
@@ -2087,7 +2108,7 @@ function LibraryWindow({
                 <ul className="grid">
                   {group.items.map((shot) => (
                     <Tile
-                      key={`${shot.id}:${shot.path}`}
+                      key={shot.id}
                       shot={shot}
                       hit={hits[shot.id]}
                       selected={selectedIds.has(shot.id)}

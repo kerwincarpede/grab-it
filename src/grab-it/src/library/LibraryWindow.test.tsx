@@ -972,6 +972,33 @@ describe("LibraryWindow", () => {
     expect(within(details).getByRole("button", { name: "Delete…" })).toBeInTheDocument();
   });
 
+  it("keeps the keyboard near a capture that is renamed or removed", async () => {
+    const backend = mockBackend([shot(1), shot(2), shot(3), shot(4)]);
+    render(<LibraryWindow />);
+    (await findTile("Grab-it 3.png")).focus();
+    const choose = async (name: RegExp) => {
+      fireEvent.contextMenu(document.activeElement!);
+      await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name }));
+    };
+    await choose(/Rename/);
+    await user.keyboard("Login bug{Enter}");
+    await waitFor(() => expect(tile("Login bug.png")).toHaveFocus());
+
+    await choose(/Move to Trash/);
+    await waitFor(() => expect(tile("Grab-it 2.png")).toHaveFocus());
+
+    await openTile("Grab-it 1.png");
+    screen.getByRole("button", { name: "Delete…" }).focus();
+    await user.keyboard("{Enter}{Enter}");
+    expect(screen.getByRole("button", { name: "Delete…" })).toHaveFocus();
+    await user.keyboard("{Enter}{Shift>}{Tab}{/Shift}{Enter}");
+    await waitFor(() => expect(tile("Grab-it 2.png")).toHaveFocus());
+
+    backend.shots = backend.shots.filter((item) => item.id !== 2);
+    await send(LIBRARY_CHANGED_EVENT);
+    await waitFor(() => expect(tile("Grab-it 4.png")).toHaveFocus());
+  });
+
   it("loads more captures a page at a time", async () => {
     const backend = mockBackend([shot(1), shot(2), shot(3)]);
     backend.pageSize = 2;
