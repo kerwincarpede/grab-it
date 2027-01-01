@@ -3346,11 +3346,7 @@ impl LibraryState {
             if !shot.path.is_file() {
                 continue;
             }
-            match changed_file(shot) {
-                Ok(Some(changed)) => found |= apply_changed(&self.lock().conn, &changed)? > 0,
-                Ok(None) => {}
-                Err(err) => eprintln!("Grab-it: could not reread {}: {err}", shot.path.display()),
-            }
+            found |= self.reread(shot)?;
         }
         self.handed_out_ids().retain(|id, since| {
             !ids.contains(id)
@@ -3358,6 +3354,17 @@ impl LibraryState {
                     && now.saturating_duration_since(*since) < HANDED_OUT_FOR)
         });
         Ok(found)
+    }
+
+    fn reread(&self, shot: &KnownShot) -> LibraryResult<bool> {
+        match changed_file(shot) {
+            Ok(Some(changed)) => Ok(apply_changed(&self.lock().conn, &changed)? > 0),
+            Ok(None) => Ok(false),
+            Err(err) => {
+                eprintln!("Grab-it: could not reread {}: {err}", shot.path.display());
+                Ok(false)
+            }
+        }
     }
 
     pub fn find_returned(&self) -> LibraryResult<bool> {
@@ -3400,6 +3407,10 @@ impl LibraryState {
     }
 
     pub fn duplicate(&self, id: i64) -> LibraryResult<Shot> {
+        let known = self.lock().known_images(&[id])?;
+        for shot in &known {
+            self.reread(shot)?;
+        }
         let (shot, target) = {
             let library = self.lock();
             let shot = library.get(id)?;
@@ -5055,6 +5066,21 @@ mod tests {
         let copy = state.add_copy(&shot, &prepared).unwrap();
         assert!(!copy.keep && copy.tags.is_empty() && copy.notes.is_empty());
         assert_eq!(state.lock().count().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_duplicate_of_a_capture_changed_elsewhere_has_its_new_picture_and_size() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let shot = state.add_capture(&shoot(dir.path(), 1, (40, 20))).unwrap();
+        crop_elsewhere(&shot.path, (10, 30), 1_900_000_000);
+
+        let copy = state.duplicate(shot.id).unwrap();
+        assert_eq!((copy.width, copy.height), (10, 30));
+        let thumb = image::open(&copy.thumb_path).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (10, 30));
+        let shot = state.lock().get(shot.id).unwrap();
+        assert_eq!((shot.width, shot.height), (10, 30));
     }
 
     #[test]
