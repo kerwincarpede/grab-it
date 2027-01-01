@@ -80,6 +80,8 @@ import {
   cueOnSource,
   cuePng,
   cueShowings,
+  shownText,
+  withSpoken,
   cuesFromTranscript,
   DEFAULT_CUE_MS,
   emptyCaptions,
@@ -436,7 +438,24 @@ export default function RecordingEditor() {
   const zooms = zoomDraft ?? shown.list;
   const selectedZoom = zooms.find((zoom) => zoom.id === selectedZoomId) ?? null;
 
-  const captions: Captions = useMemo(() => edits.captions ?? emptyCaptions(), [edits.captions]);
+  const [transcribed, setTranscribed] = useState<Cue[]>([]);
+  const untimedSources = [...new Set(edits.captions?.cues.filter((cue) => !cue.spoken).map((cue) => cue.source ?? own))].sort().join("\n");
+  useEffect(() => {
+    if (!own || !untimedSources) return;
+    let cancelled = false;
+    const read = untimedSources.split("\n").map(async (source) => {
+      const transcript = await recordingTranscript(source).catch(() => null);
+      return transcript ? cuesFromTranscript(transcript, source, own) : [];
+    });
+    void Promise.all(read).then((found) => !cancelled && setTranscribed(found.flat()));
+    return () => {
+      cancelled = true;
+    };
+  }, [own, untimedSources]);
+  const captions: Captions = useMemo(() => {
+    const saved = edits.captions ?? emptyCaptions();
+    return transcribed.length > 0 ? { ...saved, cues: withSpoken(saved.cues, transcribed) } : saved;
+  }, [edits.captions, transcribed]);
   const captionStyle: CaptionStyle = styleOf(edits.captions);
   const savedShowings = useMemo(() => cueShowings(captions.cues, clips, own, joined), [captions.cues, clips, own, joined]);
   const showings = captionDraft
@@ -449,7 +468,8 @@ export default function RecordingEditor() {
     [showings, cueTextDraft, typedCueId],
   );
   const playheadCue = showingAt(showings, currentMs);
-  const playheadText = (playheadCue && playheadCue.key === selectedCueKey ? cueTextDraft : null) ?? playheadCue?.cue.text ?? "";
+  const typedText = playheadCue?.key === selectedCueKey ? cueTextDraft : null;
+  const playheadText = playheadCue ? shownText({ ...playheadCue.cue, text: typedText ?? playheadCue.cue.text }, playheadCue.heard) : "";
   const sequenceSources = [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))];
   const trim = useMemo(
     () => (joined ? { startMs: 0, endMs: timelineDuration } : suggestPreview ? { startMs: clips[0].startMs, endMs: clips[0].endMs } : (trimDraft ?? savedTrim)),
@@ -1663,8 +1683,8 @@ export default function RecordingEditor() {
   const captionOverlays = async (shape: { x: number; y: number; videoWidth: number; videoHeight: number }): Promise<ExportOverlayImage[]> => {
     if (!captions.burnIn) return [];
     const overlays: ExportOverlayImage[] = [];
-    for (const { cue, startMs, endMs } of cueShowings(captions.cues, savedClips, own, true)) {
-      const painted = await cuePng(cue.text, captionStyle, shape.videoWidth, shape.videoHeight);
+    for (const { cue, heard, startMs, endMs } of cueShowings(captions.cues, savedClips, own, true)) {
+      const painted = await cuePng(shownText(cue, heard), captionStyle, shape.videoWidth, shape.videoHeight);
       if (!painted) continue;
       overlays.push({ startMs, endMs, x: shape.x + painted.box.x, y: shape.y + painted.box.y, width: painted.box.width, height: painted.box.height, png: painted.png });
     }

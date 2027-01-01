@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rten::Model;
@@ -23,6 +23,7 @@ use tauri::{Emitter, EventTarget, Manager, State};
 
 use crate::capture::sidecar_path;
 use crate::ffmpeg;
+use crate::library::{LibraryResult, Shot, same_file};
 use crate::recording_editor::{RecordingEditorState, audio_sources};
 use crate::recording_suggest::{PauseSound, pause_source};
 use crate::rt::{AppHandle, WebviewWindow};
@@ -76,7 +77,8 @@ const HOP: usize = 160;
 const N_MELS: usize = 80;
 pub const WINDOW_SAMPLES: usize = 30 * SAMPLE_RATE;
 const WINDOW_FRAMES: usize = WINDOW_SAMPLES / HOP;
-const MAX_TOKENS: usize = 224;
+const DECODER_TOKENS: usize = 448;
+const MAX_TOKENS: usize = DECODER_TOKENS - 4;
 const LANGUAGE_LEAD_MS: u64 = 1000;
 
 const END_OF_TEXT: TokenId = 50257;
@@ -152,36 +154,75 @@ pub struct TranscribeModel {
 
 #[derive(Default)]
 pub struct TranscribeState {
-    running: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    running: Mutex<HashMap<String, Transcribing>>,
+}
+
+struct Transcribing {
+    video: PathBuf,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl TranscribeState {
-    pub(crate) fn begin(&self, label: &str) -> Result<Arc<AtomicBool>, String> {
-        let mut running = self.running.lock().unwrap_or_else(|err| err.into_inner());
+    fn running(&self) -> MutexGuard<'_, HashMap<String, Transcribing>> {
+        self.running.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub(crate) fn begin(&self, label: &str, video: &Path) -> Result<Arc<AtomicBool>, String> {
+        let mut running = self.running();
         if running.contains_key(label) {
             return Err("Transcribing is already running".into());
         }
         let flag = Arc::new(AtomicBool::new(false));
-        running.insert(label.to_owned(), flag.clone());
+        running.insert(
+            label.to_owned(),
+            Transcribing {
+                video: video.to_path_buf(),
+                cancelled: flag.clone(),
+            },
+        );
         Ok(flag)
     }
 
     fn cancel(&self, label: &str) {
-        if let Some(flag) = self
-            .running
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(label)
-        {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(each) = self.running().get(label) {
+            each.cancelled.store(true, Ordering::Relaxed);
         }
     }
 
-    fn finish(&self, label: &str) {
-        self.running
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .remove(label);
+    pub(crate) fn cancel_for(&self, video: &Path) {
+        for each in self.running().values() {
+            if same_file(&each.video, video) {
+                each.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(crate) fn follow_rename(
+        &self,
+        video: &Path,
+        rename: impl FnOnce() -> LibraryResult<Shot>,
+    ) -> LibraryResult<Shot> {
+        let mut running = self.running();
+        let following: Vec<_> = running
+            .values_mut()
+            .filter(|each| same_file(&each.video, video))
+            .collect();
+        let renamed = rename()?;
+        for each in following {
+            each.video.clone_from(&renamed.path);
+        }
+        Ok(renamed)
+    }
+
+    pub(crate) fn save(&self, label: &str, transcript: &Transcript) -> Result<(), String> {
+        let running = self.running();
+        let each = running.get(label).ok_or(CANCELLED)?;
+        check_cancelled(&each.cancelled)?;
+        write_transcript(&each.video, transcript)
+    }
+
+    pub(crate) fn finish(&self, label: &str) {
+        self.running().remove(label);
     }
 }
 
@@ -887,21 +928,26 @@ fn fit_to_voice(segment: &mut TranscriptSegment, voice: &Voice) -> bool {
     }
     segment.start_ms = inside[0].0;
     segment.end_ms = inside[count - 1].1;
-    let at = |mut into: u64, forward: bool| {
+    let longest_part = |from: u64, to: u64| {
+        let mut heard = 0;
+        let mut longest = (segment.end_ms, segment.end_ms);
         for &(start, end) in &inside {
-            let length = end - start;
-            if into < length || (into == length && !forward) {
-                return start + into;
+            let part_from = from.max(heard);
+            let part_to = to.min(heard + end - start);
+            if part_to.saturating_sub(part_from) > longest.1 - longest.0 {
+                longest = (start + part_from - heard, start + part_to - heard);
             }
-            into -= length;
+            heard += end - start;
         }
-        inside[count - 1].1
+        longest
     };
     let mut before = 0;
     for (word, weight) in segment.words.iter_mut().zip(&weights) {
         let after = before + weight;
-        word.start_ms = at(before * voiced / total.max(1), true);
-        word.end_ms = at(after * voiced / total.max(1), false);
+        (word.start_ms, word.end_ms) = longest_part(
+            before * voiced / total.max(1),
+            after * voiced / total.max(1),
+        );
         before = after;
     }
     true
@@ -1269,7 +1315,7 @@ pub fn recording_transcribe_cancel(window: WebviewWindow, state: State<'_, Trans
     state.cancel(window.label());
 }
 
-fn silent_transcript() -> Transcript {
+pub(crate) fn silent_transcript() -> Transcript {
     Transcript {
         version: TRANSCRIPT_VERSION,
         model: MODEL_NAME.to_owned(),
@@ -1294,7 +1340,7 @@ pub async fn recording_transcribe(
     };
     let dir = models_dir(&app)?;
     let label = window.label().to_owned();
-    let cancelled = state.begin(&label)?;
+    let cancelled = state.begin(&label, &path)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let report = |stage: TranscribeStage, done: u64, total: u64| {
             let _ = app.emit_to(
@@ -1340,8 +1386,7 @@ pub async fn recording_transcribe(
             }
             _ => silent_transcript(),
         };
-        check_cancelled(&cancelled)?;
-        write_transcript(&path, &transcript)?;
+        app.state::<TranscribeState>().save(&label, &transcript)?;
         Ok(transcript)
     })
     .await;
@@ -1708,6 +1753,27 @@ mod tests {
             assert!(pair[0].end_ms <= pair[1].start_ms, "{pair:?}");
         }
         assert!(segment.words.iter().all(|w| w.end_ms <= 5000));
+    }
+
+    #[test]
+    fn no_word_lasts_through_a_pause() {
+        let runs = voice(&sound(22_000, &[(1000, 2000), (20_000, 20_500)]));
+        let times = |words: &[&str]| {
+            let mut segment = spoken(0, 22_000, words);
+            assert!(fit_to_voice(&mut segment, &runs));
+            segment
+                .words
+                .iter()
+                .map(|word| (word.start_ms, word.end_ms))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(times(&["Extraordinarily"]), [(900, 2000)]);
+        let [first, second, third] = times(&["Press", "continue", "now"])[..] else {
+            panic!("three words");
+        };
+        assert_eq!(first.0, 900);
+        assert!(first.1 <= second.0 && second.1 == 2000, "{second:?}");
+        assert!(third.0 > 19_900 && third.1 == 20_600, "{third:?}");
     }
 
     #[test]
@@ -2289,13 +2355,13 @@ mod tests {
     #[test]
     fn cancelling_is_scoped_to_one_window() {
         let state = TranscribeState::default();
-        let first = state.begin("first").unwrap();
-        let second = state.begin("second").unwrap();
-        assert!(state.begin("first").is_err());
+        let first = state.begin("first", Path::new("a.mp4")).unwrap();
+        let second = state.begin("second", Path::new("b.mp4")).unwrap();
+        assert!(state.begin("first", Path::new("a.mp4")).is_err());
         state.cancel("first");
         assert!(check_cancelled(&first).is_err());
         assert!(check_cancelled(&second).is_ok());
         state.finish("first");
-        assert!(state.begin("first").is_ok());
+        assert!(state.begin("first", Path::new("a.mp4")).is_ok());
     }
 }

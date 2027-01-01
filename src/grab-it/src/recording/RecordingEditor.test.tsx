@@ -3885,8 +3885,8 @@ describe("RecordingEditor", () => {
           captions: {
             burnIn: true,
             cues: [
-              { id: expect.any(String), source: OTHER, startMs: 500, endMs: 2000, text: "Second take" },
-              { id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there" },
+              { id: expect.any(String), source: OTHER, startMs: 500, endMs: 2000, text: "Second take", spoken: { startMs: 500, endMs: 2000, text: "Second take" } },
+              { id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there", spoken: { startMs: 1500, endMs: 3000, text: "Hello there" } },
             ],
           },
         }),
@@ -3905,7 +3905,7 @@ describe("RecordingEditor", () => {
       spoken = { [OWN]: said("Hello again", 1500, 3000) };
       await press("Replace captions");
       await waitFor(() => expect(backend.calls.filter(({ cmd }) => cmd === "recording_transcribe")).toHaveLength(4));
-      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello again" }]));
+      await waitFor(() => expect(savedCaptions(backend)?.cues).toEqual([{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello again", spoken: { startMs: 1500, endMs: 3000, text: "Hello again" } }]));
     });
 
     it("shows progress, and on Cancel keeps the captions of the recordings already transcribed", async () => {
@@ -3936,7 +3936,7 @@ describe("RecordingEditor", () => {
       expect(lastSaved(backend)).toEqual({
         version: CAPTIONS_VERSION,
         clips: JOINED.clips,
-        captions: { burnIn: true, cues: [{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there" }] },
+        captions: { burnIn: true, cues: [{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there", spoken: { startMs: 1500, endMs: 3000, text: "Hello there" } }] },
       });
     });
 
@@ -3952,7 +3952,7 @@ describe("RecordingEditor", () => {
       await act(async () => heldTranscribe[OWN].resolve(said("Hello there", 1500, 3000)));
       await waitFor(() => expect(screen.getByRole("dialog", { name: "Captions" })).toHaveTextContent("Transcribing cancelled"));
       expect(backend.calls.filter(({ cmd }) => cmd === "recording_transcribe").map(({ payload }) => payload)).toEqual([{ source: OWN }]);
-      expect(savedCaptions(backend)).toEqual({ burnIn: true, cues: [{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there" }] });
+      expect(savedCaptions(backend)).toEqual({ burnIn: true, cues: [{ id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there", spoken: { startMs: 1500, endMs: 3000, text: "Hello there" } }] });
     });
 
     it("asks before replacing captions added while it transcribed, and keeps them when it is cancelled", async () => {
@@ -4009,7 +4009,7 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(heldTranscribe[OTHER]).toBeDefined());
       await act(async () => heldTranscribe[OTHER].reject("the model is damaged"));
       expect(await screen.findByText("Could not transcribe: the model is damaged")).toBeInTheDocument();
-      expect(savedCaptions(backend)?.cues).toEqual([theirs, { id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there" }]);
+      expect(savedCaptions(backend)?.cues).toEqual([theirs, { id: expect.any(String), startMs: 1500, endMs: 3000, text: "Hello there", spoken: { startMs: 1500, endMs: 3000, text: "Hello there" } }]);
       expect(button("Transcribe")).toBeEnabled();
     });
 
@@ -4025,8 +4025,8 @@ describe("RecordingEditor", () => {
         expect(savedCaptions(backend)).toEqual({
           burnIn: true,
           cues: [
-            { id: expect.any(String), source: OTHER, startMs: 500, endMs: 2000, text: "Second take" },
-            { id: expect.any(String), startMs: 1500, endMs: 3000, text: "Saved words" },
+            { id: expect.any(String), source: OTHER, startMs: 500, endMs: 2000, text: "Second take", spoken: { startMs: 500, endMs: 2000, text: "Second take" } },
+            { id: expect.any(String), startMs: 1500, endMs: 3000, text: "Saved words", spoken: { startMs: 1500, endMs: 3000, text: "Saved words" } },
           ],
         }),
       );
@@ -4255,6 +4255,26 @@ describe("RecordingEditor", () => {
           { startMs: 4500, endMs: 5500, text: "Hello" },
         ],
       });
+    });
+
+    it("leaves words cut out of the recording out of captions saved before their times were kept", async () => {
+      subtitlesAt = "/out/talk.srt";
+      const text = "My pin is 4821 thank you";
+      transcripts = { [OWN]: said(text, 1000, 3000) };
+      const cut = [
+        { id: "a", source: OWN, startMs: 0, endMs: 1700 },
+        { id: "b", source: OWN, startMs: 2200, endMs: 6500 },
+      ];
+      const backend = mockBackend({ version: CAPTIONS_VERSION, clips: cut, captions: { burnIn: true, cues: [{ id: "q", startMs: 1000, endMs: 3000, text }] } });
+      render(<RecordingEditor />);
+      await loadSequence();
+      tap(placeTimeline(60, 26), 15);
+      await waitFor(() => expect(screen.getByTestId("caption-preview")).toHaveAttribute("aria-label", "My pin is"));
+      tap(placeTimeline(60, 26), 20);
+      await waitFor(() => expect(screen.getByTestId("caption-preview")).toHaveAttribute("aria-label", "thank you"));
+      await press("Captions");
+      await press("Save subtitles…");
+      await waitFor(() => expect(backend.calls.find((call) => call.cmd === "recording_save_subtitles")?.payload).toMatchObject({ cues: [{ text: "My pin is" }, { text: "thank you" }] }));
     });
 
     it("saves no subtitles when the file dialog is cancelled, and says when they could not be saved", async () => {

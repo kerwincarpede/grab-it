@@ -92,7 +92,7 @@ A sidecar that uses everything looks like this:
   "captions": {
     "burnIn": true,
     "style": { "look": "outline", "size": "large", "position": "top" },
-    "cues": [{ "id": "q1", "startMs": 1300, "endMs": 2600, "text": "Click Save." }]
+    "cues": [{ "id": "q1", "startMs": 1300, "endMs": 2600, "text": "Click Save.", "spoken": { "text": "Click Save.", "startMs": 1300, "endMs": 2600 } }]
   }
 }
 ```
@@ -108,6 +108,7 @@ The remaining fields:
 - `backdrop` is the image editor's. Its `aspect` is the export's shape.
 - `zooms` and `captions.cues` are in their recording's time, not the sequence's, so they move with their clip. `source` is absent for the sidecar's own recording. One that lies outside every clip stays saved but hidden.
 - `removeNoise` is absent until the user changes it. The export then follows how the opened recording was made.
+- `spoken` on a cue is what the transcript said and when, whatever the cue's text and times have become since. A cue typed by hand has none.
 - `captions.style` is absent for the default look (Box, Medium, Bottom).
 - `volume`, a whole number from 0 to 99, and `muted: true` can be on an audio track and on its clips. Both are absent at full volume. Muting keeps the volume, so unmuting restores it.
 
@@ -203,9 +204,9 @@ Rules for changing it:
 | --- | --- |
 | `audio` in `<name>.cursor.json`, and the sound sidecar `<name>.sound.m4a` | One for each entry, at the same stream number in the sidecar |
 | `audio`, but no sound sidecar | The MP4's one track: the single entry, or `mixed` when there are two |
-| No readable `audio` (an older recording) | `mixed` if ffmpeg finds a sound stream in the MP4, otherwise none. None before ffmpeg is ready |
+| No readable `audio` (an older recording) | `mixed` if ffmpeg finds a sound stream in the MP4, otherwise none. `mixed` too before ffmpeg is ready |
 
-- A joined recording that cannot be probed yet, because ffmpeg is not ready, is taken to have sound (`hasAudio`), even when its list of sources is empty.
+- A recording that cannot be probed yet, because ffmpeg is not ready, is taken to have sound. A track edit saves the list of sound clips, so the answer "none" would keep the recording silent for good. A sound clip whose recording has no sound exports as silence.
 - The microphone can be edited apart from system sound only when it is `a:0` of the sound sidecar (`kept_sound`). System sound is then `a:1`. Both are unfiltered.
 - `sound_from` picks what the export reads for each clip. It uses the MP4's track when that already matches `removeNoise`, or when there is no separate microphone, and mixes the kept sound again otherwise. Removing noise uses the bundled model and changes only the microphone. If the model is missing, the export fails before it encodes anything.
 - `push_clip_sound` builds the filter graph for both the export and the auditions, so an audition sounds as the export will. It trims before it removes noise, so only the kept stretch goes through the model.
@@ -217,7 +218,7 @@ The page sends an `ExportPlan` as URI-encoded JSON in the `x-recording-export` h
 1. The page lays the video out (`recordingLayout`: at most 1920 px on the longer side, or the smaller size chosen from the menu, and even both ways as H.264 needs) and paints the backdrop and the rounded-corner mask at that size. A transparent fill exports as black, because the video has no transparency.
 2. Rust resolves and probes every recording, then settles each clip's sound, before the minutes of encoding begin.
 3. ffmpeg decodes each clip in turn to raw RGBA. Each frame is cut to its zoom, placed in the video box, laid over the backdrop through the mask (`Composer`), covered by the overlays, converted to the encoder's pixel format and piped into one encoder at the quality set for recordings.
-4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. When no clip has sound, or everything is muted, the silent video is the export and has no sound track. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. A name is skipped while a GIF, sidecar or thumbnail from an earlier export still uses it (`unused`), or the new video would take over those edits. It joins the Library and shows in Quick Access.
+4. The silent video is written to a temporary `.exporting.mp4`, and the sound is added from it. When no clip has sound, or everything is muted, the silent video is the export and has no sound track. Until it is whole, the export is the recording's `.muxing.mp4`. `publish` then gives it the first free name, claiming that name with an empty file first, so a file that took the name while the export ran is never replaced. The finished file is `<name> (edited).mp4`, or `(edited 2)` and so on. A name is skipped while a GIF, sidecar or thumbnail from an earlier export still uses it (`unused`), or the new video would take over those edits. It joins the Library and shows in Quick Access.
 
 Frames are read, drawn and written at the same time. `read_frames` and `FrameWriter` each have a thread and pass a few reused buffers along, so ffmpeg never waits for the drawing. One frame is drawn at a time, its rows shared among a pool of at most half the computer's cores and never more than six (`crew_size`), so the computer stays usable. The writing thread also converts each frame to the encoder's pixel format, while the next one is drawn. `benches/export.rs` times the drawing and four whole exports.
 
@@ -264,11 +265,13 @@ Points to preserve:
 - The model is kept in `whisper-models/` in the app data folder. A file counts as present at its pinned size. If the model fails to load because a file is damaged (`LoadFailure::damaged`), the files are deleted and the next run downloads them. Other load errors delete nothing, so a lasting bug does not download 290 MB each time.
 - Each download writes its own `.part-<pid>-<n>` file, because two windows can download at once. Cleaning up old parts holds the `ACTIVE_PARTS` lock for the whole walk, so it cannot delete one that has just started.
 - The pinned `tokenizer.json` lacks the `ignore_merges` field that `rten-text` requires. It is filled in in memory; the file on disk must keep matching its checksum.
-- Whisper's times are coarse, and its word times often collapse onto one instant. `place_words` gives every word some time inside its segment, and `fit_to_voice` then shrinks the segment to the voice in it. Voice is judged against about 30 s of the sound around it, so neither a loud knock elsewhere nor steady hiss misleads it. `timedWords` in `captions.ts` repeats the placing for transcripts saved before Rust did it.
+- Whisper's times are coarse, and its word times often collapse onto one instant. `place_words` gives every word some time inside its segment, and `fit_to_voice` then shrinks the segment to the voice in it. A word that would run from one stretch of voice into the next keeps only its longest part, or its caption would stay through the pause. Voice is judged against about 30 s of the sound around it, so neither a loud knock elsewhere nor steady hiss misleads it. `timedWords` in `captions.ts` repeats the placing for transcripts saved before Rust did it.
 - Whisper names a language for every sound, silence included. `read_windows` therefore starts a second before the first voice, and keeps the language only once a window has given words with voice under them. Later windows then use that language.
 - Whisper closes a sentence with a time, and goes on from there in the next window. It often leaves the time out when someone talks past the end of the 30 s window. `segments_from_steps` then keeps the text as one segment as long as the window, as Whisper's own code does. A phrase that repeats until the tokens run out is a fault of the model: `without_loop` keeps what came before it and the phrase once, or nothing if there was hardly anything else.
+- A window may use all the tokens the decoder has room for after the prompt (`MAX_TOKENS`). Whisper's own limit is half of that, as it keeps the other half for earlier text, which Grab-it does not give it. Scripts such as Tamil take so many tokens that the half ran out after about 15 s of speech, and the rest of the window was lost.
 - Two times in a row, or text after the last time, mean that there is more to hear. `read_windows` goes on from that time in a window of any length, as long as there is voice after it (`said_all`). A window shorter than 30 s that ends with a single time is finished.
 - The result is written to `<name>.transcript.json`, whose format is in [saved data](../standards/saved-data.md). The page reads a saved transcript, even an empty one, in preference to running Whisper again. Editing captions never changes it.
+- `TranscribeState` holds the file each window transcribes, because the Library can change it meanwhile. A rename runs inside `follow_rename`, so the transcript is saved under the new name even though the editor closed. Delete, Trash and cleanup cancel the run (`cancel_for`), and `save` checks for that and writes under the same lock, so no transcript is left behind.
 - Cancelling sets the window's flag, which is checked between tokens, windows and download chunks. Recordings already finished keep their new cues.
 
 ## Captions
@@ -276,5 +279,6 @@ Points to preserve:
 - `cuesFromTranscript` splits segments into cues of at most two 42-character lines and 6 s, and ends a cue at 200 ms of quiet. Transcribing again replaces the cues, after a confirmation.
 - `paintCue` draws both the preview and the PNGs the export burns in, so they match. Paint captions nowhere else. Font size follows the smaller of the height and 9/16 of the width, so narrow videos get smaller text, and `fitCueLines` steps the size down before it uses a third line.
 - Text is measured and broken by grapheme, never inside an emoji or a combining sequence. Scripts written without spaces are split by character, in both `is_unspaced` (`unspaced.rs`) and `UNSPACED`, which cover the same characters. Full-width punctuation takes no space on either side, whatever is beside it.
+- A cue shows only the words its clip still plays (`shownText`), so words that were cut out are not in the preview, the export or the subtitles. `spoken` gives each word its time, by its share of the letters, as `fit_to_voice` places them. The text as it is now is matched to it letter by letter, so corrected words keep their place. Clips that play on from each other count as one. The caption row and the text field show the whole text, because that is what is edited. Older sidecars have no `spoken`: the editor finds it again from the transcript (`withSpoken`).
 - Cues follow Video 1's picture. When sound is moved on its own track, its captions stay with the picture.
 - **Save subtitles…** writes SRT or WebVTT, chosen by the extension, in the exported sequence's time. It wraps at 42 characters rather than the measured width, because players size subtitles themselves. `-->` is shortened in SRT text, `&`, `<` and `>` are escaped in WebVTT, and blank lines are dropped, since each would break the file. It does not depend on **Burn in captions**.

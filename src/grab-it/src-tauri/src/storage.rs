@@ -485,6 +485,12 @@ fn clean_up(
                 "it is open in an editor or still recording",
             ));
         }
+        if let (Some(main), Some(transcribing)) = (
+            files.first(),
+            app.try_state::<crate::transcribe::TranscribeState>(),
+        ) {
+            transcribing.cancel_for(main);
+        }
         remove_files(files, removal)
     };
     let result = cleanup(
@@ -554,7 +560,7 @@ fn is_in_use(app: &AppHandle, path: &Path) -> bool {
             .is_some_and(|editors| editors.label_for(path).is_some())
         || app
             .try_state::<crate::recording_editor::RecordingEditorState>()
-            .is_some_and(|editors| editors.label_for(path).is_some())
+            .is_some_and(|editors| editors.label_for(path).is_some() || editors.is_exporting(path))
 }
 
 #[tauri::command(async)]
