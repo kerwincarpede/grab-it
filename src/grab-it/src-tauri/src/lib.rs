@@ -406,6 +406,8 @@ macro_rules! byte_commands {
 
 byte_commands![
     quick::quick_thumbnail,
+    quick::quick_image,
+    quick::quick_asset_image,
     pin::pin_image,
     pin::editor_pin,
     overlay::overlay_image,
@@ -473,6 +475,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             save_dialog::choose_export_file,
             quick::quick_info,
             quick::quick_hovered,
+            quick::quick_edits,
             quick::quick_action,
             quick::quick_drag,
             windows::window_position_ignored,

@@ -3750,12 +3750,20 @@ pub fn library_annotations(
     app: AppHandle,
     window: WebviewWindow,
 ) -> Result<ShotAnnotations, String> {
+    annotations_to_draw(&existing_image(&app, id)?, &app, &window)
+}
+
+pub(crate) fn annotations_to_draw(
+    png: &Path,
+    app: &AppHandle,
+    window: &WebviewWindow,
+) -> Result<ShotAnnotations, String> {
     let show_pointer = lock(&app.state::<SettingsState>())
         .get()
         .editor
         .show_pointer
         .unwrap_or(false);
-    let mut saved = shot_annotations(&existing_image(&app, id)?, show_pointer)?;
+    let mut saved = shot_annotations(png, show_pointer)?;
     if saved.scale_factor.is_none() {
         saved.scale_factor = capture::valid_scale(window.scale_factor().ok());
     }
