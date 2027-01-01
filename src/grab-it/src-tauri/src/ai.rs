@@ -141,6 +141,31 @@ pub fn agent(stall: Duration) -> ureq::Agent {
         .new_agent()
 }
 
+fn on_this_computer(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    uri.host().is_some_and(|host| {
+        let host = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        host == "localhost"
+            || host.ends_with(".localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+    })
+}
+
+fn past_the_proxy<Any>(request: ureq::RequestBuilder<Any>, url: &str) -> ureq::RequestBuilder<Any> {
+    if on_this_computer(url) {
+        request.config().proxy(None).build()
+    } else {
+        request
+    }
+}
+
 #[derive(Clone)]
 pub struct Clients {
     pub http: ureq::Agent,
@@ -319,7 +344,8 @@ fn api_error_message(body: &str) -> String {
 
 fn post(agent: &ureq::Agent, ai: &AiSettings, body: &Value) -> Result<String, Failure> {
     let url = format!("{}/chat/completions", ai.endpoint.trim_end_matches('/'));
-    let mut request = agent.post(&url).header("Content-Type", "application/json");
+    let mut request =
+        past_the_proxy(agent.post(&url), &url).header("Content-Type", "application/json");
     if let Some(key) = ai.api_key.as_deref().filter(|key| !key.is_empty()) {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -729,7 +755,7 @@ pub fn list_models(
     api_key: Option<&str>,
 ) -> Result<Vec<String>, AiError> {
     let url = format!("{}/models", endpoint.trim().trim_end_matches('/'));
-    let mut request = agent.get(&url);
+    let mut request = past_the_proxy(agent.get(&url), &url);
     if let Some(key) = api_key.map(str::trim).filter(|key| !key.is_empty()) {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -2393,6 +2419,48 @@ pub(crate) mod tests {
             budgets,
             [Value::from(2000), Value::from(4000), Value::from(4000)]
         );
+    }
+
+    #[test]
+    fn a_provider_on_this_computer_is_reached_past_the_proxy() {
+        let proxied = ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new("http://127.0.0.1:1").unwrap()))
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .new_agent();
+        let server = serve(vec![
+            Reply::Chat("{\"ok\": true}".into()),
+            Reply::Chat("{\"ok\": true}".into()),
+        ]);
+        let ai = settings(&server);
+        let _ = list_models(&proxied, &ai.endpoint, None);
+        let clients = Clients {
+            http: proxied,
+            ..fast()
+        };
+        test_connection(&clients, &ai).unwrap();
+        assert_eq!(server.requests().len(), 2);
+    }
+
+    #[test]
+    fn only_this_computers_own_addresses_skip_the_proxy() {
+        for url in [
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://ollama.localhost:1/v1",
+            "http://127.0.0.2:80/v1",
+            "http://[::1]:1234/v1",
+        ] {
+            assert!(on_this_computer(url), "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://192.168.1.5:11434/v1",
+            "http://localhost.example.com/v1",
+            "not a url",
+        ] {
+            assert!(!on_this_computer(url), "{url}");
+        }
     }
 
     #[test]
