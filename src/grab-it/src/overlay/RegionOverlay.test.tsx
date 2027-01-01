@@ -11,6 +11,7 @@ import {
   DEFAULT_APPEARANCE,
   DEFAULT_RECORDING,
   DEFAULT_RETENTION,
+  SETTINGS_CHANGED_EVENT,
   type Camera,
   type RecordingSettings,
 } from "../settings/api";
@@ -2017,6 +2018,27 @@ describe("RegionOverlay", () => {
       await waitFor(() => expect(saved(calls)).toMatchObject({ format: "gif" }));
       expect(within(setup).getByRole("button", { name: "Microphone" })).toBeDisabled();
       expect(finishes(calls)).toHaveLength(0);
+    });
+
+    it("follows an option changed on another display, and keeps it when saving its own", async () => {
+      let stored: RecordingSettings = { ...DEFAULT_RECORDING, audio: "microphone" };
+      const { calls } = await openOverlay({ intent: "record" }, {}, KNOWN_CAMERAS, {
+        get_settings: () => settings(stored),
+        set_recording: ({ recording: sent }) => {
+          stored = sent as RecordingSettings;
+          return settings(stored);
+        },
+      });
+      const setup = await screen.findByRole("group", { name: "Recording options" });
+      const microphone = within(setup).getByRole("button", { name: "Microphone" });
+      await waitFor(() => expect(microphone).toHaveAccessibleDescription(/Default microphone/));
+
+      stored = { ...stored, audio: "none" };
+      await act(() => emit(SETTINGS_CHANGED_EVENT));
+      await waitFor(() => expect(microphone).toHaveAccessibleDescription(/No microphone/));
+
+      fireEvent.click(within(await setupBar()).getByRole("button", { name: "No countdown" }));
+      await waitFor(() => expect(saved(calls)).toMatchObject({ audio: "none", countdown: 3 }));
     });
 
     it("puts an option back and says why when it cannot be saved", async () => {

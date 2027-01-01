@@ -112,7 +112,7 @@ It is asked when each window is made, so a compositor started later counts for t
 Record shows a setup toolbar in the capture overlay; Capture & record… shows the same `RecordOptionsFields` in its own toolbar. The overlay itself is in [capture.md](capture.md).
 
 - Region, Window and Screen all send a region selection to `overlay_finish`. Only the outline's shape uses `recording.source`.
-- Each choice is saved to `recording` settings at once (`set_recording`), so Settings and the next recording follow it.
+- Each choice is saved to `recording` settings at once (`set_recording`), so Settings and the next recording follow it. `set_recording` writes the whole section, so every display's toolbar reads it again on `settings-changed`; an old copy would undo what was chosen on another display.
 - The setup and recording toolbars share one spot per display. `OverlayInfo::bar_centre` gives the setup toolbar its place, and `record_bar_remember` saves where it was dragged.
 - Record is dimmed with `aria-disabled` rather than `disabled`, so its tooltip can still say what to pick first.
 - The press that closes an open list is swallowed (`swallowClick`), or the overlay would let go of the held selection.
