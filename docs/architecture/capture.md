@@ -80,6 +80,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 | Wayland | The Screenshot portal | |
 
 - ScreenCaptureKit is linked weakly in `build.rs`, because it does not exist before macOS 12.3 and the app must still start there. Check `screenshot_available` before calling it.
+- ScreenCaptureKit gives pictures in the display's own colours unless told otherwise, and the files and the page take them for sRGB, so on a P3 screen they looked paler and a picked `#FF0000` was `#EA3323`. `picture_config` therefore asks for sRGB, for screenshots and recordings alike. Colours outside sRGB are clipped. macOS 12 and 13 keep the display's colours: xcap takes the screenshots there and cannot convert them, and scrolling capture compares its pictures with those of a stream.
 - `x11_shm` is not used on Wayland, even though XWayland sets `DISPLAY`. It is also skipped on a server without MIT-SHM and on a display that is not local. `ssh -X` cannot pass the file descriptor, and x11rb aborts on that, so `is_local_display` checks for the Unix socket first.
 - The X11 pool remembers that a display has no MIT-SHM, but reconnects once after any other error. `GRAB_IT_DISABLE_X11_SHM` (any value except empty, `0` or `false`) turns the reader off.
 - macOS lists windows and the foreground app in one pass (`screen::desktop`). xcap fetches the whole window list again for each property, which is too slow while the overlay opens. The list leaves out other window layers, transparent windows, and helpers that draw borders around windows.

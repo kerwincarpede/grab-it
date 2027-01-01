@@ -152,7 +152,7 @@ mod mac {
     use objc2_core_foundation::{
         CFDictionary, CFNumber, CFNumberType, CFRetained, CGPoint, CGRect, CGSize,
     };
-    use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+    use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption, kCGColorSpaceSRGB};
     use objc2_core_media::{CMSampleBuffer, CMTime};
     use objc2_core_video::{
         CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
@@ -180,6 +180,17 @@ mod mac {
     const START_TIMEOUT: Duration = Duration::from_secs(5);
     const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
     const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn picture_config() -> Retained<SCStreamConfiguration> {
+        unsafe {
+            let config = SCStreamConfiguration::new();
+            config.setPixelFormat(kCVPixelFormatType_32BGRA);
+            if screenshot_available() {
+                config.setColorSpaceName(kCGColorSpaceSRGB);
+            }
+            config
+        }
+    }
 
     pub fn stream_available() -> bool {
         NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
@@ -418,11 +429,10 @@ mod mac {
             display_pixel_size(points_w, points_h, point_pixel_scale, fallback_scale)
                 .ok_or_else(|| "display reported an empty size".to_owned())?;
 
-        let config = unsafe { SCStreamConfiguration::new() };
+        let config = picture_config();
         unsafe {
             config.setWidth(pixel_w as usize);
             config.setHeight(pixel_h as usize);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
             config.setShowsCursor(false);
             config.setScalesToFit(false);
             config.setCaptureResolution(SCCaptureResolutionType::Best);
@@ -503,11 +513,10 @@ mod mac {
                 &sc_display,
                 &excluded,
             );
-            let config = SCStreamConfiguration::new();
+            let config = picture_config();
             config.setSourceRect(source_rect);
             config.setWidth(region.pixel_width as usize);
             config.setHeight(region.pixel_height as usize);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
             config.setShowsCursor(false);
             config.setScalesToFit(false);
             config.setCaptureResolution(SCCaptureResolutionType::Best);
@@ -533,10 +542,9 @@ mod mac {
             let (pixel_w, pixel_h) =
                 display_pixel_size(frame.size.width, frame.size.height, point_pixel_scale, 1.0)
                     .ok_or_else(|| "window reported an empty size".to_owned())?;
-            let config = SCStreamConfiguration::new();
+            let config = picture_config();
             config.setWidth(pixel_w as usize);
             config.setHeight(pixel_h as usize);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
             config.setShowsCursor(false);
             config.setIgnoreShadowsSingleWindow(true);
             config.setScalesToFit(false);
@@ -688,11 +696,10 @@ mod mac {
                     &sc_display,
                     &excluded,
                 );
-                let config = SCStreamConfiguration::new();
+                let config = picture_config();
                 config.setSourceRect(source_rect);
                 config.setWidth(region.pixel_width as usize);
                 config.setHeight(region.pixel_height as usize);
-                config.setPixelFormat(kCVPixelFormatType_32BGRA);
                 config.setShowsCursor(show_cursor);
                 config.setMinimumFrameInterval(CMTime::new(1, fps.max(1) as i32));
                 config.setQueueDepth(3);
@@ -808,6 +815,12 @@ mod mac {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn pictures_are_asked_for_in_srgb_rather_than_the_colours_of_the_display() {
+            let name = unsafe { picture_config().colorSpaceName() };
+            assert_eq!(&*name, unsafe { kCGColorSpaceSRGB });
+        }
 
         #[test]
         fn only_stop_sharing_counts_as_stopped_by_the_user() {
