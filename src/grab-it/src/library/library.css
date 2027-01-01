@@ -59,6 +59,10 @@
   white-space: nowrap;
 }
 
+.result-count {
+  display: contents;
+}
+
 .count-pill {
   flex: none;
   color: var(--text-faint);
@@ -1648,6 +1652,39 @@
     width: min(410px, calc(100% - 2 * var(--gutter)));
     max-height: calc(100vh - 54px);
     overflow-y: auto;
+  }
+}
+
+@media (max-width: 800px) {
+  .toolbar {
+    position: relative;
+    flex-wrap: wrap;
+  }
+
+  .filter-menu {
+    position: static;
+  }
+
+  .filter-popover {
+    right: var(--gutter);
+    left: auto;
+  }
+}
+
+@media (max-width: 800px), (max-height: 600px) {
+  .filter-popover .popover {
+    right: 0;
+    left: auto;
+    max-height: clamp(100px, calc(100vh - 300px), 360px);
+  }
+
+  .filter-popover .filter-row:nth-last-child(-n + 3) .popover {
+    top: auto;
+    bottom: calc(100% + 6px);
+  }
+
+  .filter-popover .popover-dates {
+    max-height: none;
   }
 }
 

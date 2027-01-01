@@ -11,21 +11,11 @@ const KINDS: { kind: TrackKind; label: string }[] = [
 export default function TrackMenu({ disabled, onAdd }: { disabled: boolean; onAdd: (kind: TrackKind) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setOpen(false), []);
   useOutsideClick(root, open, close);
   return (
-    <div
-      className="track-menu"
-      ref={root}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !open) return;
-        event.preventDefault();
-        close();
-        button.current?.focus();
-      }}
-    >
-      <button ref={button} type="button" className="text-button" aria-haspopup="menu" aria-expanded={open} disabled={disabled} title="Add a track" onClick={() => setOpen(!open)}>
+    <div className="track-menu" ref={root}>
+      <button type="button" className="text-button" aria-haspopup="menu" aria-expanded={open} disabled={disabled} title="Add a track" onClick={() => setOpen(!open)}>
         <AddTrackIcon />
         <span className="bar-label">Track</span>
       </button>

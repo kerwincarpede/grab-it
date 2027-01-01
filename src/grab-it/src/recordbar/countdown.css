@@ -82,7 +82,7 @@
   color: #fff;
   font: inherit;
   font-weight: 600;
-  background: #2f81f7;
+  background: var(--solid-blue);
   border: 0;
   border-radius: 999px;
   box-shadow: 0 0 0 3px rgb(47 129 247 / 28%), 0 0 18px rgb(47 129 247 / 45%);
@@ -91,7 +91,7 @@
 }
 
 .bar-main:hover:not(:disabled) {
-  background: #4a93f8;
+  background: var(--solid-blue-hover);
 }
 
 .bar-main:active:not(:disabled) {
@@ -111,12 +111,12 @@
 }
 
 .bar-main[data-tone="record"] {
-  background: #ff4d4f;
+  background: var(--solid-red);
   box-shadow: 0 0 0 3px rgb(255 77 79 / 28%), 0 0 18px rgb(255 77 79 / 45%);
 }
 
 .bar-main[data-tone="record"]:hover:not(:disabled) {
-  background: #ff6163;
+  background: var(--solid-red-hover);
 }
 
 .bar-main kbd {
@@ -124,7 +124,7 @@
   padding: 0 3px;
   font: 500 11px/16px ui-monospace, "SF Mono", Menlo, monospace;
   text-align: center;
-  background: rgb(255 255 255 / 22%);
+  background: rgb(0 0 0 / 22%);
   border-radius: 4px;
 }
 

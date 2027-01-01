@@ -143,6 +143,7 @@ function ClipTrack({
             aria-disabled={locked || undefined}
             aria-selected={selected.has(clip.id)}
             aria-label={label}
+            aria-description={`at ${formatTime(starts[index])}`}
             title={gap ? label : `${gone ? "Missing: " : ""}${sourceName(clip.source)}, ${formatTime(clipLength(clip))}`}
             data-fixed={locked ? "true" : undefined}
             data-missing={gone ? "true" : undefined}

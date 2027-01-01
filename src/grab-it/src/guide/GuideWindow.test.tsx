@@ -134,6 +134,29 @@ describe("GuideWindow", () => {
     expect(captures(saved[1])).toEqual(["originals/b.png", "originals/c.png", "originals/a.png"]);
   });
 
+  it("keeps the focus with a step that is moved, and near one that is deleted", async () => {
+    mockGuide();
+    await open();
+    const press = (name: string) => {
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      fireEvent.click(button);
+    };
+    const focused = (name: string) => expect(screen.getByRole("button", { name })).toHaveFocus();
+    press("Move step 3 up");
+    focused("Move step 2 up");
+    press("Move step 2 up");
+    focused("Move step 1 down");
+    press("Delete step 1");
+    focused("Delete step 1");
+    press("Delete step 2");
+    focused("Delete step 1");
+    press("Delete step 1");
+    focused("Undo");
+    press("Undo");
+    focused("Delete step 1");
+  });
+
   it("saves an edited description, and says why when it cannot", async () => {
     let fails = false;
     const saves: GuideStep[][] = [];

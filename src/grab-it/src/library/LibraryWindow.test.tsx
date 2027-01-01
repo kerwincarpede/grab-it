@@ -972,6 +972,54 @@ describe("LibraryWindow", () => {
     expect(within(details).getByRole("button", { name: "Delete…" })).toBeInTheDocument();
   });
 
+  it("keeps the keyboard near a capture that is renamed or removed", async () => {
+    const backend = mockBackend([shot(1), shot(2), shot(3), shot(4)]);
+    render(<LibraryWindow />);
+    (await findTile("Grab-it 3.png")).focus();
+    const choose = async (name: RegExp) => {
+      fireEvent.contextMenu(document.activeElement!);
+      await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name }));
+    };
+    await choose(/Rename/);
+    await user.keyboard("Login bug{Enter}");
+    await waitFor(() => expect(tile("Login bug.png")).toHaveFocus());
+
+    await choose(/Move to Trash/);
+    await waitFor(() => expect(tile("Grab-it 2.png")).toHaveFocus());
+
+    await openTile("Grab-it 1.png");
+    screen.getByRole("button", { name: "Delete…" }).focus();
+    await user.keyboard("{Enter}{Enter}");
+    expect(screen.getByRole("button", { name: "Delete…" })).toHaveFocus();
+    await user.keyboard("{Enter}{Shift>}{Tab}{/Shift}{Enter}");
+    await waitFor(() => expect(tile("Grab-it 2.png")).toHaveFocus());
+
+    backend.shots = backend.shots.filter((item) => item.id !== 2);
+    await send(LIBRARY_CHANGED_EVENT);
+    await waitFor(() => expect(tile("Grab-it 4.png")).toHaveFocus());
+  });
+
+  it("selects no page text with Ctrl A outside a field, only the text found in an image when that has the focus", async () => {
+    mockBackend([shot(1)]).ocr[1] = "Invoice 42";
+    render(<LibraryWindow />);
+    await openTile("Grab-it 1.png");
+    expect(fireEvent.keyDown(tile("Grab-it 1.png"), { key: "a", ctrlKey: true })).toBe(false);
+    expect(String(getSelection())).toBe("");
+    expect(fireEvent.keyDown(screen.getByLabelText("Notes"), { key: "a", ctrlKey: true })).toBe(true);
+
+    const found = await screen.findByLabelText("Text found in the image");
+    expect(fireEvent.keyDown(found, { key: "a", ctrlKey: true })).toBe(false);
+    expect(String(getSelection())).toBe(found.textContent);
+    getSelection()?.removeAllRanges();
+  });
+
+  it("tells a screen reader a tile's window, app, time and tags", async () => {
+    mockBackend([shot(1, { tags: ["bug", "login"] })]);
+    render(<LibraryWindow />);
+    const described = (await findTile("Grab-it 1.png")).getAttribute("aria-description");
+    expect(described).toMatch(/^Docs, firefox, .*\d.*, bug, login$/);
+  });
+
   it("loads more captures a page at a time", async () => {
     const backend = mockBackend([shot(1), shot(2), shot(3)]);
     backend.pageSize = 2;
@@ -986,6 +1034,7 @@ describe("LibraryWindow", () => {
     await user.click(more);
 
     await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"]));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(payloadsOf(backend, "library_list").pop()).toEqual({ offset: 2, limit: PAGE_SIZE });
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
@@ -1042,8 +1091,15 @@ describe("LibraryWindow", () => {
 
     await scrollNear(tile("Grab-it 2.png").querySelector(".thumb")!);
     expect(payloadsOf(backend, "library_thumbnail")).toEqual([{ id: 2 }]);
+    backend.fail = "the clipboard is busy";
+    await user.click(screen.getByRole("button", { name: "Copy Grab-it 2.png" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the clipboard is busy");
+    backend.fail = undefined;
     await scrollNear(more.parentElement!);
     await waitFor(() => expect(shownTiles()).toHaveLength(3));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Copy Grab-it 2.png" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
   it("offers a way back to the top once scrolled", async () => {
@@ -2382,9 +2438,12 @@ describe("LibraryWindow search", () => {
     render(<LibraryWindow />);
     await screen.findByRole("button", { name: /^2 captures/ });
 
+    const spoken = document.querySelector("[aria-live='polite']")!;
+    expect(spoken).toBeEmptyDOMElement();
     await user.type(searchBox(), "zebra{Enter}");
     expect(await screen.findByText(/No captures match/)).toBeInTheDocument();
-    expect(screen.getByText("0 results")).toBeInTheDocument();
+    expect(spoken).toHaveTextContent("0 results");
+    expect(spoken).toHaveAttribute("aria-busy", "false");
     expect(screen.queryByRole("button", { name: /captures/ })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Clear" }));

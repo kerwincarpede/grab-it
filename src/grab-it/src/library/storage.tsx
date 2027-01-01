@@ -314,14 +314,6 @@ export function StoragePill({ count, version, onCleanUp, onOpenSettings }: Stora
     <div
       className="storage-menu"
       ref={root}
-      onKeyDown={(event) => {
-        if (open && event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-          button.current?.focus();
-        }
-      }}
     >
       <button
         ref={button}
