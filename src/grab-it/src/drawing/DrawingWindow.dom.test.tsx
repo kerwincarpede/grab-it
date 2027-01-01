@@ -2,6 +2,7 @@ import { render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { renderCapture } from "../editor/renderCapture";
 import { mockCommands } from "../test/mockCommands";
+import type { ShotAnnotations_Serialize } from "../app/bindings";
 import DrawingWindow from "./DrawingWindow";
 
 vi.mock("../editor/renderCapture", () => ({ renderCapture: vi.fn(async () => new Uint8Array([1, 2])) }));
@@ -11,13 +12,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function open(annotations: () => unknown) {
+function open(annotations: () => ShotAnnotations_Serialize) {
   window.location.hash = "#/drawing?7";
   const calls = mockCommands({
     library_image: () => new ArrayBuffer(4),
     library_annotations: annotations,
     drawing_done: () => null,
-    drawing_failed: () => null,
+    drawing_failed: () => undefined,
   });
   render(<DrawingWindow />);
   return calls;

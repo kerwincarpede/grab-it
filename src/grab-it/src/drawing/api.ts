@@ -9,6 +9,6 @@ export function drawingDone(png: Uint8Array): Promise<void> {
   return invoke("drawing_done", png);
 }
 
-export function drawingFailed(message: string): Promise<null> {
+export function drawingFailed(message: string): Promise<void> {
   return commands.drawingFailed(message);
 }

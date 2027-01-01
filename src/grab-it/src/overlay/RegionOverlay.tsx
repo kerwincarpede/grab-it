@@ -19,6 +19,7 @@ import {
   imageType,
   isInstantOverlay,
   isWindowsOverlay,
+  onCaptureKept,
   onOverlayRevealed,
   onOverlayChoice,
   onOverlayConfirm,
@@ -346,6 +347,12 @@ function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) 
   );
 }
 
+function savedText(kind: Selection["kind"], copied: boolean): string {
+  if (kind === "screen") return copied ? "Copied every screen · Saved" : "Saved every screen";
+  if (kind === "window") return copied ? "Copied the window · Saved" : "Saved the window";
+  return copied ? "Copied · Saved to Library" : "Saved to Library";
+}
+
 function RegionOverlay() {
   const [info, setInfo] = useState<OverlayInfo | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -362,6 +369,7 @@ function RegionOverlay() {
   const done = useRef(false);
   const [toolbarShown, setToolbarShown] = useState(false);
   const [doneText, setDoneText] = useState<string | null>(null);
+  const awaitingSave = useRef<Selection["kind"] | null>(null);
   const [micLevel, setMicLevel] = useState<number | null>(null);
   const [overBar, setOverBar] = useState(false);
   const reported = useRef(false);
@@ -727,23 +735,25 @@ function RegionOverlay() {
     done.current = true;
     const mode =
       picked.kind === "screen" ? "screen" : windowMode && intent !== "record" ? "window" : "region";
-    const tick = allInOne && info?.toolbarTick === true && !(intent === "capture" && timer > 0) ? tickText(picked) : null;
-    if (tick) setDoneText(tick);
+    if (ticks()) {
+      if (intent === "capture") awaitingSave.current = picked.kind;
+      else setDoneText(tickText());
+    }
     finishOverlay(picked, allInOne ? toolbarChoice(mode) : undefined).catch((err: unknown) => {
       done.current = false;
+      awaitingSave.current = null;
       setDoneText(null);
       setError(String(err));
     });
   }
 
-  function tickText(picked: Selection): string | null {
+  function ticks(): boolean {
+    return allInOne && info?.toolbarTick === true && !(intent === "capture" && timer > 0);
+  }
+
+  function tickText(): string | null {
     if (intent === "color") return `Copied ${colourText.current?.textContent ?? ""}`.trim();
-    if (intent === "text") return "Reading the text to copy";
-    if (intent !== "capture") return null;
-    const copies = info?.copyToClipboard !== false;
-    if (picked.kind === "screen") return copies ? "Copied every screen · Saved" : "Saved every screen";
-    if (picked.kind === "window") return copies ? "Copied the window · Saved" : "Saved the window";
-    return copies ? "Copied · Saved to Library" : "Saved to Library";
+    return intent === "text" ? "Reading the text to copy" : null;
   }
 
   function chooseTool(chosen: Tool) {
@@ -869,6 +879,26 @@ function RegionOverlay() {
     if (held) confirmHeld();
     else if (allInOne && ready) confirmMain();
   });
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    onCaptureKept((copied) => {
+      const kind = awaitingSave.current;
+      awaitingSave.current = null;
+      if (kind) setDoneText(savedText(kind, copied));
+    })
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
