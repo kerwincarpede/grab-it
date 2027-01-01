@@ -1901,43 +1901,80 @@ fn forget_missing_at(conn: &Connection, path: &Path) -> LibraryResult<()> {
         "DELETE FROM shots WHERE path = ?1 AND missing = 1",
         [path_text(path)],
     )?;
-    for id in other_spellings(conn, path)? {
-        conn.execute("DELETE FROM shots WHERE id = ?1 AND missing = 1", [id])?;
+    for other in other_spellings(conn, &[path])? {
+        if same_file(&other.path, path) {
+            conn.execute(
+                "DELETE FROM shots WHERE id = ?1 AND missing = 1",
+                [other.id],
+            )?;
+        }
     }
     Ok(())
 }
 
-fn other_spellings(conn: &Connection, path: &Path) -> LibraryResult<Vec<i64>> {
-    let text = path_text(path);
-    let folded = folded_path(path);
+struct OtherSpelling {
+    of: usize,
+    id: i64,
+    path: PathBuf,
+}
+
+const TELLING_DIGITS: usize = 12;
+
+fn last_digits(path: &str) -> u64 {
+    path.bytes()
+        .rev()
+        .filter(u8::is_ascii_digit)
+        .take(TELLING_DIGITS)
+        .fold(1, |key, digit| key * 10 + u64::from(digit - b'0'))
+}
+
+fn other_spellings(conn: &Connection, paths: &[&Path]) -> LibraryResult<Vec<OtherSpelling>> {
+    let digits: HashSet<u64> = paths
+        .iter()
+        .map(|path| last_digits(&path.to_string_lossy()))
+        .collect();
+    let mut folded: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, path) in paths.iter().enumerate() {
+        folded.entry(folded_path(path)).or_default().push(index);
+    }
     let mut stmt = conn.prepare_cached("SELECT id, path FROM shots")?;
     let mut rows = stmt.query([])?;
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
-        let other = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
-        let alike = if text.is_ascii() && other.is_ascii() {
-            other.eq_ignore_ascii_case(&text)
-        } else {
-            folded_path(Path::new(other)) == folded
-        };
-        if alike && other != text && same_file(Path::new(other), path) {
-            found.push(row.get(0)?);
+        let text = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        if !digits.contains(&last_digits(text)) {
+            continue;
+        }
+        let other = Path::new(text);
+        for of in folded.get(&folded_path(other)).into_iter().flatten() {
+            if paths[*of] != other {
+                found.push(OtherSpelling {
+                    of: *of,
+                    id: row.get(0)?,
+                    path: other.to_owned(),
+                });
+            }
         }
     }
     Ok(found)
 }
 
-fn held_by_another(conn: &Connection, path: &Path) -> LibraryResult<bool> {
-    for id in other_spellings(conn, path)? {
-        let live: bool =
-            conn.query_row("SELECT missing = 0 FROM shots WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })?;
-        if live {
-            return Ok(true);
+fn is_shown(conn: &Connection, id: i64) -> LibraryResult<bool> {
+    Ok(
+        conn.query_row("SELECT missing = 0 FROM shots WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
+fn shown_spellings(conn: &Connection, paths: &[&Path]) -> LibraryResult<Vec<OtherSpelling>> {
+    let mut shown = Vec::new();
+    for other in other_spellings(conn, paths)? {
+        if is_shown(conn, other.id)? {
+            shown.push(other);
         }
     }
-    Ok(false)
+    Ok(shown)
 }
 
 fn live_row_at(conn: &Connection, path: &Path) -> LibraryResult<Option<i64>> {
@@ -3137,14 +3174,25 @@ impl LibraryState {
         if back.is_empty() {
             return Ok(false);
         }
-        let library = self.lock();
-        let mut free = Vec::new();
-        for (id, path) in back {
-            if !held_by_another(&library.conn, &path)? {
-                free.push(id);
-            }
-        }
-        Ok(bring_back(&library.conn, &free, library.skips_found)? > 0)
+        let paths: Vec<&Path> = back.iter().map(|(_, path)| path.as_path()).collect();
+        let shown = shown_spellings(&self.lock().conn, &paths)?;
+        let held: HashSet<usize> = shown
+            .iter()
+            .filter(|other| same_file(&other.path, paths[other.of]))
+            .map(|other| other.of)
+            .collect();
+        let free: Vec<i64> = back
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !held.contains(index))
+            .map(|(_, (id, _))| *id)
+            .collect();
+        let mut library = self.lock();
+        let skips_found = library.skips_found;
+        let tx = library.conn.transaction()?;
+        let found = bring_back(&tx, &free, skips_found)?;
+        tx.commit()?;
+        Ok(found > 0)
     }
 
     pub fn duplicate(&self, id: i64) -> LibraryResult<Shot> {
@@ -5658,6 +5706,68 @@ mod tests {
         let shots = library.list(0, MAX_PAGE).unwrap().shots;
         assert_eq!(shots.len(), 2);
         assert!(shots.iter().all(has_marks));
+    }
+
+    #[test]
+    fn a_path_keeps_its_digits_in_every_spelling() {
+        use unicode_normalization::char::decompose_canonical;
+        for found in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let text = found.to_string();
+            let mut pieces = folded_path(Path::new(&text));
+            decompose_canonical(found, |piece| pieces.push(piece));
+            assert_eq!(
+                pieces.bytes().any(|byte| byte.is_ascii_digit()),
+                found.is_ascii_digit(),
+                "{found:?}"
+            );
+        }
+        let (composed, apart) = (
+            "/Caf\u{e9}/2026 \u{2013} 3.png",
+            "/CAFE\u{301}/2026 \u{2013} 3.PNG",
+        );
+        assert_eq!(
+            folded_path(Path::new(composed)),
+            folded_path(Path::new(apart))
+        );
+        assert_eq!(last_digits(composed), last_digits(apart));
+        assert_ne!(
+            last_digits(composed),
+            last_digits("/Caf\u{e9}/2026 \u{2013} 4.png")
+        );
+    }
+
+    fn library_of(folder: &Path, hidden: usize, shown: usize) -> LibraryState {
+        fs::create_dir_all(folder).unwrap();
+        let folder = canonical(folder);
+        let library = Library::open(&folder.join(LIBRARY_FILE)).unwrap();
+        library.conn.execute_batch("BEGIN").unwrap();
+        for n in 0..hidden + shown {
+            let path = folder.join(format!("2026-03-07 09-05-01 \u{2013} Firefox ({n}).png"));
+            if n < hidden {
+                fs::write(&path, b"picture").unwrap();
+            }
+            library
+                .conn
+                .execute(
+                    "INSERT INTO shots (path, thumb_path, captured_at, missing)
+                     VALUES (?1, '', ?2, ?3)",
+                    params![path_text(&path), n as i64, n < hidden],
+                )
+                .unwrap();
+        }
+        library.conn.execute_batch("COMMIT").unwrap();
+        LibraryState::new(library)
+    }
+
+    #[test]
+    fn many_files_that_come_back_do_not_hold_the_library_up() {
+        let dir = TempDir::new().unwrap();
+        let state = library_of(dir.path(), 300, 3_000);
+        let started = Instant::now();
+        assert!(state.find_returned().unwrap());
+        let took = started.elapsed();
+        assert_eq!(state.lock().count().unwrap(), 3_300);
+        assert!(took < std::time::Duration::from_secs(4), "{took:?}");
     }
 
     #[test]

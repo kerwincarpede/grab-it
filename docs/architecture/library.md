@@ -68,6 +68,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
 - Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
 - A new capture, a rename or a duplicate that takes a hidden row's path, in any spelling that reaches the same file, deletes that row, so that it never inherits another capture's marks. For the same reason a hidden row does not come back while a visible row holds its file.
+- `other_spellings` reads every path once per call, however many it is asked about, because hundreds of files can come back together. It folds only a path whose last digits match, as no spelling changes a digit and default names differ in theirs. `find_returned` compares the files themselves without the lock.
 
 ### Changing files
 
