@@ -3240,11 +3240,24 @@ mod tests {
         ffmpeg_boundary_export(60, 60, 64, 520, 1067, false, None);
     }
 
+    fn sets_packet_durations() -> bool {
+        let path = std::env::var_os(ffmpeg::FFMPEG_ENV).unwrap_or_else(|| "ffmpeg".into());
+        let help = std::process::Command::new(path)
+            .args(["-hide_banner", "-h", "bsf=setts"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&help.stdout)
+            .lines()
+            .any(|line| line.trim_start().starts_with("-duration "))
+    }
+
     #[test]
     #[ignore = "needs ffmpeg with libx264 installed"]
     fn ffmpeg_boundary_recovers_only_the_last_sample_at_the_rounded_end() {
         ffmpeg_boundary_export(30, 30, 32, 0, 1067, false, None);
-        ffmpeg_boundary_export(30, 30, 32, 0, 1067, false, Some(199));
+        if sets_packet_durations() {
+            ffmpeg_boundary_export(30, 30, 32, 0, 1067, false, Some(199));
+        }
     }
 
     fn installed_ffmpeg() -> PathBuf {

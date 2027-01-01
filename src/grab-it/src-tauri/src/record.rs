@@ -2781,7 +2781,13 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("full.mp4");
-        let ready = wrapped(&ready, dir.path(), "trap '' XFSZ; ulimit -f 1800");
+        let blocks = if cfg!(target_os = "macos") {
+            1800
+        } else {
+            7200
+        };
+        let limit = format!("trap '' XFSZ; ulimit -f {blocks}");
+        let ready = wrapped(&ready, dir.path(), &limit);
         let controls = Controls::default();
         let began = Instant::now();
         let (length, _) = record_busy(&ready, &path, &controls, None).unwrap();
