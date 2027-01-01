@@ -468,6 +468,12 @@ fn clean_up(
                 "it is open in an editor or still recording",
             ));
         }
+        if let (Some(main), Some(transcribing)) = (
+            files.first(),
+            app.try_state::<crate::transcribe::TranscribeState>(),
+        ) {
+            transcribing.cancel_for(main);
+        }
         remove_files(files, removal)
     };
     let result = cleanup(

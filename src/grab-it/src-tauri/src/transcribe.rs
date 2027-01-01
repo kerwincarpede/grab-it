@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rten::Model;
@@ -23,6 +23,7 @@ use tauri::{Emitter, EventTarget, Manager, State};
 
 use crate::capture::sidecar_path;
 use crate::ffmpeg;
+use crate::library::{LibraryResult, Shot, same_file};
 use crate::recording_editor::{RecordingEditorState, audio_sources};
 use crate::recording_suggest::{PauseSound, pause_source};
 use crate::rt::{AppHandle, WebviewWindow};
@@ -152,36 +153,75 @@ pub struct TranscribeModel {
 
 #[derive(Default)]
 pub struct TranscribeState {
-    running: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    running: Mutex<HashMap<String, Transcribing>>,
+}
+
+struct Transcribing {
+    video: PathBuf,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl TranscribeState {
-    pub(crate) fn begin(&self, label: &str) -> Result<Arc<AtomicBool>, String> {
-        let mut running = self.running.lock().unwrap_or_else(|err| err.into_inner());
+    fn running(&self) -> MutexGuard<'_, HashMap<String, Transcribing>> {
+        self.running.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub(crate) fn begin(&self, label: &str, video: &Path) -> Result<Arc<AtomicBool>, String> {
+        let mut running = self.running();
         if running.contains_key(label) {
             return Err("Transcribing is already running".into());
         }
         let flag = Arc::new(AtomicBool::new(false));
-        running.insert(label.to_owned(), flag.clone());
+        running.insert(
+            label.to_owned(),
+            Transcribing {
+                video: video.to_path_buf(),
+                cancelled: flag.clone(),
+            },
+        );
         Ok(flag)
     }
 
     fn cancel(&self, label: &str) {
-        if let Some(flag) = self
-            .running
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(label)
-        {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(each) = self.running().get(label) {
+            each.cancelled.store(true, Ordering::Relaxed);
         }
     }
 
-    fn finish(&self, label: &str) {
-        self.running
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .remove(label);
+    pub(crate) fn cancel_for(&self, video: &Path) {
+        for each in self.running().values() {
+            if same_file(&each.video, video) {
+                each.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(crate) fn follow_rename(
+        &self,
+        video: &Path,
+        rename: impl FnOnce() -> LibraryResult<Shot>,
+    ) -> LibraryResult<Shot> {
+        let mut running = self.running();
+        let following: Vec<_> = running
+            .values_mut()
+            .filter(|each| same_file(&each.video, video))
+            .collect();
+        let renamed = rename()?;
+        for each in following {
+            each.video.clone_from(&renamed.path);
+        }
+        Ok(renamed)
+    }
+
+    pub(crate) fn save(&self, label: &str, transcript: &Transcript) -> Result<(), String> {
+        let running = self.running();
+        let each = running.get(label).ok_or(CANCELLED)?;
+        check_cancelled(&each.cancelled)?;
+        write_transcript(&each.video, transcript)
+    }
+
+    pub(crate) fn finish(&self, label: &str) {
+        self.running().remove(label);
     }
 }
 
@@ -1274,7 +1314,7 @@ pub fn recording_transcribe_cancel(window: WebviewWindow, state: State<'_, Trans
     state.cancel(window.label());
 }
 
-fn silent_transcript() -> Transcript {
+pub(crate) fn silent_transcript() -> Transcript {
     Transcript {
         version: TRANSCRIPT_VERSION,
         model: MODEL_NAME.to_owned(),
@@ -1299,7 +1339,7 @@ pub async fn recording_transcribe(
     };
     let dir = models_dir(&app)?;
     let label = window.label().to_owned();
-    let cancelled = state.begin(&label)?;
+    let cancelled = state.begin(&label, &path)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let report = |stage: TranscribeStage, done: u64, total: u64| {
             let _ = app.emit_to(
@@ -1345,8 +1385,7 @@ pub async fn recording_transcribe(
             }
             _ => silent_transcript(),
         };
-        check_cancelled(&cancelled)?;
-        write_transcript(&path, &transcript)?;
+        app.state::<TranscribeState>().save(&label, &transcript)?;
         Ok(transcript)
     })
     .await;
@@ -2315,13 +2354,13 @@ mod tests {
     #[test]
     fn cancelling_is_scoped_to_one_window() {
         let state = TranscribeState::default();
-        let first = state.begin("first").unwrap();
-        let second = state.begin("second").unwrap();
-        assert!(state.begin("first").is_err());
+        let first = state.begin("first", Path::new("a.mp4")).unwrap();
+        let second = state.begin("second", Path::new("b.mp4")).unwrap();
+        assert!(state.begin("first", Path::new("a.mp4")).is_err());
         state.cancel("first");
         assert!(check_cancelled(&first).is_err());
         assert!(check_cancelled(&second).is_ok());
         state.finish("first");
-        assert!(state.begin("first").is_ok());
+        assert!(state.begin("first", Path::new("a.mp4")).is_ok());
     }
 }

@@ -23,6 +23,7 @@ use crate::{
     media::is_month_folder,
     ocr::OcrLine,
     record::RECORDINGS_DIR,
+    transcribe::TranscribeState,
     unspaced::split_for_search,
     windows,
 };
@@ -3473,6 +3474,7 @@ pub fn library_delete(
     let path = state.lock().get(id).map_err(to_message)?.path;
     refuse_while_exporting(&app, &path)?;
     close_editor(&app, &path);
+    app.state::<TranscribeState>().cancel_for(&path);
     state.lock().delete(id).map_err(to_message)?;
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(())
@@ -3506,6 +3508,7 @@ pub(crate) fn move_to_trash(app: &AppHandle, path: &Path) -> Result<(), String> 
     }
     refuse_while_exporting(app, path)?;
     close_editor(app, path);
+    app.state::<TranscribeState>().cancel_for(path);
     let state = app.state::<LibraryState>();
     let known = state.lock().id_for_path(path).map_err(to_message)?;
     match known {
@@ -3531,6 +3534,7 @@ pub fn library_trash(
     let path = state.lock().get(id).map_err(to_message)?.path;
     refuse_while_exporting(&app, &path)?;
     close_editor(&app, &path);
+    app.state::<TranscribeState>().cancel_for(&path);
     state
         .trash(id, &crate::storage::remove_files)
         .map_err(|err| format!("could not move it to the Trash: {err}"))?;
@@ -3569,7 +3573,10 @@ pub fn library_rename(
         refuse_while_exporting(&app, &shot.path)?;
         close_editor(&app, &shot.path);
     }
-    let renamed = state.lock().rename(id, &name).map_err(to_message)?;
+    let renamed = app
+        .state::<TranscribeState>()
+        .follow_rename(&shot.path, || state.lock().rename(id, &name))
+        .map_err(to_message)?;
     crate::steps::follow_rename(&shot.path, &renamed.path);
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(renamed)

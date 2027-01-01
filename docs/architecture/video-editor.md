@@ -266,6 +266,7 @@ Points to preserve:
 - Whisper closes a sentence with a time, and goes on from there in the next window. It often leaves the time out when someone talks past the end of the 30 s window. `segments_from_steps` then keeps the text as one segment as long as the window, as Whisper's own code does. A phrase that repeats until the tokens run out is a fault of the model: `without_loop` keeps what came before it and the phrase once, or nothing if there was hardly anything else.
 - Two times in a row, or text after the last time, mean that there is more to hear. `read_windows` goes on from that time in a window of any length, as long as there is voice after it (`said_all`). A window shorter than 30 s that ends with a single time is finished.
 - The result is written to `<name>.transcript.json`, whose format is in [saved data](../standards/saved-data.md). The page reads a saved transcript, even an empty one, in preference to running Whisper again. Editing captions never changes it.
+- `TranscribeState` holds the file each window transcribes, because the Library can change it meanwhile. A rename runs inside `follow_rename`, so the transcript is saved under the new name even though the editor closed. Delete, Trash and cleanup cancel the run (`cancel_for`), and `save` checks for that and writes under the same lock, so no transcript is left behind.
 - Cancelling sets the window's flag, which is checked between tokens, windows and download chunks. Recordings already finished keep their new cues.
 
 ## Captions

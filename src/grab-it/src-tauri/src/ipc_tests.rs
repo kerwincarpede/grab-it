@@ -524,7 +524,7 @@ fn recording_transcribe_refuses_sources_it_cannot_resolve() {
     assert!(
         h.app
             .state::<crate::transcribe::TranscribeState>()
-            .begin(LABEL)
+            .begin(LABEL, &outside)
             .is_ok()
     );
 }
@@ -1994,6 +1994,35 @@ fn a_recording_is_not_renamed_or_removed_while_it_is_exported() {
 
     editors.finish_export(LABEL);
     assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+}
+
+#[test]
+fn a_transcript_follows_its_recording_and_goes_with_it() {
+    use crate::transcribe::{TranscribeState, silent_transcript, transcript_path};
+    let h = Harness::new();
+    let video = h.open_recording("talk.mp4");
+    library::record_recording(h.app.handle(), &video, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let transcribing = h.app.state::<TranscribeState>();
+    let opened = fs::canonicalize(&video).unwrap();
+
+    transcribing.begin(LABEL, &opened).unwrap();
+    h.ok("library_rename", json!({ "id": id, "name": "New" }));
+    transcribing.save(LABEL, &silent_transcript()).unwrap();
+    let renamed = video.with_file_name("New.mp4");
+    assert!(transcript_path(&renamed).is_file());
+    assert!(!transcript_path(&video).exists());
+
+    transcribing.finish(LABEL);
+    transcribing
+        .begin(LABEL, &fs::canonicalize(&renamed).unwrap())
+        .unwrap();
+    h.ok("library_delete", json!({ "id": id }));
+    assert_eq!(
+        transcribing.save(LABEL, &silent_transcript()),
+        Err("Transcribing cancelled".to_owned())
+    );
+    assert!(!transcript_path(&renamed).exists());
 }
 
 #[test]
