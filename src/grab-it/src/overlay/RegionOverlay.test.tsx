@@ -484,6 +484,17 @@ describe("RegionOverlay", () => {
     expect(shown()).toEqual([true, false]);
   });
 
+  it("follows a drag past the edge, where WebKitGTK sends the moves and the release to the page", async () => {
+    const { calls, overlay } = await openOverlay();
+    const page = document.documentElement;
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 600, clientY: 200 });
+    point(overlay, [700, 300]);
+    point(page, [window.innerWidth + 400, 400]);
+    expect(screen.getByTestId("overlay-size")).toHaveTextContent(`${window.innerWidth - 600} × 200`);
+    release(page, [window.innerWidth + 400, 400]);
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+  });
+
   it("moves a held area with the arrow keys, and resizes it with Alt", async () => {
     const { calls, overlay } = await openOverlay({ allInOne: true });
     drag(overlay, [200, 200], [500, 400]);

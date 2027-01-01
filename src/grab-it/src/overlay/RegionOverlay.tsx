@@ -7,7 +7,6 @@ import {
   useReducer,
   useRef,
   useState,
-  type MouseEvent,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -200,6 +199,11 @@ function digitOf(event: KeyboardEvent): number | null {
   const match = /^(?:Digit|Numpad)([1-9])$/.exec(event.code) ?? /^([1-9])$/.exec(event.key);
   return match ? Number(match[1]) : null;
 }
+
+type MouseEvent = Pick<
+  globalThis.MouseEvent,
+  "button" | "clientX" | "clientY" | "shiftKey" | "target" | "timeStamp"
+>;
 
 function viewport(): Size {
   return { width: window.innerWidth, height: window.innerHeight };
@@ -1115,6 +1119,19 @@ function RegionOverlay() {
     };
   }
 
+  const followMove = useEffectEvent((event: MouseEvent) => onMouseMove(event));
+  const followUp = useEffectEvent((event: MouseEvent) => onMouseUp(event));
+  useEffect(() => {
+    const move = (event: globalThis.MouseEvent) => followMove(event);
+    const up = (event: globalThis.MouseEvent) => followUp(event);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+  }, []);
+
   const adjusting =
     held !== null &&
     source !== "window" &&
@@ -1293,8 +1310,6 @@ function RegionOverlay() {
       }
       data-shown={shown ? "true" : "false"}
       onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
       onMouseLeave={onMouseLeave}
       onContextMenu={(event) => {
         event.preventDefault();

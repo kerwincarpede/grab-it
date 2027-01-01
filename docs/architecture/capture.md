@@ -171,6 +171,7 @@ Each monitor has one borderless window showing its own frozen image, so that men
 
 - Pointer moves are rendered with `flushSync` before the event returns. The loupe and colour text are written straight to the DOM, and moving pieces are placed with transforms.
 - **Nothing that follows the pointer may have a CSS transition.** `App.css` answers reduced motion with `transition: none` for the same reason: even a tiny duration makes every property animate.
+- The page listens for moves and the release on `window`. WebKitGTK sends those of a drag that has left the window to `<html>`, so the overlay's own element never gets them.
 - Windows draws the tint as one element with a hole (`cutoutPath`), because a scaled WebView2 clips the stretched pieces other platforms use.
 - `css_to_image_rect` turns a selection into image pixels with the image's width over the page's width, which holds whatever the monitor's scale is, and rounds outwards. `fromImagePixels` insets a typed size by a thousandth of a pixel, so that the rounding does not add one.
 - The loupe and the guide lines are put away while the pointer is on a held area or its handles, because they covered what was being adjusted. A handle being dragged brings the loupe back. The size chip also leaves during a drag, for a plain label above the area.
