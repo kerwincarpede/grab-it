@@ -20,6 +20,7 @@ mod feedback;
 mod ffmpeg;
 mod file_clipboard;
 mod filmstrip;
+mod fragments;
 mod frame_overlays;
 mod frames;
 #[cfg(target_os = "windows")]

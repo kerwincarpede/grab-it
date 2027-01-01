@@ -583,7 +583,44 @@ pub fn segments_from_steps(
             text_steps.push(*step);
         }
     }
+    if last_end.is_none()
+        && let Some(from) = start.filter(|from| *from < window_ms)
+    {
+        let said = if steps.len() < MAX_TOKENS {
+            &text_steps
+        } else {
+            without_loop(&text_steps)
+        };
+        segments.extend(segment(said, from, window_ms, offset_ms, &decode));
+    }
     (segments, last_end)
+}
+
+const LOOP_TURNS: usize = 4;
+
+fn without_loop(steps: &[Step]) -> &[Step] {
+    let same = |at: usize, period: usize| steps[at].token == steps[at + period].token;
+    let half = steps.len() / 2;
+    let longest = (steps.len() - half) / LOOP_TURNS;
+    let Some(period) =
+        (1..=longest).find(|period| (half..steps.len() - period).all(|at| same(at, *period)))
+    else {
+        return steps;
+    };
+    let before = (0..half)
+        .rev()
+        .take_while(|at| same(*at, period))
+        .last()
+        .unwrap_or(half);
+    if before < period * LOOP_TURNS {
+        return &[];
+    }
+    &steps[..before + period]
+}
+
+fn said_all(steps: &[Step]) -> bool {
+    let is_time = |step: &Step| step.token >= TIMESTAMP_BEGIN;
+    matches!(steps, [.., before, last] if is_time(last) && !is_time(before))
 }
 
 fn segment(
@@ -1165,8 +1202,12 @@ fn read_windows<H>(
             language = Some(heard);
         }
         segments.extend(found);
+        let whole = window.len() == WINDOW_SAMPLES;
+        let more = |end: u64| {
+            !said_all(&steps) && voice.runs.iter().any(|(_, until)| *until > ms(seek) + end)
+        };
         let advance = match last_end {
-            Some(end) if window.len() == WINDOW_SAMPLES && end > 0 && end < window_ms => at(end),
+            Some(end) if end > 0 && end < window_ms && (whole || more(end)) => at(end),
             _ => window.len(),
         };
         seek += advance.max(1);
@@ -1383,6 +1424,36 @@ mod tests {
     }
 
     #[test]
+    fn text_without_a_closing_timestamp_lasts_until_the_window_ends() {
+        let steps = [stamp(1000), text(0, 1200), text(1, 1600), text(2, 0)];
+        let (segments, last) = segments_from_steps(&steps, 5000, WINDOW_MS, decoder(VOCAB));
+        assert_eq!(last, None);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "Hello world");
+        assert_eq!(
+            (segments[0].start_ms, segments[0].end_ms),
+            (6000, 5000 + WINDOW_MS)
+        );
+    }
+
+    #[test]
+    fn a_phrase_repeated_until_the_tokens_run_out_is_kept_once_after_other_words() {
+        let words = |token: &dyn Fn(usize) -> usize| {
+            let steps: Vec<Step> = std::iter::once(stamp(0))
+                .chain((1..MAX_TOKENS).map(|i| text(token(i - 1) as TokenId, 0)))
+                .collect();
+            let (segments, _) =
+                segments_from_steps(&steps, 0, WINDOW_MS, |tokens| "a".repeat(tokens.len()));
+            segments.first().map_or(0, |segment| segment.text.len())
+        };
+        assert_eq!(words(&|i| i % 3), 0);
+        assert_eq!(words(&|i| if i < 2 { 50 + i } else { i % 3 }), 0);
+        assert_eq!(words(&|i| if i < 40 { 50 + i } else { i % 3 }), 43);
+        assert_eq!(words(&|i| i % 90), MAX_TOKENS - 1);
+        assert_eq!(words(&|i| i), MAX_TOKENS - 1);
+    }
+
+    #[test]
     fn a_lone_closing_timestamp_also_opens_the_next_segment() {
         let steps = [
             stamp(0),
@@ -1573,6 +1644,47 @@ mod tests {
         );
         assert_eq!(language, Some(GERMAN));
         assert_eq!(windows[..2], [(0, FIRST_LANGUAGE), (44_000, GERMAN)]);
+    }
+
+    #[test]
+    fn steady_speech_keeps_a_window_that_never_closes() {
+        let samples = sound(70_000, &[(500, 69_500)]);
+        let (segments, _, windows) = read(
+            &samples,
+            |_| FIRST_LANGUAGE,
+            |at| {
+                if at < 30_000 {
+                    vec![stamp(0), text(0, 0), text(1, 9000)]
+                } else {
+                    vec![stamp(0), text(0, 0), stamp(9500)]
+                }
+            },
+        );
+        assert_eq!(windows[1].0, 30_000);
+        assert_eq!(segments[0].text, "wordword");
+        assert_eq!((segments[0].start_ms, segments[0].end_ms), (0, 30_000));
+    }
+
+    #[test]
+    fn a_short_recording_is_read_on_after_a_pause() {
+        let samples = sound(20_000, &[(500, 4000), (12_000, 18_000)]);
+        let says = |closing: &'static [u64]| {
+            move |at: u64| {
+                if at > 0 {
+                    return vec![stamp(0), text(0, 0), stamp(6000)];
+                }
+                let mut steps = vec![stamp(0), text(0, 0)];
+                steps.extend(closing.iter().map(|ms| stamp(*ms)));
+                steps
+            }
+        };
+        let starts = |samples: &[f32], closing: &'static [u64]| -> Vec<u64> {
+            let (_, _, windows) = read(samples, |_| FIRST_LANGUAGE, says(closing));
+            windows.iter().map(|(at, _)| *at).collect()
+        };
+        assert_eq!(starts(&samples, &[11_500, 11_500]), [0, 11_500]);
+        assert_eq!(starts(&samples, &[18_000]), [0]);
+        assert_eq!(starts(&samples[..11 * SAMPLE_RATE], &[4000, 4000]), [0]);
     }
 
     #[test]

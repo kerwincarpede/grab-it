@@ -553,7 +553,7 @@ fn write_probe_video(ffmpeg: &Path, encoder: Encoder, output: &Path) -> FfmpegRe
         fps: 30,
         bits_per_pixel: 0.1,
     };
-    let mut video = Video::start(ffmpeg, encoder, &spec, output)?;
+    let mut video = Video::start_recording(ffmpeg, encoder, &spec, output)?;
     let probe_frame = vec![0u8; input_format.frame_bytes(PROBE_SIZE.0, PROBE_SIZE.1)];
     video.write_raw(&probe_frame)?;
     video.finish_within(PROBE_TIMEOUT)?;
@@ -662,7 +662,15 @@ const COLOUR_TAGS: [&str; 8] = [
     "bt709",
 ];
 
-pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsString> {
+const INDEX_IN_FRONT: &str = "+faststart";
+const IN_FRAGMENTS: &str = "+frag_keyframe+empty_moov+delay_moov+default_base_moof";
+
+pub fn encode_args(
+    encoder: Encoder,
+    spec: &VideoSpec,
+    layout: &str,
+    output: &Path,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
         .map(OsString::from)
@@ -720,7 +728,7 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     push(&spec.bitrate().to_string());
     push("-g");
     push(&(spec.fps * 2).to_string());
-    for arg in ["-an", "-movflags", "+faststart"] {
+    for arg in ["-an", "-movflags", layout] {
         push(arg);
     }
     args.push(output.as_os_str().to_owned());
@@ -755,9 +763,28 @@ impl Video {
         spec: &VideoSpec,
         output: &Path,
     ) -> FfmpegResult<Self> {
+        Self::start_as(ffmpeg, encoder, spec, INDEX_IN_FRONT, output)
+    }
+
+    pub fn start_recording(
+        ffmpeg: &Path,
+        encoder: Encoder,
+        spec: &VideoSpec,
+        output: &Path,
+    ) -> FfmpegResult<Self> {
+        Self::start_as(ffmpeg, encoder, spec, IN_FRAGMENTS, output)
+    }
+
+    fn start_as(
+        ffmpeg: &Path,
+        encoder: Encoder,
+        spec: &VideoSpec,
+        layout: &str,
+        output: &Path,
+    ) -> FfmpegResult<Self> {
         let encoder = encoder.for_size(spec.output, || software_encoder(ffmpeg));
         let mut child = command(ffmpeg)
-            .args(encode_args(encoder, spec, output))
+            .args(encode_args(encoder, spec, layout, output))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -871,7 +898,10 @@ fn denoise(track: &AudioTrack<'_>, model: Option<&Path>) -> String {
 }
 
 pub fn noise_filter(model: &Path) -> String {
-    format!("arnndn=m={}", escape_filter_value(&model.to_string_lossy()))
+    format!(
+        "aresample=48000,asetnsamples=n=480:p=1,arnndn=m={}",
+        escape_filter_value(&model.to_string_lossy())
+    )
 }
 
 pub const MIX_FORMAT: &str = "aformat=sample_rates=48000:channel_layouts=stereo";
@@ -971,13 +1001,36 @@ pub fn add_audio(
     noise_model: Option<&Path>,
     duration: Duration,
 ) -> FfmpegResult<()> {
+    replace_with(ffmpeg, video, |output| {
+        mux_args(video, tracks, noise_model, duration, output)
+    })
+}
+
+pub fn index_args(video: &Path, output: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(video.as_os_str().to_owned());
+    for arg in ["-map", "0:v:0", "-c", "copy", "-movflags", INDEX_IN_FRONT] {
+        args.push(arg.into());
+    }
+    args.push(output.as_os_str().to_owned());
+    args
+}
+
+pub fn join_fragments(ffmpeg: &Path, video: &Path) -> FfmpegResult<()> {
+    replace_with(ffmpeg, video, |output| index_args(video, output))
+}
+
+fn replace_with(
+    ffmpeg: &Path,
+    video: &Path,
+    args: impl FnOnce(&Path) -> Vec<OsString>,
+) -> FfmpegResult<()> {
     let output = crate::capture::sidecar_path(video, MUXING_SUFFIX);
-    let result = run_writing(
-        ffmpeg,
-        mux_args(video, tracks, noise_model, duration, &output),
-        &output,
-    )
-    .and_then(|()| fs::rename(&output, video).map_err(FfmpegError::from));
+    let result = run_writing(ffmpeg, args(&output), &output)
+        .and_then(|()| fs::rename(&output, video).map_err(FfmpegError::from));
     if result.is_err() {
         let _ = fs::remove_file(&output);
     }
@@ -1574,6 +1627,63 @@ pub fn ffmpeg_retry(app: AppHandle) -> FfmpegStatus {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub(crate) fn installed() -> Option<Ready> {
+        let path = find_in(
+            &system_dirs(std::env::consts::OS, std::env::var_os("PATH"), |var| {
+                std::env::var_os(var)
+            }),
+            executable_name(),
+        )
+        .into_iter()
+        .next()?;
+        let encoder = choose_encoder(&path)?;
+        Some(Ready { path, encoder })
+    }
+
+    pub(crate) fn tone(wav: &Path, millis: u64, sample_rate: u32) {
+        let samples: Vec<i16> = (0..millis * u64::from(sample_rate) / 1000)
+            .map(|at| {
+                let turn = at as f64 * 300.0 * std::f64::consts::TAU / f64::from(sample_rate);
+                (turn.sin() * 8_000.0) as i16
+            })
+            .collect();
+        let mut writer =
+            crate::audio::WavWriter::new(fs::File::create(wav).unwrap(), 1, sample_rate).unwrap();
+        writer.write(&samples).unwrap();
+        writer.finish().unwrap();
+    }
+
+    pub(crate) fn loudest(ffmpeg: &Path, file: &Path) -> f32 {
+        let output = command(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(file)
+            .args(["-map", "0:a:0", "-f", "f32le", "pipe:1"])
+            .output()
+            .unwrap();
+        loudest_of(&output.stdout)
+    }
+
+    pub(crate) fn loudest_of(f32le: &[u8]) -> f32 {
+        assert!(!f32le.is_empty());
+        f32le
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes).abs())
+            .fold(0.0, |loudest, sample| {
+                if sample.is_nan() {
+                    f32::INFINITY
+                } else {
+                    loudest.max(sample)
+                }
+            })
+    }
+}
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -1889,7 +1999,12 @@ At least one output file must be specified";
             fps: 30,
             bits_per_pixel: 0.2,
         };
-        let joined = join(encode_args(OPENH264, &spec, Path::new("/tmp/clip.mp4")));
+        let joined = join(encode_args(
+            OPENH264,
+            &spec,
+            INDEX_IN_FRONT,
+            Path::new("/tmp/clip.mp4"),
+        ));
         assert!(
             joined.contains("-f rawvideo -pix_fmt rgba -s 3840x2160 -framerate 30 -i pipe:0"),
             "{joined}"
@@ -1918,7 +2033,12 @@ At least one output file must be specified";
             bits_per_pixel: 0.2,
         };
         for encoder in [X264, OPENH264, VIDEOTOOLBOX, NVENC, AMF, MEDIA_FOUNDATION] {
-            let cmd = join(encode_args(encoder, &yuv_spec, Path::new("clip.mp4")));
+            let cmd = join(encode_args(
+                encoder,
+                &yuv_spec,
+                INDEX_IN_FRONT,
+                Path::new("clip.mp4"),
+            ));
             assert!(
                 cmd.contains("-f rawvideo -pix_fmt yuv420p -s 1920x1080 -framerate 60 \
                     -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -i pipe:0"),
@@ -1935,7 +2055,12 @@ At least one output file must be specified";
             input_format: PixelFormat::Nv12,
             ..yuv_spec
         };
-        let qsv = join(encode_args(QSV, &nv12_spec, Path::new("clip.mp4")));
+        let qsv = join(encode_args(
+            QSV,
+            &nv12_spec,
+            INDEX_IN_FRONT,
+            Path::new("clip.mp4"),
+        ));
         assert!(
             qsv.contains(
                 "-f rawvideo -pix_fmt nv12 -s 1920x1080 -framerate 60 \
@@ -1945,7 +2070,12 @@ At least one output file must be specified";
         );
         assert!(!qsv.contains("-vf"), "{qsv}");
 
-        let vaapi = join(encode_args(VAAPI, &nv12_spec, Path::new("clip.mp4")));
+        let vaapi = join(encode_args(
+            VAAPI,
+            &nv12_spec,
+            INDEX_IN_FRONT,
+            Path::new("clip.mp4"),
+        ));
         assert!(
             vaapi.contains("-vaapi_device /dev/dri/renderD128 -f rawvideo -pix_fmt nv12"),
             "{vaapi}"
@@ -1955,7 +2085,7 @@ At least one output file must be specified";
             "{vaapi}"
         );
 
-        let x264 = encode_args(X264, &spec, Path::new("clip.mp4"))
+        let x264 = encode_args(X264, &spec, INDEX_IN_FRONT, Path::new("clip.mp4"))
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect::<Vec<_>>()
@@ -2091,7 +2221,8 @@ At least one output file must be specified";
         let args = denoised(false, "/opt/grab-it/noise-models/bd.rnnn");
         assert_eq!(
             after(&args, "-af"),
-            "arnndn=m=/opt/grab-it/noise-models/bd.rnnn,adelay=delays=120:all=1,apad"
+            "aresample=48000,asetnsamples=n=480:p=1,arnndn=m=/opt/grab-it/noise-models/bd.rnnn,\
+             adelay=delays=120:all=1,apad"
         );
     }
 
@@ -2101,12 +2232,43 @@ At least one output file must be specified";
         let graph = after(&args, "-filter_complex");
         assert_eq!(
             graph,
-            "[1:a]arnndn=m=/opt/grab-it/noise-models/bd.rnnn,adelay=delays=120:all=1,\
+            "[1:a]aresample=48000,asetnsamples=n=480:p=1,\
+             arnndn=m=/opt/grab-it/noise-models/bd.rnnn,adelay=delays=120:all=1,\
              aformat=sample_rates=48000:channel_layouts=stereo[a0];\
              [2:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];\
              [a0][a1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,apad[mix]"
         );
         assert_eq!(graph.matches("arnndn").count(), 1);
+    }
+
+    #[test]
+    fn a_denoised_recording_keeps_its_last_moment_clean() {
+        let Some(ready) = testing::installed() else {
+            return;
+        };
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("noise-models/bd.rnnn");
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("video.mp4");
+        write_probe_video(&ready.path, ready.encoder, &video).unwrap();
+        let wav = dir.path().join("microphone.wav");
+        let output = dir.path().join("mixed.mp4");
+        for sample_rate in [48_000, 44_100] {
+            testing::tone(&wav, 2_302, sample_rate);
+            let microphone = AudioTrack {
+                wav: &wav,
+                offset: 0.0,
+                microphone: true,
+            };
+            for tracks in [vec![microphone], vec![microphone, microphone]] {
+                for _ in 0..10 {
+                    let length = Duration::from_millis(2_500);
+                    let args = mux_args(&video, &tracks, Some(&model), length, &output);
+                    run(&ready.path, args, PROBE_TIMEOUT).unwrap();
+                    let loudest = testing::loudest(&ready.path, &output);
+                    assert!(loudest < 1.0, "{loudest}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2135,7 +2297,7 @@ At least one output file must be specified";
         let graph = after(&args, "-filter_complex");
         assert!(
             graph.starts_with(
-                r"[1:a]arnndn=m=C\\:\\\\Program Files\\\\Grab-it\\\\noise-models\\\\bd.rnnn,adelay="
+                r"[1:a]aresample=48000,asetnsamples=n=480:p=1,arnndn=m=C\\:\\\\Program Files\\\\Grab-it\\\\noise-models\\\\bd.rnnn,adelay="
             ),
             "{graph}"
         );
