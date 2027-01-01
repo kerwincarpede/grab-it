@@ -36,6 +36,10 @@
   margin: 0 28px 14px;
 }
 
+.welcome .hotkey-problems {
+  margin: 0 28px 12px;
+}
+
 .welcome-cols {
   display: grid;
   grid-template-columns: 1fr 1fr;

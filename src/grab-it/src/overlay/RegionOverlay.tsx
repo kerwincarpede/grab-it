@@ -115,6 +115,7 @@ const HINTS: Record<OverlayIntent, string> = {
   scroll: "Drag an area or click a window, then press Enter to start scrolling. Esc cancels.",
   record: "Drag to choose the area to record, or click a window. Esc cancels.",
 };
+const NO_WINDOWS_HINT = "Drag a region, or click for the whole display. Esc cancels.";
 const RECORD_HINTS: Record<RecordingSource, { open: string; held: string }> = {
   region: {
     open: "Drag to choose the area to record, or click a window.",
@@ -983,6 +984,7 @@ function RegionOverlay() {
       !allInOne &&
       info?.intent === "capture" &&
       info.mode === "region" &&
+      info.listsWindows &&
       !event.ctrlKey &&
       !event.metaKey &&
       !event.altKey
@@ -1330,7 +1332,9 @@ function RegionOverlay() {
         ? WINDOW_HINT
         : plainHeld && held
           ? `Arrow keys move the area, and with ${isMacPlatform() ? "⌥" : "Alt"} they resize it. Esc cancels.`
-          : HINTS[intent]);
+          : intent === "capture" && info?.listsWindows === false
+            ? NO_WINDOWS_HINT
+            : HINTS[intent]);
   const hintMode = [hintText, allInOne, source, held !== null, canDrag].join("|");
 
   useLayoutEffect(() => {

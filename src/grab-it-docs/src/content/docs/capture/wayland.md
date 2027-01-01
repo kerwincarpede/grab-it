@@ -13,25 +13,42 @@ Not sure? Run `echo $XDG_SESSION_TYPE` in a terminal. It prints `wayland` or `x1
 
 ## Hotkeys
 
-Grab-it's hotkeys are registered through your desktop's global shortcuts, so the first time your desktop may ask you to confirm them. You can change them there. A hotkey you change in Grab-it's [Settings](/grab-it/reference/settings/) takes effect only after you restart Grab-it and confirm it in your desktop's shortcut settings. If your desktop doesn't support this, the tray menu still starts every capture.
+Grab-it's hotkeys are registered through your desktop's global shortcuts, so the first time your desktop may ask you to confirm them. Your desktop keeps its own list of them from then on. To change a hotkey, change it there:
+
+| Desktop | Where Grab-it's hotkeys are |
+| --- | --- |
+| GNOME | **Settings → Apps → Grab-it → Global Shortcuts** |
+| KDE Plasma | **System Settings → Keyboard → Shortcuts → Grab-it** |
+
+A hotkey you change only in Grab-it's [Settings](/grab-it/reference/settings/) doesn't reach the desktop. When the two differ, or a hotkey has no keys, Welcome and **Settings → Hotkeys** say which ones and where to change them.
+
+- **GNOME** uses `PrintScreen`, `Alt + PrintScreen` and `Shift + PrintScreen` for its own screenshots, so they don't reach Grab-it. Free them in GNOME's **Settings → Keyboard → View and Customise Shortcuts**, then restart Grab-it, or give Grab-it other keys.
+- **KDE Plasma** uses `PrintScreen` and `Shift + PrintScreen` for Spectacle, when that is installed. If you cancel KDE's question about Grab-it's hotkeys, it doesn't ask again: set them in System Settings.
+
+If your desktop doesn't support hotkeys for apps, the tray menu still starts every capture.
 
 ## Captures
 
-Your desktop's own screenshot picker shows instead of Grab-it's overlay:
+On most desktops, the desktop's own screenshot picker shows instead of Grab-it's overlay. KDE Plasma's picker can't pick an area, so there Grab-it takes a picture of the screen and shows its own overlay to pick from:
 
 | Capture | On Wayland |
 | --- | --- |
-| **Region**, **Window**, **Monitor**, **Text** | The desktop's picker asks for the area, window or monitor |
+| **Region**, **Text** | The desktop's picker asks for the area. On KDE Plasma, drag over the area in Grab-it's overlay |
+| **Window** | The desktop's picker asks for the window. On KDE Plasma, drag around it in Grab-it's overlay, because apps can't see where other windows are |
+| **Monitor** | The desktop's picker asks for the monitor |
 | **Screen** | Captures straight away, with no picker. The desktop may ask for your permission the first time |
-| **Capture & record…** | The desktop's picker shows instead, as for Region; there's no toolbar |
+| **Capture & record…** | The same as Region; there's no toolbar |
 | **Pick a colour** | The desktop's own colour picker shows |
 | **Repeat last region** | Not available: the desktop always asks you to pick |
 | **Record** | Not available yet |
 | **Step capture** | Not available: apps can't watch clicks |
 
-If you answered **Deny** when GNOME asked to allow screenshots, **Screen** fails until you turn on **Screenshots** in GNOME's **Settings → Apps → Grab-it**.
+If you answered **Deny** when your desktop asked to allow screenshots, captures fail with a message that the permission is missing. To allow it:
 
-Backing out of the desktop's picker simply cancels; it isn't an error.
+- **GNOME**: turn on **Screenshots** in **Settings → Apps → Grab-it**.
+- **KDE Plasma**: set **Take screenshots** to **Allow** in **System Settings → Security & Privacy → Application Permissions → Grab-it**.
+
+Backing out of the picker simply cancels; it isn't an error.
 
 The finished capture is copied, saved and shown on the Quick Access card as usual. Grab-it keeps its own copy and removes the file the desktop wrote.
 

@@ -336,6 +336,14 @@ pub fn is_open(app: &AppHandle) -> bool {
         .is_some_and(|state| !matches!(*state.lock(), Phase::Idle))
 }
 
+pub fn lists_windows() -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::portal::is_wayland() {
+        return false;
+    }
+    true
+}
+
 pub fn begin(app: &AppHandle, chooser: bool) -> Option<u64> {
     app.state::<OverlayState>().lock().begin(chooser)
 }
@@ -480,7 +488,11 @@ pub fn open(
     }
     let started = Instant::now();
     let listing = std::thread::spawn(move || {
-        let listed = screen::desktop();
+        let listed = if lists_windows() {
+            screen::desktop()
+        } else {
+            screen::Desktop::default()
+        };
         trace(format_args!("windows listed in {:?}", started.elapsed()));
         listed
     });
@@ -488,8 +500,14 @@ pub fn open(
     let pointer = crate::pointer::snapshot().map(Box::new);
     #[cfg(target_os = "windows")]
     let (captured, freeze) = freeze_monitors(app);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     let captured = screen::capture_monitors();
+    #[cfg(target_os = "linux")]
+    let captured = if crate::portal::is_wayland() {
+        crate::portal::capture_monitors(app)
+    } else {
+        screen::capture_monitors()
+    };
     let frames = match captured {
         Ok(frames) => frames,
         Err(err) => {
@@ -982,6 +1000,8 @@ fn create_window(
     place_window(&window, position, size, scale)?;
     #[cfg(target_os = "linux")]
     cover_monitor(&window, size, scale)?;
+    #[cfg(target_os = "linux")]
+    crate::portal::cover_monitor_at(&window, position.to_logical(scale))?;
 
     let app = app.clone();
     let label = label.to_owned();
@@ -1278,6 +1298,7 @@ pub struct OverlayInfo {
     pub monitor_height: u32,
     pub image_width: u32,
     pub windows: Vec<OverlayWindow>,
+    pub lists_windows: bool,
     pub top_inset: f64,
     pub last_region: Option<Rect>,
     pub pointer_here: bool,
@@ -1537,6 +1558,7 @@ pub fn overlay_info(
         monitor_height: monitor.height,
         image_width,
         windows,
+        lists_windows: lists_windows(),
         top_inset: top_inset(&window),
         pointer_here,
         bar_centre,
@@ -3018,6 +3040,7 @@ mod tests {
             monitor_height: 100,
             image_width: 100,
             windows: Vec::new(),
+            lists_windows: true,
             top_inset: 0.0,
             last_region: None,
             pointer_here: true,
@@ -3206,6 +3229,7 @@ mod tests {
             monitor_height: 1080,
             image_width: 1920,
             windows: vec![],
+            lists_windows: true,
             top_inset: 0.0,
             last_region: Some(Rect {
                 x: 1,

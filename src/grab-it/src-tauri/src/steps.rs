@@ -1586,6 +1586,7 @@ mod tests {
         let folder = dir.path();
         let month = folder.join("originals");
         fs::create_dir_all(&month).unwrap();
+        fs::create_dir_all(folder.join("guides")).unwrap();
         let guide_of = |name: &str, capture: &str| {
             let path = folder.join("guides").join(name);
             let steps = vec![GuideStep {

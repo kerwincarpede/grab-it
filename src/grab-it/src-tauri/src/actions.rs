@@ -162,7 +162,7 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     }
 
     #[cfg(target_os = "linux")]
-    if crate::portal::is_wayland() {
+    if crate::portal::is_wayland() && !crate::portal::crops_itself(action) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let mode = action.mode();
@@ -213,7 +213,12 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         .get()
         .preferences
         .region_toolbar;
-    let chooser = action.chooser(region_toolbar);
+    let chooser = overlay::lists_windows() && action.chooser(region_toolbar);
+    let mode = if overlay::lists_windows() {
+        action.mode()
+    } else {
+        CaptureMode::Region
+    };
     let restore_region = chooser && action != Action::Region;
     let choice = action.choice(region_toolbar);
     let job = match action {
@@ -243,7 +248,7 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         let result = match job {
             CaptureJob::Overlay(id) => overlay::open(
                 &app,
-                action.mode(),
+                mode,
                 action.intent(),
                 chooser,
                 restore_region,

@@ -347,8 +347,11 @@ All writes go through `file_clipboard.rs`, so that each plays the sound once.
 
 Apps cannot read the screen or watch the mouse there, so the desktop's portals do the work.
 
-- The Screenshot portal takes the picture. It opens the desktop's own picker for region, window and monitor captures, but not for the whole screen. Capture & record… opens the picker too. The portal's temporary file is deleted once it has been read.
+- The Screenshot portal takes the picture. It opens the desktop's own picker for region, window and monitor captures, but not for the whole screen. Capture & record… opens the picker too, without the toolbar. The portal's temporary file is deleted once it has been read.
 - GNOME must allow whole-screen captures once, and shows its question only to the app in front. A hotkey or the tray has no window, so the request is refused (`Other`). `ask_to_capture` then opens a small window, asks again, closes it and takes the picture anew, because the first one shows that window. It asks once per run. After that, or after **Deny**, the error says where GNOME keeps the permission. Other desktops ask without a window, so there a refusal only gets a message.
+- KDE's picker offers only the full screen, the current screen and the active window. There Region, Window, Text and Capture & record… take the whole screen without a picker (`crops_itself`) and open the overlay on it. `split_monitors` cuts the picture at the monitors' edges; KWin draws it at the densest monitor's scale, so one factor fits all. GTK cannot place a window on Wayland, but it can ask for fullscreen on a monitor, which `cover_monitor_at` does.
+- Apps cannot list windows on Wayland, and xcap would list only those of XWayland. `overlay::lists_windows` is false there, so the overlay offers no window to click and **Tab** does not open the toolbar.
+- **A closed picker is not a failure.** The portal answers 1 for cancelled and 2 for anything else, but GNOME and wlroots desktops also answer 2 when the user backs out. `was_closed` takes 2 as cancelled on them, unless it came within 250 ms, when nobody can have seen a picker. KDE answers 1, so 2 is a failure there.
 - The picker does not report a region, an app, a scale or the pointer. Repeat last region is unavailable, and `meta.json` lacks those fields.
 - Recording, scrolling capture and step capture are refused with a message.
 - Shortcuts go through the GlobalShortcuts portal; see [settings.md](settings.md#hotkeys).

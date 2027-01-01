@@ -41,6 +41,7 @@ function overlayInfo(info: Partial<OverlayInfo> = {}): OverlayInfo {
     monitorHeight: 800,
     imageWidth: 0,
     windows: [],
+    listsWindows: true,
     topInset: null,
     lastRegion: null,
     pointerHere: true,
@@ -357,6 +358,11 @@ describe("RegionOverlay", () => {
     });
 
     const hintPill = () => screen.getByRole("status").closest(".overlay-hint") as HTMLElement;
+
+    it("promises no windows to click where they cannot be listed", async () => {
+      await openOverlay({ listsWindows: false });
+      expect(screen.getByRole("status")).toHaveTextContent("Drag a region, or click for the whole display. Esc cancels.");
+    });
 
     it("says what a drag and each click do, then fades for good after 2 s", async () => {
       const { overlay } = await openOverlay();
@@ -2920,6 +2926,12 @@ describe("scrolling capture", () => {
             /Ctrl\+Shift\+2 from anywhere/,
           ),
         );
+      });
+
+      it("stays without the toolbar where windows cannot be listed", async () => {
+        await openOverlay({ listsWindows: false });
+        press("Tab");
+        expect(screen.queryByRole("toolbar", { name: "Capture & record" })).not.toBeInTheDocument();
       });
 
       it("leaves a Window capture as it is", async () => {
