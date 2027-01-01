@@ -255,6 +255,10 @@ where
     let Some((name, rest)) = args.split_first() else {
         return Ok(None);
     };
+    let asks_for_help = rest.iter().any(|arg| arg == "--help" || arg == "-h");
+    if asks_for_help && COMMANDS.contains(&name.as_str()) {
+        return Ok(Some(Command::Help));
+    }
     let command = match name.as_str() {
         "help" | "--help" | "-h" => Command::Help,
         "displays" | "windows" => {
@@ -283,6 +287,10 @@ where
     };
     Ok(Some(command))
 }
+
+const COMMANDS: [&str; 7] = [
+    "displays", "windows", "shot", "record", "stop", "gif", "frames",
+];
 
 const VALUE_OPTIONS: [&str; 12] = [
     "--display",
@@ -579,6 +587,25 @@ fn parse_delay(text: &str) -> Result<u64, String> {
     Ok(ms)
 }
 
+pub fn arguments(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<Vec<String>, String> {
+    args.into_iter()
+        .map(|arg| {
+            arg.into_string().map_err(|arg| {
+                format!(
+                    "`{}` is not valid text; rename the file, then try again",
+                    arg.to_string_lossy()
+                )
+            })
+        })
+        .collect()
+}
+
+fn complain(out: &mut impl Write, message: &str) {
+    let _ = writeln!(out, "grab-it: {message}");
+}
+
 pub fn run_command<I, S>(args: I) -> Option<i32>
 where
     I: IntoIterator<Item = S>,
@@ -603,13 +630,13 @@ where
                     0
                 }
                 Err(message) => {
-                    eprintln!("grab-it: {message}");
+                    complain(&mut std::io::stderr(), &message);
                     1
                 }
             }
         }
         Err(message) => {
-            eprintln!("grab-it: {message}");
+            complain(&mut std::io::stderr(), &message);
             2
         }
         Ok(None) => unreachable!("handled above"),
@@ -681,7 +708,7 @@ pub fn report(message: &str) {
     let before = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
         .map(|name| (name, unsafe { GetStdHandle(name) }.unwrap_or_default()));
     let attached = attach_console();
-    eprintln!("grab-it: {message}");
+    complain(&mut std::io::stderr(), message);
     if attached {
         unsafe {
             let _ = FreeConsole();
@@ -694,7 +721,7 @@ pub fn report(message: &str) {
 
 #[cfg(not(windows))]
 pub fn report(message: &str) {
-    eprintln!("grab-it: {message}");
+    complain(&mut std::io::stderr(), message);
 }
 
 #[cfg(windows)]
@@ -966,6 +993,36 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_argument_that_is_not_text_is_told_and_does_not_panic() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        let odd = OsString::from_vec(b"caf\xe9.mp4".to_vec());
+        let err = arguments(["grab-it".into(), "gif".into(), odd]).unwrap_err();
+        assert!(
+            err.contains("caf") && err.contains("not valid text"),
+            "{err}"
+        );
+        assert_eq!(
+            arguments(["grab-it".into(), "caf\u{e9}.mp4".into()]).unwrap(),
+            ["grab-it", "caf\u{e9}.mp4"]
+        );
+    }
+
+    #[test]
+    fn a_message_to_a_closed_pipe_does_not_panic() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        complain(&mut Closed, "no");
+    }
+
     #[test]
     fn the_app_starts_without_a_subcommand() {
         assert_eq!(command(&[]), Ok(None));
@@ -986,6 +1043,10 @@ mod tests {
         );
         assert_eq!(command(&["help"]), Ok(Some(Command::Help)));
         assert_eq!(command(&["--help"]), Ok(Some(Command::Help)));
+        for name in COMMANDS {
+            assert_eq!(command(&[name, "--help"]), Ok(Some(Command::Help)));
+            assert_eq!(command(&[name, "-h"]), Ok(Some(Command::Help)));
+        }
         assert!(
             command(&["windows", "--all"])
                 .unwrap_err()

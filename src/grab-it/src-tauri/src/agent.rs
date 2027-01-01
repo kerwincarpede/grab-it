@@ -583,9 +583,23 @@ pub fn gif_args(request: &GifRequest, output: &Path) -> Vec<OsString> {
     args
 }
 
+fn starts_inside(start_ms: Option<u64>, duration_ms: Option<u64>) -> Result<(), String> {
+    match (start_ms, duration_ms) {
+        (Some(start), Some(duration)) if duration > 0 && start >= duration => Err(format!(
+            "--start is past the end of the video, which runs {} seconds",
+            seconds(duration)
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn make_gif(app: &AppHandle, request: &GifRequest) -> Result<Made, String> {
     let ffmpeg = ffmpeg_for_video(app)?;
     existing_video(&request.video)?;
+    if request.start_ms.is_some() {
+        let duration = crate::ffmpeg::probe_file(&ffmpeg, &request.video).duration_ms;
+        starts_inside(request.start_ms, duration)?;
+    }
     let output = record::reserve_recording(
         &SaveDestination::current(app),
         &Local::now(),
@@ -1243,6 +1257,16 @@ mod tests {
                 message: "a.mp4 is in the Library, tagged agent.".into(),
             }
         );
+    }
+
+    #[test]
+    fn a_gif_cannot_start_past_the_end_of_the_video() {
+        let err = starts_inside(Some(5000), Some(4200)).unwrap_err();
+        assert!(err.contains("runs 4.200 seconds"), "{err}");
+        assert!(starts_inside(Some(4200), Some(4200)).is_err());
+        assert!(starts_inside(Some(4100), Some(4200)).is_ok());
+        assert!(starts_inside(Some(5000), None).is_ok());
+        assert!(starts_inside(None, Some(4200)).is_ok());
     }
 
     #[test]
