@@ -53,7 +53,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### OpenAI-compatible endpoints
 
-- The request is `POST <endpoint>/chat/completions`, with the key as a bearer token when there is one.
+- The request is `POST <endpoint>/chat/completions`, with the key as a bearer token when there is one. An endpoint on this computer is reached past any proxy set in the environment, which could not reach it and would be given the key and the pictures.
 - Certificates are checked against the operating system's store (`net::tls_config`), so that proxies that inspect TLS work. Use it for any new HTTPS client.
 - Servers support different fields. When a 4xx reply names `response_format`, `max_tokens` or `temperature`, that field is dropped and the request sent again. The prompt therefore describes the JSON as well as the schema does.
 - `ENDPOINT_PRESETS` fills in the URL and is recognised by the URL alone; nothing else is saved. Anthropic's has `listsModels: false`, because its model list does not accept a bearer token.
