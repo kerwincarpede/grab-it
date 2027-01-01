@@ -1399,7 +1399,46 @@ pub struct Probe {
     pub duration_ms: Option<u64>,
     pub size: Option<(u32, u32)>,
     pub audio: bool,
+    pub untagged_hd: bool,
 }
+
+fn is_on_its_side(said: &str) -> bool {
+    said.lines()
+        .skip_while(|line| !(line.contains("Stream #") && line.contains("Video:")))
+        .skip(1)
+        .take_while(|line| !line.contains("Stream #"))
+        .find_map(|line| {
+            line.split_once("rotation of ")?
+                .1
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .is_some_and(|degrees: f64| (degrees.abs() - 90.0).abs() < 45.0)
+}
+
+fn has_colour_matrix(stream: &str) -> bool {
+    let Some((_, format)) = stream.split_once(" yuv") else {
+        return true;
+    };
+    let details = format
+        .trim_start_matches(|letter: char| letter.is_ascii_alphanumeric())
+        .strip_prefix('(')
+        .and_then(|details| details.split(')').next())
+        .unwrap_or_default();
+    details.split(", ").any(|detail| {
+        let matrix = detail.split('/').next().unwrap_or_default();
+        [
+            "bt", "smpte", "fcc", "ycgco", "ictcp", "chroma", "ipt", "gbr",
+        ]
+        .iter()
+        .any(|known| matrix.starts_with(known))
+    })
+}
+
+const HD_WIDTH: u32 = 1280;
+const SD_HEIGHT: u32 = 576;
 
 pub fn parse_probe(said: &str) -> Probe {
     let duration_ms = said.lines().find_map(|line| {
@@ -1422,14 +1461,27 @@ pub fn parse_probe(said: &str) -> Probe {
                 let height: u32 = height.parse().ok()?;
                 (width > 0 && height > 0).then_some((width, height))
             })
+        })
+        .map(|(width, height)| {
+            if is_on_its_side(said) {
+                (height, width)
+            } else {
+                (width, height)
+            }
         });
     let audio = said
         .lines()
         .any(|line| line.contains("Stream #") && line.contains("Audio:"));
+    let untagged_hd = size.is_some_and(|(width, height)| width >= HD_WIDTH || height > SD_HEIGHT)
+        && said
+            .lines()
+            .find(|line| line.contains("Stream #") && line.contains("Video:"))
+            .is_some_and(|line| !has_colour_matrix(line));
     Probe {
         duration_ms,
         size,
         audio,
+        untagged_hd,
     }
 }
 
@@ -1823,6 +1875,7 @@ At least one output file must be specified";
                 duration_ms: Some(62_500),
                 size: Some((1920, 1080)),
                 audio: true,
+                untagged_hd: false,
             }
         );
     }
@@ -1838,9 +1891,68 @@ At least one output file must be specified";
                 duration_ms: None,
                 size: Some((640, 360)),
                 audio: false,
+                untagged_hd: false,
             }
         );
         assert_eq!(parse_probe(""), Probe::default());
+    }
+
+    #[test]
+    fn a_probe_gives_the_size_an_upright_video_is_shown_at() {
+        let said = |turn: &str| {
+            format!(
+                "  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 1920x1080, 30 fps
+    Metadata:
+      encoder         : HEVC
+    Side data:
+      {turn}
+  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp"
+            )
+        };
+        for (turn, size) in [
+            ("displaymatrix: rotation of -90.00 degrees", (1080, 1920)),
+            ("Display Matrix: rotation of 90.00 degrees", (1080, 1920)),
+            ("displaymatrix: rotation of 180.00 degrees", (1920, 1080)),
+            ("displaymatrix: rotation of -0.00 degrees", (1920, 1080)),
+            ("displaymatrix: rotation of nan degrees", (1920, 1080)),
+        ] {
+            assert_eq!(parse_probe(&said(turn)).size, Some(size), "{turn}");
+        }
+    }
+
+    #[test]
+    fn a_probe_tells_an_hd_video_without_a_colour_matrix() {
+        for (format, size, untagged) in [
+            ("yuv420p(progressive)", "1920x1080", true),
+            ("yuv420p", "1920x1080", true),
+            ("yuv420p, 1000k (x)", "1920x1080", true),
+            ("yuv420p(tv, progressive)", "1280x720", true),
+            (
+                "yuv420p(tv, unknown/bt709/bt709, progressive)",
+                "720x1280",
+                true,
+            ),
+            ("yuv420p(tv, bt709, progressive)", "1920x1080", false),
+            (
+                "yuv420p(tv, bt709/unknown/unknown, progressive)",
+                "1920x1080",
+                false,
+            ),
+            ("yuvj420p(pc, bt470bg/unknown/unknown)", "1920x1080", false),
+            (
+                "yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67)",
+                "1920x1080",
+                false,
+            ),
+            ("yuv420p(progressive)", "640x480", false),
+            ("bgra", "1920x1080", false),
+        ] {
+            let said = format!(
+                "  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), {format}, \
+                 {size} [SAR 1:1 DAR 16:9], 1650 kb/s, 30 fps"
+            );
+            assert_eq!(parse_probe(&said).untagged_hd, untagged, "{format} {size}");
+        }
     }
 
     #[test]

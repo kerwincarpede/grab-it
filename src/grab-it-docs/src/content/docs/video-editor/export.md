@@ -37,7 +37,7 @@ When it's done, the status bar says **Exported** and the file name, and the Quic
 - The [zooms](/grab-it/video-editor/zooms/), eased exactly as in the preview.
 - The recording's sound, trimmed to match, with background noise removed from the microphone when [Remove background noise](#remove-background-noise) is on. Joined clips each bring their own sound, at the volume you gave it, and a recording without any is silent for its clip. If nothing in the video has sound, or it is all muted, the MP4 has no sound track.
 
-It keeps the frame rate of the recording you opened, and uses the **Quality** in **Settings → Recording**.
+It keeps the frame rate of the recording you opened, or an even one, usually 30 or 60, when a video from another app has an uneven rate. It uses the **Quality** in **Settings → Recording**.
 
 ## Remove background noise
 

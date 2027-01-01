@@ -202,7 +202,7 @@ export function cuesFromTranscript(
     const segmentStart = Math.max(0, segment.startMs);
     const segmentEnd = Math.min(segment.endMs, lengthMs);
     if (!(segmentEnd > segmentStart)) continue;
-    const words: Piece[] = timedWords(segment, segmentStart, segmentEnd).flatMap(piecesOf);
+    const words: Piece[] = wholeLetters(timedWords(segment, segmentStart, segmentEnd).flatMap(piecesOf));
     const made: Cue[] = [];
     let group: Piece[] = [];
     const flush = () => {
@@ -242,7 +242,7 @@ const WIDE_PUNCTUATION = /[\u3001-\u3004\u3008-\u3020\u3030\u30FB\uFF01-\uFF0F\u
 
 function piecesOf(word: TranscriptWord): Piece[] {
   const text = word.text.trim();
-  const chars = Array.from(text);
+  const chars = graphemes(text);
   if (!UNSPACED.test(text) && chars.length <= MAX_LINE_CHARS) return [{ ...word, text, glued: false }];
   const step = (word.endMs - word.startMs) / Math.max(1, chars.length);
   return chars.map((char, index) => ({
@@ -253,14 +253,30 @@ function piecesOf(word: TranscriptWord): Piece[] {
   }));
 }
 
+function wholeLetters(pieces: Piece[]): Piece[] {
+  const whole: Piece[] = [];
+  for (const piece of pieces) {
+    const last = whole[whole.length - 1];
+    const belongs = last && runsOn(last.text, piece.text) && graphemes(last.text + piece.text).length === graphemes(last.text).length;
+    if (belongs) whole[whole.length - 1] = { ...last, text: last.text + piece.text, endMs: piece.endMs };
+    else whole.push(piece);
+  }
+  return whole;
+}
+
 const joinPieces = (pieces: Piece[]) =>
   pieces
     .filter((piece) => piece.text)
     .reduce((text, piece) => (text === "" ? piece.text : piece.glued || runsOn(text, piece.text) ? text + piece.text : `${text} ${piece.text}`), "");
 
+const PLAIN_PUNCTUATION = /[,.!?:;]/;
+const WIDE_SCRIPT = /[\u3000-\u30FF\u3400-\u9FFF\uF900-\uFAFF\u{20000}-\u{2FFFF}]/u;
+
 const runsOn = (text: string, next: string) => {
-  const before = Array.from(text).pop() ?? "";
+  const [beforeLast = "", before = ""] = ["", ...Array.from(text)].slice(-2);
   const after = Array.from(next)[0] ?? "";
+  if (WIDE_SCRIPT.test(before) && PLAIN_PUNCTUATION.test(after)) return true;
+  if (WIDE_SCRIPT.test(beforeLast) && PLAIN_PUNCTUATION.test(before) && WIDE_SCRIPT.test(after)) return true;
   return (UNSPACED.test(before) && UNSPACED.test(after)) || WIDE_PUNCTUATION.test(before) || WIDE_PUNCTUATION.test(after);
 };
 
@@ -620,7 +636,15 @@ export const cueLabel = (cue: Cue) => (cue.text.trim() ? cue.text.trim() : "Empt
 
 export async function cuePng(text: string, style: CaptionStyle, width: number, height: number): Promise<{ box: CueBox; png: Uint8Array } | null> {
   const canvas = document.createElement("canvas");
-  const box = paintCue(text, style, width, height, canvas);
+  canvas.style.position = "fixed";
+  canvas.style.visibility = "hidden";
+  document.body.append(canvas);
+  let box: CueBox | null;
+  try {
+    box = paintCue(text, style, width, height, canvas);
+  } finally {
+    canvas.remove();
+  }
   if (!box) return null;
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error("could not draw a caption");

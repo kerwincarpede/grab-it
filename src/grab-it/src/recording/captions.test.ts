@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   cueBox,
   fitCueLines,
-  graphemes,
   cueShowings,
   shownText,
   withSpoken,
   cuesFromTranscript,
   DEFAULT_CAPTION_STYLE,
+  graphemes,
   MAX_CUE_MS,
   MAX_LINE_CHARS,
   moveCueWithin,
@@ -120,10 +120,26 @@ describe("cues from a transcript", () => {
     [["你", "好", "，", "Kim", "！"], "你好，Kim！"],
     [["𠮷", "野", "家"], "𠮷野家"],
     [["Hello,", "world!"], "Hello, world!"],
-  ])("puts no space around full-width punctuation in %j", (texts, text) => {
+    [["你", "好", ",", "世", "界", "!"], "你好,世界!"],
+    [["你", "好,", "世", "界"], "你好,世界"],
+    [["我", "用", "Rust,", "你", "呢", "?"], "我用 Rust, 你呢?"],
+    [["你", "好", ",", "Kim"], "你好, Kim"],
+  ])("puts no space around full-width punctuation or plain punctuation in Chinese in %j", (texts, text) => {
     const words = texts.map((each, index) => ({ text: each, startMs: index * 500, endMs: (index + 1) * 500 }));
     const transcript = { version: 1, model: "whisper-base", language: null, segments: [{ startMs: 0, endMs: texts.length * 500, text, words }] };
     expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids()).map((cue) => cue.text)).toEqual([text]);
+  });
+
+  it("never starts a caption with a vowel or tone mark that belongs to the letter before", () => {
+    const text = "ที่นี่มีน้ำดื่มให้ผู้เข้าร่วมทุกคน".repeat(8);
+    const marks = Array.from(text);
+    for (const words of [[text], marks]) {
+      const timed = words.map((each, index) => ({ text: each, startMs: (index * 20_000) / words.length, endMs: ((index + 1) * 20_000) / words.length }));
+      const transcript = { version: 1, model: "whisper-base", language: "th", segments: [{ startMs: 0, endMs: 20_000, text, words: timed }] };
+      const cues = cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids());
+      expect(cues.length).toBeGreaterThan(3);
+      expect(cues.flatMap((cue) => graphemes(cue.text))).toEqual(graphemes(text));
+    }
   });
 
   it("keeps cues inside their segment and the recording, and makes none past its end", () => {
