@@ -89,7 +89,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - X11 windows on other workspaces are normally unmapped, so a window that is not viewable is left out. GNOME, Cinnamon and KDE can keep them mapped, so there the window's desktop is compared too. It is not compared under other window managers: tiling ones show a different desktop on each monitor.
 - X11 positions are always in pixels. xcap divides a monitor's, but not a window's, by the display scale, so `monitor_rect` reads the monitor from RandR when the scale is not 1.
 - `MIN_VISIBLE` (16 points) ignores windows that show less than that. AeroSpace parks hidden windows with one corner on the screen.
-- **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by either kind of position. Captured images are in pixels, so an image is larger than its monitor's size in points.
+- **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by position: in points first on macOS, because the pixels of a 2x display can equal the points of the one beside it. Captured images are in pixels, so an image is larger than its monitor's size in points.
 - In an `e2e` build, `GRAB_IT_E2E_CAPTURE` names a PNG that stands in for every monitor and window. Windows then skips the frozen screens, which would show the real desktop.
 
 ## Files on disk

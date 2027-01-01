@@ -871,15 +871,33 @@ fn placement_monitor<'a>(
         .iter()
         .find(|m| m.name().is_some_and(|name| *name == monitor.name));
     let by_position = || {
-        placements.iter().find(|m| {
-            let pos = m.position();
-            let scale = m.scale_factor();
-            (pos.x == monitor.x && pos.y == monitor.y)
-                || ((f64::from(pos.x) / scale).round() as i32 == monitor.x
-                    && (f64::from(pos.y) / scale).round() as i32 == monitor.y)
-        })
+        let spots: Vec<_> = placements
+            .iter()
+            .map(|m| (*m.position(), m.scale_factor()))
+            .collect();
+        spot_at((monitor.x, monitor.y), &spots, cfg!(target_os = "macos"))
+            .map(|found| &placements[found])
     };
     by_name.or_else(by_position)
+}
+
+fn spot_at(
+    (x, y): (i32, i32),
+    spots: &[(PhysicalPosition<i32>, f64)],
+    in_points: bool,
+) -> Option<usize> {
+    let pixels = || spots.iter().position(|(at, _)| (at.x, at.y) == (x, y));
+    let points = || {
+        spots.iter().position(|(at, scale)| {
+            let point = |pixel: i32| (f64::from(pixel) / scale).round() as i32;
+            (point(at.x), point(at.y)) == (x, y)
+        })
+    };
+    if in_points {
+        points().or_else(pixels)
+    } else {
+        pixels().or_else(points)
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2479,6 +2497,20 @@ mod tests {
                 height,
             },
         }
+    }
+
+    #[test]
+    fn each_of_three_displays_in_a_row_gets_its_own_overlay() {
+        let spot = |x, scale| (PhysicalPosition::new(x, 0), scale);
+        let on_a_mac = [spot(0, 1.0), spot(3840, 2.0), spot(3840, 1.0)];
+        for (display, x) in [0, 1920, 3840].into_iter().enumerate() {
+            assert_eq!(spot_at((x, 0), &on_a_mac, true), Some(display));
+        }
+        let on_windows = [spot(0, 1.0), spot(3840, 2.0), spot(1920, 1.0)];
+        for (display, x) in [0, 3840, 1920].into_iter().enumerate() {
+            assert_eq!(spot_at((x, 0), &on_windows, false), Some(display));
+        }
+        assert_eq!(spot_at((500, 0), &on_a_mac, true), None);
     }
 
     #[test]
