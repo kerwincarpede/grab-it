@@ -106,6 +106,8 @@ fn is_2d_format(format: &BarcodeFormat) -> bool {
 const BAND_OFFSETS: [i32; 11] = [-20, -16, -12, -8, -4, 0, 4, 8, 12, 16, 20];
 const BAND_THICKNESS: u32 = 3;
 const MIN_CONTIGUOUS_BANDS: usize = 3;
+const NARROW_SAMPLE: usize = 8;
+const QUIET_MODULES: usize = 10;
 
 fn validate_1d_result(luma: &[u8], width: u32, height: u32, result: &RXingResult) -> bool {
     let text = result.getText();
@@ -132,58 +134,55 @@ fn validate_1d_result(luma: &[u8], width: u32, height: u32, result: &RXingResult
     let dx = max_x - min_x;
     let dy = max_y - min_y;
     let horizontal = dx >= dy;
-
-    let mut run = 0usize;
-    let mut best_run = 0usize;
-
-    if horizontal {
-        let span = dx.max(0.0) as u32;
-        let pad = (span / 4).max(32);
-        let x0 = (min_x.floor().max(0.0) as u32).saturating_sub(pad);
-        let x1 = ((max_x.ceil().max(0.0) as u32).saturating_add(pad)).min(width);
-        let band_w = x1.saturating_sub(x0);
-        if band_w == 0 {
-            return false;
-        }
-        let center_y = ((min_y + max_y) * 0.5).round() as i32;
-        for offset in BAND_OFFSETS {
-            let y = center_y + offset;
-            if y < 1 || y + 1 >= height as i32 {
-                run = 0;
-                continue;
-            }
-            let band = extract_horizontal_band(luma, width, x0, x1, (y - 1) as u32);
-            if decode_band_matches(band, band_w, BAND_THICKNESS, format, text) {
-                run += 1;
-                best_run = best_run.max(run);
-                if best_run >= MIN_CONTIGUOUS_BANDS {
-                    return true;
-                }
-            } else {
-                run = 0;
-            }
-        }
+    let seed = points[0];
+    let (low, high, length) = if horizontal {
+        (min_x, max_x, width)
     } else {
-        let span = dy.max(0.0) as u32;
-        let pad = (span / 4).max(32);
-        let y0 = (min_y.floor().max(0.0) as u32).saturating_sub(pad);
-        let y1 = ((max_y.ceil().max(0.0) as u32).saturating_add(pad)).min(height);
-        let band_len = y1.saturating_sub(y0);
-        if band_len == 0 {
-            return false;
+        (min_y, max_y, height)
+    };
+    let (across, sides) = if horizontal {
+        ((min_y + max_y) * 0.5, height)
+    } else {
+        ((min_x + max_x) * 0.5, width)
+    };
+    let centre = across.round() as i32;
+    let pad = (((high - low).max(0.0) as u32) / 4).max(32);
+    let found = (
+        (low.floor().max(0.0) as u32).saturating_sub(pad),
+        (high.ceil().max(0.0) as u32)
+            .saturating_add(pad)
+            .min(length),
+    );
+    let line = |at: u32, (from, to): (u32, u32)| {
+        if horizontal {
+            extract_horizontal_band(luma, width, from, to, at)
+        } else {
+            extract_vertical_band_transposed(luma, width, from, to, at)
         }
-        let center_x = ((min_x + max_x) * 0.5).round() as i32;
+    };
+    let whole = (centre >= 1 && centre + 1 < sides as i32)
+        .then(|| line(centre as u32 - 1, (0, length)))
+        .and_then(|lines| {
+            let middle = &lines[length as usize..2 * length as usize];
+            let seed = if horizontal { seed.x } else { seed.y };
+            bar_extent(middle, seed.max(0.0) as usize)
+        });
+
+    for (from, to) in [whole, Some(found)].into_iter().flatten() {
+        if from >= to {
+            continue;
+        }
+        let mut run = 0usize;
         for offset in BAND_OFFSETS {
-            let x = center_x + offset;
-            if x < 1 || x + 1 >= width as i32 {
+            let at = centre + offset;
+            if at < 1 || at + 1 >= sides as i32 {
                 run = 0;
                 continue;
             }
-            let band = extract_vertical_band_transposed(luma, width, y0, y1, (x - 1) as u32);
-            if decode_band_matches(band, band_len, BAND_THICKNESS, format, text) {
+            let band = line((at - 1) as u32, (from, to));
+            if decode_band_matches(band, to - from, BAND_THICKNESS, format, text) {
                 run += 1;
-                best_run = best_run.max(run);
-                if best_run >= MIN_CONTIGUOUS_BANDS {
+                if run >= MIN_CONTIGUOUS_BANDS {
                     return true;
                 }
             } else {
@@ -193,6 +192,31 @@ fn validate_1d_result(luma: &[u8], width: u32, height: u32, result: &RXingResult
     }
 
     false
+}
+
+fn bar_extent(line: &[u8], seed: usize) -> Option<(u32, u32)> {
+    let (dark, light) = (*line.iter().min()?, *line.iter().max()?);
+    let middle = u8::midpoint(dark, light);
+    let runs: Vec<(usize, usize)> = line
+        .chunk_by(|a, b| (*a > middle) == (*b > middle))
+        .scan(0, |start, run| {
+            let from = *start;
+            *start += run.len();
+            Some((from, *start))
+        })
+        .collect();
+    let inside = runs.iter().position(|&(_, to)| seed < to)?;
+    let near = &runs[inside.saturating_sub(NARROW_SAMPLE)..runs.len().min(inside + NARROW_SAMPLE)];
+    let mut widths: Vec<usize> = near.iter().map(|(from, to)| to - from).collect();
+    widths.sort_unstable();
+    let quiet = widths[widths.len() / 4] * QUIET_MODULES;
+    let is_quiet = |&&(from, to): &&(usize, usize)| to - from >= quiet;
+    let before = runs[..inside].iter().rev().find(is_quiet);
+    let after = runs[inside..].iter().find(is_quiet);
+    Some((
+        before.map_or(0, |&(from, to)| from.max(to - quiet)) as u32,
+        after.map_or(line.len(), |&(from, to)| to.min(from + quiet)) as u32,
+    ))
 }
 
 fn extract_horizontal_band(luma: &[u8], width: u32, x0: u32, x1: u32, y_start: u32) -> Vec<u8> {
@@ -651,6 +675,45 @@ pub(crate) mod tests {
         assert_eq!(
             decode_with_rxing(&dm),
             vec![Code::new("Data Matrix", "dm-payload")]
+        );
+    }
+
+    #[test]
+    fn rxing_reads_code_39_however_long_large_or_turned() {
+        for (value, scale) in [
+            ("A1", 3),
+            ("GRAB-0043", 1),
+            ("GRAB-0043", 5),
+            ("LONG SERIAL 12345678", 2),
+        ] {
+            let draw = |value| {
+                let code = draw(value, BarcodeFormat::CODE_39, 1, 40 * scale);
+                let size = (code.width() * scale, code.height());
+                imageops::resize(&code, size.0, size.1, imageops::FilterType::Nearest)
+            };
+            let (left, right) = (draw("LEFT"), draw(value));
+            let mut page = canvas(left.width() + right.width() + 180, left.height() + 80);
+            imageops::overlay(&mut page, &left, 50, 40);
+            imageops::overlay(&mut page, &right, 110 + i64::from(left.width()), 40);
+            let turned = imageops::rotate180(&page);
+            let upright = [Code::new("Code 39", "LEFT"), Code::new("Code 39", value)];
+            let mut reversed = upright.clone();
+            reversed.reverse();
+            assert_eq!(decode_with_rxing(&page), upright, "{value} x{scale}");
+            assert_eq!(decode_with_rxing(&imageops::rotate90(&page)), upright);
+            assert_eq!(decode_with_rxing(&turned), reversed, "{value} x{scale}");
+        }
+    }
+
+    #[test]
+    fn rxing_reads_a_gs1_databar() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("code-databar.png");
+        assert_eq!(
+            decode_with_rxing(&image::open(fixture).unwrap().into_rgba8()),
+            [Code::new("GS1 DataBar", "20012345678909")]
         );
     }
 
