@@ -5,7 +5,7 @@ type Level = (x: number, y: number) => number;
 
 const TONE_STEP = 5;
 const MID_TONE = 128;
-const DEPTH = { blocks: 0.4, clouds: 0.25 };
+export const DEPTH = { blocks: 0.4, clouds: 0.25 };
 
 function middleOf(counts: Float64Array, total: number): number {
   let seen = 0;
@@ -13,7 +13,7 @@ function middleOf(counts: Float64Array, total: number): number {
   return Math.round(middle / TONE_STEP) * TONE_STEP;
 }
 
-function toneOf({ data }: ImageData): number[] | null {
+export function toneOf({ data }: ImageData): number[] | null {
   const counts = [0, 1, 2].map(() => new Float64Array(256));
   let total = 0;
   for (let i = 0; i < data.length; i += 4) {
@@ -24,7 +24,7 @@ function toneOf({ data }: ImageData): number[] | null {
   return total > 0 ? counts.map((channel) => middleOf(channel, total)) : null;
 }
 
-function scattered(left: number, top: number): Level {
+export function scattered(left: number, top: number): Level {
   const seed = Math.imul(left + 1, 73856093) ^ Math.imul(top + 1, 19349663);
   return (x, y) => {
     let hash = seed ^ Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263);
@@ -52,20 +52,24 @@ function clouds(level: Level, size: number): Level {
   };
 }
 
+export function shade({ data, width }: ImageData, tone: number[], level: Level, most: number): void {
+  const towards = (tone[0] + tone[1] + tone[2]) / 3 < MID_TONE ? 255 : 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const pixel = i / 4;
+    const depth = level(pixel % width, Math.floor(pixel / width)) * most;
+    for (let channel = 0; channel < 3; channel += 1) data[i + channel] = between(tone[channel], towards, depth);
+    data[i + 3] = 255;
+  }
+}
+
+export const cellSize = (strength: number) => Math.max(1, Math.round(strength));
+
 function covering(pattern: (level: Level, size: number) => Level, most: number): Filter {
   return function (image) {
     const tone = toneOf(image);
     if (!tone) return;
-    const { data, width } = image;
-    const { x: left, y: top } = (this as Konva.Image).crop();
-    const levelAt = pattern(scattered(left, top), Math.max(1, Math.round(this.pixelSize())));
-    const towards = (tone[0] + tone[1] + tone[2]) / 3 < MID_TONE ? 255 : 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const pixel = i / 4;
-      const depth = levelAt(pixel % width, Math.floor(pixel / width)) * most;
-      for (let channel = 0; channel < 3; channel += 1) data[i + channel] = between(tone[channel], towards, depth);
-      data[i + 3] = 255;
-    }
+    const { x, y } = (this as Konva.Image).crop();
+    shade(image, tone, pattern(scattered(x, y), cellSize(this.pixelSize())), most);
   };
 }
 

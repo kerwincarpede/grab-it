@@ -76,10 +76,13 @@ function roughBlur(shape: BlurShape, image: CaptureImage) {
       ctx.fillRect(box.x - at.x, box.y - at.y, box.width, box.height);
       return;
     }
-    const cells = roughCells(image, box, shape.pixelSize);
+    const smooth = blurMode(shape) === "blur";
+    const { cells, source, tone } = roughCells(image, box, shape.pixelSize, smooth);
     ctx.save();
-    ctx.setAttr("imageSmoothingEnabled", blurMode(shape) === "blur");
-    ctx.drawImage(cells, 0, 0, cells.width, cells.height, box.x - at.x, box.y - at.y, box.width, box.height);
+    ctx.setAttr("fillStyle", tone);
+    ctx.fillRect(box.x - at.x, box.y - at.y, box.width, box.height);
+    ctx.setAttr("imageSmoothingEnabled", smooth);
+    ctx.drawImage(cells, source.x, source.y, source.width, source.height, box.x - at.x, box.y - at.y, box.width, box.height);
     ctx.restore();
   };
 }
