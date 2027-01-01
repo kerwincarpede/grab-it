@@ -110,6 +110,7 @@ interface Backend {
   aiProvider?: "claudeCode" | "codex" | null;
   disk?: { free: number; total: number } | null;
   storageFails?: boolean;
+  unproven?: number;
   due?: Partial<Record<"image" | "gif" | "video", { count: number; bytes: number }>>;
   removal?: Removal;
   pageSize?: number;
@@ -215,6 +216,7 @@ function mockBackend(shots: Shot[]): Backend {
         video: usage("video"),
         disk: backend.disk ?? null,
         failed: backend.failed ?? 0,
+        unproven: backend.unproven ?? 0,
         ...(due ? { due } : {}),
       } as LibraryStorage;
     },
@@ -1126,6 +1128,12 @@ describe("LibraryWindow cleanup", () => {
     await within(dialog).findByText(/older than your Keep settings\.$/);
     return dialog;
   }
+
+  it("says in Clean up how many files stay because Grab-it may not have made them", async () => {
+    dueBackend().unproven = 1;
+    render(<LibraryWindow />);
+    expect(await openCleanUp()).toHaveTextContent("1 more item stays, because Grab-it can't tell whether it made it.");
+  });
 
   it("shows what Clean up frees in the popover's footer, and stripes what is due", async () => {
     dueBackend();

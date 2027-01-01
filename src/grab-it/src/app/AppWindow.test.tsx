@@ -212,6 +212,7 @@ describe("AppWindow", () => {
         video: usage,
         disk: null,
         due: { image: usage, gif: usage, video: { count: 72, bytes: 3_900_000_000 } },
+        unproven: 0,
         failed: 0,
       },
     });
@@ -235,7 +236,7 @@ describe("AppWindow", () => {
   it("opens Settings on its Storage page from the Library's storage popover", async () => {
     const none = { count: 0, bytes: 0 };
     backend({
-      storage: { image: none, gif: none, video: none, disk: null, due: { image: none, gif: none, video: none }, failed: 0 },
+      storage: { image: none, gif: none, video: none, disk: null, due: { image: none, gif: none, video: none }, unproven: 0, failed: 0 },
     });
     render(<AppWindow />);
     await user.click(await screen.findByRole("button", { name: /0 captures/ }));

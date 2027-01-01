@@ -10,6 +10,7 @@ import {
   onCleanupProgress,
   stopCleanUp,
   storageTotal,
+  unprovenNote,
   type Cleaned,
   type CleanupProgress,
   type LibraryStorage,
@@ -536,6 +537,9 @@ export function CleanUpDialog({ onClose, purge = false }: CleanUpDialogProps) {
                   ? `${items} (${formatSize(due.bytes)}) ${due.count === 1 ? "is" : "are"} older than your Keep settings.`
                   : "Checking what is older than your Keep settings…"}
             </p>
+            {(storage?.unproven ?? 0) > 0 && (
+              <p className="clean-up-text">{unprovenNote(storage?.unproven ?? 0)}</p>
+            )}
             {purge ? (
               <ul className="clean-up-kinds" aria-label="Kinds to purge">
                 {STORAGE_KINDS.map(({ kind, name, one, many }) => {

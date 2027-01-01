@@ -2504,7 +2504,7 @@ fn library_storage_sizes_each_kind_and_what_is_due() {
     let storage = h.ok("library_storage", json!({}));
     assert_eq!(
         keys(&storage),
-        ["disk", "due", "failed", "gif", "image", "video"]
+        ["disk", "due", "failed", "gif", "image", "unproven", "video"]
     );
     assert_eq!(
         storage["image"],
@@ -2533,13 +2533,14 @@ fn library_storage_sizes_each_kind_and_what_is_due() {
     let kept = h.ok("library_storage", json!({ "candidate": { "image": 1 } }));
     assert_eq!(kept["due"]["image"], nothing);
     let purge = h.ok("library_storage", json!({ "candidate": { "image": 0 } }));
-    assert_eq!(purge["due"]["image"], json!({ "count": 1, "bytes": plain }));
+    assert_eq!(purge["due"]["image"], nothing);
+    assert_eq!(purge["unproven"], 1, "nothing says Grab-it made plain.png");
     h.ok(
         "library_set_tags",
         json!({ "id": seeded.plain, "tags": ["work"] }),
     );
     let tagged = h.ok("library_storage", json!({ "candidate": { "image": 0 } }));
-    assert_eq!(tagged["due"]["image"], nothing);
+    assert_eq!(tagged["unproven"], 0);
 
     assert_invalid_arg(
         &h.err(

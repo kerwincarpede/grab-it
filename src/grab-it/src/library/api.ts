@@ -109,6 +109,12 @@ export function dueTotal(storage: LibraryStorage): KindUsage | null {
   };
 }
 
+export function unprovenNote(count: number): string {
+  return count === 1
+    ? "1 more item stays, because Grab-it can't tell whether it made it. You can delete it in the Library."
+    : `${count.toLocaleString()} more items stay, because Grab-it can't tell whether it made them. You can delete them in the Library.`;
+}
+
 export function storageTotal(storage: LibraryStorage): number {
   return storage.image.bytes + storage.gif.bytes + storage.video.bytes;
 }

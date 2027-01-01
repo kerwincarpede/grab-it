@@ -593,6 +593,12 @@ impl Library {
             }
         }
         report.added += bring_back(&tx, &scan.back)?;
+        for id in &scan.proven {
+            tx.execute(
+                "UPDATE shots SET mode = ?1 WHERE id = ?2 AND mode IS NULL",
+                params![RECORDING_MODE, id],
+            )?;
+        }
         for shot in &scan.new {
             report.added += usize::from(insert_found(&tx, shot)?.is_some());
         }
@@ -1345,6 +1351,7 @@ pub struct ScanResult {
     pub respelt: Vec<Respelt>,
     pub twins: Vec<(i64, i64)>,
     pub moved: Vec<(i64, PreparedShot)>,
+    pub proven: Vec<i64>,
     pub gone: Vec<i64>,
     pub unreachable: Vec<i64>,
     pub back: Vec<i64>,
@@ -1461,7 +1468,7 @@ pub fn prepare_recording(
         kind,
         thumb_path: thumb_path(&path),
         captured_at: modified_millis(&path),
-        mode: None,
+        mode: made_by_grab_it(&path, kind).then(|| RECORDING_MODE.to_owned()),
         app: None,
         window_title: None,
         width,
@@ -1470,6 +1477,21 @@ pub fn prepare_recording(
         bytes: Some(meta.len()),
         path,
     })
+}
+
+pub const RECORDING_MODE: &str = "recording";
+pub const UNCLEAR_MODE: &str = "unclear";
+
+fn made_by_grab_it(recording: &Path, kind: ShotKind) -> bool {
+    let stem = recording.file_stem().unwrap_or_default().to_string_lossy();
+    match kind {
+        ShotKind::Image => false,
+        ShotKind::Gif => crate::media::is_own_gif_name(&stem),
+        ShotKind::Video => {
+            crate::record::cursor_path(recording).is_file()
+                || crate::media::is_own_video_name(&stem)
+        }
+    }
 }
 
 pub fn scan_files(
@@ -1498,6 +1520,13 @@ pub fn scan_files(
         let present = shot.path.is_file();
         if shot.missing && present {
             scan.back.push(shot.id);
+        }
+        if present
+            && shot.kind.is_recording()
+            && !shot.has_mode
+            && made_by_grab_it(&shot.path, shot.kind)
+        {
+            scan.proven.push(shot.id);
         }
         if present && shot.kind.is_recording() {
             let wants_duration = !shot.has_duration && ffmpeg.is_some();
@@ -1562,7 +1591,11 @@ pub fn scan_files(
     for (shot, origin) in found.into_iter().zip(origins) {
         match origin {
             Origin::Row(id) => scan.moved.push((id, shot)),
-            Origin::New | Origin::Unclear => scan.new.push(shot),
+            Origin::New => scan.new.push(shot),
+            Origin::Unclear => scan.new.push(PreparedShot {
+                mode: Some(UNCLEAR_MODE.to_owned()),
+                ..shot
+            }),
         }
     }
     Ok(scan)
@@ -2012,7 +2045,7 @@ fn insert_prepared(conn: &Connection, shot: &PreparedShot) -> LibraryResult<i64>
          ON CONFLICT (path) DO UPDATE SET
             thumb_path = excluded.thumb_path,
             captured_at = excluded.captured_at,
-            mode = excluded.mode,
+            mode = coalesce(excluded.mode, mode),
             app = excluded.app,
             window_title = excluded.window_title,
             width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE width END,
@@ -3080,7 +3113,10 @@ impl LibraryState {
             let target = library.copy_target(&shot)?;
             (shot, target)
         };
-        let prepared = copy_files(&shot, &target)?;
+        let prepared = PreparedShot {
+            mode: shot.mode.clone(),
+            ..copy_files(&shot, &target)?
+        };
         let mut library = self.lock();
         let copy = library.insert(&prepared)?;
         if !shot.notes.is_empty() {
@@ -3217,8 +3253,12 @@ pub fn record_recording(app: &AppHandle, video: &Path, duration_ms: u64) {
         return;
     };
     let ffmpeg = crate::ffmpeg::ready(app).map(|ready| ready.path);
-    let result = prepare_recording(video, Some(duration_ms), ffmpeg.as_deref())
-        .and_then(|prepared| state.lock().insert(&prepared));
+    let result = prepare_recording(video, Some(duration_ms), ffmpeg.as_deref()).and_then(|found| {
+        state.lock().insert(&PreparedShot {
+            mode: Some(RECORDING_MODE.to_owned()),
+            ..found
+        })
+    });
     match result {
         Ok(_) => {
             let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
@@ -5650,6 +5690,12 @@ mod tests {
         let shots = library.list(0, MAX_PAGE).unwrap().shots;
         assert_eq!(shots.len(), 2);
         assert!(!shots.iter().any(|shot| shot.keep));
+        let everything = crate::settings::Retention {
+            image: Some(0),
+            ..Default::default()
+        };
+        let due = crate::storage::due(&library, &everything, i64::MAX).unwrap();
+        assert!(due.is_empty(), "either may be the starred one");
     }
 
     fn touch(path: &Path, seconds: u64) {

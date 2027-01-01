@@ -11,8 +11,8 @@ use crate::commands::{SettingsState, lock};
 use crate::joins::Joined;
 use crate::library::{
     LIBRARY_CHANGED_EVENT, Library, LibraryError, LibraryResult, LibraryState, SHOT_COLUMNS, Shot,
-    ShotKind, current_save_folder, remove_if_present, remove_original, require_reachable,
-    shot_from_row, trashed_files,
+    ShotKind, UNCLEAR_MODE, current_save_folder, remove_if_present, remove_original,
+    require_reachable, shot_from_row, trashed_files,
 };
 use crate::rt::AppHandle;
 use crate::settings::{Removal, Retention};
@@ -54,6 +54,7 @@ pub struct LibraryStorage {
     pub video: KindUsage,
     pub disk: Option<DiskSpace>,
     pub due: Usage,
+    pub unproven: u32,
     pub failed: u32,
 }
 
@@ -116,7 +117,23 @@ fn is_old(shot: &Shot, retention: &Retention, now_ms: i64) -> bool {
     cutoff(retention, shot.kind, now_ms).is_some_and(|cutoff| shot.captured_at < cutoff)
 }
 
+fn is_proven(shot: &Shot) -> bool {
+    shot.mode
+        .as_deref()
+        .is_some_and(|mode| mode != UNCLEAR_MODE)
+}
+
 pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Vec<Shot>> {
+    let mut shots = old_and_unprotected(library, retention, now_ms)?;
+    shots.retain(is_proven);
+    Ok(shots)
+}
+
+fn old_and_unprotected(
+    library: &Library,
+    retention: &Retention,
+    now_ms: i64,
+) -> LibraryResult<Vec<Shot>> {
     let mut stmt = library.connection().prepare(&format!(
         "SELECT {SHOT_COLUMNS} FROM shots s
          WHERE s.missing = 0 AND s.kind = ?1 AND s.captured_at < ?2 AND s.keep = 0
@@ -142,9 +159,18 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
     Ok(due)
 }
 
-pub fn due_usage(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Usage> {
+pub fn due_usage(
+    library: &Library,
+    retention: &Retention,
+    now_ms: i64,
+) -> LibraryResult<(Usage, u32)> {
     let mut usage = Usage::default();
-    for shot in due(library, retention, now_ms)? {
+    let mut unproven = 0;
+    for shot in old_and_unprotected(library, retention, now_ms)? {
+        if !is_proven(&shot) {
+            unproven += 1;
+            continue;
+        }
         let slot = match shot.kind {
             ShotKind::Image => &mut usage.image,
             ShotKind::Gif => &mut usage.gif,
@@ -153,7 +179,7 @@ pub fn due_usage(library: &Library, retention: &Retention, now_ms: i64) -> Libra
         slot.count += 1;
         slot.bytes += shot.bytes.unwrap_or(0);
     }
-    Ok(usage)
+    Ok((usage, unproven))
 }
 
 pub fn now_ms() -> i64 {
@@ -346,7 +372,10 @@ pub fn cleanup(
         let retention = keep();
         let removal = retention.removal;
         if let Some(shot) = shot.filter(|shot| {
-            is_old(shot, &retention, now_ms) && !is_protected(shot) && !is_joined(shot, &mut joined)
+            is_old(shot, &retention, now_ms)
+                && is_proven(shot)
+                && !is_protected(shot)
+                && !is_joined(shot, &mut joined)
         }) {
             match remove(&trashed_files(&shot), removal) {
                 Ok(()) => {
@@ -520,12 +549,12 @@ pub fn library_storage(
     settings: State<'_, SettingsState>,
 ) -> Result<LibraryStorage, String> {
     let retention = candidate.unwrap_or_else(|| lock(&settings).get().retention);
-    let (usage, due) = {
+    let (usage, (due, unproven)) = {
         let temporary = state.is_temporary();
         let library = state.lock();
         let usage = usage(&library).map_err(|err| err.to_string())?;
         let due = if temporary {
-            Usage::default()
+            (Usage::default(), 0)
         } else {
             due_usage(&library, &retention, now_ms()).map_err(|err| err.to_string())?
         };
@@ -538,6 +567,7 @@ pub fn library_storage(
         video: usage.video,
         disk,
         due,
+        unproven,
         failed: app
             .try_state::<CleanupLock>()
             .map_or(0, |cleanup| cleanup.last_failed.load(Ordering::SeqCst)),
@@ -635,6 +665,7 @@ mod tests {
                 },
                 ..Usage::default()
             },
+            unproven: 2,
             failed: 4,
         };
         assert_eq!(
@@ -649,6 +680,7 @@ mod tests {
                     "gif": { "count": 1, "bytes": 10 },
                     "video": { "count": 0, "bytes": 0 },
                 },
+                "unproven": 2,
                 "failed": 4,
             })
         );
@@ -667,7 +699,7 @@ mod tests {
                 path,
                 thumb_path,
                 captured_at: NOW - days_old * DAY_MS,
-                mode: None,
+                mode: Some("region".into()),
                 app: None,
                 window_title: None,
                 width: 10,
@@ -715,7 +747,7 @@ mod tests {
             vec![old_image.id, old_gif.id]
         );
         assert_eq!(
-            due_usage(&library, &retention, NOW).unwrap(),
+            due_usage(&library, &retention, NOW).unwrap().0,
             Usage {
                 image: KindUsage {
                     count: 1,
@@ -1059,6 +1091,84 @@ mod tests {
         assert_eq!(cleaned.count, 1);
         assert!(state.lock().get(second.id).is_ok());
         assert!(second.path.exists());
+    }
+
+    #[test]
+    fn cleanup_leaves_files_grab_it_did_not_make() {
+        let dir = TempDir::new().unwrap();
+        let put = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if name.ends_with("png") {
+                image::RgbaImage::new(4, 4).save(&path).unwrap();
+            } else {
+                std::fs::write(&path, b"frames").unwrap();
+            }
+            path
+        };
+        let others = [
+            "recordings/Wedding 2019.mp4",
+            "recordings/2024-05-01 20-15-33.mp4",
+            "recordings/party.gif",
+            "originals/scan of passport.png",
+        ]
+        .map(put);
+        let own = [
+            "recordings/2026-03-07 09-05-01.mp4",
+            "recordings/demo.mp4",
+            "recordings/2026-03-07 09-05-01 (edited).mp4",
+            "recordings/Grab-it 2026-03-07 09-05-02.mp4",
+            "recordings/2026-03-07 09-05-03 \u{2013} Firefox.gif",
+        ]
+        .map(put);
+        for video in &own[..2] {
+            std::fs::write(crate::record::cursor_path(video), b"{}").unwrap();
+        }
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        library
+            .connection()
+            .execute("UPDATE shots SET mode = NULL", [])
+            .unwrap();
+        library.rescan(dir.path()).unwrap();
+        let everything = keep(Some(0), Some(0), Some(0));
+        let (usage, unproven) = due_usage(&library, &everything, NOW).unwrap();
+        assert_eq!((usage.video.count, usage.gif.count), (4, 1));
+        assert_eq!(usage.image.count, 0);
+        assert_eq!(unproven, 4);
+
+        let state = LibraryState::new(library);
+        let cleaned = cleanup(
+            &CleanupLock::default(),
+            &state,
+            &always(&everything, Removal::Permanent),
+            NOW,
+            &remove_files,
+            &mut |_| {},
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(cleaned.count, 5);
+        assert!(others.iter().all(|path| path.is_file()));
+        assert!(!own.iter().any(|path| path.exists()));
+    }
+
+    #[test]
+    fn a_recording_stays_due_after_a_new_name_and_as_a_copy() {
+        let dir = TempDir::new().unwrap();
+        let gif = dir.path().join("recordings/2026-03-07 09-05-01.gif");
+        std::fs::create_dir_all(gif.parent().unwrap()).unwrap();
+        std::fs::write(&gif, b"frames").unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        let id = library.list(0, 9).unwrap().shots[0].id;
+        library.rename(id, "demo").unwrap();
+        let state = LibraryState::new(library);
+        state.duplicate(id).unwrap();
+        state.rescan(dir.path(), None).unwrap();
+        let due = due(&state.lock(), &keep(None, Some(0), None), NOW).unwrap();
+        assert_eq!(due.len(), 2);
     }
 
     #[test]

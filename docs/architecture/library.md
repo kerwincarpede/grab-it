@@ -120,6 +120,11 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 - Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
 - **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run.
+- **Cleanup removes only what Grab-it made** (`is_proven`), because the save folder may be one that other programs fill too. The proof is `shots.mode`, which a file without proof does not have:
+  - a screenshot gets it from its `meta.json`;
+  - a recording gets it when Grab-it saves it. A rescan gives it to an MP4 with a `.cursor.json`, which every MP4 recording has, or with a name only Grab-it gives: one from an earlier version, or an edited export. A GIF needs a name in Grab-it's form. An MP4 named only by its date and time proves nothing, as OBS uses the same name;
+  - a rename, a move and a duplicate keep it. A new file that may belong to a starred row, but could not be matched, gets `unclear`, which counts as no proof.
+- Old files left for lack of proof are counted in `LibraryStorage::unproven`. Settings and the Clean up dialogs show the count, so that recordings kept this way are no surprise.
 - Each item is read and checked again just before removal, so starring or editing it during a run spares it.
 - The Keep and removal settings are read again before each item as well (`KeepRules`), so a choice saved in Settings counts for everything a run has not reached yet.
 - The Clean up dialog sends the count and size it showed as `confirmed`. When more is due by then, nothing is removed and the user is asked again.

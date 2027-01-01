@@ -126,6 +126,8 @@ impl SaveDestination {
     }
 }
 
+const OLD_PREFIX: &str = "Grab-it ";
+
 fn media_stem(time: &DateTime<Local>, app_label: Option<&str>, counter: u32) -> String {
     let mut stem = time.format("%Y-%m-%d %H-%M-%S").to_string();
     if let Some(app_label) = app_label {
@@ -156,6 +158,36 @@ fn safe_app_label(app_name: &str) -> Option<String> {
     }
     let label = label.trim_matches([' ', '.']);
     (!label.is_empty()).then(|| label.to_owned())
+}
+
+fn after_timestamp(stem: &str) -> Option<&str> {
+    const SHAPE: &[u8] = b"0000-00-00 00-00-00";
+    let (stamp, rest) = stem.split_at_checked(SHAPE.len())?;
+    stamp
+        .bytes()
+        .zip(SHAPE)
+        .all(|(byte, shape)| match shape {
+            b'0' => byte.is_ascii_digit(),
+            other => byte == *other,
+        })
+        .then_some(rest)
+}
+
+pub(crate) fn is_own_gif_name(stem: &str) -> bool {
+    after_timestamp(stem.strip_prefix(OLD_PREFIX).unwrap_or(stem)).is_some_and(|rest| {
+        rest.is_empty()
+            || [" – ", " (", " copy"]
+                .iter()
+                .any(|next| rest.starts_with(next))
+    })
+}
+
+pub(crate) fn is_own_video_name(stem: &str) -> bool {
+    match stem.strip_prefix(OLD_PREFIX) {
+        Some(stem) => after_timestamp(stem).is_some(),
+        None => after_timestamp(stem)
+            .is_some_and(|rest| rest.contains(" (edited)") || rest.contains(" (edited ")),
+    }
 }
 
 pub(crate) fn is_month_folder(name: &OsStr) -> bool {
@@ -204,6 +236,37 @@ mod tests {
             .reserve(RECORDINGS_DIR, &april, Some(" ./\\:* "), "gif")
             .unwrap();
         assert!(unusable_app.ends_with("recordings/2026-04/2026-04-01 00-00-00 (2).gif"));
+    }
+
+    #[test]
+    fn only_names_no_other_program_gives_count_as_grab_its_own() {
+        for gif in [
+            "2026-03-07 09-05-01",
+            "2026-03-07 09-05-01 (2)",
+            "2026-03-07 09-05-01 – Firefox",
+            "2026-03-07 09-05-01 (edited 3)",
+            "2026-03-07 09-05-01 copy 2",
+            "Grab-it 2026-03-07 09-05-01",
+        ] {
+            assert!(is_own_gif_name(gif), "{gif}");
+        }
+        for other in [
+            "party",
+            "2026-03-07",
+            "2026-03-07 09-05-01b",
+            "é026-03-07 09-05-01",
+        ] {
+            assert!(!is_own_gif_name(other), "{other}");
+            assert!(!is_own_video_name(other), "{other}");
+        }
+        assert!(is_own_video_name("Grab-it 2026-03-07 09-05-01"));
+        assert!(is_own_video_name("2026-03-07 09-05-01 (edited)"));
+        assert!(is_own_video_name(
+            "2026-03-07 09-05-01 – Firefox (edited 2)"
+        ));
+        for obs in ["2026-03-07 09-05-01", "2026-03-07 09-05-01 (2)"] {
+            assert!(!is_own_video_name(obs), "{obs}");
+        }
     }
 
     #[test]

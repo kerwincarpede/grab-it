@@ -608,6 +608,7 @@ export type LibraryStorage_Deserialize = {
 	video: KindUsage,
 	disk?: DiskSpace | null,
 	due: Usage,
+	unproven: number,
 	failed: number,
 };
 
@@ -617,6 +618,7 @@ export type LibraryStorage_Serialize = {
 	video: KindUsage,
 	disk: DiskSpace | null,
 	due: Usage,
+	unproven: number,
 	failed: number,
 };
 

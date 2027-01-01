@@ -82,6 +82,10 @@ The AI provider didn't answer.
 
 Describing carries on by itself once the provider works, or straight away when you change a setting. See [AI descriptions](/grab-it/ai/descriptions/#when-it-cant-describe).
 
+## Cleanup leaves some old files
+
+Cleanup and **Purge now** remove only files that Grab-it knows it made, so another program's videos in the same folder are safe. Some of your own recordings may stay too, mostly GIFs you renamed and videos without the `.cursor.json` file beside them. Delete those in the Library. **Settings → Storage** shows how many there are.
+
 ## My API key is missing
 
 If your system keychain was locked when Grab-it started, it couldn't read the key. Unlock the keychain, then open **Settings → AI integration** again.
