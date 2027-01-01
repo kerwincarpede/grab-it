@@ -183,6 +183,8 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 fn step_file(guide: &Path, save_folder: &Path, capture: &str) -> Result<PathBuf, String> {
+    let listed = name_in_guide(guide, save_folder, capture);
+    let capture = listed.as_deref().unwrap_or(capture);
     let beside = current_path(resolve_capture(&guide_folder(guide, save_folder), capture)?);
     if beside.is_file() {
         return Ok(beside);
@@ -219,6 +221,28 @@ fn current_path(mut path: PathBuf) -> PathBuf {
     path
 }
 
+fn name_in_guide(guide: &Path, save_folder: &Path, capture: &str) -> Option<String> {
+    let steps = read_guide(guide).ok()?.steps;
+    let listed = |name: &str| steps.iter().any(|step| step.capture == name);
+    if listed(capture) {
+        return None;
+    }
+    let renamed = lock(&RENAMED);
+    [&guide_folder(guide, save_folder), save_folder]
+        .into_iter()
+        .find_map(|folder| {
+            let mut path = resolve_capture(folder, capture).ok()?;
+            for _ in 0..renamed.len() {
+                path.set_file_name(renamed.get(&in_real_folder(&path)?)?);
+                let name = relative_capture(folder, &path);
+                if listed(&name) {
+                    return Some(name);
+                }
+            }
+            None
+        })
+}
+
 pub fn follow_rename(from: &Path, to: &Path) {
     if from == to {
         return;
@@ -243,6 +267,9 @@ pub fn follow_rename(from: &Path, to: &Path) {
 }
 
 fn current_capture(guide: &Path, save_folder: &Path, capture: String) -> String {
+    if let Some(listed) = name_in_guide(guide, save_folder, &capture) {
+        return listed;
+    }
     for folder in [&guide_folder(guide, save_folder), save_folder] {
         let Ok(named) = resolve_capture(folder, &capture) else {
             break;
@@ -1551,6 +1578,39 @@ mod tests {
             current_capture(&guide, folder, old.into()),
             "originals/2026-03/c.png"
         );
+    }
+
+    #[test]
+    fn a_guide_window_does_not_take_a_capture_given_a_steps_old_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let month = folder.join("originals");
+        fs::create_dir_all(&month).unwrap();
+        let guide_of = |name: &str, capture: &str| {
+            let path = folder.join("guides").join(name);
+            let steps = vec![GuideStep {
+                capture: capture.into(),
+                description: String::new(),
+            }];
+            write_guide(&path, &Guide { version: 1, steps }).unwrap();
+            path
+        };
+        for name in ["a.png", "other.png"] {
+            fs::write(month.join(name), b"").unwrap();
+        }
+        let guide = guide_of("g.guide.json", "originals/a.png");
+        for (from, to) in [("a.png", "b.png"), ("other.png", "a.png")] {
+            fs::rename(month.join(from), month.join(to)).unwrap();
+            follow_rename(&month.join(from), &month.join(to));
+        }
+        let later = guide_of("later.guide.json", "originals/a.png");
+
+        let old = "originals/a.png";
+        for (guide, name) in [(&guide, "b.png"), (&later, "a.png")] {
+            assert_eq!(step_file(guide, folder, old).unwrap(), month.join(name));
+            let current = current_capture(guide, folder, old.into());
+            assert_eq!(current, format!("originals/{name}"));
+        }
     }
 
     #[test]
