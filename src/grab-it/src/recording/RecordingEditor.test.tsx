@@ -1105,6 +1105,41 @@ describe("RecordingEditor", () => {
     expect(lastSaved(backend)).toEqual({ version: 1 });
   });
 
+  it("stays open once when the edits could not be saved, then discards them on a second close", async () => {
+    mockWindows("recording-1");
+    refused = { recording_save_edits: "No space left on device" };
+    const backend = mockBackend();
+    const closed = () => backend.calls.some(({ cmd }) => cmd === "plugin:window|destroy");
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Zoom");
+    expect(await screen.findByText("Could not save edits")).toBeInTheDocument();
+    await act(() => emit("tauri://close-requested"));
+    expect(await screen.findByText("Could not save your edits. Close again to discard them.")).toBeInTheDocument();
+    expect(closed()).toBe(false);
+    await press("Delete zoom");
+    await act(() => emit("tauri://close-requested"));
+    expect(await screen.findByText("Could not save your edits. Close again to discard them.")).toBeInTheDocument();
+    expect(closed()).toBe(false);
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(closed()).toBe(true));
+  });
+
+  it("saves the edits on closing when an earlier save failed", async () => {
+    mockWindows("recording-1");
+    refused = { recording_save_edits: "No space left on device" };
+    const backend = mockBackend();
+    render(<RecordingEditor />);
+    await loadVideo();
+    await press("Zoom");
+    expect(await screen.findByText("Could not save edits")).toBeInTheDocument();
+    refused = {};
+    await act(() => emit("tauri://close-requested"));
+    await waitFor(() => expect(backend.calls.some(({ cmd }) => cmd === "plugin:window|destroy")).toBe(true));
+    expect(saved(backend)).toHaveLength(2);
+    expect(saved(backend)[1]).toEqual(saved(backend)[0]);
+  });
+
   it("undoes adding a zoom and drops the redo on a new edit", async () => {
     const backend = mockBackend({ version: 1, zooms: [AREA_ZOOM] });
     render(<RecordingEditor />);

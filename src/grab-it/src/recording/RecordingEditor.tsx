@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
 import "./recording.css";
+import { beforeClose, settleFocus } from "../app/closing";
 import { isComposing } from "../app/composing";
 import { tip } from "../app/tip";
 import Tips from "../app/Tips";
@@ -458,7 +458,7 @@ export default function RecordingEditor() {
   const layout = useMemo(() => (videoSize ? recordingLayout(videoSize, backdrop) : null), [videoSize, backdrop]);
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
 
-  const savingRef = useRef<Promise<void>>(Promise.resolve());
+  const savingRef = useRef<Promise<boolean>>(Promise.resolve(true));
   const save = useCallback(
     (next: RecordingEdits) => {
       if (readOnly) return;
@@ -469,7 +469,16 @@ export default function RecordingEditor() {
       } catch (err) {
         saving = Promise.reject(err);
       }
-      savingRef.current = saving.then(() => setSaveStatus("saved")).catch(() => setSaveStatus("error"));
+      savingRef.current = saving.then(
+        () => {
+          setSaveStatus("saved");
+          return true;
+        },
+        () => {
+          setSaveStatus("error");
+          return false;
+        },
+      );
     },
     [readOnly],
   );
@@ -935,26 +944,30 @@ export default function RecordingEditor() {
     setPanel(next);
   });
   const togglePanel = (next: Panel) => showPanel(panel === next ? null : next);
+  const warnedForRef = useRef<RecordingEdits | null>(null);
   const escapePanel = () => (suggestPreview ? endSuggestPreview() : showPanel(null));
 
   useEffect(() => {
-    const saveDrafts = () => {
-      flushSync(() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      });
+    const stop = beforeClose(async () => {
       flushSync(settleBackdrop);
-      return savingRef.current;
+      if (await savingRef.current) return true;
+      const unsaved = historyRef.current.present;
+      save(unsaved);
+      if ((await savingRef.current) || warnedForRef.current === unsaved) return true;
+      warnedForRef.current = unsaved;
+      setNotice("Could not save your edits. Close again to discard them.");
+      return false;
+    });
+    const onPageHide = () => {
+      settleFocus();
+      flushSync(settleBackdrop);
     };
-    const listening = Promise.resolve()
-      .then(() => getCurrentWindow().onCloseRequested(saveDrafts))
-      .catch(() => undefined);
-    const onPageHide = () => void saveDrafts();
     window.addEventListener("pagehide", onPageHide);
     return () => {
-      listening.then((stop) => stop?.()).catch(() => undefined);
+      stop();
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [settleBackdrop]);
+  }, [settleBackdrop, save]);
 
   const commitZooms = (next: Zoom[]) => {
     setZoomDraft(null);
