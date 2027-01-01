@@ -54,7 +54,7 @@ gh workflow run promote.yml                    # the newest Edge release
 gh workflow run promote.yml -f version=0.9.3   # a chosen one
 ```
 
-- Run it from `main`. It waits in the `stable` environment for the owner's approval.
+- Run it from `main`. It first chooses the release, then waits in the `stable` environment for the owner's approval. The waiting job is named after the version, and a release published meanwhile does not change it.
 - Nothing is rebuilt. Published releases are immutable, so the existing `latest.json` is checked and reused, and only the title, notes and latest mark change.
 - A draft, or a version that is not newer than Stable, is refused.
 - Promotion then points the cask in [kerwincarpede/homebrew-tap](https://github.com/kerwincarpede/homebrew-tap) at the release's `.dmg`. This needs `HOMEBREW_TAP_TOKEN` (fine-grained, contents: write on the tap) in the `stable` environment. Without the token the release is still promoted and the cask is left alone.

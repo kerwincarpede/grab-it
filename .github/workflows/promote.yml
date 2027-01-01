@@ -1,5 +1,7 @@
 name: Promote to Stable
 
+run-name: Promote ${{ inputs.version || 'the newest Edge release' }} to Stable
+
 on:
   workflow_dispatch:
     inputs:
@@ -21,12 +23,11 @@ env:
   GIT_CONFIG_VALUE_0: main
 
 jobs:
-  promote:
-    name: Promote
+  choose:
+    name: Choose the release
     runs-on: ubuntu-24.04
-    environment: stable
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.chosen.outputs.version }}
     steps:
       - name: Require main
         if: github.ref != 'refs/heads/main'
@@ -41,6 +42,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[]' | jq -s . > releases.json
+          python3 .github/scripts/promote.py \
+            --releases releases.json --version "$VERSION" --body body.md \
+            > chosen.txt
+          cat chosen.txt
+          cat chosen.txt >> "$GITHUB_OUTPUT"
+
+  promote:
+    name: Promote ${{ needs.choose.outputs.version }}
+    needs: choose
+    runs-on: ubuntu-24.04
+    environment: stable
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the release can still be promoted
+        id: chosen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.choose.outputs.version }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[]' | jq -s . > releases.json
