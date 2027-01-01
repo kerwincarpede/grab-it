@@ -553,7 +553,7 @@ fn write_probe_video(ffmpeg: &Path, encoder: Encoder, output: &Path) -> FfmpegRe
         fps: 30,
         bits_per_pixel: 0.1,
     };
-    let mut video = Video::start(ffmpeg, encoder, &spec, output)?;
+    let mut video = Video::start_recording(ffmpeg, encoder, &spec, output)?;
     let probe_frame = vec![0u8; input_format.frame_bytes(PROBE_SIZE.0, PROBE_SIZE.1)];
     video.write_raw(&probe_frame)?;
     video.finish_within(PROBE_TIMEOUT)?;
@@ -662,7 +662,15 @@ const COLOUR_TAGS: [&str; 8] = [
     "bt709",
 ];
 
-pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsString> {
+const INDEX_IN_FRONT: &str = "+faststart";
+const IN_FRAGMENTS: &str = "+frag_keyframe+empty_moov+delay_moov+default_base_moof";
+
+pub fn encode_args(
+    encoder: Encoder,
+    spec: &VideoSpec,
+    layout: &str,
+    output: &Path,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
         .map(OsString::from)
@@ -720,7 +728,7 @@ pub fn encode_args(encoder: Encoder, spec: &VideoSpec, output: &Path) -> Vec<OsS
     push(&spec.bitrate().to_string());
     push("-g");
     push(&(spec.fps * 2).to_string());
-    for arg in ["-an", "-movflags", "+faststart"] {
+    for arg in ["-an", "-movflags", layout] {
         push(arg);
     }
     args.push(output.as_os_str().to_owned());
@@ -755,9 +763,28 @@ impl Video {
         spec: &VideoSpec,
         output: &Path,
     ) -> FfmpegResult<Self> {
+        Self::start_as(ffmpeg, encoder, spec, INDEX_IN_FRONT, output)
+    }
+
+    pub fn start_recording(
+        ffmpeg: &Path,
+        encoder: Encoder,
+        spec: &VideoSpec,
+        output: &Path,
+    ) -> FfmpegResult<Self> {
+        Self::start_as(ffmpeg, encoder, spec, IN_FRAGMENTS, output)
+    }
+
+    fn start_as(
+        ffmpeg: &Path,
+        encoder: Encoder,
+        spec: &VideoSpec,
+        layout: &str,
+        output: &Path,
+    ) -> FfmpegResult<Self> {
         let encoder = encoder.for_size(spec.output, || software_encoder(ffmpeg));
         let mut child = command(ffmpeg)
-            .args(encode_args(encoder, spec, output))
+            .args(encode_args(encoder, spec, layout, output))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -974,13 +1001,36 @@ pub fn add_audio(
     noise_model: Option<&Path>,
     duration: Duration,
 ) -> FfmpegResult<()> {
+    replace_with(ffmpeg, video, |output| {
+        mux_args(video, tracks, noise_model, duration, output)
+    })
+}
+
+pub fn index_args(video: &Path, output: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-y", "-i"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(video.as_os_str().to_owned());
+    for arg in ["-map", "0:v:0", "-c", "copy", "-movflags", INDEX_IN_FRONT] {
+        args.push(arg.into());
+    }
+    args.push(output.as_os_str().to_owned());
+    args
+}
+
+pub fn join_fragments(ffmpeg: &Path, video: &Path) -> FfmpegResult<()> {
+    replace_with(ffmpeg, video, |output| index_args(video, output))
+}
+
+fn replace_with(
+    ffmpeg: &Path,
+    video: &Path,
+    args: impl FnOnce(&Path) -> Vec<OsString>,
+) -> FfmpegResult<()> {
     let output = crate::capture::sidecar_path(video, MUXING_SUFFIX);
-    let result = run_writing(
-        ffmpeg,
-        mux_args(video, tracks, noise_model, duration, &output),
-        &output,
-    )
-    .and_then(|()| fs::rename(&output, video).map_err(FfmpegError::from));
+    let result = run_writing(ffmpeg, args(&output), &output)
+        .and_then(|()| fs::rename(&output, video).map_err(FfmpegError::from));
     if result.is_err() {
         let _ = fs::remove_file(&output);
     }
@@ -1949,7 +1999,12 @@ At least one output file must be specified";
             fps: 30,
             bits_per_pixel: 0.2,
         };
-        let joined = join(encode_args(OPENH264, &spec, Path::new("/tmp/clip.mp4")));
+        let joined = join(encode_args(
+            OPENH264,
+            &spec,
+            INDEX_IN_FRONT,
+            Path::new("/tmp/clip.mp4"),
+        ));
         assert!(
             joined.contains("-f rawvideo -pix_fmt rgba -s 3840x2160 -framerate 30 -i pipe:0"),
             "{joined}"
@@ -1978,7 +2033,12 @@ At least one output file must be specified";
             bits_per_pixel: 0.2,
         };
         for encoder in [X264, OPENH264, VIDEOTOOLBOX, NVENC, AMF, MEDIA_FOUNDATION] {
-            let cmd = join(encode_args(encoder, &yuv_spec, Path::new("clip.mp4")));
+            let cmd = join(encode_args(
+                encoder,
+                &yuv_spec,
+                INDEX_IN_FRONT,
+                Path::new("clip.mp4"),
+            ));
             assert!(
                 cmd.contains("-f rawvideo -pix_fmt yuv420p -s 1920x1080 -framerate 60 \
                     -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -i pipe:0"),
@@ -1995,7 +2055,12 @@ At least one output file must be specified";
             input_format: PixelFormat::Nv12,
             ..yuv_spec
         };
-        let qsv = join(encode_args(QSV, &nv12_spec, Path::new("clip.mp4")));
+        let qsv = join(encode_args(
+            QSV,
+            &nv12_spec,
+            INDEX_IN_FRONT,
+            Path::new("clip.mp4"),
+        ));
         assert!(
             qsv.contains(
                 "-f rawvideo -pix_fmt nv12 -s 1920x1080 -framerate 60 \
@@ -2005,7 +2070,12 @@ At least one output file must be specified";
         );
         assert!(!qsv.contains("-vf"), "{qsv}");
 
-        let vaapi = join(encode_args(VAAPI, &nv12_spec, Path::new("clip.mp4")));
+        let vaapi = join(encode_args(
+            VAAPI,
+            &nv12_spec,
+            INDEX_IN_FRONT,
+            Path::new("clip.mp4"),
+        ));
         assert!(
             vaapi.contains("-vaapi_device /dev/dri/renderD128 -f rawvideo -pix_fmt nv12"),
             "{vaapi}"
@@ -2015,7 +2085,7 @@ At least one output file must be specified";
             "{vaapi}"
         );
 
-        let x264 = encode_args(X264, &spec, Path::new("clip.mp4"))
+        let x264 = encode_args(X264, &spec, INDEX_IN_FRONT, Path::new("clip.mp4"))
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect::<Vec<_>>()

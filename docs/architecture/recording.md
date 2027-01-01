@@ -14,6 +14,7 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 | `src/x11_shm.rs` | X11 MIT-SHM reads for recording (also screen freezes) |
 | `src/x11_damage.rs` | Asking XDamage whether the recorded area was drawn on |
 | `src/pixel_format.rs`, `src/pixel_rows.rs` | `NativeFrame`, and `FrameConverter` from BGRA/RGBA to the encoder's YUV; its inner loops, row by row |
+| `src/fragments.rs` | Counting the frames in a fragmented MP4, and cutting off an unfinished end |
 | `src/gif_writer.rs` | Writing a GIF: palettes, what changed, and delays |
 | `src/pointer.rs` | Reading and drawing the pointer, shared with captures |
 | `src/ffmpeg.rs` | Finding, downloading and probing ffmpeg, encoding (`Video`), muxing sound |
@@ -39,7 +40,8 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 - Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and move it with its sidecars to the Trash, or delete them where there is none (`discard_recording`). The menu asks once when ten seconds or more would go. Restart then starts again on the same area with the same `Choices` (what is muted, and whether the webcam shows), leaving the toolbar and outline open. Everything else is read from the settings again.
 - A recording also stops from the tray, from its own Stop shortcut, and from the Record or Capture & record… shortcut (`Action::stops_recording`). The Pause and Stop shortcuts are registered only while a session exists; see [settings.md](settings.md#hotkeys). Every way of closing Grab-it finishes the recording first; see [Closing](#closing-while-something-is-unfinished).
 - A failed screen read does not end a recording, because a UAC prompt, the lock screen and a display change all stop reads for a while. The last frame is repeated, and `frames::Lasting` opens the screen again every 2 seconds, falling back like a first open. It opens only a monitor with the same name, size and place, so that another screen is never recorded by mistake. It gives up after 60 seconds, or 10 once that monitor is gone. A recording that ends this way, or because the area changed size, is kept, and its card says it ended early (`Controls::end_early`).
-- If ffmpeg fails while encoding or finishing, the recording is deleted and the failure reported.
+- A recording that ffmpeg or the disk ends is kept too (see [When writing fails](#when-writing-fails)). Only one without a single whole piece is removed and reported as failed.
+- If the file is not where it was written when the recording ends, because the save folder was moved or its drive is gone, nothing is deleted. The message says that what was recorded is still in that folder, and the Library lists it once the folder is back.
 - Every start raises `RecordState::generation`. The clipboard sound takes a `playback_ticket` and stops when the generation changes, and gets no ticket while a session exists, so that Grab-it's own sounds are not recorded, even while paused. Any new sound the app plays needs the same check.
 
 An agent's recording has no sound, webcam, countdown, clicks or keystrokes. It keeps the user's other settings, and announces itself with a notice rather than the Quick Access card.
@@ -164,7 +166,7 @@ Scrolling capture uses the same sources. It needs `settle` (wait until a source 
 - `FrameConverter` scales and converts each frame in one pass to the encoder's own 4:2:0 format, and ffmpeg only encodes. This sends far fewer bytes down the pipe than RGBA. If the piped format or size stops matching the encoder's, `encode_args` adds a scale or format filter and that saving is lost.
 - `pixel_rows.rs` converts blocks of 32 pixels in plain loops that the compiler turns into vector instructions. On x86-64 the same loops are also built for AVX2, chosen when the computer has it; that call is the only `unsafe` part. It runs on the recording thread: spreading a frame over all cores took as long and several times the CPU.
 - `size` is `standard` (at most 1920 px wide) or `full` (at most 3840 px, which every H.264 decoder can be expected to play), and both sides are even, as 4:2:0 needs. An odd last row or column is trimmed rather than scaled. Colours are BT.709 limited range, and the file is tagged so: players guess the matrix of an untagged file from its size, and guess differently.
-- The bitrate is `bits_per_pixel` × pixels × fps: 0.05, 0.1 or 0.2 for low, medium or high quality. There is a keyframe every two seconds for seeking, and `+faststart` moves the index to the front, which rewrites the whole file when the recording stops.
+- The bitrate is `bits_per_pixel` × pixels × fps: 0.05, 0.1 or 0.2 for low, medium or high quality. There is a keyframe every two seconds for seeking. While recording, ffmpeg writes the MP4 in fragments; the finished file has one index at the front (see below).
 - Hardware encoders refuse small pictures (NVENC below about 145 px wide), so when either side is under 256 px `Encoder::for_size` takes a software encoder if ffmpeg has one that works. The bitrate never goes below 64 kb/s, which an encoder needs to open at all.
 - `libx264` runs with `-preset veryfast`, because its default cannot keep up with 1080p at 60 fps.
 - ffmpeg's stderr is always read on its own thread, or it would fill up and block ffmpeg.
@@ -173,7 +175,18 @@ Scrolling capture uses the same sources. It needs `settle` (wait until a source 
 
 There is no time limit.
 
-Finishing has no time limit either, only a stall limit (`Limit::Stalled`), because adding sound to an hour of video takes minutes. ffmpeg is ended once its output file has had no new size or time for 60 seconds. The limit grows with the file, by a second for every 4 MB, because `+faststart` rewrites the file in place without changing its size and some file systems report the new time late.
+Finishing has no time limit either, only a stall limit (`Limit::Stalled`), because adding sound to an hour of video takes minutes. ffmpeg is ended once its output file has had no new size or time for 60 seconds. The limit grows with the file, by a second for every 4 MB, because `+faststart` rewrites the copy in place without changing its size and some file systems report the new time late.
+
+### When writing fails
+
+An ordinary MP4 is unreadable until its index is written at the very end. A full disk, or an ffmpeg the system killed, would therefore cost the whole recording.
+
+- `Video::start_recording` writes a fragment for each keyframe, so the file plays at any moment up to its last fragment. At most the last few seconds are lost. `delay_moov` writes the first header late enough to hold the delay of an encoder with B-frames; with `empty_moov` alone, such a video starts late. Exports still use `Video::start`.
+- Adding the sound copies the video into an ordinary MP4 with `+faststart`. Without sound, `ffmpeg::join_fragments` does the same. The packets and their times are those ffmpeg would have written without fragments, and the encoder and the processor do the same work. What it costs is room for a second copy, which sound always needed. If that copy fails, the recording stays in fragments, which the players, ffmpeg and the video editor read as well.
+- After a failure, `fragments::keep_whole` cuts the file after its last whole fragment, in place, because a full disk has no room for a copy. The frames it counts give the length for the sound, the pointer sidecar and the Library.
+- `Room` looks at the free space once a second and ends the recording while there is room for ten more seconds and, with sound, for the second copy. Otherwise the video would be kept but its sound lost. It does nothing on a disk that is too small from the start. On macOS the space the system can free counts as free (`can_be_freed`).
+- Other ways were ruled out. An index written as it goes (`hybrid_fragmented`) needs ffmpeg 7.1, and the oldest accepted is 4.4. Repairing a file without an index needs the encoder's settings and the frame sizes, which are lost with it. Watching the free space does not help when ffmpeg is killed.
+- A GIF plays without an end. After a failed write, `keep_whole_frames` cuts it after its last whole frame and ends it there.
 
 ## GIF
 

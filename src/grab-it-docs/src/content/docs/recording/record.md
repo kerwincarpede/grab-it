@@ -66,6 +66,8 @@ If something went wrong with part of the recording, the card says so. For exampl
 
 If the screen can't be read for a while, such as during a Windows administrator prompt or while the computer is locked, the video holds its last picture and carries on afterwards. After a minute, or when the display is unplugged, the recording ends and the card says so.
 
+A recording that can't go on is kept up to that point, and the card says that it ended early and why. This happens when the disk is almost full, for example. With sound, Grab-it stops while there is still room for a second copy of the video, because adding the sound writes one.
+
 Every recording also goes into your [Library](/grab-it/library/), where double-clicking an MP4 opens it in the video editor.
 
 :::note
