@@ -31,7 +31,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 const STABLE_ENDPOINT: &str =
     "https://github.com/kerwincarpede/grab-it/releases/latest/download/latest.json";
 const RELEASES_API: &str = "https://api.github.com/repos/kerwincarpede/grab-it/releases";
-const RELEASE_PAGE_SIZE: usize = 100;
+const RELEASE_PAGE_SIZE: usize = 10;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const RESTORE_FILE: &str = "update-library-restore.json";
@@ -65,9 +65,8 @@ fn edge_candidate(releases: &[GithubRelease]) -> Option<Version> {
         .max()
 }
 
-fn edge_endpoint() -> Result<String, String> {
+fn edge_endpoint(releases_api: &str) -> Result<String, String> {
     let started = Instant::now();
-    let mut newest = None;
     for page in 1.. {
         let remaining = DISCOVERY_TIMEOUT
             .checked_sub(started.elapsed())
@@ -79,7 +78,7 @@ fn edge_endpoint() -> Result<String, String> {
             .new_agent();
         let text = agent
             .get(format!(
-                "{RELEASES_API}?per_page={RELEASE_PAGE_SIZE}&page={page}"
+                "{releases_api}?per_page={RELEASE_PAGE_SIZE}&page={page}"
             ))
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "Grab-it updater")
@@ -90,15 +89,16 @@ fn edge_endpoint() -> Result<String, String> {
             .map_err(|err| err.to_string())?;
         let releases: Vec<GithubRelease> =
             serde_json::from_str(&text).map_err(|err| err.to_string())?;
-        newest = newest.max(edge_candidate(&releases));
+        if let Some(version) = edge_candidate(&releases) {
+            return Ok(format!(
+                "https://github.com/kerwincarpede/grab-it/releases/download/v{version}/latest.json"
+            ));
+        }
         if releases.len() < RELEASE_PAGE_SIZE {
             break;
         }
     }
-    let version = newest.ok_or("There is no published Edge update yet")?;
-    Ok(format!(
-        "https://github.com/kerwincarpede/grab-it/releases/download/v{version}/latest.json"
-    ))
+    Err("There is no published Edge update yet".into())
 }
 
 #[derive(Default)]
@@ -203,7 +203,7 @@ pub fn user_check(app: &AppHandle) {
 fn endpoint(channel: UpdateChannel) -> Result<String, String> {
     match channel {
         UpdateChannel::Stable => Ok(STABLE_ENDPOINT.into()),
-        UpdateChannel::Edge => edge_endpoint(),
+        UpdateChannel::Edge => edge_endpoint(RELEASES_API),
     }
 }
 
@@ -782,6 +782,71 @@ mod tests {
         .unwrap();
         assert_eq!(edge_candidate(&releases), Some(Version::new(0, 10, 0)));
         assert_eq!(edge_candidate(&[]), None);
+    }
+
+    fn serve(
+        answer: impl Fn(&str, &mut std::net::TcpStream) + Send + 'static,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (send, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                let path = request.split(' ').nth(1).unwrap().to_owned();
+                while lines.next().unwrap().unwrap() != "" {}
+                let _ = send.send(path.clone());
+                answer(&path, &mut stream);
+            }
+        });
+        (address, asked)
+    }
+
+    fn reply(stream: &mut std::net::TcpStream, body: &str) {
+        use std::io::Write;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    #[test]
+    fn edge_reads_only_as_many_releases_as_it_takes_to_find_one() {
+        let listed = |range: std::ops::Range<usize>, manifest: bool| {
+            let assets = if manifest {
+                json!([{ "name": "latest.json" }])
+            } else {
+                json!([])
+            };
+            let releases: Vec<_> = range
+                .map(|patch| {
+                    json!({ "tag_name": format!("v0.1.{patch}"), "draft": false, "assets": assets })
+                })
+                .collect();
+            serde_json::to_string(&releases).unwrap()
+        };
+        let (api, asked) = serve(move |path, stream| {
+            let page = path.rsplit('=').next().unwrap();
+            reply(
+                stream,
+                &match page {
+                    "1" => listed(20..30, false),
+                    "2" => listed(10..20, true),
+                    _ => listed(0..10, true),
+                },
+            );
+        });
+        assert_eq!(
+            edge_endpoint(&api).unwrap(),
+            "https://github.com/kerwincarpede/grab-it/releases/download/v0.1.19/latest.json"
+        );
+        assert_eq!(asked.try_iter().count(), 2);
+        let (empty, _asked) = serve(|_, stream| reply(stream, "[]"));
+        assert!(edge_endpoint(&empty).is_err());
     }
 
     #[test]

@@ -62,7 +62,7 @@ gh workflow run promote.yml -f version=0.9.3   # a chosen one
 
 ## Updates in the app
 
-- **Channels.** Stable reads `latest.json` from the release GitHub marks as latest; older copies have that endpoint built in through `tauri.conf.json`, so it must keep working. Edge asks GitHub's releases API for the highest published version that has a manifest, because releases can finish out of order and assets cannot be replaced.
+- **Channels.** Stable reads `latest.json` from the release GitHub marks as latest; older copies have that endpoint built in through `tauri.conf.json`, so it must keep working. Edge asks GitHub's releases API for the highest published version that has a manifest, because releases can finish out of order and assets cannot be replaced. GitHub lists releases by the date of their commit, which is also the order of their versions, so the first page of ten that has one is enough. The whole list is 5 MB and grows.
 - **Only a newer version is an update.** A copy that moves from Edge back to Stable waits until Stable passes its version.
 - **Timing.** The first check waits 30 seconds after launch, so that it does not compete with starting up, and repeats every 6 hours. Development builds check only when asked.
 - **Races.** `UpdateState::switches` counts channel changes. A check records its result only if the channel did not change while it ran, and runs again if it did. The `pending` lock orders a result against a switch. The channel cannot change during an install.
