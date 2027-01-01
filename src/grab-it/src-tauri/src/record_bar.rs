@@ -541,18 +541,7 @@ pub(crate) fn monitor_for<'a>(
     monitor: &MonitorInfo,
     monitors: &'a [Monitor],
 ) -> Option<&'a Monitor> {
-    monitors
-        .iter()
-        .find(|m| m.name().is_some_and(|name| *name == monitor.name))
-        .or_else(|| {
-            monitors.iter().find(|m| {
-                let pos = m.position();
-                let scale = valid_scale(m.scale_factor());
-                (pos.x == monitor.x && pos.y == monitor.y)
-                    || ((f64::from(pos.x) / scale).round() as i32 == monitor.x
-                        && (f64::from(pos.y) / scale).round() as i32 == monitor.y)
-            })
-        })
+    crate::overlay::placement_monitor(monitor, monitors)
 }
 
 fn see_through(app: &AppHandle) -> bool {
