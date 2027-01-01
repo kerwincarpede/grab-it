@@ -295,8 +295,11 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 All writes go through `file_clipboard.rs`, so that each plays the sound once.
 
-- `copy_image` and `copy_files` wait for the main thread on macOS, and `copy_files` on Linux too, so call them from another thread.
+- `copy_image` and `copy_files` wait for the main thread on macOS and Linux, so call them from another thread.
 - macOS gets PNG and TIFF, because some apps read only one. Files go as file URLs on macOS, `CF_HDROP` on Windows, and `text/uri-list` with GNOME's own format on Linux.
+- On X11 a picture goes through GTK's clipboard, like files. `arboard`, which the clipboard plugin uses, sends it as one X11 request, and the server takes at most 16 MB in one: the program pasting then waited for an answer that never came. GTK sends it in pieces.
+- GTK's pictures are marked as storable, and `hand_over_picture` gives them to the clipboard manager when Grab-it quits, as `arboard` does with what it holds. Without one they go with the app.
+- On Wayland pictures stay with `arboard`. It can write to the clipboard without a focused window where the desktop has the data-control protocol, and GTK cannot.
 - Windows opens the clipboard up to 10 times, because another app may be holding it.
 
 ### Copy sound

@@ -353,7 +353,11 @@ pub fn run() {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
-        RunEvent::Exit => quick::settle_deletion(app),
+        RunEvent::Exit => {
+            quick::settle_deletion(app);
+            #[cfg(target_os = "linux")]
+            file_clipboard::hand_over_picture();
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
             if let Err(err) = windows::reopen(app) {
