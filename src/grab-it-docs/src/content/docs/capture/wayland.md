@@ -39,6 +39,6 @@ The finished capture is copied, saved and shown on the Quick Access card as usua
 
 Your desktop decides where Grab-it's windows go, because Wayland doesn't let an app place its own:
 
-- **The Quick Access card** opens where the desktop puts it, often the middle of the screen. The **Position** setting has no effect.
+- **The Quick Access card** opens where the desktop puts it, often the middle of the screen. The **Position** setting has no effect. Your desktop may also give it the keyboard, so click back into your own window before you type on.
 - **A [pin](/grab-it/capture/more-tricks/#-pin)** can be covered by other windows. To keep it on top, click it, open the desktop's window menu and choose **Always on Top** (GNOME, `Alt + Space`) or **More Actions**, then **Keep Above Others** (KDE Plasma, `Alt + F3`).
 - **The arrow keys** don't move a pin. Drag it instead.

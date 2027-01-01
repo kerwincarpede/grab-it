@@ -584,6 +584,17 @@ fn show_window(
     window.run_on_main_thread(move || {
         if let Ok(hwnd) = target.hwnd() {
             unsafe {
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        use gtk::prelude::GtkWindowExt;
+
+        let target = window.clone();
+        window.run_on_main_thread(move || {
+            if let Ok(window) = target.gtk_window() {
+                window.set_focus_on_map(false);
+            }
+        })?;
+    }
                 let _ = ShowWindow(HWND(hwnd.0), how);
             }
         }
