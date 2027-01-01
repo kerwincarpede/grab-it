@@ -103,6 +103,25 @@ class Changes(unittest.TestCase):
         got = manifest.changes(release("0.4.0"), [edge, release("0.3.0")])
         self.assertEqual([c["version"] for c in got], ["0.4.0", "0.3.0"])
 
+    def test_lists_a_change_only_with_the_first_version_that_had_it(self):
+        def body(*pulls):
+            return "## What's Changed\n" + "".join(
+                f"* fix: change {pull} by @someone in https://github.com/o/r/pull/{pull}\n" for pull in pulls
+            )
+
+        history = [release("0.3.2", body(2, 1)), release("0.3.1", manifest.public_release_notes(body(1)))]
+        got = manifest.changes(release("0.3.3", body(3, 2, 1)), history)
+        self.assertEqual(
+            [(c["version"], c["items"]) for c in got],
+            [("0.3.3", ["Change 3"]), ("0.3.2", ["Change 2"]), ("0.3.1", ["Change 1"])],
+        )
+
+    def test_keeps_changes_of_different_pull_requests_with_one_title(self):
+        line = "* fix: Keep the crop by @someone in https://github.com/o/r/pull/"
+        history = [release("0.3.1", f"## What's Changed\n{line}1\n")]
+        got = manifest.changes(release("0.3.2", f"## What's Changed\n{line}2\n"), history)
+        self.assertEqual([c["items"] for c in got], [["Keep the crop"], ["Keep the crop"]])
+
     def test_keeps_only_recent_versions(self):
         history = [release(f"0.1.{n}") for n in range(80)]
         got = manifest.changes(release("0.2.0"), history)
