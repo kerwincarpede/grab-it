@@ -4183,6 +4183,24 @@ describe("RecordingEditor", () => {
       expect(saved(backend)).toEqual([]);
     });
 
+    it("adds a caption after the one before in a small space, and says when none fits", async () => {
+      const one = { id: "x", startMs: 1200, endMs: 2000, text: "One" };
+      const two = { id: "y", startMs: 2200, endMs: 3000, text: "Two" };
+      const three = { id: "z", startMs: 3350, endMs: 4000, text: "Three" };
+      const backend = mockBackend({ version: CAPTIONS_VERSION, clips: JOINED.clips, captions: { burnIn: true, cues: [one, two, three] } });
+      render(<RecordingEditor />);
+      await loadSequence();
+      const track = screen.getByTestId("caption-track");
+      placeAt(track, 1000, 26);
+      fireEvent.doubleClick(track, { clientX: 110 });
+      expect(screen.getByRole("alert")).toHaveTextContent("There is no room for a caption there.");
+      expect(saved(backend)).toEqual([]);
+      fireEvent.doubleClick(track, { clientX: 230 });
+      await waitFor(() => expect(saved(backend)).toHaveLength(1));
+      const { cues } = (saved(backend)[0] as { captions: { cues: { text: string; startMs: number; endMs: number }[] } }).captions;
+      expect(cues.find((cue) => cue.text === "")).toMatchObject({ startMs: 3050, endMs: 3350 });
+    });
+
     it("shows a cue in every copy of its clip and draws the playhead's cue on the preview", async () => {
       mockBackend({ version: CAPTIONS_VERSION, clips: TWICE, captions: { burnIn: true, cues: [HELLO] } });
       render(<RecordingEditor />);

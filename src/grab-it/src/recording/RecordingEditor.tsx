@@ -1573,8 +1573,10 @@ export default function RecordingEditor() {
     }
     if (showings.some((each) => ms >= each.startMs && ms < each.endMs)) return;
     const { offset, low, high } = spanOf(clips, own, target.index, durationMs, overlay);
-    const next = Math.min(high, ...showings.filter((each) => each.index === target.index && each.startMs > ms).map((each) => each.startMs));
-    const startMs = Math.max(low, Math.min(ms, next - MIN_CUE_MS));
+    const near = showings.filter((each) => each.index === target.index);
+    const next = Math.min(high, ...near.filter((each) => each.startMs > ms).map((each) => each.startMs));
+    const before = Math.max(low, ...near.filter((each) => each.startMs <= ms).map((each) => each.endMs));
+    const startMs = Math.max(before, Math.min(ms, next - MIN_CUE_MS));
     const endMs = Math.min(next, startMs + DEFAULT_CUE_MS);
     if (endMs - startMs < MIN_CUE_MS) {
       setNotice("There is no room for a caption there.");
