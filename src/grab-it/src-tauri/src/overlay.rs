@@ -860,7 +860,9 @@ fn physical_frame(monitor: &MonitorInfo) -> (PhysicalPosition<i32>, PhysicalSize
 }
 
 fn placement_scale(monitor: &MonitorInfo, placements: &[tauri::Monitor]) -> f64 {
-    placement_monitor(monitor, placements).map_or(1.0, tauri::Monitor::scale_factor)
+    placement_monitor(monitor, placements)
+        .or_else(|| placements.first().filter(|_| cfg!(target_os = "linux")))
+        .map_or(1.0, tauri::Monitor::scale_factor)
 }
 
 fn placement_monitor<'a>(

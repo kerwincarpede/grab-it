@@ -419,7 +419,7 @@ impl X11BgraReader {
 }
 
 struct RegionSource {
-    monitor: xcap::Monitor,
+    monitor: crate::screen::Monitor,
     rect: Rect,
     origin: (i32, i32),
     scale: f64,
@@ -433,8 +433,8 @@ struct RegionSource {
 
 impl RegionSource {
     fn open(info: &MonitorInfo, rect: Rect, show_cursor: bool) -> Result<Self, String> {
-        let monitors =
-            xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
+        let monitors = crate::screen::Monitor::all()
+            .map_err(|err| format!("could not list monitors: {err}"))?;
         let monitor = monitors
             .into_iter()
             .nth(info.index)
@@ -548,14 +548,14 @@ mod x11 {
 
     pub struct ShmSource {
         capturer: X11ShmCapturer,
-        output_id: u32,
+        monitor_id: u32,
         rect: Rect,
         monitor_origin: (i32, i32),
         root_rect: Rect,
         scale: f64,
         show_cursor: bool,
         pointer: Option<Pointer>,
-        fallback_monitor: xcap::Monitor,
+        fallback_monitor: crate::screen::Monitor,
         use_fallback: bool,
         moved: bool,
         drawn: Option<((f64, f64), Option<u32>)>,
@@ -568,18 +568,18 @@ mod x11 {
             if rect.x < 0 || rect.y < 0 || rect.width == 0 || rect.height == 0 {
                 return Err("the recorded area is off screen".to_owned());
             }
-            let monitors =
-                xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
+            let monitors = crate::screen::Monitor::all()
+                .map_err(|err| format!("could not list monitors: {err}"))?;
             let fallback_monitor = monitors
                 .into_iter()
                 .nth(info.index)
                 .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
-            let output_id = fallback_monitor
+            let monitor_id = fallback_monitor
                 .id()
                 .map_err(|err| format!("could not read monitor id: {err}"))?;
 
             let mut capturer = X11ShmCapturer::connect()?;
-            let monitor_rect = capturer.monitor_rect(output_id)?;
+            let monitor_rect = capturer.monitor_rect(monitor_id)?;
             let root_size = capturer.root_size()?;
             let root_rect = capture_rect_in_root(monitor_rect, rect, root_size)?;
             capturer.prepare_for(root_rect.width, root_rect.height)?;
@@ -588,7 +588,7 @@ mod x11 {
 
             Ok(Self {
                 capturer,
-                output_id,
+                monitor_id,
                 rect,
                 monitor_origin: (monitor_rect.x, monitor_rect.y),
                 root_rect,
@@ -643,7 +643,7 @@ mod x11 {
         }
 
         fn refresh_bounds(&mut self) -> Result<(), String> {
-            let monitor_rect = self.capturer.monitor_rect(self.output_id)?;
+            let monitor_rect = self.capturer.monitor_rect(self.monitor_id)?;
             let root_size = self.capturer.root_size()?;
             let updated = capture_rect_in_root(monitor_rect, self.rect, root_size)?;
             self.monitor_origin = (monitor_rect.x, monitor_rect.y);
@@ -653,7 +653,7 @@ mod x11 {
 
         fn recover_or_fallback(&mut self, initial_err: String) -> Result<NativeFrame, String> {
             if let (Ok(monitor_rect), Ok(root_size)) = (
-                self.capturer.monitor_rect(self.output_id),
+                self.capturer.monitor_rect(self.monitor_id),
                 self.capturer.root_size(),
             ) {
                 let updated = capture_rect_in_root(monitor_rect, self.rect, root_size)?;
@@ -665,12 +665,12 @@ mod x11 {
                     }
                 }
             } else if let Ok(monitors) = self.capturer.randr_monitors()
-                && crate::x11_shm::resolve_monitor_rect(&monitors, self.output_id).is_none()
+                && crate::x11_shm::resolve_monitor_rect(&monitors, self.monitor_id).is_none()
             {
                 return Err("the monitor is no longer connected".to_owned());
             }
 
-            eprintln!("Grab-it: switching recording to xcap after MIT-SHM error: {initial_err}");
+            eprintln!("Grab-it: recording without MIT-SHM after an error: {initial_err}");
             self.use_fallback = true;
             self.grab_fallback()
         }

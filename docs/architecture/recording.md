@@ -138,7 +138,7 @@ Record shows a setup toolbar in the capture overlay; Capture & record… shows t
 
 | Platform | Order tried |
 | --- | --- |
-| X11 | MIT-SHM, then `GetImage` on a kept connection, then xcap |
+| X11 | MIT-SHM, then `GetImage` on a kept connection, then on a new one each time |
 | Windows | DXGI desktop duplication, then GDI through xcap |
 | macOS | ScreenCaptureKit `SCStream` (12.3 and later), then `AVCaptureScreenInput`, then `SCScreenshotManager` (14 and later), then xcap |
 
@@ -153,7 +153,7 @@ Windows and macOS sources number their frames. `NativeGrab::Unchanged` lets the 
 - `x11_damage::Watch` asks the X server, before each read, whether anything was drawn on the recorded rectangle since the last time. If nothing was, the read is skipped. The question empties the list before the read, on the same connection, so a change drawn between the two is in the picture and is also reported again: it can cost a needless read, but it cannot be lost.
 - Some drivers draw without telling XDamage. The area is therefore read and compared every 200 ms whatever XDamage says. If that finds a change that was not reported, XDamage is not used again until Grab-it restarts, and every frame is compared as before. The same happens where the extension is missing or fails.
 - `FrameSource::recycle` gives a frame's memory back once it is converted, so that 8 MB are not allocated and cleared for every frame.
-- `ShmSource` watches RandR events. A monitor that moved is followed. One that shrank or was unplugged is not read again until its bounds are known, or a neighbour could be recorded in its place. Any other error switches to xcap for the rest.
+- `ShmSource` watches RandR events. A monitor that moved is followed. One that shrank or was unplugged is not read again until its bounds are known, or a neighbour could be recorded in its place. Any other error switches to plain `GetImage` for the rest.
 
 **Windows**
 
