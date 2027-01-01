@@ -157,6 +157,6 @@ How the key is stored, and how a save changes it together with its endpoint, is 
 
 ### The skill
 
-- **Install skill** writes `SKILL.md` to `~/.agents/skills/grab-it/` and `~/.claude/skills/grab-it/`, with `{{GRAB_IT}}` replaced by this copy's path.
+- **Install skill** writes `SKILL.md` to `~/.agents/skills/grab-it/` and `~/.claude/skills/grab-it/`, with `{{GRAB_IT}}` replaced by this copy's path. A file there without `SKILL_MARK`, a phrase every version of the template has had, is the user's own: nothing is written and the message names it. Keep the phrase when you change the template.
 - `skill_status` compares the installed text with what it would write now. A moved app and a changed template both offer the user a new install.
 - When you change a command or its output, change `agent-skill/SKILL.md` in the same pull request. How to try the commands in development is in [development.md](../development.md).
