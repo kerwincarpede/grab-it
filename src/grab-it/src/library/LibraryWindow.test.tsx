@@ -986,6 +986,7 @@ describe("LibraryWindow", () => {
     await user.click(more);
 
     await waitFor(() => expect(shownTiles()).toEqual(["Grab-it 3.png", "Grab-it 2.png", "Grab-it 1.png"]));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(payloadsOf(backend, "library_list").pop()).toEqual({ offset: 2, limit: PAGE_SIZE });
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
@@ -1042,8 +1043,15 @@ describe("LibraryWindow", () => {
 
     await scrollNear(tile("Grab-it 2.png").querySelector(".thumb")!);
     expect(payloadsOf(backend, "library_thumbnail")).toEqual([{ id: 2 }]);
+    backend.fail = "the clipboard is busy";
+    await user.click(screen.getByRole("button", { name: "Copy Grab-it 2.png" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the clipboard is busy");
+    backend.fail = undefined;
     await scrollNear(more.parentElement!);
     await waitFor(() => expect(shownTiles()).toHaveLength(3));
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Copy Grab-it 2.png" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
   it("offers a way back to the top once scrolled", async () => {

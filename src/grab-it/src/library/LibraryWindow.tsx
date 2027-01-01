@@ -406,7 +406,10 @@ function AiNoticeBanner({
       <button type="button" className="pill-button" onClick={onSettings}>
         {notice.kind === "invite" ? "Choose a provider" : "Open Settings"}
       </button>
-      <button type="button" className="error-dismiss" aria-label="Dismiss AI notice" onClick={onDismiss}>
+      <button
+              type="button"
+              className="error-dismiss"
+              aria-label="Dismiss AI notice" onClick={onDismiss}>
         <CloseIcon size={12} />
       </button>
     </div>
@@ -760,7 +763,7 @@ interface DetailsProps {
   onSaveNote: (id: number) => void;
   onUpdated: (shot: Shot) => void;
   onDeleted: (id: number) => void;
-  onError: (message: string) => void;
+  onError: (message: string | null) => void;
   onNotice: (message: string) => void;
   onClose: () => void;
   onStep: (delta: -1 | 1) => void;
@@ -839,6 +842,7 @@ function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted
     try {
       await action(shot.id);
       if (done) onNotice(done);
+      else onError(null);
     } catch (err) {
       onError(errorMessage(err));
     }
@@ -1296,7 +1300,9 @@ function LibraryWindow({
   const [total, setTotal] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const error = actionError ?? listError;
   const [notice, setNotice] = useState<{ text: string; key: number } | null>(null);
   const [selection, setSelection] = useState<number[]>([]);
   const anchor = useRef<number | null>(null);
@@ -1396,11 +1402,12 @@ function LibraryWindow({
         setTotal(page.total);
         setHits(byShot(page.hits));
         setLoaded(true);
+        setListError(null);
         followToday();
         if (isNew) scroller.current?.scrollTo?.({ top: 0 });
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setListError(errorMessage(err));
       });
     return () => {
       cancelled = true;
@@ -1555,8 +1562,9 @@ function LibraryWindow({
       });
       setHits((current) => ({ ...current, ...byShot(page.hits) }));
       setTotal(page.total);
+      setListError(null);
     } catch (err) {
-      if (shownQuery.current === query) setError(errorMessage(err));
+      if (shownQuery.current === query) setListError(errorMessage(err));
     } finally {
       if (loadingMoreFor.current === query) {
         loadingMoreFor.current = null;
@@ -1570,7 +1578,7 @@ function LibraryWindow({
   const canLoadMore = useRef(false);
   useEffect(() => {
     latestLoadMore.current = loadMore;
-    canLoadMore.current = hasMore && !error;
+    canLoadMore.current = hasMore;
   });
 
   useEffect(() => {
@@ -1609,6 +1617,12 @@ function LibraryWindow({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const worked = useCallback(() => setError(null), []);
+  const say = useCallback((text: string) => {
+    setError(null);
+    setNotice({ text, key: Date.now() });
   }, []);
 
   const updated = useCallback(
@@ -1679,20 +1693,18 @@ function LibraryWindow({
   function deleted(id: number, trashed = false) {
     const gone = shots.find((shot) => shot.id === id);
     noteDrafts.drop(id);
-    setError(null);
     setShots((current) => current.filter((shot) => shot.id !== id));
     setTotal((count) => Math.max(0, count - 1));
     setSelection((current) => current.filter((item) => item !== id));
     const what = gone && isRecording(gone) ? "Recording" : "Capture";
-    setNotice({ text: trashed ? `${what} moved to the Trash` : `${what} deleted`, key: Date.now() });
+    say(trashed ? `${what} moved to the Trash` : `${what} deleted`);
   }
 
   const rename = useCallback(async (shot: Shot, name: string) => {
     const renamed = await renameShot(shot.id, name);
-    setError(null);
     setShots((current) => current.map((item) => (item.id === renamed.id ? renamed : item)));
-    setNotice({ text: `Renamed to ${renamed.fileName}`, key: Date.now() });
-  }, []);
+    say(`Renamed to ${renamed.fileName}`);
+  }, [say]);
 
   const shownShots = useRef(shots);
   useEffect(() => {
@@ -1725,8 +1737,8 @@ function LibraryWindow({
   }, []);
 
   const open = useCallback((id: number) => {
-    openShot(id).catch((err: unknown) => setError(errorMessage(err)));
-  }, []);
+    openShot(id).then(worked, (err: unknown) => setError(errorMessage(err)));
+  }, [worked]);
 
   const pressed = useRef<number | null>(null);
   const pressTile = useCallback(
@@ -1747,20 +1759,22 @@ function LibraryWindow({
 
   const toggleKeep = useCallback((shot: Shot) => {
     setShotKeep(shot.id, !shot.keep).then(
-      (saved) => setShots((current) => current.map((item) => (item.id === saved.id ? saved : item))),
+      (saved) => {
+        worked();
+        setShots((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+      },
       (err: unknown) => setError(errorMessage(err)),
     );
-  }, []);
+  }, [worked]);
 
   const tileAction = useCallback((shot: Shot, action: TileAction) => {
-    const notice = (text: string) => setNotice({ text, key: Date.now() });
     const failed = (err: unknown) => setError(errorMessage(err));
-    if (action === "copy") copyFinished(shot).then(() => notice("Copied to the clipboard"), failed);
-    else if (action === "text") copyShotText(shot.id).then((text) => notice(textCopied(text)), failed);
-    else if (action === "play") playShot(shot.id).catch(failed);
-    else if (action === "reveal") revealShot(shot.id).catch(failed);
-    else pinFinished(shot).catch(failed);
-  }, []);
+    if (action === "copy") copyFinished(shot).then(() => say("Copied to the clipboard"), failed);
+    else if (action === "text") copyShotText(shot.id).then((text) => say(textCopied(text)), failed);
+    else if (action === "play") playShot(shot.id).then(worked, failed);
+    else if (action === "reveal") revealShot(shot.id).then(worked, failed);
+    else pinFinished(shot).then(worked, failed);
+  }, [say, worked]);
 
   const openMenu = useCallback((shot: Shot, x: number, y: number, from: HTMLElement) => {
     menuFrom.current = from;
@@ -1782,7 +1796,6 @@ function LibraryWindow({
     const chosen = await chooseExportFile(`${stem}.${filters[0].extensions[0]}`, { filters });
     if (!chosen) return null;
     const written = await exportShot(shot.id, chosen);
-    setError(null);
     return written;
   }
 
@@ -1798,7 +1811,7 @@ function LibraryWindow({
     setTotal((count) => Math.max(0, count - gone.length));
     setSelection((current) => current.filter((item) => !ids.has(item)));
     const what = itemCount(gone.length);
-    setNotice({ text: trashed ? `${what} moved to the Trash` : `${what} deleted`, key: Date.now() });
+    say(trashed ? `${what} moved to the Trash` : `${what} deleted`);
   }
 
   async function saveBulkTags(items: Shot[], change: { add: string[]; remove: string[] }) {
@@ -1816,7 +1829,6 @@ function LibraryWindow({
   }
 
   async function bulkAction(items: Shot[], action: ShotMenuAction) {
-    const say = (text: string) => setNotice({ text, key: Date.now() });
     const report = (errors: string[], what: (items: string) => string) => {
       if (errors.length > 0) setError(bulkFailure(errors, items.length, what));
       else setError(null);
@@ -1867,7 +1879,6 @@ function LibraryWindow({
   }
 
   function menuAction(shot: Shot, action: ShotMenuAction) {
-    const say = (text: string) => setNotice({ text, key: Date.now() });
     const failed = (err: unknown) => setError(errorMessage(err));
     switch (action) {
       case "open":
@@ -1877,16 +1888,15 @@ function LibraryWindow({
         tileAction(shot, "play");
         break;
       case "openExternal":
-        openShotExternally(shot.id).catch(failed);
+        openShotExternally(shot.id).then(worked, failed);
         break;
       case "openWith":
-        openShotWith(shot.id).catch(failed);
+        openShotWith(shot.id).then(worked, failed);
         break;
       case "rename":
         break;
       case "duplicate":
         duplicateShot(shot.id).then((copy) => {
-          setError(null);
           say(`Duplicated as ${copy.fileName}`);
           setReloads((count) => count + 1);
         }, failed);
@@ -1929,7 +1939,7 @@ function LibraryWindow({
         tileAction(shot, "reveal");
         break;
       case "openFolder":
-        openShotFolder(shot.id).catch(failed);
+        openShotFolder(shot.id).then(worked, failed);
         break;
       case "details":
         selectOnly(shot.id);
@@ -2034,7 +2044,15 @@ function LibraryWindow({
         {error && (
           <p role="alert" className="error-pill">
             {error}
-            <button type="button" className="error-dismiss" aria-label="Dismiss error" onClick={() => setError(null)}>
+            <button
+              type="button"
+              className="error-dismiss"
+              aria-label="Dismiss error"
+              onClick={() => {
+                setError(null);
+                setListError(null);
+              }}
+            >
               <CloseIcon size={12} />
             </button>
           </p>
@@ -2124,7 +2142,7 @@ function LibraryWindow({
             onUpdated={updated}
             onDeleted={deleted}
             onError={setError}
-            onNotice={(message) => setNotice({ text: message, key: Date.now() })}
+            onNotice={say}
             onClose={() => selectOnly(null)}
             canStep={{ back: selectedIndex > 0, forward: selectedIndex < shots.length - 1 }}
             onStep={step}
