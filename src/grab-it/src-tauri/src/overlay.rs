@@ -868,7 +868,7 @@ fn placement_scale(monitor: &MonitorInfo, placements: &[tauri::Monitor]) -> f64 
         .map_or(1.0, tauri::Monitor::scale_factor)
 }
 
-fn placement_monitor<'a>(
+pub(crate) fn placement_monitor<'a>(
     monitor: &MonitorInfo,
     placements: &'a [tauri::Monitor],
 ) -> Option<&'a tauri::Monitor> {
