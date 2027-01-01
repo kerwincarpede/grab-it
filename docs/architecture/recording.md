@@ -309,6 +309,7 @@ The bubble is an ordinary window over the recorded area, so it is recorded with 
 - The blob's outlines must use the same sequence of path commands, or the animation cannot blend them.
 - The video has its own `clip-path` as well as its parent's, because WebView2 can draw a video in a separate layer that the parent's clip does not reach. A mirrored video needs a mirrored clip.
 - The video fades in 150 ms after it starts playing, while the exposure settles. A camera that will not start shows why in the bubble, and the recording goes ahead. One that is unplugged (its track's `ended` event) says so, and is opened again by its own id when the devices change, so the bubble never switches to another camera by itself.
+- **Webcam** opens the bubble on a thread of its own, which can take longer than the recording lasts. `webcam_turn` lets only one thread open or close it at a time, and `show_webcam` does nothing once its recording is no longer the current one. The end of a recording takes the same turn (`no_longer_current`), so the bubble never outlives its recording or closes the next one's.
 - `allow_camera` grants the camera, and nothing else, to the `webcam`, `main` and overlay windows. The last two need it to list cameras by name. `enable_media_streams` turns media streams on in WebKitGTK and reloads the page, because the setting is read as a page loads.
 - On Linux, WebKitGTK reads the camera through GStreamer, so its PipeWire or V4L2 plugins must be installed.
 

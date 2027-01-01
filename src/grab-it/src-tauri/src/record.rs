@@ -652,7 +652,7 @@ pub fn record_webcam(shown: bool, app: AppHandle) {
         return;
     };
     std::thread::spawn(move || {
-        if shown {
+        show_webcam(&app, &session, shown, || {
             crate::webcam::open(
                 &app,
                 &session.monitor,
@@ -660,15 +660,36 @@ pub fn record_webcam(shown: bool, app: AppHandle) {
                 session.rect,
                 &session.recording,
             );
-        } else {
-            crate::webcam::close(&app);
-        }
-        session.update(&app, |status| status.webcam = shown);
+        });
     });
 }
 
 #[tauri::command]
 #[specta::specta]
+fn webcam_turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn show_webcam(app: &AppHandle, of: &Arc<Session>, shown: bool, open: impl FnOnce()) {
+    let _turn = webcam_turn();
+    if !session(app).is_some_and(|current| Arc::ptr_eq(&current, of)) {
+        return;
+    }
+    if shown {
+        open();
+    } else {
+        crate::webcam::close(app);
+    }
+    of.update(app, |status| status.webcam = shown);
+}
+
+fn no_longer_current(app: &AppHandle) {
+    let _turn = webcam_turn();
+    crate::webcam::close(app);
+    *app.state::<RecordState>().lock() = None;
+}
+
 pub fn record_discard(app: AppHandle) {
     if let Some(session) = session(&app) {
         session.controls.discard.store(true, Ordering::SeqCst);
@@ -1195,7 +1216,7 @@ fn start_session(
             };
             crate::webcam::close(&handle);
             crate::hotkeys::release_recording(&handle);
-            *handle.state::<RecordState>().lock() = None;
+            no_longer_current(&handle);
             crate::tray::set_recording(&handle, false);
             let restart = controls.restart.load(Ordering::SeqCst);
             let discard = restart || controls.discard.load(Ordering::SeqCst);
@@ -2179,6 +2200,38 @@ mod tests {
         state.start(Arc::clone(&session)).unwrap();
         let listed = || {
             rescan_now(app.handle(), dir.path());
+    #[test]
+    fn a_webcam_belongs_to_its_recording_and_is_closed_after_it_has_opened() {
+        let (app, session) = app_with_a_recording();
+        let app = app.handle();
+        let opened = AtomicU64::new(0);
+        let open = || {
+            opened.fetch_add(1, Ordering::SeqCst);
+        };
+        let (opening, begun) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                show_webcam(app, &session, true, || {
+                    opening.send(()).unwrap();
+                    std::thread::sleep(STILL_WAITING);
+                    open();
+                });
+            });
+            begun.recv_timeout(SOON).unwrap();
+            no_longer_current(app);
+            assert_eq!(opened.load(Ordering::SeqCst), 1, "it closed too early");
+        });
+        show_webcam(app, &session, true, open);
+        assert_eq!(opened.load(Ordering::SeqCst), 1, "its recording had ended");
+
+        let next = Arc::new(test_session(None));
+        *app.state::<RecordState>().lock() = Some(Arc::clone(&next));
+        show_webcam(app, &next, true, open);
+        show_webcam(app, &session, false, open);
+        assert!(next.status().webcam);
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
             app.state::<LibraryState>().lock().count().unwrap()
         };
         assert_eq!(listed(), 1);
