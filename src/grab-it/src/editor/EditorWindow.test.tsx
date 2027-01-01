@@ -3399,6 +3399,22 @@ describe("EditorWindow", () => {
     expect(barButton("Suggest")).toBeEnabled();
   });
 
+  it("takes the request at once, and Ctrl+Enter in it suggests without copying or closing", async () => {
+    const calls: Call[] = [];
+    mockEditor(sidecar, calls, { annotate: [SUGGESTED] });
+    await ready();
+    fireEvent.click(annotateButton());
+    expect(requestBox()).toHaveFocus();
+    fireEvent.keyDown(requestBox(), { key: "Enter", ctrlKey: true });
+    fireEvent.change(requestBox(), { target: { value: "Mark it up" } });
+    fireEvent.keyDown(requestBox(), { key: "Enter", ctrlKey: true });
+    expect(await screen.findByText(/^Claude Code suggested 3 shapes/)).toBeInTheDocument();
+    const ran = calls.map(({ cmd }) => cmd);
+    expect(ran.filter((cmd) => cmd === "editor_annotate")).toHaveLength(1);
+    expect(ran).not.toContain("editor_copy");
+    expect(ran).not.toContain("plugin:window|close");
+  });
+
   it("says why Annotate with AI failed", async () => {
     mockEditor({ version: 1, shapes: [], crop: null }, [], { annotate: [new Error("the model's answer could not be used: no JSON")] });
     await ready();

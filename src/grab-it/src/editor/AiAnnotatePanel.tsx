@@ -1,4 +1,5 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
+import { isComposing } from "../app/composing";
 import type { Shape } from "./model";
 import { usePanelPlace } from "./panelPlace";
 
@@ -33,20 +34,26 @@ function describe(shape: Shape): string {
 export default function AiAnnotatePanel(props: AiAnnotatePanelProps) {
   const { prompt, busy, needsProvider, message, suggestions } = props;
   const root = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
   usePanelPlace(root);
+  useEffect(() => field.current?.focus({ preventScroll: true }), []);
   const canSuggest = !busy && prompt.trim() !== "";
   return (
     <div ref={root} className="backdrop-panel ai-annotate-panel" role="dialog" aria-label="Annotate with AI">
       <label className="ai-annotate-field">
         <span>Describe the markup</span>
         <textarea
+          ref={field}
           value={prompt}
           rows={3}
           aria-label="Describe the markup"
           placeholder="Box the provider controls, point an arrow at Test connection and label it"
           onChange={(event) => props.onPrompt(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSuggest) props.onSuggest();
+            if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (canSuggest && !isComposing(event.nativeEvent)) props.onSuggest();
           }}
         />
       </label>
