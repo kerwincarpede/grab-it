@@ -32,6 +32,7 @@ const STABLE_ENDPOINT: &str =
     "https://github.com/kerwincarpede/grab-it/releases/latest/download/latest.json";
 const RELEASES_API: &str = "https://api.github.com/repos/kerwincarpede/grab-it/releases";
 const RELEASE_PAGE_SIZE: usize = 10;
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const RESTORE_FILE: &str = "update-library-restore.json";
@@ -240,8 +241,17 @@ fn chosen_channel(app: &AppHandle) -> UpdateChannel {
 }
 
 async fn find_update(app: &AppHandle, channel: UpdateChannel) -> Result<Option<Update>, String> {
-    let url = Url::parse(&endpoint(channel)?).map_err(|err| err.to_string())?;
+    find_update_at(app, &endpoint(channel)?, SILENCE_TIMEOUT).await
+}
+
+async fn find_update_at(
+    app: &AppHandle,
+    endpoint: &str,
+    silence: Duration,
+) -> Result<Option<Update>, String> {
+    let url = Url::parse(endpoint).map_err(|err| err.to_string())?;
     app.updater_builder()
+        .configure_client(move |client| client.connect_timeout(silence).read_timeout(silence))
         .endpoints(vec![url])
         .map_err(|err| err.to_string())?
         .build()
@@ -847,6 +857,62 @@ mod tests {
         assert_eq!(asked.try_iter().count(), 2);
         let (empty, _asked) = serve(|_, stream| reply(stream, "[]"));
         assert!(edge_endpoint(&empty).is_err());
+    }
+
+    #[test]
+    fn a_check_or_download_that_goes_silent_ends() {
+        use std::io::Write;
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().version = Some("0.1.0".into());
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            json!({ "pubkey": "", "dangerousInsecureTransportProtocol": true }),
+        );
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let held = Mutex::new(Vec::new());
+        let (server, _asked) = serve(move |path, stream| {
+            if path == "/manifest" {
+                let host = stream.local_addr().unwrap();
+                let package = json!({ "signature": "", "url": format!("http://{host}/package") });
+                let platforms: serde_json::Map<_, _> = ["darwin", "linux", "windows"]
+                    .iter()
+                    .flat_map(|os| ["x86_64", "aarch64"].map(|arch| format!("{os}-{arch}")))
+                    .map(|target| (target, package.clone()))
+                    .collect();
+                let manifest = json!({ "version": "0.2.0", "platforms": platforms });
+                reply(stream, &manifest.to_string());
+                return;
+            }
+            if path == "/package" {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nsome"
+                );
+            }
+            lock(&held).push(stream.try_clone().unwrap());
+        });
+        let silence = Duration::from_millis(300);
+        let started = Instant::now();
+        tauri::async_runtime::block_on(async {
+            let find = |path: &str| format!("{server}{path}");
+            assert!(
+                find_update_at(app.handle(), &find("/silent"), silence)
+                    .await
+                    .is_err()
+            );
+            let update = find_update_at(app.handle(), &find("/manifest"), silence)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut received = 0;
+            let downloaded = update.download(|chunk, _| received += chunk, || {}).await;
+            assert!(downloaded.is_err());
+            assert_eq!(received, 4);
+        });
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
