@@ -1393,6 +1393,7 @@ export default function RecordingEditor() {
         else keysRef.current.undoEdit();
         return;
       }
+      if (event.defaultPrevented) return;
       if (mod && !event.altKey && !event.shiftKey && key === "d" && keysRef.current.hasClip && !isTyping(event.target)) {
         event.preventDefault();
         keysRef.current.duplicateSelectedClip();

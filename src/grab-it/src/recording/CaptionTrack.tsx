@@ -105,10 +105,12 @@ function CaptionTrack({ durationMs, originMs, showings, view, selectedKey, onSel
       case "ArrowLeft":
       case "ArrowRight":
         event.preventDefault();
+        onSelect(showing.key);
         onCommit(placed(showing, "move", event.key === "ArrowLeft" ? -step : step, 0));
         return;
       case "Enter":
         event.preventDefault();
+        onSelect(showing.key);
         onEdit();
         return;
     }
@@ -149,7 +151,6 @@ function CaptionTrack({ durationMs, originMs, showings, view, selectedKey, onSel
             title={cueLabel(showing.cue)}
             style={{ left: percent(showing.startMs, durationMs), width: percent(showing.endMs - showing.startMs, durationMs) }}
             onPointerDown={(event) => startDrag(event, showing, "move")}
-            onFocus={() => onSelect(showing.key)}
             onKeyDown={keys(showing)}
             onDoubleClick={onEdit}
           >

@@ -174,6 +174,7 @@ Rules for changing it:
 - A refusal is shown over the preview as an alert for five seconds, or until the next edit. The status bar is for state, such as whether the edits are saved.
 - `Space` plays and pauses wherever the last click was. `takesSpace` in `keys.ts` gives it to a button or a checkbox only when the keyboard reached it, which is so after `Tab` until the next press of the pointer. Text fields and open menus always have it, and sliders never do. The rule sits in the window's one key listener, so a new button needs nothing of its own.
 - `Esc` closes the open panel first, and otherwise clears every selection and takes the focus off a clip, zoom or caption, so that the arrow keys and `Delete` no longer reach it.
+- Focus and selection are two things. `Tab` moves only the focus, because the controls for the selection come before the timeline and must still act on it when the focus passes other clips on the way. `Enter` selects what has the focus. A key that changes a clip (`editsClip`), or moves a zoom or caption, selects the focused one first, so it never changes another. The window's listener ignores a key the zoom or caption row has handled.
 - The arrow keys, `Home` and `End` move the playhead only when no control, clip, zoom or caption has them. `frameStep` counts in frames, so steps forward and back land on the same ones.
 
 ## Timeline zoom

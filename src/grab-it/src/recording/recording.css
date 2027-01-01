@@ -983,8 +983,13 @@
 .track-clip:focus-visible,
 .zoom-segment:focus-visible,
 .caption-cue:focus-visible {
+  z-index: 1;
   outline: 2px solid var(--ed-accent);
   outline-offset: 1px;
+}
+
+.track-lane:has(> .track-clip:focus-visible) {
+  overflow: visible;
 }
 
 .clip-name {

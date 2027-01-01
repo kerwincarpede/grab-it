@@ -103,10 +103,15 @@ function ZoomTrack({ durationMs, originMs, zooms, view, selectedId, room, canPla
       case "ArrowLeft":
       case "ArrowRight": {
         event.preventDefault();
+        onSelect(zoom.id);
         const next = editSpan(zooms, zoom, "move", zoom.startMs + (event.key === "ArrowLeft" ? -step : step));
         onCommit(next);
         return;
       }
+      case "Enter":
+        event.preventDefault();
+        onSelect(zoom.id);
+        return;
     }
   };
 
@@ -145,7 +150,6 @@ function ZoomTrack({ durationMs, originMs, zooms, view, selectedId, room, canPla
             title={label}
             style={{ left: percent(zoom.startMs, durationMs), width: percent(zoom.endMs - zoom.startMs, durationMs) }}
             onPointerDown={(event) => startDrag(event, zoom, "move")}
-            onFocus={() => onSelect(zoom.id)}
             onKeyDown={keys(zoom)}
           >
             <div className="zoom-edge start" data-testid="zoom-edge-start" onPointerDown={(event) => startDrag(event, zoom, "start")} />
