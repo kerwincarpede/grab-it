@@ -23,7 +23,7 @@ use crate::{
     capture::{self, Rect},
     commands::{SettingsState, lock},
     ffmpeg::{self, FileProgress, FileState, Video, VideoSpec},
-    fragments::keep_whole,
+    fragments::{keep_whole, write_length},
     frame_overlays::Overlays,
     frames::{self, FrameSource, NativeGrab},
     gif_writer::GifWriter,
@@ -1613,6 +1613,11 @@ fn record_mp4(
         && let Err(err) = ffmpeg::join_fragments(&ready.path, path)
     {
         eprintln!("Grab-it: the recording stays in fragments: {err}");
+        match write_length(path, length) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("Grab-it: its header is not one that can take its length"),
+            Err(err) => eprintln!("Grab-it: could not write its length: {err}"),
+        }
     }
     track.audio = Some(if muxed.is_ok() { sources } else { Vec::new() });
     let stopped = stopped.into_iter().next().filter(|_| muxed.is_ok());
@@ -2795,6 +2800,43 @@ mod tests {
         assert!(length < began.elapsed(), "{length:?}");
         assert!(controls.ended_early().is_some());
         assert_plays(&ready, &path, length);
+    }
+
+    #[cfg(unix)]
+    fn copies_nothing(ready: &ffmpeg::Ready, dir: &Path) -> ffmpeg::Ready {
+        let full = "echo 'No space left on device' >&2; exit 1";
+        wrapped(ready, dir, &format!(":;; *.muxing.mp4*) {full}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_left_in_fragments_says_its_length_in_its_header() {
+        let Some(whole) = ffmpeg::testing::installed() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fragments.mp4");
+        let ready = copies_nothing(&whole, dir.path());
+        let controls = Arc::new(Controls::default());
+        let stop = Arc::clone(&controls);
+        let stop = move || stop.stop.store(true, Ordering::SeqCst);
+        let (length, _) =
+            record_busy(&ready, &path, &controls, Some((130, Box::new(stop)))).unwrap();
+        let frames = (length.as_secs_f64() * 30.0).round() as u64;
+        assert_eq!(keep_whole(&path).unwrap(), frames);
+        let header = fs::read(&path).unwrap();
+        let movie = header.windows(4).position(|part| part == b"mvhd").unwrap() + 4;
+        let number = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().unwrap());
+        let seconds = f64::from(number(movie + 16)) / f64::from(number(movie + 12));
+        assert!(
+            (seconds - length.as_secs_f64()).abs() < 0.002,
+            "{seconds} s in the header, not {length:?}"
+        );
+        assert_plays(&whole, &path, length);
+
+        ffmpeg::join_fragments(&whole.path, &path).unwrap();
+        assert_eq!(keep_whole(&path).unwrap(), 0, "still in fragments");
+        assert_plays(&whole, &path, length);
     }
 
     #[test]

@@ -14,7 +14,7 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 | `src/x11_shm.rs` | X11 MIT-SHM reads for recording (also screen freezes) |
 | `src/x11_damage.rs` | Asking XDamage whether the recorded area was drawn on |
 | `src/pixel_format.rs`, `src/pixel_rows.rs` | `NativeFrame`, and `FrameConverter` from BGRA/RGBA to the encoder's YUV; its inner loops, row by row |
-| `src/fragments.rs` | Counting the frames in a fragmented MP4, and cutting off an unfinished end |
+| `src/fragments.rs` | Counting the frames in a fragmented MP4, cutting off an unfinished end, and writing its length |
 | `src/gif_writer.rs` | Writing a GIF: palettes, what changed, and delays |
 | `src/pointer.rs` | Reading and drawing the pointer, shared with captures |
 | `src/ffmpeg.rs` | Finding, downloading and probing ffmpeg, encoding (`Video`), muxing sound |
@@ -183,6 +183,7 @@ An ordinary MP4 is unreadable until its index is written at the very end. A full
 
 - `Video::start_recording` writes a fragment for each keyframe, so the file plays at any moment up to its last fragment. At most the last few seconds are lost. `delay_moov` writes the first header late enough to hold the delay of an encoder with B-frames; with `empty_moov` alone, such a video starts late. Exports still use `Video::start`.
 - Adding the sound copies the video into an ordinary MP4 with `+faststart`. Without sound, `ffmpeg::join_fragments` does the same. The packets and their times are those ffmpeg would have written without fragments, and the encoder and the processor do the same work. What it costs is room for a second copy, which sound always needed. If that copy fails, the recording stays in fragments, which the players, ffmpeg and the video editor read as well.
+- The header of a file in fragments does not say how long it is, and WebKitGTK then takes only the fragments it has read so far as the length. So when the recording stays in fragments, `fragments::write_length` writes the length into `mvhd`, in place, which needs no space on the disk. It writes nothing unless the file is in fragments, has one `mvhd` of a known version and has no length yet. `mdhd` must stay at zero: AVFoundation adds the fragments to it and shows twice the length. GStreamer reads only `mvhd`.
 - After a failure, `fragments::keep_whole` cuts the file after its last whole fragment, in place, because a full disk has no room for a copy. The frames it counts give the length for the sound, the pointer sidecar and the Library.
 - `Room` looks at the free space once a second and ends the recording while there is room for ten more seconds and, with sound, for the second copy. Otherwise the video would be kept but its sound lost. It does nothing on a disk that is too small from the start. On macOS the space the system can free counts as free (`can_be_freed`).
 - Other ways were ruled out. An index written as it goes (`hybrid_fragmented`) needs ffmpeg 7.1, and the oldest accepted is 4.4. Repairing a file without an index needs the encoder's settings and the frame sizes, which are lost with it. Watching the free space does not help when ffmpeg is killed.

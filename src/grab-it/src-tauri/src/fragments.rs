@@ -1,12 +1,14 @@
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
+    time::Duration,
 };
 
 const HEADER: u64 = 8;
 const LONG_HEADER: u64 = 16;
 const SAMPLE_COUNT_AT: u64 = 4;
+const LONGEST_MOVIE_HEADER: u64 = 112;
 
 struct Part {
     kind: [u8; 4],
@@ -82,6 +84,73 @@ pub fn keep_whole(video: &Path) -> io::Result<u64> {
     Ok(frames)
 }
 
+fn parts_in(file: &mut File, from: u64, to: u64) -> io::Result<Option<Vec<Part>>> {
+    let mut parts = Vec::new();
+    let mut at = from;
+    while let Some(part) = part_at(file, at, to)? {
+        at = part.end;
+        parts.push(part);
+    }
+    Ok((at == to).then_some(parts))
+}
+
+fn movie_header(file: &mut File) -> io::Result<Option<Part>> {
+    let end = file.metadata()?.len();
+    let mut at = 0;
+    while let Some(part) = part_at(file, at, end)? {
+        match &part.kind {
+            b"moof" => return Ok(None),
+            b"moov" => {
+                let parts = parts_in(file, part.body, part.end)?.unwrap_or_default();
+                let fragmented = parts.iter().any(|part| &part.kind == b"mvex");
+                let mut headers = parts.into_iter().filter(|part| &part.kind == b"mvhd");
+                let header = headers.next().filter(|_| headers.next().is_none());
+                return Ok(header.filter(|_| fragmented));
+            }
+            _ => at = part.end,
+        }
+    }
+    Ok(None)
+}
+
+fn length_field(header: &[u8], length: Duration) -> Option<(usize, Vec<u8>)> {
+    let (at, size) = match header.first()? {
+        0 => (16, 4),
+        1 => (24, 8),
+        _ => return None,
+    };
+    let now = header.get(at..at + size)?;
+    if now.iter().any(|byte| *byte != 0) && now.iter().any(|byte| *byte != 0xff) {
+        return None;
+    }
+    let timescale = u32::from_be_bytes(header[at - 4..at].try_into().ok()?);
+    let ticks = (length.as_secs_f64() * f64::from(timescale)).round() as u64;
+    let bytes = if size == 4 {
+        u32::try_from(ticks).ok()?.to_be_bytes().to_vec()
+    } else {
+        ticks.to_be_bytes().to_vec()
+    };
+    (timescale > 0).then_some((at, bytes))
+}
+
+pub fn write_length(video: &Path, length: Duration) -> io::Result<bool> {
+    let mut file = OpenOptions::new().read(true).write(true).open(video)?;
+    let Some(part) = movie_header(&mut file)? else {
+        return Ok(false);
+    };
+    let mut header = Vec::new();
+    file.seek(SeekFrom::Start(part.body))?;
+    (&mut file)
+        .take((part.end - part.body).min(LONGEST_MOVIE_HEADER))
+        .read_to_end(&mut header)?;
+    let Some((at, bytes)) = length_field(&header, length) else {
+        return Ok(false);
+    };
+    file.seek(SeekFrom::Start(part.body + at as u64))?;
+    file.write_all(&bytes)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +205,67 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
         assert!(keep_whole(&dir.path().join("missing.mp4")).is_err());
+    }
+
+    fn header(version: u8, timescale: u32, length: &[u8]) -> Vec<u8> {
+        let mut body = vec![version, 0, 0, 0];
+        body.extend(vec![9; if version == 1 { 16 } else { 8 }]);
+        body.extend(timescale.to_be_bytes());
+        body.extend(length);
+        body.extend([5; 80]);
+        part(b"mvhd", &body)
+    }
+
+    fn in_fragments(header: &[u8]) -> Vec<u8> {
+        let moov = [header, &part(b"trak", &[0; 50]), &part(b"mvex", &[0; 32])].concat();
+        [part(b"ftyp", b"isom"), part(b"moov", &moov), fragment(60)].concat()
+    }
+
+    #[test]
+    fn a_file_in_fragments_is_given_its_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fragments.mp4");
+        let length = Duration::from_micros(5_633_333);
+        for (version, unknown, known) in [
+            (0, vec![0; 4], 3_380_u32.to_be_bytes().to_vec()),
+            (0, vec![0xff; 4], 3_380_u32.to_be_bytes().to_vec()),
+            (1, vec![0; 8], 3_380_u64.to_be_bytes().to_vec()),
+            (1, vec![0xff; 8], 3_380_u64.to_be_bytes().to_vec()),
+        ] {
+            fs::write(&path, in_fragments(&header(version, 600, &unknown))).unwrap();
+            assert!(write_length(&path, length).unwrap());
+            let expected = in_fragments(&header(version, 600, &known));
+            assert_eq!(fs::read(&path).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_understood_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("other.mp4");
+        let good = header(0, 1000, &[0; 4]);
+        let whole = in_fragments(&good);
+        let ordinary = [part(b"ftyp", b"isom"), part(b"moov", &good)].concat();
+        for bytes in [
+            Vec::new(),
+            vec![0; 64],
+            ordinary,
+            whole[..100].to_vec(),
+            [fragment(60), whole].concat(),
+            in_fragments(&[]),
+            in_fragments(&[&good[..], &good].concat()),
+            in_fragments(&[&good[..], &[0; 9]].concat()),
+            in_fragments(&good[..20]),
+            in_fragments(&part(b"mvhd", &[0; 18])),
+            in_fragments(&header(0, 0, &[0; 4])),
+            in_fragments(&header(0, u32::MAX, &[0; 4])),
+            in_fragments(&header(0, 1000, &[0, 0, 0, 7])),
+            in_fragments(&header(2, 1000, &[0; 4])),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            assert!(!write_length(&path, Duration::from_secs(5)).unwrap());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        assert!(write_length(&dir.path().join("missing.mp4"), Duration::ZERO).is_err());
     }
 }
