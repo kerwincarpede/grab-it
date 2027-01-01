@@ -821,10 +821,13 @@
   background: rgba(255, 255, 255, 0.85);
 }
 
-.trim-handle:hover,
-.trim-handle:focus-visible {
+.trim-handle:hover {
   background: var(--ed-accent-hover);
-  outline: none;
+}
+
+.trim-handle:focus-visible {
+  outline: 2px solid var(--ed-text);
+  outline-offset: -2px;
 }
 
 .clip-film {
