@@ -1447,7 +1447,9 @@ pub(crate) fn prepare_capture_from_image(
     let path = canonical(png);
     let thumb_path = thumb_path(&path);
     if !is_edited(&path) && !thumb_path.is_file() {
-        write_thumbnail_rgba(image, &thumb_path)?;
+        let saved = encode_thumbnail_rgba(image)
+            .and_then(|png| write_thumb_atomic(&thumb_path, &png).map_err(LibraryError::from));
+        log_unsaved(&thumb_path, saved);
     }
     let dimensions = if meta.width > 0 && meta.height > 0 {
         (meta.width, meta.height)
@@ -1466,8 +1468,9 @@ pub(crate) fn prepare_capture_from_image(
 pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
     let path = canonical(png);
     let thumb_path = thumb_path(&path);
-    if !is_edited(&path) {
-        ensure_thumbnail(&path, &thumb_path)?;
+    if !is_edited(&path) && !thumb_path.is_file() {
+        let image = crate::picture::open(&path)?;
+        log_unsaved(&thumb_path, make_thumbnail(&path, &image, &thumb_path));
     }
     let meta = read_meta(&path);
     let dimensions = match (crate::picture::dimensions(&path), &meta) {
@@ -2301,36 +2304,26 @@ fn separate_shared_thumbnails(conn: &Connection) -> LibraryResult<Vec<PathBuf>> 
 }
 
 fn thumbnail_bytes(shot: &Shot, ffmpeg: Option<&Path>) -> LibraryResult<Vec<u8>> {
-    if shot.kind == ShotKind::Video {
-        ensure_video_thumbnail(&shot.path, &shot.thumb_path, shot.duration_ms, ffmpeg)?;
-    } else if is_edited(&shot.path) {
-        if !shot.thumb_path.is_file() {
-            return Err(LibraryError::NoThumbnail);
+    if shot.thumb_path.is_file() {
+        return Ok(fs::read(&shot.thumb_path)?);
+    }
+    let image = match shot.kind {
+        ShotKind::Video => {
+            let ffmpeg = ffmpeg.ok_or(LibraryError::NoPreview)?;
+            let at = crate::ffmpeg::preview_at_ms(shot.duration_ms);
+            crate::ffmpeg::video_frame(ffmpeg, &shot.path, at, THUMB_SIZE)
+                .map_err(|err| LibraryError::Io(io::Error::other(err)))?
         }
-    } else {
-        ensure_thumbnail(&shot.path, &shot.thumb_path)?;
+        _ if is_edited(&shot.path) => return Err(LibraryError::NoThumbnail),
+        _ => crate::picture::open(&shot.path)?,
+    };
+    let png = encode_thumbnail(&image)?;
+    let saved = write_thumb_atomic(&shot.thumb_path, &png).map_err(LibraryError::from);
+    log_unsaved(&shot.thumb_path, saved);
+    if shot.kind != ShotKind::Video {
+        date_like(&shot.path, &shot.thumb_path);
     }
-    Ok(fs::read(&shot.thumb_path)?)
-}
-
-pub fn ensure_video_thumbnail(
-    video: &Path,
-    thumb: &Path,
-    duration_ms: Option<u64>,
-    ffmpeg: Option<&Path>,
-) -> LibraryResult<()> {
-    if thumb.is_file() {
-        return Ok(());
-    }
-    let ffmpeg = ffmpeg.ok_or(LibraryError::NoPreview)?;
-    let frame = crate::ffmpeg::video_frame(
-        ffmpeg,
-        video,
-        crate::ffmpeg::preview_at_ms(duration_ms),
-        THUMB_SIZE,
-    )
-    .map_err(|err| LibraryError::Io(io::Error::other(err)))?;
-    write_thumbnail(&frame, thumb)
+    Ok(png)
 }
 
 pub(crate) fn shot_from_row(row: &Row<'_>) -> rusqlite::Result<Shot> {
@@ -2455,11 +2448,22 @@ pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     if thumb.is_file() {
         return Ok(());
     }
+    if let Some(dir) = thumb.parent() {
+        fs::create_dir_all(dir)?;
+    }
     make_thumbnail(png, &crate::picture::open(png)?, thumb)
 }
 
 fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
-    write_thumbnail(image, thumb)?;
+    write_thumb_atomic(thumb, &encode_thumbnail(image)?)?;
+    date_like(png, thumb);
+    Ok(())
+}
+
+fn date_like(png: &Path, thumb: &Path) {
+    if !thumb.is_file() {
+        return;
+    }
     if let Ok(taken) = fs::metadata(png).and_then(|meta| meta.modified()) {
         let stamped = fs::File::options()
             .write(true)
@@ -2469,7 +2473,6 @@ fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> Libr
             eprintln!("Grab-it: could not date {}: {err}", thumb.display());
         }
     }
-    Ok(())
 }
 
 pub fn save_thumbnail(
@@ -2484,7 +2487,7 @@ pub fn save_thumbnail(
         return Err(LibraryError::OutOfDate);
     }
     let image = crate::picture::from_png(png)?;
-    write_thumbnail(&image, thumb)?;
+    write_thumb_atomic(thumb, &encode_thumbnail(&image)?)?;
     let stamp = UNIX_EPOCH + std::time::Duration::from_millis(drawn_from.max(0) as u64);
     fs::File::options()
         .write(true)
@@ -2513,10 +2516,7 @@ fn thumbnail_size(width: u32, height: u32, max: u32) -> (u32, u32) {
     }
 }
 
-fn write_thumb_atomic(
-    thumb: &Path,
-    encode: impl FnOnce(io::BufWriter<fs::File>) -> image::ImageResult<()>,
-) -> LibraryResult<()> {
+fn write_thumb_atomic(thumb: &Path, png: &[u8]) -> io::Result<()> {
     if let Some(dir) = thumb.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -2526,14 +2526,17 @@ fn write_thumb_atomic(
         std::process::id(),
         NEXT_TMP.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = fs::File::create(&tmp)
-        .map_err(LibraryError::from)
-        .and_then(|file| encode(io::BufWriter::new(file)).map_err(LibraryError::from))
-        .and_then(|()| fs::rename(&tmp, thumb).map_err(LibraryError::from));
+    let written = fs::write(&tmp, png).and_then(|()| fs::rename(&tmp, thumb));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+fn log_unsaved(thumb: &Path, saved: LibraryResult<()>) {
+    if let Err(err) = saved {
+        eprintln!("Grab-it: could not save {}: {err}", thumb.display());
+    }
 }
 
 fn box_thumbnail_rgba(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::RgbaImage {
@@ -2589,7 +2592,7 @@ fn box_thumbnail_rgba(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::
     image::RgbaImage::from_raw(dst_w, dst_h, out).expect("buffer size matches dst_w * dst_h * 4")
 }
 
-fn write_thumbnail_rgba(image: &image::RgbaImage, thumb: &Path) -> LibraryResult<()> {
+fn encode_thumbnail_rgba(image: &image::RgbaImage) -> LibraryResult<Vec<u8>> {
     use image::{ImageEncoder, codecs::png::PngEncoder};
     let resized;
     let small = if image.width() > THUMB_SIZE || image.height() > THUMB_SIZE {
@@ -2599,30 +2602,28 @@ fn write_thumbnail_rgba(image: &image::RgbaImage, thumb: &Path) -> LibraryResult
     } else {
         image
     };
-    write_thumb_atomic(thumb, |mut writer| {
-        PngEncoder::new(&mut writer).write_image(
-            small.as_raw(),
-            small.width(),
-            small.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
-        io::Write::flush(&mut writer).map_err(image::ImageError::IoError)
-    })
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(
+        small.as_raw(),
+        small.width(),
+        small.height(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(png)
 }
 
-fn write_thumbnail(image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
+fn encode_thumbnail(image: &image::DynamicImage) -> LibraryResult<Vec<u8>> {
     if let image::DynamicImage::ImageRgba8(rgba) = image {
-        return write_thumbnail_rgba(rgba, thumb);
+        return encode_thumbnail_rgba(rgba);
     }
     let small = if image.width() > THUMB_SIZE || image.height() > THUMB_SIZE {
         image.thumbnail(THUMB_SIZE, THUMB_SIZE)
     } else {
         image.clone()
     };
-    write_thumb_atomic(thumb, |mut writer| {
-        small.write_with_encoder(image::codecs::png::PngEncoder::new(&mut writer))?;
-        io::Write::flush(&mut writer).map_err(image::ImageError::IoError)
-    })
+    let mut png = Vec::new();
+    small.write_with_encoder(image::codecs::png::PngEncoder::new(&mut png))?;
+    Ok(png)
 }
 
 fn read_meta(png: &Path) -> Option<CaptureMeta> {
@@ -5081,6 +5082,21 @@ mod tests {
         assert_eq!((thumb.width(), thumb.height()), (10, 30));
         let shot = state.lock().get(shot.id).unwrap();
         assert_eq!((shot.width, shot.height), (10, 30));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_folder_that_cannot_be_written_lists_its_captures_with_pictures() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (600, 300));
+        fs::write(dir.path().join(THUMBS_DIR), b"no folder can be made here").unwrap();
+        fs::write(png.with_file_name("broken.png"), b"not a picture").unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        let shot = only_shot(&library);
+        assert_eq!((shot.width, shot.height), (600, 300));
+        let thumb = image::load_from_memory(&library.thumbnail(shot.id).unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (400, 200));
     }
 
     #[test]
