@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
-    fmt, fs, io,
+    fmt, fs,
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
@@ -2109,6 +2110,7 @@ struct OtherSpelling {
 }
 
 const FILE_TIME_STEP_MS: i64 = 2_000;
+const DRAWN_MARK: &[u8; 8] = b"GIDRAW01";
 const MANY_GONE: usize = 100;
 const TELLING_DIGITS: usize = 12;
 
@@ -2446,8 +2448,19 @@ fn edit_state(kind: ShotKind, path: &Path, thumb: &Path) -> (Option<i64>, bool) 
     let Some(edited_at) = modified_at(&capture::annotations_path(path)) else {
         return (None, false);
     };
-    let stale = modified_at(thumb).is_none_or(|drawn| drawn < edited_at);
+    let stale = modified_at(thumb).is_none_or(|drawn| drawn < edited_at)
+        || !is_drawn_by_this_version(thumb);
     (Some(edited_at), stale)
+}
+
+fn is_drawn_by_this_version(thumb: &Path) -> bool {
+    let mut mark = [0; DRAWN_MARK.len()];
+    fs::File::open(thumb)
+        .and_then(|mut file| {
+            file.seek(io::SeekFrom::End(-(DRAWN_MARK.len() as i64)))?;
+            file.read_exact(&mut mark)
+        })
+        .is_ok_and(|()| mark == *DRAWN_MARK)
 }
 
 fn modified_at(path: &Path) -> Option<i64> {
@@ -2559,7 +2572,9 @@ pub fn save_thumbnail(
         return Err(LibraryError::OutOfDate);
     }
     let image = crate::picture::from_png(png)?;
-    write_thumb_atomic(thumb, &encode_thumbnail(&image)?)?;
+    let mut drawn = encode_thumbnail(&image)?;
+    drawn.extend_from_slice(DRAWN_MARK);
+    write_thumb_atomic(thumb, &drawn)?;
     let stamp = UNIX_EPOCH + std::time::Duration::from_millis(drawn_from.max(0) as u64);
     fs::File::options()
         .write(true)
@@ -5317,6 +5332,33 @@ mod tests {
     }
 
     #[test]
+    fn a_thumbnail_an_earlier_version_drew_from_edits_is_drawn_again() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library
+            .add_capture(&shoot(dir.path(), 1, (40, 20)))
+            .unwrap();
+        crate::editor::write_annotations(
+            &shot.path,
+            &serde_json::json!({ "version": 1, "shapes": [] }),
+        )
+        .unwrap();
+        let edited_at = library.get(shot.id).unwrap().edited_at.unwrap();
+        fs::write(&shot.thumb_path, png_bytes((40, 20))).unwrap();
+        assert!(library.get(shot.id).unwrap().thumb_stale);
+
+        save_thumbnail(
+            &shot.path,
+            &png_bytes((40, 20)),
+            &shot.thumb_path,
+            edited_at,
+        )
+        .unwrap();
+        assert!(!library.get(shot.id).unwrap().thumb_stale);
+        image::open(&shot.thumb_path).unwrap();
+    }
+
+    #[test]
     fn a_newer_schema_is_refused() {
         let dir = TempDir::new().unwrap();
         let db = dir.path().join(LIBRARY_FILE);
@@ -5748,7 +5790,8 @@ mod tests {
             r#"{"version":1,"shapes":[]}"#,
         )
         .unwrap();
-        touch(&shot.thumb_path, 4_000_000_000);
+        let edited_at = library.get(shot.id).unwrap().edited_at.unwrap();
+        save_thumbnail(&png, &png_bytes((40, 30)), &shot.thumb_path, edited_at).unwrap();
         assert!(!library.get(shot.id).unwrap().thumb_stale);
         crop_elsewhere(&png, (20, 10), 4_000_000_000);
         library.rescan(dir.path()).unwrap();
