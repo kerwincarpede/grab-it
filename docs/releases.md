@@ -21,7 +21,7 @@ How a merge becomes an Edge release, how the owner promotes one to Stable, how i
 - The version job reserves a version by opening a draft, and is the only serial step. Two installer pipelines can then run at once. Every code merge keeps its release, even when a later one finishes first.
 - The tag is created only when the draft is published, after every check and build has passed. A failed run leaves its draft, so its version stays reserved, and retrying the same commit reuses it.
 - Once a later version is out, unfinished drafts for lower versions are deleted after a day. Retrying such a commit reserves its version again.
-- GitHub now and then refuses a call it accepts moments later, so opening the draft is tried three times.
+- GitHub now and then refuses a call it accepts moments later, so opening the draft, adding `latest.json` and publishing are each tried three times. **Re-run failed jobs** can finish a release whose publish job failed: `publish_release.sh` replaces a `latest.json` that an earlier try left, and leaves a release that is already out alone.
 - Release notes come from GitHub's **What's Changed** list without Conventional Commits prefixes. `ci`, `docs`, `chore`, `build`, `refactor`, `style` and `test` entries are left out. The **Edge build** paragraph must stay on one line, because `promote.py` removes it by line.
 - The version and publish jobs, and the builds of a release, run in the `release` environment, which only `main` may deploy to and which holds the signing secrets. Pull request builds have none, so they make no update packages and sign the macOS app ad hoc.
 
