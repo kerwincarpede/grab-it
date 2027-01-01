@@ -61,7 +61,7 @@ fn write_guide<E>(
     CopySound::Confirm.written(write(html, Some(text)), confirm)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
     crate::capture::encode_png_fast(image)
         .map_err(|err| format!("could not encode the clipboard image: {err}"))
@@ -90,6 +90,14 @@ fn write_image(app: &AppHandle, image: &RgbaImage, png: Option<Vec<u8>>) -> Resu
         };
         let tiff = mac::tiff_bytes(&png);
         on_main_thread(app, move || mac::write_image(png, tiff))
+    }
+    #[cfg(target_os = "linux")]
+    if !crate::portal::is_wayland() {
+        let png = match png {
+            Some(bytes) => bytes,
+            None => png_bytes(image)?,
+        };
+        return on_main_thread(app, move || linux::write_image(png));
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -128,6 +136,13 @@ fn write_files(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
     {
         let _ = (app, paths);
         Err("Copying files is not available on this system.".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn hand_over_picture() {
+    if gtk::is_initialized_main_thread() && !crate::portal::is_wayland() {
+        linux::hand_over();
     }
 }
 
@@ -206,11 +221,30 @@ fn drop_files(names: &[Vec<u16>]) -> Vec<u8> {
 mod linux {
     use std::path::PathBuf;
 
-    use gtk::{Clipboard, TargetEntry, TargetFlags, gdk};
+    use gtk::{Clipboard, TargetEntry, TargetFlags, gdk, glib::translate::ToGlibPtr};
 
     const GNOME: u32 = 0;
     const URI_LIST: u32 = 1;
     const TEXT: u32 = 2;
+
+    pub fn write_image(png: Vec<u8>) -> Result<(), String> {
+        let targets = [TargetEntry::new("image/png", TargetFlags::empty(), 0)];
+        let clipboard = Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+        let taken = clipboard.set_with_data(&targets, move |_, selection, _| {
+            selection.set(&selection.target(), 8, &png);
+        });
+        if !taken {
+            return Err("could not copy the image to the clipboard".into());
+        }
+        unsafe {
+            gtk::ffi::gtk_clipboard_set_can_store(clipboard.to_glib_none().0, std::ptr::null(), 0);
+        }
+        Ok(())
+    }
+
+    pub fn hand_over() {
+        Clipboard::get(&gdk::SELECTION_CLIPBOARD).store();
+    }
 
     pub fn write(paths: &[PathBuf]) -> Result<(), String> {
         let uris: Vec<String> = paths.iter().map(|path| super::file_uri(path)).collect();
@@ -419,6 +453,52 @@ mod tests {
     }
 
     use std::path::Path;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an isolated X11 display"]
+    fn gtk_clipboard_serves_a_picture_too_large_for_one_x11_request() {
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+
+        const NAME: &str =
+            "file_clipboard::tests::gtk_clipboard_serves_a_picture_too_large_for_one_x11_request";
+        const READER: &str = "CLIPBOARD_READER_OUTPUT";
+
+        gtk::init().expect("GTK display");
+        if let Some(out) = std::env::var_os(READER) {
+            let pasted = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD)
+                .wait_for_contents(&gtk::gdk::Atom::intern("image/png"))
+                .expect("a picture on the clipboard");
+            std::fs::write(out, pasted.data()).unwrap();
+            return;
+        }
+
+        let picture: Vec<u8> = (0..20 * 1024 * 1024).map(|at| (at % 251) as u8).collect();
+        linux::write_image(picture.clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("pasted");
+        let mut reader = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", NAME])
+            .env(READER, &out)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut ended = None;
+        while ended.is_none() && Instant::now() < deadline {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            ended = reader.try_wait().unwrap();
+        }
+        let _ = reader.kill();
+        reader.wait().unwrap();
+        assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
+        assert!(std::fs::read(&out).unwrap() == picture);
+    }
 
     #[test]
     fn clipboard_png_preserves_the_pixels() {

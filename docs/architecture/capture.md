@@ -80,6 +80,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 | Wayland | The Screenshot portal | |
 
 - ScreenCaptureKit is linked weakly in `build.rs`, because it does not exist before macOS 12.3 and the app must still start there. Check `screenshot_available` before calling it.
+- ScreenCaptureKit gives pictures in the display's own colours unless told otherwise, and the files and the page take them for sRGB, so on a P3 screen they looked paler and a picked `#FF0000` was `#EA3323`. `picture_config` therefore asks for sRGB, for screenshots and recordings alike. Colours outside sRGB are clipped. macOS 12 and 13 keep the display's colours: xcap takes the screenshots there and cannot convert them, and scrolling capture compares its pictures with those of a stream.
 - `x11_shm` is not used on Wayland, even though XWayland sets `DISPLAY`. It is also skipped on a server without MIT-SHM and on a display that is not local. `ssh -X` cannot pass the file descriptor, and x11rb aborts on that, so `is_local_display` checks for the Unix socket first.
 - The X11 pool remembers that a display has no MIT-SHM, but reconnects once after any other error. `GRAB_IT_DISABLE_X11_SHM` (any value except empty, `0` or `false`) turns the reader off.
 - macOS lists windows and the foreground app in one pass (`screen::desktop`). xcap fetches the whole window list again for each property, which is too slow while the overlay opens. The list leaves out other window layers, transparent windows, and helpers that draw borders around windows.
@@ -91,7 +92,7 @@ With `regionToolbar` on, `Action::Region` opens the toolbar on Capture → Regio
 - Xfce, MATE and KDE draw the wallpaper in a window of type `DESKTOP`, which spans every monitor on the first two. It is left out on X11, so that a click on the wallpaper takes the display, as it does elsewhere.
 - X11 positions are always in pixels. xcap divides a monitor's, but not a window's, by the display scale, so `monitor_rect` reads the monitor from RandR when the scale is not 1.
 - `MIN_VISIBLE` (16 points) ignores windows that show less than that. AeroSpace parks hidden windows with one corner on the screen.
-- **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by either kind of position. Captured images are in pixels, so an image is larger than its monitor's size in points.
+- **macOS positions are points in xcap and pixels in Tauri.** `placement_monitor` matches a monitor by name, then by position: in points first on macOS, because the pixels of a 2x display can equal the points of the one beside it. Captured images are in pixels, so an image is larger than its monitor's size in points.
 - In an `e2e` build, `GRAB_IT_E2E_CAPTURE` names a PNG that stands in for every monitor and window. Windows then skips the frozen screens, which would show the real desktop.
 
 ## Files on disk
@@ -277,6 +278,8 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 - **Delete waits for the card.** The file stays where it is while the card says *Deleted* and offers **Undo**. It moves to the Trash when that card closes, is replaced, or Grab-it quits (`settle_deletion`). Undo therefore works on every platform, though not every Trash can give a file back, and a crash keeps the file.
 - The window is as tall as its item (`QuickItem::height`), and its place is worked out again when the item changes. On Linux its height is set with a size request, not by making it resizable: Tauri gives a resizable window without a frame an invisible edge for resizing, which works from an old position after the window moves and takes clicks meant for the buttons. It is placed again once shown, because a window manager may first move it to fit its last height.
 - **Copy** draws the pointer in when `showPointer` is on, as the first copy did.
+- **Copy and Pin never give out the original of an edited capture.** The page asks `quick_edits` at each click, draws saved edits with `renderCapture` and sends the result to `editor_copy` or `editor_pin`. These commands go by the card's generation rather than a Library id, because `grab-it --open quick` can show a file the Library does not have. `quick_action` checks the sidecar again and refuses, so an edit saved in between, or edits this build cannot read, give an error and not the original. Dragging hands over the file, and its tooltip says it is the original.
+- While the edits are drawn the card stays and takes no other action, because a hidden window is not given the frame that drawing waits for. A newer card drops the result, so it never replaces a newer copy.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
 - Wayland has no way for a window to choose its place or stay on top, and GTK drops both requests without an error. `windows::desktop_places_windows` finds this from the display GTK opened, not from `WAYLAND_DISPLAY`, because with `GDK_BACKEND=x11` Grab-it runs through XWayland, where both work. Settings and the first pin then say so. Layer-shell would allow it, but GNOME does not support it.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.
@@ -298,8 +301,11 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 All writes go through `file_clipboard.rs`, so that each plays the sound once.
 
-- `copy_image` and `copy_files` wait for the main thread on macOS, and `copy_files` on Linux too, so call them from another thread.
+- `copy_image` and `copy_files` wait for the main thread on macOS and Linux, so call them from another thread.
 - macOS gets PNG and TIFF, because some apps read only one. Files go as file URLs on macOS, `CF_HDROP` on Windows, and `text/uri-list` with GNOME's own format on Linux.
+- On X11 a picture goes through GTK's clipboard, like files. `arboard`, which the clipboard plugin uses, sends it as one X11 request, and the server takes at most 16 MB in one: the program pasting then waited for an answer that never came. GTK sends it in pieces.
+- GTK's pictures are marked as storable, and `hand_over_picture` gives them to the clipboard manager when Grab-it quits, as `arboard` does with what it holds. Without one they go with the app.
+- On Wayland pictures stay with `arboard`. It can write to the clipboard without a focused window where the desktop has the data-control protocol, and GTK cannot.
 - Windows opens the clipboard up to 10 times, because another app may be holding it.
 
 ### Copy sound

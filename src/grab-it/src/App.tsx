@@ -1,4 +1,5 @@
 import "./App.css";
+import "./forcedColours.css";
 import { lazy, Suspense } from "react";
 import { routeFromHash, type Route } from "./routes";
 import RegionOverlay from "./overlay/RegionOverlay";

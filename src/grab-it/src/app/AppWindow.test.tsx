@@ -264,6 +264,13 @@ describe("AppWindow", () => {
     expect(dialog.getByLabelText("Window")).toHaveValue(recorded);
   });
 
+  it("opens Settings with the comma key of a Russian layout", async () => {
+    backend();
+    render(<AppWindow />);
+    fireEvent.keyDown(document.body, { key: "б", code: "Comma", ctrlKey: true });
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+  });
+
   it("opens Settings with Cmd+comma and closes it with Escape", async () => {
     backend();
     render(<AppWindow />);

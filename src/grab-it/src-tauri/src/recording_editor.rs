@@ -131,7 +131,11 @@ impl RecordingEditorState {
         source_file(&recording.recordings_folder, source)
     }
 
-    fn begin_export(&self, label: &str, original: &Path) -> Result<Arc<AtomicBool>, String> {
+    pub(crate) fn begin_export(
+        &self,
+        label: &str,
+        original: &Path,
+    ) -> Result<Arc<AtomicBool>, String> {
         let mut exports = self.exports.lock().unwrap_or_else(|err| err.into_inner());
         if exports.contains_key(label) || exports.values().any(|export| export.original == original)
         {
@@ -195,7 +199,15 @@ impl RecordingEditorState {
             .is_empty()
     }
 
-    fn finish_export(&self, label: &str) {
+    pub(crate) fn is_exporting(&self, path: &Path) -> bool {
+        self.exports
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .values()
+            .any(|export| crate::library::same_file(&export.original, path))
+    }
+
+    pub(crate) fn finish_export(&self, label: &str) {
         self.exports
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -480,7 +492,28 @@ fn unused(video: &Path) -> bool {
     [video.to_path_buf(), video.with_extension("gif")]
         .into_iter()
         .chain(crate::library::recording_files(video))
-        .all(|file| !file.exists())
+        .all(|file| fs::symlink_metadata(file).is_err())
+}
+
+fn publish(finished: &Path, original: &Path, format: ExportFormat) -> Result<PathBuf, String> {
+    let moved = loop {
+        let output = edited_path(original, format);
+        match File::create_new(&output) {
+            Ok(_) => {
+                break fs::rename(finished, &output)
+                    .inspect_err(|_| {
+                        let _ = fs::remove_file(&output);
+                    })
+                    .map(|()| output);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => break Err(err),
+        }
+    };
+    moved.map_err(|err| {
+        let _ = fs::remove_file(finished);
+        format!("could not save the export: {err}")
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
@@ -555,7 +588,7 @@ pub fn kept_sound(video: &Path) -> Option<KeptSound> {
 
 pub fn audio_sources(video: &Path, ffmpeg: Option<&Path>) -> Vec<AudioSource> {
     audio_sources_with(video, || {
-        ffmpeg.is_some_and(|ffmpeg| ffmpeg::probe_file(ffmpeg, video).audio)
+        ffmpeg.is_none_or(|ffmpeg| ffmpeg::probe_file(ffmpeg, video).audio)
     })
 }
 
@@ -1985,6 +2018,7 @@ struct ExportJob<'a> {
     noise_model: Option<PathBuf>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_clip(
     ffmpeg_path: &Path,
     input: &Path,
@@ -1992,6 +2026,7 @@ fn decode_clip(
     fps: u32,
     first_sample_tick: u128,
     count: u64,
+    cancelled: &AtomicBool,
     frame: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = ffmpeg::command(ffmpeg_path)
@@ -2005,12 +2040,12 @@ fn decode_clip(
     let stdout = decoder.stdout.take().ok_or("ffmpeg gave no frames")?;
     let (width, height) = clip.decode_size();
     let frame_bytes = width as usize * height as usize * 4;
-    let decoded = export_frames::read_frames(stdout, frame_bytes, frame);
+    let decoded = export_frames::read_frames(stdout, frame_bytes, cancelled, frame);
     if decoded.is_err() {
         let _ = decoder.kill();
     }
     let status = ffmpeg::wait_for(&mut decoder, Duration::from_secs(10));
-    let said = said.join().unwrap_or_default();
+    let said = ffmpeg::said_by(said);
     let done = decoded?;
     match status {
         Some(status) if status.success() => Ok(done),
@@ -2115,7 +2150,7 @@ fn render(
             ExportFormat::Gif => Output::gif(&silent, fps)?,
         };
         let crew = export_frames::crew()?;
-        let mut writer = FrameWriter::new(frames, size);
+        let mut writer = FrameWriter::new(frames, size, cancelled);
         let total = plan.frames(fps);
         let video_box = (plan.video_width, plan.video_height);
         let mut done: u64 = 0;
@@ -2196,6 +2231,7 @@ fn render(
                 fps,
                 first_sample,
                 count,
+                cancelled,
                 &mut render,
             )?;
             if frames < count {
@@ -2417,10 +2453,10 @@ fn export(
         None
     };
     let format = plan.format;
-    let output = edited_path(original, format);
+    let unfinished = sidecar_path(original, ffmpeg::MUXING_SUFFIX);
     let duration_ms = plan.duration_ms();
     let job = ExportJob {
-        output: &output,
+        output: &unfinished,
         plan,
         sources,
         audio_sources,
@@ -2431,6 +2467,7 @@ fn export(
         noise_model,
     };
     render(ready, job, cancelled, report)?;
+    let output = publish(&unfinished, original, format)?;
     crate::library::record_recording(app, &output, duration_ms);
     let bytes = fs::metadata(&output).map(|meta| meta.len()).unwrap_or(0);
     quick::show(
@@ -2664,7 +2701,10 @@ mod tests {
             audio_sources_with(&video, || true),
             [source(AudioKind::Mixed, &video, 0)]
         );
-        assert!(audio_sources(&video, None).is_empty());
+        assert_eq!(
+            audio_sources(&video, None),
+            [source(AudioKind::Mixed, &video, 0)]
+        );
     }
 
     #[test]
@@ -3600,7 +3640,9 @@ mod tests {
             source_height: 32,
             ..clip()
         };
-        let error = decode_clip(&ffmpeg, &input, &cut, 30, 0, 60, |_, _| Ok(())).unwrap_err();
+        let going = AtomicBool::new(false);
+        let error =
+            decode_clip(&ffmpeg, &input, &cut, 30, 0, 60, &going, |_, _| Ok(())).unwrap_err();
         assert!(
             error.starts_with("ffmpeg could not read clip.mp4:"),
             "{error}"
@@ -4410,6 +4452,45 @@ esac
             dir.path()
                 .join("Grab-it 2026-03-07 09-05-01 (edited 2).mp4")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_given_the_exports_name_meanwhile_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = render_fixture(dir.path());
+        let original = dir.path().join("tour.mp4");
+        let named = dir.path().join("tour (edited).mp4");
+        let unfinished = sidecar_path(&original, ffmpeg::MUXING_SUFFIX);
+        let left = || {
+            let mut names: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with("tour"))
+                .collect();
+            names.sort();
+            names
+        };
+
+        let cancelled = AtomicBool::new(false);
+        let stopped = render(&ready, fixture_job(&unfinished, true), &cancelled, |_| {
+            fs::write(&named, b"another recording").unwrap();
+            cancelled.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(stopped, Err("Export cancelled".into()));
+        assert_eq!(left(), ["tour (edited).mp4"]);
+
+        fs::remove_file(&named).unwrap();
+        let running = AtomicBool::new(false);
+        render(&ready, fixture_job(&unfinished, true), &running, |_| {
+            fs::write(&named, b"another recording").unwrap();
+        })
+        .unwrap();
+        let output = publish(&unfinished, &original, ExportFormat::Mp4).unwrap();
+        assert_eq!(output, dir.path().join("tour (edited 2).mp4"));
+        assert_eq!(fs::read(&named).unwrap(), b"another recording");
+        assert!(fs::metadata(&output).unwrap().len() > 0);
+        assert_eq!(left(), ["tour (edited 2).mp4", "tour (edited).mp4"]);
     }
 
     #[test]

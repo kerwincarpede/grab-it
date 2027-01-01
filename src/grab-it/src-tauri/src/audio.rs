@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::rt::AppHandle;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -85,7 +85,7 @@ pub fn recording_system_audio() -> bool {
 }
 
 const SILENCE_AFTER: Duration = Duration::from_millis(100);
-const JUMP_AFTER: Duration = Duration::from_secs(1);
+const LOSS_AFTER: Duration = Duration::from_millis(5);
 const LOST_AFTER: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
@@ -102,6 +102,18 @@ pub struct WavWriter<W: Write + Seek> {
 }
 
 const WAV_HEADER_BYTES: u32 = 44;
+
+impl WavWriter<BufWriter<File>> {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn truncate(&mut self, data_bytes: u64) -> io::Result<()> {
+        self.out.flush()?;
+        let end = u64::from(WAV_HEADER_BYTES) + data_bytes;
+        self.out.get_ref().set_len(end)?;
+        self.out.seek(SeekFrom::Start(end))?;
+        self.data_bytes = u32::try_from(data_bytes).unwrap_or(u32::MAX);
+        Ok(())
+    }
+}
 
 impl<W: Write + Seek> WavWriter<W> {
     pub fn new(mut out: W, channels: u16, sample_rate: u32) -> io::Result<Self> {
@@ -174,7 +186,9 @@ struct Sink {
     holes: Vec<(u64, u64)>,
     gaps: Gaps,
     last_push: Option<Instant>,
+    captured_to: Option<Duration>,
     lost: Option<String>,
+    cut_off: bool,
     muted: bool,
     meter: Meter,
     error: Option<String>,
@@ -212,7 +226,7 @@ impl Sink {
         sample_rate: u32,
         gaps: Gaps,
     ) -> Result<SharedSink, String> {
-        let file = File::create(wav)
+        let file = create_private(wav)
             .map_err(|err| format!("could not create {}: {err}", wav.display()))?;
         let writer = WavWriter::new(BufWriter::new(file), channels, sample_rate)
             .map_err(|err| format!("could not write {}: {err}", wav.display()))?;
@@ -225,17 +239,28 @@ impl Sink {
             holes: Vec::new(),
             gaps,
             last_push: None,
+            captured_to: None,
             lost: None,
+            cut_off: false,
             muted: false,
             meter: Meter::default(),
             error: None,
         })))
     }
 
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     fn push(&mut self, samples: &[i16], at: Instant) {
-        if samples.is_empty() {
+        self.push_captured(samples, at, None);
+    }
+
+    fn push_captured(&mut self, samples: &[i16], at: Instant, captured: Option<Duration>) {
+        if samples.is_empty() || self.cut_off {
             return;
         }
+        let skipped = captured
+            .zip(self.captured_to)
+            .map(|(captured, last)| captured.saturating_sub(last))
+            .filter(|skipped| *skipped > LOSS_AFTER);
         let heard = first_sample_at(at, samples.len(), self.channels, self.sample_rate);
         let silence = match self.first_sample {
             None => {
@@ -245,16 +270,15 @@ impl Sink {
             Some(first) => match self.gaps {
                 Gaps::Ignore => 0,
                 Gaps::Fill => missing_frames(first, self.frames, self.sample_rate, heard),
-                Gaps::FillJumps => self
-                    .last_push
-                    .map(|last| heard.saturating_duration_since(last))
-                    .filter(|jump| *jump > JUMP_AFTER)
-                    .map_or(0, |jump| {
-                        (jump.as_secs_f64() * f64::from(self.sample_rate)).round() as u64
-                    }),
+                Gaps::FillJumps => skipped.map_or(0, |skipped| {
+                    let late = lateness(first, self.frames, self.sample_rate, heard);
+                    frames_in(skipped.min(late), self.sample_rate)
+                }),
             },
         };
         self.last_push = Some(at);
+        self.captured_to = captured
+            .map(|captured| captured + span(samples.len(), self.channels, self.sample_rate));
         let channels = u64::from(self.channels.max(1));
         let Some(writer) = self.writer.as_mut() else {
             return;
@@ -276,6 +300,27 @@ impl Sink {
                 self.error = Some(format!("could not write the sound: {err}"));
             }
             Err(_) => {}
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn cut_off_after(&mut self, frames: u64, why: &str) {
+        if self.cut_off {
+            return;
+        }
+        self.cut_off = true;
+        self.lost.get_or_insert_with(|| why.to_owned());
+        if frames >= self.frames {
+            return;
+        }
+        let bytes = frames * u64::from(self.channels.max(1)) * 2;
+        if let Some(Err(err)) = self.writer.as_mut().map(|writer| writer.truncate(bytes)) {
+            self.error
+                .get_or_insert(format!("could not write the sound: {err}"));
+        }
+        self.frames = frames;
+        if frames == 0 {
+            self.first_sample = None;
         }
     }
 
@@ -303,15 +348,23 @@ impl Sink {
 }
 
 pub fn missing_frames(first: Instant, written: u64, sample_rate: u32, heard: Instant) -> u64 {
+    let late = lateness(first, written, sample_rate, heard);
+    if late > SILENCE_AFTER {
+        frames_in(late, sample_rate)
+    } else {
+        0
+    }
+}
+
+fn lateness(first: Instant, written: u64, sample_rate: u32, heard: Instant) -> Duration {
     let rate = u64::from(sample_rate.max(1));
     let nanos = u128::from(written) * 1_000_000_000 / u128::from(rate);
     let accounted = first + Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
-    match heard.checked_duration_since(accounted) {
-        Some(late) if late > SILENCE_AFTER => {
-            (late.as_secs_f64() * f64::from(sample_rate)).round() as u64
-        }
-        _ => 0,
-    }
+    heard.saturating_duration_since(accounted)
+}
+
+fn frames_in(length: Duration, sample_rate: u32) -> u64 {
+    (length.as_secs_f64() * f64::from(sample_rate)).round() as u64
 }
 
 fn write_silence<W: Write + Seek>(
@@ -362,11 +415,34 @@ pub fn interleave_planes(planes: &[(&[f32], usize)], channels: usize) -> Vec<i16
     out
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn surround_to_stereo(samples: &[i16], channels: usize) -> Vec<i16> {
+    const CENTRE: usize = 2;
+    const SIDES: usize = 4;
+    let mix = |frame: &[i16], side: usize| {
+        let others: f32 = frame[SIDES + side..]
+            .iter()
+            .step_by(2)
+            .chain([&frame[CENTRE]])
+            .map(|sample| f32::from(*sample))
+            .sum();
+        (f32::from(frame[side]) + others * std::f32::consts::FRAC_1_SQRT_2).round() as i16
+    };
+    samples
+        .chunks_exact(channels)
+        .flat_map(|frame| [mix(frame, 0), mix(frame, 1)])
+        .collect()
+}
+
 pub fn first_sample_at(at: Instant, samples: usize, channels: u16, sample_rate: u32) -> Instant {
+    at.checked_sub(span(samples, channels, sample_rate))
+        .unwrap_or(at)
+}
+
+fn span(samples: usize, channels: u16, sample_rate: u32) -> Duration {
     let frames = samples / usize::from(channels.max(1));
     let nanos = frames as u128 * 1_000_000_000 / u128::from(sample_rate.max(1));
-    let span = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
-    at.checked_sub(span).unwrap_or(at)
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 pub fn offset(first_frame: Instant, first_sample: Instant) -> f64 {
@@ -375,6 +451,29 @@ pub fn offset(first_frame: Instant, first_sample: Instant) -> f64 {
     } else {
         -(first_frame - first_sample).as_secs_f64()
     }
+}
+
+pub fn create_private(path: &Path) -> io::Result<File> {
+    if let Err(err) = fs::remove_file(path)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err);
+    }
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+pub fn is_scratch(name: &str) -> bool {
+    ["grab-it-microphone-", "grab-it-system-"]
+        .iter()
+        .any(|start| name.starts_with(start))
+        && name.ends_with(".wav")
 }
 
 fn scratch_wav(tag: &str) -> PathBuf {
@@ -396,6 +495,26 @@ pub struct Captured {
 }
 
 impl Captured {
+    pub fn copy_of(
+        wav: &Path,
+        (channels, sample_rate): (u16, u32),
+        gaps: &[Gap],
+        offset: f64,
+        holes: &[(u64, u64)],
+    ) -> io::Result<Self> {
+        let copy = Self {
+            wav: wav.with_extension("kept.wav"),
+            first_sample: Instant::now(),
+            channels,
+            sample_rate,
+            holes: Vec::new(),
+            lost: None,
+        };
+        let ranges = gap_frames(gaps, offset, sample_rate);
+        cut_wav(wav, &copy.wav, channels, sample_rate, &ranges, holes)?;
+        Ok(copy)
+    }
+
     pub fn cut(&self, gaps: &[Gap], offset: f64) -> io::Result<()> {
         let ranges = gap_frames(gaps, offset, self.sample_rate);
         if ranges.is_empty() && self.holes.is_empty() {
@@ -418,7 +537,7 @@ impl Captured {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gap {
     pub start: Duration,
     pub length: Duration,
@@ -463,7 +582,7 @@ fn cut_wav(
         .saturating_sub(u64::from(WAV_HEADER_BYTES))
         / frame_bytes;
     let total = file_frames + holes.iter().map(|(from, to)| to - from).sum::<u64>();
-    let mut writer = WavWriter::new(BufWriter::new(File::create(to)?), channels, sample_rate)?;
+    let mut writer = WavWriter::new(BufWriter::new(create_private(to)?), channels, sample_rate)?;
     let mut buffer = vec![0u8; 64 * 1024];
     for (start, end) in kept_ranges(ranges, total) {
         let mut at = start;
@@ -584,6 +703,17 @@ impl Sound {
         &self.input
     }
 
+    pub fn scratch(&self) -> (PathBuf, u16, u32) {
+        let sink = lock(&self.sink);
+        (self.wav.clone(), sink.channels, sink.sample_rate)
+    }
+
+    pub fn noted(&self, holes: usize) -> (Option<Instant>, Vec<(u64, u64)>) {
+        let sink = lock(&self.sink);
+        let new = sink.holes.get(holes..).unwrap_or_default().to_vec();
+        (sink.first_sample, new)
+    }
+
     pub fn set_muted(&self, muted: bool) {
         lock(&self.sink).muted = muted;
     }
@@ -597,6 +727,10 @@ impl Sound {
     }
 
     pub fn stop(mut self) -> Result<Captured, String> {
+        #[cfg(target_os = "linux")]
+        if let Some(capture) = &self.capture {
+            capture.check_microphone();
+        }
         let lost = self.lost();
         let said = match self.capture.take() {
             Some(capture) => capture.stop(),
@@ -619,7 +753,9 @@ impl Sound {
             }),
             Ok(None) => {
                 let _ = std::fs::remove_file(&wav);
-                Err(said.unwrap_or_else(|| self.input.silent().to_owned()))
+                Err(said
+                    .or(lost)
+                    .unwrap_or_else(|| self.input.silent().to_owned()))
             }
             Err(err) => {
                 let _ = std::fs::remove_file(&wav);
@@ -806,6 +942,21 @@ fn listing(listed: Result<Vec<MicrophoneInfo>, String>, sound_server: bool) -> M
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const MONITOR_SUFFIX: &str = ".monitor";
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_connected(device: Option<&str>, text: &str) -> Option<bool> {
+    let listed = parse_pulse_sources(text);
+    if listed.is_empty() && !text.contains(MONITOR_SUFFIX) {
+        return None;
+    }
+    Some(match device.filter(|device| !device.is_empty()) {
+        Some(device) => listed.iter().any(|microphone| microphone.id == device),
+        None => !listed.is_empty(),
+    })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn pulse_failure(text: &str) -> Option<&str> {
     text.lines()
         .find_map(|line| line.strip_prefix("Cannot list sources:"))
@@ -827,7 +978,7 @@ pub fn parse_pulse_sources(text: &str) -> Vec<MicrophoneInfo> {
                 Some((id, name)) => (id.trim(), name.strip_suffix(']').unwrap_or(name).trim()),
                 None => (rest.trim(), ""),
             };
-            if id.is_empty() || id.ends_with(".monitor") {
+            if id.is_empty() || id.ends_with(MONITOR_SUFFIX) {
                 return None;
             }
             Some(MicrophoneInfo {
@@ -889,24 +1040,101 @@ pub fn pulse_capture_args(source: &str, channels: u16) -> Vec<std::ffi::OsString
 mod platform {
     use std::{
         io::Read,
-        path::Path,
+        path::{Path, PathBuf},
         process::{Child, Stdio},
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
         thread::{self, JoinHandle},
         time::{Duration, Instant},
     };
 
     use super::{
-        Input, MicrophoneInfo, PULSE_RATE, SharedSink, Sink, lock, parse_pulse_sources,
-        pulse_capture_args, pulse_failure, pulse_source,
+        Input, MicrophoneInfo, PULSE_RATE, SharedSink, Sink, is_connected, lock,
+        parse_pulse_sources, pulse_capture_args, pulse_failure, pulse_source,
     };
 
     const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+    const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+    const CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
     pub struct Capture {
         child: Child,
         reader: Option<JoinHandle<()>>,
         stderr: Option<JoinHandle<String>>,
         what: &'static str,
+        microphone: Option<(Arc<Microphone>, mpsc::Sender<()>)>,
+    }
+
+    struct Microphone {
+        ffmpeg: PathBuf,
+        device: Option<String>,
+        sink: SharedSink,
+        frames_from_it: AtomicU64,
+    }
+
+    impl Microphone {
+        fn check(&self) -> bool {
+            let frames = {
+                let sink = lock(&self.sink);
+                if sink.cut_off {
+                    return false;
+                }
+                sink.frames
+            };
+            match connected(&self.ffmpeg, self.device.as_deref()) {
+                Some(true) => {
+                    self.frames_from_it.fetch_max(frames, Ordering::Relaxed);
+                }
+                Some(false) => {
+                    let frames = self.frames_from_it.load(Ordering::Relaxed);
+                    lock(&self.sink).cut_off_after(frames, "it was disconnected");
+                    return false;
+                }
+                None => {}
+            }
+            true
+        }
+
+        fn keep_checking(self: &Arc<Self>) -> mpsc::Sender<()> {
+            let (stop, stopped) = mpsc::channel();
+            let microphone = Arc::clone(self);
+            thread::spawn(move || {
+                while stopped.recv_timeout(CHECK_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout)
+                    && microphone.check()
+                {}
+            });
+            stop
+        }
+    }
+
+    fn connected(ffmpeg: &Path, device: Option<&str>) -> Option<bool> {
+        sources(ffmpeg)
+            .ok()
+            .and_then(|text| is_connected(device, &text))
+    }
+
+    fn sources(ffmpeg: &Path) -> Result<String, String> {
+        let mut child = crate::ffmpeg::command(ffmpeg)
+            .args(["-hide_banner", "-sources", "pulse"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("could not start {}: {err}", ffmpeg.display()))?;
+        let stdout = child.stdout.take();
+        let text = thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut stdout) = stdout {
+                let _ = stdout.read_to_end(&mut text);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        crate::ffmpeg::wait_for(&mut child, LIST_TIMEOUT)
+            .ok_or("the sound server did not answer")?;
+        Ok(text.join().unwrap_or_default())
     }
 
     impl Capture {
@@ -915,6 +1143,14 @@ mod platform {
             input: &Input,
             wav: &Path,
         ) -> Result<(Self, SharedSink), String> {
+            if let Input::Microphone(device) = input
+                && connected(ffmpeg, device.as_deref()) == Some(false)
+            {
+                return Err(match device {
+                    Some(_) => "it is not connected".to_owned(),
+                    None => "there is no microphone".to_owned(),
+                });
+            }
             let (source, channels) = pulse_source(input);
             let sink = Sink::create(wav, channels, PULSE_RATE, input.gaps())?;
             let mut child = crate::ffmpeg::command(ffmpeg)
@@ -961,15 +1197,35 @@ mod platform {
                         .get_or_insert_with(|| "it was disconnected".to_owned());
                 })
             });
+            let microphone = match input {
+                Input::Microphone(device) => {
+                    let microphone = Arc::new(Microphone {
+                        ffmpeg: ffmpeg.to_owned(),
+                        device: device.clone(),
+                        sink: SharedSink::clone(&sink),
+                        frames_from_it: AtomicU64::new(0),
+                    });
+                    let checking = microphone.keep_checking();
+                    Some((microphone, checking))
+                }
+                Input::System => None,
+            };
             Ok((
                 Self {
                     child,
                     reader,
                     stderr,
                     what: input.what(),
+                    microphone,
                 },
                 sink,
             ))
+        }
+
+        pub fn check_microphone(&self) {
+            if let Some((microphone, _)) = &self.microphone {
+                microphone.check();
+            }
         }
 
         pub fn stop(mut self) -> Option<String> {
@@ -998,12 +1254,7 @@ mod platform {
         let Some(ffmpeg) = ffmpeg else {
             return Ok(Vec::new());
         };
-        let output = crate::ffmpeg::command(ffmpeg)
-            .args(["-hide_banner", "-sources", "pulse"])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|err| format!("could not start {}: {err}", ffmpeg.display()))?;
-        let text = String::from_utf8_lossy(&output.stdout);
+        let text = sources(ffmpeg)?;
         match pulse_failure(&text) {
             Some(err) => Err(err.to_owned()),
             None => Ok(parse_pulse_sources(&text)),
@@ -1018,7 +1269,7 @@ mod platform {
         path::Path,
         sync::mpsc,
         thread::{self, JoinHandle},
-        time::Instant,
+        time::{Duration, Instant},
     };
 
     use cpal::{
@@ -1026,7 +1277,7 @@ mod platform {
         traits::{DeviceTrait, HostTrait, StreamTrait},
     };
 
-    use super::{Input, MicrophoneInfo, START_TIMEOUT, SharedSink, Sink, lock};
+    use super::{Input, MicrophoneInfo, START_TIMEOUT, SharedSink, Sink, lock, surround_to_stereo};
 
     enum Held {
         Cpal(#[allow(dead_code)] cpal::Stream),
@@ -1142,6 +1393,7 @@ mod platform {
         input: &Input,
     ) -> Result<(cpal::Stream, SharedSink), String> {
         let what = input.what();
+        let microphone = matches!(input, Input::Microphone(_));
         let format = supported.sample_format();
         if !matches!(
             format,
@@ -1165,25 +1417,27 @@ mod platform {
             .build_input_stream_raw(
                 config,
                 format,
-                move |data: &Data, _: &InputCallbackInfo| {
+                move |data: &Data, info: &InputCallbackInfo| {
                     let at = Instant::now();
+                    let captured = u64::try_from(info.timestamp().capture.as_nanos())
+                        .ok()
+                        .map(Duration::from_nanos);
                     let samples = to_i16(data);
                     let samples: Vec<i16> = if kept == channels {
                         samples
+                    } else if !microphone && matches!(channels, 6 | 8) {
+                        surround_to_stereo(&samples, channels)
                     } else {
                         samples
                             .chunks(channels)
                             .flat_map(|frame| frame.iter().take(kept).copied())
                             .collect()
                     };
-                    lock(&writer).push(&samples, at);
+                    lock(&writer).push_captured(&samples, at, captured);
                 },
                 move |err| {
                     eprintln!("Grab-it: {what} failed: {err}");
-                    if !matches!(
-                        err.kind(),
-                        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
-                    ) {
+                    if !goes_on(&err, microphone) {
                         lock(&failing)
                             .lost
                             .get_or_insert_with(|| "it was disconnected".to_owned());
@@ -1196,6 +1450,14 @@ mod platform {
             .play()
             .map_err(|err| format!("could not start {what}: {err}"))?;
         Ok((stream, sink))
+    }
+
+    pub fn goes_on(err: &cpal::Error, microphone: bool) -> bool {
+        match err.kind() {
+            ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => true,
+            ErrorKind::StreamInvalidated => microphone && err.message().is_none(),
+            _ => false,
+        }
     }
 
     fn to_i16(data: &Data) -> Vec<i16> {
@@ -1421,18 +1683,47 @@ mod tests {
     fn sleep_leaves_a_hole_in_the_microphone_but_a_late_chunk_does_not() {
         let dir = tempfile::tempdir().unwrap();
         let sink = Sink::create(&dir.path().join("mic.wav"), 1, 1000, Gaps::FillJumps).unwrap();
-        let at = |millis| Instant::now() + Duration::from_millis(millis);
-        let (first, late, woken) = (at(100), at(800), at(3_600_800));
+        let started = Instant::now();
+        let ms = Duration::from_millis;
         let mut sink = lock(&sink);
-        sink.push(&[1; 100], first);
-        sink.push(&[1; 100], late);
+        sink.push_captured(&[1; 100], started + ms(100), Some(ms(7000)));
+        sink.push_captured(&[1; 100], started + ms(800), Some(ms(7100)));
         assert_eq!(sink.holes, []);
-        sink.push(&[1; 100], woken);
+        sink.push_captured(&[1; 100], started + ms(3_600_200), Some(ms(3_607_100)));
         let [(from, to)] = sink.holes[..] else {
             panic!("no hole for the time asleep")
         };
         assert_eq!(from, 200);
         assert!((to - from).abs_diff(3_599_900) < 100, "{}", to - from);
+    }
+
+    #[test]
+    fn short_losses_of_the_microphone_do_not_add_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Sink::create(&dir.path().join("mic.wav"), 1, 1000, Gaps::FillJumps).unwrap();
+        let started = Instant::now();
+        let ms = Duration::from_millis;
+        let mut sink = lock(&sink);
+        for second in 0..30 {
+            let from = ms(second * 1000);
+            sink.push_captured(&[1; 450], started + from + ms(450), Some(from));
+            let held_up = started + from + ms(1020);
+            sink.push_captured(&[1; 450], held_up, Some(from + ms(450)));
+        }
+        assert_eq!(sink.holes.len(), 29);
+        assert_eq!(sink.frames, 29_900);
+    }
+
+    #[test]
+    fn a_wrong_capture_time_never_puts_the_microphone_later_than_it_was_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Sink::create(&dir.path().join("mic.wav"), 1, 1000, Gaps::FillJumps).unwrap();
+        let started = Instant::now();
+        let ms = Duration::from_millis;
+        let mut sink = lock(&sink);
+        sink.push_captured(&[1; 100], started + ms(100), Some(ms(0)));
+        sink.push_captured(&[1; 100], started + ms(210), Some(ms(9_000_000)));
+        assert_eq!(sink.frames, 210);
     }
 
     #[test]
@@ -1473,6 +1764,82 @@ mod tests {
         let captured = sound.stop().unwrap();
         assert_eq!(captured.lost.as_deref(), Some("it was disconnected"));
         assert_eq!(fs::metadata(&captured.wav).unwrap().len(), 44 + 2000);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_microphone_that_is_unplugged_is_not_replaced_by_the_speakers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg");
+        let listed = dir.path().join("listed");
+        let heard = dir.path().join("heard");
+        fs::write(
+            &ffmpeg,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *-sources*) exec cat '{}';; esac\nexec tail -s 0.01 -c +1 -f '{}'\n",
+                listed.display(),
+                heard.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+        let plugged = "Auto-detected sources for pulse:\n  speakers.monitor [Monitor] (none)\n* usb-mic [USB] (none)\n";
+        let unplugged = "Auto-detected sources for pulse:\n* speakers.monitor [Monitor] (none)\n";
+        let other = "Auto-detected sources for pulse:\n* built-in [Built-in] (none)\n";
+        let say = |samples: &[i16]| {
+            let bytes: Vec<u8> = samples.iter().flat_map(|one| one.to_le_bytes()).collect();
+            File::options()
+                .append(true)
+                .open(&heard)
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+        };
+        let wait_until = |sound: &Sound, frames| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while lock(&sound.sink).frames < frames && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let named = Some("usb-mic".to_owned());
+        for (device, then) in [
+            (None, unplugged),
+            (named.clone(), unplugged),
+            (named, other),
+        ] {
+            fs::write(&listed, plugged).unwrap();
+            fs::write(&heard, "").unwrap();
+            let sound = Sound::start(&ffmpeg, Input::Microphone(device.clone())).unwrap();
+            say(&[7; 1000]);
+            wait_until(&sound, 1000);
+            sound.capture.as_ref().unwrap().check_microphone();
+            assert_eq!(sound.lost(), None);
+            fs::write(&listed, then).unwrap();
+            say(&[9; 500]);
+            wait_until(&sound, 1500);
+            sound.capture.as_ref().unwrap().check_microphone();
+            assert_eq!(sound.lost().as_deref(), Some("it was disconnected"));
+            say(&[9; 500]);
+            let captured = sound.stop().unwrap();
+            let bytes = fs::read(&captured.wav).unwrap();
+            assert_eq!(bytes.len(), 44 + 2000);
+            assert_eq!(bytes[40..44], 2000u32.to_le_bytes());
+            assert!(
+                bytes[44..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|one| *one == [7, 0])
+            );
+
+            let refused = Sound::start(&ffmpeg, Input::Microphone(device)).err();
+            assert!(refused.is_some());
+        }
+        fs::write(&listed, other).unwrap();
+        let sound = Sound::start(&ffmpeg, Input::Microphone(None)).unwrap();
+        sound.capture.as_ref().unwrap().check_microphone();
+        assert_eq!(sound.lost(), None, "the default is another microphone now");
     }
 
     #[test]
@@ -1655,6 +2022,20 @@ mod tests {
         assert_eq!(platform::label(&"Mic"), Some("Mic".into()));
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_microphone_goes_on_when_another_becomes_the_default() {
+        use cpal::{Error, ErrorKind};
+        let new_default = Error::new(ErrorKind::StreamInvalidated);
+        assert!(platform::goes_on(&new_default, true));
+        assert!(!platform::goes_on(&new_default, false));
+        let reset = Error::with_message(ErrorKind::StreamInvalidated, "resources invalidated");
+        assert!(!platform::goes_on(&reset, true));
+        let unplugged = Error::new(ErrorKind::DeviceNotAvailable);
+        assert!(!platform::goes_on(&unplugged, true));
+        assert!(platform::goes_on(&Error::new(ErrorKind::Xrun), true));
+    }
+
     #[test]
     fn a_failure_to_list_is_never_a_microphone() {
         let text = "Auto-detected sources for pulse:\nCannot list sources: Connection refused\n";
@@ -1813,6 +2194,31 @@ mod tests {
             vec![0, 32767]
         );
         assert_eq!(interleave_planes(&[], 2), Vec::<i16>::new());
+    }
+
+    #[test]
+    fn every_speaker_but_the_subwoofer_is_heard_in_stereo() {
+        let only = |channels: usize, speaker: usize| {
+            let mut frame = vec![0; channels];
+            frame[speaker] = 10_000;
+            surround_to_stereo(&frame, channels)
+        };
+        for channels in [6, 8] {
+            assert_eq!(only(channels, 0), [10_000, 0]);
+            assert_eq!(only(channels, 1), [0, 10_000]);
+            assert_eq!(only(channels, 2), [7071, 7071], "voices");
+            assert_eq!(only(channels, 3), [0, 0]);
+            for speaker in 4..channels {
+                let left = speaker % 2 == 0;
+                let heard = if left { [7071, 0] } else { [0, 7071] };
+                assert_eq!(only(channels, speaker), heard);
+            }
+        }
+        assert_eq!(
+            surround_to_stereo(&[i16::MAX; 12], 6),
+            [i16::MAX; 4],
+            "too loud is clipped, not wrapped"
+        );
     }
 
     #[test]

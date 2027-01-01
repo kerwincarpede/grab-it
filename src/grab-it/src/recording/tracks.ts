@@ -539,6 +539,7 @@ export function reconcile(
   hasAudio: (source: string) => boolean,
   makeId: () => string = newClipId,
   durationOf: (source: string) => number = () => 0,
+  copyId?: string,
 ): Timeline | null {
   const before = new Map(timeline.main.map((clip) => [clip.id, clip]));
   const mainLinks = new Set(timeline.main.flatMap((clip) => (clip.link ? [clip.link] : [])));
@@ -550,7 +551,7 @@ export function reconcile(
   for (const clip of next) {
     if (isGap(clip) || !clip.link) {
       main.push(clip);
-      if (!isGap(clip) && !before.has(clip.id)) added.push(clip);
+      if (!isGap(clip) && !before.has(clip.id) && clip.id !== copyId) added.push(clip);
       continue;
     }
     const old = before.get(clip.id);

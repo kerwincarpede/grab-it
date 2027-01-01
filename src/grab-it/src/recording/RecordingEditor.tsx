@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../editor/editor.css";
 import "./recording.css";
+import { beforeClose, settleFocus } from "../app/closing";
+import { shortcutKey } from "../app/shortcutKey";
 import { isComposing } from "../app/composing";
 import { tip } from "../app/tip";
 import Tips from "../app/Tips";
@@ -80,6 +81,8 @@ import {
   cueOnSource,
   cuePng,
   cueShowings,
+  shownText,
+  withSpoken,
   cuesFromTranscript,
   DEFAULT_CUE_MS,
   emptyCaptions,
@@ -120,7 +123,7 @@ import { LoadingNotice, UnplayableNotice } from "./PreviewNotice";
 import { Seeker } from "./seeker";
 import { useBackdropPresets } from "./useBackdropPresets";
 import { useFilmstrips } from "./useFilmstrips";
-import { isEditingText, isTyping, takesSpace } from "./keys";
+import { isEditingText, isTyping, onTimelineItem, takesSpace } from "./keys";
 import { useReleased } from "./useReleased";
 import { useStable } from "./useStable";
 import VolumeControl from "./VolumeControl";
@@ -213,6 +216,8 @@ async function frameBehind(source: string, ms: number): Promise<BackdropSources[
 }
 
 const TICK_MS = 12;
+
+const STILL_LOADING = "The recording is still loading. Try again in a moment.";
 
 const LOCKED_CLIP = "That clip's track is locked. Unlock it first.";
 
@@ -358,6 +363,7 @@ export default function RecordingEditor() {
   const sequenceClips = useMemo(() => clipsOf(edits, own, durationMs), [edits, own, durationMs]);
   const tracks = useMemo(() => timelineOf(edits, sequenceClips, hasAudio), [edits, sequenceClips, hasAudio]);
   const savedClips = tracks.main;
+  const timelineKnown = durationMs > 0 || edits.clips !== undefined;
   const savedTrim = useMemo(() => keptOf(edits, durationMs), [edits, durationMs]);
   const [soundDraft, setSoundDraft] = useState<Tracks | null>(null);
   const soundTracks = soundDraft ?? tracks;
@@ -433,7 +439,24 @@ export default function RecordingEditor() {
   const zooms = zoomDraft ?? shown.list;
   const selectedZoom = zooms.find((zoom) => zoom.id === selectedZoomId) ?? null;
 
-  const captions: Captions = useMemo(() => edits.captions ?? emptyCaptions(), [edits.captions]);
+  const [transcribed, setTranscribed] = useState<Cue[]>([]);
+  const untimedSources = [...new Set(edits.captions?.cues.filter((cue) => !cue.spoken).map((cue) => cue.source ?? own))].sort().join("\n");
+  useEffect(() => {
+    if (!own || !untimedSources) return;
+    let cancelled = false;
+    const read = untimedSources.split("\n").map(async (source) => {
+      const transcript = await recordingTranscript(source).catch(() => null);
+      return transcript ? cuesFromTranscript(transcript, source, own) : [];
+    });
+    void Promise.all(read).then((found) => !cancelled && setTranscribed(found.flat()));
+    return () => {
+      cancelled = true;
+    };
+  }, [own, untimedSources]);
+  const captions: Captions = useMemo(() => {
+    const saved = edits.captions ?? emptyCaptions();
+    return transcribed.length > 0 ? { ...saved, cues: withSpoken(saved.cues, transcribed) } : saved;
+  }, [edits.captions, transcribed]);
   const captionStyle: CaptionStyle = styleOf(edits.captions);
   const savedShowings = useMemo(() => cueShowings(captions.cues, clips, own, joined), [captions.cues, clips, own, joined]);
   const showings = captionDraft
@@ -446,7 +469,8 @@ export default function RecordingEditor() {
     [showings, cueTextDraft, typedCueId],
   );
   const playheadCue = showingAt(showings, currentMs);
-  const playheadText = (playheadCue && playheadCue.key === selectedCueKey ? cueTextDraft : null) ?? playheadCue?.cue.text ?? "";
+  const typedText = playheadCue?.key === selectedCueKey ? cueTextDraft : null;
+  const playheadText = playheadCue ? shownText({ ...playheadCue.cue, text: typedText ?? playheadCue.cue.text }, playheadCue.heard) : "";
   const sequenceSources = [...new Set(clips.filter((clip) => !isGap(clip)).map((clip) => clip.source))];
   const trim = useMemo(
     () => (joined ? { startMs: 0, endMs: timelineDuration } : suggestPreview ? { startMs: clips[0].startMs, endMs: clips[0].endMs } : (trimDraft ?? savedTrim)),
@@ -455,7 +479,7 @@ export default function RecordingEditor() {
   const layout = useMemo(() => (videoSize ? recordingLayout(videoSize, backdrop) : null), [videoSize, backdrop]);
   const backdropImageEl = useBackdropImage(backdrop?.fill === BACKDROP_FILLS.image ? (backdrop.image ?? null) : null);
 
-  const savingRef = useRef<Promise<void>>(Promise.resolve());
+  const savingRef = useRef<Promise<boolean>>(Promise.resolve(true));
   const save = useCallback(
     (next: RecordingEdits) => {
       if (readOnly) return;
@@ -466,7 +490,16 @@ export default function RecordingEditor() {
       } catch (err) {
         saving = Promise.reject(err);
       }
-      savingRef.current = saving.then(() => setSaveStatus("saved")).catch(() => setSaveStatus("error"));
+      savingRef.current = saving.then(
+        () => {
+          setSaveStatus("saved");
+          return true;
+        },
+        () => {
+          setSaveStatus("error");
+          return false;
+        },
+      );
     },
     [readOnly],
   );
@@ -559,6 +592,10 @@ export default function RecordingEditor() {
 
   const commitTracks = (next: Tracks, applying = false, sound: (source: string) => boolean = hasAudio) => {
     setClipDraft(null);
+    if (!timelineKnown) {
+      setNotice(STILL_LOADING);
+      return false;
+    }
     if (
       (mainTrack(tracks).locked && JSON.stringify(tracks.main) !== JSON.stringify(next.main)) ||
       tracks.tracks.some((track) => track.locked && JSON.stringify(track.clips) !== JSON.stringify(next.tracks.find((each) => each.id === track.id)?.clips ?? []))
@@ -571,13 +608,13 @@ export default function RecordingEditor() {
     return true;
   };
 
-  const reconciled = (next: Clip[], sound: (source: string) => boolean = hasAudio): Tracks | null => {
+  const reconciled = (next: Clip[], sound: (source: string) => boolean = hasAudio, copyId?: string): Tracks | null => {
     if (mainTrack(tracks).locked) {
       setClipDraft(null);
       setNotice(`${mainTrack(tracks).name} is locked. Unlock it to change its clips.`);
       return null;
     }
-    const result = reconcile(tracks, next, sound, undefined, (source) => meta[source]?.durationMs ?? 0);
+    const result = reconcile(tracks, next, sound, undefined, (source) => meta[source]?.durationMs ?? 0, copyId);
     if (!result) {
       setClipDraft(null);
       setNotice("That would put linked sound over another clip on its track. Unlink or move it first.");
@@ -595,8 +632,8 @@ export default function RecordingEditor() {
     return result;
   };
 
-  const commitClips = (next: Clip[], applying = false, sound: (source: string) => boolean = hasAudio) => {
-    const result = reconciled(next, sound);
+  const commitClips = (next: Clip[], applying = false, sound: (source: string) => boolean = hasAudio, copyId?: string) => {
+    const result = reconciled(next, sound, copyId);
     return result && commitTracks(result, applying, sound) ? result : null;
   };
 
@@ -827,7 +864,7 @@ export default function RecordingEditor() {
     const copyId = newClipId();
     const next = duplicateClip(clips, selectedClip.id, copyId);
     if (next === clips) return;
-    const committed = commitClips(next);
+    const committed = commitClips(next, false, hasAudio, copyId);
     if (!committed) return;
     setSelectedClipId(copyId);
     setSelectedZoomId(null);
@@ -855,6 +892,7 @@ export default function RecordingEditor() {
 
   const commitTrim = (next: Trim) => {
     setTrimDraft(null);
+    if (!timelineKnown) return;
     const fitted = clampTrim(next, durationMs);
     if (edits.tracks) {
       const result = reconciled([{ ...savedClips[0], ...fitted }]);
@@ -927,26 +965,30 @@ export default function RecordingEditor() {
     setPanel(next);
   });
   const togglePanel = (next: Panel) => showPanel(panel === next ? null : next);
+  const warnedForRef = useRef<RecordingEdits | null>(null);
   const escapePanel = () => (suggestPreview ? endSuggestPreview() : showPanel(null));
 
   useEffect(() => {
-    const saveDrafts = () => {
-      flushSync(() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      });
+    const stop = beforeClose(async () => {
       flushSync(settleBackdrop);
-      return savingRef.current;
+      if (await savingRef.current) return true;
+      const unsaved = historyRef.current.present;
+      save(unsaved);
+      if ((await savingRef.current) || warnedForRef.current === unsaved) return true;
+      warnedForRef.current = unsaved;
+      setNotice("Could not save your edits. Close again to discard them.");
+      return false;
+    });
+    const onPageHide = () => {
+      settleFocus();
+      flushSync(settleBackdrop);
     };
-    const listening = Promise.resolve()
-      .then(() => getCurrentWindow().onCloseRequested(saveDrafts))
-      .catch(() => undefined);
-    const onPageHide = () => void saveDrafts();
     window.addEventListener("pagehide", onPageHide);
     return () => {
-      listening.then((stop) => stop?.()).catch(() => undefined);
+      stop();
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [settleBackdrop]);
+  }, [settleBackdrop, save]);
 
   const commitZooms = (next: Zoom[]) => {
     setZoomDraft(null);
@@ -959,9 +1001,17 @@ export default function RecordingEditor() {
       const { offset, low, high } = spanOf(picture, own, index, durationMs, overlay);
       const was = before.get(zoom.id);
       const original = originals.get(zoom.id);
-      if (was && original && was.startMs === zoom.startMs && was.endMs === zoom.endMs) return [{ ...original, scale: zoom.scale, focus: zoom.focus }];
-      const startMs = Math.max(low, zoom.startMs) - offset;
-      const endMs = Math.min(high, zoom.endMs) - offset;
+      const shownStart = Math.max(low, zoom.startMs);
+      const shownEnd = Math.min(high, zoom.endMs);
+      if (was && original) {
+        const look = { ...original, scale: zoom.scale, focus: zoom.focus };
+        const startBy = shownStart - Math.max(low, was.startMs);
+        const endBy = shownEnd - Math.min(high, was.endMs);
+        if (startBy === endBy) return [{ ...look, startMs: original.startMs + startBy, endMs: original.endMs + endBy }];
+        return [{ ...look, startMs: startBy === 0 ? original.startMs : shownStart - offset, endMs: endBy === 0 ? original.endMs : shownEnd - offset }];
+      }
+      const startMs = shownStart - offset;
+      const endMs = shownEnd - offset;
       if (endMs - startMs < Math.min(MIN_ZOOM_MS, high - low)) return [];
       return [tagZoom({ ...zoom, startMs, endMs }, clip.source, own)];
     });
@@ -1304,7 +1354,7 @@ export default function RecordingEditor() {
     setSelectedZoomId(null);
     setSelectedCueKey(null);
     const focused = document.activeElement;
-    if (focused instanceof HTMLElement && focused.matches('[role="option"]')) focused.blur();
+    if (onTimelineItem(focused)) focused.blur();
   };
   useEffect(() => {
     keysRef.current = {
@@ -1346,13 +1396,13 @@ export default function RecordingEditor() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event);
       if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && (keysRef.current.previewing || keysRef.current.panelOpen)) {
         event.preventDefault();
         keysRef.current.escapePanel();
         return;
       }
-      if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && keysRef.current.hasSelection) {
+      if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && (keysRef.current.hasSelection || onTimelineItem(event.target))) {
         event.preventDefault();
         keysRef.current.clearSelection();
         return;
@@ -1364,6 +1414,7 @@ export default function RecordingEditor() {
         else keysRef.current.undoEdit();
         return;
       }
+      if (event.defaultPrevented) return;
       if (mod && !event.altKey && !event.shiftKey && key === "d" && keysRef.current.hasClip && !isTyping(event.target)) {
         event.preventDefault();
         keysRef.current.duplicateSelectedClip();
@@ -1633,8 +1684,8 @@ export default function RecordingEditor() {
   const captionOverlays = async (shape: { x: number; y: number; videoWidth: number; videoHeight: number }): Promise<ExportOverlayImage[]> => {
     if (!captions.burnIn) return [];
     const overlays: ExportOverlayImage[] = [];
-    for (const { cue, startMs, endMs } of cueShowings(captions.cues, savedClips, own, true)) {
-      const painted = await cuePng(cue.text, captionStyle, shape.videoWidth, shape.videoHeight);
+    for (const { cue, heard, startMs, endMs } of cueShowings(captions.cues, savedClips, own, true)) {
+      const painted = await cuePng(shownText(cue, heard), captionStyle, shape.videoWidth, shape.videoHeight);
       if (!painted) continue;
       overlays.push({ startMs, endMs, x: shape.x + painted.box.x, y: shape.y + painted.box.y, width: painted.box.width, height: painted.box.height, png: painted.png });
     }
@@ -2273,7 +2324,7 @@ export default function RecordingEditor() {
                   key={soundClip?.id ?? soundTrack?.id}
                   label={soundClip ? "Clip" : (soundTrack?.name ?? "")}
                   sound={soundClip ?? soundTrack ?? {}}
-                  disabled={exporting || readOnly || suggestPreview !== null || [...soundIds].some((id) => isLockedClip(tracks, id))}
+                  disabled={!timelineKnown || exporting || readOnly || suggestPreview !== null || [...soundIds].some((id) => isLockedClip(tracks, id))}
                   onPreview={(change) => setSoundDraft(change && (soundClip ? withClipSound(change) : soundTrack && setTrackSound(tracks, soundTrack.id, change)))}
                   onCommit={(change) => {
                     if (soundClip) commitTracks(withClipSound(change));
@@ -2345,6 +2396,7 @@ export default function RecordingEditor() {
           playheadAt={rows.playheadAt}
           selected={chosenIds}
           selectedTrackId={selectedTrackId ?? targetTrack?.id ?? null}
+          disabled={!timelineKnown}
           named={named}
           films={films}
           meta={meta}

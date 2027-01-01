@@ -5,6 +5,8 @@ sidebar:
   order: 1
 ---
 
+On a keyboard without Latin letters, such as a Russian or Greek one, a shortcut inside a Grab-it window is the key in the same place as on a US keyboard.
+
 ## Hotkeys
 
 These work from any app, while Grab-it is running. It takes the pause and stop hotkeys only while you record, so other apps can use those keys the rest of the time.
@@ -116,6 +118,19 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | `⌘ V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel |
 
+**Without a mouse**
+
+Press a tool's key, or `Tab` until a line shows around the canvas. These keys work there; a click with the mouse ends it.
+
+| Key | What it does |
+| --- | --- |
+| `Enter` with a drawing tool | Draw its shape in the middle of what you see, selected |
+| `Enter` with Text or Callout | Open the text box |
+| `Enter` with Crop | Start a crop |
+| `Enter` and `Shift Enter` with Select | Select the next shape, or the one before |
+| Arrow keys | Move the selected shape, or the crop with Crop picked, 1 pixel; with `Shift`, 10 pixels |
+| `⌥` (`Alt`) and arrow keys | Resize it, 1 pixel; with `Shift`, 10 pixels |
+
 **The whole capture**
 
 | Key | What it does |
@@ -153,6 +168,7 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | `Delete` or `Backspace` on a zoom | Remove it |
 | `⌥ ←` and `⌥ →` (`Alt` on Windows and Linux) on a clip | Move it earlier or later in the sequence |
 | `S` | Split every track at the playhead, or, with a clip selected, the clip under the playhead and its linked clips |
+| `Tab`, then `Enter` | Move to a clip, zoom or caption, then select it |
 | `Shift`-click a clip | Add it to the selection, to **Link** |
 | Press `Shift` after starting to drag a sound clip | Turn snapping off |
 | `⌘ D` on a clip | Duplicate it |
@@ -192,6 +208,7 @@ See [The Guide window](/grab-it/capture/step-capture/#the-guide-window).
 | `Enter` in search | Search now |
 | `Esc` | Clear the search, or close the details |
 | Arrow keys | Move between tiles |
+| `Tab` on a tile | Go through its buttons, then to the details. **More actions** there has everything from the right-click menu |
 | Arrow keys in the details | Show the previous capture (`←` `↑`) or the next one (`→` `↓`) |
 | `⌘ Enter` | Open the selected tile (macOS only: this one is not `Ctrl` on Windows and Linux, so double-click the tile there) |
 | `⌘ ,` | Open Settings |

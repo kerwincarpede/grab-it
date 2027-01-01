@@ -16,6 +16,7 @@ import {
   WindowIcon,
 } from "./icons";
 import { onNavigate, startCapture, type CaptureKind, type MainView } from "./api";
+import { shortcutKey } from "./shortcutKey";
 import Dialog from "./Dialog";
 import SettingsDialog from "./SettingsDialog";
 import UpdateDialog from "./UpdateDialog";
@@ -345,7 +346,7 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if (event.key === "," && (event.metaKey || event.ctrlKey)) {
+      if (shortcutKey(event) === "," && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setOpen((was) => (was?.kind === "settings" ? was : { kind: "settings", section: "general" }));
         return;

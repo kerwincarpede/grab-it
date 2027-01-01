@@ -19,12 +19,12 @@ use tauri::Manager;
 use crate::rt::AppHandle;
 use crate::{
     actions,
-    audio::{self, Gap, Input, Sound},
+    audio::{self, Captured, Gap, Input, Sound},
     capture::{self, Rect},
     commands::{SettingsState, lock},
-    ffmpeg::{self, FileProgress, FileState, Video, VideoSpec},
+    ffmpeg::{self, FileProgress, FileWatch, Video, VideoSpec},
     fragments::{keep_whole, write_length},
-    frame_overlays::Overlays,
+    frame_overlays::{Hidden, Overlays},
     frames::{self, FrameSource, NativeGrab},
     gif_writer::GifWriter,
     media::SaveDestination,
@@ -34,6 +34,7 @@ use crate::{
     screen::MonitorInfo,
     settings::{RecordingFormat, RecordingSettings, Removal},
     storage::disk_space,
+    unfinished::Journal,
 };
 
 pub const RECORDINGS_DIR: &str = "recordings";
@@ -60,6 +61,7 @@ pub struct Controls {
     paused: AtomicBool,
     microphone_muted: AtomicBool,
     system_muted: AtomicBool,
+    hidden: Arc<Hidden>,
     meter: Mutex<Option<audio::Meter>>,
     ended_early: Mutex<Option<&'static str>>,
 }
@@ -69,6 +71,7 @@ struct Choices {
     microphone_muted: bool,
     system_muted: bool,
     webcam: bool,
+    kept_previous: bool,
 }
 
 impl Controls {
@@ -208,6 +211,7 @@ impl Session {
             microphone_muted: self.controls.microphone_muted.load(Ordering::SeqCst),
             system_muted: self.controls.system_muted.load(Ordering::SeqCst),
             webcam: self.status().webcam,
+            kept_previous: false,
         }
     }
 
@@ -327,6 +331,12 @@ pub fn session(app: &AppHandle) -> Option<Arc<Session>> {
         .and_then(|state| state.lock().clone())
 }
 
+pub(crate) fn is_unsaved(app: &AppHandle, path: &Path) -> bool {
+    app.try_state::<RecordState>()
+        .and_then(|state| state.unsaved())
+        .is_some_and(|session| crate::library::same_file(session.path(), path))
+}
+
 pub(crate) fn playback_ticket(app: &AppHandle) -> Option<u64> {
     match app.try_state::<RecordState>() {
         Some(state) => {
@@ -424,11 +434,15 @@ pub(crate) fn stop_and_wait(app: &AppHandle) -> bool {
         return true;
     };
     let path = session.path();
-    let muxing = capture::sidecar_path(path, ffmpeg::MUXING_SUFFIX);
-    let sound = sound_path(path);
+    let files = vec![
+        path.to_path_buf(),
+        capture::sidecar_path(path, ffmpeg::MUXING_SUFFIX),
+        sound_path(path),
+    ];
+    let watch = FileWatch::start(files, STOP_POLL);
     let mut progress = FileProgress::new(Instant::now(), STOP_PATIENCE);
     while session.wait(STOP_POLL).is_none() {
-        if progress.stalled(FileState::of(&[path, &muxing, &sound]), Instant::now()) {
+        if progress.stalled(watch.latest(), Instant::now()) {
             eprintln!("Grab-it: gave up waiting for {}", path.display());
             return false;
         }
@@ -488,6 +502,29 @@ pub(crate) fn finish_before_quitting(app: &AppHandle, ask_about_exports: impl Fn
         ask_about_exports();
     }
     wait_for_exports(app);
+}
+
+#[cfg(target_os = "linux")]
+fn cancel_exports(app: &AppHandle) {
+    if let Some(state) = app.try_state::<RecordingEditorState>() {
+        state.cancel_all();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_on_sigterm(app: &AppHandle) {
+    let app = app.clone();
+    gtk::glib::unix_signal_add(libc::SIGTERM, move || {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            cancel_exports(&app);
+            if begin_quitting(&app) {
+                finish_before_quitting(&app, || cancel_exports(&app));
+                app.exit(0);
+            }
+        });
+        gtk::glib::ControlFlow::Continue
+    });
 }
 
 pub(crate) fn finish_before_update(app: &AppHandle) -> Result<(), String> {
@@ -570,6 +607,42 @@ pub fn record_mute(input: MutedInput, muted: bool, app: AppHandle) {
             *shown = Some(muted);
         }
     });
+}
+
+pub(crate) fn settings_changed(
+    app: &AppHandle,
+    before: &RecordingSettings,
+    now: &RecordingSettings,
+) {
+    let Some(session) = session(app) else {
+        return;
+    };
+    session
+        .controls
+        .hidden
+        .set(!now.show_clicks, !now.show_keystrokes);
+    if before.audio.microphone() != now.audio.microphone() {
+        record_mute(MutedInput::Microphone, !now.audio.microphone(), app.clone());
+    }
+    if before.audio.system() != now.audio.system() {
+        record_mute(MutedInput::System, !now.audio.system(), app.clone());
+    }
+    if before.show_webcam && !now.show_webcam && session.status().webcam {
+        record_webcam(false, app.clone());
+    }
+}
+
+fn still_wanted(inputs: Vec<Input>, now: &RecordingSettings) -> Vec<Input> {
+    inputs
+        .into_iter()
+        .filter_map(|input| match input {
+            Input::Microphone(_) => now
+                .audio
+                .microphone()
+                .then(|| Input::Microphone(now.microphone.clone())),
+            Input::System => now.audio.system().then_some(Input::System),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -824,7 +897,7 @@ pub enum SoundSource {
 }
 
 impl SoundSource {
-    fn of(input: &Input) -> Self {
+    pub(crate) fn of(input: &Input) -> Self {
         match input {
             Input::Microphone(_) => Self::Microphone,
             Input::System => Self::System,
@@ -897,6 +970,7 @@ fn start_session(
         microphone_muted: false,
         system_muted: false,
         webcam: recording.show_webcam,
+        kept_previous: false,
     });
     recording.show_webcam = choices.webcam;
     let mut fallback = None;
@@ -1046,7 +1120,23 @@ fn start_session(
                     queued_at.elapsed(),
                     number_gone.map(|gone| gone.elapsed()),
                 ));
+                let inputs = {
+                    let settings = handle.state::<SettingsState>();
+                    let store = lock(&settings);
+                    let now = &store.get().recording;
+                    controls.hidden.set(!now.show_clicks, !now.show_keystrokes);
+                    still_wanted(inputs, now)
+                };
                 session.update(&handle, |status| {
+                    if !inputs
+                        .iter()
+                        .any(|input| matches!(input, Input::Microphone(_)))
+                    {
+                        status.microphone = None;
+                    }
+                    if !inputs.contains(&Input::System) {
+                        status.system = None;
+                    }
                     status.phase = if controls.stopped() {
                         Phase::Saving
                     } else {
@@ -1061,6 +1151,7 @@ fn start_session(
                         recording.show_keystrokes,
                         session.monitor.scale_factor,
                     )
+                    .hiding(Arc::clone(&controls.hidden))
                 } else {
                     Overlays::none()
                 };
@@ -1076,6 +1167,7 @@ fn start_session(
                     Output::Mp4(ready) => {
                         frames::open_lasting(monitor, rect, recording.fps, recording.show_cursor)
                             .and_then(|mut source| {
+                                let unfinished_dir = crate::unfinished::dir(&handle);
                                 record_mp4(
                                     source.as_mut(),
                                     &path,
@@ -1085,6 +1177,7 @@ fn start_session(
                                     inputs,
                                     refused,
                                     noise_model.as_deref(),
+                                    unfinished_dir.as_deref(),
                                     &mut overlays,
                                     &mut |lost| {
                                         session.update(&handle, |status| {
@@ -1110,23 +1203,35 @@ fn start_session(
                 crate::record_bar::close(&handle);
                 crate::record_frame::close(&handle);
             }
+            let thrown_away = discard
+                && matches!(result, Some(Ok(_)))
+                && discard_recording(&path, &crate::storage::remove_files);
+            let mut kept_this = false;
+            if (thrown_away || result.is_none()) && !restart && choices.kept_previous {
+                show_kept(&handle, PREVIOUS_NOT_TRASHED);
+            }
             let outcome = match result {
                 None => {
                     let _ = fs::remove_file(&path);
                     Err("the recording was stopped before it began".to_owned())
                 }
-                Some(Ok(_)) if discard => {
-                    discard_recording(&path, &crate::storage::remove_files);
-                    Err(if restart {
-                        "the recording was restarted from its toolbar".to_owned()
-                    } else {
-                        "the recording was discarded".to_owned()
-                    })
-                }
+                Some(Ok(_)) if thrown_away => Err(if restart {
+                    "the recording was restarted from its toolbar".to_owned()
+                } else {
+                    "the recording was discarded".to_owned()
+                }),
                 Some(Ok(_)) if !path.is_file() => {
                     let message = folder_gone(microphone || system);
                     actions::report_failure(&handle, &message);
                     Err(message)
+                }
+                Some(Ok((duration, _))) if discard => {
+                    crate::library::record_recording(&handle, &path, duration.as_millis() as u64);
+                    kept_this = true;
+                    if !restart {
+                        show_kept(&handle, NOT_TRASHED);
+                    }
+                    Err("the recording could not be moved to the Trash, so it was kept".to_owned())
                 }
                 Some(Ok((duration, _))) if session.agent.is_some() => {
                     let duration_ms = duration.as_millis() as u64;
@@ -1152,7 +1257,15 @@ fn start_session(
                             duration_ms: duration.as_millis() as u64,
                             bytes,
                             format,
-                            fallback: join_notes(controls.ended_early(), fallback.or(note)),
+                            fallback: join_notes(
+                                controls.ended_early(),
+                                join_notes(
+                                    fallback.or(note),
+                                    choices
+                                        .kept_previous
+                                        .then(|| PREVIOUS_NOT_TRASHED.to_owned()),
+                                ),
+                            ),
                         },
                     );
                     Ok(Finished {
@@ -1180,7 +1293,10 @@ fn start_session(
                     session.rect,
                     app_name,
                     session.agent,
-                    Some(session.choices()),
+                    Some(Choices {
+                        kept_previous: kept_this || choices.kept_previous,
+                        ..session.choices()
+                    }),
                 )
             {
                 crate::record_bar::close(&handle);
@@ -1235,12 +1351,27 @@ fn remove_recording(path: &Path) {
     let _ = fs::remove_file(sound_path(path));
 }
 
-fn discard_recording(path: &Path, remove: &crate::storage::RemoveFiles) {
+const NOT_TRASHED: &str = "It could not be moved to the Trash, so it is still in your Library.";
+const PREVIOUS_NOT_TRASHED: &str =
+    "The recording before it could not be moved to the Trash, so it is still in your Library.";
+
+fn show_kept(app: &AppHandle, message: &str) {
+    quick::show(
+        app,
+        QuickItem::Notice {
+            title: "Recording kept".to_owned(),
+            message: message.to_owned(),
+        },
+    );
+}
+
+fn discard_recording(path: &Path, remove: &crate::storage::RemoveFiles) -> bool {
     let files = [path.to_path_buf(), cursor_path(path), sound_path(path)];
-    if let Err(err) = remove(&files, Removal::Trash) {
-        eprintln!("Grab-it: could not move the recording to the Trash: {err}");
-        remove_recording(path);
-    }
+    remove(&files, Removal::Trash)
+        .inspect_err(|err| {
+            eprintln!("Grab-it: could not move the recording to the Trash: {err}");
+        })
+        .is_ok()
 }
 
 const AREA_CHANGED: &str = "the recorded area changed size";
@@ -1404,6 +1535,7 @@ fn record_mp4(
     inputs: Vec<Input>,
     refused: Vec<(&'static str, String)>,
     noise_model: Option<&Path>,
+    unfinished_dir: Option<&Path>,
     overlays: &mut Overlays,
     on_microphone_lost: &mut dyn FnMut(bool),
 ) -> Result<(Duration, Option<String>), String> {
@@ -1466,8 +1598,17 @@ fn record_mp4(
     let mut track = CursorTrack::new(grabbed_size, &spec);
     let started = Instant::now();
     let mut pacer = Pacer::new(spec.fps);
+    let mut journal = unfinished_dir
+        .filter(|_| !sounds.is_empty())
+        .and_then(|dir| {
+            Journal::start(dir, path, spec.fps, noise_model.is_some(), &sounds)
+                .inspect_err(|err| {
+                    eprintln!("Grab-it: this recording's sound is lost if Grab-it ends: {err}");
+                })
+                .ok()
+        });
     let written = 'recording: loop {
-        if let Err(err) = video.write_raw(&encoded_frame) {
+        if let Err(err) = video.write_raw(&mut encoded_frame) {
             break Err(err);
         }
         track.push(pointer, 1);
@@ -1475,7 +1616,7 @@ fn record_mp4(
             if controls.stopped() {
                 break;
             }
-            if let Err(err) = video.write_raw(&encoded_frame) {
+            if let Err(err) = video.write_raw(&mut encoded_frame) {
                 break 'recording Err(err);
             }
             pacer.repeated();
@@ -1497,6 +1638,9 @@ fn record_mp4(
             }
         }
         mute(&sounds);
+        if let Some(journal) = &mut journal {
+            journal.update(started, pacer.gaps(), &sounds);
+        }
         let lost = sounds
             .iter()
             .any(|sound| matches!(sound.input(), Input::Microphone(_)) && sound.lost().is_some());
@@ -1534,6 +1678,7 @@ fn record_mp4(
                 break Ok(());
             }
             Err(_) if source.interrupted() => last_generation = None,
+            Err(_) if source.stopped_by_user() => break Ok(()),
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
                 break Ok(());
@@ -1555,6 +1700,7 @@ fn record_mp4(
     }
     let mut captured = Vec::new();
     let mut stopped = Vec::new();
+    let sharing_stopped = source.stopped_by_user();
     for sound in sounds {
         let what = sound.what();
         let source = SoundSource::of(sound.input());
@@ -1567,7 +1713,8 @@ fn record_mp4(
         });
         match prepared {
             Ok(track) => {
-                if let Some(why) = &track.1.lost {
+                let expected = sharing_stopped && track.0 == SoundSource::System;
+                if let Some(why) = track.1.lost.as_ref().filter(|_| !expected) {
                     eprintln!("Grab-it: {what} stopped partway: {why}");
                     stopped.push(format!("Recorded only part of {what}: {why}."));
                 }
@@ -1583,48 +1730,13 @@ fn record_mp4(
     let sources: Vec<SoundSource> = captured.iter().map(|(source, _, _)| *source).collect();
     let kept = !captured.is_empty();
     let muxed = if kept {
-        let tracks: Vec<ffmpeg::AudioTrack<'_>> = captured
-            .iter()
-            .map(|(source, sound, offset)| ffmpeg::AudioTrack {
-                wav: &sound.wav,
-                offset: *offset,
-                microphone: *source == SoundSource::Microphone,
-            })
-            .collect();
-        let has_mic = sources.contains(&SoundSource::Microphone);
-        let noise_for_mux = noise_model.filter(|_| has_mic);
-        let sidecar = sound_path(path);
-        let ((muxed, denoised), sidecar_err) = std::thread::scope(|scope| {
-            let sidecar_job = has_mic.then(|| {
-                let ffmpeg_path = &ready.path;
-                let tracks = &tracks;
-                let duration = length;
-                let sidecar = &sidecar;
-                scope.spawn(move || ffmpeg::write_sound(ffmpeg_path, tracks, duration, sidecar))
-            });
-            let mux_result = mux_removing_noise(noise_for_mux, |model| {
-                ffmpeg::add_audio(&ready.path, path, &tracks, model, length)
-            });
-            let sidecar_err = sidecar_job.and_then(|job| match job.join() {
-                Ok(Ok(())) => None,
-                Ok(Err(err)) => Some(err.to_string()),
-                Err(_) => Some("sound sidecar worker panicked".to_owned()),
-            });
-            (mux_result, sidecar_err)
-        });
-        let muxed = muxed.map_err(|err| why_sound_was_not_added(path, err));
+        let (muxed, denoised) = add_sounds(&ready.path, path, &captured, noise_model, length);
         track.remove_noise = denoised;
-        if muxed.is_err() {
-            if has_mic {
-                let _ = fs::remove_file(&sidecar);
-            }
-        } else if let Some(err) = sidecar_err {
-            eprintln!("Grab-it: no sound sidecar: {err}");
-        }
         muxed
     } else {
         Ok(())
     };
+    drop(journal);
     if (!kept || muxed.is_err())
         && let Err(err) = ffmpeg::join_fragments(&ready.path, path)
     {
@@ -1645,6 +1757,83 @@ fn record_mp4(
         eprintln!("Grab-it: no pointer sidecar: {err}");
     }
     Ok((length, note))
+}
+
+fn add_sounds(
+    ffmpeg: &Path,
+    path: &Path,
+    captured: &[(SoundSource, Captured, f64)],
+    noise_model: Option<&Path>,
+    length: Duration,
+) -> (Result<(), String>, bool) {
+    let tracks: Vec<ffmpeg::AudioTrack<'_>> = captured
+        .iter()
+        .map(|(source, sound, offset)| ffmpeg::AudioTrack {
+            wav: &sound.wav,
+            offset: *offset,
+            microphone: *source == SoundSource::Microphone,
+        })
+        .collect();
+    let has_mic = captured
+        .iter()
+        .any(|(source, _, _)| *source == SoundSource::Microphone);
+    let noise_for_mux = noise_model.filter(|_| has_mic);
+    let sidecar = sound_path(path);
+    let ((muxed, denoised), sidecar_err) = std::thread::scope(|scope| {
+        let sidecar_job = has_mic.then(|| {
+            let tracks = &tracks;
+            let sidecar = &sidecar;
+            scope.spawn(move || ffmpeg::write_sound(ffmpeg, tracks, length, sidecar))
+        });
+        let mux_result = mux_removing_noise(noise_for_mux, |model| {
+            ffmpeg::add_audio(ffmpeg, path, &tracks, model, length)
+        });
+        let sidecar_err = sidecar_job.and_then(|job| match job.join() {
+            Ok(Ok(())) => None,
+            Ok(Err(err)) => Some(err.to_string()),
+            Err(_) => Some("sound sidecar worker panicked".to_owned()),
+        });
+        (mux_result, sidecar_err)
+    });
+    let muxed = muxed.map_err(|err| why_sound_was_not_added(path, err));
+    if muxed.is_err() {
+        if has_mic {
+            let _ = fs::remove_file(&sidecar);
+        }
+    } else if let Some(err) = sidecar_err {
+        eprintln!("Grab-it: no sound sidecar: {err}");
+    }
+    (muxed, denoised)
+}
+
+pub(crate) fn add_left_behind(
+    ffmpeg: &Path,
+    path: &Path,
+    mut captured: Vec<(SoundSource, Captured, f64)>,
+    noise_model: Option<&Path>,
+    fps: u32,
+    length: Duration,
+) -> Result<(), String> {
+    captured.sort_by_key(|(source, _, _)| *source);
+    let (muxed, remove_noise) = add_sounds(ffmpeg, path, &captured, noise_model, length);
+    muxed?;
+    if let Some((width, height)) = ffmpeg::probe_file(ffmpeg, path).size {
+        let frames = (length.as_secs_f64() * f64::from(fps)).round() as usize;
+        let track = CursorTrack {
+            version: 1,
+            width,
+            height,
+            fps,
+            positions: vec![None; frames],
+            audio: Some(captured.iter().map(|(source, _, _)| *source).collect()),
+            remove_noise,
+            grabbed: (width, height),
+        };
+        if let Err(err) = track.save(path) {
+            eprintln!("Grab-it: no pointer sidecar: {err}");
+        }
+    }
+    Ok(())
 }
 
 fn mux_removing_noise<E: std::fmt::Display>(
@@ -1696,6 +1885,7 @@ pub fn record_gif_paced(
                 last = LastGrab::default();
                 None
             }
+            Err(_) if source.stopped_by_user() => break None,
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
                 break None;
@@ -1970,6 +2160,35 @@ mod tests {
     }
 
     #[test]
+    fn a_rescan_leaves_a_recording_out_until_it_is_saved_or_discarded() {
+        use crate::library::{Library, LibraryState, rescan_now};
+        let dir = tempfile::tempdir().unwrap();
+        let recordings = dir.path().join(RECORDINGS_DIR);
+        fs::create_dir(&recordings).unwrap();
+        let path = recordings.join("2026-03-07 09-05-01.mp4");
+        fs::write(&path, b"unfinished").unwrap();
+        fs::write(recordings.join("older.mp4"), b"finished").unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(RecordState::default());
+        app.manage(LibraryState::new(Library::open_in_memory().unwrap()));
+        let session = Arc::new(Session {
+            path,
+            ..test_session(None)
+        });
+        let state = app.state::<RecordState>();
+        state.start(Arc::clone(&session)).unwrap();
+        let listed = || {
+            rescan_now(app.handle(), dir.path());
+            app.state::<LibraryState>().lock().count().unwrap()
+        };
+        assert_eq!(listed(), 1);
+        *state.lock() = None;
+        assert_eq!(listed(), 1, "it may still be discarded");
+        session.end(Err("saved".into()));
+        assert_eq!(listed(), 2);
+    }
+
+    #[test]
     fn only_the_first_quit_waits_and_a_failed_update_does_not_undo_it() {
         let (app, _session) = app_with_a_recording();
         let app = app.handle();
@@ -1996,6 +2215,42 @@ mod tests {
         assert!(refused(app));
         stay_open(app);
         assert!(!refused(app), "a failed update lets recordings start again");
+    }
+
+    struct Withdrawn(usize);
+
+    impl FrameSource for Withdrawn {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            self.0 += 1;
+            if self.0 > 3 {
+                return Err("the stream was stopped by the user".into());
+            }
+            Ok(Grabbed {
+                image: RgbaImage::from_pixel(256, 256, Rgba([200, 40, 40, 255])),
+                pointer: None,
+            })
+        }
+
+        fn stopped_by_user(&self) -> bool {
+            self.0 > 3
+        }
+    }
+
+    #[test]
+    fn stop_sharing_ends_a_recording_like_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let gif = dir.path().join("a.gif");
+        let controls = Controls::default();
+        let length = record_gif_paced(
+            &mut Withdrawn(0),
+            &gif,
+            &controls,
+            &mut Overlays::none(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert!(length > Duration::ZERO);
+        assert_eq!(controls.ended_early(), None);
     }
 
     struct Unreadable {
@@ -2074,6 +2329,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 None,
+                None,
                 &mut Overlays::none(),
                 &mut |_| {},
             )
@@ -2094,6 +2350,64 @@ mod tests {
                 "The recording ended early: the screen could no longer be recorded. \
                  Saved without sound: it was refused."
             )
+        );
+    }
+
+    #[test]
+    fn what_is_turned_off_in_the_settings_stops_in_the_recording_under_way() {
+        let (app, session) = app_with_a_recording();
+        let app = app.handle();
+        {
+            let mut status = lock_status(&session.status);
+            status.microphone = Some(false);
+            status.system = Some(false);
+        }
+        let with = |audio| RecordingSettings {
+            audio,
+            ..RecordingSettings::default()
+        };
+        let (none, both) = (
+            with(crate::settings::RecordingAudio::None),
+            with(crate::settings::RecordingAudio::Both),
+        );
+        let microphone = Input::Microphone(None);
+        settings_changed(app, &both, &none);
+        assert!(session.controls.muted(&microphone) && session.controls.muted(&Input::System));
+        assert_eq!(session.status().microphone, Some(true));
+        assert_eq!(session.status().system, Some(true));
+
+        record_mute(MutedInput::System, false, app.clone());
+        settings_changed(app, &none, &none);
+        assert!(
+            !session.controls.muted(&Input::System),
+            "another setting leaves the toolbar's choice alone"
+        );
+        settings_changed(app, &none, &both);
+        assert!(!session.controls.muted(&microphone));
+    }
+
+    #[test]
+    fn sound_turned_off_during_the_countdown_is_not_recorded() {
+        let chosen = || vec![Input::Microphone(None), Input::System];
+        let now = |audio| RecordingSettings {
+            audio,
+            microphone: Some("usb-mic".into()),
+            ..RecordingSettings::default()
+        };
+        use crate::settings::RecordingAudio;
+        assert_eq!(still_wanted(chosen(), &now(RecordingAudio::None)), []);
+        assert_eq!(
+            still_wanted(chosen(), &now(RecordingAudio::System)),
+            [Input::System]
+        );
+        assert_eq!(
+            still_wanted(chosen(), &now(RecordingAudio::Microphone)),
+            [Input::Microphone(Some("usb-mic".into()))]
+        );
+        assert_eq!(
+            still_wanted(vec![Input::System], &now(RecordingAudio::Both)),
+            [Input::System],
+            "the microphone needs a permission that is asked for at the start"
         );
     }
 
@@ -2625,7 +2939,7 @@ mod tests {
     }
 
     #[test]
-    fn a_discarded_recording_goes_to_the_trash_or_is_deleted_where_there_is_none() {
+    fn a_discarded_recording_goes_to_the_trash_or_is_kept_when_it_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clip.mp4");
         let files = [path.clone(), cursor_path(&path), sound_path(&path)];
@@ -2633,14 +2947,14 @@ mod tests {
             fs::write(file, b"x").unwrap();
         }
         let asked = Mutex::new(Vec::new());
-        discard_recording(&path, &|files, removal| {
+        assert!(discard_recording(&path, &|files, removal| {
             asked.lock().unwrap().push((files.to_vec(), removal));
             Ok(())
-        });
+        }));
         assert_eq!(*asked.lock().unwrap(), [(files.to_vec(), Removal::Trash)]);
-        assert!(path.exists());
-        discard_recording(&path, &|_, _| Err(std::io::Error::other("no Trash")));
-        assert!(files.iter().all(|file| !file.exists()));
+        let refuse = |_: &[PathBuf], _| Err(std::io::Error::other("no Trash"));
+        assert!(!discard_recording(&path, &refuse));
+        assert!(files.iter().all(|file| file.exists()));
     }
 
     #[test]
@@ -2725,6 +3039,7 @@ mod tests {
             &RecordingSettings::default(),
             Vec::new(),
             Vec::new(),
+            None,
             None,
             &mut Overlays::none(),
             &mut |_| (),
@@ -3047,6 +3362,7 @@ mod tests {
             &recording,
             Vec::new(),
             Vec::new(),
+            None,
             None,
             &mut overlays,
             &mut |_| panic!("no microphone was recorded"),

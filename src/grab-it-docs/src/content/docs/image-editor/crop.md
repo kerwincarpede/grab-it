@@ -34,6 +34,10 @@ While Crop is picked, the crop has handles:
 
 Pick any other tool and you see just the cropped result, as it will be copied and exported. Pick Crop again to change it.
 
+## Without a mouse
+
+Press `C`, then `Enter` to start a crop. Move it with the arrow keys, and resize it with `Alt/⌥` and the arrow keys. Hold `Shift` for 10 pixels at a time. With a ratio, the crop keeps its shape.
+
 ## Snapping
 
 Crop edges snap to the screenshot's borders and to strong edges inside it, such as window borders, panels and toolbars, so cropping to a window inside a screenshot lines up exactly. Hold **`Alt/⌥`** while you drag to crop without snapping.

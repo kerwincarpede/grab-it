@@ -349,6 +349,8 @@ fn recording_editor_uses_the_opened_recordings_root_for_streams_and_sources() {
     let info = h.ok("recording_info", json!({}));
     assert_eq!(info["fileName"], "same.mp4");
     assert_eq!(info["source"], "2026-03/same.mp4");
+    assert_eq!(info["audio"], json!(["mixed"]));
+    assert_eq!(info["separateMicrophone"], false);
     assert_eq!(
         info["recordingsFolder"],
         json!(fs::canonicalize(&recordings).unwrap())
@@ -522,7 +524,7 @@ fn recording_transcribe_refuses_sources_it_cannot_resolve() {
     assert!(
         h.app
             .state::<crate::transcribe::TranscribeState>()
-            .begin(LABEL)
+            .begin(LABEL, &outside)
             .is_ok()
     );
 }
@@ -1231,6 +1233,32 @@ fn set_recording_saves_the_recording_settings() {
     assert_eq!(recording["webcamShape"], "squircle");
     assert_eq!(recording["source"], "screen");
     assert_eq!(h.saved()["recording"], *recording);
+}
+
+#[test]
+fn turning_ai_on_or_off_tells_the_other_windows() {
+    use tauri::Listener;
+
+    let h = Harness::new();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = told.clone();
+    h.app
+        .listen_any(crate::commands::SETTINGS_CHANGED_EVENT, move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    let save = |enabled: bool, model: &str| {
+        let ai = json!({ "enabled": enabled, "automaticDescriptions": false, "provider": "claudeCode", "claudeModel": model });
+        h.ok(
+            "set_preferences",
+            json!({ "preferences": { "afterCapture": "nothing", "copyToClipboard": false, "ai": ai } }),
+        );
+    };
+    save(true, "haiku");
+    save(true, "sonnet");
+    save(false, "sonnet");
+    wait_for("the other windows to be told", || {
+        told.load(std::sync::atomic::Ordering::SeqCst) == 2
+    });
 }
 
 #[test]
@@ -1965,6 +1993,62 @@ fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
     assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
     let saved = fs::read_to_string(joined.with_file_name("joined.edits.json")).unwrap();
     assert!(saved.contains("New.mp4") && !saved.contains("used.mp4"));
+}
+
+#[test]
+fn a_recording_is_not_renamed_or_removed_while_it_is_exported() {
+    use crate::recording_editor::RecordingEditorState;
+    let h = Harness::new();
+    let video = h.open_recording("tour.mp4");
+    library::record_recording(h.app.handle(), &video, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let editors = h.app.state::<RecordingEditorState>();
+    let original = fs::canonicalize(&video).unwrap();
+    editors.begin_export(LABEL, &original).unwrap();
+
+    let busy = "It is being exported. Wait for the export to finish, or cancel it first.";
+    let rename = json!({ "id": id, "name": "New" });
+    assert_eq!(h.err("library_rename", rename.clone()), busy);
+    assert_eq!(h.err("library_trash", json!({ "id": id })), busy);
+    assert_eq!(h.err("library_delete", json!({ "id": id })), busy);
+    assert_eq!(
+        library::move_to_trash(h.app.handle(), &video),
+        Err(busy.to_owned())
+    );
+    assert!(video.is_file());
+    assert_eq!(editors.label_for(&video).as_deref(), Some(LABEL));
+
+    editors.finish_export(LABEL);
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+}
+
+#[test]
+fn a_transcript_follows_its_recording_and_goes_with_it() {
+    use crate::transcribe::{TranscribeState, silent_transcript, transcript_path};
+    let h = Harness::new();
+    let video = h.open_recording("talk.mp4");
+    library::record_recording(h.app.handle(), &video, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let transcribing = h.app.state::<TranscribeState>();
+    let opened = fs::canonicalize(&video).unwrap();
+
+    transcribing.begin(LABEL, &opened).unwrap();
+    h.ok("library_rename", json!({ "id": id, "name": "New" }));
+    transcribing.save(LABEL, &silent_transcript()).unwrap();
+    let renamed = video.with_file_name("New.mp4");
+    assert!(transcript_path(&renamed).is_file());
+    assert!(!transcript_path(&video).exists());
+
+    transcribing.finish(LABEL);
+    transcribing
+        .begin(LABEL, &fs::canonicalize(&renamed).unwrap())
+        .unwrap();
+    h.ok("library_delete", json!({ "id": id }));
+    assert_eq!(
+        transcribing.save(LABEL, &silent_transcript()),
+        Err("Transcribing cancelled".to_owned())
+    );
+    assert!(!transcript_path(&renamed).exists());
 }
 
 #[test]
@@ -2844,6 +2928,65 @@ fn library_annotations_refuses_what_it_cannot_read() {
     assert_eq!(
         h.err("library_annotations", json!({ "id": seeded.invoice })),
         "unsupported annotations version 9"
+    );
+}
+
+#[test]
+fn the_card_never_gives_the_original_of_an_edited_capture() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let path = seeded.invoice_path();
+    let item = crate::quick::QuickItem::capture(&path, (8, 6), false);
+    let generation = h.app.state::<crate::quick::QuickState>().hold(item);
+    let edits = || h.invoke("quick_edits", json!({ "generation": generation }));
+    let act = |action: &str| {
+        h.err(
+            "quick_action",
+            json!({ "action": action, "generation": generation }),
+        )
+    };
+    assert_eq!(edits(), Ok(Value::Null));
+
+    let annotations = json!({ "version": 1, "shapes": [{ "type": "blur" }] });
+    let sidecar = capture::annotations_path(&path);
+    fs::write(&sidecar, annotations.to_string()).unwrap();
+    let saved = edits().unwrap();
+    assert_eq!(saved["annotations"], annotations);
+    assert_eq!(saved["scaleFactor"], 2.0);
+    for action in ["copy", "pin"] {
+        assert_eq!(
+            act(action),
+            "This capture has just been edited. Try again.",
+            "{action}"
+        );
+    }
+    assert_eq!(
+        h.bytes("quick_image", json!({ "generation": generation })),
+        fs::read(&path).unwrap()
+    );
+    let assets = capture::assets_dir(&path);
+    fs::create_dir_all(&assets).unwrap();
+    fs::copy(seeded.plain_path(), assets.join("logo.png")).unwrap();
+    assert_eq!(
+        h.bytes(
+            "quick_asset_image",
+            json!({ "generation": generation, "name": "logo.png" })
+        ),
+        fs::read(seeded.plain_path()).unwrap()
+    );
+
+    fs::write(&sidecar, json!({ "version": 9, "shapes": [] }).to_string()).unwrap();
+    let unknown = "unsupported annotations version 9";
+    assert_eq!(edits(), Err(json!(unknown)));
+    for action in ["copy", "pin"] {
+        assert_eq!(act(action), unknown, "{action}");
+    }
+
+    let newer = json!({ "generation": generation + 1 });
+    assert_eq!(h.ok("quick_edits", newer.clone()), Value::Null);
+    assert_eq!(
+        h.err("quick_image", newer),
+        "there is no capture on the card"
     );
 }
 

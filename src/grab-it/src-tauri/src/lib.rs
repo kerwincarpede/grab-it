@@ -5,7 +5,9 @@ mod ai_cli;
 mod annotate;
 mod audio;
 mod autostart;
+mod away;
 mod capture;
+mod clear_background;
 mod cli;
 mod clipboard_sound;
 mod codes;
@@ -45,6 +47,7 @@ mod overlay;
 #[cfg(target_os = "macos")]
 mod panel;
 mod permissions;
+mod picture;
 mod pin;
 mod pixel_format;
 mod pixel_rows;
@@ -77,10 +80,12 @@ mod tidy;
 mod timer_bar;
 mod transcribe;
 mod tray;
+mod unfinished;
 mod unspaced;
 mod update;
 mod waveform;
 mod webcam;
+mod whole_file;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11_damage;
@@ -321,11 +326,14 @@ pub fn run() {
             app.manage(segmentation::SegmentationState::new(
                 segmentation::models_dir(&app.path().resource_dir()?),
             ));
+            unfinished::clear_abandoned_in_background(&data_dir);
             ffmpeg::start(handle, data_dir.clone(), records_mp4);
             ai::start(handle);
             storage::start(handle, library::current_save_folder(handle));
             pin::clear_stale(handle);
             tray::create(handle)?;
+            #[cfg(target_os = "linux")]
+            record::finish_on_sigterm(handle);
             #[cfg(target_os = "macos")]
             tray::finish_on_terminate(handle);
             update::start(handle);
@@ -352,7 +360,11 @@ pub fn run() {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
-        RunEvent::Exit => quick::settle_deletion(app),
+        RunEvent::Exit => {
+            quick::settle_deletion(app);
+            #[cfg(target_os = "linux")]
+            file_clipboard::hand_over_picture();
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
             if let Err(err) = windows::reopen(app) {
@@ -406,6 +418,8 @@ macro_rules! byte_commands {
 
 byte_commands![
     quick::quick_thumbnail,
+    quick::quick_image,
+    quick::quick_asset_image,
     pin::pin_image,
     pin::editor_pin,
     overlay::overlay_image,
@@ -473,6 +487,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             save_dialog::choose_export_file,
             quick::quick_info,
             quick::quick_hovered,
+            quick::quick_edits,
             quick::quick_action,
             quick::quick_drag,
             windows::window_position_ignored,
@@ -579,6 +594,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             storage::library_storage,
             storage::library_clean_up,
             storage::library_stop_clean_up,
+            storage::library_note_typing,
             search::library_search,
             search::library_filter_options,
             ocr::ocr_status,

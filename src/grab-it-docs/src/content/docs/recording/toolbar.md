@@ -32,7 +32,7 @@ Grab-it takes these keys only while a recording runs and gives them back when it
 
 ## Mute
 
-Click the microphone to mute it, and again to turn it back on. While it's muted, silence is recorded in its place, so the video and its sound stay in step. The meter before it shows how loud the microphone is, so you can tell it's working. If the microphone is disconnected, the button turns red and can't be pressed; what it recorded until then is kept.
+Click the microphone to mute it, and again to turn it back on. While it's muted, silence is recorded in its place, so the video and its sound stay in step. The meter before it shows how loud the microphone is, so you can tell it's working. If the microphone is disconnected, the button turns red and can't be pressed; what it recorded until then is kept. On Linux that can take two seconds to show, and up to two seconds before it are left out.
 
 When you record the system sound but no microphone, the button mutes the system sound instead. The [menu](#the-menu) mutes either one.
 
@@ -61,7 +61,7 @@ Click **⋯** for the rest:
 
 The menu closes when you choose **Restart**, **Discard** or **Move back to the top**, when you click **⋯** again, or once the pointer has been off the toolbar for a second and a half.
 
-Once you've recorded ten seconds or more, **Restart** and **Discard** ask first: click again within five seconds to go ahead. A recording you didn't mean to discard is still in your computer's Trash (the Recycle Bin on Windows).
+Once you've recorded ten seconds or more, **Restart** and **Discard** ask first: click again within five seconds to go ahead. A recording you didn't mean to discard is still in your computer's Trash (the Recycle Bin on Windows). If it can't be moved there, Grab-it keeps it in your Library and tells you.
 
 **Restart** isn't available during the countdown. Once the toolbar says **Saving…**, the menu can't be opened.
 

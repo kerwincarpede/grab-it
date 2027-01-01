@@ -30,9 +30,9 @@ The card offers what you most likely want next:
 
 | Button | What it does |
 | --- | --- |
-| **Copy** | Copies the capture again |
+| **Copy** | Copies the capture again, with your edits if you have made any |
 | **Annotate** | Opens it in the [editor](/grab-it/image-editor/) (clicking the preview does too) |
-| **Pin** | Floats it above your other windows |
+| **Pin** | Floats it above your other windows, with your edits if you have made any |
 | 📁 / 🗑 | Shows it in its folder, or deletes it. **Undo** brings it back for a few seconds, then it moves to the Trash (the Recycle Bin on Windows) |
 
 Drag the **Quick Access** thumbnail into another app to share the original PNG. A short click still opens **Annotate**. The shared PNG does not include annotations or backdrops.

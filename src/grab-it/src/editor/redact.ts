@@ -112,11 +112,11 @@ const LABEL = "[A-Za-z0-9-]+";
 const ENDING = String.raw`(?:c[o0][mn]?|[o0]r[gqo]|net|edu|gov|info|biz|[z27]a|uk|io|ai|de|fr|nl|eu|ca|au|nz|app|dev)(?![\w@-])`;
 const DOMAIN = String.raw`(?:${LABEL} )?${LABEL}(?:\.${LABEL})*(?:[.,:] ?(?:${LABEL}[.,:] ?)?${ENDING})+`;
 const ANY_DOMAIN = String.raw`${LABEL}(?:\.${LABEL})*\.[A-Za-z]{2,}`;
-const EMAIL = new RegExp(`${LOCAL}(?:[:;,(]{0,2}@(?:${DOMAIN}|${ANY_DOMAIN})|(?: @|@ )${DOMAIN})`, "gi");
+const EMAIL = new RegExp(`${LOCAL}(?:[:;,(]{0,2}@(?:${DOMAIN}|${ANY_DOMAIN})|(?: @|@ )${DOMAIN})`, "iy");
 const WORD_START = String.raw`(?<![\w.@/:=?&%+-])(?!www\.)`;
 const MISREAD_AT = [
   new RegExp(String.raw`${WORD_START}${LOCAL}(?:[?©®€¢]|[¿‚]+ ?[¿‚]* ?)${DOMAIN}`, "gi"),
-  new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. [A-Za-z]|[A-Za-z][\w%+-]*[.\d])[\w.%+-]*(?<=[a-z\d])[GQ](?=[a-z])(?:${DOMAIN})`, "g"),
+  new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. [A-Za-z]|[A-Za-z][A-Za-z_%+-]*[.\d])[\w.%+-]*(?<=[a-z\d])[GQ](?=[a-z])(?:${DOMAIN})`, "g"),
   new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. )?[A-Za-z][\w.%+-]*[a-z]{2}0(?=[a-z]{3})(?:${DOMAIN})`, "g"),
 ];
 const DIGIT_RUN = /\d+(?:[ -]\d+)*/g;
@@ -224,8 +224,44 @@ function lostAtSpans(text: string, emails: Span[]): Span[] {
   return found;
 }
 
+function startOfRun(text: string, end: number, inRun: RegExp): number {
+  let start = end;
+  while (start > 0 && inRun.test(text[start - 1])) start -= 1;
+  return start;
+}
+
+function spansAroundAt(text: string): Span[] {
+  const found: Span[] = [];
+  let done = 0;
+  for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", Math.max(at + 1, done))) {
+    let end = at;
+    if (text[at - 1] === " ") end -= 1;
+    else while (end > at - 2 && /[:;,(]/.test(text[end - 1] ?? "")) end -= 1;
+    const local = startOfRun(text, end, /[\w.%+-]/);
+    if (local === end) continue;
+    const starts = [Math.max(local, done)];
+    if (text[local - 1] === " " && (text[local - 2] === "." || text[local] === ".")) {
+      const nameEnd = text[local - 2] === "." ? local - 2 : local - 1;
+      for (let start = Math.max(startOfRun(text, nameEnd, /[\w%+-]/), done); start < nameEnd; start += 1) {
+        if (!/[a-z]/i.test(text[start]) || /[\w.@/-]/.test(text[start - 1] ?? "")) continue;
+        starts.unshift(start);
+        break;
+      }
+    }
+    for (const start of starts) {
+      EMAIL.lastIndex = start;
+      const match = EMAIL.exec(text);
+      if (!match) continue;
+      done = start + match[0].length;
+      found.push({ kind: "email", start, end: done });
+      break;
+    }
+  }
+  return found;
+}
+
 function emailSpans(text: string): Span[] {
-  const found = spans(text, EMAIL, "email", () => true);
+  const found = spansAroundAt(text);
   for (const pattern of MISREAD_AT) found.push(...spans(without(text, found), pattern, "email", () => true));
   return [...found, ...lostAtSpans(text, found)];
 }

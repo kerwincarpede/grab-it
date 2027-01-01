@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -207,6 +208,23 @@ pub struct Progress {
 
 pub type RemoveFiles<'a> = dyn Fn(&[PathBuf], Removal) -> io::Result<()> + Sync + 'a;
 
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut without_finder = trash::TrashContext::new();
+    without_finder.set_delete_method(DeleteMethod::NsFileManager);
+    if crate::library::is_link(path) {
+        return without_finder.delete(path);
+    }
+    trash::delete(path).or_else(|err| {
+        eprintln!("Grab-it: Finder did not move a file to the Trash: {err}");
+        without_finder.delete(path)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+use trash::delete as move_to_trash;
+
 pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     let Some((main, sidecars)) = files.split_first() else {
         return Ok(());
@@ -214,12 +232,12 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     match removal {
         Removal::Trash => {
             if main.exists() {
-                trash::delete(main).map_err(io::Error::other)?;
+                move_to_trash(main).map_err(io::Error::other)?;
             } else {
                 require_reachable(main)?;
             }
             for sidecar in sidecars.iter().filter(|path| path.exists()) {
-                if let Err(err) = trash::delete(sidecar) {
+                if let Err(err) = move_to_trash(sidecar) {
                     eprintln!(
                         "Grab-it: could not move {} to the Trash: {err}",
                         sidecar.display()
@@ -249,6 +267,7 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
 pub struct CleanupLock {
     run: Mutex<RunState>,
     last_failed: AtomicU32,
+    notes_being_typed: Mutex<HashSet<i64>>,
 }
 
 #[derive(Debug, Default)]
@@ -278,6 +297,25 @@ impl CleanupLock {
         let mut state = self.state();
         state.stop = state.running;
         state.running
+    }
+
+    pub fn set_note_being_typed(&self, id: i64, typing: bool) {
+        let mut notes = self.notes();
+        if typing {
+            notes.insert(id);
+        } else {
+            notes.remove(&id);
+        }
+    }
+
+    fn is_note_being_typed(&self, id: i64) -> bool {
+        self.notes().contains(&id)
+    }
+
+    fn notes(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.notes_being_typed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn stop_requested(&self) -> bool {
@@ -375,6 +413,7 @@ pub fn cleanup(
             is_old(shot, &retention, now_ms)
                 && is_proven(shot)
                 && !is_protected(shot)
+                && !running.is_note_being_typed(shot.id)
                 && !is_joined(shot, &mut joined)
         }) {
             match remove(&trashed_files(&shot), removal) {
@@ -468,6 +507,12 @@ fn clean_up(
                 "it is open in an editor or still recording",
             ));
         }
+        if let (Some(main), Some(transcribing)) = (
+            files.first(),
+            app.try_state::<crate::transcribe::TranscribeState>(),
+        ) {
+            transcribing.cancel_for(main);
+        }
         remove_files(files, removal)
     };
     let result = cleanup(
@@ -528,6 +573,14 @@ pub fn library_stop_clean_up(app: AppHandle) {
     }
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn library_note_typing(id: i64, typing: bool, app: AppHandle) {
+    if let Some(cleanup) = app.try_state::<CleanupLock>() {
+        cleanup.set_note_being_typed(id, typing);
+    }
+}
+
 fn is_in_use(app: &AppHandle, path: &Path) -> bool {
     let recording = crate::record::session(app)
         .is_some_and(|session| crate::library::same_file(session.path(), path));
@@ -537,7 +590,7 @@ fn is_in_use(app: &AppHandle, path: &Path) -> bool {
             .is_some_and(|editors| editors.label_for(path).is_some())
         || app
             .try_state::<crate::recording_editor::RecordingEditorState>()
-            .is_some_and(|editors| editors.label_for(path).is_some())
+            .is_some_and(|editors| editors.label_for(path).is_some() || editors.is_exporting(path))
 }
 
 #[tauri::command(async)]
@@ -1091,6 +1144,39 @@ mod tests {
         assert_eq!(cleaned.count, 1);
         assert!(state.lock().get(second.id).is_ok());
         assert!(second.path.exists());
+    }
+
+    #[test]
+    fn a_capture_is_spared_while_its_note_is_typed() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let first = aged(&mut library, dir.path(), ShotKind::Image, "a.png", 60);
+        let second = aged(&mut library, dir.path(), ShotKind::Image, "b.png", 50);
+        let state = LibraryState::new(library);
+        let running = CleanupLock::default();
+        let clean = |remove: &RemoveFiles<'_>| {
+            cleanup(
+                &running,
+                &state,
+                &always(&keep(Some(30), None, None), Removal::Permanent),
+                NOW,
+                remove,
+                &mut |_| {},
+                None,
+            )
+            .unwrap()
+        };
+        let cleaned = clean(&|files, removal| {
+            running.set_note_being_typed(second.id, true);
+            remove_files(files, removal)
+        });
+        assert_eq!((cleaned.count, cleaned.failed), (1, 0));
+        assert!(!first.path.exists());
+        assert!(second.path.exists());
+
+        running.set_note_being_typed(second.id, false);
+        assert_eq!(clean(&remove_files).count, 1);
+        assert!(!second.path.exists());
     }
 
     #[test]

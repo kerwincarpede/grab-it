@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { PointerEventsCheckLevel, type UserEvent } from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
+import { mockWindows } from "@tauri-apps/api/mocks";
 import { DEFAULT_AI_PREFERENCES, type Removal } from "../settings/api";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import LibraryWindow from "./LibraryWindow";
@@ -117,6 +118,7 @@ interface Backend {
   removal?: Removal;
   pageSize?: number;
   holdList?: Promise<void>;
+  holdNotes?: Promise<void>;
   openWith?: boolean;
   lastExportFolder?: string;
   saveAs?: string | null;
@@ -233,7 +235,11 @@ function mockBackend(shots: Shot[]): Backend {
     },
     library_stop_clean_up: () => undefined,
     library_set_tags: ({ id, tags }) => update({ ...find(id), tags }),
-    library_set_notes: ({ id, notes }) => update({ ...find(id), notes }),
+    library_set_notes: async ({ id, notes }) => {
+      await backend.holdNotes;
+      return update({ ...find(id), notes });
+    },
+    library_note_typing: () => undefined,
     library_set_keep: ({ id, keep }) => update({ ...find(id), keep }),
     library_delete: ({ id }) => {
       find(id);
@@ -359,6 +365,8 @@ function mockBackend(shots: Shot[]): Backend {
     otherwise: (cmd, payload) => {
       check(cmd, payload);
       switch (cmd) {
+        case "plugin:window|destroy":
+          return null;
         case "choose_export_file":
           return backend.saveAs ?? null;
         case "plugin:dialog|open":
@@ -669,6 +677,53 @@ describe("LibraryWindow", () => {
     await waitFor(() => expect(payloadsOf(backend, "library_open")).toEqual([{ id: 3 }]));
   });
 
+  it("reaches the details a few Tabs after the tile in use, however many captures there are", async () => {
+    mockBackend(Array.from({ length: 30 }, (_, index) => shot(index + 1)));
+    render(<LibraryWindow />);
+    await openTile("Grab-it 20.png");
+    expect(tile("Grab-it 20.png")).toHaveFocus();
+
+    const details = screen.getByLabelText("Capture details");
+    let tabs = 0;
+    while (!details.contains(document.activeElement) && tabs < 20) {
+      await user.tab();
+      tabs += 1;
+    }
+    expect(tabs).toBeLessThan(10);
+
+    await user.tab({ shift: true });
+    while (!document.activeElement?.closest(".tile")) await user.tab({ shift: true });
+    expect(tile("Grab-it 20.png").closest("li")).toContainElement(document.activeElement as HTMLElement);
+
+    tile("Grab-it 20.png").focus();
+    await user.keyboard("{ArrowRight}");
+    expect(tile("Grab-it 19.png")).toHaveFocus();
+    expect(document.querySelectorAll(".tile-main:not([tabindex='-1'])")).toHaveLength(1);
+    expect(tile("Grab-it 19.png")).toHaveAttribute("tabindex", "0");
+  });
+
+  it("offers every action of a tile's menu in the details, by keyboard", async () => {
+    const backend = mockBackend([shot(1), shot(2)]);
+    render(<LibraryWindow />);
+    await openTile("Grab-it 2.png");
+    const more = screen.getByRole("button", { name: "More actions" });
+    more.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("menuitem", { name: /Rename/ })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+
+    await user.click(more);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await user.click(more);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: /Move to Trash/ }));
+    await waitFor(() => expect(payloadsOf(backend, "library_trash")).toEqual([{ id: 2 }]));
+  });
+
   it("steps captures with the arrow keys while the details have focus", async () => {
     mockBackend([shot(1), shot(2), shot(3)]);
     render(<LibraryWindow />);
@@ -724,6 +779,56 @@ describe("LibraryWindow", () => {
     expect(backend.shots[0].notes).toBe("Login error on staging");
     fireEvent.blur(notes);
     expect(callsTo(backend, "library_set_notes")).toHaveLength(2);
+  });
+
+  it("saves the note being typed when its capture leaves the search results, and says it is being typed until then", async () => {
+    const backend = mockBackend([shot(1), shot(2)]);
+    let save = () => {};
+    backend.holdNotes = new Promise((resolve) => (save = resolve));
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails()).getByLabelText("Notes"), "ab");
+    expect(payloadsOf(backend, "library_note_typing")).toEqual([{ id: 1, typing: true }]);
+    expect(callsTo(backend, "library_set_notes")).toHaveLength(0);
+    const [typed] = backend.shots;
+    backend.shots = backend.shots.slice(1);
+    await send(LIBRARY_CHANGED_EVENT);
+    await waitFor(() => expect(screen.queryByRole("complementary")).not.toBeInTheDocument());
+    backend.shots = [typed, ...backend.shots];
+    save();
+    await waitFor(() => expect(backend.shots[0].notes).toBe("ab"));
+    await waitFor(() => expect(payloadsOf(backend, "library_note_typing")).toContainEqual({ id: 1, typing: false }));
+  });
+
+  it("keeps a note when stepping to the next capture and back before it has saved", async () => {
+    const backend = mockBackend([shot(1), shot(2)]);
+    let save = () => {};
+    backend.holdNotes = new Promise((resolve) => (save = resolve));
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails("Grab-it 2.png")).getByLabelText("Notes"), "kept");
+    await user.click(screen.getByRole("button", { name: "Next capture" }));
+    expect(screen.getByLabelText("Notes")).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "Previous capture" }));
+    expect(screen.getByLabelText("Notes")).toHaveValue("kept");
+    save();
+    await waitFor(() => expect(backend.shots[1].notes).toBe("kept"));
+    await settle();
+    expect(screen.getByLabelText("Notes")).toHaveValue("kept");
+  });
+
+  it("saves the note being typed when the window closes, holding the first close when that fails", async () => {
+    mockWindows("main");
+    const backend = mockBackend([shot(1)]);
+    const closed = () => callsTo(backend, "plugin:window|destroy").length;
+    backend.failIds = { library_set_notes: [1] };
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails()).getByLabelText("Notes"), "for the report");
+    await send("tauri://close-requested");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not save the note. Close again to discard it."));
+    expect(closed()).toBe(0);
+    backend.failIds = {};
+    await send("tauri://close-requested");
+    await waitFor(() => expect(closed()).toBe(1));
+    expect(backend.shots[0].notes).toBe("for the report");
   });
 
   it("opens a capture in the editor from its details, their preview and by double-click", async () => {
@@ -800,6 +905,24 @@ describe("LibraryWindow", () => {
     expect(callsTo(backend, "library_open")[0].payload).toEqual({ id: 1 });
     expect(first).toHaveAttribute("aria-pressed", "true");
     expect(second).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("opens the tile a double-click started on when the details open under the second click", async () => {
+    const backend = mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    fireEvent.click(await findTile("Grab-it 1.png"), { detail: 1 });
+    const star = within(screen.getByRole("complementary")).getByRole("button", { name: "Keep forever" });
+
+    fireEvent.click(star, { detail: 2 });
+    fireEvent.doubleClick(star, { detail: 2 });
+    await waitFor(() => expect(payloadsOf(backend, "library_open")).toEqual([{ id: 1 }]));
+    expect(callsTo(backend, "library_set_keep")).toHaveLength(0);
+
+    fireEvent.click(star, { detail: 1 });
+    fireEvent.click(star, { detail: 2 });
+    fireEvent.doubleClick(star, { detail: 2 });
+    await waitFor(() => expect(callsTo(backend, "library_set_keep")).toHaveLength(2));
+    expect(callsTo(backend, "library_open")).toHaveLength(1);
   });
 
   it("opens the tile whose Edit button is clicked, not the one clicked before", async () => {
@@ -1658,6 +1781,26 @@ describe("LibraryWindow right-click menu", () => {
     fireEvent.contextMenu(card);
     expect(screen.getByRole("menu")).toHaveStyle({ left: "312px", top: "212px" });
     expect(await openTags(screen.getByRole("menu"))).not.toHaveClass("is-left");
+  });
+
+  it("keeps the action chosen by key in view, whatever lies under a pointer that stays", async () => {
+    mockBackend([shot(1)]);
+    const scrollIntoView = vi.fn(function (this: HTMLElement) {
+      this.parentElement!.scrollTop = 40;
+    });
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    onTestFinished(() => void Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView"));
+    render(<LibraryWindow />);
+    const menu = await openMenu("Grab-it 1.png");
+    const last = within(menu).getByText("Delete permanently…").closest<HTMLElement>("[role=menuitem]")!;
+    const pin = within(menu).getByText("Pin to screen").closest<HTMLElement>("[role=menuitem]")!;
+
+    await user.keyboard("{End}");
+    expect(scrollIntoView.mock.contexts).toEqual([last]);
+    fireEvent.mouseEnter(pin, { clientX: 120, clientY: 80 });
+    expect(menu).toHaveAttribute("aria-activedescendant", last.id);
+    fireEvent.mouseEnter(pin, { clientX: 121, clientY: 80 });
+    expect(menu).toHaveAttribute("aria-activedescendant", pin.id);
   });
 
   it("offers a recording's actions, and no image ones", async () => {

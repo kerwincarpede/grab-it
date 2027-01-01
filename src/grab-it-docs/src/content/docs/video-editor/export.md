@@ -49,7 +49,7 @@ With joined recordings, the one choice applies to every clip that keeps its micr
 
 ## Progress
 
-Playback pauses during export. The status bar shows a progress bar, what Grab-it is doing and, once it can tell, about how long is left. You can use the rest of Grab-it while the editor works.
+Playback pauses during export. The status bar shows a progress bar, what Grab-it is doing and, once it can tell, about how long is left. You can use the rest of Grab-it while the editor works, but the recording can't be renamed or deleted until the export has finished or you cancel it.
 
 Click **Cancel** to stop the export. Grab-it removes the unfinished file and the status bar says **Export cancelled**. You can keep editing or export again.
 

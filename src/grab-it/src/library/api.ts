@@ -189,6 +189,10 @@ export function setShotNotes(id: number, notes: string): Promise<Shot> {
   return commands.librarySetNotes(id, notes);
 }
 
+export function noteTyping(id: number, typing: boolean): Promise<void> {
+  return commands.libraryNoteTyping(id, typing);
+}
+
 export async function deleteShot(id: number): Promise<void> {
   await commands.libraryDelete(id);
 }

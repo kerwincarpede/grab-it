@@ -1,8 +1,10 @@
-import { memo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import ClipFilm from "./ClipFilm";
 import { clipLength, clipStarts, isGap, toSource, trimClip, type Clip } from "./clips";
 import { formatTime } from "./edits";
 import { hiddenPx, sourceName, type Filmstrip, type FilmView } from "./film";
+import { editsClip } from "./keys";
 import { rangeLabel } from "./ruler";
 import type { SourceMeta } from "./sources";
 
@@ -110,6 +112,15 @@ function ClipTrack({
     setDrag(null);
   };
 
+  const keys = (clip: Clip) => (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onSelect(clip.id);
+    } else if (editsClip(event)) {
+      flushSync(() => onSelect(clip.id));
+    }
+  };
+
   const dragged = drag?.kind === "move" && drag.moved ? drag : null;
   const from = dragged ? clips.findIndex((clip) => clip.id === dragged.id) : -1;
   const lands = !dragged || from < 0 || dragged.to === from ? null : dragged.to > from ? starts[dragged.to] + clipLength(clips[dragged.to]) : starts[dragged.to];
@@ -147,7 +158,7 @@ function ClipTrack({
             onPointerMove={move}
             onPointerUp={end}
             onPointerCancel={end}
-            onFocus={locked ? undefined : () => onSelect(clip.id)}
+            onKeyDown={locked ? undefined : keys(clip)}
           >
             {film && size && view && (
               <ClipFilm strip={film} aspect={size.width / size.height} height={MAIN_LANE_PX} atMs={starts[index]} startMs={clip.startMs} endMs={clip.endMs} sourceMs={size.durationMs} view={view} />

@@ -31,6 +31,7 @@ Paths are under `src/grab-it/`.
 | `src/editor/render.ts`, `renderCapture.tsx` | Rendering a saved capture with its edits, without an editor window |
 | `src/editor/redact.ts` | Finding private details and words in OCR boxes |
 | `src/editor/cover.ts` | How strong a blur must be to hide the text under it |
+| `src/editor/keyDraw.ts` | Where a shape or crop made with the keyboard goes, and how the keys resize it |
 | `src/editor/preferences.ts`, `useEditorPreferences.ts` | The remembered tool, styles, widths, presets and favourite colours |
 | `src/editor/aiAnnotate.ts`, `AiAnnotatePanel.tsx` | Previewing and applying AI suggestions |
 | `src/editor/arrowStyles.ts`, `stamps.ts`, `callout.ts`, `magnify.ts`, `pointer.ts` | Geometry of the more complex shapes and of the captured pointer |
@@ -96,6 +97,7 @@ Solid is a field of its own, not a third `mode`, because an older build drops a 
 ## Coordinate spaces
 
 - **Original pixels** are the PNG's. OCR words, faces, AI suggestions and the captured pointer from `meta.json` arrive in them. Move them with `rectsThroughCuts`, `pointThroughCuts` or `pointerThroughCuts` before use, and move a click back with `pointBeforeCuts`.
+- **A photo can carry a turn in its EXIF data**, and its original pixels are then those the page shows, turned upright. Rust has to read words and faces, and send **Annotate with AI**, from the same way up (`open_as_shown`), or a blur covers another place. The webviews differ, so `page_turns` follows them: all turn a JPEG, WebKitGTK turns nothing else, WebView2 also turns a PNG, and WKWebView turns every format. The Library reads text from the unturned file, so `capture_lines` does not use its boxes for such a picture.
 - **Capture pixels** are the pixels of the joined image, which is the original after its cuts. Shapes, `crop` and an edited pointer are stored in them. Each cut's `start` and `end` are in the image left by the cuts before it, so cuts must be applied in order.
 - **Display space** is the joined image turned clockwise by `rotation`, then mirrored, with the capture's top-left corner at 0, 0. Crops, crop ratios, snapping, strips and text boxes are worked out here, so that a 16:9 crop looks 16:9 however the capture is turned. The results are converted back with `toCapture` and `cropToCapture`.
 - **Screen pixels** are display space times `view.scale`. Distances meant for the hand, such as `CROP_SNAP_PX` and `STRAIGHTEN_SNAP`, are divided by the scale.
@@ -155,6 +157,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - JPEG, GIF, BMP and PDF have no transparency, so `onWhite` fills clear parts with white in the page first.
 - TIFF is written by `tiff_with_alpha`, because the `image` crate leaves out the `ExtraSamples` tag and libtiff-based readers then show clear parts as black.
 - A PDF is one page holding the lossless image at 96 pixels per inch.
+- An export is written to a hidden file beside its target and renamed over it once it is whole (`whole_file.rs`), so a full disk leaves the file it was to replace as it was. Guides are exported the same way, and a Markdown guide renames nothing until its text and every picture are written.
 - `check_export_target` refuses the original, its sidecars, and its assets folder.
 - Images travel as raw request bodies, with the export path URI-encoded in the `x-export-path` header. Export dialogs share `chooseExportFile` in `src/app/exportDialog.ts`, which opens in the last export folder.
 - `save_dialog.rs` opens the dialog, not the dialog plugin's own command. A name typed without an ending gets one after the system dialog has closed, so the system never asked about replacing that file; `choose` asks, and **Cancel** goes back to the dialog.
@@ -179,6 +182,9 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - A tool key held past `HOLD_MS`, or held while something is drawn, restores the previous tool on release. Losing window focus ends the hold, because the key-up never arrives.
 - Control-click on macOS also reports a context menu, so the tool wheel ignores one with `ctrlKey`.
 - `Alt+Left`, `Alt+Right` and `Ctrl+D` call `preventDefault` even when they have nothing to do, since the webview would otherwise navigate or bookmark. The exception is `⌥` with an arrow while typing on macOS, which moves the cursor by a word.
+- Drawing, picking and cropping with the keyboard works only while the canvas has the focus and `canvasKeys` allows it. `Tab` turns it on. A tool's key moves the focus to the canvas and makes it ready, and the first `Enter` turns it on. A press of the mouse turns it off, so someone who uses the mouse keeps the arrows, and `⌥`/`Alt` with the arrows, for stepping through captures.
+- `Alt` with the arrows resizes as part of a run of nudges, so it is one undo step and a blur is measured again when the run ends.
+- The focus ring of the canvas is an `::after`, because Konva's canvases cover an outline.
 - File drops report physical pixels, which are divided by `devicePixelRatio`.
 
 ### Snapping, highlighting and cutting out
@@ -219,6 +225,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Each kind is looked for in what the ones before it left: emails, then dates and times, which are nothing private, then cards, then phone numbers. A card is tried at every group of digits in a run, since a quantity, expiry date or security code often stands beside it; inside a longer run its groups must have at least 4 digits, except the last, so that a row of small numbers rarely passes for one. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
 - Vision often returns one number in a monospace font as several lines side by side. `joinFragments` puts them together first, by the same rule as `should_merge_fragments` for copied text.
 - Text engines misread the `@` of small monospace text as `?`, `©`, `0` or `G`, put a space beside it or beside a dot, or lose it. `MISREAD_AT` takes those for an email only when the word ends in a common domain ending and is not part of a web address; `G` and `0` need more, since `TheGuardian.com` is no address. An email with no `@` at all is found only when the page shows another at the same domain.
+- **Text can be one very long word**, such as a key or encoded data. Trying the `EMAIL` pattern at every letter of it takes time by the square of its length, so `spansAroundAt` looks for each `@` and tries only where the address before it can start. The tests compare the processor time of a short and a long text instead of setting a time limit, which a busy computer would miss.
 - A run of digits that is too long for one phone number is searched again for the shapes of `PHONE_IN_RUN`, so that an order number or a second phone column beside it does not hide it.
 - A match that reads as a sum of money, such as `R 12 450.00`, is not a phone number (`isAmount`). A currency sign that is followed by digits belongs to those: in `5551234567 $45.00` the first number is a phone number.
 - Results become ordinary `blur` shapes in one undo step, each grown by `coverMargin`. OCR boxes are tight and are read from a smaller copy of a large capture, so on a 5K one they miss the tops of the letters by several pixels, and the margin has to grow with the text. Turning the button off removes only the blurs it added.
@@ -239,7 +246,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 Strength sets the size of the blocks or clouds, and hides nothing by itself. `coverStrength` gives a blur at least a share of the text's height (`COVER_SHARE`), and never less than the strength picked. This keeps the look in proportion to the text, and hides large text in an older build, which still averages the real pixels.
 
 - The height of a detail or a clicked word comes from its OCR box with the margin added, since the box alone is tighter than the letters. For a blur drawn by hand, `imageTextHeight` looks for the tallest line of text under it.
-- `coverChanged` does the same for a blur dragged or stretched over larger text, or switched to another style. One that stays on the same text keeps the strength the user gave it.
+- `coverChanged` does the same for a blur dragged, nudged or stretched over larger text, or switched to another style. A run of nudges is compared with where it began, in `endNudges`, since a step of one pixel tells too little. One that stays on the same text keeps the strength the user gave it.
 - Faces have no text height, so theirs goes by the shorter side of the face (`FACE_SHARE`).
 - Solid keeps a `pixelSize` that hides the text, because an older build draws it pixelated.
 - The strength is saved per shape, so a blur keeps its block size.
@@ -261,6 +268,8 @@ Faces come from `faces.rs`, which runs the [UltraFace](https://github.com/Linzae
 
 The request and the provider are covered in [AI](ai.md). In the editor:
 
+- **Annotate with AI** is offered while `ai.enabled` is on. Whether captures are described is another setting, so `aiStatus` must not decide it. `set_preferences` emits `SETTINGS_CHANGED_EVENT` when AI is turned on or off, for editors that are already open.
+- `⌘`/`Ctrl` with `Enter` in the request field stops there, because the window takes those keys to copy and close wherever the focus is.
 - Suggestions stay in original pixels and outside the document. They pass through the current cuts and tool styles on every draw and again on **Apply**, so a cut made or undone during the preview moves them too.
 - **Apply** adds them all in one undo step, and they are ordinary shapes from then on.
 - **Cancel** only increases `aiRequest`, so a late answer is ignored. The call itself runs on.

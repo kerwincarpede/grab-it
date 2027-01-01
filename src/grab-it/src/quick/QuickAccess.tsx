@@ -20,10 +20,15 @@ import {
   type QuickItem,
   type QuickShown,
 } from "./api";
+import { runFinished, type DrawnAction } from "./finished";
 import { copyShotText, hasShotText, textCopied, watchShotText, type ShotText } from "../library/api";
 
 const SECOND_CLICK_MS = 500;
 const HOVER_CHECK_MS = 1000;
+
+function drawnAction(action: QuickAction, item: QuickItem): DrawnAction | null {
+  return item.kind === "capture" && (action === "copy" || action === "pin") ? action : null;
+}
 
 function errorMessage(err: unknown): string {
   if (typeof err === "string") return err;
@@ -145,6 +150,7 @@ function QuickAccess() {
   const [error, setError] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [drawing, setDrawing] = useState(false);
   const dragActive = useRef(false);
   const pendingDrag = useRef<{ x: number; y: number; pointer: number; target: QuickShown } | null>(null);
   const suppressClick = useRef<number | null>(null);
@@ -171,6 +177,7 @@ function QuickAccess() {
     setCurrent(next);
     setFlash(null);
     setError(null);
+    setDrawing(false);
     setShown((count) => count + 1);
   }, []);
 
@@ -212,12 +219,16 @@ function QuickAccess() {
     if (settling.current !== undefined) return;
     const swaps = action === "delete" || action === "undo";
     const ends = !swaps && action !== "copy" && action !== "copyOriginal" && action !== "copyText" && action !== "reveal";
-    if (ends || swaps) busy.current = true;
+    const drawn = drawnAction(action, target.item);
+    if (ends || swaps || drawn) busy.current = true;
     swapping.current = swaps;
     setError(null);
-    quickAction(action, target.generation)
+    if (drawn) setDrawing(true);
+    (drawn ? runFinished(drawn, target.generation, () => latest.current === target) : quickAction(action, target.generation))
       .then(() => {
         if (latest.current !== target) return;
+        setDrawing(false);
+        if (drawn === "copy") busy.current = false;
         if (done) setFlash(done);
         if (ends) {
           latest.current = null;
@@ -228,6 +239,7 @@ function QuickAccess() {
       .catch((err: unknown) => {
         if (latest.current !== target) return;
         busy.current = false;
+        setDrawing(false);
         swapping.current = false;
         setError(errorMessage(err));
       });
@@ -305,7 +317,7 @@ function QuickAccess() {
   }, [hovered, shown]);
 
   const lifetime = item ? dismissAfter(item, current?.seconds ?? 8) : null;
-  const paused = hovered || dragging || error !== null;
+  const paused = hovered || dragging || drawing || error !== null;
   useEffect(() => {
     if (lifetime === null || paused) return;
     const timer = window.setTimeout(() => run("close"), lifetime);
@@ -580,6 +592,9 @@ function QuickAccess() {
             <p className="quick-detail quick-tidy quick-error-text" data-testid="quick-tidy" title={tidy.message}>
               {tidy.by} could not tidy it up
             </p>
+          )}
+          {item.missesLetters && (
+            <p className="quick-detail">Grab-it can't read letters such as é or ü on this computer, and put a ? instead.</p>
           )}
         </div>
         <pre className={`quick-text-preview${isStructured(done?.format) ? " is-code" : ""}`}>{item.text}</pre>

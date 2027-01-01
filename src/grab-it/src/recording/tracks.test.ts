@@ -205,6 +205,13 @@ describe("tracks", () => {
     expect(joined.tracks[2]).toMatchObject({ name: "Audio 2", kind: "audio", clips: [{ source: "b.mp4", atMs: 4000, link: joined.main[1].link }] });
   });
 
+  it("gives a duplicate no sound when the clip's own was unlinked or deleted", () => {
+    const silent: Timeline = { main: [a, b], tracks: [{ id: MAIN_TRACK_ID, name: "Video 1", kind: "video", clips: [] }, { id: FIRST_AUDIO_ID, name: "Audio 1", kind: "audio", clips: [] }] };
+    const copied = expectTimeline(reconcile(silent, [a, { ...a, id: "copy" }, b], sound, makeId, undefined, "copy"));
+    expect(audio(copied)).toEqual([]);
+    expect(copied.main[1]).not.toHaveProperty("link");
+  });
+
   it("splits every track at the playhead, or a clip and its links", () => {
     ids = 0;
     const timeline = defaultTimeline([a], sound);

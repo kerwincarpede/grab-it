@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { clampTrim, formatTime, type Trim } from "./edits";
+import { clampTrim, formatTime, MIN_CLIP_MS, type Trim } from "./edits";
 import { hiddenPx, type FilmView } from "./film";
 
 interface TrimStripProps {
@@ -33,7 +33,7 @@ export default function TrimStrip({ durationMs, trim, trimmable, onSeek, onTrimP
   };
 
   const moveEdge = (edge: Edge, ms: number): Trim =>
-    clampTrim(edge === "start" ? { startMs: Math.min(ms, trim.endMs), endMs: trim.endMs } : { startMs: trim.startMs, endMs: Math.max(ms, trim.startMs) }, durationMs);
+    clampTrim(edge === "start" ? { startMs: Math.min(ms, trim.endMs - MIN_CLIP_MS), endMs: trim.endMs } : { startMs: trim.startMs, endMs: ms }, durationMs);
 
   const preview = (next: Trim) => {
     moved.current = next;

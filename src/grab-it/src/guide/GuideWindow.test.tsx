@@ -229,7 +229,7 @@ describe("GuideWindow", () => {
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     await waitFor(() => expect(saved).toHaveLength(3));
     expect(captures(saved[2])).toEqual(["originals/b.png", "originals/c.png"]);
-    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "я", code: "KeyZ", ctrlKey: true });
     await waitFor(() => expect(saved).toHaveLength(4));
     expect(captures(saved[3])).toEqual(["originals/a.png", "originals/b.png", "originals/c.png"]);
 

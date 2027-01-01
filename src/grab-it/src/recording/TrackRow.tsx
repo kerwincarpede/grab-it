@@ -1,9 +1,11 @@
-import { memo, useRef, useState, type PointerEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { laneAt } from "./clipDrag";
 import ClipFilm from "./ClipFilm";
 import { clipLength } from "./clips";
 import { formatTime } from "./edits";
 import { hiddenEnds, sourceName, type Filmstrip, type FilmView } from "./film";
+import { editsClip } from "./keys";
 import { rangeLabel } from "./ruler";
 import type { SourceMeta } from "./sources";
 import TimelineRow from "./TimelineRow";
@@ -109,6 +111,15 @@ function TrackRow({
     onDrop(null);
   };
 
+  const keys = (clip: PlacedClip) => (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onSelect(clip.id, false);
+    } else if (editsClip(event)) {
+      flushSync(() => onSelect(clip.id, false));
+    }
+  };
+
   const label = track.kind === "audio" ? "Audio track" : "Video track";
   const here = drop?.trackId === track.id ? (drop.refused ? "refused" : "true") : undefined;
   return (
@@ -155,6 +166,7 @@ function TrackRow({
               onPointerMove={move}
               onPointerUp={end}
               onPointerCancel={end}
+              onKeyDown={track.locked ? undefined : keys(clip)}
             >
               {film && size && view && !past && (
                 <ClipFilm

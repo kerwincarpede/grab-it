@@ -81,6 +81,7 @@ interface Backend {
   printScreenOn?: boolean;
   picked: string | null;
   setError?: string;
+  hold?: Promise<void>;
   captureCount?: number | string;
   redescribeError?: string;
   showInDock?: boolean;
@@ -170,7 +171,8 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
         return settings();
       },
       window_position_ignored: () => backend.positionIgnored ?? false,
-      set_appearance: ({ appearance }) => {
+      set_appearance: async ({ appearance }) => {
+        await backend.hold;
         guard();
         backend.appearance = { ...DEFAULT_APPEARANCE, ...appearance };
         return settings();
@@ -759,6 +761,15 @@ describe("SettingsWindow hotkeys", () => {
     expect(field("Window")).toHaveValue("Ctrl+PrintScreen");
   });
 
+  it("leaves Tab and Option+Tab to move the focus", async () => {
+    await openPage("hotkeys");
+    const moves = [{}, { shiftKey: true }, { altKey: true }, { altKey: true, shiftKey: true }].map((held) =>
+      fireEvent.keyDown(field("Region"), { key: "Tab", code: "Tab", ...held }),
+    );
+    expect(moves).toEqual([true, true, true, true]);
+    expect(field("Region")).toHaveValue(DEFAULT_HOTKEYS.region);
+  });
+
   it("checks the PrintScreen conflict again after Save hotkeys", async () => {
     const backend = await openPage("hotkeys", { printScreenOn: true });
     const name = "PrintScreen also opens Windows' screen capture";
@@ -1245,6 +1256,26 @@ describe("SettingsWindow appearance", () => {
     expect(screen.getByLabelText("Bottom left")).toBeChecked();
   });
 
+  it("keeps the focus and counts every key while earlier changes are still saving", async () => {
+    const backend = await openPage("appearance", { appearance: SAVED });
+    let save = () => {};
+    backend.hold = new Promise((resolve) => (save = resolve));
+    const slider = screen.getByRole("slider", { name: "Grab-it window" });
+    slider.focus();
+    for (const value of ["115", "120", "125"]) {
+      fireEvent.change(slider, { target: { value } });
+      fireEvent.keyUp(slider, { key: "ArrowRight" });
+    }
+    const corner = screen.getByLabelText("Top right");
+    expect([slider, corner].map((control) => (control as HTMLInputElement).disabled)).toEqual([false, false]);
+    expect(slider).toHaveFocus();
+    await user.click(corner);
+    save();
+    await waitFor(() => expect(backend.appearance).toEqual({ ...SAVED, textScale: 125, popupCorner: "topRight" }));
+    await waitFor(() => expect(corner).toBeChecked());
+    expect(slider).toHaveValue("125");
+  });
+
   it("keeps a text size that was reset after a drag", async () => {
     const backend = await openPage("appearance", { appearance: SAVED });
     const slider = screen.getByRole("slider", { name: "Grab-it window" });
@@ -1383,7 +1414,7 @@ describe("SettingsWindow recording", () => {
   it("follows ffmpeg from its download to ready", async () => {
     await openPage("recording", { ffmpeg: { state: "missing" } });
     const row = screen.getByTestId("ffmpeg-status");
-    expect(row).toHaveTextContent("ffmpeg is set up the first time you record an MP4.");
+    expect(row).toHaveTextContent("ffmpeg is set up when Grab-it starts, or when you choose MP4.");
 
     const steps: [FfmpegStatus, text: string][] = [
       [{ state: "downloading", downloaded: 2 * MB, total: 0 }, "Downloading ffmpeg… 2.0 MB"],

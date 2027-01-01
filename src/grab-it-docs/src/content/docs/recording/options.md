@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-The recording setup toolbar holds the options you change most, and so does the Capture & record… toolbar while **Record** is on: a microphone button, a camera button and **Recording options**. The microphone and camera are icons, and their tooltips name the choice. **Recording options** opens a panel with the **Format**, **Countdown**, **Microphone** and **Camera**, then switches for **System sound**, **Remove background noise**, **Show clicks** and **Show keystrokes**. A click outside the panel, or `Esc`, only closes it. Every change is saved to **Settings → Recording**, so the next recording starts the same way, and Settings has a few more.
+The recording setup toolbar holds the options you change most, and so does the Capture & record… toolbar while **Record** is on: a microphone button, a camera button and **Recording options**. The microphone and camera are icons, and their tooltips name the choice. **Recording options** opens a panel with the **Format**, **Countdown**, **Microphone** and **Camera**, then switches for **System sound**, **Remove background noise**, **Show clicks** and **Show keystrokes**. A click outside the panel, or `Esc`, only closes it. Every change is saved to **Settings → Recording**, so the next recording starts the same way, and Settings has a few more. If you turn off a sound, the webcam, **Show clicks** or **Show keystrokes** there during the countdown or while you record, it stops at once. Other changes apply to the next recording.
 
 ![The recording options: Region, Window or Screen, the format, the microphone, sound, webcam, clicks, keys and countdown.](../../../assets/recording/options-bar.png)
 
@@ -94,7 +94,7 @@ The **Show clicks** switch draws a ring wherever you click, which grows and fade
 The **Show keystrokes** switch shows the keys you press as a label at the bottom centre of the recording, like `⌘ ⇧ 4` on macOS or `Ctrl Shift 4` on Windows and Linux. Letters and punctuation follow your keyboard layout. Letters typed one after another join into words, up to the last 24 characters; a shortcut, a click or a short pause starts a new label. A modifier pressed on its own shows nothing. The label stays for a moment after the last key, then fades.
 
 :::caution
-On macOS, keys typed into a password field are left out. Windows and Linux can't tell when you're typing a password, so turn **Show keystrokes** off before you type one.
+On macOS, keys typed into a password field are left out. Windows and Linux can't tell when you're typing a password, so turn **Show keystrokes** off before you type one. That works while you record too, in **Settings → Recording**.
 :::
 
 ## Countdown

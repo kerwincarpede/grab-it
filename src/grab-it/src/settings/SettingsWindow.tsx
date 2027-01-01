@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AgentsSection from "./AgentsSection";
 import AiSection from "./AiSection";
 import HotkeysSection from "./HotkeysSection";
@@ -71,7 +71,6 @@ import {
   type AiPreferences,
   type Hotkeys,
   type HotkeysUpdate,
-  type Preferences,
   type PreferencesUpdate,
   type SaveLayout,
   type Settings,
@@ -155,15 +154,14 @@ function ScaleSlider({
   range = TEXT_SCALE,
   letters = true,
 }: ScaleSliderProps) {
-  const [dragging, setDragging] = useState<{ from: number; to: number } | null>(null);
-  const draft = dragging && dragging.from === value ? dragging.to : value;
-  const setDraft = (to: number) => setDragging({ from: value, to });
+  const [picked, setPicked] = useState<{ value: number; saving: boolean } | null>(null);
+  const draft = picked?.value ?? value;
+  const setDraft = (to: number) => setPicked({ value: to, saving: false });
   const commit = () => {
-    if (draft === value) return;
-    const attempt = { from: value, to: draft };
-    void onCommit(draft).finally(() => {
-      setDragging((current) => (current?.from === attempt.from && current.to === attempt.to ? null : current));
-    });
+    if (!picked || picked.saving) return;
+    const attempt = { value: picked.value, saving: true };
+    setPicked(attempt);
+    void onCommit(attempt.value).finally(() => setPicked((current) => (current === attempt ? null : current)));
   };
   const fill = ((draft - range.min) * 100) / (range.max - range.min);
   return (
@@ -217,7 +215,7 @@ function FfmpegRow({ status, onRetry }: { status: FfmpegStatus | null; onRetry: 
       detail = "Checking…";
       break;
     case "missing":
-      detail = "ffmpeg is set up the first time you record an MP4.";
+      detail = "ffmpeg is set up when Grab-it starts, or when you choose MP4.";
       break;
     case "downloading": {
       const megabytes = (bytes: number) => (bytes / 1_048_576).toFixed(1);
@@ -295,7 +293,18 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   const title = section === undefined ? "Settings" : SETTINGS_SECTIONS.find((page) => page.id === (section === "agents" ? "ai" : section))?.title;
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
-  const [busy, setBusy] = useState(false);
+  const latest = useRef<Settings | null>(null);
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  const show = useCallback((settings: Settings) => {
+    latest.current = settings;
+    setSettings(settings);
+  }, []);
+  const inTurn = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    const done = saves.current.then(work);
+    saves.current = done.catch(() => undefined);
+    return done;
+  }, []);
+  const [choosingFolder, setChoosingFolder] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [recordingActive, setRecordingActive] = useState<boolean | null>(null);
   const showsCapture = shows("capture");
@@ -342,7 +351,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     onAppearanceChanged((appearance) => {
-      if (!cancelled) setSettings((was) => (was ? { ...was, appearance } : was));
+      if (!cancelled && latest.current) show({ ...latest.current, appearance });
     })
       .then((stop) => (cancelled ? stop() : (unlisten = stop)))
       .catch(() => {
@@ -351,13 +360,13 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [show]);
 
   useEffect(() => {
     let cancelled = false;
     getSettings()
       .then((loaded) => {
-        if (!cancelled) setSettings(loaded);
+        if (!cancelled) show(loaded);
       })
       .catch((err: unknown) => {
         if (!cancelled) setStatus({ kind: "error", message: errorMessage(err) });
@@ -365,15 +374,15 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [show]);
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     onSettingsChanged(() => {
-      getSettings()
+      void inTurn(getSettings)
         .then((loaded) => {
-          if (!cancelled) setSettings(loaded);
+          if (!cancelled) show(loaded);
         })
         .catch(() => undefined);
     })
@@ -384,7 +393,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [inTurn, show]);
 
   const keyMissing = shows("ai") && settings !== null && settings.ai?.apiKeyStorage !== "keychain" && !settings.ai?.apiKey;
 
@@ -393,13 +402,13 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     let cancelled = false;
     reloadApiKey()
       .then((loaded) => {
-        if (!cancelled) setSettings(loaded);
+        if (!cancelled) show(loaded);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [keyMissing]);
+  }, [keyMissing, show]);
 
   useEffect(() => {
     if (!showsCapture) return;
@@ -502,33 +511,29 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     return changeRecording({ showWebcam: enabled });
   }
 
-  async function changeRecording(change: Partial<RecordingSettings>) {
-    setBusy(true);
+  async function change(save: (settings: Settings) => Promise<Settings>, saved: Status = { kind: "preferences-saved" }): Promise<boolean> {
     try {
-      const saved = await setRecording({ ...DEFAULT_RECORDING, ...settings?.recording, ...change });
-      setSettings(saved);
-      setStatus({ kind: "preferences-saved" });
-      if (saved.recording?.format === "mp4") setFfmpeg(await ffmpegStatus());
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveRetention(retention: Retention): Promise<boolean> {
-    setBusy(true);
-    try {
-      setSettings(await setRetention(retention));
-      setStatus({ kind: "preferences-saved" });
+      await inTurn(async () => {
+        if (latest.current) show(await save(latest.current));
+      });
+      setStatus(saved);
       return true;
     } catch (err) {
       setStatus({ kind: "error", message: errorMessage(err) });
       return false;
-    } finally {
-      setBusy(false);
     }
   }
+
+  async function changeRecording(wanted: Partial<RecordingSettings>) {
+    const saved = await change((settings) => setRecording({ ...DEFAULT_RECORDING, ...settings.recording, ...wanted }));
+    if (!saved || latest.current?.recording?.format !== "mp4") return;
+    ffmpegStatus()
+      .then(setFfmpeg)
+      .catch((err: unknown) => setStatus({ kind: "error", message: errorMessage(err) }));
+  }
+
+  const saveRetention = (wanted: Partial<Retention>) =>
+    change((settings) => setRetention({ ...DEFAULT_RETENTION, ...settings.retention, ...wanted }));
 
   function retry() {
     retryFfmpeg()
@@ -537,76 +542,34 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   }
 
   async function changeFolder() {
-    setBusy(true);
+    if (choosingFolder) return;
+    setChoosingFolder(true);
     try {
       const picked = await chooseFolder(settings?.saveFolder);
-      if (picked === null) return;
-      setSettings(await setSaveFolder(picked));
-      setStatus({ kind: "saved" });
+      if (picked !== null) await change(() => setSaveFolder(picked), { kind: "saved" });
     } catch (err) {
       setStatus({ kind: "error", message: errorMessage(err) });
     } finally {
-      setBusy(false);
+      setChoosingFolder(false);
     }
   }
 
-  async function changeSaveLayout(key: keyof SaveLayout, enabled: boolean) {
-    if (!settings) return;
-    setBusy(true);
-    try {
-      setSettings(await setSaveLayout({ ...settings.saveLayout, [key]: enabled }));
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
+  const changeSaveLayout = (key: keyof SaveLayout, enabled: boolean) =>
+    change((settings) => setSaveLayout({ ...settings.saveLayout, [key]: enabled }));
 
-  async function changePreferences(change: Partial<Preferences>): Promise<boolean> {
-    if (!settings) return false;
-    const next: PreferencesUpdate = {
-      afterCapture: settings.afterCapture,
-      copyToClipboard: settings.copyToClipboard,
-      regionToolbar: settings.regionToolbar ?? false,
-      toolbarTick: settings.toolbarTick ?? false,
-      ...change,
-    };
-    setBusy(true);
-    try {
-      setSettings(await setPreferences(next));
-      setStatus({ kind: "preferences-saved" });
-      return true;
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
+  const changePreferences = (wanted: Partial<PreferencesUpdate>) =>
+    change((settings) =>
+      setPreferences({
+        afterCapture: settings.afterCapture,
+        copyToClipboard: settings.copyToClipboard,
+        regionToolbar: settings.regionToolbar ?? false,
+        toolbarTick: settings.toolbarTick ?? false,
+        ...wanted,
+      }),
+    );
 
-  async function changeCopySound(enabled: boolean) {
-    setBusy(true);
-    try {
-      setSettings(await setCopySound(enabled));
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function changeCopySoundVolume(volume: number): Promise<boolean> {
-    try {
-      setSettings(await setCopySoundVolume(volume));
-      setStatus({ kind: "preferences-saved" });
-      return true;
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-      return false;
-    }
-  }
+  const changeCopySound = (enabled: boolean) => change(() => setCopySound(enabled));
+  const changeCopySoundVolume = (volume: number) => change(() => setCopySoundVolume(volume));
 
   async function playCopySoundPreview() {
     setPreviewing(true);
@@ -622,95 +585,31 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
 
   const saveAi = (ai: AiPreferences) => changePreferences({ ai });
 
-  async function changeAutoBackdrop(enabled: boolean) {
-    setBusy(true);
-    try {
-      setSettings(await setAutoBackdrop(enabled));
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function changeShowPointer(enabled: boolean) {
-    setBusy(true);
-    try {
-      setSettings(await setShowPointer(enabled));
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
+  const changeAutoBackdrop = (enabled: boolean) => change(() => setAutoBackdrop(enabled));
+  const changeShowPointer = (enabled: boolean) => change(() => setShowPointer(enabled));
+  const changeShowInDock = (enabled: boolean) => change(() => setShowInDock(enabled));
+  const changeAgentAccess = (enabled: boolean) => change(() => setAgentAccess(enabled));
 
   async function changeAutostart(enabled: boolean) {
-    setBusy(true);
     try {
-      setAutostartState(await setAutostart(enabled));
+      setAutostartState(await inTurn(() => setAutostart(enabled)));
       setStatus({ kind: "preferences-saved" });
     } catch (err) {
       setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function changeShowInDock(enabled: boolean) {
-    setBusy(true);
-    try {
-      setSettings(await setShowInDock(enabled));
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function changeAgentAccess(enabled: boolean) {
-    setBusy(true);
-    try {
-      setSettings(await setAgentAccess(enabled));
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
     }
   }
 
   async function changeUpdateChannel(channel: UpdateChannel) {
-    setBusy(true);
-    try {
-      setSettings(await setUpdateChannel(channel));
-      setSwitchedToStable(channel === "stable");
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
+    if (await change(() => setUpdateChannel(channel))) setSwitchedToStable(channel === "stable");
   }
 
-  async function changeAppearance(change: Partial<Appearance>) {
-    setBusy(true);
-    try {
-      setSettings(await setAppearance({ ...(settings?.appearance ?? DEFAULT_APPEARANCE), ...change }));
-      setStatus({ kind: "preferences-saved" });
-    } catch (err) {
-      setStatus({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
+  const changeAppearance = (wanted: Partial<Appearance>) =>
+    change((settings) => setAppearance({ ...(settings.appearance ?? DEFAULT_APPEARANCE), ...wanted }));
 
   async function saveHotkeys(hotkeys: Hotkeys): Promise<HotkeysUpdate | null> {
     try {
-      const update = await setHotkeys(hotkeys);
-      setSettings(update.settings);
+      const update = await inTurn(() => setHotkeys(hotkeys));
+      show(update.settings);
       setStatus({ kind: "hotkeys-saved", warnings: update.warnings });
       return update;
     } catch (err) {
@@ -730,7 +629,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
     section === "storage" ||
     section === "agents";
   const recording: RecordingSettings = { ...DEFAULT_RECORDING, ...settings?.recording };
-  const recordingOff = busy || settings === null;
+  const recordingOff = settings === null;
   const silent = recording.format === "gif";
   const keystrokesHint = keystrokesHintFor(isMacPlatform());
   const textSizeKeys = isMacPlatform() ? "⌘+, ⌘− and ⌘0" : "Ctrl++, Ctrl+− and Ctrl+0";
@@ -743,7 +642,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
   const savedCameraMissing = recording.camera !== null && !cameras.some((camera) => camera.id === recording.camera);
   const recordingFormat = RECORDING_FORMATS.find((choice) => choice.value === recording.format);
   const appearance = settings?.appearance ?? DEFAULT_APPEARANCE;
-  const appearanceOff = busy || settings === null;
+  const appearanceOff = settings === null;
   const showsMac = shows("general") && (hasDock() || autostart !== null);
   const updateChannel = settings?.updateChannel ?? "stable";
   const updateChannelChoice = UPDATE_CHANNELS.find((choice) => choice.value === updateChannel);
@@ -772,7 +671,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                   role="switch"
                   className="switch"
                   checked={settings?.showInDock ?? false}
-                  disabled={busy || settings === null}
+                  disabled={settings === null}
                   onChange={(event) => void changeShowInDock(event.target.checked)}
                 />
               </label>
@@ -788,7 +687,6 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                   role="switch"
                   className="switch"
                   checked={autostart}
-                  disabled={busy}
                   onChange={(event) => void changeAutostart(event.target.checked)}
                 />
               </label>
@@ -803,7 +701,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
           </h2>
           <div className="group">
             <div className="row is-stacked">
-              <fieldset className="segmented" aria-labelledby="after-capture-heading" disabled={busy || settings === null}>
+              <fieldset className="segmented" aria-labelledby="after-capture-heading" disabled={settings === null}>
                 {AFTER_CAPTURE_CHOICES.map((choice) => (
                   <label key={choice.value}>
                     <input
@@ -829,7 +727,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={settings?.copyToClipboard ?? true}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changePreferences({ copyToClipboard: event.target.checked })}
               />
             </label>
@@ -862,7 +760,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={settings?.copySound ?? true}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeCopySound(event.target.checked)}
               />
             </div>
@@ -898,7 +796,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={settings?.regionToolbar ?? false}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changePreferences({ regionToolbar: event.target.checked })}
               />
             </label>
@@ -912,7 +810,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={settings?.toolbarTick ?? false}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changePreferences({ toolbarTick: event.target.checked })}
               />
             </label>
@@ -937,7 +835,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={settings?.editor?.autoBackdrop ?? false}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeAutoBackdrop(event.target.checked)}
               />
             </label>
@@ -953,7 +851,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={settings?.editor?.showPointer ?? false}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeShowPointer(event.target.checked)}
               />
             </label>
@@ -967,7 +865,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
           </h2>
           <div className="group">
             <div className="row is-stacked">
-              <fieldset className="segmented" aria-labelledby="recording-format-heading" disabled={busy || settings === null}>
+              <fieldset className="segmented" aria-labelledby="recording-format-heading" disabled={settings === null}>
                 {RECORDING_FORMATS.map((choice) => (
                   <label key={choice.value}>
                     <input
@@ -992,7 +890,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                     </span>
                     <span className="row-hint">Higher quality looks sharper and makes bigger files.</span>
                   </span>
-                  <fieldset className="segmented" aria-labelledby="recording-quality-heading" disabled={busy || settings === null}>
+                  <fieldset className="segmented" aria-labelledby="recording-quality-heading" disabled={settings === null}>
                     {RECORDING_QUALITIES.map((choice) => (
                       <label key={choice.value}>
                         <input
@@ -1014,7 +912,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                     </span>
                     <span className="row-hint">Full size keeps the detail of a larger display, up to 4K, and makes bigger files.</span>
                   </span>
-                  <fieldset className="segmented" aria-labelledby="recording-size-heading" disabled={busy || settings === null}>
+                  <fieldset className="segmented" aria-labelledby="recording-size-heading" disabled={settings === null}>
                     {RECORDING_SIZES.map((choice) => (
                       <label key={choice.value}>
                         <input
@@ -1036,7 +934,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                     </span>
                     <span className="row-hint">60 fps makes scrolling and pointer movement smoother, and files bigger.</span>
                   </span>
-                  <fieldset className="segmented" aria-labelledby="recording-fps-heading" disabled={busy || settings === null}>
+                  <fieldset className="segmented" aria-labelledby="recording-fps-heading" disabled={settings === null}>
                     {RECORDING_FPS.map((choice) => (
                       <label key={choice.value}>
                         <input
@@ -1120,7 +1018,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={!silent && recordsMicrophone(recording.audio) && recording.removeNoise}
-                disabled={busy || settings === null || recordingOff || silent || !recordsMicrophone(recording.audio)}
+                disabled={recordingOff || silent || !recordsMicrophone(recording.audio)}
                 onChange={(event) => void changeRecording({ removeNoise: event.target.checked })}
               />
             </label>
@@ -1134,7 +1032,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={recording.showCursor}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeRecording({ showCursor: event.target.checked })}
               />
             </label>
@@ -1148,7 +1046,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={recording.showClicks}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeRecording({ showClicks: event.target.checked })}
               />
             </label>
@@ -1162,7 +1060,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={recording.showKeystrokes}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeRecording({ showKeystrokes: event.target.checked })}
               />
             </label>
@@ -1176,7 +1074,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 role="switch"
                 className="switch"
                 checked={recording.showWebcam}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeShowWebcam(event.target.checked)}
               />
             </label>
@@ -1419,7 +1317,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                   New captures are saved here. Earlier captures stay where they are and stay in your library.
                 </span>
               </span>
-              <button type="button" className="pill" onClick={changeFolder} disabled={busy || settings === null}>
+              <button type="button" className="pill" onClick={changeFolder} disabled={settings === null}>
                 Change…
               </button>
             </div>
@@ -1436,7 +1334,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                   aria-labelledby={`save-layout-${key}-label`}
                   aria-describedby={`save-layout-${key}-hint`}
                   checked={settings?.saveLayout[key] ?? false}
-                  disabled={busy || settings === null}
+                  disabled={settings === null}
                   onChange={(event) => void changeSaveLayout(key, event.target.checked)}
                 />
               </label>
@@ -1467,7 +1365,7 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
                 className="row-field"
                 aria-describedby="update-channel-info"
                 value={updateChannel}
-                disabled={busy || settings === null}
+                disabled={settings === null}
                 onChange={(event) => void changeUpdateChannel(event.target.value as UpdateChannel)}
               >
                 {UPDATE_CHANNELS.map((choice) => (
@@ -1481,20 +1379,19 @@ function SettingsWindow({ section }: SettingsWindowProps = {}) {
         </section>
       )}
       {shows("storage") && settings && (
-        <StorageSection saved={{ ...DEFAULT_RETENTION, ...settings.retention }} disabled={busy} onSave={saveRetention} />
+        <StorageSection saved={{ ...DEFAULT_RETENTION, ...settings.retention }} onSave={saveRetention} />
       )}
       {shows("ai") && settings && (
-        <AiSection saved={settings.ai ?? DEFAULT_AI_PREFERENCES} disabled={busy} onSave={saveAi} />
+        <AiSection saved={settings.ai ?? DEFAULT_AI_PREFERENCES} onSave={saveAi} />
       )}
       {(shows("agents") || shows("ai")) && settings && (
         <AgentsSection
           access={settings.agentAccess ?? false}
-          disabled={busy}
           onAccess={(enabled) => void changeAgentAccess(enabled)}
         />
       )}
       {shows("hotkeys") && settings && (
-        <HotkeysSection saved={settings.hotkeys} disabled={busy} onSave={saveHotkeys} />
+        <HotkeysSection saved={settings.hotkeys} onSave={saveHotkeys} />
       )}
       <p className={`status ${statusClass(status)}`} role="status">
         {status.kind === "saved" && "Save folder updated."}

@@ -24,6 +24,8 @@ The details panel shows everything Grab-it read under **Text in image**. Select 
 - *The text could not be read. Copy tries again.*
 - *No text found in this image.*
 
+On Linux, and on Windows without the text recognition for one of your languages, accented letters are copied as question marks. See [Text and codes](/grab-it/capture/text-and-codes/).
+
 :::tip
 This is different from [Capture text](/grab-it/capture/more-tricks/), which copies the text in an area of the screen right now. Copy text works on captures you already have, including full-screen and window captures, and on the values of any QR codes or barcodes in them.
 :::

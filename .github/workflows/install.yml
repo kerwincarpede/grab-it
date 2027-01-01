@@ -1,14 +1,11 @@
 name: Install
 
 on:
-  pull_request:
-    paths:
-      - src/grab-it-docs/public/install.sh
-      - .github/workflows/install.yml
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: install-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -29,6 +26,9 @@ jobs:
 
       - name: Check install.sh is POSIX sh
         run: shellcheck --shell=sh "$INSTALL_SH"
+
+      - name: Test install.sh with stand-in commands
+        run: python3 -m unittest discover .github/scripts -p test_install_sh.py
 
   macos:
     name: macOS (.app)

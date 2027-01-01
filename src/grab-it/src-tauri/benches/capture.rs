@@ -253,7 +253,7 @@ fn bench_record_video(c: &mut Criterion) {
                     let mut video = Video::start(ffmpeg_path, X264, &spec, &out).expect("start");
                     for i in 0..30 {
                         let frame = if i % 4 == 0 { &hd_alt } else { &hd };
-                        video.write_raw(frame.as_raw()).expect("write");
+                        video.write_raw(&mut frame.as_raw().clone()).expect("write");
                     }
                     video.finish().expect("finish");
                 },

@@ -10,12 +10,19 @@ export interface CaptionStyle {
   position: CaptionPosition;
 }
 
+export interface Spoken {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
 export interface Cue {
   id: string;
   source?: string;
   startMs: number;
   endMs: number;
   text: string;
+  spoken?: Spoken;
 }
 
 export interface Captions {
@@ -103,6 +110,13 @@ function parseStyle(value: unknown): CaptionStyle | undefined {
   };
 }
 
+function parseSpoken(value: unknown): Spoken | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { text, startMs, endMs } = value as Record<string, unknown>;
+  if (typeof text !== "string" || !text.trim() || !isNum(startMs) || !isNum(endMs) || endMs <= startMs) return undefined;
+  return { text, startMs, endMs };
+}
+
 export function parseCaptions(value: unknown): Captions | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const doc = value as Record<string, unknown>;
@@ -111,12 +125,14 @@ export function parseCaptions(value: unknown): Captions | undefined {
     if (!entry || typeof entry !== "object") continue;
     const cue = entry as Record<string, unknown>;
     if (!isNum(cue.startMs) || !isNum(cue.endMs) || typeof cue.text !== "string" || cue.startMs < 0 || cue.endMs <= cue.startMs) continue;
+    const spoken = parseSpoken(cue.spoken);
     cues.push({
       id: typeof cue.id === "string" && cue.id ? cue.id : newCueId(),
       ...(typeof cue.source === "string" && cue.source ? { source: cue.source } : {}),
       startMs: Math.round(cue.startMs),
       endMs: Math.round(cue.endMs),
       text: cue.text,
+      ...(spoken ? { spoken } : {}),
     });
   }
   const style = parseStyle(doc.style);
@@ -135,6 +151,7 @@ export function serializeCaptions(captions: Captions | undefined): Captions | un
       startMs: Math.round(cue.startMs),
       endMs: Math.round(cue.endMs),
       text: cue.text,
+      ...(cue.spoken ? { spoken: cue.spoken } : {}),
     })),
     ...(captions.style ? { style: { ...captions.style } } : {}),
   };
@@ -179,6 +196,7 @@ export function cuesFromTranscript(
   lengthMs: number = Number.POSITIVE_INFINITY,
 ): Cue[] {
   const tag = source === own ? {} : { source };
+  const spokenCue = (id: string, startMs: number, endMs: number, text: string): Cue => ({ id, ...tag, startMs, endMs, text, spoken: { text, startMs, endMs } });
   const cues: Cue[] = [];
   for (const segment of transcript.segments) {
     const segmentStart = Math.max(0, segment.startMs);
@@ -194,10 +212,10 @@ export function cuesFromTranscript(
         return;
       }
       const startMs = Math.round(group[0].startMs);
-      const endMs = Math.round(group[group.length - 1].endMs);
+      const endMs = Math.min(Math.round(group[group.length - 1].endMs), startMs + MAX_CUE_MS);
       const last = made[made.length - 1];
-      if (endMs > startMs) made.push({ id: makeId(), ...tag, startMs, endMs, text });
-      else if (last) made[made.length - 1] = { ...last, endMs: Math.max(last.endMs, endMs), text: joinText(last.text, text) };
+      if (endMs > startMs) made.push(spokenCue(makeId(), startMs, endMs, text));
+      else if (last) made[made.length - 1] = spokenCue(last.id, last.startMs, Math.max(last.endMs, endMs), joinText(last.text, text));
       else return;
       group = [];
     };
@@ -290,8 +308,90 @@ function timedWords(segment: TranscriptSegment, startMs: number, endMs: number):
   return placed;
 }
 
+export function withSpoken(cues: Cue[], transcribed: Cue[]): Cue[] {
+  return cues.map((cue) => {
+    if (cue.spoken) return cue;
+    const same = transcribed.filter((each) => each.source === cue.source);
+    const found =
+      same.find((each) => each.startMs === cue.startMs && each.endMs === cue.endMs) ??
+      same.find((each) => each.text === cue.text && each.startMs < cue.endMs && each.endMs > cue.startMs);
+    return found?.spoken ? { ...cue, spoken: found.spoken } : cue;
+  });
+}
+
+export interface Span {
+  startMs: number;
+  endMs: number;
+}
+
+const letters = (text: string) => Array.from(text.replace(/\s+/g, "").toLowerCase());
+
+function placesIn(said: string[], shown: string[]): number[] {
+  const common = Array.from({ length: said.length + 1 }, () => new Array<number>(shown.length + 1).fill(0));
+  for (let i = said.length - 1; i >= 0; i--) {
+    for (let j = shown.length - 1; j >= 0; j--) {
+      common[i][j] = said[i] === shown[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+    }
+  }
+  const places: number[] = [];
+  let placed = 0;
+  const placeUpTo = (j: number, until: number) => {
+    const from = places.length;
+    for (let at = from; at < j; at++) places.push(placed + ((until - placed) * (at - from + 0.5)) / (j - from));
+  };
+  let i = 0;
+  let j = 0;
+  while (i < said.length && j < shown.length) {
+    if (said[i] === shown[j]) {
+      placeUpTo(j, i);
+      places.push(i + 0.5);
+      i += 1;
+      j += 1;
+      placed = i;
+    } else if (common[i + 1][j] >= common[i][j + 1]) i += 1;
+    else j += 1;
+  }
+  placeUpTo(shown.length, said.length);
+  return places;
+}
+
+export function shownText(cue: Cue, heard: Span | null): string {
+  const { spoken, text } = cue;
+  if (!spoken || !heard || (cue.startMs >= heard.startMs && cue.endMs <= heard.endMs)) return text;
+  const said = letters(spoken.text);
+  const places = placesIn(said, letters(text));
+  let count = 0;
+  let from = text.length;
+  let to = 0;
+  for (const match of text.matchAll(/\S+/g)) {
+    let at = match.index;
+    for (const word of UNSPACED.test(match[0]) ? graphemes(match[0]) : [match[0]]) {
+      const next = count + letters(word).length;
+      const middle = (places[count] + places[next - 1]) / 2 / said.length;
+      const ms = clamp(spoken.startMs + (spoken.endMs - spoken.startMs) * middle, cue.startMs, cue.endMs - 1);
+      if (ms >= heard.startMs && ms < heard.endMs) {
+        from = Math.min(from, at);
+        to = at + word.length;
+      }
+      count = next;
+      at += word.length;
+    }
+  }
+  return text.slice(from, to);
+}
+
+function heardAround(clips: Clip[], index: number): Span {
+  const playsOn = (a?: Clip, b?: Clip) => a !== undefined && b !== undefined && !isGap(a) && !isGap(b) && a.source === b.source && a.endMs === b.startMs;
+  let first = index;
+  let last = index;
+  while (playsOn(clips[first - 1], clips[first])) first -= 1;
+  while (playsOn(clips[last], clips[last + 1])) last += 1;
+  return { startMs: clips[first].startMs, endMs: clips[last].endMs };
+}
+
 export interface CueShowing {
   cue: Cue;
+  heard: Span | null;
   index: number;
   key: string;
   startMs: number;
@@ -302,17 +402,20 @@ export const cueOnSource = (cue: Cue, source: string, own: string) => (cue.sourc
 
 export function cueShowings(cues: Cue[], clips: Clip[], own: string, joined: boolean): CueShowing[] {
   if (!joined) {
-    return cues.filter((cue) => cueOnSource(cue, own, own)).map((cue) => ({ cue, index: 0, key: cue.id, startMs: cue.startMs, endMs: cue.endMs }));
+    const heard = clips.length > 0 ? heardAround(clips, 0) : null;
+    return cues.filter((cue) => cueOnSource(cue, own, own)).map((cue) => ({ cue, heard, index: 0, key: cue.id, startMs: cue.startMs, endMs: cue.endMs }));
   }
   const starts = clipStarts(clips);
   const shown: CueShowing[] = [];
   clips.forEach((clip, index) => {
     if (isGap(clip)) return;
+    const heard = heardAround(clips, index);
     for (const cue of cues) {
       if (!cueOnSource(cue, clip.source, own) || cue.endMs <= clip.startMs || cue.startMs >= clip.endMs) continue;
       const offset = starts[index] - clip.startMs;
       shown.push({
         cue,
+        heard,
         index,
         key: `${cue.id}@${clip.id}`,
         startMs: Math.max(starts[index], cue.startMs + offset),
@@ -341,10 +444,10 @@ export function subtitleLines(text: string): string[] {
 
 export function subtitleCues(cues: Cue[], clips: Clip[], own: string): SubtitleCue[] {
   const out: (SubtitleCue & { id: string })[] = [];
-  for (const { cue, startMs, endMs } of cueShowings(cues, clips, own, true)) {
-    const text = subtitleLines(cue.text).join("\n");
+  for (const { cue, heard, startMs, endMs } of cueShowings(cues, clips, own, true)) {
+    const text = subtitleLines(shownText(cue, heard)).join("\n");
     if (!text || endMs <= startMs) continue;
-    const joined = out.find((each) => each.id === cue.id && each.endMs === Math.round(startMs));
+    const joined = out.find((each) => each.id === cue.id && each.text === text && each.endMs === Math.round(startMs));
     if (joined) joined.endMs = Math.round(endMs);
     else out.push({ id: cue.id, startMs: Math.round(startMs), endMs: Math.round(endMs), text });
   }

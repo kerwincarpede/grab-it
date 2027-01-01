@@ -58,6 +58,8 @@ Stop the recording in any of these ways:
 - press the Capture & record… shortcut,
 - or choose **Stop recording** in the tray menu (the **Record** item changes to it while you record).
 
+On a Mac, **Stop Sharing** in the screen recording menu of the menu bar stops it too.
+
 A GIF also stops by itself after one minute.
 
 The toolbar shows **Saving…** for a moment, then the **Quick Access** card shows the recording with its length and size. Drag the preview or the filename into another app to share the MP4 or GIF, or choose **Copy** and paste the file into a chat, an email or a folder. Click the preview to play it, the folder to find it, or the bin to delete it. An MP4's card also has **Edit**, which opens it in the [video editor](/grab-it/video-editor/).
@@ -72,4 +74,6 @@ Every recording also goes into your [Library](/grab-it/library/), where double-c
 
 :::note
 Quitting Grab-it while it records finishes the recording first, so the file is complete. A long recording can take a few minutes to save, and Grab-it closes once it has. On macOS, logging out or shutting down waits for it too. If macOS gives up waiting, do it again once Grab-it has closed.
+
+If Grab-it is ended before it has saved an MP4, by a crash or a log-out for example, you keep the video up to its last few seconds. Its sound is added the next time Grab-it starts.
 :::

@@ -9,11 +9,14 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | Path | What it owns |
 | --- | --- |
 | `src/library.rs` | `library.db`: migrations, rows, rescans, thumbnails, rename, duplicate, delete, export and the `library_*` commands |
+| `src/picture.rs` | Opening a picture, for every part of the app |
 | `src/search.rs` | Full-text search, filters, snippets and the sidebar's counts |
 | `src/storage.rs` | Sizes by kind, disk space and cleanup |
 | `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
+| `src/away.rs` | When the text and AI queues try a file again that could not be reached |
 | `src/ocr_vision.rs`, `src/ocr_windows.rs` | The system engines on macOS and Windows |
 | `src/ocr_tiles.rs` | Reading a large image in tiles, and joining what they found |
+| `src/clear_background.rs` | Putting a picture with clear parts on white or black before it is read |
 | `src/codes.rs` | QR codes and barcodes |
 | `ocr-models/` | The bundled ocrs models with their licence and checksums |
 | `library/LibraryWindow.tsx` | The window: grid, filters, details, selection and bulk actions |
@@ -23,10 +26,11 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ## Database
 
-- `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
+- `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row. A linked file is keyed by the link itself (`canonical`, see [Links](#links)).
 - The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
-- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`, 9 the index rebuilt for scripts without spaces.
+- `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`, 9 the index rebuilt for scripts without spaces, 10 `last_shot`.
+- **A row's id is never used again.** Pins, open windows and the OCR and AI queues hold ids while they work, so a reused one would hand them another capture. `last_shot` holds the highest id ever given, kept by a trigger, and `insert_prepared` takes the next. SQLite's `AUTOINCREMENT` would do the same, but only after copying `shots` into a new table.
 - When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`). `LibraryState::unopened` keeps which of the two it was, and the window shows it in a banner that stays, because an empty-looking Library gives no other sign and notes added then are lost. The file itself is left as it is.
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
@@ -41,10 +45,17 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Commands that create a window (`library_open`, `library_pin`) are `async fn`, because creating one on the main thread inside a command deadlocks on Windows.
 - `library_thumbnail`, `library_image`, `library_asset_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
 
+### Opening a picture
+
+- Captures, pictures from other apps and PNGs the page drew are opened through `picture.rs`, never with `image::open` or `image::load_from_memory`. The crate stops at 512 MiB of pixels, which a scrolling capture passes at 5120 × 26,214 px.
+- `MAX_MEMORY` is 2 GiB, room for the longest scrolling capture (`stitch::MAX_LENGTH`) at 17,895 px wide. It stays a limit because a small broken file can claim any size, and the memory is set aside before the file is read.
+- JPG has no transparency, so export puts white behind clear parts (`on_white`), as the image editor does. The crate's own `to_rgb8` drops the transparency and shows the colour stored under it, usually black.
+
 ### Rescans
 
 - A rescan runs at startup (on the cleanup thread, before the first cleanup), when the save folder changes and when ffmpeg becomes ready. The last one fills in the lengths of recordings found while ffmpeg was missing.
 - It looks for PNGs in `originals/` and for non-empty MP4s and GIFs in `recordings/`, in each folder and its direct `YYYY-MM` children, whatever the save layout settings say. A symlink named like a month is not followed.
+- The recording being made is left out (`record::is_unsaved`) until it is in the Library or discarded, because a rename or the Trash would take the file from under ffmpeg. This is asked after the files are read: a file with something in it belongs to a session that has already begun, and one that has ended by then is already in the Library or gone.
 - It also makes missing thumbnails and reads the file size of rows stored before sizes were recorded.
 - A capture whose size or modified time differs from the row was changed in another app (`changed_file`). Its thumbnail, pixel size, text and word boxes are made again, because old boxes would put a blur in the wrong place. Its text is cleared, and it is described again, only when its size changed. With a new date alone the old text stays searchable until it is read again, since restoring a backup gives every file a new date and AI requests can cost money. A file that cannot be decoded is left for the next scan, as another app may still be writing it. Recordings are not compared.
 - Rows from before migration 8 have no `modified_at`. The first scan notes it without treating the file as changed.
@@ -53,18 +64,26 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### Moved and renamed files
 
-- A disk that ignores capitals or the form of an accent finds a file under more than one spelling. `settle_spelling` compares each row's path with the folder listing and gives the row the spelling on disk. When two rows turn out to be one file, `take_over` merges their marks into the row with the right spelling and the other row goes. Without that, deleting the second row would delete the only file. A symlinked file is never treated as another spelling.
+- A disk that ignores capitals or the form of an accent finds a file under more than one spelling. `settle_spelling` compares each row's path with the folder listing and gives the row the spelling on disk. When two rows turn out to be one file, `take_over` merges their marks into the row with the right spelling and the other row goes. Without that, deleting the second row would delete the only file. A link and a file are never spellings of each other.
 - `find_origins` matches files that are new to the Library with rows that lost their file, so that moving the save folder or renaming a file elsewhere keeps its star, tags, notes, text and description. Kind and size in bytes must be equal, and then:
   - two captures that both have a `meta.json` are the same only if their capture times are equal to the millisecond;
   - otherwise the modified times must be equal, or within two seconds when the file name is the same too, because some drives store coarse times. A time in whole seconds is not enough without the name.
 - **A file that could belong to more than one row, and a row that could belong to more than one file, gets nothing.** Marks on the wrong file are worse than marks left on a hidden row. An equal name settles a tie, and a row lost in this scan goes before one hidden earlier.
 - The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too. A later identical copy can then get them as well. That is one star too many on the same picture, while clearing them would let cleanup remove a starred original once its copy was deleted and its drive returned.
 
+### Links
+
+- A link to a file, put directly in `originals/` or `recordings/`, is listed at its own path. Its sidecars and thumbnail go beside the link. Delete, Trash, cleanup and rename therefore act on the link, and the file it points to, which is not in the save folder, is never touched. Links in month folders are not listed.
+- On macOS a link goes to the Trash through `NSFileManager` instead of Finder, because that is known to move the link and not its file.
+- A link to a capture that the Library already lists, in this save folder or an earlier one, is left out (`settle_links`). `is_own_capture` tells such a row by its `mode` and its folder.
+- Earlier versions stored the path of the file instead, so that deleting the row deleted it. A rescan moves such a row to the link. It copies the edits (`copy_edits`) first, or the picture would show what the user blurred, and leaves the ones beside the file, which may not be Grab-it's to remove. If copying fails, the row stays as it is until the next scan.
+
 ### Missing files
 
 - A row whose file cannot be found is hidden with `missing = 1`, not deleted, so that its star, tags and notes are there when the file is back. **Every query that lists, counts, queues or changes shots must leave out `missing` rows.** To the rest of the app they do not exist.
 - A file is gone only when its `originals` or `recordings` folder can be reached and the file is not in it (`is_gone`). Otherwise its drive may be away, and the row keeps everything.
 - A row whose file is gone, or was moved to the Trash, loses its text and AI description, so that nothing read from a deleted picture stays in the database. A rescan then deletes the row unless it has a star, tag or note.
+- On macOS the Trash is asked through Finder, because only then does the file have **Put Back**. macOS asks first whether Grab-it may control Finder. After **Don't Allow**, or any other error, `move_to_trash` uses `NSFileManager`, which needs no permission but may leave out **Put Back**.
 - Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
 - Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
 - A new capture, a rename or a duplicate that takes a hidden row's path, in any spelling that reaches the same file, deletes that row, so that it never inherits another capture's marks. For the same reason a hidden row does not come back while a visible row holds its file.
@@ -75,6 +94,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Every path that belongs to an item is listed in `companion_files`, which `extra_files` reads. Delete, Trash, cleanup, rename, duplicate and the choice of an export's name all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`, `trashed_files`), because it is a folder.
 - Delete, Trash and rename close the item's editor first, since an open editor would save to the old path. Rename validates the name before closing it, so that a refused name does not cost the user their open editor.
 - A recording is not renamed while a recording it is joined into is open in the video editor, because that window would save the old name again.
+- A recording is not renamed, deleted, trashed or cleaned up while it is exported (`refuse_while_exporting`). Its editor would close, and nobody would see the export fail.
 - The main file goes first. If it cannot be removed or renamed, nothing else changes; a sidecar that fails is only logged. When the row cannot be updated after a rename, the files are moved back.
 - Names are refused if any supported system would refuse them (reserved characters, Windows device names, a leading or trailing dot), so that a save folder can move between systems. The 255-byte limit is checked against the longest sidecar name as well as the file's own.
 - A name counts as taken when any sidecar or assets folder with that name exists, even without its media file. Otherwise the renamed item would take over someone else's edits. `same_file` still allows a change of case on a disk that ignores case.
@@ -104,7 +124,10 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Copy and Pin go through `finished.ts`, which renders saved edits, so that a blurred detail never leaks from the Library. Only actions that name the original or the file hand out the unedited image. An unreadable sidecar is an error, never a reason to use the original.
 - Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
 - A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
-- A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer.
+- `.tile-main` sets `align-items: stretch`. WebKit as of Safari 18.2 starts a flex button's children at their own width, which is nothing for a picture frame.
+- A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer. The details can open under the pointer as well, so a second click that lands on them (`detail` above 1) presses nothing there and opens the tile.
+- The grid is one `Tab` stop: only the tile last focused, or else the selected or first one, keeps its buttons in the `Tab` order, and the arrow keys move between tiles. Otherwise the details, which come after the grid, are hundreds of presses away. **More actions** in the details opens the tile menu, because Macs have no Menu key.
+- `NoteDrafts` keeps each note from the first key until it is saved, outside the details, so that it outlives them. It is saved when the field loses the focus, when the details close or show another capture, and before the window closes (`beforeClose`).
 - Tag saves are queued one at a time and build on the latest saved tags, so that quick edits do not overwrite each other. Bulk actions run item by item, carry on past failures and report them as one error.
 - The window works without any of its events or status commands: a failed listener leaves that part out.
 
@@ -121,7 +144,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Cleanup
 
 - Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
-- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run.
+- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run. So is one whose note is being typed: the page says so with `library_note_typing`, because a note reaches the database only when it is saved.
 - **Cleanup removes only what Grab-it made** (`is_proven`), because the save folder may be one that other programs fill too. The proof is `shots.mode`, which a file without proof does not have:
   - a screenshot gets it from its `meta.json`;
   - a recording gets it when Grab-it saves it. A rescan gives it to an MP4 with a `.cursor.json`, which every MP4 recording has, or with a name only Grab-it gives: one from an earlier version, or an edited export. A GIF needs a name in Grab-it's form. An MP4 named only by its date and time proves nothing, as OBS uses the same name;
@@ -138,9 +161,12 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 Everything that reads text (the Library queue, Capture text, **Copy text**, Annotate with AI and Blur private details) goes through `Ocr::read_image`. It uses Vision on macOS and Windows.Media.Ocr on Windows, and falls back to [ocrs](https://github.com/robertknight/ocrs) when the system engine is unavailable or fails. Linux always uses ocrs. Nothing leaves the computer.
 
+The engines and the code readers take no transparency, and dropping it turns most clear backgrounds black, which hides black text. `papers` therefore looks at the colours that border a clearer part: dark ones are read on white, light ones on black, and a picture with both is read twice. `read_picture` keeps a line of the second reading only where the first found none.
+
 ### The queue
 
 - One thread (`grab-it-ocr`) reads waiting captures, newest first and one at a time. It waits while a capture overlay is open, so that it does not take the processor from the selection. After each capture it wakes the AI queue.
+- **A capture whose file cannot be reached stays waiting**, as the save folder may be on a drive or share that comes back. `is_away` tells that from a broken file, which is marked failed. `Away` leaves such captures out of the queue, so that they hold up no others, and tries them again after 5 seconds, then half as often each time down to every 5 minutes. A file that is gone for good is hidden by the next rescan. The AI queue does the same.
 - `TextOcr` holds the one engine. The queue and immediate reads (`read_now`) use it at the same time, so that Capture text never waits behind a long queue.
 - **The engine is let go after a quiet minute** (`QUIET`), because it and its buffers keep hundreds of megabytes: five captures of a dense table left 613 MB in use for good, and 190 MB with this. `wait` times the minute from the last use, and `read_now` wakes the thread so that its own reads count. On Linux `release` also calls `malloc_trim`, or glibc keeps the freed memory. Loading the engine again takes 30 to 100 ms, so nothing loads it ahead of time; `GRAB_IT_TRACE_OVERLAY` prints it.
 - **On Linux every thread shares two heaps** (`share_heaps_between_threads`). glibc otherwise gives each its own, and capture buffers freed on a dozen threads left 210 MB in the main process a quiet minute after a few captures, against 56 MB with two. Reading text and encoding are no slower. A fixed `M_MMAP_THRESHOLD` saves as much, but made reading text 12 to 15% slower and the frozen image 1.4 ms (4K: 5 ms) later.
@@ -160,8 +186,9 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - Grab-it sets no macOS minimum version. `read` looks `VNRecognizeTextRequest` up at runtime and gives `None` before macOS 10.15. The list of supported languages is available from macOS 12; earlier versions use Vision's default.
 - Vision's boxes are normalised with the origin at the bottom left. `pixel_rect` converts them, and word ranges are counted in UTF-16 units (`word_ranges`).
 - Images of at most 2048 × 2048 px are upscaled 2× first, because Vision drops or mangles 11–13 px UI text and dark monospace lines. The filter is bilinear, as bicubic leaves halos on thin light-on-dark strokes.
-- Text that looks like code (`is_code_like`) is read again without language correction, so that operators and identifiers keep their spelling. That read is kept only when it has at least as many lines. Without correction Vision can put Cyrillic lookalikes inside Latin words, which `normalise_mixed_script_homoglyphs` fixes while leaving wholly Cyrillic words alone.
-- Icons are often read as letters. Single characters are dropped, two-character lines need a confidence of 0.5, and `strip_leading_icons` removes an icon from the front of a short label. Lone `}`, `{`, `)`, `]` and `;` are kept when they line up with nearby text (`filter_structural_lines`), because code needs them.
+- Text that looks like code (`is_code_like`) is read again without language correction, so that operators and identifiers keep their spelling. That read is kept only when it has at least as many lines. Without correction Vision can put Cyrillic lookalikes inside Latin words, which `normalise_mixed_script_homoglyphs` fixes.
+- Vision also reads short words and names such as `x`, `if` or `c` wholly as Cyrillic. Nothing in the word gives that away, so `replace_stray_cyrillic` looks at the whole capture: one Cyrillic letter without a Latin twin anywhere means the Cyrillic is real, and nothing more is changed. Otherwise every lookalike in code becomes Latin. In other text only words with a Latin letter and single letters do, as `СМС` beside `OK` can be real.
+- Icons are often read as letters. Single characters are dropped, two-character lines need a confidence of 0.5, and `strip_leading_icons` removes an icon from the front of a short label. Vision's text and boxes cannot tell the `J` of `J Smith` or a bullet from an icon, so `starts_with_text` measures the pixels first: a character keeps the size it has in the label's own font (`is_drawn_like`), while an icon is taller or wider. A tick looks the same either way and is removed. Lone `}`, `{`, `)`, `]` and `;` are kept when they line up with nearby text (`filter_structural_lines`), because code needs them.
 
 ### Windows
 
@@ -172,6 +199,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 ### ocrs
 
 - ocrs boxes a word so tightly that the edge of a wide character, such as the `@` of a monospace font, is cut off and read as `?`, `0` or `G`. `read_tile` widens each box by `WORD_MARGIN` before it is read.
+- The bundled model knows ASCII only and puts `?` for any other letter. When no system engine is available, `misses_letters` looks for a `?` in front of a letter, and the card then says so. A `?` at the end of a word cannot be told from a question, so a lone `caf?` gets no hint.
 
 ### Large images
 
@@ -201,7 +229,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 - `codes::decode` tries `VNDetectBarcodesRequest` first on macOS and uses [rxing](https://github.com/rxing-core/rxing) when Vision is missing, fails or finds nothing. The fallback is what keeps MaxiCode and light-on-dark codes working there. Windows and Linux use rxing directly.
 - Vision's symbologies are matched by name, because linking the constants would fail on macOS versions that lack the newer ones.
-- rxing finds 1D barcodes in ordinary prose. `validate_1d_result` therefore decodes 3 px bands beside each 1D hit and requires three neighbouring bands to agree on format and value. 2D codes have error correction and skip this.
+- rxing finds 1D barcodes in ordinary prose. `validate_1d_result` therefore decodes 3 px bands beside each 1D hit and requires three neighbouring bands to agree on format and value. The points rxing reports are no guide to how wide the bars are: for Code 39 and Telepen the second one is wrong, and for GS1 DataBar both lie inside the code. Only the first is always on the bars, so `bar_extent` walks from there to the quiet zone on each side. 2D codes have error correction and skip this.
 - rxing's MaxiCode reader panics on a picture under 33 px high or wide, which is too small to hold one. `SMALL_FORMATS` leaves that format out there.
 - rxing is built without its default features to keep its `image` dependency, SVG reading and result parsers out of the binary. `encoders` is a dev-dependency feature, used to draw codes in tests.
 - **Capture text** decodes codes before it reads text. When it finds any, it copies their values, one per line, and the card offers the surrounding text separately. That text is not tidied by AI, and an OCR failure only leaves it out.
