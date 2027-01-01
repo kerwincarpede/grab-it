@@ -265,6 +265,10 @@ function mapRect(rect: Rect, axis: "x" | "y", map: (value: number) => number): R
   return height <= 0 ? null : { ...rect, y, height };
 }
 
+export function takesWholeCrop(cut: Cut, crop: Rect | null | undefined): boolean {
+  return !!crop && mapRect(crop, cut.axis, (value) => shiftValue(value, cut)) === null;
+}
+
 export function cutAnnotations(doc: Annotations, cut: Cut): Annotations {
   const map = (value: number) => shiftValue(value, cut);
   const rotation = doc.rotation ?? 0;

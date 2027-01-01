@@ -4247,6 +4247,17 @@ describe("EditorWindow", () => {
     expect(barButton("Restore strips")).toBeDisabled();
   });
 
+  it("does not cut out a strip that holds the whole crop, which would show what the crop hides", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: { x: 20, y: 40, width: 100, height: 20 } });
+    await ready();
+    fireEvent.click(toolButton("Cut out"));
+    drag([50, 30], [300, 70]);
+    expect(screen.getByText(/^Not cut: that strip holds all that the crop keeps/)).toBeInTheDocument();
+    drag([50, 50], [300, 70]);
+    await waitFor(() => expect(last(saved)).toMatchObject({ crop: { x: 20, y: 40, width: 100, height: 10 } }));
+    expect(saved).toHaveLength(1);
+  });
+
   it("shades the strip while it is dragged, as wide as the capture", async () => {
     mockEditor();
     await ready();

@@ -40,6 +40,7 @@ import { bandReach, fitToBand, imageTextBand } from "./textBand";
 import { coverChanged, coverStrength, imageTextHeight } from "./cover";
 import {
   cutAnnotations,
+  takesWholeCrop,
   cutFromStrip,
   hasCutGaps,
   joinedImage,
@@ -1273,7 +1274,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     if (cutDrag && shownSize && imageSize) {
       const cut = cutFromStrip(cutStripBox(cutDrag, shownSize), imageSize, orientation, cutEdge);
-      if (cut) commit(cutAnnotations(doc, cut));
+      if (cut && takesWholeCrop(cut, doc.crop)) setMessage("Not cut: that strip holds all that the crop keeps. Change or reset the crop first.");
+      else if (cut) commit(cutAnnotations(doc, cut));
       setCutDrag(null);
     }
   };
