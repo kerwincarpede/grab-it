@@ -25,6 +25,7 @@ import {
   type Neighbour,
 } from "./api";
 import { settleFocus } from "../app/closing";
+import { closeToOpener } from "../app/escape";
 import { shortcutDigit, shortcutKey } from "../app/shortcutKey";
 import BackdropPanel from "./BackdropPanel";
 import AiAnnotatePanel from "./AiAnnotatePanel";
@@ -2776,7 +2777,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
             className="bar-group more-anchor"
             ref={moreRef}
             onKeyDown={(event) => {
-              if (event.key === "Escape") setPanel(null);
+              if (event.key !== "Escape") return;
+              closeToOpener(event.currentTarget, () => setPanel(null));
             }}
           >
             {bar.extras ? (
@@ -2841,7 +2843,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
             className="bar-group backdrop-anchor"
             ref={backdropRef}
             onKeyDown={(event) => {
-              if (event.key === "Escape") setPanel(null);
+              if (event.key !== "Escape") return;
+              closeToOpener(event.currentTarget, () => setPanel(null));
             }}
           >
             <button

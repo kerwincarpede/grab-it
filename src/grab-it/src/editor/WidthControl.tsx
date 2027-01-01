@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { closeToOpener, useEscape } from "../app/escape";
 import { isMacPlatform } from "../settings/accelerator";
 import { FoldPanel } from "./Fold";
 import { nearestPreset, type WidthKind } from "./model";
@@ -18,20 +19,14 @@ export default function WidthControl({ kind, value, color, onChange }: WidthCont
   const anchor = useRef<HTMLDivElement>(null);
   const index = nearestPreset(kind.presets, value);
 
+  useEscape(open, () => closeToOpener(anchor.current, () => setOpen(false)));
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       if (event.target instanceof Node && !anchor.current?.contains(event.target)) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
   const shown = Math.min(value, PREVIEW_MAX);

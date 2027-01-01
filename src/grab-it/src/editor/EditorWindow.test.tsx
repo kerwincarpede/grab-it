@@ -3059,8 +3059,10 @@ describe("EditorWindow", () => {
     expect(panel()).not.toBeInTheDocument();
 
     fireEvent.click(barButton(button));
-    fireEvent.keyDown(panel()!, { key: "Escape" });
+    (panel()!.querySelector(":is(button, input, textarea):not(:disabled)") as HTMLElement).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(panel()).not.toBeInTheDocument();
+    expect(barButton(button)).toHaveFocus();
   });
 
   it("draws a rectangle on ⌘-drag and an arrow on ⌥-drag, keeping the tool", async () => {

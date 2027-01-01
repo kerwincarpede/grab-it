@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { closeToOpener, useEscape } from "../app/escape";
 import { FoldPanel } from "./Fold";
 import { PICKER_SECTIONS, pickLabel, stampDef, stampPick } from "./stamps";
 import { contrastColor } from "./tools";
@@ -45,20 +46,14 @@ export default function StampPicker({ value, color, onPick }: StampPickerProps) 
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
 
+  useEscape(open, () => closeToOpener(anchor.current, () => setOpen(false)));
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       if (event.target instanceof Node && !anchor.current?.contains(event.target)) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
   const label = pickLabel(value);

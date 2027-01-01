@@ -31,7 +31,7 @@ import {
   withMicrophone,
   withSystemSound,
 } from "./recordOptions";
-import { useEscape } from "./escape";
+import { closeToOpener, useEscape } from "../app/escape";
 import { pressWithoutFocus } from "./pressButton";
 import { SOURCES, type RecordingOptions } from "./recordSources";
 import { Tipped, type TipText } from "./Tipped";
@@ -120,9 +120,9 @@ export function ChipMenu({
   options,
 }: ChipMenuProps) {
   const [open, setOpen] = useState(false);
-  useEscape(open, () => setOpen(false));
   const list = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
+  useEscape(open, () => closeToOpener(root.current, () => setOpen(false)));
   useLayoutEffect(() => {
     if (open && root.current && list.current) placeIn(root.current, list.current, up, align);
   });
@@ -495,9 +495,9 @@ function MicLevel({ level }: { level: number }) {
 
 function OptionsPopover({ up, countdown, children }: { up: boolean; countdown: string | null; children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  useEscape(open, () => setOpen(false));
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  useEscape(open, () => closeToOpener(root.current, () => setOpen(false)));
   useLayoutEffect(() => {
     if (open && root.current && panel.current) placeIn(root.current, panel.current, up, "end");
   });

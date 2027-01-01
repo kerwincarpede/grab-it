@@ -89,6 +89,15 @@ beforeEach(() => {
   user = userEvent.setup({ delay: null });
 });
 
+function pictureShot(overrides: Partial<Shot_Serialize> = {}): Shot_Serialize {
+  return {
+    id: 1, path: "/shots/one.png", fileName: "one.png", thumbPath: "/thumbs/one.png", capturedAt: 0, mode: "region", app: "Chrome",
+    windowTitle: null, width: 8, height: 6, tags: [], notes: "", aiDescription: null, aiCategory: null, aiTags: [], aiWaiting: false,
+    kind: "image", durationMs: null, bytes: 10, keep: false, editedAt: null, thumbStale: false,
+    ...overrides,
+  };
+}
+
 describe("AppWindow", () => {
   it("shows the library, the capture button, the version and the sidebar's parts", async () => {
     backend();
@@ -135,11 +144,7 @@ describe("AppWindow", () => {
 
   it("shows a tag in the sidebar as soon as it is added", async () => {
     let tags: string[] = [];
-    const shot = (): Shot_Serialize => ({
-      id: 1, path: "/shots/one.png", fileName: "one.png", thumbPath: "/thumbs/one.png", capturedAt: 0, mode: "region", app: "Chrome",
-      windowTitle: null, width: 8, height: 6, tags, notes: "", aiDescription: null, aiCategory: null, aiTags: [], aiWaiting: false,
-      kind: "image", durationMs: null, bytes: 10, keep: false, editedAt: null, thumbStale: false,
-    });
+    const shot = () => pictureShot({ tags });
     backend({
       library_sidebar: () => ({ total: 1, apps: [], tags: tags.map((name) => ({ name, count: 1 })), recordings: 0 }),
       library_list: () => ({ shots: [shot()], offset: 0, total: 1 }),
@@ -362,6 +367,31 @@ describe("AppWindow", () => {
       await user.keyboard(`{${key}}`);
       expect(items[index]).toHaveFocus();
     }
+  });
+
+  it("closes only the open menu with Escape, keeping the details and giving the focus back", async () => {
+    backend({
+      library_list: () => ({ shots: [pictureShot()], offset: 0, total: 1 }),
+      library_text: () => ({ state: "read", text: "" }),
+    });
+    render(<AppWindow />);
+    await user.click(await screen.findByRole("button", { name: "one.png" }));
+    for (const name of ["More captures", "Filters"]) {
+      const opener = screen.getByRole("button", { name });
+      await user.click(opener);
+      await user.keyboard("{Escape}");
+      expect(opener).toHaveAttribute("aria-expanded", "false");
+      expect(opener).toHaveFocus();
+      expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
+
+      await user.click(opener);
+      (document.activeElement as HTMLElement).blur();
+      await user.keyboard("{Escape}");
+      expect(opener).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByLabelText("Capture details")).toBeInTheDocument();
+    }
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Capture details")).not.toBeInTheDocument();
   });
 
   it("starts a menu item clicked where a click does not focus the button, as on macOS", async () => {
