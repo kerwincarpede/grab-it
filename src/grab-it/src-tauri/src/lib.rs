@@ -290,6 +290,12 @@ pub fn run() {
             let restore_library =
                 update::take_library_restore(&data_dir, &app.package_info().version);
             app.manage(library::open_for_app(&data_dir));
+            let describing = commands::lock(&app.state::<commands::SettingsState>())
+                .get()
+                .preferences
+                .ai
+                .clone();
+            ai::skip_found_captures(app.handle(), &describing);
 
             let handle = app.handle();
             #[cfg(not(target_os = "linux"))]

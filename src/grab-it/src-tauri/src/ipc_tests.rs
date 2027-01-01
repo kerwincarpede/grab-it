@@ -1047,6 +1047,44 @@ fn set_preferences_saves_ai_settings_left_off() {
 }
 
 #[test]
+fn saving_only_new_captures_counts_for_what_is_found_later() {
+    let h = Harness::new();
+    let found_after_saving = |new_only: bool, second: i64| {
+        h.ok(
+            "set_preferences",
+            json!({ "preferences": {
+                "afterCapture": "editor",
+                "copyToClipboard": true,
+                "ai": {
+                    "enabled": true,
+                    "provider": "endpoint",
+                    "endpoint": "http://127.0.0.1:9",
+                    "model": "vision",
+                    "newCapturesOnly": new_only,
+                },
+            } }),
+        );
+        let folder = h.default_save_folder().join(second.to_string());
+        let shot = capture::save_capture(
+            &crate::media::SaveDestination::flat(&folder),
+            &RgbaImage::new(4, 4),
+            capture::CaptureMode::Region,
+            &capture::Foreground::default(),
+            None,
+            chrono::Local::now() - chrono::Duration::days(900 + second),
+        )
+        .unwrap();
+        let state = h.app.state::<LibraryState>();
+        state.rescan(&folder, None).unwrap();
+        let library = state.lock();
+        let id = library.id_for_path(&shot.path).unwrap().unwrap();
+        library.ai_state(id).unwrap()
+    };
+    assert_eq!(found_after_saving(true, 1), 3, "skipped");
+    assert_eq!(found_after_saving(false, 2), 0, "waiting");
+}
+
+#[test]
 fn set_preferences_refuses_invalid_preferences() {
     let h = Harness::new();
     assert_eq!(

@@ -447,6 +447,7 @@ pub struct OcrJob {
 
 pub struct Library {
     conn: Connection,
+    skips_found: bool,
 }
 
 impl Library {
@@ -477,7 +478,10 @@ impl Library {
                 | FunctionFlags::SQLITE_INNOCUOUS,
             |context| Ok(split_for_search(&context.get::<String>(0)?)),
         )?;
-        let mut library = Self { conn };
+        let mut library = Self {
+            conn,
+            skips_found: false,
+        };
         library.migrate()?;
         Ok(library)
     }
@@ -562,6 +566,9 @@ impl Library {
         for (from, shot) in &scan.moved {
             if let Some(id) = insert_found(&tx, shot)? {
                 take_over(&tx, *from, id)?;
+                if self.skips_found {
+                    skip_if_waiting(&tx, id)?;
+                }
                 moved.insert(*from);
                 report.added += 1;
             }
@@ -592,7 +599,7 @@ impl Library {
                 report.removed += usize::from(!missing);
             }
         }
-        report.added += bring_back(&tx, &scan.back)?;
+        report.added += bring_back(&tx, &scan.back, self.skips_found)?;
         for id in &scan.proven {
             tx.execute(
                 "UPDATE shots SET mode = ?1 WHERE id = ?2 AND mode IS NULL",
@@ -600,7 +607,12 @@ impl Library {
             )?;
         }
         for shot in &scan.new {
-            report.added += usize::from(insert_found(&tx, shot)?.is_some());
+            if let Some(id) = insert_found(&tx, shot)? {
+                if self.skips_found {
+                    skip_if_waiting(&tx, id)?;
+                }
+                report.added += 1;
+            }
         }
         for shot in &scan.refreshed {
             let known: Option<i64> = tx
@@ -1253,6 +1265,10 @@ impl Library {
         tx.execute("DELETE FROM shot_ai_tags WHERE shot_id = ?1", [id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn skip_found(&mut self, skip: bool) {
+        self.skips_found = skip;
     }
 
     pub fn skip_waiting_ai(&mut self) -> LibraryResult<usize> {
@@ -1974,6 +1990,14 @@ fn apply_twin(conn: &Connection, from: i64, to: i64) -> LibraryResult<bool> {
     Ok(true)
 }
 
+fn skip_if_waiting(conn: &Connection, id: i64) -> LibraryResult<()> {
+    conn.execute(
+        "UPDATE shots SET ai_state = 3 WHERE id = ?1 AND ai_state = 0",
+        [id],
+    )?;
+    Ok(())
+}
+
 fn insert_found(conn: &Connection, shot: &PreparedShot) -> LibraryResult<Option<i64>> {
     let known: Option<i64> = conn
         .query_row(
@@ -2023,12 +2047,14 @@ fn take_over(conn: &Connection, from: i64, to: i64) -> LibraryResult<()> {
     Ok(())
 }
 
-fn bring_back(conn: &Connection, ids: &[i64]) -> LibraryResult<usize> {
+fn bring_back(conn: &Connection, ids: &[i64], skips_found: bool) -> LibraryResult<usize> {
     let mut back = 0;
     for id in ids {
         back += conn.execute(
-            "UPDATE shots SET missing = 0 WHERE id = ?1 AND missing = 1",
-            [id],
+            "UPDATE shots SET missing = 0,
+                    ai_state = CASE WHEN ?2 AND ai_state = 0 THEN 3 ELSE ai_state END
+             WHERE id = ?1 AND missing = 1",
+            params![id, skips_found],
         )?;
     }
     Ok(back)
@@ -2994,6 +3020,10 @@ impl LibraryState {
         self.temporary
     }
 
+    pub fn skip_found(&self, skip: bool) {
+        self.lock().skip_found(skip || self.temporary);
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Library> {
         self.library
             .lock()
@@ -3103,7 +3133,7 @@ impl LibraryState {
                 free.push(id);
             }
         }
-        Ok(bring_back(&library.conn, &free)? > 0)
+        Ok(bring_back(&library.conn, &free, library.skips_found)? > 0)
     }
 
     pub fn duplicate(&self, id: i64) -> LibraryResult<Shot> {
@@ -3119,6 +3149,9 @@ impl LibraryState {
         };
         let mut library = self.lock();
         let copy = library.insert(&prepared)?;
+        if library.skips_found {
+            skip_if_waiting(&library.conn, copy.id)?;
+        }
         if !shot.notes.is_empty() {
             library.set_notes(copy.id, &shot.notes)?;
         }
@@ -3155,11 +3188,13 @@ pub fn open_for_app(data_dir: &Path) -> LibraryState {
             );
             let library =
                 Library::open_in_memory().expect("an in-memory SQLite database always opens");
-            LibraryState {
+            let state = LibraryState {
                 library: Mutex::new(library),
                 temporary: true,
                 handed_out: Mutex::default(),
-            }
+            };
+            state.skip_found(true);
+            state
         }
     }
 }
@@ -5696,6 +5731,68 @@ mod tests {
         };
         let due = crate::storage::due(&library, &everything, i64::MAX).unwrap();
         assert!(due.is_empty(), "either may be the starred one");
+    }
+
+    fn queued(state: &LibraryState) -> Vec<String> {
+        let library = state.lock();
+        let shots = library.list(0, MAX_PAGE).unwrap().shots;
+        shots
+            .into_iter()
+            .filter(|shot| library.ai_state(shot.id).unwrap() == 0)
+            .map(|shot| shot.file_name)
+            .collect()
+    }
+
+    #[test]
+    fn captures_that_were_only_found_are_not_described_when_only_new_ones_are() {
+        for skips in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let old = dir.path().join("old");
+            shoot(&old, 1, (4, 4));
+            shoot(&old, 2, (4, 4));
+            let state = LibraryState::new(Library::open_in_memory().unwrap());
+            state.skip_found(skips);
+            let waiting = |count: usize| if skips { 0 } else { count };
+            state.rescan(&old, None).unwrap();
+            assert_eq!(queued(&state).len(), waiting(2), "another save folder");
+
+            let moved = dir.path().join("moved");
+            fs::rename(&old, &moved).unwrap();
+            fs::create_dir_all(old.join(ORIGINALS_DIR)).unwrap();
+            state.rescan(&moved, None).unwrap();
+            assert_eq!(state.lock().count().unwrap(), 2);
+            assert_eq!(queued(&state).len(), waiting(2), "a moved folder");
+
+            let taken = state.add_capture(&shoot(&moved, 3, (4, 4))).unwrap();
+            assert!(queued(&state).contains(&taken.file_name), "a new capture");
+            state.rescan(&moved, None).unwrap();
+            assert!(queued(&state).contains(&taken.file_name));
+
+            let away = dir.path().join("away");
+            fs::rename(&moved, &away).unwrap();
+            state.rescan(&moved, None).unwrap();
+            assert_eq!(state.lock().count().unwrap(), 0);
+            fs::rename(&away, &moved).unwrap();
+            assert!(state.look_again().unwrap());
+            assert_eq!(state.lock().count().unwrap(), 3);
+            assert_eq!(queued(&state).len(), waiting(3), "a drive that is back");
+
+            state.duplicate(taken.id).unwrap();
+            assert_eq!(queued(&state).len(), waiting(4), "a copy");
+        }
+    }
+
+    #[test]
+    fn a_temporary_library_never_queues_what_it_finds() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join(LIBRARY_FILE), b"not a database, just text").unwrap();
+        shoot(dir.path(), 1, (4, 4));
+        let state = open_for_app(dir.path());
+        assert!(state.is_temporary());
+        state.skip_found(false);
+        state.rescan(dir.path(), None).unwrap();
+        assert_eq!(state.lock().count().unwrap(), 1);
+        assert!(queued(&state).is_empty());
     }
 
     fn touch(path: &Path, seconds: u64) {
