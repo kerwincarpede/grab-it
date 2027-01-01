@@ -26,6 +26,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `tray.rs`, `hub.rs`, `hub/` | The tray icon and menu; the small window a tray click opens |
 | `panel.rs`, `windows.rs` | macOS windows that take keys without activating the app; opening the main, editor and guide windows |
 | `closing.rs`, `app/closing.ts` | Asking every window to save what is being typed, before Grab-it ends |
+| `web_process.rs` | Linux: what happens to a window whose page process ends |
 | `log.rs` | The `eprintln!` the whole crate uses |
 | `file_clipboard.rs`, `clipboard_sound.rs` | Every clipboard write, and the sound that confirms it |
 | `feedback.rs` | The prefilled issue form that Send feedback opens. Its `version` and `os` query keys must match the field ids in `.github/ISSUE_TEMPLATE/` |
@@ -46,6 +47,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 - On macOS, opening the app again (`RunEvent::Reopen`) always shows the Grab-it window. macOS counts pins and editors as visible windows, so its `has_visible_windows` says nothing about ours.
 - Closing the last window does not quit, because Grab-it lives in the tray. Only an exit with a code does.
 - **The crate has its own `eprintln!`** (`log.rs`), which hides the standard one in every module. The standard one panics when nobody can read the output, as after the terminal that started Grab-it has closed, and a panic ends a release build. `clippy.toml` refuses the standard macros.
+- On Linux a window outlives its page's process, which the system may end when memory runs out. Nobody then answers the close request, so the window could not be closed. `web_process.rs` loads the page again, or closes the window if the page ends twice within 30 s. An overlay is closed instead, because its page is used only once, and a capture under way ends with a message. On macOS Tauri loads the page again by itself.
 
 ### Saving before Grab-it ends
 

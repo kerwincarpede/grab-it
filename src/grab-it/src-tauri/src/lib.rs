@@ -84,6 +84,8 @@ mod tray;
 mod unspaced;
 mod update;
 mod waveform;
+#[cfg(target_os = "linux")]
+mod web_process;
 mod webcam;
 mod windows;
 #[cfg(target_os = "linux")]
@@ -269,6 +271,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder
         .plugin(recording_player::plays_files())
+        .plugin(web_process::outlived_by_windows())
         .register_uri_scheme_protocol(recording_player::PAGE_SCHEME, |ctx, request| {
             recording_player::serve_page(ctx.app_handle(), &request)
         });
@@ -384,10 +387,10 @@ fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
         .manage(transcribe::TranscribeState::default())
         .manage(update::UpdateState::default())
         .manage(hub::HubState::default())
+        .manage(closing::ClosingState::default())
 }
 
 fn invoke_handler() -> impl Fn(Invoke<Rt>) -> bool + Send + Sync + 'static {
-        .manage(closing::ClosingState::default())
     let typed = specta_builder();
     let bytes = byte_handler();
     move |invoke| {
@@ -466,10 +469,10 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             commands::set_update_channel,
             agent::agent_skill_status,
             agent::install_agent_skill,
+            closing::edits_saved,
             hub::hub_capture,
             hotkeys::effective_hotkeys,
             hotkeys::hotkey_problems,
-            closing::edits_saved,
             hub::hub_monitors,
             hub::hub_open,
             hub::hub_check_updates,
