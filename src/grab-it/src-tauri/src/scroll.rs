@@ -25,6 +25,14 @@ pub fn ensure_idle(recording: bool, scrolling: bool) -> Result<(), StartError> {
         Ok(())
     }
 }
+const RECORDING: &str = "Stop the recording before you start a scrolling capture.";
+fn refuse_during_recording(recording: bool) -> Result<(), StartError> {
+    if recording {
+        Err(StartError::Failed(RECORDING.to_owned()))
+    } else {
+        Ok(())
+    }
+}
 pub fn report_start_failure(error: StartError, report: impl FnOnce(&str)) {
     match error {
         StartError::Busy => {
@@ -511,7 +519,8 @@ pub fn start(
         ));
     }
     let _gate = start_lock();
-    ensure_idle(crate::record::session(app).is_some(), active(app))?;
+    refuse_during_recording(crate::record::session(app).is_some())?;
+    ensure_idle(false, active(app))?;
     static IDS: AtomicU64 = AtomicU64::new(1);
     let control = Arc::new(Control::new(IDS.fetch_add(1, Ordering::Relaxed)));
     *state_lock(&app.state::<ScrollState>()) = Some(control.clone());
@@ -829,6 +838,15 @@ mod tests {
         assert_eq!(reported.as_deref(), Some("capture unavailable"));
         assert_eq!(ensure_idle(true, false), Err(StartError::Busy));
         assert_eq!(ensure_idle(false, false), Ok(()));
+    }
+    #[test]
+    fn a_scrolling_capture_refused_by_a_recording_says_why() {
+        let mut reported = None;
+        report_start_failure(refuse_during_recording(true).unwrap_err(), |message| {
+            reported = Some(message.to_owned())
+        });
+        assert_eq!(reported.as_deref(), Some(RECORDING));
+        assert_eq!(refuse_during_recording(false), Ok(()));
     }
     struct TestSource<'a> {
         visible: &'a std::cell::Cell<bool>,

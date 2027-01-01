@@ -215,7 +215,7 @@ Each monitor has one borderless window showing its own frozen image, so that men
 
 The overlay opens with Scroll chosen, then `scroll.rs` reads the area repeatedly and `stitch.rs` joins the frames. The frame sources are in [recording.md](recording.md#grabbing-frames).
 
-- `scroll::start_lock` allows one recording or scrolling capture at a time. `StartError::Busy` is only logged, so that a refused start does not touch the running one's bar.
+- `scroll::start_lock` allows one recording or scrolling capture at a time. `StartError::Busy` is only logged, so that a refused start does not touch the running one's bar. A scrolling capture refused by a running recording has closed its overlay by then, so it gives `StartError::Failed` and a message instead.
 - **No other capture starts while one scrolls.** Its overlay would cover the page, and the views would then look the same, as at the page's end. `dispatch`, `steps::start` and `timed_capture_blocked` ask `scroll::holds_back_another`, which has the bar say why for 5 s: a Quick Access card could lie over the area and be read into the picture. Once the capture is being saved nothing is read, so the card says it then.
 - Scrolling for the user needs Accessibility on macOS. `AXIsProcessTrusted` never prompts, so without it the user scrolls. The page checks again every second. This fallback is not saved; only the user's own choice goes into `scrollByHand`.
 - The pointer moves to the middle of the area before the frame source opens. Buffered frames would otherwise report the old position, which looks like the user taking over.
