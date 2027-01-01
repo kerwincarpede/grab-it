@@ -47,5 +47,5 @@ The capture is copied, saved and shown on the [Quick Access card](/grab-it/captu
 On monitors with different display scales, each overlay fills its own monitor and each region is captured at that monitor's full resolution.
 
 :::note
-On Wayland your desktop's own screenshot picker shows instead of Grab-it's overlay. See [Wayland](/grab-it/capture/wayland/).
+On Wayland your desktop's own screenshot picker shows instead of Grab-it's overlay, except on KDE Plasma. See [Wayland](/grab-it/capture/wayland/).
 :::

@@ -19,4 +19,4 @@ The window is captured with its title bar and borders, **as it looked when the s
 You don't need this shortcut to capture a window: [Capture region](/grab-it/capture/region/) captures a window too when you click instead of dragging. **Capture window** only clicks, so a slip of the mouse never turns into a drag.
 :::
 
-On Wayland the desktop's own picker asks which window to capture. See [Wayland](/grab-it/capture/wayland/).
+On Wayland the desktop's own picker asks which window to capture. On KDE Plasma you drag around the window instead. See [Wayland](/grab-it/capture/wayland/).

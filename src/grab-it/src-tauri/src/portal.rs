@@ -25,10 +25,11 @@ use image::RgbaImage;
 
 use crate::{
     actions::Action,
-    capture::CaptureMode,
+    capture::{CaptureMode, Rect, crop},
     desktop_keys::Answer,
     hotkeys::{HotkeyAction, Hotkeys},
-    rt::AppHandle,
+    rt::{AppHandle, WebviewWindow},
+    screen::MonitorInfo,
 };
 
 const ASKING: &str =
@@ -37,6 +38,7 @@ const REFUSED: &str = "Grab-it is missing the permission to capture the screen. 
 const REFUSED_BY_GNOME: &str = "Grab-it is missing the permission to capture the screen. Turn on Screenshots in GNOME's Settings, under Apps → Grab-it, then capture again.";
 const REFUSED_BY_KDE: &str = "Grab-it is missing the permission to capture the screen. Set Take screenshots to Allow in System Settings, under Security & Privacy → Application Permissions → Grab-it, then capture again.";
 const QUICKEST_CANCEL: Duration = Duration::from_millis(250);
+const LAYOUT_TOLERANCE: f64 = 0.01;
 const ASK_MARGIN: i32 = 32;
 const FOCUS_PATIENCE: Duration = Duration::from_secs(2);
 const WINDOW_FADE: Duration = Duration::from_millis(500);
@@ -68,6 +70,14 @@ impl Desktop {
         }
     }
 
+    fn picker_lacks(self, action: Action) -> bool {
+        self == Self::Kde
+            && matches!(
+                action,
+                Action::Region | Action::Window | Action::Text | Action::AllInOne
+            )
+    }
+
     fn refusal(self) -> &'static str {
         match self {
             Self::Gnome => REFUSED_BY_GNOME,
@@ -96,6 +106,100 @@ pub async fn screenshot(app: &AppHandle, mode: CaptureMode) -> Result<Option<Rgb
         }
         Err(err) => Err(format!("the screenshot portal failed: {err}")),
     }
+}
+
+pub fn crops_itself(action: Action) -> bool {
+    Desktop::current().picker_lacks(action)
+}
+
+pub fn capture_monitors(app: &AppHandle) -> Result<Vec<(MonitorInfo, RgbaImage)>, String> {
+    let image = tauri::async_runtime::block_on(screenshot(app, CaptureMode::Screen))?
+        .ok_or_else(|| Desktop::current().refusal().to_owned())?;
+    let monitors = app
+        .available_monitors()
+        .map_err(|err| format!("could not list the monitors: {err}"))?;
+    let places: Vec<Rect> = monitors
+        .iter()
+        .map(|monitor| {
+            let position = monitor.position().to_logical(monitor.scale_factor());
+            let size = monitor.size().to_logical(monitor.scale_factor());
+            Rect {
+                x: position.x,
+                y: position.y,
+                width: size.width,
+                height: size.height,
+            }
+        })
+        .collect();
+    split_monitors(&image, &places)
+        .ok_or_else(|| "the desktop's picture does not fit the monitors".to_owned())
+}
+
+fn split_monitors(image: &RgbaImage, places: &[Rect]) -> Option<Vec<(MonitorInfo, RgbaImage)>> {
+    let mut places = places.to_vec();
+    places.sort_by_key(|place| (place.x, place.y));
+    places.dedup();
+    let left = places.iter().map(|place| place.x).min()?;
+    let top = places.iter().map(|place| place.y).min()?;
+    let right = places.iter().map(|p| p.x + p.width as i32).max()?;
+    let bottom = places.iter().map(|p| p.y + p.height as i32).max()?;
+    let across = f64::from(image.width()) / f64::from(right - left);
+    let down = f64::from(image.height()) / f64::from(bottom - top);
+    if !(across > 0.0 && (across - down).abs() < across * LAYOUT_TOLERANCE) {
+        return None;
+    }
+    places
+        .into_iter()
+        .enumerate()
+        .map(|(index, place)| {
+            let edge = |at: i32, scale: f64| (f64::from(at) * scale).round() as i32;
+            let (x, y) = (edge(place.x - left, across), edge(place.y - top, down));
+            let pixels = Rect {
+                x,
+                y,
+                width: (edge(place.x - left + place.width as i32, across) - x) as u32,
+                height: (edge(place.y - top + place.height as i32, down) - y) as u32,
+            };
+            let monitor = MonitorInfo {
+                index,
+                name: String::new(),
+                x: place.x,
+                y: place.y,
+                width: place.width,
+                height: place.height,
+                scale_factor: across,
+                is_primary: index == 0,
+            };
+            Some((monitor, crop(image, pixels)?))
+        })
+        .collect()
+}
+
+pub fn cover_monitor_at(
+    window: &WebviewWindow,
+    position: tauri::LogicalPosition<i32>,
+) -> tauri::Result<()> {
+    if !is_wayland() {
+        return Ok(());
+    }
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        let Ok(window) = target.gtk_window() else {
+            return;
+        };
+        let (display, Some(screen)) = (window.display(), GtkWindowExt::screen(&window)) else {
+            return;
+        };
+        let monitor = (0..display.n_monitors()).find(|index| {
+            display.monitor(*index).is_some_and(|monitor| {
+                let place = monitor.geometry();
+                (place.x(), place.y()) == (position.x, position.y)
+            })
+        });
+        if let Some(monitor) = monitor {
+            window.fullscreen_on_monitor(&screen, monitor);
+        }
+    })
 }
 
 async fn request_screenshot(interactive: bool) -> ashpd::Result<Screenshot> {
@@ -512,6 +616,85 @@ mod tests {
         for other in ["GNOME-Flashback", "sway", ""] {
             assert_eq!(Desktop::named(other), Desktop::Other, "{other}");
         }
+    }
+
+    #[test]
+    fn grab_it_picks_the_area_where_the_desktops_picker_cannot() {
+        for action in [
+            Action::Region,
+            Action::Window,
+            Action::Text,
+            Action::AllInOne,
+        ] {
+            assert!(Desktop::Kde.picker_lacks(action), "{action:?}");
+            assert!(!Desktop::Gnome.picker_lacks(action), "{action:?}");
+            assert!(!Desktop::Other.picker_lacks(action), "{action:?}");
+        }
+        for action in [
+            Action::Screen,
+            Action::Monitor(0),
+            Action::Colour,
+            Action::Repeat,
+            Action::Record,
+        ] {
+            assert!(!Desktop::Kde.picker_lacks(action), "{action:?}");
+        }
+    }
+
+    fn place(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn one_picture_of_every_monitor_is_cut_at_their_edges() {
+        let image = RgbaImage::from_fn(600, 400, |x, _| {
+            image::Rgba(if x < 400 {
+                [1, 0, 0, 255]
+            } else {
+                [2, 0, 0, 255]
+            })
+        });
+        let places = [place(100, -50, 100, 100), place(-100, -50, 200, 200)];
+        let split = split_monitors(&image, &places).unwrap();
+        let sizes: Vec<_> = split
+            .iter()
+            .map(|(monitor, image)| {
+                (
+                    (monitor.x, monitor.y),
+                    monitor.scale_factor,
+                    image.dimensions(),
+                    image.get_pixel(0, 0).0[0],
+                )
+            })
+            .collect();
+        assert_eq!(
+            sizes,
+            [
+                ((-100, -50), 2.0, (400, 400), 1),
+                ((100, -50), 2.0, (200, 200), 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_that_does_not_fit_the_monitors_is_refused() {
+        let image = RgbaImage::new(300, 100);
+        assert!(split_monitors(&image, &[place(0, 0, 100, 100)]).is_none());
+        assert!(split_monitors(&image, &[]).is_none());
+    }
+
+    #[test]
+    fn mirrored_monitors_are_covered_once() {
+        let image = RgbaImage::new(125, 125);
+        let split =
+            split_monitors(&image, &[place(0, 0, 100, 100), place(0, 0, 100, 100)]).unwrap();
+        assert_eq!(split.len(), 1);
+        assert_eq!(split[0].0.scale_factor, 1.25);
     }
 
     #[test]
