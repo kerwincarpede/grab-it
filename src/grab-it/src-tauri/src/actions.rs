@@ -180,6 +180,9 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 );
                 return;
             }
+            let hiding = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || quick::hide_for_capture(&hiding))
+                .await;
             if action == Action::Colour {
                 match crate::portal::pick_colour().await {
                     Ok(Some(rgb)) => finish_colour(&app, rgb),
@@ -188,9 +191,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 }
                 return;
             }
-            let hiding = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || quick::hide_for_capture(&hiding))
-                .await;
             match crate::portal::screenshot(&app, mode).await {
                 Ok(Some(image)) if action == Action::Text => {
                     std::thread::spawn(move || finish_text(&app, &image));
