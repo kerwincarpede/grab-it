@@ -115,7 +115,29 @@ describe("findDetails", () => {
   });
 
   it.each([
+    "12-14 High Street",
+    "12–14 High Street",
+    "12A-14B High Street",
+    "45 van Riebeeck Street",
+    "8 van der Merwe Road",
+    "10 Simon van der Stel Ave",
+    "221, Baker Street",
+    "12-14, de Waal Drive",
+  ])("finds the whole of the address %s", (address) => {
+    const found = findDetails(lines(`Ship to ${address}, please`));
+    expect(found.map((detail) => [detail.kind, detail.text])).toEqual([["address", address]]);
+  });
+
+  it.each([
     ["Saved 2 files to Drive"],
+    ["Copied 3, Google Drive is full"],
+    ["Steps 1-2 Google Drive"],
+    ["Copie 2 de Google Drive"],
+    ["In 2024, Wall Street fell"],
+    ["On May 5, Wall Street fell"],
+    ["On 2024-05-12 Wall Street fell"],
+    ["Choose 3, then open the Drive"],
+    ["took 12 van loads down the Road"],
     ["Step 2 Click Close"],
     ["You have 3 new messages in your drive"],
     ["all 4 of them went that way"],
@@ -123,6 +145,11 @@ describe("findDetails", () => {
     ["Inbox 12", "Archive", "Shared", "Drive"],
   ])("does not take ordinary text for an address: %s", (...texts: string[]) => {
     expect(findDetails(lines(...texts))).toEqual([]);
+  });
+
+  it("finds an address whose street seems to go on over more lines", () => {
+    const found = findDetails(lines("3 High Street", "de Google", "My Street"));
+    expect(found.map((detail) => detail.text)).toEqual(["3 High Street"]);
   });
 
   it("gives a match across two lines one rect per line", () => {
@@ -264,17 +291,29 @@ describe("emails whose text was misread", () => {
     expect(emails("ann@example.com", "www.example.com", "https://example.com/a", "shop.example.com").map(([, text]) => text)).toEqual(["ann@example.com"]);
   });
 
-  it("stays quick on a long page of addresses at many domains", () => {
-    const rows = Array.from({ length: 2000 }, (_, i) => [`ann${i}@shop${i}.example.com`, `bill.leeshop${i}.example.com`]).flat();
-    const started = performance.now();
+  function workGrowth(find: (length: number) => void, short: number, times: number): number {
+    const least = [short, short * times].map(() => Infinity);
+    for (let round = 0; round < 5; round += 1) {
+      [short, short * times].forEach((length, i) => {
+        const before = process.cpuUsage();
+        find(length);
+        const { user, system } = process.cpuUsage(before);
+        least[i] = Math.min(least[i], user + system);
+      });
+    }
+    return least[1] / least[0];
+  }
+
+  it("does work in step with the length of a page of addresses at many domains", () => {
+    const rows = Array.from({ length: 4000 }, (_, i) => [`ann${i}@shop${i}.example.com`, `bill.leeshop${i}.example.com`]).flat();
     expect(emails(...rows)).toEqual(rows.map((text) => ["email", text]));
-    expect(performance.now() - started).toBeLessThan(3000);
+    const pages = new Map([500, 4000].map((length) => [length, lines(...rows.slice(0, length * 2))]));
+    expect(workGrowth((length) => findDetails(pages.get(length) ?? []), 500, 8)).toBeLessThan(28);
   });
 
-  it("stays quick on long text without spaces", () => {
-    const started = performance.now();
-    findDetails(lines("a.b-".repeat(5000), "a".repeat(20000), "x0".repeat(5000), "a1. ".repeat(3000).trim()));
-    expect(performance.now() - started).toBeLessThan(2000);
+  it.each(["a.b-", "aaaa", "x0", "a1. ", "a%", "x@a.b-"])("does work in step with the length of text that repeats %s", (part) => {
+    const find = (length: number) => findDetails(lines(part.repeat(length)));
+    expect(workGrowth(find, 5000, 8)).toBeLessThan(28);
   });
 });
 

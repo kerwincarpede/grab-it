@@ -88,25 +88,195 @@ fn decode_with_rxing(image: &RgbaImage) -> Vec<Code> {
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    let luma = image::imageops::grayscale(image).into_raw();
+    let mut luma = image::imageops::grayscale(image).into_raw();
+    let mut covered: Vec<Area> = Vec::new();
+    let mut found: Vec<((i64, i64), Code)> = Vec::new();
+    loop {
+        let mut fresh = Vec::new();
+        for result in detect_codes(&luma, width, height) {
+            let code = Code::new(format_name(result.getBarcodeFormat()), result.getText());
+            let area = code_area(&luma, width, height, &result);
+            let known = match &area {
+                Some(area) => covered.iter().any(|seen| seen.holds_centre_of(area)),
+                None => found.iter().any(|(_, seen)| *seen == code),
+            };
+            if !known {
+                let at = area.map_or_else(
+                    || top_left(&result),
+                    |area| (i64::from(area.left), i64::from(area.top)),
+                );
+                fresh.push((area, at, code));
+            }
+        }
+        let found_more = !fresh.is_empty();
+        for (area, at, code) in fresh {
+            if let Some(area) = area {
+                paint_out(&mut luma, width, &area);
+                covered.push(area);
+            }
+            found.push((at, code));
+        }
+        if !found_more || found.len() < 2 {
+            return sort_and_dedup(found);
+        }
+    }
+}
+
+fn detect_codes(luma: &[u8], width: u32, height: u32) -> Vec<RXingResult> {
     let mut hints = DecodeHints {
         AlsoInverted: Some(true),
         PossibleFormats: (width.min(height) < MAXICODE_SMALLEST).then(|| SMALL_FORMATS.into()),
         ..DecodeHints::default()
     };
-    let Ok(results) =
-        rxing::helpers::detect_multiple_in_luma_with_hints(luma.clone(), width, height, &mut hints)
-    else {
-        return Vec::new();
-    };
-    let validated: Vec<RXingResult> = results
+    rxing::helpers::detect_multiple_in_luma_with_hints(luma.to_vec(), width, height, &mut hints)
+        .unwrap_or_default()
         .into_iter()
         .filter(|result| {
-            let format = result.getBarcodeFormat();
-            is_2d_format(format) || validate_1d_result(&luma, width, height, result)
+            !result.getText().trim().is_empty()
+                && (is_2d_format(result.getBarcodeFormat())
+                    || validate_1d_result(luma, width, height, result))
         })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Area {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+impl Area {
+    fn holds_centre_of(&self, other: &Self) -> bool {
+        let (x, y) = (
+            u32::midpoint(other.left, other.right),
+            u32::midpoint(other.top, other.bottom),
+        );
+        (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
+    }
+}
+
+fn code_area(luma: &[u8], width: u32, height: u32, result: &RXingResult) -> Option<Area> {
+    let points = result.getPoints();
+    let first = points.first()?;
+    let (mut left, mut right) = (first.x, first.x);
+    let (mut top, mut bottom) = (first.y, first.y);
+    for point in points {
+        (left, right) = (left.min(point.x), right.max(point.x));
+        (top, bottom) = (top.min(point.y), bottom.max(point.y));
+    }
+    if ![left, right, top, bottom]
+        .iter()
+        .all(|edge| edge.is_finite())
+    {
+        return None;
+    }
+    if !is_2d_format(result.getBarcodeFormat()) {
+        return bars_area(
+            luma,
+            width,
+            height,
+            (first.x, first.y),
+            right - left >= bottom - top,
+        );
+    }
+    let margin = if is_qr_format(result.getBarcodeFormat()) {
+        finder_margin(luma, width, height, (first.x, first.y))
+    } else {
+        CORNER_MARGIN
+    };
+    let area = Area {
+        left: (left - margin).max(0.0) as u32,
+        top: (top - margin).max(0.0) as u32,
+        right: ((right + margin).max(0.0) as u32).min(width),
+        bottom: ((bottom + margin).max(0.0) as u32).min(height),
+    };
+    (area.left < area.right && area.top < area.bottom).then_some(area)
+}
+
+fn finder_margin(luma: &[u8], width: u32, height: u32, (x, y): (f32, f32)) -> f32 {
+    let x = (x.max(0.0) as usize).min(width as usize - 1);
+    let y = (y.max(0.0) as usize).min(height as usize - 1);
+    let row = &luma[y * width as usize..][..width as usize];
+    let like_centre = |shade: &&u8| shade.abs_diff(row[x]) < 64;
+    let before = row[..x].iter().rev().take_while(like_centre).count();
+    let after = row[x..].iter().take_while(like_centre).count();
+    before.min(after) as f32 / FINDER_HALF_CENTRE_MODULES * FINDER_EDGE_MODULES + CORNER_MARGIN
+}
+
+fn bars_area(
+    luma: &[u8],
+    width: u32,
+    height: u32,
+    (x, y): (f32, f32),
+    horizontal: bool,
+) -> Option<Area> {
+    let (along, across) = if horizontal { (x, y) } else { (y, x) };
+    let (length, sides) = if horizontal {
+        (width, height)
+    } else {
+        (height, width)
+    };
+    let at = (across.max(0.0) as u32).min(sides.checked_sub(1)?);
+    let pixel = |along: u32, across: u32| {
+        let (x, y) = if horizontal {
+            (along, across)
+        } else {
+            (across, along)
+        };
+        luma[y as usize * width as usize + x as usize]
+    };
+    let line: Vec<u8> = (0..length).map(|along| pixel(along, at)).collect();
+    let (from, to) = bar_extent(&line, along.max(0.0) as usize)?;
+    let bars = &line[from as usize..to as usize];
+    let middle = u8::midpoint(*bars.iter().min()?, *bars.iter().max()?);
+    let same_bars = |across: &u32| {
+        let differ = (from..to)
+            .filter(|&along| (pixel(along, *across) > middle) != (line[along as usize] > middle))
+            .count();
+        differ * 10 <= bars.len()
+    };
+    let start = at - (0..at).rev().take_while(same_bars).count() as u32;
+    let end = at + 1 + (at + 1..sides).take_while(same_bars).count() as u32;
+    Some(if horizontal {
+        Area {
+            left: from,
+            top: start,
+            right: to,
+            bottom: end,
+        }
+    } else {
+        Area {
+            left: start,
+            top: from,
+            right: end,
+            bottom: to,
+        }
+    })
+}
+
+fn paint_out(luma: &mut [u8], width: u32, area: &Area) {
+    let at = |x: u32, y: u32| y as usize * width as usize + x as usize;
+    let mut edge: Vec<u8> = (area.left..area.right)
+        .flat_map(|x| [at(x, area.top), at(x, area.bottom - 1)])
+        .chain((area.top..area.bottom).flat_map(|y| [at(area.left, y), at(area.right - 1, y)]))
+        .map(|pixel| luma[pixel])
         .collect();
-    in_reading_order(validated)
+    edge.sort_unstable();
+    let paper = edge[edge.len() / 2];
+    for y in area.top..area.bottom {
+        luma[at(area.left, y)..at(area.right, y)].fill(paper);
+    }
+}
+
+fn is_qr_format(format: &BarcodeFormat) -> bool {
+    matches!(
+        format,
+        BarcodeFormat::QR_CODE
+            | BarcodeFormat::MICRO_QR_CODE
+            | BarcodeFormat::RECTANGULAR_MICRO_QR_CODE
+    )
 }
 
 fn is_2d_format(format: &BarcodeFormat) -> bool {
@@ -125,6 +295,9 @@ fn is_2d_format(format: &BarcodeFormat) -> bool {
 const BAND_OFFSETS: [i32; 11] = [-20, -16, -12, -8, -4, 0, 4, 8, 12, 16, 20];
 const BAND_THICKNESS: u32 = 3;
 const MIN_CONTIGUOUS_BANDS: usize = 3;
+const CORNER_MARGIN: f32 = 2.0;
+const FINDER_HALF_CENTRE_MODULES: f32 = 1.5;
+const FINDER_EDGE_MODULES: f32 = 3.5;
 const NARROW_SAMPLE: usize = 8;
 const QUIET_MODULES: usize = 10;
 
@@ -289,18 +462,6 @@ fn decode_band_matches(
     reader
         .decode_with_hints(&mut bitmap, &hints)
         .is_ok_and(|res| res.getBarcodeFormat() == &format && res.getText() == expected_text)
-}
-
-fn in_reading_order(results: Vec<RXingResult>) -> Vec<Code> {
-    let found = results
-        .iter()
-        .filter(|result| !result.getText().trim().is_empty())
-        .map(|result| {
-            let code = Code::new(format_name(result.getBarcodeFormat()), result.getText());
-            (top_left(result), code)
-        })
-        .collect();
-    sort_and_dedup(found)
 }
 
 fn sort_and_dedup(mut found: Vec<((i64, i64), Code)>) -> Vec<Code> {
@@ -741,6 +902,41 @@ pub(crate) mod tests {
             assert_eq!(decode_with_rxing(&page), upright, "{value} x{scale}");
             assert_eq!(decode_with_rxing(&imageops::rotate90(&page)), upright);
             assert_eq!(decode_with_rxing(&turned), reversed, "{value} x{scale}");
+        }
+    }
+
+    #[test]
+    fn rxing_reads_every_code_on_a_sheet() {
+        let long = "https://example.com/tickets/seat/".repeat(3);
+        for (format, start, size, gap) in [
+            (BarcodeFormat::QR_CODE, "code ", (120, 120), 40),
+            (BarcodeFormat::QR_CODE, long.as_str(), (1, 1), 0),
+            (BarcodeFormat::DATA_MATRIX, "code ", (100, 100), 40),
+            (BarcodeFormat::CODE_128, "code ", (260, 60), 40),
+        ] {
+            let codes: Vec<RgbaImage> = (10..34)
+                .map(|n| {
+                    let code = draw(&format!("{start}{n}"), format, size.0, size.1);
+                    if gap > 0 {
+                        return code;
+                    }
+                    let size = (code.width() * 3, code.height() * 3);
+                    imageops::resize(&code, size.0, size.1, imageops::FilterType::Nearest)
+                })
+                .collect();
+            let (width, height) = (codes[0].width() + gap, codes[0].height() + gap);
+            let mut page = canvas(6 * width + 40, 4 * height + 40);
+            for (code, n) in codes.iter().zip(0..) {
+                let (x, y) = (20 + n % 6 * width, 20 + n / 6 * height);
+                imageops::overlay(&mut page, code, i64::from(x), i64::from(y));
+            }
+            let wanted: Vec<Code> = (10..34)
+                .map(|n| Code::new(format_name(&format), format!("{start}{n}")))
+                .collect();
+            assert_eq!(decode_with_rxing(&page), wanted, "{format}");
+            let mut dark = page;
+            imageops::invert(&mut dark);
+            assert_eq!(decode_with_rxing(&dark), wanted, "{format} on dark");
         }
     }
 
