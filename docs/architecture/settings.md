@@ -94,7 +94,7 @@ Windows 11 opens Snipping Tool on PrintScreen by default, which takes the key fr
 
 The system keeps this as a launch agent on macOS, a registry entry on Windows and an autostart file on Linux. Grab-it asks the system each time and stores nothing, because the user can change it there. The switch is hidden when the answer is unknown.
 
-- On Linux, `autostart.rs` writes the file itself. The autostart plugin leaves the path unquoted, so the desktop cut an AppImage's path at the first space.
+- On Linux, `autostart.rs` writes the file itself. The autostart plugin leaves the path unquoted, so the desktop cut an AppImage's path at the first space. It also always uses `~/.config/autostart`, while the desktop reads `$XDG_CONFIG_HOME/autostart` when that is set. Turning the switch off removes the file from both, because earlier versions wrote to the first.
 - `repair` runs at start and points the entry at this copy when the file it names is gone, on Linux and macOS. It changes nothing when that file still exists, so a second copy does not take over. Debug builds skip it, and so does a Mac app that macOS runs from a temporary place (`AppTranslocation`).
 - On Linux the switch is on only if the entry names something that exists and the desktop has not turned it off.
 

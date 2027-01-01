@@ -1,6 +1,7 @@
 #[cfg(any(target_os = "macos", test))]
 use std::path::Path;
 
+#[cfg(not(target_os = "linux"))]
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::rt::AppHandle;
@@ -17,19 +18,20 @@ pub fn is_enabled(app: &AppHandle) -> Result<bool, String> {
 
 pub fn set(app: &AppHandle, enabled: bool) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    if enabled {
-        return linux::enable(
+    let changed = if enabled {
+        linux::enable(
             &linux::entry(app)?,
             &app.package_info().name,
             &linux::program(app)?,
         )
-        .map_err(|err| format!("could not change the start-up setting: {err}"));
-    }
-    let launcher = app.autolaunch();
-    let changed = if enabled {
-        launcher.enable()
     } else {
-        launcher.disable()
+        linux::disable(&[linux::entry(app)?, linux::old_entry(app)?])
+    };
+    #[cfg(not(target_os = "linux"))]
+    let changed = if enabled {
+        app.autolaunch().enable()
+    } else {
+        app.autolaunch().disable()
     };
     changed.map_err(|err| format!("could not change the start-up setting: {err}"))
 }
@@ -96,13 +98,25 @@ mod linux {
     use crate::rt::AppHandle;
 
     pub fn entry(app: &AppHandle) -> Result<PathBuf, String> {
+        let config = app
+            .path()
+            .config_dir()
+            .map_err(|err| format!("could not find the config folder: {err}"))?;
+        Ok(entry_in(&config, app))
+    }
+
+    pub fn old_entry(app: &AppHandle) -> Result<PathBuf, String> {
         let home = app
             .path()
             .home_dir()
             .map_err(|err| format!("could not find the home folder: {err}"))?;
-        Ok(home
-            .join(".config/autostart")
-            .join(format!("{}.desktop", app.package_info().name)))
+        Ok(entry_in(&home.join(".config"), app))
+    }
+
+    fn entry_in(config: &Path, app: &AppHandle) -> PathBuf {
+        config
+            .join("autostart")
+            .join(format!("{}.desktop", app.package_info().name))
     }
 
     pub fn program(app: &AppHandle) -> Result<PathBuf, String> {
@@ -124,6 +138,16 @@ mod linux {
                 exec_line(program)
             ),
         )
+    }
+
+    pub fn disable(entries: &[PathBuf]) -> io::Result<()> {
+        for entry in entries {
+            match fs::remove_file(entry) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn is_enabled(entry: &Path) -> bool {
@@ -231,6 +255,33 @@ mod linux {
                 assert_eq!(started(&entry), program);
                 assert!(is_enabled(&entry), "{name}");
             }
+        }
+
+        #[test]
+        fn the_entry_is_in_the_config_folder_the_desktop_reads() {
+            let app = tauri::test::mock_builder()
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let config = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+                Some(config) if config.is_absolute() => config,
+                _ => app.path().home_dir().unwrap().join(".config"),
+            };
+            let entry = entry(app.handle()).unwrap();
+            assert_eq!(entry.parent(), Some(config.join("autostart").as_path()));
+        }
+
+        #[test]
+        fn switching_off_removes_the_entry_of_an_earlier_version_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = program(dir.path(), "Grab-it");
+            let entries =
+                ["xdg", ".config"].map(|config| dir.path().join(config).join("a.desktop"));
+            for entry in &entries {
+                enable(entry, "Grab-it", &program).unwrap();
+            }
+            disable(&entries).unwrap();
+            assert!(entries.iter().all(|entry| !entry.exists()));
+            disable(&entries).unwrap();
         }
 
         #[test]
