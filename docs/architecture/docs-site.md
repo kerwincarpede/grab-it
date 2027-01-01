@@ -40,6 +40,8 @@ python3 docs/assets/tours.py capture video    # only these
 
 - **Hero demo.** `hero/scene.ts` builds the markup at build time in a fixed 1280×720 world, `hero/timeline.ts` says when each thing happens and where the pointer is, and `hero/player.ts` draws any second of it. The selection and arrow are drawn from the pointer's position, so they cannot drift from it. To change the workflow, edit `buildTimeline()` and `pointerKeys()`.
 - Without JavaScript the hero shows its poster, the editor with the finished arrow. Keep the static markup complete.
+- **Tour.** Beside the chapters, a script shows one animation at a time. The others are `visibility: hidden`, so that `Tab` and screen readers skip them. On a narrow screen, and without JavaScript, each chapter holds its own animation instead.
+- The box drawn around "Mark it." is an SVG without a `viewBox`, sized in percentages. Scaling it and keeping the stroke's width would measure its dashes in screen pixels, and the box would never close.
 - **Reduced motion.** The demos still play, but the hero stays face-on, and the field stops following the scroll and the pointer.
 - **3D field.** `field.ts` uses three.js. It loads only when the page is idle, so that it never delays the first paint, and removes its canvas without WebGL. A section's `data-hue` sets the frames' colour.
 - Mark an element `data-reveal`, and its children `data-reveal-child`, to have them rise into view.

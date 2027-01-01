@@ -76,16 +76,16 @@ const chapters = [
 				))
 			}
 		</div>
-		<div class="gi-stage-wrap" aria-hidden="true">
+		<div class="gi-stage-wrap">
 			<div class="gi-stage">
 				{
 					chapters.map((c, i) => (
 						<div class="gi-stage-item" data-stage-item={i} style={`--hue: var(--gi-hue-${c.hue})`}>
-							<TourAnimation client:visible src={c.src} alt="" />
+							<TourAnimation client:visible src={c.src} alt={c.alt} />
 						</div>
 					))
 				}
-				<div class="gi-stage-dots">
+				<div class="gi-stage-dots" aria-hidden="true">
 					{chapters.map((c, i) => <span data-stage-dot={i} style={`--hue: var(--gi-hue-${c.hue})`} />)}
 				</div>
 			</div>
@@ -214,15 +214,18 @@ const chapters = [
 		box-shadow:
 			0 0 0 1px var(--gi-hair-strong),
 			0 40px 100px -20px color-mix(in srgb, var(--hue) 40%, transparent);
+		visibility: hidden;
 		opacity: 0;
 		transform: translateY(16px) scale(0.985);
 		filter: blur(6px);
 		transition:
 			opacity 0.8s ease,
 			transform 0.9s cubic-bezier(0.2, 0.7, 0.2, 1),
-			filter 0.8s ease;
+			filter 0.8s ease,
+			visibility 0.8s;
 	}
 	.gi-stage-item:global(.is-on) {
+		visibility: visible;
 		opacity: 1;
 		transform: none;
 		filter: none;
@@ -247,7 +250,7 @@ const chapters = [
 		width: 22px;
 		background: var(--hue);
 	}
-	@media (max-width: 900px) {
+	@media (max-width: 900px), (scripting: none) {
 		.gi-tour-grid {
 			grid-template-columns: 1fr;
 		}
