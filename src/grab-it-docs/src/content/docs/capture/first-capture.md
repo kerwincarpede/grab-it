@@ -39,4 +39,6 @@ Drag the **Quick Access** thumbnail into another app to share the original PNG. 
 
 The card fades away on its own after a few seconds. Rest your pointer on it to keep it around. Missed it? The tray's **Show last capture** brings it back.
 
+If a capture is saved but can't be added to the [Library](/grab-it/library/), because the disk is full for example, the card says so, whatever **After a capture** is set to. Grab-it tries again the next time it starts.
+
 Want something other than the card after each capture? **After a capture** in [Settings](/grab-it/reference/settings/) can open the editor straight away instead, or do nothing at all (the capture is still saved, and copied unless you turned that off).

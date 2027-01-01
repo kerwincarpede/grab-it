@@ -11,7 +11,7 @@ use std::{
 };
 
 use chrono::DateTime;
-use rusqlite::{Connection, OptionalExtension, Row, functions::FunctionFlags, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, functions::FunctionFlags, params};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use unicode_normalization::UnicodeNormalization;
@@ -3717,17 +3717,33 @@ pub fn sweep_media_caches(app: &AppHandle) {
     });
 }
 
-fn finish_record_capture(app: &AppHandle, png: &Path, result: LibraryResult<Shot>) {
+fn not_added(file: &Path, err: &LibraryError) -> String {
+    eprintln!(
+        "Grab-it: saved, but could not add {} to the library: {err}",
+        file.display()
+    );
+    let full = match err {
+        LibraryError::Sql(err) => err.sqlite_error_code() == Some(ErrorCode::DiskFull),
+        LibraryError::Io(err) => err.kind() == io::ErrorKind::StorageFull,
+        _ => false,
+    };
+    let why = if full { ": the disk is full" } else { "" };
+    format!("Not added to the Library{why}. Grab-it tries again when it next starts.")
+}
+
+fn finish_record_capture(
+    app: &AppHandle,
+    png: &Path,
+    result: LibraryResult<Shot>,
+) -> Option<String> {
     match result {
         Ok(_) => {
             let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
             crate::ocr::wake(app);
             crate::ai::wake(app);
+            None
         }
-        Err(err) => eprintln!(
-            "Grab-it: saved, but could not add {} to the library: {err}",
-            png.display()
-        ),
+        Err(err) => Some(not_added(png, &err)),
     }
 }
 
@@ -3737,11 +3753,9 @@ pub(crate) fn record_capture_image(
     image: &image::RgbaImage,
     meta: &CaptureMeta,
     bytes: u64,
-) {
-    let Some(state) = app.try_state::<LibraryState>() else {
-        return;
-    };
-    finish_record_capture(app, png, state.add_capture_image(png, image, meta, bytes));
+) -> Option<String> {
+    let state = app.try_state::<LibraryState>()?;
+    finish_record_capture(app, png, state.add_capture_image(png, image, meta, bytes))
 }
 
 pub fn record_capture(app: &AppHandle, png: &Path) {
@@ -3751,10 +3765,8 @@ pub fn record_capture(app: &AppHandle, png: &Path) {
     finish_record_capture(app, png, state.add_capture(png));
 }
 
-pub fn record_recording(app: &AppHandle, video: &Path, duration_ms: u64) {
-    let Some(state) = app.try_state::<LibraryState>() else {
-        return;
-    };
+pub fn record_recording(app: &AppHandle, video: &Path, duration_ms: u64) -> Option<String> {
+    let state = app.try_state::<LibraryState>()?;
     let ffmpeg = crate::ffmpeg::ready(app).map(|ready| ready.path);
     let result = prepare_recording(video, Some(duration_ms), ffmpeg.as_deref()).and_then(|found| {
         state.lock().insert(&PreparedShot {
@@ -3765,11 +3777,9 @@ pub fn record_recording(app: &AppHandle, video: &Path, duration_ms: u64) {
     match result {
         Ok(_) => {
             let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+            None
         }
-        Err(err) => eprintln!(
-            "Grab-it: saved, but could not add {} to the library: {err}",
-            video.display()
-        ),
+        Err(err) => Some(not_added(video, &err)),
     }
 }
 
@@ -5452,6 +5462,40 @@ mod tests {
         assert_eq!(*counts.borrow(), [1, 2, 3, 4]);
         assert_eq!(report.added, 4);
         assert!(!state.rescan(dir.path(), None).unwrap().changed());
+    }
+
+    #[test]
+    fn a_full_disk_is_given_as_the_reason_a_capture_is_not_in_the_library() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open(&dir.path().join(LIBRARY_FILE)).unwrap();
+        let pages: i64 = library
+            .conn
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .unwrap();
+        library
+            .conn
+            .pragma_update_and_check(None, "max_page_count", pages, |_| Ok(()))
+            .unwrap();
+        let (first, failed) = (1..60)
+            .find_map(|second| {
+                let png = shoot(dir.path(), second, (8, 8));
+                library.add_capture(&png).err().map(|err| (png, err))
+            })
+            .unwrap();
+        assert_eq!(
+            not_added(&first, &failed),
+            "Not added to the Library: the disk is full. Grab-it tries again when it next starts."
+        );
+        assert_eq!(
+            not_added(&first, &LibraryError::NoThumbnail),
+            "Not added to the Library. Grab-it tries again when it next starts."
+        );
+        library
+            .conn
+            .pragma_update_and_check(None, "max_page_count", 100_000, |_| Ok(()))
+            .unwrap();
+        library.rescan(dir.path()).unwrap();
+        assert!(library.id_for_path(&first).unwrap().is_some());
     }
 
     #[test]
