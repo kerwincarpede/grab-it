@@ -56,7 +56,7 @@ Paths are under `src/grab-it/`.
 
 ## The document
 
-`<name>.annotations.json` holds one `Annotations` object: `version` (1), `shapes`, `crop`, and the optional `cuts`, `backdrop`, `rotation`, `flipX`, `flipY`, `scale`, `pointer` and `fitCanvas`. The original PNG is never written. The compatibility rules are in [saved data](../standards/saved-data.md).
+`<name>.annotations.json` holds one `Annotations` object: `version` (1), `shapes`, `crop`, and the optional `cuts`, `backdrop`, `rotation`, `flipX`, `flipY`, `scale`, `pointer` and `fitCanvas`. The original PNG is never written. The compatibility rules, and the name used for a picture that is not a PNG, are in [saved data](../standards/saved-data.md).
 
 - **Two validators.** Rust (`validate_annotations`) checks only the version and that `shapes` is a list. `parseAnnotations` checks everything else.
 - **An unknown version or unreadable file is an error**, and `useAnnotations` writes nothing until a document has loaded, so such a file is never overwritten.
