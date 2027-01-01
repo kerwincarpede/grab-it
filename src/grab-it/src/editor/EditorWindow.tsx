@@ -510,6 +510,8 @@ const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   ((target.tagName === "INPUT" && !isControl(target)) || target.tagName === "TEXTAREA" || target.isContentEditable);
 
+const isButton = (target: EventTarget | null) => target instanceof Element && target.closest("button, select, summary, a[href]") !== null;
+
 const STEP_MODIFIER = IS_MAC ? "⌥ " : "Alt+";
 const keys = (accelerator: string) => shortcutLabel(accelerator.replace("Mod", IS_MAC ? "Cmd" : "Ctrl"), IS_MAC);
 const REDO_KEYS = keys(IS_MAC ? "Shift+Mod+Z" : "Mod+Shift+Z");
@@ -2153,6 +2155,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
           return;
         }
       }
+      if (event.key === " " && !mod && canvasKeys.current === "on" && isButton(event.target)) return;
       if (typing || (isControl(event.target) && !mod && !event.altKey && (nudgeDelta(event.key, false) || event.key === " " || event.key === "Enter"))) return;
       const key = shortcutKey(event);
       const digit = shortcutDigit(event);

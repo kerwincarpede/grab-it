@@ -3044,6 +3044,20 @@ describe("EditorWindow", () => {
     expect(toolButton("Arrow")).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("leaves Space to a button reached with Tab, and pans again after a click", async () => {
+    mockEditor();
+    await ready();
+    const button = barButton("Rotate right");
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => button.focus());
+    expect(fireEvent.keyDown(button, { key: " " })).toBe(true);
+    expect(document.querySelector(".editor-canvas")).not.toHaveClass("tool-pan");
+    fireEvent.keyUp(button, { key: " " });
+    fireEvent.pointerDown(button);
+    expect(fireEvent.keyDown(button, { key: " " })).toBe(false);
+    expect(document.querySelector(".editor-canvas")).toHaveClass("tool-pan");
+  });
+
   it("pans while Space is held, without drawing or losing the tool", async () => {
     mockEditor();
     await ready();
