@@ -68,7 +68,7 @@ All three windows are borderless, see-through, always on top and never focused, 
 
 ScreenCaptureKit ignores `content_protected` from macOS 15 on, so there the filter also names the app's own protected windows (`protected_windows`), found by their sharing state. The bubble is not protected, so it stays in.
 
-GTK keeps a window that may not be resized at the size it was built with. The outline and bubble are therefore built at their final size, and the toolbar, which changes size, is resizable on Linux.
+GTK keeps a window that may not be resized at the size it was built with, and makes it at least 200 px each way. The outline and bubble are therefore built at their final size, and all three are resizable on Linux, with a smallest size of 1 px, so that the bubble in a small area is not pushed out of it.
 
 On Linux the outline, toolbar and bubble can be in the recording from its first frame. `App.css` gives every page a solid background until React has run, so `index.html` makes these three see-through before the styles load. Without that the whole recorded area is white for a moment, and with no countdown that moment is recorded.
 
