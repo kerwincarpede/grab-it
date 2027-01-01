@@ -22,7 +22,7 @@ use objc2_foundation::{
 };
 use objc2_screen_capture_kit::{
     SCContentFilter, SCDisplay, SCShareableContent, SCStream, SCStreamConfiguration,
-    SCStreamOutput, SCStreamOutputType, SCWindow,
+    SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
 use super::{Gaps, START_TIMEOUT, SharedSink, Sink, interleave_planes, lock};
@@ -66,6 +66,19 @@ define_class!(
             if let Some(samples) = unsafe { samples_of(sample_buffer) } {
                 lock(self.ivars()).push(&samples, at);
             }
+        }
+    }
+
+    unsafe impl SCStreamDelegate for SoundOutput {
+        #[unsafe(method(stream:didStopWithError:))]
+        unsafe fn stream_did_stop_with_error(&self, _stream: &SCStream, error: &NSError) {
+            eprintln!(
+                "Grab-it: the system sound stopped: {}",
+                error.localizedDescription()
+            );
+            lock(self.ivars())
+                .lost
+                .get_or_insert_with(|| "macOS stopped sending it".to_owned());
         }
     }
 );
@@ -166,13 +179,14 @@ impl Stream {
             config.setHeight(2);
             config.setMinimumFrameInterval(CMTime::new(1, 1));
             config.setQueueDepth(3);
+            let output = SoundOutput::new(SharedSink::clone(&sink));
+            let delegate = ProtocolObject::<dyn SCStreamDelegate>::from_ref(&*output);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &filter,
                 &config,
-                None,
+                Some(delegate),
             );
-            let output = SoundOutput::new(SharedSink::clone(&sink));
             let queue = DispatchQueue::new("grab-it-system-sound", DispatchQueueAttr::SERIAL);
             let protocol = ProtocolObject::<dyn SCStreamOutput>::from_ref(&*output);
             for kind in [SCStreamOutputType::Audio, SCStreamOutputType::Screen] {
@@ -243,4 +257,25 @@ fn main_display() -> Result<Retained<SCDisplay>, String> {
     displays
         .firstObject()
         .ok_or_else(|| "could not record the system sound: there is no display".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_foundation::NSString;
+
+    #[test]
+    fn sound_that_macos_stops_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink =
+            Sink::create(&dir.path().join("system.wav"), CHANNELS, RATE, Gaps::Fill).unwrap();
+        let output = SoundOutput::new(SharedSink::clone(&sink));
+        let now = Instant::now();
+        lock(&sink).push(&[1; 200], now);
+        assert_eq!(lock(&sink).lost(now), None);
+        let error = NSError::new(-3815, &NSString::from_str("com.apple.ScreenCaptureKit"));
+        let stream = NSObject::new();
+        let _: () = unsafe { msg_send![&output, stream: &*stream, didStopWithError: &*error] };
+        assert!(lock(&sink).lost(now).is_some());
+    }
 }
