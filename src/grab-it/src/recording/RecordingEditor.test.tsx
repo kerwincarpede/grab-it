@@ -1314,6 +1314,19 @@ describe("RecordingEditor", () => {
       expect(screen.queryByRole("slider", { name: "Zoom scale" })).not.toBeInTheDocument();
     });
 
+    it.each(["zoom-segment", "caption-cue"])("gives the arrow keys and Delete back after Esc lets go of a %s", async (id) => {
+      const backend = mockBackend({ version: CAPTIONS_VERSION, zooms: [AREA_ZOOM], captions: { burnIn: true, cues: [{ id: "q", startMs: 5000, endMs: 7000, text: "Hello" }] } } as unknown as Value);
+      render(<RecordingEditor />);
+      await loadVideo();
+      await user.click(screen.getByTestId(id));
+      await user.keyboard("{Escape}");
+      const before = screen.getByLabelText("Time").textContent;
+      await user.keyboard("{ArrowRight}{Delete}");
+      expect(screen.getByLabelText("Time").textContent).not.toBe(before);
+      expect(screen.getByTestId(id)).toBeInTheDocument();
+      expect(saved(backend)).toEqual([]);
+    });
+
     it("moves a clicked trim handle with the arrows", async () => {
       const backend = mockBackend();
       render(<RecordingEditor />);

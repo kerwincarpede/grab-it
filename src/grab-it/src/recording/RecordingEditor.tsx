@@ -120,7 +120,7 @@ import { LoadingNotice, UnplayableNotice } from "./PreviewNotice";
 import { Seeker } from "./seeker";
 import { useBackdropPresets } from "./useBackdropPresets";
 import { useFilmstrips } from "./useFilmstrips";
-import { isEditingText, isTyping, takesSpace } from "./keys";
+import { isEditingText, isTyping, onTimelineItem, takesSpace } from "./keys";
 import { useReleased } from "./useReleased";
 import { useStable } from "./useStable";
 import VolumeControl from "./VolumeControl";
@@ -1333,7 +1333,7 @@ export default function RecordingEditor() {
     setSelectedZoomId(null);
     setSelectedCueKey(null);
     const focused = document.activeElement;
-    if (focused instanceof HTMLElement && focused.matches('[role="option"]')) focused.blur();
+    if (onTimelineItem(focused)) focused.blur();
   };
   useEffect(() => {
     keysRef.current = {
@@ -1381,7 +1381,7 @@ export default function RecordingEditor() {
         keysRef.current.escapePanel();
         return;
       }
-      if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && keysRef.current.hasSelection) {
+      if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && (keysRef.current.hasSelection || onTimelineItem(event.target))) {
         event.preventDefault();
         keysRef.current.clearSelection();
         return;

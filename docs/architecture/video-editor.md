@@ -173,7 +173,7 @@ Rules for changing it:
 - One panel is open at a time, docked beside the preview so that it never covers it. It closes from its button, its cross or `Esc`, not from a click elsewhere, so the timeline can be used with it open. The Backdrop panel commits its draft on any press outside it.
 - A refusal is shown over the preview as an alert for five seconds, or until the next edit. The status bar is for state, such as whether the edits are saved.
 - `Space` plays and pauses wherever the last click was. `takesSpace` in `keys.ts` gives it to a button or a checkbox only when the keyboard reached it, which is so after `Tab` until the next press of the pointer. Text fields and open menus always have it, and sliders never do. The rule sits in the window's one key listener, so a new button needs nothing of its own.
-- `Esc` closes the open panel first, and otherwise clears every selection.
+- `Esc` closes the open panel first, and otherwise clears every selection and takes the focus off a clip, zoom or caption, so that the arrow keys and `Delete` no longer reach it.
 - The arrow keys, `Home` and `End` move the playhead only when no control, clip, zoom or caption has them. `frameStep` counts in frames, so steps forward and back land on the same ones.
 
 ## Timeline zoom
