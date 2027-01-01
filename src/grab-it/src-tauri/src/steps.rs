@@ -125,9 +125,19 @@ pub fn read_guide(path: &Path) -> Result<Guide, String> {
     Ok(guide)
 }
 
-pub fn write_guide(path: &Path, guide: &Guide) -> Result<(), String> {
+fn create_guide(path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|err| format!("could not save the guide: {err}"))?;
+    }
+    write_guide(path, &Guide::default())
+}
+
+pub fn write_guide(path: &Path, guide: &Guide) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.is_dir()) {
+        return Err(format!(
+            "could not save the guide: the folder {} is not there",
+            dir.display()
+        ));
     }
     let mut json = serde_json::to_string_pretty(guide).map_err(|err| err.to_string())?;
     json.push('\n');
@@ -592,7 +602,7 @@ fn prepare(app: &AppHandle) -> Result<Session, String> {
     crate::quick::hide_for_capture(app);
     let folder = save_folder(app);
     let guide = guide_path(&folder, &Local::now());
-    write_guide(&guide, &Guide::default())?;
+    create_guide(&guide)?;
     tray::reset_hover();
     let tally = Arc::new(Tally::default());
     let stop = Arc::new(AtomicBool::new(false));
@@ -1389,7 +1399,7 @@ mod tests {
                 .join("guides")
                 .join("Grab-it Guide 2026-03-04 05-06-07.guide.json")
         );
-        write_guide(&first, &Guide::default()).unwrap();
+        create_guide(&first).unwrap();
         let second = guide_path(dir.path(), &time);
         assert_eq!(
             second.file_name().unwrap(),
@@ -1398,8 +1408,21 @@ mod tests {
         assert_eq!(guide_title(&first), "Grab-it Guide 2026-03-04 05-06-07");
     }
 
+    #[test]
+    fn a_guide_is_not_saved_to_a_new_folder_while_its_own_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("captures");
+        let path = folder.join(GUIDES_DIR).join("a.guide.json");
+        create_guide(&path).unwrap();
+        fs::rename(&folder, dir.path().join("away")).unwrap();
+
+        let err = write_guide(&path, &Guide::default()).unwrap_err();
+        assert!(err.contains("is not there"), "{err}");
+        assert!(!folder.exists());
+    }
+
     fn ending_session(guide: &Path, last_steps: impl FnOnce() + Send + 'static) -> Session {
-        write_guide(guide, &Guide::default()).unwrap();
+        create_guide(guide).unwrap();
         Session {
             stop: Arc::new(AtomicBool::new(true)),
             stopped_by_click: Arc::new(AtomicBool::new(false)),
@@ -1503,6 +1526,7 @@ mod tests {
         };
         let guide = folder.join("guides").join("g.guide.json");
         let steps = vec![step("originals/2026-03/a.png"), step("originals/a.png")];
+        create_guide(&guide).unwrap();
         write_guide(&guide, &Guide { version: 1, steps }).unwrap();
         let newer = folder.join("guides").join("newer.guide.json");
         fs::write(&newer, r#"{"version": 2}"#).unwrap();
@@ -1648,7 +1672,7 @@ mod tests {
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         let guide = folder.join(GUIDES_DIR).join("a.guide.json");
-        write_guide(&guide, &Guide::default()).unwrap();
+        create_guide(&guide).unwrap();
         let tally = Tally::default();
         let save = |shades: &[u8]| {
             for _ in shades {
