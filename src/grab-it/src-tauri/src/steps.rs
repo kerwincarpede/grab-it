@@ -1347,7 +1347,7 @@ fn decode_steps(steps: Vec<ExportStep>) -> Result<Vec<guide_export::Step>, Strin
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn guide_export(format: String, path: PathBuf, steps: Vec<ExportStep>) -> Result<(), String> {
     let format = guide_export::Format::parse(&format)?;

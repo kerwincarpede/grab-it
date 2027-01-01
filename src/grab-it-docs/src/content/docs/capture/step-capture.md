@@ -62,7 +62,7 @@ The image editor, Library and guide share the last folder you chose for export. 
 
 | Format | What you get |
 | --- | --- |
-| **Markdown** | `<name>.md`, with its images in a `<name> images` folder beside it (`step-01.png` onwards) |
+| **Markdown** | `<name>.md`, with its images in a `<name> images` folder beside it (`step-01.png` onwards). If another guide already uses that folder, it is `<name> images (2)` |
 | **HTML** | One `.html` file, with its images inside it |
 | **Word document** | A `.docx` with a numbered heading for each step and its image below |
 | **PowerPoint deck** | A `.pptx` with a title slide, then one slide per step with its description and image |
