@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -57,6 +57,7 @@ const MIX_STALL_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct RecordingEditorState {
     editors: Mutex<HashMap<String, RecordingFile>>,
     exports: Mutex<HashMap<String, ActiveExport>>,
+    undoable: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 #[derive(Clone)]
@@ -98,6 +99,33 @@ impl RecordingEditorState {
 
     pub(crate) fn remove(&self, label: &str) {
         self.editors().remove(label);
+        self.undoable().remove(label);
+    }
+
+    fn undoable(&self) -> MutexGuard<'_, HashMap<String, HashSet<String>>> {
+        self.undoable.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn remember_sources(&self, label: &str, video: &Path, edits: &Value) {
+        self.undoable()
+            .entry(label.to_owned())
+            .or_insert_with(|| crate::joins::sources_saved(video))
+            .extend(crate::joins::sources_of(edits.clone()));
+    }
+
+    pub(crate) fn undo_could_restore(&self, video: &Path) -> Option<PathBuf> {
+        let undoable = self.undoable();
+        self.editors()
+            .iter()
+            .filter(|(_, open)| open.path != video)
+            .find(|(label, open)| {
+                crate::joins::source_beside(&open.path, video).is_some_and(|source| {
+                    undoable
+                        .get(*label)
+                        .is_some_and(|sources| sources.contains(&source))
+                })
+            })
+            .map(|(_, open)| open.path.clone())
     }
 
     pub(crate) fn label_for(&self, path: &Path) -> Option<String> {
@@ -714,6 +742,7 @@ pub fn recording_save_edits(
     state: State<'_, RecordingEditorState>,
 ) -> Result<(), String> {
     let recording = state.recording_for(window.label())?;
+    state.remember_sources(window.label(), &recording.path, &edits);
     write_edits(&recording.path, &edits)
 }
 

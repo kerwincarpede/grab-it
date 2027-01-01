@@ -4031,8 +4031,8 @@ pub fn library_rename(
         .rename_target(&shot, &name)
         .map_err(to_message)?;
     if target.is_some() {
-        if let Some(joined) = app
-            .state::<crate::recording_editor::RecordingEditorState>()
+        let editors = app.state::<crate::recording_editor::RecordingEditorState>();
+        if let Some(joined) = editors
             .open_recordings()
             .into_iter()
             .find(|open| *open != shot.path && crate::joins::uses(open, &shot.path))
@@ -4040,6 +4040,12 @@ pub fn library_rename(
             let name = joined.file_name().unwrap_or_default().to_string_lossy();
             return Err(format!(
                 "It is part of {name}, which is open in the video editor. Close that window first."
+            ));
+        }
+        if let Some(open) = editors.undo_could_restore(&shot.path) {
+            let name = open.file_name().unwrap_or_default().to_string_lossy();
+            return Err(format!(
+                "Undo could bring it back into {name}, which is open in the video editor. Close that window first."
             ));
         }
         refuse_while_exporting(&app, &shot.path)?;

@@ -2157,6 +2157,31 @@ fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
 }
 
 #[test]
+fn a_recording_is_not_renamed_while_undo_could_bring_it_back() {
+    let h = Harness::new();
+    let joined = h.open_recording("joined.mp4");
+    let used = joined.with_file_name("used.mp4");
+    fs::write(&used, b"video bytes").unwrap();
+    library::record_recording(h.app.handle(), &used, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let clip = json!({ "id": "c", "source": "used.mp4", "startMs": 0, "endMs": 900 });
+    crate::recording_editor::write_edits(&joined, &json!({ "version": 2, "clips": [clip] }))
+        .unwrap();
+    h.ok("recording_save_edits", json!({ "edits": { "version": 1 } }));
+    let rename = json!({ "id": id, "name": "New" });
+    assert_eq!(
+        h.err("library_rename", rename.clone()),
+        "Undo could bring it back into joined.mp4, which is open in the video editor. Close that window first."
+    );
+    assert!(used.is_file());
+
+    h.app
+        .state::<crate::recording_editor::RecordingEditorState>()
+        .remove(LABEL);
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+}
+
+#[test]
 fn a_recording_is_not_renamed_or_removed_while_it_is_exported() {
     use crate::recording_editor::RecordingEditorState;
     let h = Harness::new();

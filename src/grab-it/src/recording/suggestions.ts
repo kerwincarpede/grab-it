@@ -108,6 +108,7 @@ export function proposeCuts(clips: readonly Clip[], source: string, sound: Pause
   const proposals: CutProposal[] = [];
   for (const clip of clips) {
     if (isGap(clip) || clip.source !== source) continue;
+    let last: CutProposal | null = null;
     for (const span of candidates) {
       let startMs = Math.max(span.startMs + padMs, clip.startMs);
       let endMs = Math.min(span.endMs - padMs, clip.endMs);
@@ -117,7 +118,12 @@ export function proposeCuts(clips: readonly Clip[], source: string, sound: Pause
       startMs = Math.round(startMs);
       endMs = Math.round(endMs);
       if (endMs - startMs < minCutMs) continue;
-      proposals.push({ id: `${clip.id}:${startMs}`, clipId: clip.id, source, startMs, endMs, reason });
+      if (last && startMs - last.endMs < MIN_CLIP_MS) {
+        if (endMs - startMs <= last.endMs - last.startMs) continue;
+        proposals.pop();
+      }
+      last = { id: `${clip.id}:${startMs}`, clipId: clip.id, source, startMs, endMs, reason };
+      proposals.push(last);
     }
   }
   return proposals;

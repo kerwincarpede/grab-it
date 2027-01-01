@@ -34,6 +34,7 @@ import {
   unlinkClips,
   withTimeline,
   TRACKS_VERSION,
+  type PlacedClip,
   type Refusal,
   type Timeline,
   type Track,
@@ -196,6 +197,23 @@ describe("tracks", () => {
     expect(audio(shiftUnlinked(trimmed, -1500))).toMatchObject([{ startMs: 0, endMs: 4000, atMs: 0 }]);
     const linked = expectTimeline(linkClips(trimmed, new Set(["a", "a-sound"])));
     expect(audio(linked)[0]).not.toHaveProperty("hiddenMs");
+  });
+
+  it("keeps sound a trim hid at its own moment when the start of the sequence is cut", () => {
+    const hidden = { id: "h", source: "a.mp4", startMs: 0, endMs: 1500, atMs: -2000 };
+    const over = { id: "o", source: "a.mp4", startMs: 0, endMs: 4000, atMs: 1000 };
+    const lone = (clips: PlacedClip[]): Timeline => ({
+      main: [{ id: "a", source: "a.mp4", startMs: 2000, endMs: 12_000 }],
+      tracks: [{ id: MAIN_TRACK_ID, name: "Video 1", kind: "video", clips: [] }, { id: FIRST_AUDIO_ID, name: "Audio 1", kind: "audio", clips, hidden: [hidden] }],
+    });
+    const back = (timeline: Timeline) => audio(shiftUnlinked(timeline, -timeline.main[0].startMs)).find((clip) => clip.id === "h");
+    const cut = expectTimeline(cutSpan(lone([]), 0, 3000, makeId));
+    expect(back(cut)).toMatchObject({ startMs: 0, endMs: 1500, atMs: 0 });
+    const split = splitAt(lone([over]), 3000, "a", 500, makeId);
+    expect(back(expectTimeline(rippleDelete(split, "a", makeId)))).toMatchObject({ startMs: 0, endMs: 1500, atMs: 0 });
+    const middle = expectTimeline(cutSpan(lone([]), 4000, 6000, makeId));
+    expect(middle.tracks[1].hidden).toEqual([hidden]);
+    expect(back(expectTimeline(cutSpan(middle, 0, 4000, makeId)))).toMatchObject({ atMs: 0 });
   });
 
   it("puts a joined recording's sound on a new track when Audio 1 is locked", () => {
