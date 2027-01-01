@@ -1118,6 +1118,33 @@ describe("RecordingEditor", () => {
     await waitFor(() => expect(saved(backend)).toHaveLength(1));
   });
 
+  it("refuses an edit made while an export runs, and says why", async () => {
+    const edits = { version: CAPTIONS_VERSION, clips: JOINED.clips, zooms: [AREA_ZOOM], captions: { burnIn: true, cues: [{ id: "q", startMs: 2000, endMs: 4000, text: "Hello" }] } } as unknown as Value;
+    const backend = mockBackend(edits);
+    render(<RecordingEditor />);
+    await loadSequence();
+    await showVideo(OTHER);
+    placeAt(screen.getByTestId("zoom-track"), 100, 26);
+    placeAt(screen.getByTestId("caption-track"), 100, 26);
+    placeAt(screen.getByRole("listbox", { name: "Clips" }), 100, 26);
+    await press("Export");
+    await exportCall(backend);
+    const refusal = "Wait for the export to finish before editing.";
+    const zoomBefore = screen.getByTestId("zoom-segment").style.left;
+    drag(screen.getByTestId("zoom-segment"), 15, 25);
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+    expect(screen.getByTestId("zoom-segment").style.left).toBe(zoomBefore);
+    drag(screen.getByTestId("caption-cue"), 15, 25);
+    drag(clipOptions()[0], 10, 90);
+    fireEvent.keyDown(screen.getByTestId("caption-cue"), { key: "Delete" });
+    await press("Mute Audio 1");
+    expect(screen.getByRole("alert")).toHaveTextContent(refusal);
+    expect(saved(backend)).toEqual([]);
+    await act(async () => backend.exported?.resolve("/shots/recordings/out.mp4"));
+    await press("Mute Audio 1");
+    await waitFor(() => expect(saved(backend)).toHaveLength(1));
+  });
+
   it("says when an edit could not be saved, and saves the next", async () => {
     refused = { recording_save_edits: "No space left on device" };
     const backend = mockBackend();
