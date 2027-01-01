@@ -264,6 +264,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 - **A step whose edits cannot be read has no picture.** Showing the bare capture would reveal what its blurs hide. That step, one with a missing capture and one with a damaged capture are exported with their number and description, and the window names them.
 - `GUIDE_WRITE` covers every change to the file, because descriptions arrive while the user edits. A guide without steps is deleted.
 - The Guide window holds its close with `beforeClose`, as the [image editor](image-editor.md) does, until the description being typed is saved. `capabilities/guide.json` lets it destroy itself afterwards.
+- Another guide takes the same window by loading its page again, which skips `beforeClose`. `steps::show_guide` therefore asks the page to [save](#saving-before-grab-it-ends) first, while `OPEN_GUIDE` still names the old guide, because `guide_save` writes to whatever that names. If the old guide cannot be saved, it keeps the window and a message says so.
 - `guide_export.rs` writes the Word and PowerPoint files by hand, without a library. The page renders the images and sends them in.
 
 ## Pills and timed capture
