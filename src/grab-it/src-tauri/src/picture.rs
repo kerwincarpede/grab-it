@@ -1,16 +1,20 @@
 use std::{
-    io::{BufRead, Cursor, Seek},
+    fs::File,
+    io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
     path::Path,
 };
 
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, ImageResult, Limits, Rgb, RgbImage,
 };
+use moxcms::{ColorProfile, DataColorSpace, Layout, ToneReprCurve, TransformOptions};
 
 const MAX_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
+const SRGB_GAMMA: u32 = 45_455;
+const GAMMA_TOLERANCE: u32 = 1_000;
 
 pub fn open(path: &Path) -> ImageResult<DynamicImage> {
-    decode(ImageReader::open(path)?)
+    decode(ImageReader::open(path)?, gamma(path))
 }
 
 pub fn dimensions(path: &Path) -> ImageResult<(u32, u32)> {
@@ -18,14 +22,17 @@ pub fn dimensions(path: &Path) -> ImageResult<(u32, u32)> {
 }
 
 pub fn from_bytes(bytes: &[u8]) -> ImageResult<DynamicImage> {
-    decode(ImageReader::new(Cursor::new(bytes)).with_guessed_format()?)
+    decode(
+        ImageReader::new(Cursor::new(bytes)).with_guessed_format()?,
+        png_gamma(Cursor::new(bytes)),
+    )
 }
 
 pub fn from_png(bytes: &[u8]) -> ImageResult<DynamicImage> {
-    decode(ImageReader::with_format(
-        Cursor::new(bytes),
-        ImageFormat::Png,
-    ))
+    decode(
+        ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png),
+        png_gamma(Cursor::new(bytes)),
+    )
 }
 
 pub fn limits() -> Limits {
@@ -34,9 +41,97 @@ pub fn limits() -> Limits {
     limits
 }
 
-pub fn from_decoder(decoder: impl ImageDecoder) -> ImageResult<DynamicImage> {
+pub fn from_decoder(
+    mut decoder: impl ImageDecoder,
+    gamma: Option<f32>,
+) -> ImageResult<DynamicImage> {
     limits().reserve(decoder.total_bytes())?;
-    DynamicImage::from_decoder(decoder)
+    let profile = decoder
+        .icc_profile()
+        .ok()
+        .flatten()
+        .and_then(|icc| ColorProfile::new_from_slice(&icc).ok())
+        .or_else(|| gamma.map(profile_with_gamma));
+    let image = DynamicImage::from_decoder(decoder)?;
+    Ok(match profile {
+        Some(profile) => in_srgb(image, &profile),
+        None => image,
+    })
+}
+
+pub fn gamma(path: &Path) -> Option<f32> {
+    png_gamma(BufReader::new(File::open(path).ok()?))
+}
+
+fn png_gamma(mut png: impl Read + Seek) -> Option<f32> {
+    let mut start = [0; 8];
+    png.read_exact(&mut start).ok()?;
+    if start != *b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut stored = None;
+    loop {
+        let mut head = [0; 8];
+        png.read_exact(&mut head).ok()?;
+        let length = u32::from_be_bytes(head[..4].try_into().ok()?);
+        let mut left = i64::from(length) + 4;
+        match &head[4..] {
+            b"IDAT" | b"IEND" => break,
+            b"sRGB" | b"iCCP" | b"cICP" => return None,
+            b"gAMA" if length == 4 => {
+                let mut value = [0; 4];
+                png.read_exact(&mut value).ok()?;
+                stored = Some(u32::from_be_bytes(value));
+                left -= 4;
+            }
+            _ => {}
+        }
+        png.seek(SeekFrom::Current(left)).ok()?;
+    }
+    stored
+        .filter(|gamma| (10_000..=1_000_000).contains(gamma))
+        .filter(|gamma| gamma.abs_diff(SRGB_GAMMA) > GAMMA_TOLERANCE)
+        .map(|gamma| gamma as f32 / 100_000.0)
+}
+
+fn profile_with_gamma(gamma: f32) -> ColorProfile {
+    let curve = Some(ToneReprCurve::Parametric(vec![1.0 / gamma]));
+    let mut profile = ColorProfile::new_srgb();
+    profile.cicp = None;
+    profile.red_trc = curve.clone();
+    profile.green_trc = curve.clone();
+    profile.blue_trc = curve;
+    profile
+}
+
+fn in_srgb(image: DynamicImage, profile: &ColorProfile) -> DynamicImage {
+    let (layout, channels) = match profile.color_space {
+        DataColorSpace::Rgb => (Layout::Rgba, 4),
+        DataColorSpace::Gray if !image.color().has_color() => (Layout::GrayAlpha, 2),
+        _ => return image,
+    };
+    let Ok(transform) = profile.create_transform_8bit(
+        layout,
+        &ColorProfile::new_srgb(),
+        Layout::Rgba,
+        TransformOptions::default(),
+    ) else {
+        return image;
+    };
+    let pixels = match layout {
+        Layout::Rgba => image.to_rgba8().into_raw(),
+        _ => image.to_luma_alpha8().into_raw(),
+    };
+    let mut shown = image::RgbaImage::new(image.width(), image.height());
+    let row = image.width() as usize;
+    let moved = pixels
+        .chunks_exact(row * channels)
+        .zip(shown.chunks_exact_mut(row * 4))
+        .try_for_each(|(from, to)| transform.transform(from, to));
+    match moved {
+        Ok(()) => shown.into(),
+        Err(_) => image,
+    }
 }
 
 pub fn on_white(image: &DynamicImage) -> RgbImage {
@@ -54,9 +149,12 @@ pub fn on_white(image: &DynamicImage) -> RgbImage {
     })
 }
 
-fn decode<R: BufRead + Seek>(mut reader: ImageReader<R>) -> ImageResult<DynamicImage> {
+fn decode<R: BufRead + Seek>(
+    mut reader: ImageReader<R>,
+    gamma: Option<f32>,
+) -> ImageResult<DynamicImage> {
     reader.limits(limits());
-    reader.decode()
+    from_decoder(reader.into_decoder()?, gamma)
 }
 
 #[cfg(test)]
@@ -102,5 +200,76 @@ pub(crate) mod tests {
                 assert_eq!(matches!(err, ImageError::Limits(_)), refused, "{err}");
             }
         }
+    }
+
+    fn png_with(image: impl Into<DynamicImage>, icc: Option<Vec<u8>>) -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        if let Some(icc) = icc {
+            encoder.set_icc_profile(icc).unwrap();
+        }
+        image.into().write_with_encoder(encoder).unwrap();
+        png
+    }
+
+    fn with_gamma(png: &[u8], gamma: u32) -> Vec<u8> {
+        let mut chunk = b"gAMA".to_vec();
+        chunk.extend(gamma.to_be_bytes());
+        let sum = crc(&chunk);
+        let mut out = png[..33].to_vec();
+        out.extend(4u32.to_be_bytes());
+        out.extend(chunk);
+        out.extend(sum.to_be_bytes());
+        out.extend(&png[33..]);
+        out
+    }
+
+    fn assert_near(found: [u8; 4], expected: [u8; 4]) {
+        let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(near, "{found:?}, not {expected:?}");
+    }
+
+    #[test]
+    fn a_picture_with_a_colour_profile_is_read_in_the_colours_it_is_shown_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let orange = RgbaImage::from_pixel(3, 2, image::Rgba([230, 126, 34, 200]));
+        let p3 = ColorProfile::new_display_p3().encode().unwrap();
+        let png = png_with(orange.clone(), Some(p3));
+        let path = dir.path().join("p3.png");
+        std::fs::write(&path, &png).unwrap();
+        for read in [open(&path), from_bytes(&png), from_png(&png)] {
+            assert_near(
+                read.unwrap().into_rgba8().get_pixel(2, 1).0,
+                [246, 119, 0, 200],
+            );
+        }
+
+        let srgb = ColorProfile::new_srgb().encode().unwrap();
+        for icc in [None, Some(srgb), Some(b"not a profile".to_vec())] {
+            let same = from_png(&png_with(orange.clone(), icc)).unwrap();
+            assert_near(same.into_rgba8().get_pixel(0, 0).0, [230, 126, 34, 200]);
+        }
+    }
+
+    #[test]
+    fn a_grey_picture_keeps_its_profile_too() {
+        let grey = image::GrayImage::from_pixel(2, 2, image::Luma([128]));
+        let linear = ColorProfile::new_gray_with_gamma(1.0).encode().unwrap();
+        let read = from_png(&png_with(grey, Some(linear))).unwrap();
+        assert_near(read.into_rgba8().get_pixel(1, 1).0, [188, 188, 188, 255]);
+    }
+
+    #[test]
+    fn a_png_with_a_gamma_value_is_read_as_it_is_shown() {
+        let grey = RgbaImage::from_pixel(2, 2, image::Rgba([128, 0, 255, 255]));
+        let png = png_with(grey, None);
+        let read = |gamma| {
+            let image = from_png(&with_gamma(&png, gamma)).unwrap();
+            image.into_rgba8().get_pixel(0, 0).0
+        };
+        assert_near(read(100_000), [188, 0, 255, 255]);
+        assert_eq!(read(SRGB_GAMMA), [128, 0, 255, 255]);
+        assert_eq!(read(0), [128, 0, 255, 255]);
     }
 }

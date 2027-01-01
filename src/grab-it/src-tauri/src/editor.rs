@@ -717,7 +717,7 @@ fn picture_decoder(path: &Path) -> Result<(impl ImageDecoder, Orientation), Stri
 
 pub(crate) fn open_as_shown(path: &Path) -> Result<DynamicImage, String> {
     let (decoder, turn) = picture_decoder(path)?;
-    let mut image = crate::picture::from_decoder(decoder)
+    let mut image = crate::picture::from_decoder(decoder, crate::picture::gamma(path))
         .map_err(|err| format!("could not open {}: {err}", path.display()))?;
     image.apply_orientation(turn);
     Ok(image)
