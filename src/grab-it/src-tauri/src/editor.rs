@@ -438,8 +438,17 @@ pub fn write_annotations(picture: &Path, annotations: &Value) -> Result<(), Stri
 }
 
 pub fn clear_annotations(png: &Path) -> Result<(), String> {
+    let shared = annotations_path(png);
     if is_png(png) {
         keep_for_namesakes(png)?;
+    } else if is_for_any_format(&shared) {
+        if shares_its_name(png) {
+            return write_annotations(
+                png,
+                &serde_json::json!({ "version": ANNOTATIONS_VERSION, "shapes": [] }),
+            );
+        }
+        fs::remove_file(&shared).map_err(|err| format!("could not clear annotations: {err}"))?;
     }
     match fs::remove_file(own_annotations_path(png)) {
         Ok(()) => {
@@ -1396,6 +1405,31 @@ mod tests {
             write_annotations(edited, &blur(2)).unwrap();
             assert_eq!(read_annotations(edited), Ok(Some(blur(2))));
             assert_eq!(read_annotations(other), Ok(Some(blur(1))), "{first}");
+        }
+    }
+
+    #[test]
+    fn edits_an_older_version_saved_stay_away_once_cleared() {
+        let blur = json!({"version": 1, "shapes": [{"id": "a", "type": "blur", "x": 1}]});
+        for with_png in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let [png, jpg] = ["IMG_1.png", "IMG_1.jpg"].map(|name| dir.path().join(name));
+            fs::write(&jpg, b"jpg").unwrap();
+            if with_png {
+                fs::write(&png, b"png").unwrap();
+            }
+            fs::write(annotations_path(&jpg), blur.to_string()).unwrap();
+            clear_annotations(&jpg).unwrap();
+            let left = read_annotations(&jpg).unwrap();
+            assert!(
+                left.is_none_or(|left| left["shapes"] == json!([])),
+                "{with_png}"
+            );
+            if with_png {
+                assert_eq!(read_annotations(&png), Ok(Some(blur.clone())));
+            } else {
+                assert!(!annotations_path(&jpg).exists());
+            }
         }
     }
 

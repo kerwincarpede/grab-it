@@ -43,6 +43,13 @@ fn monitor_rect(monitor: &Monitor) -> Result<Rect, String> {
 }
 
 pub(crate) fn monitor_size(monitor: &Monitor) -> Option<(u32, u32)> {
+    #[cfg(target_os = "linux")]
+    let now = Monitor::all()
+        .ok()?
+        .into_iter()
+        .find(|now| now.id() == monitor.id())?;
+    #[cfg(target_os = "linux")]
+    let monitor = &now;
     let rect = monitor_rect(monitor).ok()?;
     Some((rect.width, rect.height))
 }
