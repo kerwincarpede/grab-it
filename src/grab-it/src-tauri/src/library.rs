@@ -247,6 +247,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         ); ",
         fts_split_row!("s.id")
     ),
+    "INSERT INTO shots_fts (shots_fts, rank) VALUES ('secure-delete', 1);",
 ];
 
 #[cfg(test)]
@@ -478,6 +479,7 @@ impl Library {
 
     fn init(conn: Connection) -> LibraryResult<Self> {
         conn.pragma_update(None, "foreign_keys", true)?;
+        conn.pragma_update(None, "secure_delete", true)?;
         Self::add_functions(&conn)?;
         let mut library = Self {
             conn,
@@ -592,20 +594,28 @@ impl Library {
                 report.added += 1;
             }
         }
+        let many_gone = scan.gone.len() > MANY_GONE && many_to_set_aside(&tx, &scan.gone)?;
+        if many_gone {
+            wipe_index_at_once(&tx, false)?;
+        }
+        let mut left_over = Vec::new();
         for (ids, gone) in [(&scan.gone, true), (&scan.unreachable, false)] {
             for id in ids {
-                let row: Option<(String, bool)> = tx
+                let row: Option<(String, bool, String)> = tx
                     .query_row(
-                        "SELECT path, missing FROM shots WHERE id = ?1",
+                        "SELECT path, missing, thumb_path FROM shots WHERE id = ?1",
                         [id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()?;
-                let Some((path, missing)) = row else {
+                let Some((path, missing, thumb)) = row else {
                     continue;
                 };
                 if Path::new(&path).is_file() {
                     continue;
+                }
+                if gone {
+                    left_over.push(PathBuf::from(thumb));
                 }
                 if gone && !missing && moved.contains(id) {
                     tx.execute("DELETE FROM shots WHERE id = ?1", [id])?;
@@ -617,6 +627,10 @@ impl Library {
                 }
                 report.removed += usize::from(!missing);
             }
+        }
+        if many_gone {
+            tx.execute_batch("INSERT INTO shots_fts (shots_fts) VALUES ('optimize')")?;
+            wipe_index_at_once(&tx, true)?;
         }
         report.added += bring_back(&tx, &scan.back, self.skips_found)?;
         for id in &scan.proven {
@@ -657,8 +671,9 @@ impl Library {
         }
         let shared = separate_shared_thumbnails(&tx)?;
         report.refreshed += shared.len();
+        let left_over = unused_thumbnails(&tx, left_over)?;
         tx.commit()?;
-        for thumb in shared {
+        for thumb in shared.into_iter().chain(left_over) {
             if let Err(err) = remove_if_present(&thumb) {
                 eprintln!("Grab-it: could not delete {}: {err}", thumb.display());
             }
@@ -1454,7 +1469,7 @@ pub(crate) fn prepare_capture_from_image(
 ) -> LibraryResult<PreparedShot> {
     let path = canonical(png);
     let thumb_path = thumb_path(&path);
-    if !is_edited(&path) && !thumb_path.is_file() {
+    if !is_edited(&path) {
         let saved = encode_thumbnail_rgba(image)
             .and_then(|png| write_thumb_atomic(&thumb_path, &png).map_err(LibraryError::from));
         log_unsaved(&thumb_path, saved);
@@ -1476,7 +1491,7 @@ pub(crate) fn prepare_capture_from_image(
 pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
     let path = canonical(png);
     let thumb_path = thumb_path(&path);
-    if !is_edited(&path) && !thumb_path.is_file() {
+    if !is_edited(&path) && !is_drawn_since(&path, &thumb_path) {
         let image = crate::picture::open(&path)?;
         log_unsaved(&thumb_path, make_thumbnail(&path, &image, &thumb_path));
     }
@@ -2012,15 +2027,41 @@ fn is_gone(path: &Path) -> bool {
         && fs::symlink_metadata(path).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
 }
 
+fn wipe_index_at_once(conn: &Connection, at_once: bool) -> LibraryResult<()> {
+    conn.execute(
+        "INSERT INTO shots_fts (shots_fts, rank) VALUES ('secure-delete', ?1)",
+        [at_once],
+    )?;
+    Ok(())
+}
+
+const TO_SET_ASIDE: &str = "(missing = 0 OR ocr_words IS NOT NULL OR ai_description IS NOT NULL
+    OR ai_category IS NOT NULL OR ai_model IS NOT NULL
+    OR (kind = 'image' AND (ocr_text IS NOT NULL OR ocr_state <> 0))
+    OR ai_state NOT IN (0, 3))";
+
+fn many_to_set_aside(conn: &Connection, ids: &[i64]) -> LibraryResult<bool> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT 1 FROM shots WHERE id = ?1 AND {TO_SET_ASIDE}"
+    ))?;
+    let mut count = 0;
+    for id in ids {
+        count += usize::from(stmt.exists([id])?);
+    }
+    Ok(count > MANY_GONE)
+}
+
 fn set_aside(conn: &Connection, id: i64) -> LibraryResult<()> {
     conn.execute("DELETE FROM shot_ai_tags WHERE shot_id = ?1", [id])?;
     conn.execute(
-        "UPDATE shots SET missing = 1, ocr_words = NULL,
+        &format!(
+            "UPDATE shots SET missing = 1, ocr_words = NULL,
                 ocr_text = CASE WHEN kind = 'image' THEN NULL ELSE ocr_text END,
                 ocr_state = CASE WHEN kind = 'image' THEN 0 ELSE ocr_state END,
                 ai_description = NULL, ai_category = NULL, ai_model = NULL,
                 ai_state = CASE WHEN ai_state = 3 THEN 3 ELSE 0 END
-         WHERE id = ?1",
+         WHERE id = ?1 AND {TO_SET_ASIDE}"
+        ),
         [id],
     )?;
     Ok(())
@@ -2067,6 +2108,8 @@ struct OtherSpelling {
     path: PathBuf,
 }
 
+const FILE_TIME_STEP_MS: i64 = 2_000;
+const MANY_GONE: usize = 100;
 const TELLING_DIGITS: usize = 12;
 
 fn last_digits(path: &str) -> u64 {
@@ -2311,6 +2354,21 @@ fn separate_shared_thumbnails(conn: &Connection) -> LibraryResult<Vec<PathBuf>> 
         .collect()
 }
 
+fn unused_thumbnails(conn: &Connection, thumbs: Vec<PathBuf>) -> LibraryResult<Vec<PathBuf>> {
+    if thumbs.is_empty() {
+        return Ok(thumbs);
+    }
+    let mut stmt = conn.prepare("SELECT thumb_path FROM shots WHERE missing = 0")?;
+    let used: HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|thumb| thumb.map(|thumb| folded_path(Path::new(&thumb))))
+        .collect::<Result<_, _>>()?;
+    Ok(thumbs
+        .into_iter()
+        .filter(|thumb| !used.contains(&folded_path(thumb)))
+        .collect())
+}
+
 fn thumbnail_bytes(shot: &Shot, ffmpeg: Option<&Path>) -> LibraryResult<Vec<u8>> {
     if shot.thumb_path.is_file() {
         return Ok(fs::read(&shot.thumb_path)?);
@@ -2368,6 +2426,12 @@ pub(crate) fn shot_from_row(row: &Row<'_>) -> rusqlite::Result<Shot> {
         keep: row.get::<_, i64>(15)? != 0,
         edited_at,
         thumb_stale,
+    })
+}
+
+fn is_drawn_since(capture: &Path, thumb: &Path) -> bool {
+    modified_at(thumb).is_some_and(|drawn| {
+        modified_at(capture).is_none_or(|taken| drawn + FILE_TIME_STEP_MS >= taken)
     })
 }
 
@@ -3547,6 +3611,42 @@ pub fn rescan_now(app: &AppHandle, save_folder: &Path) {
     }
 }
 
+fn recordings(known: &[KnownShot]) -> Vec<PathBuf> {
+    known
+        .iter()
+        .filter(|shot| shot.kind == ShotKind::Video)
+        .map(|shot| shot.path.clone())
+        .collect()
+}
+
+pub fn sweep_media_caches(app: &AppHandle) {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    static SWEEPING: Mutex<()> = Mutex::new(());
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _turn = SWEEPING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        WAITING.store(false, Ordering::SeqCst);
+        let (Some(state), Ok(cache)) =
+            (app.try_state::<LibraryState>(), app.path().app_cache_dir())
+        else {
+            return;
+        };
+        if state.is_temporary() {
+            return;
+        }
+        let known = state.lock().known();
+        match known {
+            Ok(known) => crate::waveform::sweep(&cache, &recordings(&known)),
+            Err(err) => eprintln!("Grab-it: could not list the recordings: {err}"),
+        }
+    });
+}
+
 fn finish_record_capture(app: &AppHandle, png: &Path, result: LibraryResult<Shot>) {
     match result {
         Ok(_) => {
@@ -3710,7 +3810,10 @@ pub fn library_delete(
     refuse_while_exporting(&app, &path)?;
     close_editor(&app, &path);
     app.state::<TranscribeState>().cancel_for(&path);
-    state.lock().delete(id).map_err(to_message)?;
+    let shot = state.lock().delete(id).map_err(to_message)?;
+    if shot.kind == ShotKind::Video {
+        sweep_media_caches(&app);
+    }
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(())
 }
@@ -3748,9 +3851,12 @@ pub(crate) fn move_to_trash(app: &AppHandle, path: &Path) -> Result<(), String> 
     let known = state.lock().id_for_path(path).map_err(to_message)?;
     match known {
         Some(id) => {
-            state
+            let shot = state
                 .trash(id, &crate::storage::remove_files)
                 .map_err(to_message)?;
+            if shot.kind == ShotKind::Video {
+                sweep_media_caches(app);
+            }
             let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
             Ok(())
         }
@@ -3770,9 +3876,12 @@ pub fn library_trash(
     refuse_while_exporting(&app, &path)?;
     close_editor(&app, &path);
     app.state::<TranscribeState>().cancel_for(&path);
-    state
+    let shot = state
         .trash(id, &crate::storage::remove_files)
         .map_err(|err| format!("could not move it to the Trash: {err}"))?;
+    if shot.kind == ShotKind::Video {
+        sweep_media_caches(&app);
+    }
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(())
 }
@@ -5050,8 +5159,8 @@ mod tests {
             let (_, gif, mp4) = recordings_named_demo(dir.path());
             let video = mp4.path.with_extension(ending);
             fs::rename(&mp4.path, &video).unwrap();
-            assert_eq!(own_files(&gif), [gif.thumb_path.clone()]);
-            assert_eq!(loose_files(&gif.path), [gif.path.clone()]);
+            assert_eq!(own_files(&gif), std::slice::from_ref(&gif.thumb_path));
+            assert_eq!(loose_files(&gif.path), std::slice::from_ref(&gif.path));
             let mut taken = gif.clone();
             taken.path = gif.path.with_file_name("other.gif");
             assert!(sibling_recording(&gif, None).is_some());
@@ -5105,6 +5214,106 @@ mod tests {
         assert_eq!((shot.width, shot.height), (600, 300));
         let thumb = image::load_from_memory(&library.thumbnail(shot.id).unwrap()).unwrap();
         assert_eq!((thumb.width(), thumb.height()), (400, 200));
+    }
+
+    #[test]
+    fn a_capture_deleted_elsewhere_leaves_no_thumbnail_for_a_new_file_of_its_name() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let plain = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let starred = library.add_capture(&shoot(dir.path(), 2, (8, 8))).unwrap();
+        let stays = library.add_capture(&shoot(dir.path(), 3, (8, 8))).unwrap();
+        star(&mut library, &starred.path);
+        for shot in [&plain, &starred] {
+            fs::remove_file(&shot.path).unwrap();
+        }
+        library.rescan(dir.path()).unwrap();
+        assert!(!plain.thumb_path.exists() && !starred.thumb_path.exists());
+        assert!(stays.thumb_path.is_file());
+
+        fs::write(&plain.thumb_path, png_bytes((5, 5))).unwrap();
+        touch(&plain.thumb_path, 1_000);
+        fs::write(&plain.path, png_bytes((30, 10))).unwrap();
+        library.rescan(dir.path()).unwrap();
+        let thumb = image::open(&plain.thumb_path).unwrap();
+        assert_eq!(thumb.width(), 30, "left by an earlier version");
+    }
+
+    #[test]
+    fn a_folder_of_captures_deleted_elsewhere_leaves_none_of_their_text() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join(LIBRARY_FILE);
+        let mut library = Library::open(&db).unwrap();
+        let stays = library.add_capture(&shoot(dir.path(), 59, (8, 8))).unwrap();
+        library.set_ocr_text(stays.id, "Trombone").unwrap();
+        let mut gone = Vec::new();
+        for n in 0..=MANY_GONE {
+            let png = dir.path().join(format!("gone-{n}.png"));
+            fs::write(&png, png_bytes((8, 8))).unwrap();
+            let shot = library.add_capture(&png).unwrap();
+            library
+                .set_ocr_text(shot.id, &format!("Xylophone{n}quartz"))
+                .unwrap();
+            fs::remove_file(&png).unwrap();
+            gone.push(shot.id);
+        }
+        let report = library.rescan(dir.path()).unwrap();
+        assert_eq!(report.removed, gone.len());
+        let bytes = fs::read(&db).unwrap().to_ascii_lowercase();
+        let holds = |word: &[u8]| bytes.windows(word.len()).any(|found| found == word);
+        assert!(holds(b"trombone") && !holds(b"xylophone") && !holds(b"quartz"));
+        let wipes: i64 = library
+            .conn
+            .query_row(
+                "SELECT v FROM shots_fts_config WHERE k = 'secure-delete'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(wipes, 1);
+    }
+
+    #[test]
+    fn what_was_read_from_a_deleted_capture_is_not_left_in_the_database() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join(LIBRARY_FILE);
+        let mut library = Library::open(&db).unwrap();
+        let holds = |word: &str| {
+            let word = word.as_bytes();
+            fs::read(&db)
+                .unwrap()
+                .windows(word.len())
+                .any(|bytes| bytes.eq_ignore_ascii_case(word))
+        };
+        let mut shots = Vec::new();
+        for second in 1..=3 {
+            let shot = library
+                .add_capture(&shoot(dir.path(), second, (8, 8)))
+                .unwrap();
+            let text = "an ordinary line about the weather\n".repeat(200);
+            library
+                .set_ocr_text(shot.id, &format!("{text}Xylophone{second}quartz {text}"))
+                .unwrap();
+            library
+                .set_notes(shot.id, &format!("Zeppelin{second}vortex"))
+                .unwrap();
+            shots.push(shot);
+        }
+        for word in ["Xylophone2quartz", "Zeppelin2vortex"] {
+            assert!(holds(word));
+        }
+        library.delete(shots[1].id).unwrap();
+        for word in [
+            "Xylophone2quartz",
+            "lophone2qu",
+            "Zeppelin2vortex",
+            "eppelin2vor",
+        ] {
+            assert!(!holds(word), "{word}");
+        }
+        library.trashed(shots[2].id).unwrap();
+        assert!(!holds("lophone3qu"));
+        assert!(holds("Xylophone1quartz"));
     }
 
     #[test]

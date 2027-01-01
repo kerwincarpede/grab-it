@@ -436,6 +436,7 @@ pub fn start(app: &AppHandle, save_folder: PathBuf) {
         .spawn(move || {
             crate::library::clean_up_unfinished(&app, &save_folder);
             crate::library::rescan_now(&app, &save_folder);
+            crate::library::sweep_media_caches(&app);
             let mut last = now_ms();
             clean_up_automatically(&app);
             loop {
@@ -512,6 +513,7 @@ fn clean_up(
         Ok(cleaned) => {
             let _ = app.emit(CLEANUP_DONE_EVENT, cleaned);
             if cleaned.count > 0 {
+                crate::library::sweep_media_caches(app);
                 let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
             }
         }
