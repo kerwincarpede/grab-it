@@ -104,6 +104,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Copy and Pin go through `finished.ts`, which renders saved edits, so that a blurred detail never leaks from the Library. Only actions that name the original or the file hand out the unedited image. An unreadable sidecar is an error, never a reason to use the original.
 - Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
 - A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
+- `.tile-main` sets `align-items: stretch`. WebKit as of Safari 18.2 starts a flex button's children at their own width, which is nothing for a picture frame.
 - A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer.
 - `NoteDrafts` keeps each note from the first key until it is saved, outside the details, so that it outlives them. It is saved when the field loses the focus, when the details close or show another capture, and before the window closes (`beforeClose`).
 - Tag saves are queued one at a time and build on the latest saved tags, so that quick edits do not overwrite each other. Bulk actions run item by item, carry on past failures and report them as one error.
