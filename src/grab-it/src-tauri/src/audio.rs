@@ -1142,6 +1142,7 @@ mod platform {
         input: &Input,
     ) -> Result<(cpal::Stream, SharedSink), String> {
         let what = input.what();
+        let microphone = matches!(input, Input::Microphone(_));
         let format = supported.sample_format();
         if !matches!(
             format,
@@ -1180,10 +1181,7 @@ mod platform {
                 },
                 move |err| {
                     eprintln!("Grab-it: {what} failed: {err}");
-                    if !matches!(
-                        err.kind(),
-                        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
-                    ) {
+                    if !goes_on(&err, microphone) {
                         lock(&failing)
                             .lost
                             .get_or_insert_with(|| "it was disconnected".to_owned());
@@ -1196,6 +1194,14 @@ mod platform {
             .play()
             .map_err(|err| format!("could not start {what}: {err}"))?;
         Ok((stream, sink))
+    }
+
+    pub fn goes_on(err: &cpal::Error, microphone: bool) -> bool {
+        match err.kind() {
+            ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged => true,
+            ErrorKind::StreamInvalidated => microphone && err.message().is_none(),
+            _ => false,
+        }
     }
 
     fn to_i16(data: &Data) -> Vec<i16> {
@@ -1653,6 +1659,20 @@ mod tests {
         }
         assert_eq!(platform::label(&Gone), None);
         assert_eq!(platform::label(&"Mic"), Some("Mic".into()));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_microphone_goes_on_when_another_becomes_the_default() {
+        use cpal::{Error, ErrorKind};
+        let new_default = Error::new(ErrorKind::StreamInvalidated);
+        assert!(platform::goes_on(&new_default, true));
+        assert!(!platform::goes_on(&new_default, false));
+        let reset = Error::with_message(ErrorKind::StreamInvalidated, "resources invalidated");
+        assert!(!platform::goes_on(&reset, true));
+        let unplugged = Error::new(ErrorKind::DeviceNotAvailable);
+        assert!(!platform::goes_on(&unplugged, true));
+        assert!(platform::goes_on(&Error::new(ErrorKind::Xrun), true));
     }
 
     #[test]

@@ -223,7 +223,7 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 
 When the recording stops, `ffmpeg::add_audio` muxes the sound into the MP4 as one AAC track and copies the video as it is. Two sources are brought to 48 kHz stereo and mixed with `normalize=0`, so each keeps its level. The result is padded or cut to the video's length, and written to `<name>.muxing.mp4`, which replaces the MP4 only once it is finished.
 
-A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
+A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). On Windows a new default device is not such a failure: Windows moves the stream to it, but cpal reports a bare `StreamInvalidated` (`goes_on`). One that carries a message did end the stream. Whether a loopback stream is moved as well is not documented, so system sound still counts as cut short. The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
 
 Sound never fails a recording. A source that is refused, cannot start or sends nothing is left out, a failed mux leaves the video silent, and the card says which sound is missing and why (`final_note`).
 
