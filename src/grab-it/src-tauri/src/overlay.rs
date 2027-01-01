@@ -338,10 +338,10 @@ pub fn is_open(app: &AppHandle) -> bool {
 
 pub fn lists_windows() -> bool {
     #[cfg(target_os = "linux")]
-    if crate::portal::is_wayland() {
-        return false;
-    }
-    true
+    let hidden = crate::portal::is_wayland();
+    #[cfg(not(target_os = "linux"))]
+    let hidden = false;
+    !hidden
 }
 
 pub fn begin(app: &AppHandle, chooser: bool) -> Option<u64> {
