@@ -707,8 +707,8 @@ fn picture_decoder(path: &Path) -> Result<(impl ImageDecoder, Orientation), Stri
         .map_err(|err| fail(&err))?;
     let turns = reader.format().is_some_and(page_turns);
     let mut decoder = reader.into_decoder().map_err(|err| fail(&err))?;
-    let turn = Some(Orientation::NoTransforms)
-        .filter(|_| !turns)
+    let turn = (!turns)
+        .then_some(Orientation::NoTransforms)
         .or_else(|| decoder.orientation().ok())
         .unwrap_or(Orientation::NoTransforms);
     Ok((decoder, turn))
