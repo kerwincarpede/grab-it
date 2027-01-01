@@ -24,6 +24,10 @@ On a small shape the handles stand clear of it, so there is always room to drag 
 
 What reaches past the edge of the screenshot is left out when you copy or export. While you work, that part shows faded, so you can see it and drag it back. To keep it in the picture instead, turn on [Fit canvas](/grab-it/image-editor/rotate-flip-resize/#fit-canvas). When something you draw or move first lands past the edge, the status bar says so and has a **Fit canvas** button.
 
+## Without a mouse
+
+Press `V`, then `Enter` to select the next shape, or `Shift + Enter` for the one before. `Alt/⌥` and the arrow keys resize it. See [Draw without a mouse](/grab-it/image-editor/mark-it-up/#draw-without-a-mouse).
+
 ## Select several
 
 - **`Shift`-click** a shape to add it to the selection, or to take it out.

@@ -31,6 +31,7 @@ Paths are under `src/grab-it/`.
 | `src/editor/render.ts`, `renderCapture.tsx` | Rendering a saved capture with its edits, without an editor window |
 | `src/editor/redact.ts` | Finding private details and words in OCR boxes |
 | `src/editor/cover.ts` | How strong a blur must be to hide the text under it |
+| `src/editor/keyDraw.ts` | Where a shape or crop made with the keyboard goes, and how the keys resize it |
 | `src/editor/preferences.ts`, `useEditorPreferences.ts` | The remembered tool, styles, widths, presets and favourite colours |
 | `src/editor/aiAnnotate.ts`, `AiAnnotatePanel.tsx` | Previewing and applying AI suggestions |
 | `src/editor/arrowStyles.ts`, `stamps.ts`, `callout.ts`, `magnify.ts`, `pointer.ts` | Geometry of the more complex shapes and of the captured pointer |
@@ -181,6 +182,9 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - A tool key held past `HOLD_MS`, or held while something is drawn, restores the previous tool on release. Losing window focus ends the hold, because the key-up never arrives.
 - Control-click on macOS also reports a context menu, so the tool wheel ignores one with `ctrlKey`.
 - `Alt+Left`, `Alt+Right` and `Ctrl+D` call `preventDefault` even when they have nothing to do, since the webview would otherwise navigate or bookmark. The exception is `⌥` with an arrow while typing on macOS, which moves the cursor by a word.
+- Drawing, picking and cropping with the keyboard works only while the canvas has the focus and `canvasKeys` allows it. `Tab` turns it on. A tool's key moves the focus to the canvas and makes it ready, and the first `Enter` turns it on. A press of the mouse turns it off, so someone who uses the mouse keeps the arrows, and `⌥`/`Alt` with the arrows, for stepping through captures.
+- `Alt` with the arrows resizes as part of a run of nudges, so it is one undo step and a blur is measured again when the run ends.
+- The focus ring of the canvas is an `::after`, because Konva's canvases cover an outline.
 - File drops report physical pixels, which are divided by `devicePixelRatio`.
 
 ### Snapping, highlighting and cutting out

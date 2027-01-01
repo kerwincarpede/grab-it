@@ -1884,6 +1884,126 @@ describe("EditorWindow", () => {
     expect(shapeNode("b1").querySelector('[data-name="spotlight-dim"]')).not.toBeInTheDocument();
   });
 
+  describe("with the keyboard alone", () => {
+    const empty: Annotations = { version: 1, shapes: [], crop: null };
+    const canvas = () => screen.getByRole("application", { name: "Canvas" });
+    const key = (name: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key: name, ...init });
+    const tabTo = (element: HTMLElement) => {
+      key("Tab");
+      act(() => element.focus());
+    };
+    const shapesOf = (saved: Annotations[]) => last(saved)?.shapes ?? [];
+
+    it("draws a shape in the middle, moves and resizes it, and undoes each run", async () => {
+      const saved = mockEditor(empty);
+      await ready();
+      key("r");
+      expect(canvas()).toHaveFocus();
+      key("Enter");
+      expect(screen.getByText(/^Arrow keys move it/)).toBeInTheDocument();
+      await waitFor(() => expect(shapesOf(saved)).toEqual([expect.objectContaining({ type: "rect", x: 134, y: 100, width: 133, height: 100 })]));
+      key("ArrowRight");
+      key("ArrowDown", { shiftKey: true });
+      await pass(1100);
+      key("ArrowRight", { altKey: true, shiftKey: true });
+      key("ArrowUp", { altKey: true });
+      await pass(1500);
+      expect(shapesOf(saved)[0]).toMatchObject({ x: 135, y: 110, width: 143, height: 99 });
+      key("z", { ctrlKey: true });
+      await pass(500);
+      expect(shapesOf(saved)[0]).toMatchObject({ x: 135, y: 110, width: 133, height: 100 });
+      key("z", { ctrlKey: true });
+      await pass(500);
+      expect(shapesOf(saved)[0]).toMatchObject({ x: 134, y: 100 });
+    });
+
+    it("draws a blur as strong as the text under it needs, also once resized over larger text", async () => {
+      textHeights.at = ({ x }) => (x >= 100 ? 60 : 0);
+      const saved = mockEditor(empty);
+      await ready();
+      key("b");
+      key("Enter");
+      await waitFor(() => expect(shapesOf(saved)[0]).toMatchObject({ type: "blur", pixelSize: 33 }));
+      textHeights.at = (rect) => ((rect as { width?: number }).width ?? 0) > 133 ? 120 : 60;
+      key("ArrowRight", { altKey: true });
+      await pass(1100);
+      await waitFor(() => expect(shapesOf(saved)[0]).toMatchObject({ width: 134, pixelSize: 66 }));
+    });
+
+    it.each([
+      ["a", "arrow"],
+      ["h", "highlighter"],
+      ["z", "magnify"],
+      ["n", "step"],
+      ["g", "stamp"],
+    ])("draws with %s: %s", async (tool, type) => {
+      const saved = mockEditor(empty);
+      await ready();
+      key(tool);
+      key("Enter");
+      await waitFor(() => expect(shapesOf(saved).map((shape) => shape.type)).toEqual([type]));
+    });
+
+    it("types a text, then goes back to the canvas to move it", async () => {
+      const saved = mockEditor(empty);
+      await ready();
+      key("t");
+      key("Enter");
+      const box = screen.getByRole("textbox", { name: "Text" });
+      fireEvent.change(box, { target: { value: "Here" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(canvas()).toHaveFocus();
+      key("ArrowLeft");
+      await waitFor(() => expect(shapesOf(saved)).toEqual([expect.objectContaining({ type: "text", text: "Here", x: 199, y: 150 })]));
+      key("p");
+      key("Enter");
+      expect(screen.getByText("Freehand needs a mouse")).toBeInTheDocument();
+    });
+
+    it("picks one shape after another", async () => {
+      const saved = mockEditor();
+      await ready();
+      key("v");
+      key("Enter");
+      expect(screen.getByText("Arrow, 1 of 4")).toBeInTheDocument();
+      key("Enter", { shiftKey: true });
+      expect(screen.getByText("Step, 4 of 4")).toBeInTheDocument();
+      key("Delete");
+      await waitFor(() => expect(shapesOf(saved).map((shape) => shape.id)).toEqual(["a1", "t1", "s1"]));
+    });
+
+    it("crops, moves and resizes the crop, and keeps its ratio", async () => {
+      const saved = mockEditor(empty);
+      await ready();
+      key("c");
+      key("Enter");
+      await waitFor(() => expect(last(saved)?.crop).toEqual({ x: 40, y: 30, width: 320, height: 240 }));
+      key("ArrowLeft", { shiftKey: true });
+      key("ArrowDown", { altKey: true, shiftKey: true });
+      await pass(1500);
+      expect(last(saved)?.crop).toEqual({ x: 30, y: 30, width: 320, height: 250 });
+      fireEvent.click(barButton("1:1"));
+      tabTo(canvas());
+      key("ArrowRight", { altKey: true });
+      await pass(1500);
+      expect(last(saved)?.crop).toMatchObject({ width: 251, height: 251 });
+    });
+
+    it("leaves Enter and the arrows as they were for someone who uses the mouse", async () => {
+      const mock = steps();
+      const saved = mockEditor({ ...empty, crop: { x: 10, y: 10, width: 100, height: 100 } }, [], { steps: mock });
+      await ready();
+      key("c");
+      fireEvent.pointerDown(canvas());
+      act(() => canvas().focus());
+      key("Enter");
+      key("ArrowRight");
+      await pass(1500);
+      expect(saved).toEqual([]);
+      expect(mock.stepped).toHaveLength(1);
+    });
+  });
+
   describe("a blur nudged onto larger text", () => {
     const blur = (id: string, x: number): Shape => ({ id, type: "blur", x, y: 20, width: 20, height: 20, pixelSize: 12 });
     const strengths = (doc: Annotations | undefined) => doc?.shapes.map((shape) => shape.type === "blur" && shape.pixelSize);

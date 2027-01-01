@@ -116,6 +116,19 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | `⌘ V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel |
 
+**Without a mouse**
+
+Press a tool's key, or `Tab` until a line shows around the canvas. These keys work there; a click with the mouse ends it.
+
+| Key | What it does |
+| --- | --- |
+| `Enter` with a drawing tool | Draw its shape in the middle of what you see, selected |
+| `Enter` with Text or Callout | Open the text box |
+| `Enter` with Crop | Start a crop |
+| `Enter` and `Shift Enter` with Select | Select the next shape, or the one before |
+| Arrow keys | Move the selected shape, or the crop with Crop picked, 1 pixel; with `Shift`, 10 pixels |
+| `⌥` (`Alt`) and arrow keys | Resize it, 1 pixel; with `Shift`, 10 pixels |
+
 **The whole capture**
 
 | Key | What it does |
