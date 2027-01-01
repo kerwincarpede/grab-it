@@ -2314,6 +2314,7 @@ describe("LibraryWindow search", () => {
   });
 
   it("filters by app, tag and date", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 10, 14, 12).getTime());
     const backend = mockBackend([
       shot(1, { tags: ["receipts"], capturedAt: new Date(2026, 2, 1, 12).getTime() }),
       shot(2, { app: "code", tags: ["Work"], capturedAt: new Date(2026, 2, 5, 12).getTime() }),
