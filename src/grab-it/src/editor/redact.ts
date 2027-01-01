@@ -178,7 +178,7 @@ function spans(text: string, pattern: RegExp, kind: DetailKind, keep: (match: st
 const MISREAD: Record<string, string> = { o: "[o0]", g: "[gq]", z: "[z27]", ".": "[.,:] ?" };
 
 const foldMisread = (text: string) =>
-  text.toLowerCase().replace(/[.,:] ?/g, ".").replace(/0/g, "o").replace(/q/g, "g").replace(/[27]/g, "z");
+  text.replace(/[A-Z]/g, (letter) => letter.toLowerCase()).replace(/[.,:] ?/g, ".").replace(/0/g, "o").replace(/q/g, "g").replace(/[27]/g, "z");
 
 function domainsIn(text: string, domains: Map<string, string[]>, longest: number): string[] {
   const found = new Set<string>();
@@ -196,9 +196,11 @@ function domainsIn(text: string, domains: Map<string, string[]>, longest: number
 
 function lostAtSpans(text: string, emails: Span[]): Span[] {
   const domains = new Map<string, string[]>();
+  const order = new Map<string, number>();
   for (const { start, end } of emails) {
     const domain = /[@?¿©®€¢]([^@?¿©®€¢]+)$/.exec(text.slice(start, end))?.[1].replace(/ /g, "").toLowerCase() ?? "";
     if (!/^[a-z0-9-]{2,}\.[a-z0-9.-]{2,}$/.test(domain)) continue;
+    if (!order.has(domain)) order.set(domain, order.size);
     const folded = foldMisread(domain);
     const same = domains.get(folded);
     if (!same) domains.set(folded, [domain]);
@@ -209,7 +211,8 @@ function lostAtSpans(text: string, emails: Span[]): Span[] {
   let offset = 0;
   for (const line of without(text, emails).split("\n")) {
     let left = line;
-    for (const domain of domainsIn(line, domains, longest)) {
+    const inPageOrder = domainsIn(line, domains, longest).sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+    for (const domain of inPageOrder) {
       const misread = [...domain].map((letter) => MISREAD[letter] ?? letter).join("");
       const pattern = new RegExp(String.raw`${WORD_START}(?:[A-Z]\w*\. )?[A-Z][\w.%+-]+(?<![.-])${misread}(?![\w@-])`, "gi");
       const lost = spans(left, pattern, "email", () => true);

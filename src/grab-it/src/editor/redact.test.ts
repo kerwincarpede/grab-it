@@ -236,6 +236,11 @@ describe("emails whose text was misread", () => {
     expect(emails("bill.leeexample.com")).toEqual([]);
   });
 
+  it("covers the whole of an address that lost its @ when one domain begins another", () => {
+    const found = emails("Sydney kim@acme.com.au", "Head office ann@acme.com", "salesacme.com.au", "bobacme.com\u0130").map(([, text]) => text);
+    expect(found).toEqual(["kim@acme.com.au", "ann@acme.com", "salesacme.com.au", "bobacme.com"]);
+  });
+
   it.each([
     "Read TheGuardian.com and www.example.com",
     "Open https://example.com/search?example.com now",
