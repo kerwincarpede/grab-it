@@ -583,32 +583,35 @@ pub enum Push {
     Capped,
 }
 
-fn strip_colours(image: &RgbaImage, axis: Axis) -> Vec<Rgba<u8>> {
+type Counts = HashMap<[u8; 4], u32>;
+
+fn strip_counts(image: &RgbaImage, axis: Axis, s: u32) -> Counts {
     let n = length(image, axis);
-    let cross = length(image, other(axis));
-    let strips = strip_count(image, axis);
-    (0..strips)
-        .map(|s| {
-            let (c0, c1) = strip_span(cross, strips, s);
-            let mut counts: HashMap<[u8; 4], u32> = HashMap::new();
-            for p in (0..n).step_by((n / 256).max(1) as usize) {
-                for c in c0..c1 {
-                    let (x, y) = if axis == Axis::Vertical {
-                        (c, p)
-                    } else {
-                        (p, c)
-                    };
-                    *counts.entry(image.get_pixel(x, y).0).or_default() += 1;
-                }
-            }
-            Rgba(
-                counts
-                    .into_iter()
-                    .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-                    .map_or([0, 0, 0, 255], |(c, _)| c),
-            )
-        })
-        .collect()
+    let (c0, c1) = strip_span(length(image, other(axis)), strip_count(image, axis), s);
+    let mut counts = Counts::new();
+    for p in (0..n).step_by((n / 256).max(1) as usize) {
+        for c in c0..c1 {
+            *counts.entry(pixel(image, axis, p, c).0).or_default() += 1;
+        }
+    }
+    counts
+}
+
+fn commonest(counts: impl IntoIterator<Item = ([u8; 4], u32)>) -> Option<Rgba<u8>> {
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(colour, _)| Rgba(colour))
+}
+
+fn strip_colour(first: &RgbaImage, next: &RgbaImage, axis: Axis, s: u32) -> Rgba<u8> {
+    let (before, after) = (strip_counts(first, axis, s), strip_counts(next, axis, s));
+    let in_both = before
+        .iter()
+        .filter_map(|(colour, &count)| Some((*colour, count.min(*after.get(colour)?))));
+    commonest(in_both)
+        .or_else(|| commonest(before.iter().map(|(colour, &count)| (*colour, count))))
+        .unwrap_or(Rgba([0, 0, 0, 255]))
 }
 
 fn unmatched_rows(
@@ -816,9 +819,18 @@ struct Sides {
     page: Rows,
     unsure: Option<(Rows, i64)>,
     start: Vec<Vec<u64>>,
+    first: RgbaImage,
 }
 
 impl Sides {
+    fn choose_colours(&mut self, axis: Axis, next: &RgbaImage, m: &Match) {
+        for (s, colour) in self.colours.iter_mut().enumerate() {
+            if m.fixed.get(s) == Some(&true) && !self.fixed_seen[s] {
+                *colour = strip_colour(&self.first, next, axis, s as u32);
+            }
+        }
+    }
+
     fn is_fixed(&self, s: usize) -> bool {
         self.fixed_seen[s] && !self.followed[s]
     }
@@ -988,10 +1000,9 @@ impl Stitcher {
             self.reverse = Some(m.offset < 0);
             self.first_span = (0, i64::from(length(&self.last, axis)));
             let first = self.first.take().unwrap_or_else(|| self.last.clone());
-            let colours = strip_colours(&first, axis);
-            let n = colours.len();
+            let n = strip_count(&first, axis) as usize;
             self.sides = Some(Sides {
-                colours,
+                colours: vec![Rgba([0, 0, 0, 255]); n],
                 fixed_seen: vec![false; n],
                 followed: vec![false; n],
                 filled: vec![false; n],
@@ -1000,6 +1011,7 @@ impl Stitcher {
                 page: (i64::MIN, i64::MAX),
                 unsure: None,
                 start: signatures(&first, axis),
+                first,
             });
         }
         self.join(axis, next, next_sig, &m)
@@ -1010,6 +1022,9 @@ impl Stitcher {
             self.bar = scrollbar(&self.last, &next, m);
         }
         self.settle_sides(axis, &next_sig, m);
+        if let Some(sides) = &mut self.sides {
+            sides.choose_colours(axis, &next, m);
+        }
         let grew = self.compose(axis, &next, &next_sig, m);
         self.offset = m.offset;
         let (head, tail) = self.margins.unwrap_or((m.head, m.tail));
@@ -1637,6 +1652,40 @@ pub(crate) mod tests {
                     assert_eq!(s.push_with_hint(view, Some(i64::from(step))), Push::Grew);
                 }
                 assert_footer(&s.image, step);
+            }
+        }
+    }
+    const BANNER: Rgba<u8> = Rgba([20, 60, 120, 255]);
+    fn under_header(offset: u32, side: u32) -> RgbaImage {
+        RgbaImage::from_fn(240, 200, |x, y| {
+            let v = y + offset;
+            if v < 130 && (x < 80 || v % 9 > 3) {
+                BANNER
+            } else if x >= 80 {
+                page(v, x)
+            } else {
+                let at = y - 130u32.saturating_sub(offset);
+                if at < side { sidebar(x, at) } else { SIDE }
+            }
+        })
+    }
+    #[test]
+    fn a_sidebars_column_is_not_filled_with_the_colour_of_a_header_scrolled_away() {
+        for side in [80, 200] {
+            for step in [60, 100, 130, 140] {
+                let mut s = Stitcher::new(under_header(0, side));
+                for at in 1..=5 {
+                    assert!(s.push(under_header(at * step, side)), "{side} {step} {at}");
+                }
+                for y in 130..s.image.height() {
+                    for x in 0..80 {
+                        assert_ne!(
+                            *s.image.get_pixel(x, y),
+                            BANNER,
+                            "{side} {step}, row {y}, x {x}"
+                        );
+                    }
+                }
             }
         }
     }
