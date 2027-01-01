@@ -2319,6 +2319,17 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(lastSaved(backend)).toEqual(JOINED));
     });
 
+    it("duplicates a clip whose sound was unlinked without bringing the sound back", async () => {
+      const sound = [{ id: "s", source: OWN, startMs: 1000, endMs: 5000, atMs: 0 }];
+      const backend = mockBackend(withTracks(JOINED.clips, sound), null, ["mixed"]);
+      render(<RecordingEditor />);
+      await loadSequence();
+      tap(clipOptions()[0], 0);
+      await press("Duplicate");
+      await waitFor(() => expect(savedTracks(backend)[0].clips).toHaveLength(3));
+      expect(savedTracks(backend)[1].clips).toEqual(sound);
+    });
+
     it("leaves a gap with Shift+Delete and the button, and Delete closes it", async () => {
       const zoom = { id: "z2", source: OTHER, startMs: 1000, endMs: 3000, scale: 2, focus: { kind: "area", x: 0.5, y: 0.5 } };
       const backend = mockBackend({ ...JOINED, zooms: [zoom] });

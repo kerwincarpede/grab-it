@@ -49,7 +49,7 @@ The trim is saved when you let go of a handle, like every other edit, and the ed
 To cut a mistake out of the middle of a recording, split it on each side of the mistake and delete the part in between.
 
 - **Split** in the top bar, or `S`, cuts the clip under the playhead in two at the playhead. Each part is at least half a second long, so **Split** is off closer than that to either end of a clip. After the first split the timeline shows the clips end to end, as when you [join recordings](/grab-it/video-editor/join-recordings/).
-- Click a clip to select it. Its buttons show under the preview: **Duplicate**, or `Ctrl D` (`⌘ D` on macOS), puts a copy of it right after it.
+- Click a clip to select it. Its buttons show under the preview: **Duplicate**, or `Ctrl D` (`⌘ D` on macOS), puts a copy of it right after it. Sound you [unlinked](/grab-it/video-editor/tracks/) from the clip isn't copied.
 - **Delete**, or `Delete`, removes the selected clip and closes up the space it leaves, so what came after moves up.
 - **Leave gap**, or `Shift Delete`, removes the selected clip and leaves a gap of the same length, so everything after it stays where it was.
 

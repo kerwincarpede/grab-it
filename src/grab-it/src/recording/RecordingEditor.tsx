@@ -587,13 +587,13 @@ export default function RecordingEditor() {
     return true;
   };
 
-  const reconciled = (next: Clip[], sound: (source: string) => boolean = hasAudio): Tracks | null => {
+  const reconciled = (next: Clip[], sound: (source: string) => boolean = hasAudio, copyId?: string): Tracks | null => {
     if (mainTrack(tracks).locked) {
       setClipDraft(null);
       setNotice(`${mainTrack(tracks).name} is locked. Unlock it to change its clips.`);
       return null;
     }
-    const result = reconcile(tracks, next, sound, undefined, (source) => meta[source]?.durationMs ?? 0);
+    const result = reconcile(tracks, next, sound, undefined, (source) => meta[source]?.durationMs ?? 0, copyId);
     if (!result) {
       setClipDraft(null);
       setNotice("That would put linked sound over another clip on its track. Unlink or move it first.");
@@ -611,8 +611,8 @@ export default function RecordingEditor() {
     return result;
   };
 
-  const commitClips = (next: Clip[], applying = false, sound: (source: string) => boolean = hasAudio) => {
-    const result = reconciled(next, sound);
+  const commitClips = (next: Clip[], applying = false, sound: (source: string) => boolean = hasAudio, copyId?: string) => {
+    const result = reconciled(next, sound, copyId);
     return result && commitTracks(result, applying, sound) ? result : null;
   };
 
@@ -843,7 +843,7 @@ export default function RecordingEditor() {
     const copyId = newClipId();
     const next = duplicateClip(clips, selectedClip.id, copyId);
     if (next === clips) return;
-    const committed = commitClips(next);
+    const committed = commitClips(next, false, hasAudio, copyId);
     if (!committed) return;
     setSelectedClipId(copyId);
     setSelectedZoomId(null);
