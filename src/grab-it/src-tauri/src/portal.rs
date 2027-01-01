@@ -1,15 +1,23 @@
 use std::{
+    collections::HashMap,
     fs,
     os::fd::AsFd,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
-use ashpd::desktop::{
-    global_shortcuts::{GlobalShortcuts, NewShortcut, Shortcut},
-    open_uri::OpenFileRequest,
-    screenshot::Screenshot,
+use ashpd::{
+    desktop::{
+        Session,
+        global_shortcuts::{GlobalShortcuts, NewShortcut},
+        open_uri::OpenFileRequest,
+        screenshot::Screenshot,
+    },
+    zbus::{
+        self,
+        zvariant::{OwnedObjectPath, OwnedValue, Value},
+    },
 };
 use futures_util::StreamExt;
 use gtk::{glib, prelude::*};
@@ -18,6 +26,7 @@ use image::RgbaImage;
 use crate::{
     actions::Action,
     capture::CaptureMode,
+    desktop_keys::Answer,
     hotkeys::{HotkeyAction, Hotkeys},
     rt::AppHandle,
 };
@@ -303,10 +312,62 @@ fn keysym(key: &str) -> Option<&'static str> {
     })
 }
 
+type Described = Vec<(String, HashMap<String, OwnedValue>)>;
+
+fn labels(shortcuts: Described) -> Vec<(HotkeyAction, String)> {
+    shortcuts
+        .into_iter()
+        .filter_map(|(id, described)| {
+            let label = described
+                .get("trigger_description")
+                .and_then(|label| label.downcast_ref::<String>().ok())
+                .unwrap_or_default();
+            Some((action_for_id(&id)?, label))
+        })
+        .collect()
+}
+
+async fn bind(
+    portal: &GlobalShortcuts<'_>,
+    session: &Session<'_, GlobalShortcuts<'_>>,
+    shortcuts: &[NewShortcut],
+) -> zbus::Result<Answer> {
+    static ASKED: AtomicU64 = AtomicU64::new(1);
+
+    let token = format!("grab_it_{}", ASKED.fetch_add(1, Ordering::Relaxed));
+    let connection = portal.connection();
+    let sender = connection
+        .unique_name()
+        .map(|name| name.trim_start_matches(':').replace('.', "_"))
+        .unwrap_or_default();
+    let request = zbus::Proxy::new(
+        connection,
+        portal.destination().to_owned(),
+        format!("/org/freedesktop/portal/desktop/request/{sender}/{token}"),
+        "org.freedesktop.portal.Request",
+    )
+    .await?;
+    let mut responses = request.receive_signal("Response").await?;
+    let options = HashMap::from([("handle_token", Value::from(token.as_str()))]);
+    portal
+        .call_method("BindShortcuts", &(session, shortcuts, "", options))
+        .await?;
+    let response = responses.next().await.ok_or(zbus::Error::InvalidReply)?;
+    let (code, mut results): (u32, HashMap<String, OwnedValue>) = response.body().deserialize()?;
+    if code != 0 {
+        return Ok(Answer::Declined);
+    }
+    let shortcuts = match results.remove("shortcuts") {
+        Some(shortcuts) => Described::try_from(shortcuts)?,
+        None => Described::new(),
+    };
+    Ok(Answer::Bound(labels(shortcuts)))
+}
+
 pub async fn run_global_shortcuts(
     hotkeys: Hotkeys,
     on_activated: impl Fn(HotkeyAction) + Send + Sync,
-    on_bound: impl Fn(Vec<(HotkeyAction, String)>) + Send + Sync,
+    on_bound: impl Fn(Answer) + Send + Sync,
 ) -> Result<(), String> {
     let fail = |err: ashpd::Error| format!("the GlobalShortcuts portal is not available: {err}");
     let portal = GlobalShortcuts::new().await.map_err(fail)?;
@@ -322,27 +383,22 @@ pub async fn run_global_shortcuts(
             )
         })
         .collect();
-    let changed = portal.receive_shortcuts_changed().await.map_err(fail)?;
+    let changed = portal
+        .receive_signal("ShortcutsChanged")
+        .await
+        .map_err(|err| fail(err.into()))?;
     let activated = portal.receive_activated().await.map_err(fail)?;
     let mut closed = session.receive_closed().await.map_err(fail)?;
-    let bound = portal
-        .bind_shortcuts(&session, &shortcuts, None)
-        .await
-        .and_then(|request| request.response())
-        .map_err(fail)?;
-    let labels = |shortcuts: &[Shortcut]| {
-        shortcuts
-            .iter()
-            .filter_map(|shortcut| {
-                Some((
-                    action_for_id(shortcut.id())?,
-                    shortcut.trigger_description().to_owned(),
-                ))
-            })
-            .collect()
-    };
-    on_bound(labels(bound.shortcuts()));
-    let updates = changed.map(|event| on_bound(labels(event.shortcuts())));
+    on_bound(
+        bind(&portal, &session, &shortcuts)
+            .await
+            .map_err(|err| fail(err.into()))?,
+    );
+    let updates = changed.map(|event| {
+        if let Ok((_, shortcuts)) = event.body().deserialize::<(OwnedObjectPath, Described)>() {
+            on_bound(Answer::Bound(labels(shortcuts)));
+        }
+    });
     let presses = activated.map(|event| {
         if let Some(action) = action_for_id(event.shortcut_id()) {
             on_activated(action);
@@ -353,6 +409,10 @@ pub async fn run_global_shortcuts(
         .for_each(|()| async {})
         .await;
     Ok(())
+}
+
+pub fn offered_to_desktop(action: HotkeyAction) -> bool {
+    shortcut_id(action).is_some()
 }
 
 fn shortcut_id(action: HotkeyAction) -> Option<&'static str> {
@@ -498,6 +558,41 @@ mod tests {
         assert_eq!(channel_to_byte(0.5), 128);
         assert_eq!(channel_to_byte(7.0), 255);
         assert_eq!(channel_to_byte(-1.0), 0);
+    }
+
+    #[test]
+    fn a_shortcut_without_keys_does_not_cost_the_others() {
+        let described = |entries: &[(&str, &str)]| {
+            entries
+                .iter()
+                .map(|(key, text)| {
+                    (
+                        (*key).to_owned(),
+                        OwnedValue::from(zbus::zvariant::Str::from(*text)),
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        assert_eq!(
+            labels(vec![
+                (
+                    "capture-region".into(),
+                    described(&[("description", "Capture a region")])
+                ),
+                (
+                    "capture-screen".into(),
+                    described(&[("trigger_description", "Press <Control>Print")])
+                ),
+                ("someone-elses".into(), described(&[])),
+            ]),
+            [
+                (HotkeyAction::Capture(Action::Region), String::new()),
+                (
+                    HotkeyAction::Capture(Action::Screen),
+                    "Press <Control>Print".into()
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -142,7 +142,7 @@ If another app already holds a hotkey, this page says which one couldn't be regi
 The defaults for each system are in [Keyboard shortcuts](/grab-it/reference/keyboard-shortcuts/).
 
 :::note[Linux on Wayland]
-Your desktop binds Grab-it's hotkeys. After changing them, restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings. The recording hotkeys aren't offered, as Grab-it can't record on Wayland.
+Your desktop keeps Grab-it's hotkeys, and a change here doesn't reach it. [Change them in the desktop's settings](/grab-it/capture/wayland/#hotkeys) instead. This page says which keys differ or are missing. The recording hotkeys aren't offered, as Grab-it can't record on Wayland.
 :::
 
 ## Where settings are kept

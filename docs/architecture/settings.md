@@ -13,6 +13,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `keychain.rs` | The AI endpoint's key in the system's credential store |
 | `autostart.rs` | Start at sign-in: the switch, and repairing an entry whose app has moved |
 | `hotkeys.rs`, `x11_hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
+| `desktop_keys.rs`, `app/HotkeyProblems.tsx` | Wayland: comparing the keys the desktop kept with the ones in Settings; the warnings on the hotkeys page and in Welcome |
 | `printscreen.rs`, `app/PrintScreenNotice.tsx` | The clash with Snipping Tool on Windows |
 | `permissions.rs`, `welcome/PermissionsPage.tsx` | The macOS permissions |
 | `storage.rs`, `settings/StorageSection.tsx` | Retention and cleanup |
@@ -72,14 +73,18 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 - Earlier versions saved Backspace or Delete when someone tried to clear a field. `without_erase_keys` puts those back to the default when the file is read, unless another shortcut already uses it.
 - `apply` unregisters everything, then registers each shortcut on its own, so one that another app holds gives a warning and does not cost the others. `effective_hotkeys` and `effective-hotkeys-changed` report only those that were registered, and the tray and overlay show those.
 - **X11 shortcuts are held by `x11_hotkeys.rs`, not by the plugin.** The `global-hotkey` crate never flushes when it lets go of a key, so `Esc` stayed taken in every app after a scrolling capture, and it looks for presses only every 50 ms. `Grabs` waits for the server on its own connection and answers a press at once. A release is followed by a round trip, so the key is free when the call returns. Windows, macOS and Wayland are unchanged.
-- `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page shows them, and **Save hotkeys** then works without a change, to try again.
+- `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page and Welcome show them, and **Save hotkeys** then works without a change, to try again.
 - Pause and Stop for a recording are registered only while a session exists (`hold_recording`, `release_recording`), so their keys are free the rest of the time. Outside a recording `apply` registers and lets go of them once, only to learn whether another app holds them. A settings file from before they existed gets the defaults, unless another shortcut uses those keys, which leaves them empty.
 - On X11 the hotkey library sends a release only along with its next request that wants an answer, so the last key let go of would stay taken. `let_go` therefore releases it twice.
 - A warning says in plain words that another app uses the keys. The system's own error goes to the log.
 - While a shortcut field has focus, all shortcuts are unregistered, because the system would swallow the keys the user wants to record. They come back when focus leaves the fields, and also when the main window is destroyed, which sends no blur.
 - `acceleratorFromEvent` uses the physical key (`code`), so a shortcut does not depend on the keyboard layout.
 - WebView2 sends no `keydown` for PrintScreen. The field takes it from `keyup`, unless it saw a `keydown` for the same press.
-- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A change is offered only after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them. The portal wants xkb key names, such as `comma` and `Page_Up`, which `keysym` supplies.
+- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A desktop takes a suggestion only for a shortcut it has not seen before, so a later change in Settings never reaches it, not even after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them. The portal wants xkb key names, such as `comma` and `Page_Up`, which `keysym` supplies.
+- **What the desktop kept** is the portal's `trigger_description`, text meant for people: `Press <Control><Alt>Print` on GNOME, `Ctrl+Alt+Print` on KDE. `desktop_keys::review` reads both, compares them with Settings, and runs again after every `ShortcutsChanged` and every save. Text it cannot read, such as KDE's translated key names, is never called a difference; a save then says that the desktop has its own list.
+  - GNOME leaves `trigger_description` out for a shortcut without keys, and ashpd then refuses the whole answer. `bind` in `portal.rs` therefore reads the answers itself.
+  - GNOME reports a key as bound although the shell holds it. `held_by_desktop` reads the shell's and window manager's own shortcuts from GSettings. Such a key is not shown as ours.
+  - KDE answers 1 when its question is cancelled, and never asks again. From then on it lists every shortcut with no keys. GNOME answers 2 and asks again at the next start. In both cases the session stays open, so keys set later in the desktop's settings work at once.
 - The global `Esc` that scrolling capture holds is in [capture.md](capture.md#scrolling-capture).
 
 ### PrintScreen on Windows
