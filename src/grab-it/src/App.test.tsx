@@ -16,6 +16,7 @@ const BAR_STATUS: CommandResult<"record_bar_status"> = {
   microphone: null,
   microphoneLost: false,
   system: null,
+  systemLost: false,
   webcam: false,
 };
 
