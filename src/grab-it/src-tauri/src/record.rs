@@ -69,6 +69,7 @@ struct Choices {
     microphone_muted: bool,
     system_muted: bool,
     webcam: bool,
+    kept_previous: bool,
 }
 
 impl Controls {
@@ -208,6 +209,7 @@ impl Session {
             microphone_muted: self.controls.microphone_muted.load(Ordering::SeqCst),
             system_muted: self.controls.system_muted.load(Ordering::SeqCst),
             webcam: self.status().webcam,
+            kept_previous: false,
         }
     }
 
@@ -903,6 +905,7 @@ fn start_session(
         microphone_muted: false,
         system_muted: false,
         webcam: recording.show_webcam,
+        kept_previous: false,
     });
     recording.show_webcam = choices.webcam;
     let mut fallback = None;
@@ -1116,23 +1119,35 @@ fn start_session(
                 crate::record_bar::close(&handle);
                 crate::record_frame::close(&handle);
             }
+            let thrown_away = discard
+                && matches!(result, Some(Ok(_)))
+                && discard_recording(&path, &crate::storage::remove_files);
+            let mut kept_this = false;
+            if (thrown_away || result.is_none()) && !restart && choices.kept_previous {
+                show_kept(&handle, PREVIOUS_NOT_TRASHED);
+            }
             let outcome = match result {
                 None => {
                     let _ = fs::remove_file(&path);
                     Err("the recording was stopped before it began".to_owned())
                 }
-                Some(Ok(_)) if discard => {
-                    discard_recording(&path, &crate::storage::remove_files);
-                    Err(if restart {
-                        "the recording was restarted from its toolbar".to_owned()
-                    } else {
-                        "the recording was discarded".to_owned()
-                    })
-                }
+                Some(Ok(_)) if thrown_away => Err(if restart {
+                    "the recording was restarted from its toolbar".to_owned()
+                } else {
+                    "the recording was discarded".to_owned()
+                }),
                 Some(Ok(_)) if !path.is_file() => {
                     let message = folder_gone(microphone || system);
                     actions::report_failure(&handle, &message);
                     Err(message)
+                }
+                Some(Ok((duration, _))) if discard => {
+                    crate::library::record_recording(&handle, &path, duration.as_millis() as u64);
+                    kept_this = true;
+                    if !restart {
+                        show_kept(&handle, NOT_TRASHED);
+                    }
+                    Err("the recording could not be moved to the Trash, so it was kept".to_owned())
                 }
                 Some(Ok((duration, _))) if session.agent.is_some() => {
                     let duration_ms = duration.as_millis() as u64;
@@ -1158,7 +1173,15 @@ fn start_session(
                             duration_ms: duration.as_millis() as u64,
                             bytes,
                             format,
-                            fallback: join_notes(controls.ended_early(), fallback.or(note)),
+                            fallback: join_notes(
+                                controls.ended_early(),
+                                join_notes(
+                                    fallback.or(note),
+                                    choices
+                                        .kept_previous
+                                        .then(|| PREVIOUS_NOT_TRASHED.to_owned()),
+                                ),
+                            ),
                         },
                     );
                     Ok(Finished {
@@ -1186,7 +1209,10 @@ fn start_session(
                     session.rect,
                     app_name,
                     session.agent,
-                    Some(session.choices()),
+                    Some(Choices {
+                        kept_previous: kept_this || choices.kept_previous,
+                        ..session.choices()
+                    }),
                 )
             {
                 crate::record_bar::close(&handle);
@@ -1241,12 +1267,27 @@ fn remove_recording(path: &Path) {
     let _ = fs::remove_file(sound_path(path));
 }
 
-fn discard_recording(path: &Path, remove: &crate::storage::RemoveFiles) {
+const NOT_TRASHED: &str = "It could not be moved to the Trash, so it is still in your Library.";
+const PREVIOUS_NOT_TRASHED: &str =
+    "The recording before it could not be moved to the Trash, so it is still in your Library.";
+
+fn show_kept(app: &AppHandle, message: &str) {
+    quick::show(
+        app,
+        QuickItem::Notice {
+            title: "Recording kept".to_owned(),
+            message: message.to_owned(),
+        },
+    );
+}
+
+fn discard_recording(path: &Path, remove: &crate::storage::RemoveFiles) -> bool {
     let files = [path.to_path_buf(), cursor_path(path), sound_path(path)];
-    if let Err(err) = remove(&files, Removal::Trash) {
-        eprintln!("Grab-it: could not move the recording to the Trash: {err}");
-        remove_recording(path);
-    }
+    remove(&files, Removal::Trash)
+        .inspect_err(|err| {
+            eprintln!("Grab-it: could not move the recording to the Trash: {err}");
+        })
+        .is_ok()
 }
 
 const AREA_CHANGED: &str = "the recorded area changed size";
@@ -1540,6 +1581,7 @@ fn record_mp4(
                 break Ok(());
             }
             Err(_) if source.interrupted() => last_generation = None,
+            Err(_) if source.stopped_by_user() => break Ok(()),
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
                 break Ok(());
@@ -1561,6 +1603,7 @@ fn record_mp4(
     }
     let mut captured = Vec::new();
     let mut stopped = Vec::new();
+    let sharing_stopped = source.stopped_by_user();
     for sound in sounds {
         let what = sound.what();
         let source = SoundSource::of(sound.input());
@@ -1573,7 +1616,8 @@ fn record_mp4(
         });
         match prepared {
             Ok(track) => {
-                if let Some(why) = &track.1.lost {
+                let expected = sharing_stopped && track.0 == SoundSource::System;
+                if let Some(why) = track.1.lost.as_ref().filter(|_| !expected) {
                     eprintln!("Grab-it: {what} stopped partway: {why}");
                     stopped.push(format!("Recorded only part of {what}: {why}."));
                 }
@@ -1702,6 +1746,7 @@ pub fn record_gif_paced(
                 last = LastGrab::default();
                 None
             }
+            Err(_) if source.stopped_by_user() => break None,
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
                 break None;
@@ -2031,6 +2076,42 @@ mod tests {
         assert!(refused(app));
         stay_open(app);
         assert!(!refused(app), "a failed update lets recordings start again");
+    }
+
+    struct Withdrawn(usize);
+
+    impl FrameSource for Withdrawn {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            self.0 += 1;
+            if self.0 > 3 {
+                return Err("the stream was stopped by the user".into());
+            }
+            Ok(Grabbed {
+                image: RgbaImage::from_pixel(256, 256, Rgba([200, 40, 40, 255])),
+                pointer: None,
+            })
+        }
+
+        fn stopped_by_user(&self) -> bool {
+            self.0 > 3
+        }
+    }
+
+    #[test]
+    fn stop_sharing_ends_a_recording_like_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let gif = dir.path().join("a.gif");
+        let controls = Controls::default();
+        let length = record_gif_paced(
+            &mut Withdrawn(0),
+            &gif,
+            &controls,
+            &mut Overlays::none(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert!(length > Duration::ZERO);
+        assert_eq!(controls.ended_early(), None);
     }
 
     struct Unreadable {
@@ -2660,7 +2741,7 @@ mod tests {
     }
 
     #[test]
-    fn a_discarded_recording_goes_to_the_trash_or_is_deleted_where_there_is_none() {
+    fn a_discarded_recording_goes_to_the_trash_or_is_kept_when_it_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clip.mp4");
         let files = [path.clone(), cursor_path(&path), sound_path(&path)];
@@ -2668,14 +2749,14 @@ mod tests {
             fs::write(file, b"x").unwrap();
         }
         let asked = Mutex::new(Vec::new());
-        discard_recording(&path, &|files, removal| {
+        assert!(discard_recording(&path, &|files, removal| {
             asked.lock().unwrap().push((files.to_vec(), removal));
             Ok(())
-        });
+        }));
         assert_eq!(*asked.lock().unwrap(), [(files.to_vec(), Removal::Trash)]);
-        assert!(path.exists());
-        discard_recording(&path, &|_, _| Err(std::io::Error::other("no Trash")));
-        assert!(files.iter().all(|file| !file.exists()));
+        let refuse = |_: &[PathBuf], _| Err(std::io::Error::other("no Trash"));
+        assert!(!discard_recording(&path, &refuse));
+        assert!(files.iter().all(|file| file.exists()));
     }
 
     #[test]

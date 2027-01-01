@@ -137,7 +137,7 @@ mod mac {
     use std::{
         ffi::c_void,
         slice,
-        sync::{Arc, Condvar, Mutex, mpsc},
+        sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
         time::{Duration, Instant},
     };
 
@@ -152,7 +152,7 @@ mod mac {
     use objc2_core_foundation::{
         CFDictionary, CFNumber, CFNumberType, CFRetained, CGPoint, CGRect, CGSize,
     };
-    use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+    use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption, kCGColorSpaceSRGB};
     use objc2_core_media::{CMSampleBuffer, CMTime};
     use objc2_core_video::{
         CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
@@ -166,7 +166,7 @@ mod mac {
     };
     use objc2_screen_capture_kit::{
         SCCaptureResolutionType, SCContentFilter, SCDisplay, SCScreenshotManager,
-        SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
+        SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
         SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType, SCWindow,
     };
 
@@ -180,6 +180,17 @@ mod mac {
     const START_TIMEOUT: Duration = Duration::from_secs(5);
     const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
     const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn picture_config() -> Retained<SCStreamConfiguration> {
+        unsafe {
+            let config = SCStreamConfiguration::new();
+            config.setPixelFormat(kCVPixelFormatType_32BGRA);
+            if screenshot_available() {
+                config.setColorSpaceName(kCGColorSpaceSRGB);
+            }
+            config
+        }
+    }
 
     pub fn stream_available() -> bool {
         NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
@@ -418,11 +429,10 @@ mod mac {
             display_pixel_size(points_w, points_h, point_pixel_scale, fallback_scale)
                 .ok_or_else(|| "display reported an empty size".to_owned())?;
 
-        let config = unsafe { SCStreamConfiguration::new() };
+        let config = picture_config();
         unsafe {
             config.setWidth(pixel_w as usize);
             config.setHeight(pixel_h as usize);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
             config.setShowsCursor(false);
             config.setScalesToFit(false);
             config.setCaptureResolution(SCCaptureResolutionType::Best);
@@ -503,11 +513,10 @@ mod mac {
                 &sc_display,
                 &excluded,
             );
-            let config = SCStreamConfiguration::new();
+            let config = picture_config();
             config.setSourceRect(source_rect);
             config.setWidth(region.pixel_width as usize);
             config.setHeight(region.pixel_height as usize);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
             config.setShowsCursor(false);
             config.setScalesToFit(false);
             config.setCaptureResolution(SCCaptureResolutionType::Best);
@@ -533,10 +542,9 @@ mod mac {
             let (pixel_w, pixel_h) =
                 display_pixel_size(frame.size.width, frame.size.height, point_pixel_scale, 1.0)
                     .ok_or_else(|| "window reported an empty size".to_owned())?;
-            let config = SCStreamConfiguration::new();
+            let config = picture_config();
             config.setWidth(pixel_w as usize);
             config.setHeight(pixel_h as usize);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
             config.setShowsCursor(false);
             config.setIgnoreShadowsSingleWindow(true);
             config.setScalesToFit(false);
@@ -550,6 +558,7 @@ mod mac {
     struct StreamState {
         latest: Option<(u64, Arc<NativeFrame>)>,
         stopped: Option<String>,
+        stopped_by_user: bool,
     }
 
     struct StreamShared {
@@ -565,8 +574,12 @@ mod mac {
             })
         }
 
+        fn lock(&self) -> MutexGuard<'_, StreamState> {
+            self.state.lock().unwrap_or_else(|p| p.into_inner())
+        }
+
         fn push(&self, frame: NativeFrame) {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.lock();
             let was_empty = state.latest.is_none();
             let generation = state
                 .latest
@@ -579,7 +592,7 @@ mod mac {
         }
 
         fn mark_stopped(&self, reason: String) {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.lock();
             if state.stopped.is_none() {
                 state.stopped = Some(reason);
             }
@@ -625,8 +638,11 @@ mod mac {
         unsafe impl SCStreamDelegate for StreamOutput {
             #[unsafe(method(stream:didStopWithError:))]
             unsafe fn stream_did_stop_with_error(&self, _stream: &SCStream, error: &NSError) {
-                self.ivars()
-                    .mark_stopped(error.localizedDescription().to_string());
+                let shared = self.ivars();
+                if error.code() == SCStreamErrorCode::UserStopped.0 {
+                    shared.lock().stopped_by_user = true;
+                }
+                shared.mark_stopped(error.localizedDescription().to_string());
             }
         }
     );
@@ -680,11 +696,10 @@ mod mac {
                     &sc_display,
                     &excluded,
                 );
-                let config = SCStreamConfiguration::new();
+                let config = picture_config();
                 config.setSourceRect(source_rect);
                 config.setWidth(region.pixel_width as usize);
                 config.setHeight(region.pixel_height as usize);
-                config.setPixelFormat(kCVPixelFormatType_32BGRA);
                 config.setShowsCursor(show_cursor);
                 config.setMinimumFrameInterval(CMTime::new(1, fps.max(1) as i32));
                 config.setQueueDepth(3);
@@ -742,7 +757,7 @@ mod mac {
 
         pub fn wait_for_frame(&self, timeout: Duration) -> Result<bool, String> {
             let deadline = Instant::now() + timeout;
-            let mut state = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.shared.lock();
             loop {
                 if state.latest.is_some() {
                     return Ok(true);
@@ -763,8 +778,12 @@ mod mac {
             }
         }
 
+        pub fn stopped_by_user(&self) -> bool {
+            self.shared.lock().stopped_by_user
+        }
+
         pub fn latest(&self) -> Result<(u64, Arc<NativeFrame>), String> {
-            let state = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+            let state = self.shared.lock();
             if let Some(err) = &state.stopped {
                 return Err(format!("the display stopped sending frames: {err}"));
             }
@@ -790,6 +809,32 @@ mod mac {
                     .stopCaptureWithCompletionHandler(Some(&*handler));
             }
             let _ = stopped_rx.recv_timeout(STOP_TIMEOUT);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn pictures_are_asked_for_in_srgb_rather_than_the_colours_of_the_display() {
+            let name = unsafe { picture_config().colorSpaceName() };
+            assert_eq!(&*name, unsafe { kCGColorSpaceSRGB });
+        }
+
+        #[test]
+        fn only_stop_sharing_counts_as_stopped_by_the_user() {
+            for (code, by_user) in [(-3817, true), (-3821, false), (-3815, false)] {
+                let shared = StreamShared::new();
+                let output = StreamOutput::new(Arc::clone(&shared));
+                let domain = NSString::from_str("com.apple.ScreenCaptureKit.SCStreamErrorDomain");
+                let error = NSError::new(code, &domain);
+                let stream = NSObject::new();
+                shared.mark_stopped("the last sample came first".to_owned());
+                let _: () =
+                    unsafe { msg_send![&output, stream: &*stream, didStopWithError: &*error] };
+                assert_eq!(shared.lock().stopped_by_user, by_user, "{code}");
+            }
         }
     }
 }

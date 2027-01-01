@@ -125,6 +125,7 @@ objc2-core-video = "0.3"
 block2 = "0.6"
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
     "std",
+    "SCError",
     "SCScreenshotManager",
     "SCShareableContent",
     "SCStream",
