@@ -1405,6 +1405,7 @@ mod tests {
             stopped_by_click: Arc::new(AtomicBool::new(false)),
             guide: guide.to_path_buf(),
             thread: Some(std::thread::spawn(last_steps)),
+            tally: Arc::default(),
         }
     }
 

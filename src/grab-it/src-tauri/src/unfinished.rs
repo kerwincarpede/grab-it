@@ -363,6 +363,7 @@ fn finish_all(
     dir: &Path,
     ffmpeg: &Path,
     noise_model: Option<&Path>,
+    in_use: impl Fn(&Path) -> bool,
     mut finished: impl FnMut(&Path, Duration),
 ) {
     for (path, _lock, unfinished) in journals(dir) {
@@ -370,6 +371,9 @@ fn finish_all(
             let _ = fs::remove_file(path);
             continue;
         };
+        if in_use(&unfinished.video) {
+            continue;
+        }
         let model = noise_model.filter(|_| unfinished.remove_noise);
         match finish(&unfinished, ffmpeg, model) {
             Outcome::Later(err) => {
@@ -396,6 +400,7 @@ pub fn finish_left_behind(app: &AppHandle) {
         &dir,
         &ready.path,
         noise_model.as_deref(),
+        |video| crate::storage::is_in_use(app, video),
         |video, length| {
             crate::library::record_recording(app, video, length.as_millis() as u64);
         },
@@ -487,9 +492,15 @@ mod tests {
             .set_modified(day)
             .unwrap();
         let mut finished = Vec::new();
-        finish_all(&journals, &ready.path, None, |video, length| {
-            finished.push((video.to_path_buf(), length));
-        });
+        finish_all(
+            &journals,
+            &ready.path,
+            None,
+            |_| false,
+            |video, length| {
+                finished.push((video.to_path_buf(), length));
+            },
+        );
         assert_eq!(finished, [(video.clone(), Duration::from_secs(3))]);
         let probe = ffmpeg::probe_file(&ready.path, &video);
         assert!(probe.audio);
@@ -514,9 +525,34 @@ mod tests {
             half_written_wav(&wav, 10);
             let tracks = vec![track(SoundSource::Microphone, &wav)];
             let journal = write_journal(dir.path(), &[recording(&video, tracks)]);
-            finish_all(dir.path(), Path::new("unused"), None, |_, _| panic!());
+            finish_all(
+                dir.path(),
+                Path::new("unused"),
+                None,
+                |_| false,
+                |_, _| panic!(),
+            );
             assert_eq!((wav.exists(), journal.exists()), (waits, waits));
         }
+    }
+
+    #[test]
+    fn a_recording_open_in_an_editor_waits_for_its_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("a.mp4");
+        fs::write(&video, b"video").unwrap();
+        let wav = dir.path().join("a.wav");
+        half_written_wav(&wav, 10);
+        let track = track(SoundSource::Microphone, &wav);
+        let journal = write_journal(dir.path(), &[recording(&video, vec![track])]);
+        finish_all(
+            dir.path(),
+            Path::new("unused"),
+            None,
+            |path| path == video,
+            |_, _| panic!(),
+        );
+        assert!(wav.exists() && journal.exists());
     }
 
     #[test]

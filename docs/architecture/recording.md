@@ -252,7 +252,7 @@ After a crash, a power cut or a log-out that did not wait, the video is whole up
 
 - The first line names the video, its frame rate and each WAV. Later lines add what is only known as the recording goes on: when each source was first heard, the gaps and the holes. Lines are only added, so a line cut short by the crash costs only itself. `Journal` removes the file when the recording ends by itself.
 - The file is locked while it is written, so that another copy of Grab-it leaves a running recording alone.
-- `finish_left_behind` runs once ffmpeg is ready. It cuts the video after its last whole fragment, adds the sound as usual, keeps the file's date, as the Library sorts by it, and writes a pointer sidecar without positions, so that the video editor knows what is in the sound sidecar. The cut sound is a copy, because a second try must start from the original. If there is no room for the copy, it is also tried again later.
+- `finish_left_behind` runs once ffmpeg is ready, and leaves a recording that is open in an editor or being exported for the next start. It cuts the video after its last whole fragment, adds the sound as usual, keeps the file's date, as the Library sorts by it, and writes a pointer sidecar without positions, so that the video editor knows what is in the sound sidecar. The cut sound is a copy, because a second try must start from the original. If there is no room for the copy, it is also tried again later.
 - A recording that was deleted takes its sound with it. If its folder is not there, or adding fails, it is tried again at each start for a week.
 - `clear_abandoned` removes what no such file mentions and has not changed for an hour, such as the sound that older versions left behind.
 

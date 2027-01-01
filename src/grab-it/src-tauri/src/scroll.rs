@@ -1273,12 +1273,14 @@ mod tests {
         let running = Control {
             id: 1,
             end: AtomicU8::new(0),
+            held_back: Mutex::new(None),
         };
         cancel(Some(&running));
         assert_eq!(running.end.load(Ordering::SeqCst), 2);
         let saving = Control {
             id: 2,
             end: AtomicU8::new(1),
+            held_back: Mutex::new(None),
         };
         cancel(Some(&saving));
         assert_eq!(saving.end.load(Ordering::SeqCst), 1);

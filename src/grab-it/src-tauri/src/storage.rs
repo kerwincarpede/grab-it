@@ -583,7 +583,7 @@ pub fn library_note_typing(id: i64, typing: bool, app: AppHandle) {
     }
 }
 
-fn is_in_use(app: &AppHandle, path: &Path) -> bool {
+pub(crate) fn is_in_use(app: &AppHandle, path: &Path) -> bool {
     let recording = crate::record::session(app)
         .is_some_and(|session| crate::library::same_file(session.path(), path));
     recording
