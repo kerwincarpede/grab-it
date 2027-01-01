@@ -1736,6 +1736,26 @@ describe("LibraryWindow right-click menu", () => {
     expect(await openTags(screen.getByRole("menu"))).not.toHaveClass("is-left");
   });
 
+  it("keeps the action chosen by key in view, whatever lies under a pointer that stays", async () => {
+    mockBackend([shot(1)]);
+    const scrollIntoView = vi.fn(function (this: HTMLElement) {
+      this.parentElement!.scrollTop = 40;
+    });
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    onTestFinished(() => void Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView"));
+    render(<LibraryWindow />);
+    const menu = await openMenu("Grab-it 1.png");
+    const last = within(menu).getByText("Delete permanently…").closest<HTMLElement>("[role=menuitem]")!;
+    const pin = within(menu).getByText("Pin to screen").closest<HTMLElement>("[role=menuitem]")!;
+
+    await user.keyboard("{End}");
+    expect(scrollIntoView.mock.contexts).toEqual([last]);
+    fireEvent.mouseEnter(pin, { clientX: 120, clientY: 80 });
+    expect(menu).toHaveAttribute("aria-activedescendant", last.id);
+    fireEvent.mouseEnter(pin, { clientX: 121, clientY: 80 });
+    expect(menu).toHaveAttribute("aria-activedescendant", pin.id);
+  });
+
   it("offers a recording's actions, and no image ones", async () => {
     const backend = mockBackend([recording(2)]);
     render(<LibraryWindow />);

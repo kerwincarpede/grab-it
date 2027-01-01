@@ -1916,6 +1916,7 @@
   display: flex;
   flex-direction: column;
   width: 248px;
+  max-height: calc(100vh - 26px);
   padding: 4px;
   color: var(--text);
   background: var(--pop);
@@ -1992,6 +1993,11 @@
   font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.shot-menu-list {
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .shot-menu-item {
@@ -2134,7 +2140,7 @@
   position: absolute;
   left: calc(100% - 4px);
   width: 210px;
-  max-height: 320px;
+  max-height: min(320px, calc(100vh - 26px));
   overflow-y: auto;
 }
 
