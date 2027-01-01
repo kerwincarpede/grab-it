@@ -74,11 +74,11 @@ jobs:
           TAG: v${{ steps.next.outputs.version }}
         run: |
           body=$(cat <<'BODY'
-          **Edge build.** Copies of Grab-it on the Edge update channel (**Settings → General → Updates**) offer this update; Stable copies get it if it is promoted to Stable.
+          **Edge build.** Copies of Grab-it on the Edge update channel (**Settings → General → Updates**) offer this update; Stable copies get it if it is promoted to Stable. To install this build yourself, take it from **Assets** below.
 
           ## Install
 
-          **macOS and Linux:** install and open it with one command:
+          **macOS and Linux:** one command installs the latest Stable release and opens it:
 
           ```sh
           curl -fsSL https://kerwincarpede.github.io/grab-it/install.sh | sh
@@ -90,7 +90,7 @@ jobs:
           brew install --cask kerwincarpede/tap/grab-it
           ```
 
-          Or download the installer for your platform from **Assets** below:
+          To install exactly this version, download the installer for your platform from **Assets** below:
 
           | Platform | Installer |
           | --- | --- |
@@ -101,7 +101,7 @@ jobs:
 
           The installers are not signed with a paid certificate, so Windows SmartScreen and macOS Gatekeeper warn on first launch.
 
-          Already using a Grab-it that has **Check for updates…** in its tray menu? It offers this update itself.
+          Already using Grab-it? **Check for updates…** in its tray menu offers the newest release of your update channel.
 
           **macOS:** open the `.dmg`, drag Grab-it to Applications and open it. When macOS says it cannot verify the app, choose **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Alternatively run `xattr -dr com.apple.quarantine /Applications/Grab-it.app` once.
           BODY

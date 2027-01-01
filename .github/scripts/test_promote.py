@@ -100,5 +100,22 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("inputs.version", approved)
 
 
+class ReleasePage(unittest.TestCase):
+    def setUp(self):
+        workflow = (WORKFLOWS / "release.yml").read_text()
+        body = re.search(r"<<'BODY'\n(.*?)\n *BODY\n", workflow, re.S).group(1)
+        self.edge = textwrap.dedent(body)
+
+    def test_says_that_the_install_command_installs_stable(self):
+        for page in [self.edge, promote.stable_body(self.edge)]:
+            before = page.split("install.sh | sh")[0]
+            self.assertIn("installs the latest Stable release", before)
+            self.assertNotIn("offers this update itself", page)
+
+    def test_promoting_takes_out_every_word_about_edge(self):
+        self.assertIn("Edge", self.edge)
+        self.assertNotIn("Edge", promote.stable_body(self.edge))
+
+
 if __name__ == "__main__":
     unittest.main()
