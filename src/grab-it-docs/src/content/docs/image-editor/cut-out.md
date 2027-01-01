@@ -37,7 +37,7 @@ Everything below (or beside) the strip moves to close the gap, and so does the c
 
 - A shape wholly inside the strip is removed with it. Undo brings it back.
 - A shape that crosses the strip is shortened to the join.
-- The crop shrinks by the part of it that was cut out.
+- The crop shrinks by the part of it that was cut out. A strip that holds the whole crop is not cut out, since everything the crop hides would show again.
 
 ## Snapping
 

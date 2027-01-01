@@ -603,8 +603,9 @@ export function getEditorPreferences(): Promise<EditorPreferences> {
   return commands.getEditorPreferences();
 }
 
-export function setEditorPreferences(preferences: EditorPreferences): Promise<EditorPreferences> {
+export function setEditorPreferences(before: EditorPreferences, preferences: EditorPreferences): Promise<EditorPreferences> {
   return commands.setEditorPreferences(
+    before as unknown as EditorPreferences_Deserialize,
     preferences as unknown as EditorPreferences_Deserialize,
   );
 }

@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -22,18 +24,77 @@ use crate::{
 pub const ANNOTATIONS_VERSION: u64 = 1;
 pub const EXPORT_PATH_HEADER: &str = "x-export-path";
 
+struct OpenCapture {
+    path: PathBuf,
+    shown: Option<u64>,
+    has_window: bool,
+}
+
 #[derive(Default)]
-pub struct EditorState(Mutex<HashMap<String, PathBuf>>);
+pub struct EditorState(Mutex<HashMap<String, OpenCapture>>);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claim {
+    Taken,
+    Opening,
+    OpenIn(String),
+}
+
+fn digest(picture: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    picture.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn label_of(open: &HashMap<String, OpenCapture>, path: &Path) -> Option<String> {
+    let wanted = fs::canonicalize(path).ok();
+    open.iter()
+        .find(|(_, open)| {
+            open.path == path
+                || wanted.as_ref().is_some_and(|wanted| {
+                    fs::canonicalize(&open.path).ok().as_ref() == Some(wanted)
+                })
+        })
+        .map(|(label, _)| label.clone())
+}
 
 impl EditorState {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, PathBuf>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, OpenCapture>> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn insert(&self, label: &str, path: PathBuf) {
-        self.lock().insert(label.to_owned(), path);
+        let open = OpenCapture {
+            path,
+            shown: None,
+            has_window: true,
+        };
+        self.lock().insert(label.to_owned(), open);
+    }
+
+    pub fn claim(&self, label: &str, path: &Path) -> Claim {
+        let mut open = self.lock();
+        if let Some(other) = label_of(&open, path) {
+            return match open[&other].has_window {
+                true => Claim::OpenIn(other),
+                false => Claim::Opening,
+            };
+        }
+        let claimed = OpenCapture {
+            path: path.to_path_buf(),
+            shown: None,
+            has_window: false,
+        };
+        open.insert(label.to_owned(), claimed);
+        Claim::Taken
+    }
+
+    pub fn opened(&self, label: &str) {
+        if let Some(open) = self.lock().get_mut(label) {
+            open.has_window = true;
+        }
     }
 
     pub fn remove(&self, label: &str) {
@@ -41,22 +102,37 @@ impl EditorState {
     }
 
     pub fn label_for(&self, path: &Path) -> Option<String> {
-        let wanted = fs::canonicalize(path).ok();
-        self.lock()
-            .iter()
-            .find(|(_, open)| {
-                open.as_path() == path
-                    || wanted
-                        .as_ref()
-                        .is_some_and(|wanted| fs::canonicalize(open).ok().as_ref() == Some(wanted))
-            })
-            .map(|(label, _)| label.clone())
+        label_of(&self.lock(), path)
+    }
+
+    fn show(&self, label: &str, path: &Path, picture: &[u8]) {
+        if let Some(open) = self.lock().get_mut(label).filter(|open| open.path == path) {
+            open.shown = Some(digest(picture));
+        }
+    }
+
+    pub(crate) fn check_still_shown(&self, label: &str, path: &Path) -> Result<(), String> {
+        let shown = self
+            .lock()
+            .get(label)
+            .filter(|open| open.path == path)
+            .and_then(|open| open.shown);
+        let Some(shown) = shown else {
+            return Ok(());
+        };
+        match fs::read(path).is_ok_and(|picture| digest(&picture) == shown) {
+            true => Ok(()),
+            false => Err(
+                "Another app has changed this picture. Close the editor and open it again."
+                    .to_owned(),
+            ),
+        }
     }
 
     pub(crate) fn path_for(&self, label: &str) -> Result<PathBuf, String> {
         self.lock()
             .get(label)
-            .cloned()
+            .map(|open| open.path.clone())
             .ok_or_else(|| "this window is not an editor".to_owned())
     }
 }
@@ -465,6 +541,7 @@ pub fn editor_image(
     let path = state.path_for(window.label())?;
     let bytes =
         fs::read(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    state.show(window.label(), &path, &bytes);
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -676,6 +753,9 @@ fn pdf_with_image(image: &image::RgbImage) -> Result<Vec<u8>, String> {
 pub fn stored_lines(library: &LibraryState, png: &Path) -> Option<Vec<OcrLine>> {
     let library = library.lock();
     let id = library.id_for_path(png).ok().flatten()?;
+    if library.has_old_contents(id) {
+        return None;
+    }
     library.lines(id).ok().flatten()
 }
 
@@ -731,10 +811,13 @@ pub fn editor_words(
     state: State<'_, EditorState>,
 ) -> Result<Vec<OcrLine>, String> {
     let path = state.path_for(window.label())?;
+    state.check_still_shown(window.label(), &path)?;
     let library = app.try_state::<LibraryState>();
-    capture_lines(library.as_deref(), &path, |image| {
+    let lines = capture_lines(library.as_deref(), &path, |image| {
         crate::ocr::read_now(&app, image).map_err(|err| err.to_string())
-    })
+    })?;
+    state.check_still_shown(window.label(), &path)?;
+    Ok(lines)
 }
 
 #[tauri::command(async)]
@@ -746,6 +829,7 @@ pub fn editor_faces(
 ) -> Result<Vec<Rect>, String> {
     let path = state.path_for(window.label())?;
     let image = open_as_shown(&path)?.into_rgba8();
+    state.check_still_shown(window.label(), &path)?;
     crate::faces::detect_now(&app, &image).map_err(|err| err.to_string())
 }
 
@@ -793,6 +877,20 @@ mod tests {
             panic!("the stored boxes should be used")
         });
         assert_eq!(read, Ok(lines));
+    }
+
+    #[test]
+    fn stored_boxes_of_a_picture_changed_since_are_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, png, id) = library_with_capture(dir.path());
+        library
+            .lock()
+            .set_ocr_lines(id, &[word_line("stored", 4)])
+            .unwrap();
+        RgbaImage::new(90, 70).save(&png).unwrap();
+        let fresh = vec![word_line("fresh", 9)];
+        let read = capture_lines(Some(&library), &png, |_| Ok(fresh.clone()));
+        assert_eq!(read, Ok(fresh));
     }
 
     #[test]
@@ -925,6 +1023,34 @@ mod tests {
         state.insert("editor-3", canonical);
         assert_eq!(state.label_for(&spelled).as_deref(), Some("editor-3"));
         assert_eq!(state.label_for(&dir.path().join("missing.png")), None);
+    }
+
+    #[test]
+    fn one_of_several_editors_opened_at_once_gets_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        fs::write(&png, b"png").unwrap();
+        let spelled = dir.path().join(".").join("shot.png");
+        let state = EditorState::default();
+        let claims: Vec<Claim> = std::thread::scope(|scope| {
+            let opening: Vec<_> = (0..8)
+                .map(|n| {
+                    let (state, path) = (&state, if n % 2 == 0 { &png } else { &spelled });
+                    scope.spawn(move || state.claim(&format!("editor-{n}"), path))
+                })
+                .collect();
+            opening.into_iter().map(|it| it.join().unwrap()).collect()
+        });
+        let taken = claims.iter().position(|claim| *claim == Claim::Taken);
+        let label = format!("editor-{}", taken.expect("one editor opens"));
+        assert_eq!(
+            claims.iter().filter(|it| **it == Claim::Opening).count(),
+            claims.len() - 1
+        );
+        state.opened(&label);
+        assert_eq!(state.claim("editor-9", &png), Claim::OpenIn(label.clone()));
+        state.remove(&label);
+        assert_eq!(state.claim("editor-9", &png), Claim::Taken);
     }
 
     #[cfg(unix)]

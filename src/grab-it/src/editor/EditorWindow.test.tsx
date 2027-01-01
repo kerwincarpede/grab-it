@@ -9,7 +9,8 @@ import EditorWindow from "./EditorWindow";
 import type { BackdropPreset, EditorPreferences } from "../settings/api";
 import type { OcrLine, ShotText } from "../library/api";
 import type { CapturedPointer, EditorStepped, Neighbour } from "./api";
-import type { Annotations, Backdrop, Shape } from "./model";
+import type { Annotations, Backdrop, Shape, TextShape } from "./model";
+import { shownTextCorner } from "./orient";
 import type { AnnotateOutcome } from "./aiAnnotate";
 import { PREFERENCES_DELAY_MS } from "./preferences";
 import { AUTOSAVE_DELAY_MS } from "./useAnnotations";
@@ -59,6 +60,7 @@ vi.mock("react-konva", async () => {
       onDragEnd,
       onTransformEnd,
       rotateEnabled,
+      flipEnabled,
       keepRatio,
       rotationSnaps,
       stroke,
@@ -90,6 +92,7 @@ vi.mock("react-konva", async () => {
       onDragEnd?: (event: unknown) => void;
       onTransformEnd?: (event: unknown) => void;
       rotateEnabled?: boolean;
+      flipEnabled?: boolean;
       keepRatio?: boolean;
       rotationSnaps?: number[];
       stroke?: string;
@@ -119,6 +122,7 @@ vi.mock("react-konva", async () => {
           "data-scale-x": scaleX,
           "data-scale-y": scaleY,
           "data-rotate-enabled": rotateEnabled === undefined ? undefined : String(rotateEnabled),
+          "data-flips": flipEnabled,
           "data-keep-ratio": keepRatio === undefined ? undefined : String(keepRatio),
           "data-rotation-snaps": rotationSnaps?.length,
           "data-stroke": stroke,
@@ -354,6 +358,7 @@ const sidecar: Annotations = {
 interface PreferencesMock {
   stored?: EditorPreferences | Error;
   saved?: EditorPreferences[];
+  before?: EditorPreferences[];
   picked?: string | null;
   scaleFactor?: number;
   shotText?: ShotText;
@@ -414,6 +419,7 @@ function mockEditor(
       set_editor_preferences: (payload) => {
         const sent = fromWire(payload.preferences);
         preferences.saved?.push(sent);
+        preferences.before?.push(fromWire(payload.before));
         return toWire(sent);
       },
       set_backdrop_presets: ({ presets }) => {
@@ -1349,6 +1355,15 @@ describe("EditorWindow", () => {
     expect(await screen.findByText("Blurred 3 private details")).toBeInTheDocument();
     await waitFor(() => expect(saved).toHaveLength(1));
     expect(saved[0].shapes[4]).toMatchObject({ type: "blur", pixelSize: 38 });
+  });
+
+  it("draws a blur at the lowest strength once that is picked", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Blur"));
+    fireEvent.keyDown(window, { key: "[" });
+    drag([10, 10], [90, 60]);
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ type: "blur", pixelSize: 8 }));
   });
 
   it("offers a blur's strength and Solid, and no colours", async () => {
@@ -2523,6 +2538,16 @@ describe("EditorWindow", () => {
     await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ x: 40, y: 40, width: 60, height: 40 }));
   });
 
+  it("turns over what has no upright side only, so that a text or a step stays upright when pulled past its opposite corner", async () => {
+    mockEditor({ ...sidecar, shapes: [...sidecar.shapes, { id: "b1", type: "blur", x: 100, y: 40, width: 60, height: 40, pixelSize: 12 }] });
+    await ready();
+    const flips = (id: string) => {
+      select(id);
+      return document.querySelector('[data-konva="Transformer"]')?.getAttribute("data-flips");
+    };
+    expect([flips("t1"), flips("s1"), flips("b1")]).toEqual(["false", "false", "true"]);
+  });
+
   it("leaves a stroke where it is seen after a side is pulled past the opposite one", async () => {
     const saved = mockEditor({ version: 1, shapes: [{ id: "f", type: "freehand", color: "#e5484d", strokeWidth: 2, points: [10, 20, 30, 50] }], crop: null });
     await ready();
@@ -2637,6 +2662,25 @@ describe("EditorWindow", () => {
     fireEvent.click(barButton("Rotate right"));
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 90, flipX: true }));
     expect(last(saved)).not.toHaveProperty("flipY");
+  });
+
+  it("keeps the corner of a text where it shows on a turned capture when its size changes", async () => {
+    const text: Shape = { id: "t", type: "text", color: "#1f2328", x: 100, y: 100, text: "Click here", fontSize: 24 };
+    const saved = mockEditor({ version: 1, shapes: [text, { ...text, id: "c", type: "callout", tail: { x: 10, y: 10 } }], crop: null, rotation: 90 });
+    await ready();
+    const size = { width: 400, height: 300 };
+    const turned = { rotation: 90 as const, flipX: false, flipY: false };
+    const corners = (shapes: Shape[] = []) => shapes.map((shape) => shownTextCorner(shape as TextShape, size, turned));
+    const before = corners([text, text]);
+    for (const id of ["t", "c"]) {
+      select(id);
+      fireEvent.keyDown(window, { key: "]" });
+    }
+    await waitFor(() => expect(last(saved)?.shapes.filter((shape) => (shape as TextShape).fontSize > 24)).toHaveLength(2));
+    corners(last(saved)?.shapes).forEach((corner, index) => {
+      expect(corner.x).toBeCloseTo(before[index].x);
+      expect(corner.y).toBeCloseTo(before[index].y);
+    });
   });
 
   it("draws where the pointer is on the turned capture", async () => {
@@ -2859,7 +2903,8 @@ describe("EditorWindow", () => {
 
   it("saves changed preferences once they settle, or as the window goes away", async () => {
     const saved: EditorPreferences[] = [];
-    mockEditor(sidecar, [], { stored: {}, saved });
+    const before: EditorPreferences[] = [];
+    mockEditor(sidecar, [], { stored: {}, saved, before });
     await ready();
     await pass(PREFERENCES_DELAY_MS + 100);
     expect(saved).toEqual([]);
@@ -2877,10 +2922,13 @@ describe("EditorWindow", () => {
       blurMode: "pixelate",
     });
 
+    expect(before[0]).toEqual({ color: "#e5484d", tool: "arrow", widths: {}, fill: false, textBackground: false, blurMode: "pixelate" });
+
     fireEvent.keyDown(window, { key: "1" });
     fireEvent(window, new Event("pagehide"));
     expect(saved).toHaveLength(2);
     expect(saved[1]).toMatchObject({ color: "#e5484d", tool: "rect" });
+    expect(before[1]).toEqual(saved[0]);
   });
 
   it("opens with the text style saved last time, and remembers the one picked", async () => {
@@ -3000,6 +3048,20 @@ describe("EditorWindow", () => {
     fireEvent.blur(window);
     now.mockRestore();
     expect(toolButton("Arrow")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("leaves Space to a button reached with Tab, and pans again after a click", async () => {
+    mockEditor();
+    await ready();
+    const button = barButton("Rotate right");
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => button.focus());
+    expect(fireEvent.keyDown(button, { key: " " })).toBe(true);
+    expect(document.querySelector(".editor-canvas")).not.toHaveClass("tool-pan");
+    fireEvent.keyUp(button, { key: " " });
+    fireEvent.pointerDown(button);
+    expect(fireEvent.keyDown(button, { key: " " })).toBe(false);
+    expect(document.querySelector(".editor-canvas")).toHaveClass("tool-pan");
   });
 
   it("pans while Space is held, without drawing or losing the tool", async () => {
@@ -4247,6 +4309,17 @@ describe("EditorWindow", () => {
     expect(last(saved)?.shapes[1]).toMatchObject({ y: 200 });
     expect(screen.getByText("400×300")).toBeInTheDocument();
     expect(barButton("Restore strips")).toBeDisabled();
+  });
+
+  it("does not cut out a strip that holds the whole crop, which would show what the crop hides", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: { x: 20, y: 40, width: 100, height: 20 } });
+    await ready();
+    fireEvent.click(toolButton("Cut out"));
+    drag([50, 30], [300, 70]);
+    expect(screen.getByText(/^Not cut: that strip holds all that the crop keeps/)).toBeInTheDocument();
+    drag([50, 50], [300, 70]);
+    await waitFor(() => expect(last(saved)).toMatchObject({ crop: { x: 20, y: 40, width: 100, height: 10 } }));
+    expect(saved).toHaveLength(1);
   });
 
   it("shades the strip while it is dragged, as wide as the capture", async () => {

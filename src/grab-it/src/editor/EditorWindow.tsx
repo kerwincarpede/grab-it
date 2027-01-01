@@ -41,6 +41,7 @@ import { bandReach, fitToBand, imageTextBand } from "./textBand";
 import { coverChanged, coverStrength, imageTextHeight } from "./cover";
 import {
   cutAnnotations,
+  takesWholeCrop,
   cutFromStrip,
   hasCutGaps,
   joinedImage,
@@ -148,6 +149,7 @@ import {
   flip,
   groupTransform,
   isIdentity,
+  keepTextCorners,
   lineHeightFields,
   orientationOf,
   orientedCanvas,
@@ -245,6 +247,7 @@ import {
   stepNumbers,
   stepStrokeWidth,
   straightenPath,
+  turnsOver,
   STRAIGHTEN_SNAP,
   textLook,
   textLookFields,
@@ -507,6 +510,8 @@ const isControl = (target: EventTarget | null) => target instanceof HTMLInputEle
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   ((target.tagName === "INPUT" && !isControl(target)) || target.tagName === "TEXTAREA" || target.isContentEditable);
+
+const isButton = (target: EventTarget | null) => target instanceof Element && target.closest("button, select, summary, a[href]") !== null;
 
 const STEP_MODIFIER = IS_MAC ? "⌥ " : "Alt+";
 const keys = (accelerator: string) => shortcutLabel(accelerator.replace("Mod", IS_MAC ? "Cmd" : "Ctrl"), IS_MAC);
@@ -821,7 +826,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     fontSize: drawnSize("text"),
     stepRadius: drawnSize("step"),
     stampSize: drawnSize("stamp"),
-    blurStrength: Math.round(Math.max(widthFor(widths, "blur"), DEFAULT_PIXEL_SIZE) * captureScale),
+    blurStrength: Math.round(drawnSize("blur")),
   });
 
   const imageSize = useMemo(() => (image ? { width: image.width, height: image.height } : null), [image]);
@@ -1274,7 +1279,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     }
     if (cutDrag && shownSize && imageSize) {
       const cut = cutFromStrip(cutStripBox(cutDrag, shownSize), imageSize, orientation, cutEdge);
-      if (cut) commit(cutAnnotations(doc, cut));
+      if (cut && takesWholeCrop(cut, doc.crop)) setMessage("Not cut: that strip holds all that the crop keeps. Change or reset the crop first.");
+      else if (cut) commit(cutAnnotations(doc, cut));
       setCutDrag(null);
     }
   };
@@ -1449,9 +1455,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const restyleSelected = useCallback(
     (next: Partial<Style>, put = commit) => {
       const restyled = restyleShapes(doc, pickedIds, next);
-      if (restyled !== doc) put(next.blurMode ? covered(restyled) : restyled);
+      if (restyled === doc) return;
+      const placed = next.fontSize && imageSize ? { ...restyled, shapes: keepTextCorners(doc.shapes, restyled.shapes, imageSize, orientation) } : restyled;
+      put(next.blurMode ? covered(placed) : placed);
     },
-    [pickedIds, doc, commit, covered],
+    [pickedIds, doc, commit, covered, imageSize, orientation],
   );
 
   const optionsFor = lead?.type ?? tool;
@@ -2148,6 +2156,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
           return;
         }
       }
+      if (event.key === " " && !mod && canvasKeys.current === "on" && isButton(event.target)) return;
       if (typing || (isControl(event.target) && !mod && !event.altKey && (nudgeDelta(event.key, false) || event.key === " " || event.key === "Enter"))) return;
       const key = shortcutKey(event);
       const digit = shortcutDigit(event);
@@ -3183,7 +3192,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                   ignoreStroke
                   padding={handlePadding}
                   shouldOverdrawWholeArea={outOfSight}
-                  flipEnabled={selected?.type !== "magnify" && selected?.type !== "callout" && selected?.type !== "image" && selected?.type !== "stamp" && !pointerSelected}
+                  flipEnabled={turnsOver(selected?.type)}
                   keepRatio={pointerSelected || keepsRatio(selected)}
                   enabledAnchors={pointerSelected ? CORNER_ANCHORS : anchorsFor(selected)}
                 />

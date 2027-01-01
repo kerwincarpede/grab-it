@@ -279,11 +279,12 @@ pub fn get_editor_preferences(state: State<'_, SettingsState>) -> EditorPreferen
 #[tauri::command]
 #[specta::specta]
 pub fn set_editor_preferences(
+    before: EditorPreferences,
     preferences: EditorPreferences,
     state: State<'_, SettingsState>,
 ) -> Result<EditorPreferences, String> {
     lock(&state)
-        .set_editor_preferences(preferences)
+        .set_editor_preferences(&before, preferences)
         .map_err(|err| err.to_string())
 }
 

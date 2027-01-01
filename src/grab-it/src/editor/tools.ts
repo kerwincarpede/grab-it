@@ -522,6 +522,12 @@ export function keepsRatio(shape: Shape | null): boolean {
   );
 }
 
+const TURNS_OVER = new Set<Shape["type"]>(["arrow", "line", "freehand", "highlighter", "rect", "ellipse", "blur", "spotlight"]);
+
+export function turnsOver(type: Shape["type"] | undefined): boolean {
+  return type !== undefined && TURNS_OVER.has(type);
+}
+
 export const MIN_STAMP_SIZE = 8;
 
 export function withStampRotation(shape: StampShape, degrees: number): StampShape {
