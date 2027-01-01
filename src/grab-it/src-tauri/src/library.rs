@@ -2961,7 +2961,7 @@ fn write_image(
         fs::File::create(path).map_err(|err| format!("could not export it: {err}"))?,
     );
     match format {
-        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgb8(image.to_rgb8())
+        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgb8(crate::picture::on_white(image))
             .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
                 &mut writer,
                 JPEG_QUALITY,
@@ -6659,6 +6659,40 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.png", "b.jpg", "c.JPEG", "d.webp"]);
+    }
+
+    #[test]
+    fn exporting_to_jpg_puts_white_behind_the_clear_parts() {
+        let dir = TempDir::new().unwrap();
+        let mut picture = RgbaImage::new(64, 32);
+        for (x, _, pixel) in picture.enumerate_pixels_mut() {
+            *pixel = match x / 16 {
+                0 => Rgba([0, 0, 0, 0]),
+                1 => Rgba([0, 0, 0, 255]),
+                2 => Rgba([0, 0, 0, 128]),
+                _ => Rgba([10, 120, 230, 255]),
+            };
+        }
+        let png = dir.path().join("clear.png");
+        picture.save(&png).unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+
+        let jpg = export_shot(&shot, &dir.path().join("clear.jpg")).unwrap();
+        let jpg = image::open(jpg).unwrap().to_rgb8();
+        for (x, expected) in [
+            (8, [255, 255, 255]),
+            (24, [0, 0, 0]),
+            (40, [127, 127, 127]),
+            (56, [10, 120, 230]),
+        ] {
+            let found = jpg.get_pixel(x, 16).0;
+            let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 4);
+            assert!(near, "{found:?} at {x}, not {expected:?}");
+        }
+
+        let webp = export_shot(&shot, &dir.path().join("clear.webp")).unwrap();
+        assert_eq!(image::open(webp).unwrap().to_rgba8(), picture);
     }
 
     #[test]

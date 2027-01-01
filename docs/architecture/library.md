@@ -46,6 +46,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 - Captures, pictures from other apps and PNGs the page drew are opened through `picture.rs`, never with `image::open` or `image::load_from_memory`. The crate stops at 512 MiB of pixels, which a scrolling capture passes at 5120 × 26,214 px.
 - `MAX_MEMORY` is 2 GiB, room for the longest scrolling capture (`stitch::MAX_LENGTH`) at 17,895 px wide. It stays a limit because a small broken file can claim any size, and the memory is set aside before the file is read.
+- JPG has no transparency, so export puts white behind clear parts (`on_white`), as the image editor does. The crate's own `to_rgb8` drops the transparency and shows the colour stored under it, usually black.
 
 ### Rescans
 
