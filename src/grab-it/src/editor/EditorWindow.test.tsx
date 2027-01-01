@@ -2342,6 +2342,15 @@ describe("EditorWindow", () => {
     expect(coarse()).toBe(0);
   });
 
+  it("keeps a cover ready under a blur that starts past the edge, for while it is dragged in", async () => {
+    const blur = (id: string, x: number, solid = false): Shape => ({ id, type: "blur", x, y: 20, width: 60, height: 40, pixelSize: 12, ...(solid ? { solid } : {}) });
+    mockEditor({ version: 1, shapes: [blur("inside", 40), blur("partly", -30), blur("past", 900), blur("solid", -30, true)], crop: null });
+    await ready();
+    const under = (id: string) => shapeNode(id).querySelector('[data-name="blur-under"]');
+    expect(under("inside")).toBeNull();
+    for (const id of ["partly", "past", "solid"]) expect(under(id)).toBeInTheDocument();
+  });
+
   it("covers what a blur being drawn hides in a Copy pressed before the button is let go", async () => {
     const saved = mockEditor();
     await ready();

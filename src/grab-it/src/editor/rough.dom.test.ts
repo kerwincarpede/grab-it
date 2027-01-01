@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CaptureImage } from "./cut";
-import { roughCells } from "./rough";
+import { coveredBox, roughCells } from "./rough";
 
 type Pixel = [number, number, number, number];
 
@@ -96,5 +96,16 @@ describe("the stand-in for a blur", () => {
     expect([cells.width, cells.height]).toEqual([20, 3]);
     expect([source.width * 12, source.height * 12]).toEqual([box.width, box.height]);
     expect(pixelsOf(cells).data.every((value, i) => i % 4 !== 3 || value === 255)).toBe(true);
+  });
+
+  it("covers what a blur reaches when it is moved or resized from past the edge", () => {
+    const image = { width: 240, height: 48 } as CaptureImage;
+    const size = { width: 100, height: 40 };
+    const still = { scaleX: 1, scaleY: 1 };
+    expect(coveredBox(size, { x: -60, y: 0, ...still }, image)).toEqual({ box: { x: 0, y: 0, width: 40, height: 40 }, x: 60, y: 0, width: 40, height: 40 });
+    expect(coveredBox(size, { x: 20, y: 4, ...still }, image)).toEqual({ box: { x: 20, y: 4, width: 100, height: 40 }, x: 0, y: 0, width: 100, height: 40 });
+    expect(coveredBox(size, { x: 20, y: 4, scaleX: 2, scaleY: 0.5 }, image)).toEqual({ box: { x: 20, y: 4, width: 200, height: 20 }, x: 0, y: 0, width: 100, height: 40 });
+    expect(coveredBox(size, { x: 120, y: 4, scaleX: -1, scaleY: 1 }, image)).toMatchObject({ box: { x: 20, y: 4, width: 100, height: 40 }, x: 100, width: -100 });
+    expect(coveredBox(size, { x: 300, y: 4, ...still }, image)).toBeNull();
   });
 });

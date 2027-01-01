@@ -7,7 +7,7 @@ import { pixelateFilter, smoothFilter } from "./blurFilters";
 import { calloutBubble, calloutOutline, calloutWedge, labelPadding, labelRadius } from "./callout";
 import { ADDED_IMAGE, ROUNDED, roundedRectPath, type Clip } from "./flatten";
 import type { CaptureImage } from "./cut";
-import { roughCells } from "./rough";
+import { coveredBox, roughCells } from "./rough";
 import SpotlightDim from "./SpotlightDim";
 import { lensPath, magnifyLinePoints, magnifyScene } from "./magnify";
 import { displaySize, groupTransform, isIdentity, orientationOf, textSize, uprightTransform, type Orientation } from "./orient";
@@ -66,23 +66,26 @@ function textLookProps(shape: Pick<TextShape, "color" | "fontSize" | "background
   }
 }
 
-function roughBlur(shape: BlurShape, image: CaptureImage) {
+function roughBlur(shape: BlurShape, image: CaptureImage, onlyOnceMoved = false) {
   return (ctx: Konva.Context, node: Konva.Shape) => {
-    const at = node.getParent()?.position() ?? shape;
-    const box = wholePixels({ ...at, width: shape.width, height: shape.height }, image);
-    if (!box) return;
+    const group = node.getParent();
+    const at = { x: group?.x() ?? shape.x, y: group?.y() ?? shape.y, scaleX: group?.scaleX() || 1, scaleY: group?.scaleY() || 1 };
+    if (onlyOnceMoved && at.x === shape.x && at.y === shape.y && at.scaleX === 1 && at.scaleY === 1) return;
+    const covered = coveredBox(shape, at, image);
+    if (!covered) return;
+    const { box, x, y, width, height } = covered;
     if (shape.solid) {
       ctx.setAttr("fillStyle", SOLID_COVER);
-      ctx.fillRect(box.x - at.x, box.y - at.y, box.width, box.height);
+      ctx.fillRect(x, y, width, height);
       return;
     }
     const smooth = blurMode(shape) === "blur";
     const { cells, source, tone } = roughCells(image, box, shape.pixelSize, smooth);
     ctx.save();
     ctx.setAttr("fillStyle", tone);
-    ctx.fillRect(box.x - at.x, box.y - at.y, box.width, box.height);
+    ctx.fillRect(x, y, width, height);
     ctx.setAttr("imageSmoothingEnabled", smooth);
-    ctx.drawImage(cells, source.x, source.y, source.width, source.height, box.x - at.x, box.y - at.y, box.width, box.height);
+    ctx.drawImage(cells, source.x, source.y, source.width, source.height, x, y, width, height);
     ctx.restore();
   };
 }
@@ -116,6 +119,7 @@ function BlurNode({ shape, image, dim, common, drafting }: { shape: BlurShape; i
   const rect = normalizeRect(shape);
   const box = wholePixels(rect, image);
   const at = box ? { x: box.x - rect.x, y: box.y - rect.y } : { x: 0, y: 0 };
+  const pastEdge = !box || box.width < rect.width || box.height < rect.height;
   const cover = () => {
     if (drafting) return <KonvaShape name="blur-draft" listening={false} sceneFunc={roughBlur({ ...shape, ...rect }, image)} />;
     if (!box) return null;
@@ -125,6 +129,7 @@ function BlurNode({ shape, image, dim, common, drafting }: { shape: BlurShape; i
   return (
     <Group {...common} x={rect.x} y={rect.y}>
       <Rect width={rect.width} height={rect.height} fill="transparent" />
+      {pastEdge && !drafting && <KonvaShape name="blur-under" listening={false} sceneFunc={roughBlur({ ...shape, ...rect }, image, true)} />}
       {cover()}
       {box && <SpotlightDim dim={overlaps(dim, box).map((part) => ({ ...part, x: part.x - rect.x, y: part.y - rect.y }))} />}
     </Group>

@@ -1,6 +1,7 @@
 import { cellSize, DEPTH, scattered, shade, toneOf } from "./blurFilters";
 import type { CaptureImage } from "./cut";
 import type { Rect } from "./model";
+import { wholePixels, type NodeTransform } from "./tools";
 
 const SAMPLES = 64;
 const UNKNOWN_TONE = [128, 128, 128];
@@ -33,4 +34,16 @@ export function roughCells(image: CaptureImage, box: Rect, strength: number, smo
     context.putImageData(drawn, 0, 0);
   }
   return { cells, source, tone: `rgb(${tone.join()})` };
+}
+
+export function coveredBox(size: { width: number; height: number }, at: NodeTransform, image: { width: number; height: number }) {
+  const box = wholePixels({ x: at.x, y: at.y, width: size.width * at.scaleX, height: size.height * at.scaleY }, image);
+  if (!box) return null;
+  return {
+    box,
+    x: (box.x - at.x) / at.scaleX,
+    y: (box.y - at.y) / at.scaleY,
+    width: box.width / at.scaleX,
+    height: box.height / at.scaleY,
+  };
 }
