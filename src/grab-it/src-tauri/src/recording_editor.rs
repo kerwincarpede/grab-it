@@ -1466,6 +1466,9 @@ pub fn clip_sound_file<'a>(clip: &ClipSound<'a>) -> Option<&'a Path> {
     }
 }
 
+const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
+     pan=stereo|FL<FL+FC|FR<FR+FC";
+
 pub fn push_clip_sound(
     filters: &mut Vec<String>,
     clip: &ClipSound<'_>,
@@ -1506,7 +1509,7 @@ pub fn push_clip_sound(
                 format!("volume={},", clip.gain)
             };
             filters.push(format!(
-                "{sound}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,{volume}\
+                "{sound}aresample=48000,{STEREO},{volume}\
                  apad,atrim=duration={}[a{index}]",
                 seconds(clip.duration_ms())
             ));
@@ -2853,7 +2856,8 @@ mod tests {
              [0:a:1]atrim=start=1.000:end=9.250,asetpts=PTS-STARTPTS,\
              aformat=sample_rates=48000:channel_layouts=stereo[s0];\
              [m0][s0]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,\
-             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
+             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
+             pan=stereo|FL<FL+FC|FR<FR+FC,\
              apad,atrim=duration=8.250[a0] \
              -map [a0] -c:a pcm_f32le -f f32le pipe:1"
         );
@@ -2916,7 +2920,8 @@ mod tests {
             strings(clip_sound_args(&sound).unwrap()),
             "-hide_banner -loglevel error -i /rec/clip.sound.m4a -filter_complex \
              [0:a:0]atrim=start=0.500:end=9.500,asetpts=PTS-STARTPTS,\
-             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,\
+             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
+             pan=stereo|FL<FL+FC|FR<FR+FC,\
              apad,atrim=duration=9.000[a0] \
              -map [a0] -c:a pcm_f32le -f f32le pipe:1"
         );
@@ -2983,7 +2988,7 @@ mod tests {
         push_clip_sound(&mut filters, &sound, Some(0), 0);
         assert!(
             filters[2].ends_with(
-                "aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.25,\
+                "pan=stereo|FL<FL+FC|FR<FR+FC,volume=0.25,\
                  apad,atrim=duration=1.000[a0]"
             ),
             "{}",
@@ -3320,8 +3325,8 @@ mod tests {
                 file.to_str().unwrap(),
                 "-map",
                 "0:a:0",
-                "-ac",
-                "1",
+                "-af",
+                "pan=mono|c0=0.5*c0+0.5*c1",
                 "-ar",
                 "48000",
                 "-f",
@@ -3341,6 +3346,49 @@ mod tests {
     fn loudness(samples: &[f32], from_ms: usize, to_ms: usize) -> f32 {
         let part = &samples[from_ms * 48..to_ms * 48];
         (part.iter().map(|sample| sample * sample).sum::<f32>() / part.len() as f32).sqrt()
+    }
+
+    fn sides_of(ffmpeg: &Path, sound: &ClipSound<'_>) -> [Vec<f32>; 2] {
+        let heard = ffmpeg::command(ffmpeg)
+            .args(clip_sound_args(sound).unwrap())
+            .output()
+            .unwrap();
+        let samples: Vec<f32> = heard
+            .stdout
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect();
+        [0, 1].map(|side| samples.iter().skip(side).step_by(2).copied().collect())
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_keeps_the_level_of_a_sound_with_one_channel() {
+        let ffmpeg = installed_ffmpeg();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip.wav");
+        for (sides, wanted) in [
+            ("0.4*sin(2*PI*440*t)", [0.283, 0.283]),
+            ("0.4*sin(2*PI*440*t)|0.2*sin(2*PI*440*t)", [0.283, 0.141]),
+        ] {
+            make(
+                &ffmpeg,
+                &["-y", "-f", "lavfi", "-i", &format!("aevalsrc={sides}:d=1")],
+                &file,
+            );
+            let sound = ClipSound {
+                start_ms: 0,
+                end_ms: 1000,
+                gain: 1.0,
+                from: SoundFrom::Video(&file),
+            };
+            for (side, wanted) in sides_of(&ffmpeg, &sound).iter().zip(wanted) {
+                let heard = loudness(side, 100, 900);
+                assert!((heard - wanted).abs() < 0.01, "{sides}: {heard}");
+            }
+        }
     }
 
     const TONE_IN_ODD_SECONDS: &str = "aevalsrc=0.4*sin(2*PI*440*t)*gte(mod(t\\,2)\\,1):s=48000:d=";
