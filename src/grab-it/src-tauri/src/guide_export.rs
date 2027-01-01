@@ -5,7 +5,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use zip::{ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::whole_file::{WholeFile, replace};
 
@@ -285,8 +285,13 @@ impl Package {
     }
 
     fn add(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let options = if name.ends_with(".png") {
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+        } else {
+            SimpleFileOptions::default()
+        };
         self.zip
-            .start_file(name, SimpleFileOptions::default())
+            .start_file(name, options)
             .map_err(|err| err.to_string())?;
         self.zip.write_all(bytes).map_err(|err| err.to_string())
     }
@@ -816,6 +821,19 @@ mod tests {
                 .find(|name| names(&archive).iter().any(|file| file == name))
                 .unwrap();
             assert!(entry(&archive, step).contains("1. Choose\nSave as… 😀<"));
+        }
+    }
+
+    #[test]
+    fn office_files_do_not_compress_pictures_again() {
+        for archive in [docx("G", &steps()).unwrap(), pptx("G", &steps()).unwrap()] {
+            let mut zip = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+            for index in 0..zip.len() {
+                let file = zip.by_index(index).unwrap();
+                let name = file.name().unwrap().into_owned();
+                let stored = file.compression() == CompressionMethod::Stored;
+                assert_eq!(stored, name.ends_with(".png"), "{name}");
+            }
         }
     }
 
