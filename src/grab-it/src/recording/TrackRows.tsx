@@ -13,7 +13,7 @@ export default function TrackRows({ main, children, ...props }: TrackRowsProps) 
   const [drop, setDrop] = useState<Drop | null>(null);
   const { tracks } = props.timeline;
   const row = (track: (typeof tracks)[number]) => <TrackRow key={track.id} {...props} track={track} drop={drop} onDrop={setDrop} />;
-  const { onRename, onLock, onSound, onRemove, onSelectTrack } = props;
+  const { disabled, onRename, onLock, onSound, onRemove, onSelectTrack } = props;
   return (
     <>
       {tracks
@@ -25,7 +25,7 @@ export default function TrackRows({ main, children, ...props }: TrackRowsProps) 
               className="track-row track-row-main"
               data-kind="video"
               data-locked={track.locked ? "true" : undefined}
-              head={<TrackHead track={track} selected={false} onRename={onRename} onLock={onLock} onSound={onSound} onRemove={onRemove} onSelect={onSelectTrack} />}
+              head={<TrackHead track={track} selected={false} disabled={disabled} onRename={onRename} onLock={onLock} onSound={onSound} onRemove={onRemove} onSelect={onSelectTrack} />}
             >
               {main}
             </TimelineRow>

@@ -8,6 +8,7 @@ import type { Sound } from "./volume";
 export interface TrackHeadProps {
   track: Track;
   selected: boolean;
+  disabled: boolean;
   onRename: (trackId: string, name: string) => void;
   onLock: (trackId: string, locked: boolean) => void;
   onSound: (trackId: string, change: Sound) => void;
@@ -15,7 +16,7 @@ export interface TrackHeadProps {
   onSelect: (trackId: string) => void;
 }
 
-export default function TrackHead({ track, selected, onRename, onLock, onSound, onRemove, onSelect }: TrackHeadProps) {
+export default function TrackHead({ track, selected, disabled, onRename, onLock, onSound, onRemove, onSelect }: TrackHeadProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const cancelled = useRef(false);
   const main = isMain(track);
@@ -56,6 +57,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
         data-selected={selected ? "true" : undefined}
         onClick={main ? undefined : () => onSelect(track.id)}
         onDoubleClick={() => {
+          if (disabled) return;
           cancelled.current = false;
           setDraft(track.name);
         }}
@@ -63,7 +65,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
         {track.name}
       </span>
       {!main && track.clips.length === 0 && track.id !== FIRST_AUDIO_ID && (
-        <button type="button" className="head-button" aria-label={`Remove ${track.name}`} title="Remove track" onClick={() => onRemove(track.id)}>
+        <button type="button" className="head-button" aria-label={`Remove ${track.name}`} title="Remove track" disabled={disabled} onClick={() => onRemove(track.id)}>
           <CloseIcon size={14} />
         </button>
       )}
@@ -74,6 +76,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
           aria-pressed={muted}
           aria-label={`${muted ? "Unmute" : "Mute"} ${track.name}`}
           title={muted ? "Unmute" : "Mute"}
+          disabled={disabled}
           onClick={() => onSound(track.id, { muted: !muted })}
         >
           {muted ? <SpeakerOffIcon size={14} /> : <SpeakerIcon size={14} />}
@@ -85,6 +88,7 @@ export default function TrackHead({ track, selected, onRename, onLock, onSound, 
         aria-pressed={track.locked === true}
         aria-label={`${track.locked ? "Unlock" : "Lock"} ${track.name}`}
         title={track.locked ? "Unlock" : "Lock"}
+        disabled={disabled}
         onClick={() => onLock(track.id, !track.locked)}
       >
         {track.locked ? <LockIcon /> : <UnlockIcon />}

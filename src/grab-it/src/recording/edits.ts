@@ -131,7 +131,7 @@ export function trimOf(edits: RecordingEdits, durationMs: number): Trim {
 }
 
 export function isWhole(trim: Trim, durationMs: number): boolean {
-  return trim.startMs <= 0 && trim.endMs >= Math.round(durationMs);
+  return durationMs > 0 && trim.startMs <= 0 && trim.endMs >= Math.round(durationMs);
 }
 
 export function formatTime(ms: number): string {

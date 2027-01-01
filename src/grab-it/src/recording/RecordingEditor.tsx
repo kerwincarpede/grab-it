@@ -214,6 +214,8 @@ async function frameBehind(source: string, ms: number): Promise<BackdropSources[
 
 const TICK_MS = 12;
 
+const STILL_LOADING = "The recording is still loading. Try again in a moment.";
+
 const LOCKED_CLIP = "That clip's track is locked. Unlock it first.";
 
 const MIXED_SOUND_HINT = "Microphone and system sound in one track";
@@ -358,6 +360,7 @@ export default function RecordingEditor() {
   const sequenceClips = useMemo(() => clipsOf(edits, own, durationMs), [edits, own, durationMs]);
   const tracks = useMemo(() => timelineOf(edits, sequenceClips, hasAudio), [edits, sequenceClips, hasAudio]);
   const savedClips = tracks.main;
+  const timelineKnown = durationMs > 0 || edits.clips !== undefined;
   const savedTrim = useMemo(() => keptOf(edits, durationMs), [edits, durationMs]);
   const [soundDraft, setSoundDraft] = useState<Tracks | null>(null);
   const soundTracks = soundDraft ?? tracks;
@@ -559,6 +562,10 @@ export default function RecordingEditor() {
 
   const commitTracks = (next: Tracks, applying = false, sound: (source: string) => boolean = hasAudio) => {
     setClipDraft(null);
+    if (!timelineKnown) {
+      setNotice(STILL_LOADING);
+      return false;
+    }
     if (
       (mainTrack(tracks).locked && JSON.stringify(tracks.main) !== JSON.stringify(next.main)) ||
       tracks.tracks.some((track) => track.locked && JSON.stringify(track.clips) !== JSON.stringify(next.tracks.find((each) => each.id === track.id)?.clips ?? []))
@@ -855,6 +862,7 @@ export default function RecordingEditor() {
 
   const commitTrim = (next: Trim) => {
     setTrimDraft(null);
+    if (!timelineKnown) return;
     const fitted = clampTrim(next, durationMs);
     if (edits.tracks) {
       const result = reconciled([{ ...savedClips[0], ...fitted }]);
@@ -2273,7 +2281,7 @@ export default function RecordingEditor() {
                   key={soundClip?.id ?? soundTrack?.id}
                   label={soundClip ? "Clip" : (soundTrack?.name ?? "")}
                   sound={soundClip ?? soundTrack ?? {}}
-                  disabled={exporting || readOnly || suggestPreview !== null || [...soundIds].some((id) => isLockedClip(tracks, id))}
+                  disabled={!timelineKnown || exporting || readOnly || suggestPreview !== null || [...soundIds].some((id) => isLockedClip(tracks, id))}
                   onPreview={(change) => setSoundDraft(change && (soundClip ? withClipSound(change) : soundTrack && setTrackSound(tracks, soundTrack.id, change)))}
                   onCommit={(change) => {
                     if (soundClip) commitTracks(withClipSound(change));
@@ -2345,6 +2353,7 @@ export default function RecordingEditor() {
           playheadAt={rows.playheadAt}
           selected={chosenIds}
           selectedTrackId={selectedTrackId ?? targetTrack?.id ?? null}
+          disabled={!timelineKnown}
           named={named}
           films={films}
           meta={meta}

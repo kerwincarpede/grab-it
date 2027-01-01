@@ -1049,6 +1049,27 @@ describe("RecordingEditor", () => {
     expect(end).toHaveAttribute("aria-valuenow", "12000");
   });
 
+  it("keeps the saved trim when a track, or a recording to add, is used before the recording has loaded", async () => {
+    const backend = mockBackend({ version: 1, trim: { startMs: 1000, endMs: 5000 } }, null, ["mixed"]);
+    picked = OTHER_PATH;
+    render(<RecordingEditor />);
+    await waitFor(() => expect(button("Recording")).toBeEnabled());
+    expect(button("Mute Audio 1")).toBeDisabled();
+    expect(button("Lock Video 1")).toBeDisabled();
+    await user.dblClick(screen.getByText("Audio 1"));
+    expect(screen.queryByRole("textbox", { name: "Rename Audio 1" })).not.toBeInTheDocument();
+    await user.click(screen.getByText("Audio 1"));
+    expect(screen.getByRole("slider", { name: "Audio 1 volume" })).toBeDisabled();
+    await addRecording();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The recording is still loading");
+    expect(saved(backend)).toEqual([]);
+    await user.click(screen.getByText("Audio 1"));
+
+    await loadVideo();
+    await press("Mute Audio 1");
+    await waitFor(() => expect(savedTracks(backend)[0].clips).toMatchObject([{ startMs: 1000, endMs: 5000 }]));
+  });
+
   it("says when an edit could not be saved, and saves the next", async () => {
     refused = { recording_save_edits: "No space left on device" };
     const backend = mockBackend();
