@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub const CAPTURE_SAVED_EVENT: &str = "capture-saved";
+pub const CAPTURE_KEPT_EVENT: &str = "capture-kept";
 pub const CAPTURE_FAILED_EVENT: &str = "capture-failed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +358,7 @@ pub fn finish(
     match saved {
         Ok((saved, copied)) => {
             let _ = app.emit(CAPTURE_SAVED_EVENT, &saved);
+            let _ = app.emit(CAPTURE_KEPT_EVENT, copied);
             let item = QuickItem::capture(&saved.path, image.dimensions(), copied);
             match preferences.after_capture {
                 AfterCapture::QuickAccess => {

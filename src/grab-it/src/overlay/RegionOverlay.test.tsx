@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RegionOverlay, { HINT_FADE_MS, HINT_NEAR } from "./RegionOverlay";
 import { FOLD_MS } from "./ChooserToolbar";
-import { CHOICE_EVENT, CONFIRM_EVENT, HOLD_EVENT, START_EVENT, type OverlayInfo } from "./api";
+import { CHOICE_EVENT, CONFIRM_EVENT, HOLD_EVENT, KEPT_EVENT, START_EVENT, type OverlayInfo } from "./api";
 import type { Box } from "./geometry";
 import {
   DEFAULT_AI_PREFERENCES,
@@ -2936,19 +2936,32 @@ describe("scrolling capture", () => {
       };
       const tick = () => screen.queryByTestId("overlay-toolbar-done")?.textContent ?? null;
 
-      it.each<[string, Partial<OverlayInfo>, (overlay: HTMLElement) => void, string | null]>([
-        ["a region", {}, holdAndConfirm, "Copied · Saved to Library"],
-        ["a region with Copy to clipboard off", { copyToClipboard: false }, holdAndConfirm, "Saved to Library"],
+      it.each<[string, (overlay: HTMLElement) => void, boolean, string]>([
+        ["a region", holdAndConfirm, true, "Copied · Saved to Library"],
+        ["a region that was not copied", holdAndConfirm, false, "Saved to Library"],
         [
           "a window",
-          {},
           (overlay) => {
             press("2");
             click(overlay, [150, 150]);
           },
+          true,
           "Copied the window · Saved",
         ],
-        ["every screen", {}, () => press("3"), "Copied every screen · Saved"],
+        ["every screen", () => press("3"), true, "Copied every screen · Saved"],
+      ])("waits until %s has been saved", async (_name, capture, copied, said) => {
+        const { calls, overlay } = await openOverlay({ allInOne: true, toolbarTick: true });
+        await act(() => emit(KEPT_EVENT, true));
+        expect(tick()).toBeNull();
+        capture(overlay);
+        expect(finishes(calls)).toHaveLength(1);
+        await act(async () => {});
+        expect(tick()).toBeNull();
+        await act(() => emit(KEPT_EVENT, copied));
+        expect(tick()).toBe(said);
+      });
+
+      it.each<[string, Partial<OverlayInfo>, (overlay: HTMLElement) => void, string | null]>([
         [
           "text",
           {},
@@ -2983,6 +2996,7 @@ describe("scrolling capture", () => {
             throw new Error("The disk is full");
           },
         });
+        press("4");
         holdAndConfirm(overlay);
         expect(tick()).not.toBeNull();
         await waitFor(() => expect(tick()).toBeNull());
