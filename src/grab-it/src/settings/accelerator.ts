@@ -87,6 +87,7 @@ function keyName(event: KeyPress, platform: Platform): string | null {
   const { code } = event;
   if (code in NAMED_CODES) return NAMED_CODES[code];
   if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  if (/^F(1[3-9]|2[0-4])$/.test(event.key)) return event.key;
   if (/^Numpad[0-9]$/.test(code)) return code;
   if (code.startsWith("Numpad")) return null;
   if (platform === "mac") return positionName(code);

@@ -87,6 +87,8 @@ describe("acceleratorFromEvent", () => {
 
   it("supports function keys and arrows", () => {
     expect(acceleratorFromEvent(press("F12", "F12", { altKey: true }))).toBe("Alt+F12");
+    expect(acceleratorFromEvent(press("F13", "Unidentified"))).toBe("F13");
+    expect(acceleratorFromEvent(press("Unidentified", "F13"))).toBe("F13");
     expect(acceleratorFromEvent(press("ArrowUp", "ArrowUp", { ctrlKey: true }))).toBe("Ctrl+Up");
     expect(acceleratorFromEvent(press("Numpad5", "5", { altKey: true }))).toBe("Alt+Numpad5");
   });

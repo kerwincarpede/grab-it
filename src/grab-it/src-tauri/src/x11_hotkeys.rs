@@ -232,12 +232,12 @@ fn keys_for(code: Code, keyboard: &[Key], active: usize) -> Vec<Keycode> {
         .collect();
     keys.dedup();
     if keys.is_empty() {
-        keys.extend(letter_position(code));
+        keys.extend(position_of(code));
     }
     keys
 }
 
-fn letter_position(code: Code) -> Option<Keycode> {
+fn position_of(code: Code) -> Option<Keycode> {
     Some(match code {
         Code::KeyQ => 24,
         Code::KeyW => 25,
@@ -265,6 +265,18 @@ fn letter_position(code: Code) -> Option<Keycode> {
         Code::KeyB => 56,
         Code::KeyN => 57,
         Code::KeyM => 58,
+        Code::F13 => 191,
+        Code::F14 => 192,
+        Code::F15 => 193,
+        Code::F16 => 194,
+        Code::F17 => 195,
+        Code::F18 => 196,
+        Code::F19 => 197,
+        Code::F20 => 198,
+        Code::F21 => 199,
+        Code::F22 => 200,
+        Code::F23 => 201,
+        Code::F24 => 202,
         _ => return None,
     })
 }
@@ -386,7 +398,7 @@ impl Grabs {
         let shared = &self.0;
         let mut grabs = shared.grabs();
         let keys = shared.keys(shortcut.key)?;
-        let (first, others) = keys.split_first().ok_or("this keyboard has no such key")?;
+        let (first, others) = keys.split_first().ok_or(crate::hotkeys::NO_SUCH_KEY)?;
         let mods = mods_of(shortcut.mods);
         shared.take(*first, mods)?;
         let others = others
@@ -665,7 +677,14 @@ mod tests {
         let russian = keyboard(&[(13, &["4;"]), (38, &["\u{6c6}\u{6e6}"])]);
         assert_eq!(keys_for(Code::KeyA, &russian, 0), [38]);
         assert_eq!(keys_for(Code::Semicolon, &russian, 0), [13]);
-        assert_eq!(keys_for(Code::F24, &russian, 0), [0; 0]);
+        assert_eq!(keys_for(Code::AudioVolumeUp, &russian, 0), [0; 0]);
+    }
+
+    #[test]
+    fn f13_to_f24_are_found_by_position_where_the_layout_gives_them_other_symbols() {
+        let evdev = keyboard(&[(191, &["\u{ff81}"])]);
+        assert_eq!(keys_for(Code::F13, &evdev, 0), [191]);
+        assert_eq!(keys_for(Code::F24, &evdev, 0), [202]);
     }
 
     #[test]
@@ -750,6 +769,10 @@ mod tests {
         .check()
         .unwrap();
         follows(29, z);
+
+        let f13 = Shortcut::from_str("Ctrl+F13").unwrap();
+        ours.grab(f13).unwrap();
+        lands(191, f13);
 
         set("ru");
         ours.release_all();
