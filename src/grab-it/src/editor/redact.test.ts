@@ -115,7 +115,29 @@ describe("findDetails", () => {
   });
 
   it.each([
+    "12-14 High Street",
+    "12–14 High Street",
+    "12A-14B High Street",
+    "45 van Riebeeck Street",
+    "8 van der Merwe Road",
+    "10 Simon van der Stel Ave",
+    "221, Baker Street",
+    "12-14, de Waal Drive",
+  ])("finds the whole of the address %s", (address) => {
+    const found = findDetails(lines(`Ship to ${address}, please`));
+    expect(found.map((detail) => [detail.kind, detail.text])).toEqual([["address", address]]);
+  });
+
+  it.each([
     ["Saved 2 files to Drive"],
+    ["Copied 3, Google Drive is full"],
+    ["Steps 1-2 Google Drive"],
+    ["Copie 2 de Google Drive"],
+    ["In 2024, Wall Street fell"],
+    ["On May 5, Wall Street fell"],
+    ["On 2024-05-12 Wall Street fell"],
+    ["Choose 3, then open the Drive"],
+    ["took 12 van loads down the Road"],
     ["Step 2 Click Close"],
     ["You have 3 new messages in your drive"],
     ["all 4 of them went that way"],
@@ -123,6 +145,11 @@ describe("findDetails", () => {
     ["Inbox 12", "Archive", "Shared", "Drive"],
   ])("does not take ordinary text for an address: %s", (...texts: string[]) => {
     expect(findDetails(lines(...texts))).toEqual([]);
+  });
+
+  it("finds an address whose street seems to go on over more lines", () => {
+    const found = findDetails(lines("3 High Street", "de Google", "My Street"));
+    expect(found.map((detail) => detail.text)).toEqual(["3 High Street"]);
   });
 
   it("gives a match across two lines one rect per line", () => {
