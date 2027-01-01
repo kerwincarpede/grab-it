@@ -58,7 +58,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
   - two captures that both have a `meta.json` are the same only if their capture times are equal to the millisecond;
   - otherwise the modified times must be equal, or within two seconds when the file name is the same too, because some drives store coarse times. A time in whole seconds is not enough without the name.
 - **A file that could belong to more than one row, and a row that could belong to more than one file, gets nothing.** Marks on the wrong file are worse than marks left on a hidden row. An equal name settles a tie, and a row lost in this scan goes before one hidden earlier.
-- The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too.
+- The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too. A later identical copy can then get them as well. That is one star too many on the same picture, while clearing them would let cleanup remove a starred original once its copy was deleted and its drive returned.
 
 ### Missing files
 
@@ -68,6 +68,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
 - Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
 - A new capture, a rename or a duplicate that takes a hidden row's path, in any spelling that reaches the same file, deletes that row, so that it never inherits another capture's marks. For the same reason a hidden row does not come back while a visible row holds its file.
+- `other_spellings` reads every path once per call, however many it is asked about, because hundreds of files can come back together. It folds only a path whose last digits match, as no spelling changes a digit and default names differ in theirs. `find_returned` compares the files themselves without the lock.
 
 ### Changing files
 
