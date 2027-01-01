@@ -397,6 +397,8 @@ xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
 
 const SLIDE_WIDTH: u64 = 12_192_000;
 const SLIDE_HEIGHT: u64 = 6_858_000;
+const HEADING_TOP: u64 = 228_600;
+const HEADING_HEIGHT: u64 = 914_400;
 const NS_PML: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
 xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
 xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
@@ -411,6 +413,32 @@ fn text_box(id: usize, text: &str, y: u64, height: u64, size: u32, bold: bool) -
         u8::from(bold),
         escape(text)
     )
+}
+
+const EMU_PER_POINT: u64 = 12_700;
+
+fn text_height(text: &str, size: u32) -> u64 {
+    const LINE_WIDTH: f64 = 870.0;
+    let points = f64::from(size) / 100.0;
+    let wide = |ch: char| if ch >= '\u{1100}' { 1.0 } else { 0.6 };
+    let lines: f64 = text
+        .lines()
+        .map(|line| (line.chars().map(wide).sum::<f64>() * points / LINE_WIDTH).ceil())
+        .map(|lines| lines.max(1.0))
+        .sum();
+    ((lines * points * 1.2 + 7.2) * EMU_PER_POINT as f64) as u64
+}
+
+fn heading_fit(text: &str) -> (u32, u64) {
+    const SIZES: [u32; 4] = [2400, 2000, 1600, 1400];
+    SIZES
+        .into_iter()
+        .map(|size| (size, HEADING_HEIGHT))
+        .find(|(size, height)| text_height(text, *size) <= *height)
+        .unwrap_or_else(|| {
+            let height = text_height(text, 1200).clamp(HEADING_HEIGHT, SLIDE_HEIGHT / 2);
+            (1200, height)
+        })
 }
 
 fn slide_rels(extra: &str) -> String {
@@ -428,14 +456,15 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
         ),
         slide_rels(""),
     )];
-    const IMAGE_TOP: u64 = 1_280_160;
-    const MAX: (u64, u64) = (SLIDE_WIDTH - 914_400, SLIDE_HEIGHT - IMAGE_TOP - 457_200);
     for (index, step) in steps.iter().enumerate() {
         let heading = format!("{}. {}", index + 1, label(index, step));
+        let (size, height) = heading_fit(&heading);
+        let top = HEADING_TOP + height + 137_160;
+        let max = (SLIDE_WIDTH - 914_400, SLIDE_HEIGHT - top - 457_200);
         let image = step.picture.as_ref().map_or_else(String::new, |picture| {
-            let (cx, cy) = fit_emu(picture.width, picture.height, MAX);
+            let (cx, cy) = fit_emu(picture.width, picture.height, max);
             let x = (SLIDE_WIDTH - cx) / 2;
-            pic(3, &image_name(index), "rId2", cx, cy, x, IMAGE_TOP)
+            pic(3, &image_name(index), "rId2", cx, cy, x, top)
                 .replace("pic:pic", "p:pic")
                 .replace("pic:nvPicPr", "p:nvPicPr")
                 .replace("pic:cNvPr", "p:cNvPr")
@@ -450,7 +479,7 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
         });
         let xml = format!(
             "{XML_HEAD}<p:sld {NS_PML} xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><p:cSld><p:spTree>{EMPTY_TREE}{}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
-            text_box(2, &heading, 228_600, 914_400, 2400, true),
+            text_box(2, &heading, HEADING_TOP, height, size, true),
             image
         );
         let rels = if image.is_empty() {
@@ -835,6 +864,31 @@ mod tests {
                 assert_eq!(stored, name.ends_with(".png"), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn a_long_description_stays_above_the_picture_on_its_slide() {
+        let number = |slide: &str, before: &str| -> u64 {
+            let rest = &slide[slide.find(before).unwrap() + before.len()..];
+            rest[..rest.find('"').unwrap()].parse().unwrap()
+        };
+        let mut sizes = Vec::new();
+        for length in [5, 50, 100, 400] {
+            let text = "word ".repeat(length);
+            let steps = [Step::new(text.clone(), Some(png(1600, 900))).unwrap()];
+            let slide = entry(&pptx("G", &steps).unwrap(), "ppt/slides/slide2.xml");
+            let size = number(&slide, "sz=\"");
+            let box_height = number(&slide, "cx=\"11277600\" cy=\"");
+            let picture = &slide[slide.find("<p:pic>").unwrap()..];
+            let top = number(picture, " y=\"");
+            assert!(text_height(&text, size as u32) <= box_height, "{length}");
+            assert!(HEADING_TOP + box_height <= top, "{length}");
+            assert!(top + number(picture, "cy=\"") <= SLIDE_HEIGHT, "{length}");
+            sizes.push((size, top));
+        }
+        assert_eq!(sizes[0], (2400, 1_280_160));
+        assert!(sizes[1].0 < 2400 && sizes[1].1 == 1_280_160);
+        assert!(sizes[3].1 > 1_280_160);
     }
 
     #[test]
