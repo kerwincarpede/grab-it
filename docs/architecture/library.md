@@ -110,8 +110,9 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Cleanup
 
 - Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
-- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor is left for the next run.
+- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run.
 - Each item is read and checked again just before removal, so starring or editing it during a run spares it.
+- The Keep and removal settings are read again before each item as well (`KeepRules`), so a choice saved in Settings counts for everything a run has not reached yet.
 - The Clean up dialog sends the count and size it showed as `confirmed`. When more is due by then, nothing is removed and the user is asked again.
 - **Purge now** is the same command with zero days for the chosen kinds. Protected items stay.
 - An item that cannot be removed stays and is counted in `Cleaned::failed`. The dialog and the Library's notice say so, and `CleanupLock` keeps the last run's count for the Storage popover, because an automatic run usually has no window to tell.

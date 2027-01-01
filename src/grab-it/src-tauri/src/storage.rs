@@ -105,6 +105,17 @@ fn has_edits(shot: &Shot) -> bool {
         || (shot.kind.is_recording() && crate::recording_editor::edits_path(&shot.path).exists())
 }
 
+fn cutoff(retention: &Retention, kind: ShotKind, now_ms: i64) -> Option<i64> {
+    Some(match retention.days(kind)? {
+        0 => i64::MAX,
+        days => now_ms.saturating_sub(i64::from(days) * DAY_MS),
+    })
+}
+
+fn is_old(shot: &Shot, retention: &Retention, now_ms: i64) -> bool {
+    cutoff(retention, shot.kind, now_ms).is_some_and(|cutoff| shot.captured_at < cutoff)
+}
+
 pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResult<Vec<Shot>> {
     let mut stmt = library.connection().prepare(&format!(
         "SELECT {SHOT_COLUMNS} FROM shots s
@@ -116,13 +127,8 @@ pub fn due(library: &Library, retention: &Retention, now_ms: i64) -> LibraryResu
     let mut due = Vec::new();
     let mut joined = Joined::default();
     for kind in [ShotKind::Image, ShotKind::Gif, ShotKind::Video] {
-        let Some(days) = retention.days(kind) else {
+        let Some(cutoff) = cutoff(retention, kind, now_ms) else {
             continue;
-        };
-        let cutoff = if days == 0 {
-            i64::MAX
-        } else {
-            now_ms.saturating_sub(i64::from(days) * DAY_MS)
         };
         let shots = stmt
             .query_map(rusqlite::params![kind.as_str(), cutoff], shot_from_row)?
@@ -298,12 +304,13 @@ impl From<LibraryError> for CleanupError {
     }
 }
 
+pub type KeepRules<'a> = dyn Fn() -> Retention + 'a;
+
 #[allow(clippy::too_many_arguments)]
 pub fn cleanup(
     running: &CleanupLock,
     library: &LibraryState,
-    retention: &Retention,
-    removal: Removal,
+    keep: &KeepRules<'_>,
     now_ms: i64,
     remove: &RemoveFiles<'_>,
     progress: &mut dyn FnMut(Progress),
@@ -313,7 +320,8 @@ pub fn cleanup(
         return Err(CleanupError::Unopened);
     }
     let _guard = running.try_begin().ok_or(CleanupError::Busy)?;
-    let items = due(&library.lock(), retention, now_ms)?;
+    let retention = keep();
+    let items = due(&library.lock(), &retention, now_ms)?;
     let total = items.len() as u32;
     if let Some(confirmed) = confirmed {
         let found = KindUsage {
@@ -335,8 +343,11 @@ pub fn cleanup(
             Err(LibraryError::NotFound(_)) => None,
             Err(err) => return Err(err.into()),
         };
-        if let Some(shot) = shot.filter(|shot| !is_protected(shot) && !is_joined(shot, &mut joined))
-        {
+        let retention = keep();
+        let removal = retention.removal;
+        if let Some(shot) = shot.filter(|shot| {
+            is_old(shot, &retention, now_ms) && !is_protected(shot) && !is_joined(shot, &mut joined)
+        }) {
             match remove(&trashed_files(&shot), removal) {
                 Ok(()) => {
                     if let Err(err) = remove_if_present(&shot.thumb_path) {
@@ -395,11 +406,12 @@ pub fn start(app: &AppHandle, save_folder: PathBuf) {
 }
 
 pub fn clean_up_automatically(app: &AppHandle) {
-    let retention = lock(&app.state::<SettingsState>()).get().retention;
+    let saved = || lock(&app.state::<SettingsState>()).get().retention;
+    let retention = saved();
     if retention.image.is_none() && retention.gif.is_none() && retention.video.is_none() {
         return;
     }
-    match clean_up(app, &retention, retention.removal, None) {
+    match clean_up(app, &saved, None) {
         Ok(cleaned) if cleaned.count > 0 || cleaned.failed > 0 => {
             let _ = app.emit(LIBRARY_CLEANED_EVENT, cleaned);
         }
@@ -410,8 +422,7 @@ pub fn clean_up_automatically(app: &AppHandle) {
 
 fn clean_up(
     app: &AppHandle,
-    retention: &Retention,
-    removal: Removal,
+    keep: &KeepRules<'_>,
     confirmed: Option<KindUsage>,
 ) -> Result<Cleaned, CleanupError> {
     let (Some(running), Some(library)) = (
@@ -422,17 +433,18 @@ fn clean_up(
     };
     let remove = |files: &[PathBuf], removal: Removal| -> io::Result<()> {
         if let Some(main) = files.first()
-            && is_open_in_editor(app, main)
+            && is_in_use(app, main)
         {
-            return Err(io::Error::other("it is open in an editor"));
+            return Err(io::Error::other(
+                "it is open in an editor or still recording",
+            ));
         }
         remove_files(files, removal)
     };
     let result = cleanup(
         &running,
         &library,
-        retention,
-        removal,
+        keep,
         now_ms(),
         &remove,
         &mut |progress| {
@@ -468,9 +480,11 @@ pub async fn library_clean_up(
     app: AppHandle,
 ) -> Result<Cleaned, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let retention =
-            retention.unwrap_or_else(|| lock(&app.state::<SettingsState>()).get().retention);
-        clean_up(&app, &retention, removal, Some(confirmed))
+        let keep = || Retention {
+            removal,
+            ..retention.unwrap_or_else(|| lock(&app.state::<SettingsState>()).get().retention)
+        };
+        clean_up(&app, &keep, Some(confirmed))
     })
     .await
     .map_err(|err| err.to_string())?
@@ -485,9 +499,13 @@ pub fn library_stop_clean_up(app: AppHandle) {
     }
 }
 
-fn is_open_in_editor(app: &AppHandle, path: &Path) -> bool {
-    app.try_state::<crate::editor::EditorState>()
-        .is_some_and(|editors| editors.label_for(path).is_some())
+fn is_in_use(app: &AppHandle, path: &Path) -> bool {
+    let recording = crate::record::session(app)
+        .is_some_and(|session| crate::library::same_file(session.path(), path));
+    recording
+        || app
+            .try_state::<crate::editor::EditorState>()
+            .is_some_and(|editors| editors.label_for(path).is_some())
         || app
             .try_state::<crate::recording_editor::RecordingEditorState>()
             .is_some_and(|editors| editors.label_for(path).is_some())
@@ -669,6 +687,14 @@ mod tests {
         }
     }
 
+    fn always(retention: &Retention, removal: Removal) -> impl Fn() -> Retention {
+        let fixed = Retention {
+            removal,
+            ..*retention
+        };
+        move || fixed
+    }
+
     fn ids(shots: &[Shot]) -> Vec<i64> {
         shots.iter().map(|shot| shot.id).collect()
     }
@@ -811,8 +837,7 @@ mod tests {
             let result = cleanup(
                 &CleanupLock::default(),
                 &state,
-                &keep(None, None, Some(0)),
-                Removal::Permanent,
+                &always(&keep(None, None, Some(0)), Removal::Permanent),
                 NOW,
                 &remove_files,
                 &mut |_| {},
@@ -855,8 +880,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &retention,
-            Removal::Permanent,
+            &always(&retention, Removal::Permanent),
             NOW,
             &remove,
             &mut |_| {},
@@ -885,8 +909,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             library,
-            retention,
-            removal,
+            &always(retention, removal),
             NOW,
             &remove,
             &mut |progress| seen.push(progress),
@@ -991,8 +1014,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(None, Some(30), None),
-            Removal::Trash,
+            &always(&keep(None, Some(30), None), Removal::Trash),
             NOW,
             &refuse,
             &mut |_| {},
@@ -1027,8 +1049,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove,
             &mut |_| {},
@@ -1038,6 +1059,41 @@ mod tests {
         assert_eq!(cleaned.count, 1);
         assert!(state.lock().get(second.id).is_ok());
         assert!(second.path.exists());
+    }
+
+    #[test]
+    fn each_item_is_removed_by_the_settings_of_that_moment() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        for (name, days) in [("a.png", 90), ("b.png", 80), ("c.png", 40)] {
+            aged(&mut library, dir.path(), ShotKind::Image, name, days);
+        }
+        let state = LibraryState::new(library);
+        let saved = std::cell::Cell::new(Retention {
+            removal: Removal::Permanent,
+            ..keep(Some(30), None, None)
+        });
+        let used = Mutex::new(Vec::new());
+        let cleaned = cleanup(
+            &CleanupLock::default(),
+            &state,
+            &|| saved.get(),
+            NOW,
+            &|files: &[PathBuf], removal: Removal| {
+                used.lock().unwrap().push(removal);
+                remove_files(files, Removal::Permanent)
+            },
+            &mut |_| saved.set(keep(Some(60), None, None)),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(cleaned.count, 2);
+        assert_eq!(
+            used.into_inner().unwrap(),
+            [Removal::Permanent, Removal::Trash]
+        );
+        assert!(dir.path().join("c.png").exists(), "it is kept for 60 days");
     }
 
     #[test]
@@ -1053,8 +1109,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |progress| {
@@ -1079,8 +1134,7 @@ mod tests {
         let busy = cleanup(
             &running,
             &state,
-            &Retention::default(),
-            Removal::Trash,
+            &always(&Retention::default(), Removal::Trash),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1093,8 +1147,7 @@ mod tests {
             cleanup(
                 &running,
                 &state,
-                &Retention::default(),
-                Removal::Trash,
+                &always(&Retention::default(), Removal::Trash),
                 NOW,
                 &remove_files,
                 &mut |_| {},
@@ -1122,8 +1175,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(Some(30), Some(30), None),
-            Removal::Permanent,
+            &always(&keep(Some(30), Some(30), None), Removal::Permanent),
             NOW,
             &remove,
             &mut |progress| seen.push(progress),
@@ -1197,8 +1249,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Trash,
+            &always(&keep(Some(30), None, None), Removal::Trash),
             NOW,
             &|files: &[PathBuf], _: Removal| {
                 if removed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
@@ -1221,8 +1272,7 @@ mod tests {
         let rest = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1248,8 +1298,7 @@ mod tests {
         let cleaned = cleanup(
             &running,
             &state,
-            &keep(Some(30), None, None),
-            Removal::Permanent,
+            &always(&keep(Some(30), None, None), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1282,8 +1331,7 @@ mod tests {
         let busy = cleanup(
             &running,
             &state,
-            &Retention::default(),
-            Removal::Trash,
+            &always(&Retention::default(), Removal::Trash),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1307,8 +1355,7 @@ mod tests {
         let more = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(None, None, Some(7)),
-            Removal::Permanent,
+            &always(&keep(None, None, Some(7)), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},
@@ -1326,8 +1373,7 @@ mod tests {
         let cleaned = cleanup(
             &CleanupLock::default(),
             &state,
-            &keep(None, None, Some(30)),
-            Removal::Permanent,
+            &always(&keep(None, None, Some(30)), Removal::Permanent),
             NOW,
             &remove_files,
             &mut |_| {},

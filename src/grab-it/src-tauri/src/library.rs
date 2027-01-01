@@ -2277,7 +2277,7 @@ fn sibling_recording(target: &Shot, current: Option<&Path>) -> Option<String> {
         .find_map(|sibling| Some(sibling.file_name()?.to_string_lossy().into_owned()))
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

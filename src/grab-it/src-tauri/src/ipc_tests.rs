@@ -2551,6 +2551,57 @@ fn library_storage_sizes_each_kind_and_what_is_due() {
     );
 }
 
+fn old_captures(h: &Harness, count: u32) -> Vec<PathBuf> {
+    use chrono::{Duration as Days, Local};
+    let folder = h.default_save_folder();
+    (0..count)
+        .map(|n| {
+            capture::save_capture(
+                &crate::media::SaveDestination::flat(&folder),
+                &RgbaImage::new(4, 4),
+                capture::CaptureMode::Region,
+                &capture::Foreground::default(),
+                None,
+                Local::now() - Days::days(90) - Days::seconds(i64::from(n)),
+            )
+            .unwrap()
+            .path
+        })
+        .collect()
+}
+
+#[test]
+fn automatic_cleanup_follows_a_keep_setting_changed_while_it_runs() {
+    use tauri::Listener;
+    let h = Harness::with_stored(json!({
+        "retention": { "image": 30, "removal": "permanent" },
+    }));
+    h.app.manage(crate::storage::CleanupLock::default());
+    let captures = old_captures(&h, 4);
+    h.app
+        .state::<LibraryState>()
+        .rescan(&h.default_save_folder(), None)
+        .unwrap();
+
+    let app = h.app.handle().clone();
+    h.app
+        .listen_any(crate::storage::CLEANUP_PROGRESS_EVENT, move |_| {
+            crate::commands::set_retention(
+                crate::settings::Retention {
+                    removal: crate::settings::Removal::Permanent,
+                    ..Default::default()
+                },
+                app.state(),
+            )
+            .unwrap();
+        });
+    crate::storage::clean_up_automatically(h.app.handle());
+
+    let left = captures.iter().filter(|path| path.exists()).count();
+    assert_eq!(left, 3, "nothing goes once everything is kept forever");
+    assert_eq!(h.library_total(), 3);
+}
+
 #[test]
 fn editor_info_describes_the_editors_capture() {
     let h = Harness::new();
