@@ -359,6 +359,7 @@ mod tests {
         path::{Path, PathBuf},
     };
     use tempfile::TempDir;
+    use unicode_normalization::UnicodeNormalization;
 
     fn day(day: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 3, day, 9, 0, 0).unwrap()
@@ -408,6 +409,56 @@ mod tests {
             .unwrap()
             .id;
         (library, [a, b, c])
+    }
+
+    #[test]
+    fn vowels_count_and_decomposed_text_is_found() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let mut add = |second: u32, text: &str| {
+            let png = dir.path().join(format!("{second}.png"));
+            image::RgbaImage::new(4, 4).save(&png).unwrap();
+            let shot = library.add_capture(&png).unwrap();
+            library.set_ocr_text(shot.id, text).unwrap();
+            shot.id
+        };
+        let hindi = add(1, "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} text");
+        let other_hindi = add(2, "\u{939}\u{93e}\u{928}\u{941}\u{926}\u{947} text");
+        let thai = add(3, "\u{e1b}\u{e35}\u{e43}\u{e2b}\u{e21}\u{e48}");
+        let other_thai = add(4, "\u{e1b}\u{e39}\u{e43}\u{e2b}\u{e21}\u{e49}");
+        let korean = add(
+            5,
+            &"\u{d55c}\u{ae00} \u{ac00}\u{ac01}"
+                .nfd()
+                .collect::<String>(),
+        );
+        let japanese = add(6, "\u{304b}\u{3099}\u{30d5}\u{309a}");
+        let accent = add(7, "cafe\u{301} sun\u{2600}\u{fe0f}shine");
+        let found = |text: &str| {
+            let query = SearchQuery {
+                text: text.into(),
+                ..Default::default()
+            };
+            let hits = library.search(&query, 0, 50).unwrap().hits;
+            hits.iter().map(|hit| hit.shot.id).collect::<Vec<_>>()
+        };
+        assert_eq!(found("\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}"), [hindi]);
+        assert_eq!(found("\u{939}\u{93f}"), [hindi]);
+        assert_eq!(found("\u{939}\u{93e}\u{928}"), [other_hindi]);
+        assert_eq!(found("\u{e1b}\u{e35}"), [thai]);
+        assert_eq!(found("\u{e1b}\u{e39}\u{e43}"), [other_thai]);
+        assert_eq!(found("\u{d55c}\u{ae00}"), [korean]);
+        assert_eq!(found(&"\u{ac00}".nfd().collect::<String>()), [korean]);
+        assert_eq!(found("\u{304c}\u{30d7}"), [japanese]);
+        for text in [
+            "caf\u{e9}",
+            "cafe",
+            "cafe\u{301}",
+            "shine",
+            "sun\u{2600}\u{fe0f}",
+        ] {
+            assert_eq!(found(text), [accent], "{text}");
+        }
     }
 
     #[test]

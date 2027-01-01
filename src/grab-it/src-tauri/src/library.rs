@@ -239,6 +239,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER shots_last_id AFTER INSERT ON shots BEGIN
         UPDATE last_shot SET id = new.id WHERE id < new.id;
     END;",
+    concat!(
+        "DROP TABLE shots_fts;
+        CREATE VIRTUAL TABLE shots_fts USING fts5 (
+            ocr_text, tags, notes, app, window_title, ai_description, ai_tags,
+            tokenize = \"unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'\"
+        ); ",
+        fts_split_row!("s.id")
+    ),
 ];
 
 #[cfg(test)]
