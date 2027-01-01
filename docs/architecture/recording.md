@@ -187,6 +187,8 @@ Finishing has no time limit either, only a stall limit (`Limit::Stalled`), becau
 
 ### When writing fails
 
+ffmpeg can also stop answering while it is being fed, and a write to its pipe then never returns. Frames are therefore written by a thread of their own (`Feeder`), which gives the same buffer back. `write_raw` waits 60 seconds for it, or until a cancelled export aborts it. ffmpeg is then ended, and what it wrote is kept as after any other failure. A process that hangs on a lost network share cannot even be killed, so every wait after a kill has a limit too, and the file's state is read on a thread (`FileWatch`) that can be left behind. An export waits five minutes for the next frame it reads, as a clip with few keyframes can take long to seek in.
+
 An ordinary MP4 is unreadable until its index is written at the very end. A full disk, or an ffmpeg the system killed, would therefore cost the whole recording.
 
 - `Video::start_recording` writes a fragment for each keyframe, so the file plays at any moment up to its last fragment. At most the last few seconds are lost. `delay_moov` writes the first header late enough to hold the delay of an encoder with B-frames; with `empty_moov` alone, such a video starts late. Exports still use `Video::start`.

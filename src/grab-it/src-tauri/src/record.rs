@@ -22,7 +22,7 @@ use crate::{
     audio::{self, Gap, Input, Sound},
     capture::{self, Rect},
     commands::{SettingsState, lock},
-    ffmpeg::{self, FileProgress, FileState, Video, VideoSpec},
+    ffmpeg::{self, FileProgress, FileWatch, Video, VideoSpec},
     fragments::{keep_whole, write_length},
     frame_overlays::{Hidden, Overlays},
     frames::{self, FrameSource, NativeGrab},
@@ -425,11 +425,15 @@ pub(crate) fn stop_and_wait(app: &AppHandle) -> bool {
         return true;
     };
     let path = session.path();
-    let muxing = capture::sidecar_path(path, ffmpeg::MUXING_SUFFIX);
-    let sound = sound_path(path);
+    let files = vec![
+        path.to_path_buf(),
+        capture::sidecar_path(path, ffmpeg::MUXING_SUFFIX),
+        sound_path(path),
+    ];
+    let watch = FileWatch::start(files, STOP_POLL);
     let mut progress = FileProgress::new(Instant::now(), STOP_PATIENCE);
     while session.wait(STOP_POLL).is_none() {
-        if progress.stalled(FileState::of(&[path, &muxing, &sound]), Instant::now()) {
+        if progress.stalled(watch.latest(), Instant::now()) {
             eprintln!("Grab-it: gave up waiting for {}", path.display());
             return false;
         }
@@ -573,10 +577,6 @@ pub fn record_mute(input: MutedInput, muted: bool, app: AppHandle) {
     });
 }
 
-#[tauri::command]
-#[specta::specta]
-pub fn record_webcam(shown: bool, app: AppHandle) {
-    let Some(session) = session(&app) else {
 pub(crate) fn settings_changed(
     app: &AppHandle,
     before: &RecordingSettings,
@@ -613,6 +613,10 @@ fn still_wanted(inputs: Vec<Input>, now: &RecordingSettings) -> Vec<Input> {
         .collect()
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn record_webcam(shown: bool, app: AppHandle) {
+    let Some(session) = session(&app) else {
         return;
     };
     std::thread::spawn(move || {
@@ -1083,10 +1087,6 @@ fn start_session(
                     queued_at.elapsed(),
                     number_gone.map(|gone| gone.elapsed()),
                 ));
-                session.update(&handle, |status| {
-                    status.phase = if controls.stopped() {
-                        Phase::Saving
-                    } else {
                 let inputs = {
                     let settings = handle.state::<SettingsState>();
                     let store = lock(&settings);
@@ -1094,7 +1094,7 @@ fn start_session(
                     controls.hidden.set(!now.show_clicks, !now.show_keystrokes);
                     still_wanted(inputs, now)
                 };
-                        Phase::Recording
+                session.update(&handle, |status| {
                     if !inputs
                         .iter()
                         .any(|input| matches!(input, Input::Microphone(_)))
@@ -1104,6 +1104,10 @@ fn start_session(
                     if !inputs.contains(&Input::System) {
                         status.system = None;
                     }
+                    status.phase = if controls.stopped() {
+                        Phase::Saving
+                    } else {
+                        Phase::Recording
                     };
                     status.countdown_ends_at = None;
                     status.started_at = Some(now_ms());
@@ -1114,11 +1118,11 @@ fn start_session(
                         recording.show_keystrokes,
                         session.monitor.scale_factor,
                     )
+                    .hiding(Arc::clone(&controls.hidden))
                 } else {
                     Overlays::none()
                 };
                 let monitor = &session.monitor;
-                    .hiding(Arc::clone(&controls.hidden))
                 let result = match &output {
                     Output::Gif => {
                         frames::open_lasting(monitor, rect, GIF_FPS, recording.show_cursor)
@@ -1521,7 +1525,7 @@ fn record_mp4(
     let started = Instant::now();
     let mut pacer = Pacer::new(spec.fps);
     let written = 'recording: loop {
-        if let Err(err) = video.write_raw(&encoded_frame) {
+        if let Err(err) = video.write_raw(&mut encoded_frame) {
             break Err(err);
         }
         track.push(pointer, 1);
@@ -1529,7 +1533,7 @@ fn record_mp4(
             if controls.stopped() {
                 break;
             }
-            if let Err(err) = video.write_raw(&encoded_frame) {
+            if let Err(err) = video.write_raw(&mut encoded_frame) {
                 break 'recording Err(err);
             }
             pacer.repeated();
@@ -2152,10 +2156,6 @@ mod tests {
     }
 
     #[test]
-    fn restarting_keeps_what_was_muted_and_a_hidden_webcam() {
-        let microphone = Input::Microphone(None);
-        let mut session = test_session(None);
-    #[test]
     fn what_is_turned_off_in_the_settings_stops_in_the_recording_under_way() {
         let (app, session) = app_with_a_recording();
         let app = app.handle();
@@ -2213,6 +2213,10 @@ mod tests {
         );
     }
 
+    #[test]
+    fn restarting_keeps_what_was_muted_and_a_hidden_webcam() {
+        let microphone = Input::Microphone(None);
+        let mut session = test_session(None);
         lock_status(&session.status).webcam = true;
         let as_set = Controls::with(session.choices());
         assert!(!as_set.muted(&microphone) && !as_set.muted(&Input::System));
