@@ -109,7 +109,7 @@ import SuggestEditsPanel, { type ShownCuts } from "./SuggestEditsPanel";
 import TrackAudio from "./TrackAudio";
 import TrackMenu from "./TrackMenu";
 import TrackRows from "./TrackRows";
-import { addTrack, canSplitAt, clipPlaces, deleteTrackClip, exportAudio, flattenPicture, hasOverlay, heardClips, isLockedClip, isMain, isRefusal, linkClips, linkedIds, lockTrack, mainTrack, moveInTime, needsTracks, placeRecording, reconcile, removeTrack, renameTrack, rippleDelete, setClipSound, setTrackSound, shiftUnlinked, splitAt, timelineOf, trackOf, unlinkClips, withTimeline, type Timeline as Tracks, type TrackKind } from "./tracks";
+import { addTrack, canSplitAt, clipPlaces, deleteTrackClip, exportAudio, flattenPicture, hasOverlay, heardClips, isLockedClip, isMain, isRefusal, linkClips, linkedIds, lockTrack, mainTrack, moveInTime, needsTracks, placeRecording, reconcile, removeTrack, renameTrack, rippleDelete, setClipSound, setTrackSound, splitAt, timelineOf, trackOf, trimLone, unlinkClips, withTimeline, type Timeline as Tracks, type TrackKind } from "./tracks";
 import RecordingVideo from "./RecordingVideo";
 import { chooseRecording, probeVideo, type SourceMeta } from "./sources";
 import { clampTrim, emptyEdits, formatClock, formatTime, isWhole, parseEdits, serializeEdits, trimOf, type RecordingEdits, type Trim } from "./edits";
@@ -165,6 +165,8 @@ const PANEL_TITLES: Record<Panel, string> = {
 const NOTICE_MS = 5000;
 
 const PREVIEW_BLOCKS_EDITS = "Stop the preview or apply the suggested cuts before editing.";
+
+const EXPORT_BLOCKS_EDITS = "Wait for the export to finish before editing.";
 
 const TRANSCRIBE_CANCELLED = "Transcribing cancelled";
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err);
@@ -513,13 +515,17 @@ export default function RecordingEditor() {
         return false;
       }
       if (JSON.stringify(serializeEdits(next)) === JSON.stringify(serializeEdits(latest.present))) return false;
+      if (exporting && !applying) {
+        setNotice(EXPORT_BLOCKS_EDITS);
+        return false;
+      }
       showHistory(commit(latest, next));
       setNotice(null);
       if (!readOnly) setMessage(null);
       save(next);
       return true;
     },
-    [readOnly, save, showHistory, suggestPreview],
+    [exporting, readOnly, save, showHistory, suggestPreview],
   );
 
   const seek = (ms: number, list: Clip[] = clips, timeline?: Tracks) => {
@@ -608,13 +614,14 @@ export default function RecordingEditor() {
     return true;
   };
 
-  const reconciled = (next: Clip[], sound: (source: string) => boolean = hasAudio, copyId?: string): Tracks | null => {
+  const sourceMs = (source: string) => meta[source]?.durationMs ?? 0;
+  const allowed = (change: () => Tracks | null): Tracks | null => {
     if (mainTrack(tracks).locked) {
       setClipDraft(null);
       setNotice(`${mainTrack(tracks).name} is locked. Unlock it to change its clips.`);
       return null;
     }
-    const result = reconcile(tracks, next, sound, undefined, (source) => meta[source]?.durationMs ?? 0, copyId);
+    const result = change();
     if (!result) {
       setClipDraft(null);
       setNotice("That would put linked sound over another clip on its track. Unlink or move it first.");
@@ -633,7 +640,7 @@ export default function RecordingEditor() {
   };
 
   const commitClips = (next: Clip[], applying = false, sound: (source: string) => boolean = hasAudio, copyId?: string) => {
-    const result = reconciled(next, sound, copyId);
+    const result = allowed(() => reconcile(tracks, next, sound, undefined, sourceMs, copyId));
     return result && commitTracks(result, applying, sound) ? result : null;
   };
 
@@ -895,10 +902,8 @@ export default function RecordingEditor() {
     if (!timelineKnown) return;
     const fitted = clampTrim(next, durationMs);
     if (edits.tracks) {
-      const result = reconciled([{ ...savedClips[0], ...fitted }]);
-      if (!result) return;
-      const shifted = shiftUnlinked(result, result.main[0].startMs - savedClips[0].startMs);
-      if (!commitTracks(shifted)) return;
+      const shifted = allowed(() => trimLone(tracks, { ...savedClips[0], ...fitted }, hasAudio, sourceMs));
+      if (!shifted || !commitTracks(shifted)) return;
       seek(Math.min(Math.max(currentMs, shifted.main[0].startMs), shifted.main[0].endMs), shifted.main, shifted);
     } else if (commitEdits((latest) => ({ ...latest, trim: isWhole(fitted, durationMs) ? null : fitted }))) {
       seek(Math.min(Math.max(currentMs, fitted.startMs), fitted.endMs));
@@ -2402,6 +2407,7 @@ export default function RecordingEditor() {
           named={named}
           films={films}
           meta={meta}
+          missing={missing}
           view={trackView}
           onSelect={rows.select}
           onMove={rows.move}

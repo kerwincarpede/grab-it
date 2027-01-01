@@ -910,7 +910,8 @@
   opacity: 0.55;
 }
 
-.clip[data-missing="true"] {
+.clip[data-missing="true"],
+.track-row .track-clip[data-missing="true"] {
   --clip: var(--ed-danger);
 
   border-style: dashed;
