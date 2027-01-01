@@ -871,8 +871,10 @@ fn is_drawn_like(ch: char, glyph: Ink, cap: f32) -> bool {
         'm' | 'w' => (1.2, 0.8),
         'a' | 'c' | 'e' | 'n' | 'o' | 'r' | 's' | 'u' | 'v' | 'z' => (0.8, 0.8),
         '0'..='9' => (0.8, 1.1),
-        'A'..='Z' => (1.35, 1.1),
-        '§' | '¶' | '@' => (1.5, 1.45),
+        'M' | 'W' => (1.35, 1.1),
+        'A'..='Z' => (1.05, 1.1),
+        '§' | '¶' => (1.5, 1.45),
+        '@' => return false,
         _ => (1.45, 1.35),
     };
     glyph.width as f32 <= cap * width + 1.0 && glyph.height as f32 <= cap * height + 1.0
@@ -2053,6 +2055,10 @@ mod tests {
                 ("J", (12, 20), true),
                 ("©", (22, 22), true),
                 ("@", (32, 32), false),
+                ("@", (24, 26), false),
+                ("V", (20, 20), true),
+                ("V", (24, 17), false),
+                ("W", (27, 20), true),
             ] {
                 assert_eq!(
                     starts_with_text(&page(glyph, paper, ink), &line(first)),
