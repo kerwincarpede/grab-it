@@ -59,8 +59,9 @@ function CaptionTrack({ durationMs, originMs, showings, view, selectedKey, onSel
       const startMs = Math.round(clamp(showing.startMs + deltaMs, low, Math.max(low, high - length)));
       return { key: showing.key, startMs, endMs: startMs + length };
     }
-    if (kind === "start") return { key: showing.key, startMs: Math.round(clamp(atMs, low, showing.endMs - MIN_CUE_MS)), endMs: showing.endMs };
-    return { key: showing.key, startMs: showing.startMs, endMs: Math.round(clamp(atMs, showing.startMs + MIN_CUE_MS, high)) };
+    const shortest = Math.min(length, MIN_CUE_MS);
+    if (kind === "start") return { key: showing.key, startMs: Math.round(clamp(atMs, low, showing.endMs - shortest)), endMs: showing.endMs };
+    return { key: showing.key, startMs: showing.startMs, endMs: Math.round(clamp(atMs, showing.startMs + shortest, high)) };
   };
 
   const startDrag = (event: PointerEvent<HTMLElement>, showing: CueShowing, kind: DragKind) => {

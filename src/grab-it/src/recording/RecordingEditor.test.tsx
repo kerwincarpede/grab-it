@@ -4201,6 +4201,28 @@ describe("RecordingEditor", () => {
       expect(cues.find((cue) => cue.text === "")).toMatchObject({ startMs: 3050, endMs: 3350 });
     });
 
+    it("keeps a caption shorter than the shortest in place when its edge is dragged inward", async () => {
+      const one = { id: "x", startMs: 1200, endMs: 2000, text: "One" };
+      const short = { id: "y", startMs: 2050, endMs: 2200, text: "No" };
+      const next = { id: "z", startMs: 2250, endMs: 3000, text: "Two" };
+      const backend = mockBackend({ version: CAPTIONS_VERSION, clips: JOINED.clips, captions: { burnIn: true, cues: [one, short, next] } });
+      render(<RecordingEditor />);
+      await loadSequence();
+      placeAt(screen.getByTestId("caption-track"), 1000, 26);
+      const spans = () => screen.getAllByTestId("caption-cue").map((cue) => cue.getAttribute("aria-label"));
+      const before = spans();
+      const drag = (edge: string, clientX: number) => {
+        const grip = screen.getAllByTestId(edge)[1];
+        fireEvent.pointerDown(grip, { button: 0, clientX });
+        fireEvent.pointerMove(grip, { clientX: clientX + (edge.endsWith("start") ? 5 : -5) });
+        expect(spans()).toEqual(before);
+        fireEvent.pointerUp(grip);
+      };
+      drag("caption-edge-start", 105);
+      drag("caption-edge-end", 120);
+      expect(saved(backend)).toEqual([]);
+    });
+
     it("shows a cue in every copy of its clip and draws the playhead's cue on the preview", async () => {
       mockBackend({ version: CAPTIONS_VERSION, clips: TWICE, captions: { burnIn: true, cues: [HELLO] } });
       render(<RecordingEditor />);
