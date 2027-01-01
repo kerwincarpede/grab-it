@@ -964,6 +964,16 @@ pub fn pulse_failure(text: &str) -> Option<&str> {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn without_media_types(name: &str) -> &str {
+    name.strip_suffix(']')
+        .or_else(|| {
+            let (name, types) = name.rsplit_once("] (")?;
+            types.ends_with(')').then_some(name)
+        })
+        .unwrap_or(name)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_pulse_sources(text: &str) -> Vec<MicrophoneInfo> {
     text.lines()
         .filter(|line| line.starts_with(['*', ' ']))
@@ -975,7 +985,7 @@ pub fn parse_pulse_sources(text: &str) -> Vec<MicrophoneInfo> {
             };
             let rest = rest.trim_start();
             let (id, name) = match rest.split_once(" [") {
-                Some((id, name)) => (id.trim(), name.strip_suffix(']').unwrap_or(name).trim()),
+                Some((id, name)) => (id.trim(), without_media_types(name).trim()),
                 None => (rest.trim(), ""),
             };
             if id.is_empty() || id.ends_with(MONITOR_SUFFIX) {
@@ -2007,6 +2017,24 @@ mod tests {
             ]
         );
         assert_eq!(parse_pulse_sources(""), Vec::new());
+    }
+
+    #[test]
+    fn the_media_types_ffmpeg_8_lists_are_not_part_of_a_microphone_s_name() {
+        let text = "Auto-detected sources for pulse:\n\
+                    \x20 out.monitor [Monitor of Speakers] (none)\n\
+                    * testmic [TestMic] (none)\n\
+                    \x20 yeti [Yeti [USB] (2)] (audio, video)\n\
+                    \x20 older [Yeti (2)]\n\
+                    \x20 odd [Yeti [USB] (2)]\n";
+        let names: Vec<String> = parse_pulse_sources(text)
+            .into_iter()
+            .map(|microphone| microphone.name)
+            .collect();
+        assert_eq!(
+            names,
+            ["TestMic", "Yeti [USB] (2)", "Yeti (2)", "Yeti [USB] (2)"]
+        );
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
