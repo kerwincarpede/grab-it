@@ -949,7 +949,7 @@ impl Stitcher {
         let end = h - end;
         let (head, tail) = self.margins?;
         let plain = |from: usize, to: usize| page.iter().all(|&s| last[s][from] == last[s][to]);
-        let mut lo = first.max(head as usize);
+        let mut lo = first.max((head as usize).min(h / 2));
         while lo > first && plain(lo - 1, lo) {
             lo -= 1;
         }
@@ -1719,6 +1719,28 @@ pub(crate) mod tests {
         assert_eq!(s.image.height(), 120 + 480);
         for y in 10..600 {
             assert_eq!(*s.image.get_pixel(60, y), gap(y, 60), "row {y}");
+        }
+    }
+    #[test]
+    fn a_page_that_changes_only_in_a_narrow_column_is_joined() {
+        let numbers = |v: u32, x: u32| {
+            if (10..30).contains(&x) && v % 20 < 11 {
+                page(v, x)
+            } else {
+                PLAIN
+            }
+        };
+        let shot = |offset: u32| RgbaImage::from_fn(1200, 200, |x, y| numbers(y + offset, x));
+        for up in [false, true] {
+            for hinted in [false, true] {
+                let at = |step: u32| shot(if up { 300 - step * 60 } else { step * 60 });
+                let hint = hinted.then_some(if up { -60 } else { 60 });
+                let mut s = Stitcher::new(at(0));
+                for step in 1..=5 {
+                    assert_eq!(s.push_with_hint(at(step), hint), Push::Grew);
+                }
+                assert_page(&s, 500, numbers);
+            }
         }
     }
     #[test]
