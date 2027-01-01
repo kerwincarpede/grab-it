@@ -148,6 +148,7 @@ import {
   flip,
   groupTransform,
   isIdentity,
+  keepTextCorners,
   lineHeightFields,
   orientationOf,
   orientedCanvas,
@@ -1451,9 +1452,11 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const restyleSelected = useCallback(
     (next: Partial<Style>, put = commit) => {
       const restyled = restyleShapes(doc, pickedIds, next);
-      if (restyled !== doc) put(next.blurMode ? covered(restyled) : restyled);
+      if (restyled === doc) return;
+      const placed = next.fontSize && imageSize ? { ...restyled, shapes: keepTextCorners(doc.shapes, restyled.shapes, imageSize, orientation) } : restyled;
+      put(next.blurMode ? covered(placed) : placed);
     },
-    [pickedIds, doc, commit, covered],
+    [pickedIds, doc, commit, covered, imageSize, orientation],
   );
 
   const optionsFor = lead?.type ?? tool;

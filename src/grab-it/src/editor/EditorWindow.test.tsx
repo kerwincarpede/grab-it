@@ -9,7 +9,8 @@ import EditorWindow from "./EditorWindow";
 import type { BackdropPreset, EditorPreferences } from "../settings/api";
 import type { OcrLine, ShotText } from "../library/api";
 import type { CapturedPointer, EditorStepped, Neighbour } from "./api";
-import type { Annotations, Backdrop, Shape } from "./model";
+import type { Annotations, Backdrop, Shape, TextShape } from "./model";
+import { shownTextCorner } from "./orient";
 import type { AnnotateOutcome } from "./aiAnnotate";
 import { PREFERENCES_DELAY_MS } from "./preferences";
 import { AUTOSAVE_DELAY_MS } from "./useAnnotations";
@@ -2650,6 +2651,25 @@ describe("EditorWindow", () => {
     fireEvent.click(barButton("Rotate right"));
     await waitFor(() => expect(last(saved)).toMatchObject({ rotation: 90, flipX: true }));
     expect(last(saved)).not.toHaveProperty("flipY");
+  });
+
+  it("keeps the corner of a text where it shows on a turned capture when its size changes", async () => {
+    const text: Shape = { id: "t", type: "text", color: "#1f2328", x: 100, y: 100, text: "Click here", fontSize: 24 };
+    const saved = mockEditor({ version: 1, shapes: [text, { ...text, id: "c", type: "callout", tail: { x: 10, y: 10 } }], crop: null, rotation: 90 });
+    await ready();
+    const size = { width: 400, height: 300 };
+    const turned = { rotation: 90 as const, flipX: false, flipY: false };
+    const corners = (shapes: Shape[] = []) => shapes.map((shape) => shownTextCorner(shape as TextShape, size, turned));
+    const before = corners([text, text]);
+    for (const id of ["t", "c"]) {
+      select(id);
+      fireEvent.keyDown(window, { key: "]" });
+    }
+    await waitFor(() => expect(last(saved)?.shapes.filter((shape) => (shape as TextShape).fontSize > 24)).toHaveLength(2));
+    corners(last(saved)?.shapes).forEach((corner, index) => {
+      expect(corner.x).toBeCloseTo(before[index].x);
+      expect(corner.y).toBeCloseTo(before[index].y);
+    });
   });
 
   it("draws where the pointer is on the turned capture", async () => {

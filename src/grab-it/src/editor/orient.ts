@@ -1,4 +1,4 @@
-import type { Annotations, Point, Rect, Rotation } from "./model";
+import type { Annotations, Point, Rect, Rotation, Shape } from "./model";
 
 export interface Orientation {
   rotation: Rotation;
@@ -196,6 +196,15 @@ export function shownTextCorner(shape: { x: number; y: number; text: string; fon
   const box = textSize(shape.text, shape.fontSize, shape.lineHeight);
   const centre = toDisplay({ x: shape.x + box.width / 2, y: shape.y + box.height / 2 }, size, o);
   return { x: centre.x - box.width / 2, y: centre.y - box.height / 2 };
+}
+
+export function keepTextCorners(before: Shape[], after: Shape[], size: Size, o: Orientation): Shape[] {
+  if (isIdentity(o)) return after;
+  return after.map((shape, index) => {
+    const was = before[index];
+    if (shape === was || (shape.type !== "text" && shape.type !== "callout") || was.type !== shape.type || was.fontSize === shape.fontSize) return shape;
+    return { ...shape, ...textCorner(shownTextCorner(was, size, o), shape, size, o) };
+  });
 }
 
 export function textCorner(
