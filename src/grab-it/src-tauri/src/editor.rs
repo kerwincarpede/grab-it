@@ -1076,12 +1076,15 @@ mod tests {
     #[test]
     fn stored_boxes_of_a_picture_the_page_turns_are_not_used() {
         let dir = tempfile::tempdir().unwrap();
-        let (library, png, id) = library_with_capture(dir.path());
+        let (_, png, _) = library_with_capture(dir.path());
+        turned_photo(&png);
+        let mut library = crate::library::Library::open_in_memory().unwrap();
+        let id = library.add_capture(&png).unwrap().id;
+        let library = LibraryState::new(library);
         library
             .lock()
             .set_ocr_lines(id, &[word_line("stored", 4)])
             .unwrap();
-        turned_photo(&png);
         let read = capture_lines(Some(&library), &png, |image| {
             assert_eq!(image.dimensions(), (32, 64));
             Ok(vec![word_line("fresh", 8)])
