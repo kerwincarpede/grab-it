@@ -70,6 +70,8 @@ ScreenCaptureKit ignores `content_protected` from macOS 15 on, so there the filt
 
 GTK keeps a window that may not be resized at the size it was built with. The outline and bubble are therefore built at their final size, and the toolbar, which changes size, is resizable on Linux.
 
+On Linux the outline, toolbar and bubble can be in the recording from its first frame. `App.css` gives every page a solid background until React has run, so `index.html` makes these three see-through before the styles load. Without that the whole recorded area is white for a moment, and with no countdown that moment is recorded.
+
 ### Without a compositor
 
 An X11 desktop shows see-through windows only while a compositing manager runs. Without one, as in plain i3 or Openbox, every see-through pixel is black, so the outline would black out what is being recorded. `compositor::is_running` asks whether anyone owns `_NET_WM_CM_S<screen>`, and is always true on Windows, macOS and Wayland. Without one:
