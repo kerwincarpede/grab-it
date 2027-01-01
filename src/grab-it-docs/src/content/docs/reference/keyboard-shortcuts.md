@@ -158,6 +158,8 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | `Delete` or `Backspace` on a clip | Delete it and close the space, unless it's the last |
 | `⇧ Delete` on a clip | Delete it and leave a gap, unless it's the last |
 | `Delete` or `Backspace` on a gap | Close it |
+| `←` and `→` on a caption | Move it 0.1 seconds; with `Shift`, 1 second |
+| `Delete` or `Backspace` on a caption | Delete it |
 | `Enter`, or double-click, on a caption | Edit its text |
 | `Esc` | Close the panel beside the preview, or with none open deselect everything |
 | Arrow keys in the zoom area | Move the zoomed-in area; with `Shift`, ten times as far |

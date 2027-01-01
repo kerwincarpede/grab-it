@@ -48,7 +48,7 @@ These fields save only when you press **Save**. **Test connection** and **List m
 
 The message starts with what to fix:
 
-- *The server did not answer*: the server isn't running, or the URL is wrong. Start LM Studio's server or Ollama, or check the URL.
+- *The server did not answer*: the server isn't running, the URL is wrong, or no answer came within 90 seconds. Start LM Studio's server or Ollama, or check the URL. If the model was still loading, test again.
 - *The server did not accept the API key*: the key is missing, wrong or for another account.
 - *… does not accept images*: the model reads only text. Choose a vision model.
 - *The model's answer could not be used*: the model answered, but not with the JSON asked for. It may describe captures poorly; try a larger or newer model.
@@ -77,7 +77,7 @@ The first answer can take a while as Ollama loads the model.
 2. Load the model, then start the server in LM Studio's **Developer** tab. It listens on port 1234.
 3. In **Settings → AI integration**, choose **OpenAI-compatible endpoint** and the **LM Studio** preset. Press **List models** and pick the model you loaded, then **Test connection**.
 
-A reasoning model can take minutes to answer the test while it thinks: Qwen 3.8 27B took a few minutes. Settings shows *Testing…* until it answers.
+A reasoning model can take minutes to answer the test while it thinks: Qwen 3.8 27B took a few minutes. The test waits 90 seconds for an answer, then fails and says the server did not answer. Describing a capture waits 5 minutes, so a slow model that fails the test may still work.
 
 ### Use a hosted model with OpenRouter
 
