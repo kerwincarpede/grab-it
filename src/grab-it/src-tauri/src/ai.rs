@@ -2034,7 +2034,7 @@ pub(crate) mod tests {
     fn what_concerns_the_provider_is_told_from_what_concerns_one_capture() {
         let refused = |status, detail: &str| {
             let body = json!({ "error": { "message": detail } }).to_string();
-            let error = endpoint_error("m", Failure::answered("u", status, &body));
+            let error = endpoint_error("test-vision", Failure::answered("u", status, &body));
             matches!(error, AiError::Refused(_))
         };
         for (status, detail) in [

@@ -2964,6 +2964,7 @@ fn loose_files(path: &Path) -> Vec<PathBuf> {
             return files;
         }
         files.extend([capture::assets_dir(path), capture::meta_path(path)]);
+        files.retain(|file| !is_foreign(file, path));
         return files;
     }
     files.push(capture::assets_dir(path));

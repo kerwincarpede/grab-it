@@ -639,6 +639,9 @@ pub fn finish_colour(app: &AppHandle, rgb: [u8; 3]) {
 pub fn report_failure(app: &AppHandle, message: &str) {
     eprintln!("Grab-it: capture failed: {message}");
     let _ = app.emit(CAPTURE_FAILED_EVENT, message);
+    if cfg!(test) {
+        return;
+    }
     let app = app.clone();
     let message = message.to_owned();
     std::thread::spawn(move || quick::show(&app, QuickItem::Error { message }));

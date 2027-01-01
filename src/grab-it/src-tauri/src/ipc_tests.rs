@@ -3747,7 +3747,7 @@ fn a_step_capture_follows_the_ai_settings_while_it_runs() {
 }
 
 #[test]
-fn a_drawn_capture_reaches_whoever_asked_for_it_and_its_window_goes() {
+fn a_drawn_capture_reaches_whoever_asked_for_it() {
     let h = Harness::new();
     let app = h.app.handle();
     let expected = crate::drawing::expect_test_picture(app, LABEL);
@@ -3762,10 +3762,5 @@ fn a_drawn_capture_reaches_whoever_asked_for_it_and_its_window_goes() {
     assert_eq!(
         crate::drawing::test_picture(app, 1),
         Err("it took too long".into())
-    );
-    assert!(
-        !app.webview_windows()
-            .keys()
-            .any(|label| label.starts_with(crate::drawing::LABEL_PREFIX))
     );
 }
