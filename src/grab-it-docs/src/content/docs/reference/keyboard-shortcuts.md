@@ -151,6 +151,7 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | `Delete` or `Backspace` on a zoom | Remove it |
 | `⌥ ←` and `⌥ →` (`Alt` on Windows and Linux) on a clip | Move it earlier or later in the sequence |
 | `S` | Split every track at the playhead, or, with a clip selected, the clip under the playhead and its linked clips |
+| `Tab`, then `Enter` | Move to a clip, zoom or caption, then select it |
 | `Shift`-click a clip | Add it to the selection, to **Link** |
 | Press `Shift` after starting to drag a sound clip | Turn snapping off |
 | `⌘ D` on a clip | Duplicate it |

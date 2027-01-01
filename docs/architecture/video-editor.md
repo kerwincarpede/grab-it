@@ -125,17 +125,18 @@ Rules for changing it:
 - In memory a gap is a `Clip` with `gap: true`, an empty `source`, and its length in `endMs`. Neighbouring gaps merge, and the merged gap keeps the first one's id (`movedIndex` allows for this).
 - A sequence always keeps at least one clip that plays a recording, and trims and splits leave at least 500 ms (`MIN_CLIP_MS`), or all of a shorter recording.
 - The opened recording sets the output size, the video box and the frame rate, whatever the order of clips. Other recordings are fitted inside that box with black bars (`fitInside`).
+- Until the opened recording's length is known, a sidecar without `clips` or `tracks` has no real sequence: its one clip is 0 to 0. `commitTracks` refuses to save that (`timelineKnown`), or it would replace the saved trim.
 - Every edit is one undo entry and one save, made through `commitEdits`. Drags work on drafts and commit when the pointer is let go.
 - `commitEdits` takes a change to the latest edits, which `historyRef` holds, never a whole set of edits from a render. Two commits in one render would otherwise undo each other.
 - Work that ends later, such as adding a recording, must not build on the render it started in. `addRecording` waits until no pointer and no key on a slider is held (`useReleased`), so it cannot land in the middle of a drag or a held arrow key, then saves the open drafts (`settleDrafts`), drops the rest (`dropDrafts`) and reads `latestRef`. A window that loses focus ends the wait for a key, whose release it will not hear, but not for a pointer: the drag is still open, and its release still arrives. A drag keeps the change it makes rather than a finished list, and applies it to the latest clips or zooms when it ends. It closes the panel only if it is still **Recording**.
 - Undo and redo keep the playhead on the same moment of the same recording (`keepPlace`), or at the same time when no clip plays that moment any more. A split gives clips new ids, so the clip's id alone is not enough.
-- Closing the window blurs the focused field and settles the Backdrop panel, which commits their drafts, then waits for the save. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
+- Closing the window blurs the focused field and settles the Backdrop panel, which commits their drafts, then waits for the save. If that failed, closing tries it once more, and a second failure keeps the window open with a notice. Closing again with the same edits discards them, so a lost drive cannot hold the window open for good. A page that listens for the close must destroy its own window, which is why `capabilities/editor.json` covers `recording-*`.
 
 ### Tracks and links
 
 - In memory the sequence is `RecordingEdits.clips`, and Video 1's entry in `tracks` holds no clips. Video 1 and Audio 1 always exist.
 - A recording's sound is a clip on an audio track, linked to its picture. A sidecar without `tracks` loads with one such clip on Audio 1 for each clip that has sound (`defaultTimeline`).
-- Clips that share a `link` move, trim, split, duplicate and delete together. Edits made with the sequence helpers in `clips.ts` must go through `reconcile`, which makes linked sound follow its picture and returns null if that would overlap another clip.
+- Clips that share a `link` move, trim, split, duplicate and delete together. Edits made with the sequence helpers in `clips.ts` must go through `reconcile`, which makes linked sound follow its picture and returns null if that would overlap another clip. It gives a clip it has not seen before sound of its own, as a newly added recording needs, except the one named as a copy (`copyId`): a copy has only the sound that is linked to its original.
 - `linkClips` lines a group up with its Video 1 clip, or with its earliest clip when none is on Video 1. A clip linked to Video 1 cannot be dragged along its own track until it is unlinked (`moveInTime`).
 - `cutSpan` removes a stretch from every track and closes the space. Ripple delete and Suggest edits both use it. It refuses to cut into a clip that is not linked to the picture being removed, or to change a locked track. Where `cutSpan` refuses for an unlinked clip, `rippleDelete` falls back to `liftOut`: only the clip and its links go, an unlinked clip that starts before the end of the stretch stays whole where it is, and what starts later moves up. It refuses only when two clips would then overlap. Suggest edits has no such fallback, because its cuts must stay in time with the sound.
 - Moving the trim start of a lone recording shifts its unlinked sound the other way (`shiftUnlinked`), so the sound stays at the same moment of the recording. What that hides stays in the sidecar, so moving the trim start back restores it: `hiddenMs` on a clip is how much of its start is hidden, and `hidden` on a track holds the clips that are hidden whole, at a negative `atMs`. Older builds ignore both.
@@ -172,7 +173,8 @@ Rules for changing it:
 - One panel is open at a time, docked beside the preview so that it never covers it. It closes from its button, its cross or `Esc`, not from a click elsewhere, so the timeline can be used with it open. The Backdrop panel commits its draft on any press outside it.
 - A refusal is shown over the preview as an alert for five seconds, or until the next edit. The status bar is for state, such as whether the edits are saved.
 - `Space` plays and pauses wherever the last click was. `takesSpace` in `keys.ts` gives it to a button or a checkbox only when the keyboard reached it, which is so after `Tab` until the next press of the pointer. Text fields and open menus always have it, and sliders never do. The rule sits in the window's one key listener, so a new button needs nothing of its own.
-- `Esc` closes the open panel first, and otherwise clears every selection.
+- `Esc` closes the open panel first, and otherwise clears every selection and takes the focus off a clip, zoom or caption, so that the arrow keys and `Delete` no longer reach it.
+- Focus and selection are two things. `Tab` moves only the focus, because the controls for the selection come before the timeline and must still act on it when the focus passes other clips on the way. `Enter` selects what has the focus. A key that changes a clip (`editsClip`), or moves a zoom or caption, selects the focused one first, so it never changes another. The window's listener ignores a key the zoom or caption row has handled.
 - The arrow keys, `Home` and `End` move the playhead only when no control, clip, zoom or caption has them. `frameStep` counts in frames, so steps forward and back land on the same ones.
 
 ## Timeline zoom
@@ -187,6 +189,7 @@ Rules for changing it:
 
 ## Zooms
 
+- The row shows only the part of a zoom inside its clip. `commitZooms` applies how far that part moved to the whole saved zoom, as `commitCueSpan` does for a caption, so the part a cut hides is never lost.
 - A new zoom starts as an area around the pointer at that moment, or the middle of the frame without a pointer track.
 - `viewAt` in `zooms.ts` and `zoom::view_at` must give the same result, or the export stops matching the preview. That covers the 0.3 s ease (half the zoom each when it is shorter than 0.6 s), the smoothstep, growth as `scale ^ strength`, and holding the view inside the frame. Zooms on one recording never overlap.
 - **Follow cursor** needs `<name>.cursor.json`. Rust smooths the path once (`CursorPath::load`) and gives the page the same points, rounded, that the export uses. The filter runs forward and then backward with a 0.25 s time constant, so the view neither lags nor leads.

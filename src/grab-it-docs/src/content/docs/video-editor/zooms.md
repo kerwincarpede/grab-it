@@ -22,7 +22,7 @@ Zooms never overlap. **Zoom** is greyed out while the playhead is inside a zoom,
 
 ## Select it
 
-Click a zoom on the row to select it. Its controls show under the preview:
+Click a zoom on the row to select it, or `Tab` to it and press `Enter`. Its controls show under the preview:
 
 - **Area** or **Follow cursor**: what the zoom centres on.
 - **Scale**: how far it zooms in.

@@ -29,7 +29,7 @@ The preview says **Loading recording…** until the recording is ready to play. 
 
 ## Your edits are safe
 
-Every change is saved as you make it, in a small file beside the recording, so you can close the editor and carry on later. The status bar says **Edits saved**. If something can't be done, a note over the preview says why. The recording itself is never changed: edits are only rendered into the new file when you export. See [Export](/grab-it/video-editor/export/).
+Every change is saved as you make it, in a small file beside the recording, so you can close the editor and carry on later. The status bar says **Edits saved**. If they can't be saved, because the disk is full for example, closing the editor says so and keeps it open; close it again to discard them. If something can't be done, a note over the preview says why. The recording itself is never changed: edits are only rendered into the new file when you export. See [Export](/grab-it/video-editor/export/).
 
 The editor opens at the size you last closed it.
 

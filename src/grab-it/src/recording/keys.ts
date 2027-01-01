@@ -11,6 +11,18 @@ export function isTyping(target: EventTarget | null): boolean {
   return target.matches("input, textarea, select") || target.closest('[role="dialog"]') !== null || target.isContentEditable;
 }
 
+type Key = Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">;
+
+export function editsClip({ key, altKey, ctrlKey, metaKey, shiftKey }: Key): boolean {
+  if (ctrlKey || metaKey) return !altKey && !shiftKey && key.toLowerCase() === "d";
+  if (altKey) return key === "ArrowLeft" || key === "ArrowRight";
+  return key === "Delete" || key === "Backspace";
+}
+
+export function onTimelineItem(target: EventTarget | null): target is HTMLElement {
+  return target instanceof HTMLElement && target.matches('[role="option"], [role="button"]');
+}
+
 export function takesSpace(target: EventTarget | null, reachedByTab: boolean): boolean {
   if (isEditingText(target)) return true;
   if (!(target instanceof Element)) return false;
