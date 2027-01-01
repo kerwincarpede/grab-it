@@ -18,10 +18,11 @@ use image::RgbaImage;
 
 use crate::rt::AppHandle;
 use crate::{
+    away::{Away, is_away},
     capture::Rect,
     clear_background::{on_paper, papers},
     codes::{self, Code},
-    library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState},
+    library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState, OcrJob},
     ocr_tiles::{merge_tiles, tile_lines, tiles},
     ocr_vision::reading_order,
     unspaced::runs_on,
@@ -762,9 +763,15 @@ fn set_status(app: &AppHandle, status: OcrStatus) {
     let _ = app.emit(OCR_STATUS_EVENT, status);
 }
 
-fn wait(receiver: &Receiver<()>, ocr: &TextOcr) -> bool {
+fn wait(receiver: &Receiver<()>, ocr: &TextOcr, until: Option<Instant>) -> bool {
     loop {
-        let woken = match ocr.quiet_in(Instant::now()) {
+        let now = Instant::now();
+        let left = until.map(|until| until.saturating_duration_since(now));
+        if left == Some(Duration::ZERO) {
+            break;
+        }
+        let quiet = ocr.quiet_in(now);
+        let woken = match quiet.into_iter().chain(left).min() {
             Some(left) => receiver.recv_timeout(left),
             None => receiver.recv().map_err(RecvTimeoutError::from),
         };
@@ -782,16 +789,42 @@ fn wait(receiver: &Receiver<()>, ocr: &TextOcr) -> bool {
     true
 }
 
+fn finish(
+    library: &LibraryState,
+    job: &OcrJob,
+    read: OcrResult<(Vec<OcrLine>, RgbaImage)>,
+    away: &mut Away,
+) -> LibraryResult<bool> {
+    match read {
+        Ok((lines, image)) => store_text(library, job.id, &lines, &image).map(|_| true),
+        Err(OcrError::Image(err)) if is_away(&err, &job.path) => {
+            if away.is_first_try() {
+                eprintln!(
+                    "Grab-it: could not reach {}, trying again later: {err}",
+                    job.path.display()
+                );
+            }
+            away.add(job.id, Instant::now());
+            Ok(false)
+        }
+        Err(err) => {
+            eprintln!("Grab-it: could not OCR {}: {err}", job.path.display());
+            library.lock().mark_ocr_failed(job.id).map(|()| true)
+        }
+    }
+}
+
 fn run(app: &AppHandle, receiver: &Receiver<()>) {
     let engines = app.state::<TextOcr>();
+    let mut away = Away::default();
     loop {
         let library = app.state::<LibraryState>();
-        let next = library.lock().next_for_ocr();
+        let next = library.lock().next_for_ocr_except(away.ids(Instant::now()));
         let job = match next {
             Ok(Some(job)) => job,
             Ok(None) => {
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, away.queue_is_empty()) {
                     return;
                 }
                 continue;
@@ -799,7 +832,7 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
             Err(err) => {
                 eprintln!("Grab-it: could not read the OCR queue: {err}");
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, None) {
                     return;
                 }
                 continue;
@@ -816,7 +849,7 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
                         message: err.to_string(),
                     },
                 );
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, None) {
                     return;
                 }
                 continue;
@@ -829,15 +862,9 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
         let pending = library.lock().pending_ocr_count().unwrap_or(1);
         set_status(app, OcrStatus::Working { pending });
         let read = ocr.read_capture(&job.path);
-        let saved = match read {
-            Ok((lines, image)) => store_text(&library, job.id, &lines, &image).map(|_| ()),
-            Err(err) => {
-                eprintln!("Grab-it: could not OCR {}: {err}", job.path.display());
-                library.lock().mark_ocr_failed(job.id)
-            }
-        };
-        match saved {
-            Ok(()) => {
+        match finish(&library, &job, read, &mut away) {
+            Ok(false) => {}
+            Ok(true) => {
                 let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
                 crate::ai::wake(app);
             }
@@ -845,7 +872,7 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
             Err(err) => {
                 eprintln!("Grab-it: could not store OCR text: {err}");
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, None) {
                     return;
                 }
             }
@@ -927,10 +954,14 @@ pub(crate) mod tests {
         let (sender, receiver) = mpsc::channel();
         sender.send(()).unwrap();
         sender.send(()).unwrap();
-        assert!(wait(&receiver, &ocr));
+        assert!(wait(&receiver, &ocr, None));
         assert!(receiver.try_recv().is_err());
+        assert!(wait(&receiver, &ocr, Some(Instant::now())));
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert!(wait(&receiver, &ocr, Some(soon)));
+        assert!(Instant::now() >= soon);
         drop(sender);
-        assert!(!wait(&receiver, &ocr));
+        assert!(!wait(&receiver, &ocr, None));
     }
 
     #[test]
@@ -1467,6 +1498,44 @@ pub(crate) mod tests {
             crate::library::ShotText::Read { text }
         );
         assert_eq!(library.lock().lines(id).unwrap(), Some(lines.to_vec()));
+    }
+
+    #[test]
+    fn a_capture_waits_while_its_folder_is_away() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (library, id) = library_with_a_capture(dir.path());
+        let originals = dir.path().join(crate::capture::ORIGINALS_DIR);
+        let elsewhere = dir.path().join("elsewhere");
+        let mut away = Away::default();
+        let now = Instant::now();
+        let mut read_next = |now: Instant| {
+            let job = library.lock().next_for_ocr_except(away.ids(now)).unwrap()?;
+            let read = engine().read_capture(&job.path);
+            Some(finish(&library, &job, read, &mut away).unwrap())
+        };
+
+        fs::rename(&originals, &elsewhere).unwrap();
+        assert_eq!(read_next(now), Some(false));
+        assert_eq!(read_next(now), None);
+        assert_eq!(stored(&library, id), crate::library::ShotText::Waiting);
+
+        fs::rename(&elsewhere, &originals).unwrap();
+        assert_eq!(read_next(now + Duration::from_secs(6)), Some(true));
+        assert!(matches!(
+            stored(&library, id),
+            crate::library::ShotText::Read { text } if text.to_lowercase().contains(FIXTURE_WORD)
+        ));
+    }
+
+    #[test]
+    fn a_broken_capture_is_given_up() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (library, id) = library_with_a_capture(dir.path());
+        let job = library.lock().next_for_ocr().unwrap().unwrap();
+        fs::write(&job.path, b"not a picture").unwrap();
+        let read = engine().read_capture(&job.path);
+        assert!(finish(&library, &job, read, &mut Away::default()).unwrap());
+        assert_eq!(stored(&library, id), crate::library::ShotText::Failed);
     }
 
     #[test]

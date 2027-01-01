@@ -49,7 +49,7 @@ The sidebar's **Apps**, **Tags** and **Recordings** combine with the search box 
 
 ## When a capture isn't found yet
 
-Grab-it reads text in the background, one capture at a time, newest first. While it works, the Library says *Reading text in 3 captures…*.
+Grab-it reads text in the background, one capture at a time, newest first. While it works, the Library says *Reading text in 3 captures…*. Captures on a drive or network folder that isn't connected are read once it's back.
 
 On Linux, and on Windows without the text recognition for one of your languages, Grab-it reads only the letters of English. An accented letter is stored as a question mark, so search for a word without one, or add a tag or note.
 

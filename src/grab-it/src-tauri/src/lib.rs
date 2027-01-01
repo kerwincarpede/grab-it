@@ -5,6 +5,7 @@ mod ai_cli;
 mod annotate;
 mod audio;
 mod autostart;
+mod away;
 mod capture;
 mod clear_background;
 mod cli;

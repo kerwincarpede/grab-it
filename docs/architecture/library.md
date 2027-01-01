@@ -12,6 +12,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | `src/search.rs` | Full-text search, filters, snippets and the sidebar's counts |
 | `src/storage.rs` | Sizes by kind, disk space and cleanup |
 | `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
+| `src/away.rs` | When the text and AI queues try a file again that could not be reached |
 | `src/ocr_vision.rs`, `src/ocr_windows.rs` | The system engines on macOS and Windows |
 | `src/ocr_tiles.rs` | Reading a large image in tiles, and joining what they found |
 | `src/clear_background.rs` | Putting a picture with clear parts on white or black before it is read |
@@ -144,6 +145,7 @@ The engines and the code readers take no transparency, and dropping it turns mos
 ### The queue
 
 - One thread (`grab-it-ocr`) reads waiting captures, newest first and one at a time. It waits while a capture overlay is open, so that it does not take the processor from the selection. After each capture it wakes the AI queue.
+- **A capture whose file cannot be reached stays waiting**, as the save folder may be on a drive or share that comes back. `is_away` tells that from a broken file, which is marked failed. `Away` leaves such captures out of the queue, so that they hold up no others, and tries them again after 5 seconds, then half as often each time down to every 5 minutes. A file that is gone for good is hidden by the next rescan. The AI queue does the same.
 - `TextOcr` holds the one engine. The queue and immediate reads (`read_now`) use it at the same time, so that Capture text never waits behind a long queue.
 - **The engine is let go after a quiet minute** (`QUIET`), because it and its buffers keep hundreds of megabytes: five captures of a dense table left 613 MB in use for good, and 190 MB with this. `wait` times the minute from the last use, and `read_now` wakes the thread so that its own reads count. On Linux `release` also calls `malloc_trim`, or glibc keeps the freed memory. Loading the engine again takes 30 to 100 ms, so nothing loads it ahead of time; `GRAB_IT_TRACE_OVERLAY` prints it.
 - **On Linux every thread shares two heaps** (`share_heaps_between_threads`). glibc otherwise gives each its own, and capture buffers freed on a dozen threads left 210 MB in the main process a quiet minute after a few captures, against 56 MB with two. Reading text and encoding are no slower. A fixed `M_MMAP_THRESHOLD` saves as much, but made reading text 12 to 15% slower and the frozen image 1.4 ms (4K: 5 ms) later.

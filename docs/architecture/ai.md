@@ -1,6 +1,6 @@
 # AI
 
-This covers the optional vision-model features (descriptions, tidied text and annotation suggestions), the providers behind them, and the connection through which AI agents use Grab-it. Text recognition runs locally and is in [library.md](library.md#text-recognition).
+This covers the optional vision-model features (descriptions, tidied text and annotation suggestions), the providers behind them, and the connection through which AI agents use Grab-it. Text recognition runs locally and is in [library.md](library.md#the-queue).
 
 ## Files
 
@@ -77,7 +77,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### Errors
 
-- `AiError::Image` and `AiError::Response` concern one capture: it is marked failed and the queue goes on. `AiError::Endpoint` concerns the provider: the queue stops and the capture stays waiting. A budget that is still too small after the raise is an `Endpoint` error, as every capture would fail the same way.
+- `AiError::Image` and `AiError::Response` concern one capture: it is marked failed and the queue goes on. With `AiError::Away` the file could not be reached, and the capture [stays waiting](library.md#the-queue) while the queue goes on. `AiError::Endpoint` concerns the provider: the queue stops and the capture stays waiting. A budget that is still too small after the raise is an `Endpoint` error, as every capture would fail the same way.
 - `endpoint_error` puts what the user can fix first, then the server's own text after `Details:`.
 - A model without vision is recognised by the server's message. The model's name is taken out of that message first, since a name such as `llama3.2-vision` would match by itself.
 - **Test connection** sends a bundled image with the unsaved draft and stores nothing. It cannot detect a server that silently drops the image, or one that answers with whichever model is loaded (LM Studio and llama.cpp do).
