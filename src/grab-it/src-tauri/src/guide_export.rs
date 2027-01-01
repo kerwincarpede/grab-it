@@ -71,8 +71,11 @@ pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "guide".into());
-            let images = format!("{stem} images");
-            let dir = path.parent().unwrap_or(Path::new(".")).join(&images);
+            let folder = path.parent().unwrap_or(Path::new("."));
+            let replaced = fs::read(path).unwrap_or_default();
+            let replaced = String::from_utf8_lossy(&replaced);
+            let images = images_folder(folder, &stem, &replaced);
+            let dir = folder.join(&images);
             fs::create_dir_all(&dir).map_err(fail)?;
             let mut written = pictures(steps)
                 .map(|(index, picture)| {
@@ -85,12 +88,49 @@ pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result
             written
                 .into_iter()
                 .try_for_each(WholeFile::put_in_place)
-                .map_err(fail)
+                .map_err(fail)?;
+            remove_unused(&dir, &images, &replaced, &text);
+            Ok(())
         }
         Format::Html => replace(path, html(title, steps).as_bytes()).map_err(fail),
         Format::Docx => replace(path, &docx(title, steps)?).map_err(fail),
         Format::Pptx => replace(path, &pptx(title, steps)?).map_err(fail),
     }
+}
+
+fn images_folder(folder: &Path, stem: &str, replaced: &str) -> String {
+    let names = || {
+        std::iter::once(format!("{stem} images"))
+            .chain((2..).map(|n| format!("{stem} images ({n})")))
+    };
+    names()
+        .take_while(|name| folder.join(name).exists())
+        .find(|name| replaced.contains(&format!("](<{name}/step-")))
+        .or_else(|| names().find(|name| !holds_files(&folder.join(name))))
+        .unwrap_or_else(|| format!("{stem} images"))
+}
+
+fn holds_files(path: &Path) -> bool {
+    path.exists() && !fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+fn remove_unused(dir: &Path, images: &str, replaced: &str, text: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let link = image_link(images, &entry.file_name().to_string_lossy());
+        if replaced.contains(&link)
+            && !text.contains(&link)
+            && let Err(err) = fs::remove_file(entry.path())
+        {
+            eprintln!("Grab-it: could not remove the picture of a deleted step: {err}");
+        }
+    }
+}
+
+fn image_link(images: &str, name: &str) -> String {
+    format!("](<{images}/{name}>)")
 }
 
 pub fn image_name(index: usize) -> String {
@@ -119,10 +159,9 @@ pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
         out.push_str(&format!("\n## {}. {}\n", index + 1, label(index, step)));
         if step.picture.is_some() {
             out.push_str(&format!(
-                "\n![Step {}](<{}/{}>)\n",
+                "\n![Step {}{}\n",
                 index + 1,
-                images,
-                image_name(index)
+                image_link(images, &image_name(index))
             ));
         }
     }
@@ -592,6 +631,40 @@ mod tests {
             assert!(images.join(name).is_file(), "{name}");
         }
         assert!(fs::read_to_string(&path).unwrap().contains("step-03.png"));
+    }
+
+    #[test]
+    fn exporting_to_markdown_again_removes_only_the_pictures_of_deleted_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Setup.md");
+        let images = dir.path().join("Setup images");
+        write(Format::Markdown, &path, "Setup", &steps()).unwrap();
+        fs::write(images.join("step-09.png"), b"mine").unwrap();
+        write(Format::Markdown, &path, "Setup", &steps()[..1]).unwrap();
+        assert!(images.join("step-01.png").is_file());
+        assert!(!images.join("step-02.png").exists());
+        assert!(!images.join("step-03.png").exists());
+        assert_eq!(fs::read(images.join("step-09.png")).unwrap(), b"mine");
+        assert!(!dir.path().join("Setup images (2)").exists());
+    }
+
+    #[test]
+    fn exporting_to_markdown_keeps_the_pictures_of_another_guide() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Setup.md");
+        let first = dir.path().join("Setup images").join("step-01.png");
+        write(Format::Markdown, &path, "First", &steps()).unwrap();
+        let before = fs::read(&first).unwrap();
+        fs::rename(&path, dir.path().join("Renamed.md")).unwrap();
+
+        let other = [Step::new("Other".into(), Some(png(7, 7))).unwrap()];
+        for _ in 0..2 {
+            write(Format::Markdown, &path, "Second", &other).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("(<Setup images (2)/step-01.png>)"), "{text}");
+            assert_eq!(fs::read(&first).unwrap(), before);
+            assert!(!dir.path().join("Setup images (3)").exists());
+        }
     }
 
     #[test]
