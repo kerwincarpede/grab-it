@@ -744,6 +744,15 @@ describe("SettingsWindow hotkeys", () => {
     expect(field("Window")).toHaveValue("Ctrl+PrintScreen");
   });
 
+  it("leaves Tab and Option+Tab to move the focus", async () => {
+    await openPage("hotkeys");
+    const moves = [{}, { shiftKey: true }, { altKey: true }, { altKey: true, shiftKey: true }].map((held) =>
+      fireEvent.keyDown(field("Region"), { key: "Tab", code: "Tab", ...held }),
+    );
+    expect(moves).toEqual([true, true, true, true]);
+    expect(field("Region")).toHaveValue(DEFAULT_HOTKEYS.region);
+  });
+
   it("checks the PrintScreen conflict again after Save hotkeys", async () => {
     const backend = await openPage("hotkeys", { printScreenOn: true });
     const name = "PrintScreen also opens Windows' screen capture";

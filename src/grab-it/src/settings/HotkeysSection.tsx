@@ -98,9 +98,8 @@ function HotkeysSection({ saved, disabled, onSave }: HotkeysSectionProps) {
 
   function record(field: keyof Hotkeys) {
     return (event: KeyboardEvent<HTMLInputElement>) => {
-      const plainTab =
-        event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey;
-      if (plainTab) return;
+      const movesFocus = event.key === "Tab" && !event.ctrlKey && !event.metaKey;
+      if (movesFocus) return;
       if (event.code === "PrintScreen") printScreenDown.current = field;
       apply(field, event);
     };
