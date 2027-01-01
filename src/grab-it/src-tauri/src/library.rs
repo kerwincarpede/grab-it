@@ -1947,7 +1947,7 @@ fn other_spellings(conn: &Connection, paths: &[&Path]) -> LibraryResult<Vec<Othe
         }
         let other = Path::new(text);
         for of in folded.get(&folded_path(other)).into_iter().flatten() {
-            if paths[*of] != other {
+            if paths[*of].as_os_str() != other.as_os_str() {
                 found.push(OtherSpelling {
                     of: *of,
                     id: row.get(0)?,
