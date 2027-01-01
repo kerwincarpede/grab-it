@@ -32,7 +32,7 @@ Type anything in **Notes**: why you took it, the ticket it belongs to, what to d
 
 **Delete…** at the bottom asks *Delete this capture and its annotations?* (or *Delete this recording and its edits?*). **Delete permanently** removes the file from your disk along with its edits, tags and notes. It can't be undone.
 
-To keep a way back, right-click a tile and choose **Move to Trash**. When you put the file back from the Trash, it returns to the Library with its star, tags and notes the next time you switch to the Grab-it window. Edits are separate files next to it in the Trash, so put those back too.
+To keep a way back, right-click a tile, or press **More actions** in its details, and choose **Move to Trash**. When you put the file back from the Trash, it returns to the Library with its star, tags and notes the next time you switch to the Grab-it window. Edits are separate files next to it in the Trash, so put those back too.
 
 ## Where captures live
 

@@ -190,6 +190,7 @@ See [The Guide window](/grab-it/capture/step-capture/#the-guide-window).
 | `Enter` in search | Search now |
 | `Esc` | Clear the search, or close the details |
 | Arrow keys | Move between tiles |
+| `Tab` on a tile | Go through its buttons, then to the details. **More actions** there has everything from the right-click menu |
 | Arrow keys in the details | Show the previous capture (`←` `↑`) or the next one (`→` `↓`) |
 | `⌘ Enter` | Open the selected tile (macOS only: this one is not `Ctrl` on Windows and Linux, so double-click the tile there) |
 | `⌘ ,` | Open Settings |

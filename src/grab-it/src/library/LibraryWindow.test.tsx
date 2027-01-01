@@ -677,6 +677,53 @@ describe("LibraryWindow", () => {
     await waitFor(() => expect(payloadsOf(backend, "library_open")).toEqual([{ id: 3 }]));
   });
 
+  it("reaches the details a few Tabs after the tile in use, however many captures there are", async () => {
+    mockBackend(Array.from({ length: 30 }, (_, index) => shot(index + 1)));
+    render(<LibraryWindow />);
+    await openTile("Grab-it 20.png");
+    expect(tile("Grab-it 20.png")).toHaveFocus();
+
+    const details = screen.getByLabelText("Capture details");
+    let tabs = 0;
+    while (!details.contains(document.activeElement) && tabs < 20) {
+      await user.tab();
+      tabs += 1;
+    }
+    expect(tabs).toBeLessThan(10);
+
+    await user.tab({ shift: true });
+    while (!document.activeElement?.closest(".tile")) await user.tab({ shift: true });
+    expect(tile("Grab-it 20.png").closest("li")).toContainElement(document.activeElement as HTMLElement);
+
+    tile("Grab-it 20.png").focus();
+    await user.keyboard("{ArrowRight}");
+    expect(tile("Grab-it 19.png")).toHaveFocus();
+    expect(document.querySelectorAll(".tile-main:not([tabindex='-1'])")).toHaveLength(1);
+    expect(tile("Grab-it 19.png")).toHaveAttribute("tabindex", "0");
+  });
+
+  it("offers every action of a tile's menu in the details, by keyboard", async () => {
+    const backend = mockBackend([shot(1), shot(2)]);
+    render(<LibraryWindow />);
+    await openTile("Grab-it 2.png");
+    const more = screen.getByRole("button", { name: "More actions" });
+    more.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("menuitem", { name: /Rename/ })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+
+    await user.click(more);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    await user.click(more);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: /Move to Trash/ }));
+    await waitFor(() => expect(payloadsOf(backend, "library_trash")).toEqual([{ id: 2 }]));
+  });
+
   it("steps captures with the arrow keys while the details have focus", async () => {
     mockBackend([shot(1), shot(2), shot(3)]);
     render(<LibraryWindow />);

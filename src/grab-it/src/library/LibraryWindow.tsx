@@ -103,6 +103,7 @@ import {
   GridLargeIcon,
   GridSmallIcon,
   ImageIcon,
+  MoreIcon,
   PinIcon,
   PlayIcon,
   LayersIcon,
@@ -610,6 +611,8 @@ interface TileProps {
   hit: SearchHit | undefined;
   selected: boolean;
   index: number;
+  tabStop: boolean;
+  onFocus: (id: number) => void;
   onSelect: (id: number, how: SelectHow) => void;
   onOpen: (id: number) => void;
   onDoubleOpen: (id: number) => void;
@@ -622,15 +625,17 @@ interface TileProps {
 
 const keepTitle = (shot: Shot) => (shot.keep ? "Kept forever: cleanup never removes it" : "Keep forever");
 
-const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, onDoubleOpen, onAction, onKeep, menuOpen, onMenu, aiMark }: TileProps) {
+const Tile = memo(function Tile({ shot, hit, selected, index, tabStop, onFocus, onSelect, onOpen, onDoubleOpen, onAction, onKeep, menuOpen, onMenu, aiMark }: TileProps) {
   const style = { "--i": Math.min(index, 18) } as CSSProperties;
   const tags = allTags(shot);
   const recording = isRecording(shot);
+  const tabIndex = tabStop ? 0 : -1;
   const meta = recording ? [recordingLabel(shot), formatTime(shot.capturedAt)] : [shot.app, formatTime(shot.capturedAt)];
   return (
     <li
       className={`tile${selected ? " is-selected" : ""}${recording ? " is-recording" : ""}${menuOpen ? " is-menu-open" : ""}${aiMark === "working" ? " is-analysing" : ""}`}
       style={style}
+      onFocus={() => onFocus(shot.id)}
       onContextMenu={(event) => {
         event.preventDefault();
         const main = event.currentTarget.querySelector<HTMLElement>(".tile-main") ?? event.currentTarget;
@@ -645,6 +650,7 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       <button
         type="button"
         className="tile-main"
+        tabIndex={tabIndex}
         data-shot-id={shot.id}
         aria-pressed={selected}
         aria-haspopup="menu"
@@ -682,6 +688,7 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       </button>
       <button
         type="button"
+        tabIndex={tabIndex}
         className={`tile-star${shot.keep ? " is-on" : ""}`}
         aria-label={`Keep ${shot.fileName} forever`}
         aria-pressed={shot.keep === true}
@@ -692,36 +699,37 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       </button>
       {recording ? (
         <span className="tile-actions">
-          <button type="button" className="tile-action" aria-label={`Play ${shot.fileName}`} title="Play" onClick={() => onAction(shot, "play")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Play ${shot.fileName}`} title="Play" onClick={() => onAction(shot, "play")}>
             <PlayIcon />
           </button>
           {shot.kind === "video" && (
-            <button type="button" className="tile-action" aria-label={`Edit ${shot.fileName}`} title="Open in the recording editor" onClick={() => onOpen(shot.id)}>
+            <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Edit ${shot.fileName}`} title="Open in the recording editor" onClick={() => onOpen(shot.id)}>
               <EditIcon />
             </button>
           )}
-          <button type="button" className="tile-action" aria-label={`Show ${shot.fileName} in its folder`} title="Show in folder" onClick={() => onAction(shot, "reveal")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Show ${shot.fileName} in its folder`} title="Show in folder" onClick={() => onAction(shot, "reveal")}>
             <FolderIcon />
           </button>
         </span>
       ) : (
         <span className="tile-actions">
-          <button type="button" className="tile-action" aria-label={`Copy ${shot.fileName}`} title="Copy to the clipboard" onClick={() => onAction(shot, "copy")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Copy ${shot.fileName}`} title="Copy to the clipboard" onClick={() => onAction(shot, "copy")}>
             <CopyIcon />
           </button>
           <button
             type="button"
             className="tile-action"
+            tabIndex={tabIndex}
             aria-label={`Copy the text in ${shot.fileName}`}
             title="Copy the text in this image"
             onClick={() => onAction(shot, "text")}
           >
             <TextIcon />
           </button>
-          <button type="button" className="tile-action" aria-label={`Edit ${shot.fileName}`} title="Open in editor" onClick={() => onOpen(shot.id)}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Edit ${shot.fileName}`} title="Open in editor" onClick={() => onOpen(shot.id)}>
             <EditIcon />
           </button>
-          <button type="button" className="tile-action" aria-label={`Pin ${shot.fileName}`} title="Pin to screen" onClick={() => onAction(shot, "pin")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Pin ${shot.fileName}`} title="Pin to screen" onClick={() => onAction(shot, "pin")}>
             <PinIcon />
           </button>
         </span>
@@ -755,6 +763,8 @@ interface DetailsProps {
   onNotice: (message: string) => void;
   onClose: () => void;
   onStep: (delta: -1 | 1) => void;
+  menuOpen: boolean;
+  onMenu: (shot: Shot, x: number, y: number, from: HTMLElement) => void;
   canStep: { back: boolean; forward: boolean };
   focusOnOpenRef: RefObject<boolean>;
   width: number;
@@ -778,8 +788,9 @@ function useShotText(shot: Shot): ShotText | null {
   return loaded && loaded.shot.id === shot.id ? loaded.text : null;
 }
 
-function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted, onError, onNotice, onClose, onStep, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
+function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted, onError, onNotice, onClose, onStep, menuOpen, onMenu, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
   const pane = useRef<HTMLElement>(null);
+  const pressClosesMenu = useRef(false);
   useEffect(() => {
     if (!focusOnOpenRef.current) return;
     focusOnOpenRef.current = false;
@@ -911,6 +922,26 @@ function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted
           onClick={() => void toggleKeep()}
         >
           <StarIcon filled={shot.keep === true} size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="More actions"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="More actions"
+          onPointerDown={() => {
+            pressClosesMenu.current = menuOpen;
+          }}
+          onClick={(event) => {
+            const closes = pressClosesMenu.current;
+            pressClosesMenu.current = false;
+            if (closes) return;
+            const box = event.currentTarget.getBoundingClientRect();
+            onMenu(shot, box.left, box.bottom + 4, event.currentTarget);
+          }}
+        >
+          <MoreIcon size={15} />
         </button>
         <button type="button" className="icon-button" aria-label="Previous capture" disabled={!canStep.back} onClick={() => onStep(-1)}>
           <ChevronUpIcon size={15} />
@@ -1269,6 +1300,7 @@ function LibraryWindow({
   const [selection, setSelection] = useState<number[]>([]);
   const anchor = useRef<number | null>(null);
   const [menu, setMenu] = useState<{ id: number; x: number; y: number } | null>(null);
+  const [focusedId, setFocusedId] = useState<number | null>(null);
   const menuFrom = useRef<HTMLElement | null>(null);
   const [canOpenWith, setCanOpenWith] = useState(false);
   const [reloads, setReloads] = useState(0);
@@ -1941,6 +1973,7 @@ function LibraryWindow({
     const next = shots[selectedIndex + delta];
     if (!next) return;
     focusDetails.current = true;
+    setFocusedId(next.id);
     selectOnly(next.id);
     scroller.current
       ?.querySelector<HTMLElement>(`[data-shot-id="${next.id}"]`)
@@ -1948,6 +1981,7 @@ function LibraryWindow({
   }
   const sidebarPicksOne = [appFilter, tagFilter, kindFilter].filter(Boolean).length === 1;
   let tileIndex = 0;
+  const tabStopId = shots.some((shot) => shot.id === focusedId) ? focusedId : (selected ?? shots[0])?.id;
 
   return (
     <main className="library" style={{ "--row-h": `${rowHeight}px` } as CSSProperties}>
@@ -2039,6 +2073,8 @@ function LibraryWindow({
                       hit={hits[shot.id]}
                       selected={selectedIds.has(shot.id)}
                       index={tileIndex++}
+                      tabStop={shot.id === tabStopId}
+                      onFocus={setFocusedId}
                       onSelect={pressTile}
                       onOpen={open}
                       onDoubleOpen={openTile}
@@ -2091,6 +2127,8 @@ function LibraryWindow({
             onClose={() => selectOnly(null)}
             canStep={{ back: selectedIndex > 0, forward: selectedIndex < shots.length - 1 }}
             onStep={step}
+            menuOpen={menu?.id === selected.id}
+            onMenu={openMenu}
             focusOnOpenRef={focusDetails}
             width={detailsWidth}
             onWidth={setDetailsWidth}
