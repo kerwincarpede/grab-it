@@ -134,14 +134,17 @@ pub fn preferred_corner(app: &AppHandle) -> Corner {
     chosen(app).0
 }
 
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 impl QuickItem {
     pub fn capture(path: &Path, size: (u32, u32), copied: bool) -> Self {
         Self::Capture {
             path: path.to_path_buf(),
-            file_name: path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            file_name: name_of(path),
             width: size.0,
             height: size.1,
             copied,
@@ -172,10 +175,7 @@ impl QuickItem {
 
     fn deleted(path: &Path) -> Self {
         Self::Deleted {
-            file_name: path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            file_name: name_of(path),
         }
     }
 
@@ -236,6 +236,69 @@ pub struct QuickState {
     last_capture: Mutex<Option<QuickItem>>,
     deletion: Mutex<Option<Deletion>>,
     see_through: AtomicBool,
+}
+
+fn is_at(path: &Path, renamed: &Path) -> bool {
+    let folder = |path: &Path| path.parent().and_then(|dir| dir.canonicalize().ok());
+    path == renamed
+        || (path.file_name() == renamed.file_name()
+            && folder(path).is_some_and(|dir| Some(dir) == folder(renamed)))
+}
+
+impl QuickItem {
+    fn follow_rename(&mut self, from: &Path, to: &Path) -> bool {
+        match self {
+            Self::Capture {
+                path, file_name, ..
+            }
+            | Self::Recorded {
+                path, file_name, ..
+            } if is_at(path, from) => {
+                *path = to.to_path_buf();
+                *file_name = name_of(to);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl QuickState {
+    fn follow_rename(&self, from: &Path, to: &Path) -> Option<Shown> {
+        if let Some(item) = lock(&self.last_capture).as_mut() {
+            item.follow_rename(from, to);
+        }
+        let mut deletion = lock(&self.deletion);
+        let mut current = lock(&self.current);
+        if let Some(deletion) = deletion.as_mut()
+            && is_at(&deletion.path, from)
+        {
+            deletion.path = to.to_path_buf();
+            deletion.item.follow_rename(from, to);
+            let shown = current
+                .as_mut()
+                .filter(|shown| shown.generation == deletion.generation)?;
+            shown.item = QuickItem::deleted(to);
+            return Some(shown.clone());
+        }
+        let shown = current.as_mut()?;
+        shown.item.follow_rename(from, to).then(|| shown.clone())
+    }
+}
+
+pub fn follow_rename(app: &AppHandle, from: &Path, to: &Path) {
+    if let Some(shown) = app.state::<QuickState>().follow_rename(from, to)
+        && let Some(window) = app.get_webview_window(LABEL)
+    {
+        let _ = window.emit(QUICK_CHANGED_EVENT, &shown);
+    }
+}
+
+fn check_there(path: &Path) -> Result<(), String> {
+    if path.is_file() {
+        return Ok(());
+    }
+    Err(format!("{} is no longer there.", name_of(path)))
 }
 
 #[cfg(test)]
@@ -856,7 +919,10 @@ pub async fn quick_action(
         (
             QuickAction::Delete,
             QuickItem::Capture { path, .. } | QuickItem::Recorded { path, .. },
-        ) => delete(&app, shown.clone(), path)?,
+        ) => {
+            check_there(path)?;
+            delete(&app, shown.clone(), path)?;
+        }
         (QuickAction::Undo, QuickItem::Deleted { .. }) => undo_delete(&app, generation),
         (
             QuickAction::Reveal,
@@ -888,6 +954,7 @@ pub async fn quick_action(
             copy_capture(&app, path)?;
         }
         (QuickAction::Copy, QuickItem::Recorded { path, .. }) => {
+            check_there(path)?;
             crate::file_clipboard::copy_files(&app, std::slice::from_ref(path))?;
         }
         (QuickAction::Copy, QuickItem::Text { text, .. })

@@ -826,8 +826,9 @@ impl Library {
     pub fn delete(&mut self, id: i64) -> LibraryResult<Shot> {
         let shot = self.get(id)?;
         remove_original(&shot.path)?;
-        for extra in own_files(&shot) {
-            if let Err(err) = remove_if_present(&extra) {
+        let extras = own_files(&shot);
+        for extra in extras.iter().filter(|extra| !is_foreign(extra, &shot.path)) {
+            if let Err(err) = remove_if_present(extra) {
                 eprintln!("Grab-it: could not delete {}: {err}", extra.display());
             }
         }
@@ -2921,6 +2922,35 @@ fn names_fit(shot: &Shot) -> bool {
         })
 }
 
+const SYSTEM_FILES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+
+fn is_foreign_folder(assets: &Path) -> bool {
+    let entries = match fs::read_dir(assets) {
+        Ok(entries) => entries,
+        Err(err) => return err.kind() != io::ErrorKind::NotFound,
+    };
+    !entries.into_iter().all(|entry| {
+        entry.is_ok_and(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && (SYSTEM_FILES.contains(&name.as_str()) || crate::editor::is_asset_name(&name))
+        })
+    })
+}
+
+fn is_foreign(companion: &Path, path: &Path) -> bool {
+    if companion == capture::assets_dir(path) {
+        is_foreign_folder(companion)
+    } else {
+        companion == capture::meta_path(path)
+            && ShotKind::of_recording(path).is_none()
+            && fs::read_to_string(companion)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .is_some_and(|meta| meta.get("capturedAt").is_none())
+    }
+}
+
 fn loose_files(path: &Path) -> Vec<PathBuf> {
     let kind = ShotKind::of_recording(path).unwrap_or(ShotKind::Image);
     let thumb = thumb_path(path);
@@ -2942,6 +2972,7 @@ fn loose_files(path: &Path) -> Vec<PathBuf> {
             .into_iter()
             .filter(|companion| *companion != thumb),
     );
+    files.retain(|file| !is_foreign(file, path));
     files
 }
 
@@ -2989,6 +3020,7 @@ pub(crate) fn trashed_files(shot: &Shot) -> Vec<PathBuf> {
             .into_iter()
             .filter(|path| *path != shot.thumb_path),
     );
+    files.retain(|file| !is_foreign(file, &shot.path));
     files
 }
 
@@ -3263,7 +3295,7 @@ pub fn export_shot(shot: &Shot, target: &Path) -> Result<PathBuf, String> {
         let format = export_format(&target).ok_or(
             "A screenshot exports as .png, .jpg or .webp: give the file one of those names.",
         )?;
-        (format != image::ImageFormat::Png || source_extension != "png").then_some(format)
+        (format != image::ImageFormat::Png || !crate::picture::is_png(&shot.path)).then_some(format)
     };
     let name = target
         .file_name()
@@ -3320,6 +3352,9 @@ fn write_image(
 
 pub(crate) fn remove_assets(png: &Path) {
     let dir = capture::assets_dir(png);
+    if is_foreign_folder(&dir) {
+        return;
+    }
     match fs::remove_dir_all(&dir) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => {
             eprintln!("Grab-it: could not delete {}: {err}", dir.display());
@@ -4064,6 +4099,7 @@ pub fn library_rename(
         .follow_rename(&shot.path, || state.lock().rename(id, &name))
         .map_err(to_message)?;
     crate::steps::follow_rename(&shot.path, &renamed.path);
+    crate::quick::follow_rename(&app, &shot.path, &renamed.path);
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(renamed)
 }
@@ -5798,7 +5834,7 @@ mod tests {
         library.set_tags(shot.id, &["x".into()]).unwrap();
         let assets = capture::assets_dir(&png);
         fs::create_dir_all(&assets).unwrap();
-        fs::write(assets.join("added.png"), b"png").unwrap();
+        fs::write(assets.join("added-1772866801123.png"), b"png").unwrap();
 
         library.delete(shot.id).unwrap();
 
@@ -7541,6 +7577,45 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_or_notes_of_another_app_stay_when_the_picture_goes() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let own = folder.join("own.png");
+        let theirs = folder.join("report.png");
+        for png in [&own, &theirs] {
+            RgbaImage::new(4, 4).save(png).unwrap();
+        }
+        crate::editor::add_rgba_image(&own, &[0; 4], 1, 1).unwrap();
+        crate::editor::add_rgba_image(&own, &[0; 4], 1, 1).unwrap();
+        fs::write(capture::assets_dir(&own).join(".DS_Store"), b"x").unwrap();
+        assert!(loose_files(&own).contains(&capture::assets_dir(&own)));
+
+        let assets = capture::assets_dir(&theirs);
+        crate::editor::add_rgba_image(&theirs, &[0; 4], 1, 1).unwrap();
+        fs::create_dir_all(assets.join("2026")).unwrap();
+        let picture = assets.join("image-20260307090501123.png");
+        fs::write(&picture, b"theirs").unwrap();
+        let meta = capture::meta_path(&theirs);
+        fs::write(&meta, r#"{"title":"Report"}"#).unwrap();
+        assert_eq!(
+            loose_files(&theirs),
+            [theirs.clone(), capture::annotations_path(&theirs)]
+        );
+
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&theirs).unwrap();
+        assert!(!trashed_files(&shot).contains(&assets));
+        assert!(!trashed_files(&shot).contains(&meta));
+        library.delete(shot.id).unwrap();
+        assert!(!theirs.exists());
+        assert!(picture.is_file() && assets.join("2026").is_dir() && meta.is_file());
+
+        let shot = library.add_capture(&own).unwrap();
+        library.delete(shot.id).unwrap();
+        assert!(!capture::assets_dir(&own).exists());
+    }
+
+    #[test]
     fn a_file_outside_the_library_goes_with_its_sidecars_and_assets() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
@@ -7673,6 +7748,21 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.png", "b.jpg", "c.JPEG", "d.webp"]);
+    }
+
+    #[test]
+    fn a_jpeg_named_png_is_listed_and_exported_as_a_real_png() {
+        let dir = TempDir::new().unwrap();
+        let saved = dir.path().join("from a page.png");
+        image::RgbImage::new(6, 4)
+            .save_with_format(&saved, image::ImageFormat::Jpeg)
+            .unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&saved).unwrap();
+        assert_eq!((shot.width, shot.height), (6, 4));
+        let png = export_shot(&shot, &dir.path().join("out.png")).unwrap();
+        let format = image::guess_format(&fs::read(png).unwrap()).unwrap();
+        assert_eq!(format, image::ImageFormat::Png);
     }
 
     #[test]

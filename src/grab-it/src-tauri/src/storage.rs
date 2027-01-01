@@ -1062,7 +1062,7 @@ mod tests {
         let mut library = Library::open_in_memory().unwrap();
         let old = aged(&mut library, dir.path(), ShotKind::Image, "old.png", 400);
         let meta = crate::capture::meta_path(&old.path);
-        std::fs::write(&meta, "{}").unwrap();
+        std::fs::write(&meta, r#"{"capturedAt":"2026-03-07T09:05:01Z"}"#).unwrap();
         let state = LibraryState::new(library);
 
         let (cleaned, calls, _) = clean(&state, &keep(Some(365), None, None), Removal::Permanent);
