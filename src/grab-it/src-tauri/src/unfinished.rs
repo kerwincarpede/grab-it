@@ -290,7 +290,15 @@ pub fn dir(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|data| dir_in(&data))
 }
 
-fn journals(dir: &Path) -> Vec<(PathBuf, File, Option<Unfinished>)> {
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn journals(dir: &Path) -> Vec<(PathBuf, Held, Option<Unfinished>)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -302,9 +310,10 @@ fn journals(dir: &Path) -> Vec<(PathBuf, File, Option<Unfinished>)> {
             let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
             file.try_lock().ok()?;
             let mut text = String::new();
-            file.read_to_string(&mut text).ok()?;
-            let unfinished = Unfinished::read(&text);
-            Some((path, file, unfinished))
+            let read = file.read_to_string(&mut text);
+            let held = Held(file);
+            read.ok()?;
+            Some((path, held, Unfinished::read(&text)))
         })
         .collect()
 }
@@ -517,7 +526,7 @@ mod tests {
         let held = File::open(&journal).unwrap();
         held.try_lock().unwrap();
         assert!(super::journals(dir.path()).is_empty());
-        drop(held);
+        held.unlock().unwrap();
         assert_eq!(super::journals(dir.path()).len(), 1);
     }
 
