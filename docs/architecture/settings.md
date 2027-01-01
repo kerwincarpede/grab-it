@@ -77,7 +77,11 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 - On X11 the hotkey library sends a release only along with its next request that wants an answer, so the last key let go of would stay taken. `let_go` therefore releases it twice.
 - A warning says in plain words that another app uses the keys. The system's own error goes to the log.
 - While a shortcut field has focus, all shortcuts are unregistered, because the system would swallow the keys the user wants to record. They come back when focus leaves the fields, and also when the main window is destroyed, which sends no blur.
-- `acceleratorFromEvent` uses the physical key (`code`), so a shortcut does not depend on the keyboard layout.
+- A saved shortcut names a key as its platform looks it up, so `acceleratorFromEvent` names the pressed key in the same way:
+  - **macOS** registers places on the keyboard, so the name is the US letter of the place (`code`).
+  - **Windows** registers virtual keys, which `keyCode` holds. On a German keyboard `ö` is therefore shown as a backquote.
+  - **Linux**, on X11 and in the portal, looks for the key that types the character, so the name is that character (`key`). A key with no such name, such as `ö`, is refused, because the name of its place belongs to another key. Letters of another script take the Latin letter of their place.
+- On X11 `keys_for` holds the key that types the character in the layout in use, and looks again when the layout changes. It also holds the first key that types it in any layout, which was the only one earlier versions held, so that a saved shortcut keeps its key. Where two shortcuts meet on one key, the one whose character it types now wins. With no Latin layout at all, a letter is found by its place.
 - WebView2 sends no `keydown` for PrintScreen. The field takes it from `keyup`, unless it saw a `keydown` for the same press.
 - **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A change is offered only after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them. The portal wants xkb key names, such as `comma` and `Page_Up`, which `keysym` supplies.
 - The global `Esc` that scrolling capture holds is in [capture.md](capture.md#scrolling-capture).
