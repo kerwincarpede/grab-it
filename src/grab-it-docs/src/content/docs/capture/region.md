@@ -9,7 +9,7 @@ sidebar:
 
 ![Dragging a region over a window: the rest of the screen dims and the size shows at the corner.](../../../assets/capture/region-overlay.png)
 
-**Settings → Capture → Show the toolbar for region captures** is off by default. Turn it on to open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar with **Capture → Region** picked and no area selected. Draw a new region, then press `Enter` or click **Capture**. You can also set a timer or switch to another mode.
+**Settings → After a capture → Show the toolbar for region captures** is off by default. Turn it on to open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar with **Capture → Region** picked and no area selected. Draw a new region, then press `Enter` or click **Capture**. You can also set a timer or switch to another mode.
 
 Every monitor freezes at once and dims, so menus, tooltips and videos stay exactly as they were. On macOS the overlay covers the menu bar, notifications and floating panels too, so nothing draws over the frozen screen. Each monitor gets its own overlay, so you can drag on whichever one you like.
 

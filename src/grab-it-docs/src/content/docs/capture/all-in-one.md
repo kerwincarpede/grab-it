@@ -30,11 +30,11 @@ With **Reduce motion** on in your system settings, the toolbar's controls fade i
 
 ### From a Region capture
 
-In a plain Region capture, with **Settings → Capture → Show the toolbar for region captures** off, press `Tab` to bring up this toolbar on **Capture → Region**. A region you're dragging stays selected.
+In a plain Region capture, with **Settings → After a capture → Show the toolbar for region captures** off, press `Tab` to bring up this toolbar on **Capture → Region**. A region you're dragging stays selected.
 
 ### A tick after a capture
 
-Turn on **Settings → Capture → Show a tick in the toolbar after a capture** and Grab-it copies and saves the capture straight away, then the toolbar shows a green tick and what was done, such as *Copied · Saved to Library* (or *Saved to Library* with **Copy to clipboard** off), *Copied #8297FF*, or *Reading the text to copy* for **Text**, whose text is read once the overlay has gone. It shows for about a second before the overlay closes. It's off by default, since the Quick Access card already shows the result.
+Turn on **Settings → After a capture → Show a tick in the toolbar after a capture** and Grab-it copies and saves the capture straight away, then the toolbar shows a green tick and what was done, such as *Copied · Saved to Library* (or *Saved to Library* with **Copy to clipboard** off), *Copied #8297FF*, or *Reading the text to copy* for **Text**, whose text is read once the overlay has gone. It shows for about a second before the overlay closes. It's off by default, since the Quick Access card already shows the result.
 
 ## Modes
 
