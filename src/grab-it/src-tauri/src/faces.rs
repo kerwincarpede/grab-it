@@ -25,6 +25,11 @@ const INPUT_WIDTH: u32 = 320;
 const INPUT_HEIGHT: u32 = 240;
 pub const MIN_SCORE: f32 = 0.7;
 pub const NMS_IOU: f32 = 0.3;
+const MOSTLY: f32 = 0.7;
+const SHARP_MAX_EDGE: u32 = 2048;
+const MAX_SQUEEZE: f32 = 2.;
+const MAX_FACE_RATIO: f32 = 1.5;
+const CUT_MARGIN: f32 = 2.;
 
 #[derive(Debug)]
 pub enum FaceError {
@@ -66,12 +71,39 @@ impl Detection {
         (self.x2 - self.x1).max(0.) * (self.y2 - self.y1).max(0.)
     }
 
-    pub fn iou(&self, other: &Detection) -> f32 {
+    fn overlap(&self, other: &Detection) -> f32 {
         let width = (self.x2.min(other.x2) - self.x1.max(other.x1)).max(0.);
         let height = (self.y2.min(other.y2) - self.y1.max(other.y1)).max(0.);
-        let overlap = width * height;
+        width * height
+    }
+
+    fn is_inside(&self, other: &Detection) -> bool {
+        self.overlap(other) >= MOSTLY * self.area()
+    }
+
+    pub fn iou(&self, other: &Detection) -> f32 {
+        let overlap = self.overlap(other);
         let union = self.area() + other.area() - overlap;
         if union <= 0. { 0. } else { overlap / union }
+    }
+
+    fn in_window(self, (x, y): (u32, u32), (width, height): (u32, u32)) -> Option<Detection> {
+        let place = |near: f32, far: f32, start: u32, window: u32, length: u32| {
+            let (near, far) = (near * window as f32, far * window as f32);
+            let cut = (start > 0 && near < CUT_MARGIN)
+                || (start + window < length && far > window as f32 - CUT_MARGIN);
+            let on_page = |edge: f32| (edge + start as f32) / length as f32;
+            (!cut).then(|| (on_page(near), on_page(far)))
+        };
+        let (x1, x2) = place(self.x1, self.x2, x, INPUT_WIDTH, width)?;
+        let (y1, y2) = place(self.y1, self.y2, y, INPUT_HEIGHT, height)?;
+        Some(Detection {
+            x1,
+            y1,
+            x2,
+            y2,
+            score: self.score,
+        })
     }
 
     pub fn to_rect(self, (width, height): (u32, u32)) -> Rect {
@@ -142,7 +174,47 @@ pub fn suppress(mut detections: Vec<Detection>) -> Vec<Detection> {
             kept.push(detection);
         }
     }
+    let boxes = kept.clone();
+    kept.retain(|detection| {
+        !boxes
+            .iter()
+            .any(|other| other.area() > detection.area() && detection.is_inside(other))
+    });
     kept
+}
+
+fn fits_whole((width, height): (u32, u32)) -> bool {
+    let squeeze = (width * INPUT_HEIGHT) as f32 / (height * INPUT_WIDTH) as f32;
+    (1. / MAX_SQUEEZE..=MAX_SQUEEZE).contains(&squeeze)
+}
+
+fn scales((width, height): (u32, u32)) -> Vec<f32> {
+    let finest = if width.max(height) <= SHARP_MAX_EDGE {
+        1.
+    } else {
+        2.
+    };
+    let widest = (width as f32 / INPUT_WIDTH as f32).min(height as f32 / INPUT_HEIGHT as f32);
+    let mut scales: Vec<f32> = std::iter::successors(Some(finest), |scale| Some(scale * 2.))
+        .take_while(|scale| *scale < widest)
+        .collect();
+    scales.push(widest.max(1.));
+    scales
+}
+
+fn windows((width, height): (u32, u32)) -> Vec<(u32, u32)> {
+    let starts = |length: u32, window: u32| -> Vec<u32> {
+        let extra = length.saturating_sub(window);
+        let steps = extra.div_ceil(window - window / 4);
+        (0..=steps)
+            .map(|i| (extra * i).checked_div(steps).unwrap_or(0))
+            .collect()
+    };
+    let columns = starts(width, INPUT_WIDTH);
+    starts(height, INPUT_HEIGHT)
+        .into_iter()
+        .flat_map(|y| columns.iter().map(move |&x| (x, y)))
+        .collect()
 }
 
 pub struct Faces {
@@ -161,11 +233,43 @@ impl Faces {
         if size.0 == 0 || size.1 == 0 {
             return Ok(Vec::new());
         }
-        let resized =
-            image::imageops::resize(image, INPUT_WIDTH, INPUT_HEIGHT, FilterType::Triangle);
+        let mut detections = Vec::new();
+        if fits_whole(size) {
+            let whole =
+                image::imageops::resize(image, INPUT_WIDTH, INPUT_HEIGHT, FilterType::Triangle);
+            detections = self.run(&whole)?;
+        }
+        for scale in scales(size) {
+            let [width, height] =
+                [size.0, size.1].map(|side| ((side as f32 / scale).round() as u32).max(1));
+            let level = image::imageops::resize(image, width, height, FilterType::Triangle);
+            for (x, y) in windows((width, height)) {
+                let mut input = RgbaImage::new(INPUT_WIDTH, INPUT_HEIGHT);
+                image::imageops::replace(
+                    &mut input,
+                    &*image::imageops::crop_imm(&level, x, y, INPUT_WIDTH, INPUT_HEIGHT),
+                    0,
+                    0,
+                );
+                detections.extend(
+                    self.run(&input)?
+                        .into_iter()
+                        .filter_map(|found| found.in_window((x, y), (width, height))),
+                );
+            }
+        }
+        Ok(suppress(detections)
+            .into_iter()
+            .map(|detection| detection.to_rect(size))
+            .filter(|rect| rect.width > 0 && rect.height > 0)
+            .filter(|rect| rect.width as f32 <= MAX_FACE_RATIO * rect.height as f32)
+            .collect())
+    }
+
+    fn run(&self, image: &RgbaImage) -> FaceResult<Vec<Detection>> {
         let mut input =
             NdTensor::<f32, 4>::zeros([1, 3, INPUT_HEIGHT as usize, INPUT_WIDTH as usize]);
-        for (x, y, pixel) in resized.enumerate_pixels() {
+        for (x, y, pixel) in image.enumerate_pixels() {
             for channel in 0..3 {
                 input[[0, channel, y as usize, x as usize]] =
                     (f32::from(pixel[channel]) - 127.) / 128.;
@@ -199,18 +303,13 @@ impl Faces {
         {
             return Err(FaceError::Engine("unexpected output shape".into()));
         }
-        let detections = priors
+        Ok(priors
             .iter()
             .enumerate()
             .map(|(i, prior)| {
                 let offsets = [0, 1, 2, 3].map(|k| locations[[0, i, k]]);
                 decode(offsets, *prior, scores[[0, i, 1]])
             })
-            .collect();
-        Ok(suppress(detections)
-            .into_iter()
-            .map(|detection| detection.to_rect(size))
-            .filter(|rect| rect.width > 0 && rect.height > 0)
             .collect())
     }
 }
@@ -343,6 +442,77 @@ mod tests {
         assert!(face.y.unsigned_abs() + face.height <= height, "{face:?}");
         let centre_y = face.y.unsigned_abs() + face.height / 2;
         assert!(centre_y < height * 2 / 3, "{face:?}");
+    }
+
+    fn page_with_heads((width, height): (u32, u32), side: u32, spots: &[(u32, u32)]) -> RgbaImage {
+        let head = image::imageops::crop_imm(&portrait(), 137, 50, 120, 120).to_image();
+        let small = image::imageops::resize(&head, side, side, FilterType::Triangle);
+        let mut page = RgbaImage::from_pixel(width, height, image::Rgba([245, 245, 247, 255]));
+        for &(x, y) in spots {
+            image::imageops::replace(&mut page, &small, i64::from(x), i64::from(y));
+        }
+        page
+    }
+
+    fn assert_heads_found(size: (u32, u32), side: u32, spots: &[(u32, u32)]) {
+        let found = engine()
+            .detect(&page_with_heads(size, side, spots))
+            .unwrap();
+        assert_eq!(found.len(), spots.len(), "{size:?} {side} px: {found:?}");
+        for &(x, y) in spots {
+            assert!(
+                found.iter().any(|face| {
+                    let centre = (
+                        face.x.unsigned_abs() + face.width / 2,
+                        face.y.unsigned_abs() + face.height / 2,
+                    );
+                    (x..x + side).contains(&centre.0) && (y..y + side).contains(&centre.1)
+                }),
+                "{size:?} {side} px at {x},{y}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn small_profile_pictures_have_faces() {
+        let list: Vec<(u32, u32)> = (0..12).map(|row| (1400, 35 + row * 150)).collect();
+        assert_heads_found((2880, 1800), 80, &list);
+        let list: Vec<(u32, u32)> = (0..12).map(|row| (700, 17 + row * 75)).collect();
+        assert_heads_found((1440, 900), 40, &list);
+    }
+
+    #[test]
+    fn scrolling_captures_have_faces() {
+        let article: Vec<(u32, u32)> = (0..4).map(|row| (760, 760 + row * 2000)).collect();
+        assert_heads_found((2000, 8000), 480, &article);
+        assert_heads_found((1200, 9000), 96, &[(40, 3000), (900, 8800)]);
+    }
+
+    #[test]
+    fn windows_cover_the_picture_and_overlap() {
+        assert_eq!(windows((320, 240)), vec![(0, 0)]);
+        assert_eq!(windows((100, 60)), vec![(0, 0)]);
+        assert_eq!(
+            windows((640, 400)),
+            vec![(0, 0), (160, 0), (320, 0), (0, 160), (160, 160), (320, 160)]
+        );
+    }
+
+    #[test]
+    fn a_box_cut_by_a_window_is_left_to_the_next_one() {
+        let cut = detection(0.9, 0.4, 1., 0.6, 0.9);
+        assert_eq!(cut.in_window((0, 0), (640, 240)), None);
+        let at_the_edge = cut.in_window((320, 0), (640, 240)).unwrap();
+        assert!((at_the_edge.x1 - 0.95).abs() < 1e-5, "{at_the_edge:?}");
+        assert!((at_the_edge.x2 - 1.).abs() < 1e-5, "{at_the_edge:?}");
+        assert!((at_the_edge.y1 - 0.4).abs() < 1e-5, "{at_the_edge:?}");
+    }
+
+    #[test]
+    fn a_box_inside_a_larger_one_is_dropped() {
+        let face = detection(0.1, 0.1, 0.5, 0.5, 0.8);
+        let part = detection(0.2, 0.2, 0.3, 0.3, 0.95);
+        assert_eq!(suppress(vec![part, face]), vec![face]);
     }
 
     fn detection(x1: f32, y1: f32, x2: f32, y2: f32, score: f32) -> Detection {

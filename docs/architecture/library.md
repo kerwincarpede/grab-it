@@ -13,6 +13,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | `src/storage.rs` | Sizes by kind, disk space and cleanup |
 | `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
 | `src/ocr_vision.rs`, `src/ocr_windows.rs` | The system engines on macOS and Windows |
+| `src/ocr_tiles.rs` | Reading a large image in tiles, and joining what they found |
 | `src/codes.rs` | QR codes and barcodes |
 | `ocr-models/` | The bundled ocrs models with their licence and checksums |
 | `library/LibraryWindow.tsx` | The window: grid, filters, details, selection and bulk actions |
@@ -167,12 +168,24 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - The engine reports no confidence, so only single-character lines are dropped, as with ocrs.
 - Its own line text has a space between every word, and it returns each Chinese or Japanese character as a word. `line_text` joins the words itself: `unspaced::runs_on` says which take no space, and a gap as wide as the line is high keeps one.
 
+### ocrs
+
+- ocrs boxes a word so tightly that the edge of a wide character, such as the `@` of a monospace font, is cut off and read as `?`, `0` or `G`. `read_tile` widens each box by `WORD_MARGIN` before it is read.
+
 ### Large images
 
-- Vision shrinks a very large image until ordinary text is unreadable, and Windows refuses a side over `OcrEngine::MaxImageDimension`. Images over 4096 px a side (Vision) or that limit (Windows) are read in tiles that overlap by at least 128 px.
-- Each tile owns a core that ends halfway through the overlap, and offers lines centred in its core or up to 32 px past it. Tiles measure the same line a pixel or two apart, so without that slack a line on a seam could fall outside both cores.
-- `merge_tiles` drops a line when another tile's line covers at least half of the smaller box. It prefers the one centred in its core, then the larger.
-- `reading_order` then sorts the merged lines. Vision's version reads side-by-side columns one after the other; the Windows version sorts by rows only.
+- Every engine shrinks a large image until ordinary text is unreadable, or refuses it, so `ocr_tiles.rs` cuts it into tiles:
+
+  | Engine | Tiles |
+  | --- | --- |
+  | Vision | At most 1792 px a side and never taller than wide, since it shrinks a tall picture more. An image that is upscaled first is read in strips of its full width, at most 712 px high. |
+  | Windows | `OcrEngine::MaxImageDimension` a side |
+  | ocrs | Full width, and three quarters as high (at least 1200 px). It squeezes each picture to 800 × 600, so text in a wide, flat tile would be lost. |
+
+- Neighbours share at least 128 px of height and 512 px of width, so that a row, or a word as long as an email address, is whole in one of them. Tiles shrink evenly to fit, so none is a narrow leftover.
+- Each tile owns a core that ends halfway through the overlap, and offers lines whose middle is at the height of its core or up to 32 px past it. Tiles measure the same line a pixel or two apart, so without that slack a line on a seam could fall outside both cores.
+- `merge_tiles` joins what neighbours read of one row into one line. Of a word read twice it keeps the one that is whole, and a word cut in both tiles is put together from the letters they share. What is left over and covered by at least half by another tile's line is dropped.
+- `reading_order` then sorts the merged lines. Vision's version, which ocrs uses too, reads side-by-side columns one after the other; the Windows version sorts by rows only.
 - The tile and filter logic is also compiled for tests on every platform, so it can be changed and tested on Linux. Only the engine calls need the real system.
 
 ### Models
