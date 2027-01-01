@@ -128,7 +128,7 @@ pub fn write_guide(path: &Path, guide: &Guide) -> Result<(), String> {
     }
     let mut json = serde_json::to_string_pretty(guide).map_err(|err| err.to_string())?;
     json.push('\n');
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     fs::write(&tmp, json)
         .and_then(|()| fs::rename(&tmp, path))
         .map_err(|err| format!("could not save the guide: {err}"))

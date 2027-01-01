@@ -399,7 +399,7 @@ pub fn read_edits(video: &Path) -> Result<Option<Value>, String> {
 pub fn write_edits(video: &Path, edits: &Value) -> Result<(), String> {
     validate_edits(edits)?;
     let path = edits_path(video);
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     let mut json = serde_json::to_string_pretty(edits).map_err(|err| err.to_string())?;
     json.push('\n');
     let saved = fs::write(&tmp, json)
@@ -4099,7 +4099,7 @@ esac
         });
         write_edits(&video, &edits).unwrap();
         assert!(dir.path().join("clip.edits.json").is_file());
-        assert!(!dir.path().join("clip.edits.json.tmp").exists());
+        assert!(!dir.path().join("clip.edits.tmp").exists());
         assert_eq!(read_edits(&video), Ok(Some(edits)));
         assert_eq!(fs::read(&video).unwrap(), b"video");
     }

@@ -895,13 +895,7 @@ impl Library {
             return Ok(None);
         }
         let target = moved_to(shot, shot.path.with_file_name(&file_name));
-        let too_long = std::iter::once(target.path.clone())
-            .chain(extra_files(&target))
-            .any(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().len() > MAX_NAME_BYTES)
-            });
-        if too_long {
+        if !names_fit(&target) {
             return Err(LibraryError::BadName("That name is too long.".into()));
         }
         if let Some(sibling) = sibling_recording(&target, Some(&shot.path)) {
@@ -925,12 +919,21 @@ impl Library {
             .map(|ext| format!(".{}", ext.to_string_lossy()))
             .unwrap_or_default();
         for n in 1..=MAX_COPIES {
-            let name = if n == 1 {
-                format!("{stem} copy{extension}")
+            let copy = if n == 1 {
+                " copy".to_owned()
             } else {
-                format!("{stem} copy {n}{extension}")
+                format!(" copy {n}")
             };
-            let target = moved_to(shot, shot.path.with_file_name(name));
+            let mut kept = stem.as_str();
+            let target = loop {
+                let name = format!("{}{copy}{extension}", kept.trim_end());
+                let target = moved_to(shot, shot.path.with_file_name(name));
+                let shorter = kept.char_indices().next_back().map_or(0, |(at, _)| at);
+                if shorter == 0 || names_fit(&target) {
+                    break target;
+                }
+                kept = &kept[..shorter];
+            };
             if self.is_free(&target, None)? {
                 return Ok(target);
             }
@@ -2508,8 +2511,8 @@ fn write_thumb_atomic(
         fs::create_dir_all(dir)?;
     }
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
-    let tmp = thumb.with_extension(format!(
-        "png.{}-{}.tmp",
+    let tmp = thumb.with_file_name(format!(
+        "{}-{}.tmp",
         std::process::id(),
         NEXT_TMP.fetch_add(1, Ordering::Relaxed)
     ));
@@ -2761,6 +2764,15 @@ fn companion_files(path: &Path, kind: ShotKind, thumb: &Path) -> Vec<PathBuf> {
     extras
 }
 
+fn names_fit(shot: &Shot) -> bool {
+    std::iter::once(shot.path.clone())
+        .chain(extra_files(shot))
+        .all(|path| {
+            path.file_name()
+                .is_none_or(|name| name.to_string_lossy().len() <= MAX_NAME_BYTES)
+        })
+}
+
 fn loose_files(path: &Path) -> Vec<PathBuf> {
     let kind = ShotKind::of_recording(path).unwrap_or(ShotKind::Image);
     let thumb = thumb_path(path);
@@ -2918,14 +2930,21 @@ pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
         return Err(err);
     }
     for (from, to) in sidecar_moves(shot, target) {
-        if from.is_file()
-            && let Err(err) = fs::copy(&from, &to)
-        {
-            eprintln!(
-                "Grab-it: could not copy {} to {}: {err}",
-                from.display(),
-                to.display()
-            );
+        let Err(err) = copy_if_present(&from, &to) else {
+            continue;
+        };
+        eprintln!(
+            "Grab-it: could not copy {} to {}: {err}",
+            from.display(),
+            to.display()
+        );
+        if from != shot.thumb_path {
+            for (_, copied) in sidecar_moves(shot, target) {
+                let _ = remove_if_present(&copied);
+            }
+            remove_assets(&target.path);
+            fs::remove_file(&target.path)?;
+            return Err(err.into());
         }
     }
     if shot.kind == ShotKind::Video {
@@ -2947,6 +2966,13 @@ pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
             .ok()
             .or(shot.bytes),
     })
+}
+
+fn copy_if_present(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_file() {
+        fs::copy(from, to)?;
+    }
+    Ok(())
 }
 
 fn copy_assets(from: &Path, to: &Path) -> LibraryResult<()> {
@@ -4904,6 +4930,49 @@ mod tests {
         library.delete(41).unwrap();
         let next = library.add_capture(&shoot(dir.path(), 2, (8, 8))).unwrap();
         assert_eq!(next.id, 42);
+    }
+
+    #[test]
+    fn a_capture_with_the_longest_name_keeps_its_edits_when_marked_and_duplicated() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let longest = (1..=127)
+            .rev()
+            .find_map(|letters| library.rename(shot.id, &"\u{436}".repeat(letters)).ok())
+            .unwrap();
+        let edits = serde_json::json!({ "version": 1, "shapes": [] });
+        crate::editor::write_annotations(&longest.path, &edits).unwrap();
+        remove_if_present(&longest.thumb_path).unwrap();
+        ensure_thumbnail(&longest.path, &longest.thumb_path).unwrap();
+
+        let state = LibraryState::new(library);
+        for _ in 0..2 {
+            let copy = state.duplicate(shot.id).unwrap();
+            assert!(copy.file_name.contains(" copy"));
+            assert_eq!(
+                crate::editor::read_annotations(&copy.path)
+                    .unwrap()
+                    .as_ref(),
+                Some(&edits)
+            );
+        }
+    }
+
+    #[test]
+    fn a_duplicate_that_would_lose_its_edits_is_not_made() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        crate::editor::write_annotations(
+            &shot.path,
+            &serde_json::json!({ "version": 1, "shapes": [] }),
+        )
+        .unwrap();
+        let target = library.copy_target(&shot).unwrap();
+        fs::create_dir(capture::annotations_path(&target.path)).unwrap();
+        assert!(copy_files(&shot, &target).is_err());
+        assert!(!target.path.exists() && !target.thumb_path.exists());
     }
 
     #[test]

@@ -260,7 +260,7 @@ pub fn read_transcript(video: &Path) -> Result<Option<Transcript>, String> {
 
 pub fn write_transcript(video: &Path, transcript: &Transcript) -> Result<(), String> {
     let path = transcript_path(video);
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     let mut json = serde_json::to_string_pretty(transcript).map_err(|err| err.to_string())?;
     json.push('\n');
     fs::write(&tmp, json)

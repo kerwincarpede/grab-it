@@ -245,7 +245,7 @@ pub fn read_annotations(png: &Path) -> Result<Option<Value>, String> {
 pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> {
     validate_annotations(annotations)?;
     let path = annotations_path(png);
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     let mut json = serde_json::to_string_pretty(annotations).map_err(|err| err.to_string())?;
     json.push('\n');
     fs::write(&tmp, json)
@@ -1018,7 +1018,7 @@ mod tests {
         });
         write_annotations(&png, &doc).unwrap();
         assert!(dir.path().join("shot.annotations.json").is_file());
-        assert!(!dir.path().join("shot.annotations.json.tmp").exists());
+        assert!(!dir.path().join("shot.annotations.tmp").exists());
         assert_eq!(read_annotations(&png), Ok(Some(doc)));
         assert_eq!(fs::read(&png).unwrap(), b"png");
     }
