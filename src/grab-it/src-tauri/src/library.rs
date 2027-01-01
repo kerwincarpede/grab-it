@@ -1104,13 +1104,26 @@ impl Library {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn next_for_ai(&self) -> LibraryResult<Option<AiJob>> {
+        self.next_for_ai_besides(&[])
+    }
+
+    pub fn next_for_ai_besides(&self, set_aside: &[i64]) -> LibraryResult<Option<AiJob>> {
+        let set_aside = set_aside
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
         Ok(self
             .conn
             .query_row(
-                "SELECT id, path, CASE WHEN ocr_state = 1 THEN ocr_text END, app, window_title
-                 FROM shots WHERE missing = 0 AND ai_state = 0 AND ocr_state <> 0 AND kind = 'image'
-                 ORDER BY captured_at DESC, id DESC LIMIT 1",
+                &format!(
+                    "SELECT id, path, CASE WHEN ocr_state = 1 THEN ocr_text END, app, window_title
+                     FROM shots WHERE missing = 0 AND ai_state = 0 AND ocr_state <> 0
+                       AND kind = 'image' AND id NOT IN ({set_aside})
+                     ORDER BY captured_at DESC, id DESC LIMIT 1"
+                ),
                 [],
                 |row| {
                     Ok(AiJob {
@@ -2247,7 +2260,7 @@ fn edit_state(kind: ShotKind, path: &Path, thumb: &Path) -> (Option<i64>, bool) 
     (Some(edited_at), stale)
 }
 
-fn modified_at(path: &Path) -> Option<i64> {
+pub(crate) fn modified_at(path: &Path) -> Option<i64> {
     fs::metadata(path)
         .ok()
         .filter(|meta| meta.is_file())

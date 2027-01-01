@@ -12,6 +12,7 @@ mod codes;
 mod commands;
 mod compositor;
 mod control;
+mod drawing;
 mod editor;
 mod editor_size;
 mod export_frames;
@@ -370,6 +371,7 @@ fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
         .manage(overlay::LastRegionState::default())
         .manage(quick::QuickState::default())
         .manage(pin::PinState::default())
+        .manage(drawing::DrawingState::default())
         .manage(record::RecordState::default())
         .manage(scroll::ScrollState::default())
         .manage(scroll_bar::ScrollBarStore::default())
@@ -426,6 +428,7 @@ byte_commands![
     steps::guide_image,
     steps::guide_asset_image,
     webcam::webcam_segment,
+    drawing::drawing_done,
 ];
 
 fn specta_builder() -> tauri_specta::Builder<Rt> {
@@ -582,6 +585,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             search::library_search,
             search::library_filter_options,
             ocr::ocr_status,
+            drawing::drawing_failed,
             ai::ai_status,
             ai::ai_redescribe,
             ai::ai_clear,

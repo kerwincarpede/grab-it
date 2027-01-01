@@ -16,9 +16,10 @@ export type Route =
   | "scrollbar"
   | "timerbar"
   | "guide"
+  | "drawing"
   | "home";
 
-const ROUTES: readonly Route[] = ["app", "hub", "settings", "overlay", "editor", "recording", "library", "quick", "pin", "welcome", "webcam", "recordbar", "recordframe", "stepsbar", "scrollbar", "timerbar", "guide"];
+const ROUTES: readonly Route[] = ["app", "hub", "settings", "overlay", "editor", "recording", "library", "quick", "pin", "welcome", "webcam", "recordbar", "recordframe", "stepsbar", "scrollbar", "timerbar", "guide", "drawing"];
 
 export function routeHasFlag(hash: string, flag: string): boolean {
   const query = hash.split("?")[1] ?? "";

@@ -16,7 +16,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::ai::{AiError, truncate};
+use crate::ai::{AiError, blames_the_capture, truncate};
 
 pub const CLAUDE: &str = "claude";
 pub const CLAUDE_NAME: &str = "Claude Code";
@@ -348,6 +348,15 @@ pub fn claude_input(text: &str, png_base64: &str) -> String {
     format!("{message}\n")
 }
 
+fn failed(name: &str, why: &str) -> AiError {
+    let message = format!("{name} failed: {why}");
+    if blames_the_capture(why) {
+        AiError::Refused(message)
+    } else {
+        AiError::Endpoint(message)
+    }
+}
+
 fn claude_answer(output: &Output) -> Result<String, AiError> {
     let result = output
         .stdout
@@ -379,10 +388,7 @@ fn claude_answer(output: &Output) -> Result<String, AiError> {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| format!("it exited with {}", output.status));
-        return Err(AiError::Endpoint(format!(
-            "{CLAUDE_NAME} failed: {}",
-            truncate(&why, 300)
-        )));
+        return Err(failed(CLAUDE_NAME, &truncate(&why, 300)));
     }
     text.map(str::to_owned).ok_or_else(|| {
         AiError::Response(format!(
@@ -493,7 +499,7 @@ fn codex_answer(output: &Output, reply: &Path) -> Result<String, AiError> {
         } else {
             format!("it exited with {}", output.status)
         };
-        return Err(AiError::Endpoint(format!("{CODEX_NAME} failed: {why}")));
+        return Err(failed(CODEX_NAME, &why));
     }
     let text = fs::read_to_string(reply).unwrap_or_default();
     let text = text.trim();
@@ -848,6 +854,45 @@ pub(crate) mod tests {
             ),
             Err(AiError::Response(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_left_running_does_not_hold_up_the_answer() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("claude");
+        executable(&program, "echo early; sleep 20 & printf late");
+        let started = Instant::now();
+        let output = run(&program, &[], None, dir.path(), Duration::from_secs(10)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(9),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(output.stdout, "early\nlate");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_answer_is_read_to_its_end() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("claude");
+        executable(&program, "head -c 1000000 /dev/zero | tr '\\0' x");
+        let output = run(&program, &[], None, dir.path(), Duration::from_secs(30)).unwrap();
+        assert_eq!(output.stdout.len(), 1_000_000);
+    }
+
+    #[test]
+    fn a_refusal_of_one_capture_is_told_from_a_failing_cli() {
+        for why in [
+            "API Error: 400 image exceeds 5 MB maximum",
+            "This request appears to violate our Usage Policy",
+        ] {
+            assert!(matches!(failed(CLAUDE_NAME, why), AiError::Refused(_)));
+        }
+        for why in ["Not logged in", "You have exceeded your usage limit"] {
+            assert!(matches!(failed(CODEX_NAME, why), AiError::Endpoint(_)));
+        }
     }
 
     #[cfg(unix)]

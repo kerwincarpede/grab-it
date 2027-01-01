@@ -2583,6 +2583,14 @@ describe("LibraryWindow AI descriptions", () => {
     expect(screen.queryByText(/Could not describe/)).not.toBeInTheDocument();
   });
 
+  it("says which capture was left out once the rest are described", async () => {
+    const backend = mockBackend([shot(1)]);
+    backend.aiStatus = aiStatus({ state: "idle", total: 1, error: "shot.png: Nothing was sent, because the capture could not be drawn with its edits: it took too long" });
+    render(<LibraryWindow />);
+    expect(await screen.findByText(/^Could not describe shot\.png: Nothing was sent/)).toBeInTheDocument();
+    expect(screen.queryByText(/Is the AI endpoint running/)).not.toBeInTheDocument();
+  });
+
   it.each([
     ["Claude Code", "claudeCode", "Claude Code failed: Not logged in · Please run /login", "claude"],
     ["Codex", "codex", "Codex failed: Not logged in. Run `codex login`.", "codex"],
