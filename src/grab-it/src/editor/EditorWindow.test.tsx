@@ -1355,6 +1355,15 @@ describe("EditorWindow", () => {
     expect(saved[0].shapes[4]).toMatchObject({ type: "blur", pixelSize: 38 });
   });
 
+  it("draws a blur at the lowest strength once that is picked", async () => {
+    const saved = mockEditor({ version: 1, shapes: [], crop: null });
+    await ready();
+    fireEvent.click(toolButton("Blur"));
+    fireEvent.keyDown(window, { key: "[" });
+    drag([10, 10], [90, 60]);
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ type: "blur", pixelSize: 8 }));
+  });
+
   it("offers a blur's strength and Solid, and no colours", async () => {
     const saved = mockEditor();
     await ready();

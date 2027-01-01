@@ -823,7 +823,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     fontSize: drawnSize("text"),
     stepRadius: drawnSize("step"),
     stampSize: drawnSize("stamp"),
-    blurStrength: Math.round(Math.max(widthFor(widths, "blur"), DEFAULT_PIXEL_SIZE) * captureScale),
+    blurStrength: Math.round(drawnSize("blur")),
   });
 
   const imageSize = useMemo(() => (image ? { width: image.width, height: image.height } : null), [image]);
