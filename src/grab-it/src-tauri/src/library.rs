@@ -3088,9 +3088,21 @@ impl LibraryState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    #[cfg(test)]
     pub fn rescan(&self, save_folder: &Path, ffmpeg: Option<&Path>) -> LibraryResult<RescanReport> {
+        self.rescan_around(save_folder, ffmpeg, &|_| false)
+    }
+
+    pub fn rescan_around(
+        &self,
+        save_folder: &Path,
+        ffmpeg: Option<&Path>,
+        in_progress: &dyn Fn(&Path) -> bool,
+    ) -> LibraryResult<RescanReport> {
         let known = self.lock().known()?;
-        let scan = scan_files(&known, save_folder, ffmpeg)?;
+        let mut scan = scan_files(&known, save_folder, ffmpeg)?;
+        scan.new.retain(|shot| !in_progress(&shot.path));
+        scan.moved.retain(|(_, shot)| !in_progress(&shot.path));
         self.lock().apply(&scan)
     }
 
@@ -3306,7 +3318,9 @@ pub fn rescan_now(app: &AppHandle, save_folder: &Path) {
         return;
     };
     let ffmpeg = crate::ffmpeg::ready(app).map(|ready| ready.path);
-    let report = state.rescan(save_folder, ffmpeg.as_deref());
+    let report = state.rescan_around(save_folder, ffmpeg.as_deref(), &|path| {
+        crate::record::is_unsaved(app, path)
+    });
     crate::ocr::wake(app);
     crate::ai::wake(app);
     match report {

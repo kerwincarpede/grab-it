@@ -327,6 +327,12 @@ pub fn session(app: &AppHandle) -> Option<Arc<Session>> {
         .and_then(|state| state.lock().clone())
 }
 
+pub(crate) fn is_unsaved(app: &AppHandle, path: &Path) -> bool {
+    app.try_state::<RecordState>()
+        .and_then(|state| state.unsaved())
+        .is_some_and(|session| crate::library::same_file(session.path(), path))
+}
+
 pub(crate) fn playback_ticket(app: &AppHandle) -> Option<u64> {
     match app.try_state::<RecordState>() {
         Some(state) => {
@@ -1967,6 +1973,35 @@ mod tests {
         });
         assert!(!unfinished(app));
         assert!(refused(app));
+    }
+
+    #[test]
+    fn a_rescan_leaves_a_recording_out_until_it_is_saved_or_discarded() {
+        use crate::library::{Library, LibraryState, rescan_now};
+        let dir = tempfile::tempdir().unwrap();
+        let recordings = dir.path().join(RECORDINGS_DIR);
+        fs::create_dir(&recordings).unwrap();
+        let path = recordings.join("2026-03-07 09-05-01.mp4");
+        fs::write(&path, b"unfinished").unwrap();
+        fs::write(recordings.join("older.mp4"), b"finished").unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(RecordState::default());
+        app.manage(LibraryState::new(Library::open_in_memory().unwrap()));
+        let session = Arc::new(Session {
+            path,
+            ..test_session(None)
+        });
+        let state = app.state::<RecordState>();
+        state.start(Arc::clone(&session)).unwrap();
+        let listed = || {
+            rescan_now(app.handle(), dir.path());
+            app.state::<LibraryState>().lock().count().unwrap()
+        };
+        assert_eq!(listed(), 1);
+        *state.lock() = None;
+        assert_eq!(listed(), 1, "it may still be discarded");
+        session.end(Err("saved".into()));
+        assert_eq!(listed(), 2);
     }
 
     #[test]
