@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 use image::RgbaImage;
 
@@ -146,7 +149,7 @@ pub fn open_lasting(
         source,
         reopen: move || match crate::screen::monitors() {
             Ok(monitors) => match same_monitor(&monitors, &wanted) {
-                Some(monitor) => open(&monitor, rect, fps, show_cursor).map_or_else(
+                Some(monitor) => reopen(&monitor, rect, fps, show_cursor).map_or_else(
                     |err| {
                         eprintln!("Grab-it: could not reopen the screen: {err}");
                         Reopened::NotYet
@@ -159,6 +162,42 @@ pub fn open_lasting(
         },
         interruption: None,
     }))
+}
+
+#[cfg(target_os = "windows")]
+fn reopen(
+    monitor: &MonitorInfo,
+    rect: Rect,
+    _fps: u32,
+    show_cursor: bool,
+) -> Result<Box<dyn FrameSource>, String> {
+    Ok(Box::new(win::Duplication::open_when_ready(
+        monitor,
+        rect,
+        show_cursor,
+    )?))
+}
+
+#[cfg(not(target_os = "windows"))]
+use open as reopen;
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn keep_open<S>(
+    stopping: &AtomicBool,
+    every: Duration,
+    mut open: impl FnMut() -> Option<S>,
+    mut run: impl FnMut(S),
+) {
+    const STOP_POLL: Duration = Duration::from_millis(20);
+    while !stopping.load(Ordering::SeqCst) {
+        if let Some(opened) = open() {
+            run(opened);
+        }
+        let again = Instant::now() + every;
+        while !stopping.load(Ordering::SeqCst) && Instant::now() < again {
+            std::thread::sleep(STOP_POLL.min(every));
+        }
+    }
 }
 
 pub fn open(
@@ -687,7 +726,7 @@ mod win {
 
     use windows::{
         Win32::{
-            Foundation::{HMODULE, POINT},
+            Foundation::{HMODULE, POINT, RECT},
             Graphics::{
                 Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
                 Direct3D11::{
@@ -713,7 +752,10 @@ mod win {
         core::Interface,
     };
 
-    use super::{FrameSource, Grabbed, NativeGrab, RegionSource, Rotation, crop_rotated};
+    use super::{
+        FrameSource, Grabbed, NativeGrab, REOPEN_EVERY, RegionSource, Rotation, crop_rotated,
+        keep_open,
+    };
     use crate::{
         capture::Rect,
         pixel_format::{ColorOrder, NativeFrame},
@@ -726,10 +768,14 @@ mod win {
 
     type Latest = Arc<Mutex<Option<(u64, Arc<NativeFrame>)>>>;
 
-    unsafe fn open_duplication(
-        h_monitor: HMONITOR,
-        monitor_id: u32,
-    ) -> Result<(ID3D11Device, ID3D11DeviceContext, IDXGIOutputDuplication), String> {
+    struct Opened {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        duplication: IDXGIOutputDuplication,
+        place: RECT,
+    }
+
+    unsafe fn open_duplication(h_monitor: HMONITOR, monitor_id: u32) -> Result<Opened, String> {
         unsafe {
             let factory: IDXGIFactory1 =
                 CreateDXGIFactory1().map_err(|err| format!("CreateDXGIFactory1: {err}"))?;
@@ -793,7 +839,12 @@ mod win {
                     let duplication = output1
                         .DuplicateOutput(&dxgi_device)
                         .map_err(|err| format!("DuplicateOutput: {err}"))?;
-                    return Ok((d3d_device, d3d_context, duplication));
+                    return Ok(Opened {
+                        device: d3d_device,
+                        context: d3d_context,
+                        duplication,
+                        place: desc.DesktopCoordinates,
+                    });
                 }
             }
         }
@@ -860,6 +911,74 @@ mod win {
         }
     }
 
+    fn duplicate(
+        opened: &Opened,
+        rect: Rect,
+        stopping: &AtomicBool,
+        slot: &Latest,
+        generation: &mut u64,
+    ) {
+        let Opened {
+            device,
+            context,
+            duplication,
+            ..
+        } = opened;
+        let rotation = match unsafe { duplication.GetDesc() }.Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => Rotation::Quarter,
+            DXGI_MODE_ROTATION_ROTATE180 => Rotation::Half,
+            DXGI_MODE_ROTATION_ROTATE270 => Rotation::ThreeQuarters,
+            _ => Rotation::None,
+        };
+
+        let mut staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)> = None;
+        while !stopping.load(Ordering::SeqCst) {
+            let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            let acquired = unsafe {
+                duplication.AcquireNextFrame(ACQUIRE_TIMEOUT_MS, &mut frame_info, &mut resource)
+            };
+            match acquired {
+                Ok(()) => {
+                    let copy_result = if frame_info.LastPresentTime != 0 {
+                        resource
+                            .ok_or_else(|| "AcquireNextFrame gave no resource".to_owned())
+                            .and_then(|res| {
+                                res.cast::<ID3D11Texture2D>().map_err(|err| err.to_string())
+                            })
+                            .and_then(|tex| unsafe {
+                                copy_rect_bgra(device, context, &tex, &mut staging, rect, rotation)
+                            })
+                    } else {
+                        Ok(None)
+                    };
+                    let released = unsafe { duplication.ReleaseFrame() };
+                    match copy_result {
+                        Ok(Some(frame)) => {
+                            *generation += 1;
+                            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some((*generation, Arc::new(frame)));
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!("Grab-it: desktop duplication: {err}");
+                            break;
+                        }
+                    }
+                    if let Err(err) = released {
+                        eprintln!("Grab-it: desktop duplication release: {err}");
+                        break;
+                    }
+                }
+                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                Err(err) => {
+                    eprintln!("Grab-it: desktop duplication lost: {err}");
+                    break;
+                }
+            }
+        }
+    }
+
     pub struct Duplication {
         latest: Latest,
         alive: Arc<AtomicBool>,
@@ -872,17 +991,37 @@ mod win {
 
     impl Duplication {
         pub fn open(info: &MonitorInfo, rect: Rect, show_cursor: bool) -> Result<Self, String> {
+            let (mut source, opened) = Self::start(info, rect, show_cursor)?;
+            let Ok(result) = opened.recv_timeout(OPEN_TIMEOUT) else {
+                source.stop.store(true, Ordering::SeqCst);
+                source.worker = None;
+                return Err("desktop duplication did not open".to_owned());
+            };
+            result.map(|()| source)
+        }
+
+        pub fn open_when_ready(
+            info: &MonitorInfo,
+            rect: Rect,
+            show_cursor: bool,
+        ) -> Result<Self, String> {
+            Self::start(info, rect, show_cursor).map(|(source, _)| source)
+        }
+
+        fn start(
+            info: &MonitorInfo,
+            rect: Rect,
+            show_cursor: bool,
+        ) -> Result<(Self, mpsc::Receiver<Result<(), String>>), String> {
             let fallback = RegionSource::open(info, rect, show_cursor)?;
             let monitor_id = fallback.monitor.id().map_err(|err| err.to_string())?;
             let center = POINT {
                 x: info.x + (info.width as i32) / 2,
                 y: info.y + (info.height as i32) / 2,
             };
-            let h_monitor_raw =
-                unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) }.0 as usize;
 
             let latest: Latest = Arc::new(Mutex::new(None));
-            let alive = Arc::new(AtomicBool::new(true));
+            let alive = Arc::new(AtomicBool::new(false));
             let stop = Arc::new(AtomicBool::new(false));
             let (ready, opened) = mpsc::channel::<Result<(), String>>();
 
@@ -892,97 +1031,35 @@ mod win {
             let worker = thread::Builder::new()
                 .name("grab-it-duplication".into())
                 .spawn(move || {
-                    let h_monitor = HMONITOR(h_monitor_raw as *mut std::ffi::c_void);
-                    let opened_dupl = unsafe { open_duplication(h_monitor, monitor_id) };
-                    let (d3d_device, d3d_context, duplication) = match opened_dupl {
-                        Ok(dupl) => dupl,
-                        Err(err) => {
+                    let mut place = None;
+                    let mut generation = 0;
+                    keep_open(
+                        &stopping,
+                        REOPEN_EVERY,
+                        || {
+                            let h_monitor =
+                                unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
+                            match unsafe { open_duplication(h_monitor, monitor_id) } {
+                                Ok(opened) => (*place.get_or_insert(opened.place) == opened.place)
+                                    .then_some(opened),
+                                Err(err) => {
+                                    let _ = ready.send(Err(err));
+                                    None
+                                }
+                            }
+                        },
+                        |opened| {
+                            living.store(true, Ordering::SeqCst);
+                            let _ = ready.send(Ok(()));
+                            duplicate(&opened, rect, &stopping, &slot, &mut generation);
                             living.store(false, Ordering::SeqCst);
-                            let _ = ready.send(Err(err));
-                            return;
-                        }
-                    };
-                    let _ = ready.send(Ok(()));
-                    let rotation = match unsafe { duplication.GetDesc() }.Rotation {
-                        DXGI_MODE_ROTATION_ROTATE90 => Rotation::Quarter,
-                        DXGI_MODE_ROTATION_ROTATE180 => Rotation::Half,
-                        DXGI_MODE_ROTATION_ROTATE270 => Rotation::ThreeQuarters,
-                        _ => Rotation::None,
-                    };
-
-                    let mut staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)> = None;
-                    let mut generation: u64 = 0;
-                    while !stopping.load(Ordering::SeqCst) {
-                        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
-                        let mut resource: Option<IDXGIResource> = None;
-                        let acquired = unsafe {
-                            duplication.AcquireNextFrame(
-                                ACQUIRE_TIMEOUT_MS,
-                                &mut frame_info,
-                                &mut resource,
-                            )
-                        };
-                        match acquired {
-                            Ok(()) => {
-                                let copy_result = if frame_info.LastPresentTime != 0 {
-                                    resource
-                                        .ok_or_else(|| {
-                                            "AcquireNextFrame gave no resource".to_owned()
-                                        })
-                                        .and_then(|res| {
-                                            res.cast::<ID3D11Texture2D>()
-                                                .map_err(|err| err.to_string())
-                                        })
-                                        .and_then(|tex| unsafe {
-                                            copy_rect_bgra(
-                                                &d3d_device,
-                                                &d3d_context,
-                                                &tex,
-                                                &mut staging,
-                                                rect,
-                                                rotation,
-                                            )
-                                        })
-                                } else {
-                                    Ok(None)
-                                };
-                                let released = unsafe { duplication.ReleaseFrame() };
-                                match copy_result {
-                                    Ok(Some(frame)) => {
-                                        generation += 1;
-                                        *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                                            Some((generation, Arc::new(frame)));
-                                    }
-                                    Ok(None) => {}
-                                    Err(err) => {
-                                        eprintln!("Grab-it: desktop duplication: {err}");
-                                        break;
-                                    }
-                                }
-                                if let Err(err) = released {
-                                    eprintln!("Grab-it: desktop duplication release: {err}");
-                                    break;
-                                }
-                            }
-                            Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
-                            Err(err) => {
-                                eprintln!("Grab-it: desktop duplication lost: {err}");
-                                break;
-                            }
-                        }
-                    }
-                    living.store(false, Ordering::SeqCst);
-                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                            *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                        },
+                    );
                 })
                 .map_err(|err| err.to_string())?;
 
-            let Ok(result) = opened.recv_timeout(OPEN_TIMEOUT) else {
-                stop.store(true, Ordering::SeqCst);
-                return Err("desktop duplication did not open".to_owned());
-            };
-            result?;
-
-            Ok(Self {
+            let source = Self {
                 latest,
                 alive,
                 stop,
@@ -990,7 +1067,8 @@ mod win {
                 fallback,
                 last_pointer: None,
                 last_cursor_id: 0,
-            })
+            };
+            Ok((source, opened))
         }
     }
 
@@ -1519,6 +1597,29 @@ mod tests {
         let mut unplugged = blind(|| Reopened::MonitorGone);
         let ended = (0..60).find(|secs| !unplugged.interrupted_at(at(*secs)));
         assert_eq!(ended, Some(12));
+    }
+
+    #[test]
+    fn a_lost_duplication_is_opened_again_until_the_recording_stops() {
+        let stopping = AtomicBool::new(false);
+        let mut tries = 0;
+        let mut ran = Vec::new();
+        keep_open(
+            &stopping,
+            Duration::ZERO,
+            || {
+                tries += 1;
+                let locked = (2..5).contains(&tries);
+                (!locked).then_some(tries)
+            },
+            |opened| {
+                ran.push(opened);
+                stopping.store(ran.len() == 3, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(ran, [1, 5, 6]);
+
+        keep_open(&stopping, REOPEN_EVERY, || Some(()), |()| panic!("stopped"));
     }
 
     #[test]
