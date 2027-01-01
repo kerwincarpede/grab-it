@@ -50,6 +50,15 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`). Nothing says when the other app is done, and it may save more than once, so a capture is compared for 24 hours after it was last opened that way. Later changes wait for a rescan.
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
+### Moved and renamed files
+
+- A disk that ignores capitals or the form of an accent finds a file under more than one spelling. `settle_spelling` compares each row's path with the folder listing and gives the row the spelling on disk. When two rows turn out to be one file, `take_over` merges their marks into the row with the right spelling and the other row goes. Without that, deleting the second row would delete the only file. A symlinked file is never treated as another spelling.
+- `find_origins` matches files that are new to the Library with rows that lost their file, so that moving the save folder or renaming a file elsewhere keeps its star, tags, notes, text and description. Kind and size in bytes must be equal, and then:
+  - two captures that both have a `meta.json` are the same only if their capture times are equal to the millisecond;
+  - otherwise the modified times must be equal, or within two seconds when the file name is the same too, because some drives store coarse times. A time in whole seconds is not enough without the name.
+- **A file that could belong to more than one row, and a row that could belong to more than one file, gets nothing.** Marks on the wrong file are worse than marks left on a hidden row. An equal name settles a tie, and a row lost in this scan goes before one hidden earlier.
+- The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too.
+
 ### Missing files
 
 - A row whose file cannot be found is hidden with `missing = 1`, not deleted, so that its star, tags and notes are there when the file is back. **Every query that lists, counts, queues or changes shots must leave out `missing` rows.** To the rest of the app they do not exist.
@@ -57,7 +66,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A row whose file is gone, or was moved to the Trash, loses its text and AI description, so that nothing read from a deleted picture stays in the database. A rescan then deletes the row unless it has a star, tag or note.
 - Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
 - Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
-- A new capture, a rename or a duplicate that takes a hidden row's path deletes that row, so that it never inherits another capture's marks.
+- A new capture, a rename or a duplicate that takes a hidden row's path, in any spelling that reaches the same file, deletes that row, so that it never inherits another capture's marks. For the same reason a hidden row does not come back while a visible row holds its file.
 
 ### Changing files
 

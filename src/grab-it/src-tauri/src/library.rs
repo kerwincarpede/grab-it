@@ -13,6 +13,7 @@ use chrono::DateTime;
 use rusqlite::{Connection, OptionalExtension, Row, functions::FunctionFlags, params};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::{
@@ -551,6 +552,20 @@ impl Library {
     pub fn apply(&mut self, scan: &ScanResult) -> LibraryResult<RescanReport> {
         let mut report = RescanReport::default();
         let tx = self.conn.transaction()?;
+        for respelt in &scan.respelt {
+            report.refreshed += usize::from(apply_respelt(&tx, respelt)?);
+        }
+        for (from, to) in &scan.twins {
+            report.refreshed += usize::from(apply_twin(&tx, *from, *to)?);
+        }
+        let mut moved = HashSet::new();
+        for (from, shot) in &scan.moved {
+            if let Some(id) = insert_found(&tx, shot)? {
+                take_over(&tx, *from, id)?;
+                moved.insert(*from);
+                report.added += 1;
+            }
+        }
         for (ids, gone) in [(&scan.gone, true), (&scan.unreachable, false)] {
             for id in ids {
                 let row: Option<(String, bool)> = tx
@@ -566,7 +581,9 @@ impl Library {
                 if Path::new(&path).is_file() {
                     continue;
                 }
-                if gone {
+                if gone && !missing && moved.contains(id) {
+                    tx.execute("DELETE FROM shots WHERE id = ?1", [id])?;
+                } else if gone {
                     set_aside(&tx, *id)?;
                     forget_unmarked(&tx, *id)?;
                 } else {
@@ -577,17 +594,7 @@ impl Library {
         }
         report.added += bring_back(&tx, &scan.back)?;
         for shot in &scan.new {
-            let known: Option<i64> = tx
-                .query_row(
-                    "SELECT id FROM shots WHERE path = ?1",
-                    [path_text(&shot.path)],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if known.is_none() && shot.path.is_file() {
-                insert_prepared(&tx, shot)?;
-                report.added += 1;
-            }
+            report.added += usize::from(insert_found(&tx, shot)?.is_some());
         }
         for shot in &scan.refreshed {
             let known: Option<i64> = tx
@@ -1274,10 +1281,14 @@ pub struct KnownShot {
     pub bytes: Option<i64>,
     pub missing: bool,
     pub modified_at: Option<i64>,
+    pub captured_at: i64,
+    pub has_mode: bool,
+    pub width: u32,
+    pub height: u32,
 }
 
 const KNOWN_COLUMNS: &str = "id, path, thumb_path, kind, duration_ms IS NOT NULL, bytes, missing, \
-     modified_at";
+     modified_at, captured_at, mode IS NOT NULL, width, height";
 
 fn known_from_row(row: &Row<'_>) -> rusqlite::Result<KnownShot> {
     Ok(KnownShot {
@@ -1289,6 +1300,10 @@ fn known_from_row(row: &Row<'_>) -> rusqlite::Result<KnownShot> {
         bytes: row.get(5)?,
         missing: row.get(6)?,
         modified_at: row.get(7)?,
+        captured_at: row.get(8)?,
+        has_mode: row.get(9)?,
+        width: row.get(10)?,
+        height: row.get(11)?,
     })
 }
 
@@ -1318,8 +1333,18 @@ pub struct PreparedShot {
     pub bytes: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Respelt {
+    pub id: i64,
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanResult {
+    pub respelt: Vec<Respelt>,
+    pub twins: Vec<(i64, i64)>,
+    pub moved: Vec<(i64, PreparedShot)>,
     pub gone: Vec<i64>,
     pub unreachable: Vec<i64>,
     pub back: Vec<i64>,
@@ -1453,11 +1478,28 @@ pub fn scan_files(
     ffmpeg: Option<&Path>,
 ) -> LibraryResult<ScanResult> {
     let mut scan = ScanResult::default();
-    for shot in known {
-        if shot.missing && shot.path.is_file() {
+    let pictures = media_in(&save_folder.join(ORIGINALS_DIR), |path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    })?;
+    let recordings = media_in(&save_folder.join(RECORDINGS_DIR), |path| {
+        ShotKind::of_recording(path).is_some()
+            && !is_unfinished(path)
+            && path.metadata().is_ok_and(|metadata| metadata.len() > 0)
+    })?;
+    let on_disk: Vec<(PathBuf, bool)> = pictures
+        .iter()
+        .map(|path| (canonical(path), false))
+        .chain(recordings.iter().map(|path| (canonical(path), true)))
+        .collect();
+    let known = settle_spelling(known, &on_disk, &mut scan);
+    let mut lost = Vec::new();
+    for shot in &known {
+        let present = shot.path.is_file();
+        if shot.missing && present {
             scan.back.push(shot.id);
         }
-        if shot.path.is_file() && shot.kind.is_recording() {
+        if present && shot.kind.is_recording() {
             let wants_duration = !shot.has_duration && ffmpeg.is_some();
             if wants_duration || shot.bytes.is_none() {
                 match prepare_recording(&shot.path, None, ffmpeg) {
@@ -1468,12 +1510,12 @@ pub fn scan_files(
                     Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
                 }
             }
-        } else if shot.path.is_file() && shot.bytes.is_none() {
+        } else if present && shot.bytes.is_none() {
             match prepare_capture(&shot.path) {
                 Ok(prepared) => scan.refreshed.push(prepared),
                 Err(err) => eprintln!("Grab-it: skipped {}: {err}", shot.path.display()),
             }
-        } else if shot.path.is_file() {
+        } else if present {
             match changed_file(shot) {
                 Ok(Some(changed)) => scan.changed.push(changed),
                 Ok(None) => {
@@ -1491,41 +1533,245 @@ pub fn scan_files(
                     shot.path.display()
                 );
             }
-        } else if is_gone(&shot.path) {
-            scan.gone.push(shot.id);
-        } else if !shot.missing {
-            scan.unreachable.push(shot.id);
+        } else {
+            lost.push(shot);
+            if is_gone(&shot.path) {
+                scan.gone.push(shot.id);
+            } else if !shot.missing {
+                scan.unreachable.push(shot.id);
+            }
         }
     }
     let paths: HashSet<&Path> = known.iter().map(|shot| shot.path.as_path()).collect();
-    for png in media_in(&save_folder.join(ORIGINALS_DIR), |path| {
-        path.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-    })? {
-        let path = canonical(&png);
+    let mut found = Vec::new();
+    for (path, is_recording) in &on_disk {
         if paths.contains(path.as_path()) {
             continue;
         }
-        match prepare_capture(&path) {
-            Ok(shot) => scan.new.push(shot),
+        let prepared = if *is_recording {
+            prepare_recording(path, None, ffmpeg)
+        } else {
+            prepare_capture(path)
+        };
+        match prepared {
+            Ok(shot) => found.push(shot),
             Err(err) => eprintln!("Grab-it: skipped {}: {err}", path.display()),
         }
     }
-    for video in media_in(&save_folder.join(RECORDINGS_DIR), |path| {
-        ShotKind::of_recording(path).is_some()
-            && !is_unfinished(path)
-            && path.metadata().is_ok_and(|metadata| metadata.len() > 0)
-    })? {
-        let path = canonical(&video);
-        if paths.contains(path.as_path()) {
-            continue;
-        }
-        match prepare_recording(&path, None, ffmpeg) {
-            Ok(shot) => scan.new.push(shot),
-            Err(err) => eprintln!("Grab-it: skipped {}: {err}", path.display()),
+    let origins = find_origins(&found, &lost);
+    for (shot, origin) in found.into_iter().zip(origins) {
+        match origin {
+            Origin::Row(id) => scan.moved.push((id, shot)),
+            Origin::New | Origin::Unclear => scan.new.push(shot),
         }
     }
     Ok(scan)
+}
+
+fn folded_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .nfc()
+        .flat_map(char::to_lowercase)
+        .nfc()
+        .collect()
+}
+
+fn respelt_path(
+    path: &Path,
+    on_disk: &[(PathBuf, bool)],
+    folded: &mut Option<HashMap<String, usize>>,
+) -> Option<PathBuf> {
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let real = canonical(path);
+    if real != path {
+        return Some(real);
+    }
+    let folded = folded.get_or_insert_with(|| {
+        on_disk
+            .iter()
+            .enumerate()
+            .map(|(index, (path, _))| (folded_path(path), index))
+            .collect()
+    });
+    let (listed, _) = &on_disk[*folded.get(&folded_path(path))?];
+    same_file(path, listed).then(|| listed.clone())
+}
+
+fn settle_spelling(
+    known: &[KnownShot],
+    on_disk: &[(PathBuf, bool)],
+    scan: &mut ScanResult,
+) -> Vec<KnownShot> {
+    let listed: HashSet<&Path> = on_disk.iter().map(|(path, _)| path.as_path()).collect();
+    let mut folded = None;
+    let mut wrong: Vec<(&KnownShot, PathBuf)> = known
+        .iter()
+        .filter(|shot| !listed.contains(shot.path.as_path()))
+        .filter_map(|shot| Some((shot, respelt_path(&shot.path, on_disk, &mut folded)?)))
+        .collect();
+    if wrong.is_empty() {
+        return known.to_vec();
+    }
+    wrong.sort_by_key(|(shot, _)| shot.missing);
+    let mut holders: HashMap<PathBuf, &KnownShot> =
+        known.iter().map(|shot| (shot.path.clone(), shot)).collect();
+    let mut dropped = HashSet::new();
+    let mut moved = HashMap::new();
+    for (shot, real) in wrong {
+        match holders.get(&real) {
+            Some(holder) if !holder.missing => {
+                if !shot.missing {
+                    scan.twins.push((shot.id, holder.id));
+                }
+                dropped.insert(shot.id);
+            }
+            Some(_) if shot.missing => {
+                dropped.insert(shot.id);
+            }
+            holder => {
+                dropped.extend(holder.map(|holder| holder.id));
+                scan.respelt.push(Respelt {
+                    id: shot.id,
+                    from: shot.path.clone(),
+                    to: real.clone(),
+                });
+                moved.insert(shot.id, real.clone());
+                holders.insert(real, shot);
+            }
+        }
+    }
+    known
+        .iter()
+        .filter(|shot| !dropped.contains(&shot.id))
+        .map(|shot| match moved.remove(&shot.id) {
+            Some(path) => KnownShot {
+                thumb_path: thumb_path(&path),
+                path,
+                ..shot.clone()
+            },
+            None => shot.clone(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    New,
+    Row(i64),
+    Unclear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Likeness {
+    Different,
+    Unsure,
+    Same,
+}
+
+const COARSE_CLOCK_MS: u64 = 2_000;
+
+fn likeness(row: &KnownShot, file: &PreparedShot) -> Likeness {
+    let sizes_known = row.width > 0 && file.width > 0;
+    if row.kind != file.kind
+        || row.bytes.is_none()
+        || row.bytes != file.bytes.map(|bytes| bytes as i64)
+        || (sizes_known && (row.width, row.height) != (file.width, file.height))
+    {
+        return Likeness::Different;
+    }
+    if row.kind == ShotKind::Image && row.has_mode && file.mode.is_some() {
+        return if row.captured_at == file.captured_at {
+            Likeness::Same
+        } else {
+            Likeness::Different
+        };
+    }
+    let same_name = row.path.file_name() == file.path.file_name();
+    let was = row
+        .modified_at
+        .or(row.kind.is_recording().then_some(row.captured_at));
+    let (Some(was), Some(now)) = (was, modified_at(&file.path)) else {
+        return Likeness::Unsure;
+    };
+    let whole_second = now % 1_000 == 0;
+    if (was == now && !whole_second) || (same_name && was.abs_diff(now) <= COARSE_CLOCK_MS) {
+        Likeness::Same
+    } else if was == now || same_name {
+        Likeness::Unsure
+    } else {
+        Likeness::Different
+    }
+}
+
+fn find_origin(file: &PreparedShot, lost: &[&KnownShot]) -> Origin {
+    let mut same = Vec::new();
+    let mut unsure = false;
+    for row in lost {
+        match likeness(row, file) {
+            Likeness::Same => same.push(*row),
+            Likeness::Unsure => unsure = true,
+            Likeness::Different => {}
+        }
+    }
+    if same.iter().any(|row| !row.missing) {
+        same.retain(|row| !row.missing);
+    }
+    let named = |row: &&KnownShot| row.path.file_name() == file.path.file_name();
+    if same.iter().any(named) {
+        same.retain(named);
+        return same
+            .iter()
+            .map(|row| row.id)
+            .max()
+            .map_or(Origin::New, Origin::Row);
+    }
+    match same.as_slice() {
+        [row] => Origin::Row(row.id),
+        [] if !unsure => Origin::New,
+        _ => Origin::Unclear,
+    }
+}
+
+fn find_origins(files: &[PreparedShot], lost: &[&KnownShot]) -> Vec<Origin> {
+    let mut by_size: HashMap<i64, Vec<&KnownShot>> = HashMap::new();
+    for row in lost {
+        if let Some(bytes) = row.bytes {
+            by_size.entry(bytes).or_default().push(row);
+        }
+    }
+    let mut origins: Vec<Origin> = files
+        .iter()
+        .map(|file| {
+            file.bytes
+                .and_then(|bytes| by_size.get(&(bytes as i64)))
+                .map_or(Origin::New, |rows| find_origin(file, rows))
+        })
+        .collect();
+    let mut claims: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (index, origin) in origins.iter().enumerate() {
+        if let Origin::Row(id) = origin {
+            claims.entry(*id).or_default().push(index);
+        }
+    }
+    for (id, files_of_row) in claims.into_iter().filter(|(_, files)| files.len() > 1) {
+        let name = lost
+            .iter()
+            .find(|row| row.id == id)
+            .and_then(|row| row.path.file_name());
+        let named: Vec<usize> = files_of_row
+            .iter()
+            .copied()
+            .filter(|index| files[*index].path.file_name() == name)
+            .collect();
+        for index in files_of_row {
+            if named != [index] {
+                origins[index] = Origin::Unclear;
+            }
+        }
+    }
+    origins
 }
 
 fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
@@ -1606,6 +1852,141 @@ fn forget_missing_at(conn: &Connection, path: &Path) -> LibraryResult<()> {
         "DELETE FROM shots WHERE path = ?1 AND missing = 1",
         [path_text(path)],
     )?;
+    for id in other_spellings(conn, path)? {
+        conn.execute("DELETE FROM shots WHERE id = ?1 AND missing = 1", [id])?;
+    }
+    Ok(())
+}
+
+fn other_spellings(conn: &Connection, path: &Path) -> LibraryResult<Vec<i64>> {
+    let text = path_text(path);
+    let folded = folded_path(path);
+    let mut stmt = conn.prepare_cached("SELECT id, path FROM shots")?;
+    let mut rows = stmt.query([])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        let other = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        let alike = if text.is_ascii() && other.is_ascii() {
+            other.eq_ignore_ascii_case(&text)
+        } else {
+            folded_path(Path::new(other)) == folded
+        };
+        if alike && other != text && same_file(Path::new(other), path) {
+            found.push(row.get(0)?);
+        }
+    }
+    Ok(found)
+}
+
+fn held_by_another(conn: &Connection, path: &Path) -> LibraryResult<bool> {
+    for id in other_spellings(conn, path)? {
+        let live: bool =
+            conn.query_row("SELECT missing = 0 FROM shots WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })?;
+        if live {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn live_row_at(conn: &Connection, path: &Path) -> LibraryResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM shots WHERE path = ?1 AND missing = 0",
+            [path_text(path)],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn apply_respelt(conn: &Connection, respelt: &Respelt) -> LibraryResult<bool> {
+    if !respelt.to.is_file() || live_row_at(conn, &respelt.to)?.is_some() {
+        return Ok(false);
+    }
+    conn.execute(
+        "DELETE FROM shots WHERE path = ?1 AND missing = 1",
+        [path_text(&respelt.to)],
+    )?;
+    let changed = conn.execute(
+        "UPDATE shots SET path = ?1, thumb_path = ?2 WHERE id = ?3 AND path = ?4",
+        params![
+            path_text(&respelt.to),
+            path_text(&thumb_path(&respelt.to)),
+            respelt.id,
+            path_text(&respelt.from),
+        ],
+    )?;
+    Ok(changed > 0)
+}
+
+fn apply_twin(conn: &Connection, from: i64, to: i64) -> LibraryResult<bool> {
+    let path_of = |id: i64| {
+        conn.query_row(
+            "SELECT path FROM shots WHERE id = ?1 AND missing = 0",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+    };
+    let (Some(twin), Some(kept)) = (path_of(from)?, path_of(to)?) else {
+        return Ok(false);
+    };
+    if !same_file(Path::new(&twin), Path::new(&kept)) {
+        return Ok(false);
+    }
+    take_over(conn, from, to)?;
+    conn.execute("DELETE FROM shots WHERE id = ?1", [from])?;
+    Ok(true)
+}
+
+fn insert_found(conn: &Connection, shot: &PreparedShot) -> LibraryResult<Option<i64>> {
+    let known: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM shots WHERE path = ?1",
+            [path_text(&shot.path)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if known.is_some() || !shot.path.is_file() {
+        return Ok(None);
+    }
+    insert_prepared(conn, shot).map(Some)
+}
+
+fn take_over(conn: &Connection, from: i64, to: i64) -> LibraryResult<()> {
+    conn.execute(
+        "UPDATE shots SET
+            captured_at = was.captured_at,
+            mode = coalesce(was.mode, shots.mode),
+            app = coalesce(was.app, shots.app),
+            window_title = coalesce(was.window_title, shots.window_title),
+            width = CASE WHEN shots.width > 0 THEN shots.width ELSE was.width END,
+            height = CASE WHEN shots.width > 0 THEN shots.height ELSE was.height END,
+            duration_ms = coalesce(shots.duration_ms, was.duration_ms),
+            keep = max(shots.keep, was.keep),
+            notes = CASE
+                WHEN trim(was.notes) = '' OR was.notes = shots.notes THEN shots.notes
+                WHEN trim(shots.notes) = '' THEN was.notes
+                ELSE shots.notes || char(10) || was.notes END,
+            ocr_text = CASE WHEN shots.ocr_state = 0 THEN was.ocr_text ELSE shots.ocr_text END,
+            ocr_words = CASE WHEN shots.ocr_state = 0 THEN was.ocr_words ELSE shots.ocr_words END,
+            ocr_state = CASE WHEN shots.ocr_state = 0 THEN was.ocr_state ELSE shots.ocr_state END,
+            ai_description = CASE WHEN shots.ai_state = 0 THEN was.ai_description ELSE shots.ai_description END,
+            ai_category = CASE WHEN shots.ai_state = 0 THEN was.ai_category ELSE shots.ai_category END,
+            ai_model = CASE WHEN shots.ai_state = 0 THEN was.ai_model ELSE shots.ai_model END,
+            ai_state = CASE WHEN shots.ai_state = 0 THEN was.ai_state ELSE shots.ai_state END
+         FROM (SELECT * FROM shots WHERE id = ?1) AS was
+         WHERE shots.id = ?2",
+        params![from, to],
+    )?;
+    for table in ["shot_tags", "shot_ai_tags"] {
+        conn.execute(
+            &format!("INSERT OR IGNORE INTO {table} (shot_id, tag) SELECT ?2, tag FROM {table} WHERE shot_id = ?1"),
+            params![from, to],
+        )?;
+    }
     Ok(())
 }
 
@@ -2676,13 +3057,20 @@ impl LibraryState {
                 .entry(folder.to_owned())
                 .or_insert_with(|| folder.is_dir());
             if there && path.is_file() {
-                back.push(id);
+                back.push((id, path));
             }
         }
         if back.is_empty() {
             return Ok(false);
         }
-        Ok(bring_back(&self.lock().conn, &back)? > 0)
+        let library = self.lock();
+        let mut free = Vec::new();
+        for (id, path) in back {
+            if !held_by_another(&library.conn, &path)? {
+                free.push(id);
+            }
+        }
+        Ok(bring_back(&library.conn, &free)? > 0)
     }
 
     pub fn duplicate(&self, id: i64) -> LibraryResult<Shot> {
@@ -4860,6 +5248,10 @@ mod tests {
             bytes: Some(5),
             missing: false,
             modified_at: None,
+            captured_at: 0,
+            has_mode: false,
+            width: 0,
+            height: 0,
         }];
 
         let scan = scan_files(&[], dir.path(), None).unwrap();
@@ -4945,6 +5337,319 @@ mod tests {
         fs::remove_file(&fresh.thumb_path).unwrap();
         assert!(!state.thumbnail(fresh.id, None).unwrap().is_empty());
         assert!(fresh.thumb_path.is_file());
+    }
+
+    fn star(library: &mut Library, path: &Path) -> Shot {
+        let id = library.id_for_path(path).unwrap().unwrap();
+        library.set_notes(id, "the invoice").unwrap();
+        library.set_tags(id, &["tax".into()]).unwrap();
+        library.set_keep(id, true).unwrap()
+    }
+
+    fn has_marks(shot: &Shot) -> bool {
+        shot.keep && shot.notes == "the invoice" && shot.tags == ["tax"]
+    }
+
+    fn only_shot(library: &Library) -> Shot {
+        let mut shots = library.list(0, MAX_PAGE).unwrap().shots;
+        assert_eq!(shots.len(), 1, "{shots:#?}");
+        shots.remove(0)
+    }
+
+    fn ignores_capitals(dir: &Path) -> bool {
+        let probe = dir.join("Probe");
+        fs::write(&probe, b"").unwrap();
+        let ignores = dir.join("probe").exists();
+        fs::remove_file(probe).unwrap();
+        ignores
+    }
+
+    #[test]
+    fn a_file_renamed_by_capitals_or_accents_alone_keeps_one_row() {
+        for (from, to) in [
+            ("Invoice", "invoice"),
+            ("Caf\u{e9}", "Cafe\u{301}"),
+            ("R\u{c9}SUM\u{c9}", "r\u{e9}sume\u{301}"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let mut library = Library::open_in_memory().unwrap();
+            let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+            let named = library.rename(shot.id, from).unwrap();
+            star(&mut library, &named.path);
+            let target = named.path.with_file_name(format!("{to}.png"));
+            fs::rename(&named.path, &target).unwrap();
+
+            assert!(library.rescan(dir.path()).unwrap().changed());
+            let shot = only_shot(&library);
+            assert!(has_marks(&shot), "{from} to {to}: {shot:?}");
+            assert_eq!(shot.file_name, format!("{to}.png"));
+            assert!(shot.path.is_file());
+            assert!(!library.rescan(dir.path()).unwrap().changed());
+        }
+    }
+
+    #[test]
+    fn a_save_folder_renamed_by_capitals_or_accents_alone_keeps_its_rows() {
+        for (from, to) in [("Grab-it", "grab-it"), ("Caf\u{e9}", "Cafe\u{301}")] {
+            let dir = TempDir::new().unwrap();
+            let (before, after) = (dir.path().join(from), dir.path().join(to));
+            let mut library = Library::open_in_memory().unwrap();
+            let png = library.add_capture(&shoot(&before, 1, (8, 8))).unwrap();
+            let gif = record_gif(&before, "demo.gif");
+            library.rescan(&before).unwrap();
+            star(&mut library, &png.path);
+            star(&mut library, &gif);
+            fs::rename(&before, &after).unwrap();
+
+            library.rescan(&after).unwrap();
+            let shots = library.list(0, MAX_PAGE).unwrap().shots;
+            assert_eq!(shots.len(), 2, "{shots:#?}");
+            assert!(shots.iter().all(has_marks));
+            let real = fs::canonicalize(&after).unwrap();
+            assert!(shots.iter().all(|shot| shot.path.starts_with(&real)));
+        }
+    }
+
+    #[test]
+    fn a_file_an_earlier_version_listed_twice_is_listed_once_with_every_mark() {
+        let dir = TempDir::new().unwrap();
+        if !ignores_capitals(dir.path()) {
+            return;
+        }
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let shot = library.rename(shot.id, "invoice").unwrap();
+        library.set_tags(shot.id, &["new".into()]).unwrap();
+        library.set_notes(shot.id, "seen twice").unwrap();
+        let mut twin = prepare_capture(&shot.path).unwrap();
+        twin.path = shot.path.with_file_name("Invoice.png");
+        let twin = insert_prepared(&library.conn, &twin).unwrap();
+        library.set_tags(twin, &["tax".into()]).unwrap();
+        library.set_notes(twin, "the invoice").unwrap();
+        library.set_keep(twin, true).unwrap();
+        assert_eq!(library.count().unwrap(), 2);
+
+        library.rescan(dir.path()).unwrap();
+        let left = only_shot(&library);
+        assert_eq!(left.id, shot.id);
+        assert!(left.keep);
+        assert_eq!(left.tags, ["new", "tax"]);
+        assert_eq!(left.notes, "seen twice\nthe invoice");
+    }
+
+    #[test]
+    fn a_trashed_captures_name_taken_in_other_capitals_does_not_bring_it_back() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let trashed = state.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let trashed = state.lock().rename(trashed.id, "Demo").unwrap();
+        star(&mut state.lock(), &trashed.path);
+        state.trash(trashed.id, &delete_for_good).unwrap();
+
+        let other = state.add_capture(&shoot(dir.path(), 2, (9, 9))).unwrap();
+        state.lock().rename(other.id, "demo").unwrap();
+        state.look_again().unwrap();
+        state.rescan(dir.path(), None).unwrap();
+        let shot = only_shot(&state.lock());
+        assert_eq!(shot.id, other.id);
+        assert!(!shot.keep && shot.tags.is_empty() && shot.notes.is_empty());
+    }
+
+    fn delete_for_good(files: &[PathBuf], _: crate::settings::Removal) -> io::Result<()> {
+        crate::storage::remove_files(files, crate::settings::Removal::Permanent)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_moved_away_behind_a_link_keeps_its_rows() {
+        let dir = TempDir::new().unwrap();
+        let (before, after) = (dir.path().join("Grab-it"), dir.path().join("Disk"));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(&before, 1, (8, 8))).unwrap();
+        star(&mut library, &shot.path);
+        fs::rename(&before, &after).unwrap();
+        std::os::unix::fs::symlink(&after, &before).unwrap();
+
+        library.rescan(&before).unwrap();
+        assert!(has_marks(&only_shot(&library)));
+    }
+
+    #[test]
+    fn a_moved_save_folder_keeps_marks_text_and_descriptions() {
+        for dated in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let (before, after) = (
+                dir.path().join("Grab-it"),
+                dir.path().join("Backup").join("Grab-it"),
+            );
+            let mut library = Library::open_in_memory().unwrap();
+            let png = library.add_capture(&shoot(&before, 1, (8, 8))).unwrap();
+            let plain = library.add_capture(&shoot(&before, 2, (8, 8))).unwrap();
+            let gif = record_gif(&before, "demo.gif");
+            let mp4 = record_mp4(&before, "talk.mp4");
+            library.rescan(&before).unwrap();
+            for path in [&png.path, &gif, &mp4] {
+                star(&mut library, path);
+            }
+            library.set_ocr_text(plain.id, "total 42").unwrap();
+            let description = AiDescription {
+                description: "A receipt.".into(),
+                category: "receipt".into(),
+                tags: vec!["paper".into()],
+            };
+            library
+                .set_ai_description(plain.id, &description, "model")
+                .unwrap();
+            if !dated {
+                library
+                    .conn
+                    .execute("UPDATE shots SET modified_at = NULL", [])
+                    .unwrap();
+            }
+            fs::create_dir_all(after.parent().unwrap()).unwrap();
+            fs::rename(&before, &after).unwrap();
+
+            library.rescan(&after).unwrap();
+            let shots = library.list(0, MAX_PAGE).unwrap().shots;
+            assert_eq!(shots.len(), 4);
+            assert!(shots.iter().all(|shot| shot.path.is_file()));
+            for shot in &shots {
+                assert_eq!(
+                    has_marks(shot),
+                    shot.file_name != plain.file_name,
+                    "{shot:?}"
+                );
+            }
+            let plain = shots
+                .iter()
+                .find(|shot| shot.file_name == plain.file_name)
+                .unwrap();
+            assert_eq!(library.ocr_text(plain.id).unwrap().unwrap(), "total 42");
+            assert_eq!(plain.ai_description.as_deref(), Some("A receipt."));
+            assert_eq!(plain.ai_tags, ["paper"]);
+            assert!(!library.rescan(&after).unwrap().changed());
+        }
+    }
+
+    #[test]
+    fn captures_keep_their_marks_in_both_places_when_the_old_folder_returns() {
+        let dir = TempDir::new().unwrap();
+        let (before, away, copy) = (
+            dir.path().join("Drive"),
+            dir.path().join("Unplugged"),
+            dir.path().join("Copy"),
+        );
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(&before, 1, (8, 8))).unwrap();
+        star(&mut library, &shot.path);
+        let taken = fs::metadata(&shot.path).unwrap().modified().unwrap();
+        fs::rename(&before, &away).unwrap();
+        fs::create_dir_all(copy.join(ORIGINALS_DIR)).unwrap();
+        for file in fs::read_dir(away.join(ORIGINALS_DIR)).unwrap().flatten() {
+            let to = copy.join(ORIGINALS_DIR).join(file.file_name());
+            fs::copy(file.path(), &to).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&to)
+                .unwrap()
+                .set_modified(taken)
+                .unwrap();
+        }
+        library.rescan(&copy).unwrap();
+        assert!(has_marks(&only_shot(&library)));
+
+        fs::rename(&away, &before).unwrap();
+        library.rescan(&copy).unwrap();
+        let shots = library.list(0, MAX_PAGE).unwrap().shots;
+        assert_eq!(shots.len(), 2);
+        assert!(shots.iter().all(has_marks));
+    }
+
+    #[test]
+    fn a_file_renamed_in_the_file_manager_keeps_its_marks() {
+        for with_sidecar in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let mut library = Library::open_in_memory().unwrap();
+            let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+            let other = library.add_capture(&shoot(dir.path(), 2, (8, 8))).unwrap();
+            star(&mut library, &shot.path);
+            let gif = record_gif(dir.path(), "demo.gif");
+            library.rescan(dir.path()).unwrap();
+            star(&mut library, &gif);
+
+            let renamed = shot.path.with_file_name("Invoice March.png");
+            fs::rename(&shot.path, &renamed).unwrap();
+            if with_sidecar {
+                fs::rename(capture::meta_path(&shot.path), capture::meta_path(&renamed)).unwrap();
+            }
+            fs::rename(&gif, gif.with_file_name("tour.gif")).unwrap();
+            library.rescan(dir.path()).unwrap();
+
+            let shots = library.list(0, MAX_PAGE).unwrap().shots;
+            assert_eq!(shots.len(), 3);
+            for found in &shots {
+                assert_eq!(has_marks(found), found.file_name != other.file_name);
+            }
+            let found = shots
+                .iter()
+                .find(|found| found.file_name == "Invoice March.png")
+                .unwrap();
+            assert_eq!(found.captured_at, shot.captured_at);
+            assert_eq!(found.app, shot.app);
+            assert_eq!(library.known().unwrap().len(), 3, "no hidden row is left");
+        }
+    }
+
+    #[test]
+    fn marks_never_go_to_a_file_that_may_be_another() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        star(&mut library, &shot.path);
+        let modified = fs::metadata(&shot.path).unwrap().modified().unwrap();
+        let same_bytes = shoot(dir.path(), 2, (8, 8));
+        assert_eq!(
+            fs::metadata(&same_bytes).unwrap().len(),
+            shot.bytes.unwrap()
+        );
+        fs::File::options()
+            .write(true)
+            .open(&same_bytes)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let bare = shot.path.with_file_name("bare.png");
+        fs::copy(&shot.path, &bare).unwrap();
+        touch(&bare, 1_700_000_000);
+        fs::remove_file(&shot.path).unwrap();
+
+        library.rescan(dir.path()).unwrap();
+        let shots = library.list(0, MAX_PAGE).unwrap().shots;
+        assert_eq!(shots.len(), 2);
+        assert!(!shots.iter().any(|shot| shot.keep));
+
+        fs::write(&shot.path, png_bytes((8, 8))).unwrap();
+        library.rescan(dir.path()).unwrap();
+        let back = library.id_for_path(&shot.path).unwrap().unwrap();
+        assert_eq!(back, shot.id, "the marks wait for the file itself");
+    }
+
+    #[test]
+    fn two_copies_of_a_lost_capture_get_no_marks() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        star(&mut library, &shot.path);
+        for name in ["one.png", "two.png"] {
+            let copy = shot.path.with_file_name(name);
+            fs::copy(&shot.path, &copy).unwrap();
+            fs::copy(capture::meta_path(&shot.path), capture::meta_path(&copy)).unwrap();
+        }
+        fs::remove_file(&shot.path).unwrap();
+        library.rescan(dir.path()).unwrap();
+        let shots = library.list(0, MAX_PAGE).unwrap().shots;
+        assert_eq!(shots.len(), 2);
+        assert!(!shots.iter().any(|shot| shot.keep));
     }
 
     fn touch(path: &Path, seconds: u64) {
