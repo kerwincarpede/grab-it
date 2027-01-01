@@ -18,6 +18,8 @@ mod codes;
 mod commands;
 mod compositor;
 mod control;
+#[cfg(target_os = "linux")]
+mod desktop_keys;
 mod editor;
 mod editor_size;
 mod export_frames;

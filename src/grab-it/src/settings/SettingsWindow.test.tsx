@@ -816,7 +816,7 @@ describe("SettingsWindow hotkeys", () => {
 
   it("pauses the global hotkeys while a hotkey field has focus", async () => {
     const backend = await openPage("hotkeys");
-    const pauses = () => commands(backend).filter((cmd) => cmd.endsWith("e_hotkeys"));
+    const pauses = () => commands(backend).filter((cmd) => cmd === "pause_hotkeys" || cmd === "resume_hotkeys");
     await user.click(field("Region"));
     expect(pauses()).toEqual(["pause_hotkeys"]);
 

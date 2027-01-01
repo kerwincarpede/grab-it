@@ -28,11 +28,11 @@ These work from any app, while Grab-it is running. It takes the pause and stop h
 
 In the hub, use `Tab` or `Shift Tab` to focus an action and `Enter` or `Space` to choose it. This also works for **Repeat last region**, the delays under **Timed** and individual monitors under **Monitor**. In the Library, open **More captures** and use the arrow keys to move between options.
 
-The global chooser shortcut cancels an open chooser. Press it again to reopen. During recording, it stops the recording. On Wayland the desktop provides its own capture picker.
+The global chooser shortcut cancels an open chooser. Press it again to reopen. During recording, it stops the recording. On Wayland it captures a region, without the chooser.
 
 Don't like these? Change them in [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys): click a field and press the keys you want. If another app already uses a hotkey, Settings tells you, and the tray menu always works. **Shortcuts and tips** in the Grab-it window's sidebar shows your current hotkeys at any time.
 
-On Linux with Wayland, your desktop binds the hotkeys and may ask you to confirm them the first time.
+On Linux with Wayland, your desktop keeps the hotkeys and may ask you to confirm them the first time. [Change them there](/grab-it/capture/wayland/#hotkeys).
 
 ## Capture overlay
 

@@ -39,6 +39,10 @@ export function effectiveHotkeys(): Promise<BindingLabels> {
   return commands.effectiveHotkeys();
 }
 
+export function hotkeyProblems(): Promise<string[]> {
+  return commands.hotkeyProblems();
+}
+
 export function onEffectiveHotkeys(handler: (labels: BindingLabels) => void): Promise<UnlistenFn> {
   return listen<BindingLabels>("effective-hotkeys-changed", ({ payload }) => handler(payload));
 }

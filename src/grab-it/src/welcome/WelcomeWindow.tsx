@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./welcome.css";
+import HotkeyProblems from "../app/HotkeyProblems";
 import Logo from "../app/Logo";
 import PrintScreenNotice from "../app/PrintScreenNotice";
 import {
@@ -20,6 +21,7 @@ import {
   WindowIcon,
 } from "../app/icons";
 import { useEffectiveHotkeys } from "../app/useEffectiveHotkeys";
+import { useHotkeyProblems } from "../app/useHotkeyProblems";
 import { keyCaps } from "../hub/keys";
 import { onAiStatus } from "../library/api";
 import { aiDescribes, aiProvider, getSettings, hasDock, iconPlace, type Hotkeys } from "../settings/api";
@@ -35,7 +37,7 @@ import {
 } from "./permissions";
 
 const SHORTCUTS: { key: keyof Hotkeys; title: string; detail: string; icon: ReactNode; start?: CaptureKind }[] = [
-  { key: "allInOne", title: "Capture & record…", detail: "Press again to close the chooser or stop a recording. On Wayland, cancel in the desktop picker. Recording is unavailable there.", icon: <AllInOneIcon /> },
+  { key: "allInOne", title: "Capture & record…", detail: "Press again to close the chooser or stop a recording. On Wayland it captures a region, and recording is unavailable.", icon: <AllInOneIcon /> },
   { key: "region", title: "Capture a region", detail: "Drag an area, or click a window.", icon: <RegionIcon /> },
   { key: "window", title: "Capture a window", detail: "Hover a window and click it.", icon: <WindowIcon /> },
   { key: "screen", title: "Capture the screen", detail: "Every monitor at once.", icon: <ScreenIcon /> },
@@ -130,6 +132,7 @@ function WelcomeWindow({ onClose }: { onClose?: () => void } = {}) {
 
 function HotkeysPage({ onClose }: { onClose?: () => void }) {
   const hotkeys = useEffectiveHotkeys();
+  const problems = useHotkeyProblems(hotkeys);
   const [claudeDescribes, setClaudeDescribes] = useState(false);
   const [noDockIcon, setNoDockIcon] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -192,6 +195,7 @@ function HotkeysPage({ onClose }: { onClose?: () => void }) {
       </header>
 
       <PrintScreenNotice dismissable />
+      <HotkeyProblems problems={problems} />
 
       <div className="welcome-cols">
         <section aria-labelledby="welcome-shortcuts">

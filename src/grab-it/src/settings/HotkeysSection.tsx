@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
+import HotkeyProblems from "../app/HotkeyProblems";
 import PrintScreenNotice from "../app/PrintScreenNotice";
+import { useEffectiveHotkeys } from "../app/useEffectiveHotkeys";
+import { useHotkeyProblems } from "../app/useHotkeyProblems";
 import { acceleratorFromEvent, currentPlatform, isMacPlatform, isModifier, isSuper, worksEverywhere } from "./accelerator";
-import { hotkeyProblems, pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
+import { pauseHotkeys, resumeHotkeys, type Hotkeys, type HotkeysUpdate } from "./api";
 
 const FIELDS: { key: keyof Hotkeys; label: string }[] = [
   { key: "allInOne", label: "Capture & record…" },
@@ -31,25 +34,12 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
   const [saves, setSaves] = useState(0);
   const [resumes, setResumes] = useState(0);
   const [refused, setRefused] = useState<{ field: keyof Hotkeys; keys: string | null } | null>(null);
-  const [problems, setProblems] = useState<string[]>([]);
+  const problems = useHotkeyProblems(useEffectiveHotkeys(), `${saves}/${resumes}`);
   const current = draft ?? saved;
   const changed = FIELDS.some(({ key }) => current[key] !== saved[key]);
   const paused = useRef(false);
   const printScreenDown = useRef<keyof Hotkeys | null>(null);
   const superDown = useRef(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    hotkeyProblems()
-      .then((found) => {
-        if (!cancelled && Array.isArray(found)) setProblems(found);
-      })
-      .catch(() => {
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [saves, resumes]);
 
   useEffect(
     () => () => {
@@ -148,15 +138,7 @@ function HotkeysSection({ saved, onSave }: HotkeysSectionProps) {
         Capture hotkeys
       </h2>
       <PrintScreenNotice recheck={saves} hotkeysPlace="below" />
-      {problems.length > 0 && (
-        <div className="hotkey-problems" role="status" aria-label="Hotkeys that are not working">
-          {problems.map((problem) => (
-            <p className="status-warning" key={problem}>
-              {problem}
-            </p>
-          ))}
-        </div>
-      )}
+      <HotkeyProblems problems={problems} />
       <div className="group">
         {FIELDS.map(({ key, label }) => (
           <div className="row hotkey-row" key={key}>

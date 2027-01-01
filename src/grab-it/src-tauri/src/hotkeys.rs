@@ -328,6 +328,8 @@ pub struct HotkeyState {
     scroll_key_down: AtomicBool,
     #[cfg(target_os = "linux")]
     grabs: std::sync::OnceLock<Result<crate::x11_hotkeys::Grabs, String>>,
+    #[cfg(target_os = "linux")]
+    desktop: Mutex<Option<crate::desktop_keys::Answer>>,
     recording: AtomicBool,
 }
 
@@ -819,10 +821,7 @@ pub fn plugin() -> crate::rt::TauriPlugin {
 pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
-        return vec![
-            "On Wayland your desktop binds Grab-it's hotkeys. Restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings."
-                .into(),
-        ];
+        return review_desktop(app, hotkeys);
     }
 
     if let Err(err) = keys::release_all(app) {
@@ -889,6 +888,33 @@ fn with_advice(problems: &[String], taken: bool) -> Vec<String> {
     shown
 }
 
+#[cfg(target_os = "linux")]
+fn review_desktop(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
+    use crate::{desktop_keys, portal::Desktop};
+
+    let Some(state) = app.try_state::<HotkeyState>() else {
+        return Vec::new();
+    };
+    let desktop = Desktop::current();
+    let answer = state
+        .desktop
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let Some(answer) = answer else {
+        return state.problems().clone();
+    };
+    let held = desktop_keys::held_by_desktop(desktop);
+    let review = desktop_keys::review(desktop, hotkeys, &answer, &held);
+    *state.problems() = review.problems.clone();
+    publish_labels(app, review.labels);
+    let mut shown = review.problems;
+    if review.unreadable {
+        shown.push(desktop_keys::change_there_too(desktop));
+    }
+    shown
+}
+
 pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
@@ -900,11 +926,21 @@ pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
                     run(&handle, action);
                 }
             };
-            let on_bound = |bindings| publish_labels(&handle, bindings);
+            let on_bound = |answer| {
+                let Some(state) = handle.try_state::<HotkeyState>() else {
+                    return;
+                };
+                *state.desktop.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
+                if let Some(settings) = handle.try_state::<SettingsState>() {
+                    let hotkeys = lock(&settings).get().hotkeys.clone();
+                    review_desktop(&handle, &hotkeys);
+                }
+            };
             if let Err(err) = crate::portal::run_global_shortcuts(hotkeys, on_press, on_bound).await
             {
                 eprintln!("Grab-it: {err}. Use the tray menu to capture.");
                 if let Some(state) = handle.try_state::<HotkeyState>() {
+                    *state.desktop.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     *state.problems() = vec![format!(
                         "Your desktop did not take Grab-it's hotkeys, so use the tray menu to capture. ({err})"
                     )];

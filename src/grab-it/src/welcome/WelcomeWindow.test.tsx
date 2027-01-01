@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { PermissionStatus } from "../app/bindings";
@@ -56,6 +57,7 @@ function mockBackend(
     failPermissions?: boolean;
     afterAllowAll?: PermissionStatus;
     fail?: Record<string, string>;
+    hotkeyProblems?: string[];
     printScreen?: { on: boolean; staysOn?: boolean; failFix?: string };
   } = {},
 ) {
@@ -71,6 +73,7 @@ function mockBackend(
         if (options.afterAllowAll) options.permissions = options.afterAllowAll;
         return options.permissions ?? ALL_ALLOWED;
       },
+      hotkey_problems: () => options.hotkeyProblems ?? [],
       effective_hotkeys: () => (options.failSettings ? {} : HOTKEYS),
       get_settings: () => {
         if (options.failSettings) throw "no settings";
@@ -139,6 +142,20 @@ describe("WelcomeWindow", () => {
     mockBackend();
     render(<WelcomeWindow />);
     expect(await screen.findByText(/AI agents can take screenshots without a provider/)).toBeInTheDocument();
+  });
+
+  it("says which hotkeys the desktop kept, once it has answered", async () => {
+    const options = { hotkeyProblems: [] as string[] };
+    mockBackend(options);
+    render(<WelcomeWindow />);
+    await screen.findByRole("heading", { name: "Welcome to Grab-it" });
+    expect(screen.queryByRole("status", { name: "Hotkeys that are not working" })).not.toBeInTheDocument();
+
+    options.hotkeyProblems = ["GNOME uses PrintScreen itself, so those keys do not reach Grab-it."];
+    await act(() => emit("effective-hotkeys-changed", { screen: "Ctrl+Print" }));
+    expect(await screen.findByRole("status", { name: "Hotkeys that are not working" })).toHaveTextContent(
+      "GNOME uses PrintScreen itself",
+    );
   });
 
   it("starts Scrolling capture from its row, which has no hotkey by default", async () => {
