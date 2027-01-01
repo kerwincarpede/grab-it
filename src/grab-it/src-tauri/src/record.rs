@@ -1704,10 +1704,10 @@ fn record_mp4(
     for sound in sounds {
         let what = sound.what();
         let source = SoundSource::of(sound.input());
-        let prepared = sound.stop().and_then(|sound| {
+        let prepared = sound.stop().and_then(|mut sound| {
             let offset = audio::offset(started, sound.first_sample);
             sound
-                .cut(pacer.gaps(), offset)
+                .cut(pacer.gaps(), offset, path.parent().unwrap_or(path))
                 .map_err(|err| format!("could not cut the sound to the video: {err}"))?;
             Ok((source, sound, offset))
         });

@@ -199,7 +199,8 @@ impl Unfinished {
         }
     }
 
-    fn captured(&self) -> Vec<(SoundSource, Captured, f64)> {
+    fn captured(&self) -> io::Result<Vec<(SoundSource, Captured, f64)>> {
+        let spare = self.video.parent().unwrap_or(&self.video);
         self.tracks
             .iter()
             .filter_map(
@@ -215,13 +216,15 @@ impl Unfinished {
                         &self.gaps,
                         offset,
                         holes,
+                        spare,
                     );
                     match sound {
-                        Ok(sound) => Some((track.source, sound, offset)),
-                        Err(err) => {
+                        Ok(sound) => Some(Ok((track.source, sound, offset))),
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {
                             eprintln!("Grab-it: could not read {}: {err}", track.wav.display());
                             None
                         }
+                        Err(err) => Some(Err(err)),
                     }
                 },
             )
@@ -252,7 +255,10 @@ fn finish(unfinished: &Unfinished, ffmpeg: &Path, noise_model: Option<&Path>) ->
         Ok(frames) => Duration::from_secs_f64(frames as f64 / f64::from(unfinished.fps)),
         Err(err) => return Outcome::Later(err.to_string()),
     };
-    let captured = unfinished.captured();
+    let captured = match unfinished.captured() {
+        Ok(captured) => captured,
+        Err(err) => return Outcome::Later(err.to_string()),
+    };
     if captured.is_empty() {
         return Outcome::Nothing;
     }

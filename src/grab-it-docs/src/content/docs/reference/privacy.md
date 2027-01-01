@@ -49,6 +49,6 @@ Microphone, system sound and webcam are off by default, and recorded only when y
 
 [Suggest edits](/grab-it/video-editor/suggest-edits/) listens for pauses and plays its **Original** and **Cleaned** auditions on your computer, with Grab-it's own ffmpeg and noise model. The sound is never sent anywhere.
 
-While you record, the sound is kept in your computer's temporary folder, in files only your account can read, and deleted once the recording is saved. If Grab-it is ended first, it adds that sound to the recording the next time it starts, or deletes it after a week if it can't.
+While you record, the sound is kept in your computer's temporary folder, in files only your account can read, and deleted once the recording is saved. If that folder is full, a copy is in your save folder while the recording is being saved. If Grab-it is ended first, it adds that sound to the recording the next time it starts, or deletes it after a week if it can't.
 
 [Captions](/grab-it/video-editor/captions/) are transcribed on your computer with the downloaded speech model. Your recordings, their sound and their transcripts are never sent anywhere, and no AI provider is used.
