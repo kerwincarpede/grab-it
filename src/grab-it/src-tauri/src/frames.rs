@@ -418,7 +418,53 @@ impl X11BgraReader {
     }
 }
 
+struct WholeDisplay {
+    size: Option<(u32, u32)>,
+    asked_at: Option<Instant>,
+    changed: bool,
+}
+
+impl WholeDisplay {
+    fn new(rect: Rect, size: (u32, u32), scale: f64) -> Self {
+        let pixels = |length: u32| (f64::from(length) * scale).round() as u32;
+        let whole = rect.x <= 0
+            && rect.y <= 0
+            && rect.width >= pixels(size.0)
+            && rect.height >= pixels(size.1);
+        Self {
+            size: whole.then_some(size),
+            asked_at: None,
+            changed: false,
+        }
+    }
+
+    fn of(info: &MonitorInfo, rect: Rect) -> Self {
+        Self::new(rect, (info.width, info.height), desktop_scale(info))
+    }
+
+    fn check(
+        &mut self,
+        now: Instant,
+        size: impl FnOnce() -> Option<(u32, u32)>,
+    ) -> Result<(), String> {
+        const EVERY: Duration = Duration::from_secs(1);
+        let due = self
+            .asked_at
+            .is_none_or(|asked| now.saturating_duration_since(asked) >= EVERY);
+        if let Some(recorded) = self.size.filter(|_| due) {
+            self.asked_at = Some(now);
+            self.changed = size().map_or(self.changed, |now| now != recorded);
+        }
+        if self.changed {
+            Err("the recorded display changed size".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 struct RegionSource {
+    whole: WholeDisplay,
     monitor: xcap::Monitor,
     rect: Rect,
     origin: (i32, i32),
@@ -440,6 +486,7 @@ impl RegionSource {
             .nth(info.index)
             .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
         Ok(Self {
+            whole: WholeDisplay::of(info, rect),
             monitor,
             rect,
             origin: (info.x, info.y),
@@ -510,6 +557,9 @@ impl FrameSource for RegionSource {
     }
 
     fn grab_native(&mut self, _reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+        self.whole.check(Instant::now(), || {
+            crate::screen::monitor_size(&self.monitor)
+        })?;
         let mut frame = self.grab_raw()?;
         let (origin, scale, rect, show) = (self.origin, self.scale, self.rect, self.show_cursor);
         let pointer = self.pointer.as_mut().and_then(|pointer| {
@@ -537,7 +587,9 @@ fn desktop_scale(info: &MonitorInfo) -> f64 {
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use super::{FrameSource, Grabbed, NativeGrab, desktop_scale};
+    use std::time::Instant;
+
+    use super::{FrameSource, Grabbed, NativeGrab, WholeDisplay, desktop_scale};
     use crate::{
         capture::Rect,
         pixel_format::NativeFrame,
@@ -548,6 +600,7 @@ mod x11 {
 
     pub struct ShmSource {
         capturer: X11ShmCapturer,
+        whole: WholeDisplay,
         output_id: u32,
         rect: Rect,
         monitor_origin: (i32, i32),
@@ -588,6 +641,7 @@ mod x11 {
 
             Ok(Self {
                 capturer,
+                whole: WholeDisplay::new(rect, (monitor_rect.width, monitor_rect.height), 1.0),
                 output_id,
                 rect,
                 monitor_origin: (monitor_rect.x, monitor_rect.y),
@@ -604,7 +658,10 @@ mod x11 {
             })
         }
 
-        fn grab_fallback(&self) -> Result<NativeFrame, String> {
+        fn grab_fallback(&mut self) -> Result<NativeFrame, String> {
+            self.whole.check(Instant::now(), || {
+                crate::screen::monitor_size(&self.fallback_monitor)
+            })?;
             self.fallback_monitor
                 .capture_region(
                     self.rect.x as u32,
@@ -644,6 +701,10 @@ mod x11 {
 
         fn refresh_bounds(&mut self) -> Result<(), String> {
             let monitor_rect = self.capturer.monitor_rect(self.output_id)?;
+            self.whole.asked_at = None;
+            self.whole.check(Instant::now(), || {
+                Some((monitor_rect.width, monitor_rect.height))
+            })?;
             let root_size = self.capturer.root_size()?;
             let updated = capture_rect_in_root(monitor_rect, self.rect, root_size)?;
             self.monitor_origin = (monitor_rect.x, monitor_rect.y);
@@ -1195,7 +1256,7 @@ mod mac {
     };
     use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 
-    use super::{FrameSource, Grabbed, NativeGrab, crop_rows_raw};
+    use super::{FrameSource, Grabbed, NativeGrab, WholeDisplay, crop_rows_raw};
     use crate::{
         capture::Rect,
         pixel_format::{ColorOrder, NativeFrame},
@@ -1208,6 +1269,8 @@ mod mac {
 
     pub struct ScreenStream {
         stream: VideoStream,
+        whole: WholeDisplay,
+        monitor: xcap::Monitor,
         pointer: Pointer,
         origin: (i32, i32),
         scale: f64,
@@ -1223,16 +1286,18 @@ mod mac {
         ) -> Result<Self, String> {
             let monitors =
                 xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
-            let display = monitors
-                .get(info.index)
-                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?
-                .id()
-                .map_err(|err| err.to_string())?;
+            let monitor = monitors
+                .into_iter()
+                .nth(info.index)
+                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
+            let display = monitor.id().map_err(|err| err.to_string())?;
             let region = region_config(info, rect)
                 .ok_or_else(|| "the recorded area is off screen".to_owned())?;
             let stream = VideoStream::start(display, region, fps, show_cursor)?;
             Ok(Self {
                 stream,
+                whole: WholeDisplay::of(info, rect),
+                monitor,
                 pointer: Pointer,
                 origin: (info.x, info.y),
                 scale: super::desktop_scale(info),
@@ -1259,6 +1324,9 @@ mod mac {
         }
 
         fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            self.whole.check(Instant::now(), || {
+                crate::screen::monitor_size(&self.monitor)
+            })?;
             let (generation, frame) = self.stream.latest()?;
             let pointer = self.pointer.position().map(|position| {
                 let at = pointer_in_frame(position, self.origin, self.scale, self.rect);
@@ -1349,6 +1417,8 @@ mod mac {
         _input: Retained<AVCaptureScreenInput>,
         _output: Retained<AVCaptureVideoDataOutput>,
         _delegate: Retained<FrameDelegate>,
+        whole: WholeDisplay,
+        monitor: xcap::Monitor,
         latest: Latest,
         pointer: Pointer,
         origin: (i32, i32),
@@ -1365,11 +1435,11 @@ mod mac {
         ) -> Result<Self, String> {
             let monitors =
                 xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
-            let display = monitors
-                .get(info.index)
-                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?
-                .id()
-                .map_err(|err| err.to_string())?;
+            let monitor = monitors
+                .into_iter()
+                .nth(info.index)
+                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
+            let display = monitor.id().map_err(|err| err.to_string())?;
             let scale = super::desktop_scale(info);
             let crop = CGRect {
                 origin: CGPoint {
@@ -1424,6 +1494,8 @@ mod mac {
                     _input: input,
                     _output: output,
                     _delegate: delegate,
+                    whole: WholeDisplay::of(info, rect),
+                    monitor,
                     latest,
                     pointer: Pointer,
                     origin: (info.x, info.y),
@@ -1467,6 +1539,9 @@ mod mac {
         }
 
         fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            self.whole.check(Instant::now(), || {
+                crate::screen::monitor_size(&self.monitor)
+            })?;
             let (generation, frame_arc) = self
                 .latest_frame()
                 .ok_or_else(|| "the display stopped sending frames".to_owned())?;
@@ -1656,6 +1731,35 @@ mod tests {
         assert!(source.grab().is_err());
         assert!(!source.interrupted());
         assert!(source.stopped_by_user());
+    }
+
+    #[test]
+    fn a_whole_display_that_changes_size_is_not_recorded_in_part() {
+        let rect = |x, width, height| Rect {
+            x,
+            y: 0,
+            width,
+            height,
+        };
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let (small, large) = ((1920, 1080), (3840, 2160));
+
+        let mut whole = WholeDisplay::new(rect(0, 1920, 1080), small, 1.0);
+        assert!(whole.check(at(0), || Some(small)).is_ok());
+        assert!(whole.check(at(500), || panic!("asked too often")).is_ok());
+        assert!(whole.check(at(1000), || Some(large)).is_err());
+        assert!(whole.check(at(1500), || panic!("asked too often")).is_err());
+        assert!(whole.check(at(2000), || None).is_err());
+        assert!(whole.check(at(3000), || Some(small)).is_ok());
+
+        let mut retina = WholeDisplay::new(rect(0, 3024, 1964), (1512, 982), 2.0);
+        assert!(retina.check(at(0), || Some((1800, 1169))).is_err());
+
+        for part in [rect(10, 1910, 1080), rect(0, 1920, 1000)] {
+            let mut region = WholeDisplay::new(part, small, 1.0);
+            assert!(region.check(at(0), || Some(large)).is_ok());
+        }
     }
 
     #[test]

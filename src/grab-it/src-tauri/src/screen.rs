@@ -45,6 +45,12 @@ fn monitor_rect(monitor: &Monitor, scale_factor: f64) -> Result<Rect, String> {
     })
 }
 
+pub(crate) fn monitor_size(monitor: &Monitor) -> Option<(u32, u32)> {
+    let scale_factor = monitor.scale_factor().map(f64::from).unwrap_or(1.0);
+    let rect = monitor_rect(monitor, scale_factor).ok()?;
+    Some((rect.width, rect.height))
+}
+
 fn monitor_info(index: usize, monitor: &Monitor) -> Result<MonitorInfo, String> {
     let scale_factor = monitor.scale_factor().map(f64::from).unwrap_or(1.0);
     let rect = monitor_rect(monitor, scale_factor)?;
