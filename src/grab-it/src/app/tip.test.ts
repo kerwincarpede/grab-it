@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { placeTip, splitTip, tip } from "./tip";
 
 describe("tip", () => {
   it("names an action and its key", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     expect(tip("Undo", "Mod+Z")).toBe("Undo (Ctrl+Z)");
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    expect(tip("Undo", "Mod+Z")).toBe("Undo (⌘Z)");
   });
 
   it("splits the key from the name again, but not other brackets", () => {
