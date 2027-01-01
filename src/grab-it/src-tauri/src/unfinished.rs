@@ -199,7 +199,8 @@ impl Unfinished {
         }
     }
 
-    fn captured(&self) -> Vec<(SoundSource, Captured, f64)> {
+    fn captured(&self) -> io::Result<Vec<(SoundSource, Captured, f64)>> {
+        let spare = self.video.parent().unwrap_or(&self.video);
         self.tracks
             .iter()
             .filter_map(
@@ -215,13 +216,15 @@ impl Unfinished {
                         &self.gaps,
                         offset,
                         holes,
+                        spare,
                     );
                     match sound {
-                        Ok(sound) => Some((track.source, sound, offset)),
-                        Err(err) => {
+                        Ok(sound) => Some(Ok((track.source, sound, offset))),
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {
                             eprintln!("Grab-it: could not read {}: {err}", track.wav.display());
                             None
                         }
+                        Err(err) => Some(Err(err)),
                     }
                 },
             )
@@ -252,7 +255,10 @@ fn finish(unfinished: &Unfinished, ffmpeg: &Path, noise_model: Option<&Path>) ->
         Ok(frames) => Duration::from_secs_f64(frames as f64 / f64::from(unfinished.fps)),
         Err(err) => return Outcome::Later(err.to_string()),
     };
-    let captured = unfinished.captured();
+    let captured = match unfinished.captured() {
+        Ok(captured) => captured,
+        Err(err) => return Outcome::Later(err.to_string()),
+    };
     if captured.is_empty() {
         return Outcome::Nothing;
     }
@@ -284,7 +290,15 @@ pub fn dir(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|data| dir_in(&data))
 }
 
-fn journals(dir: &Path) -> Vec<(PathBuf, File, Option<Unfinished>)> {
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn journals(dir: &Path) -> Vec<(PathBuf, Held, Option<Unfinished>)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -296,9 +310,10 @@ fn journals(dir: &Path) -> Vec<(PathBuf, File, Option<Unfinished>)> {
             let mut file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
             file.try_lock().ok()?;
             let mut text = String::new();
-            file.read_to_string(&mut text).ok()?;
-            let unfinished = Unfinished::read(&text);
-            Some((path, file, unfinished))
+            let read = file.read_to_string(&mut text);
+            let held = Held(file);
+            read.ok()?;
+            Some((path, held, Unfinished::read(&text)))
         })
         .collect()
 }
@@ -511,7 +526,7 @@ mod tests {
         let held = File::open(&journal).unwrap();
         held.try_lock().unwrap();
         assert!(super::journals(dir.path()).is_empty());
-        drop(held);
+        held.unlock().unwrap();
         assert_eq!(super::journals(dir.path()).len(), 1);
     }
 

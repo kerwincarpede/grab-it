@@ -1725,7 +1725,6 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
             install,
         } => (found, download, install),
     };
-    let installed = installed_path(&app.state::<FfmpegState>().app_data);
     let mut unusable = None;
     for path in &found {
         set_status(app, FfmpegStatus::Checking);
@@ -1737,9 +1736,6 @@ fn prepare(app: &AppHandle, source: Source) -> FfmpegResult<Ready> {
                 });
             }
             Err(err) => unusable = Some(err),
-        }
-        if *path == installed {
-            let _ = fs::remove_file(path);
         }
     }
     let Some(Download { build, to }) = download_to else {
@@ -3044,6 +3040,30 @@ At least one output file must be specified";
         }
         video.finish().unwrap();
         assert_eq!(probe_file(&path, &output).size, Some((24, 24)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_that_fails_its_test_is_kept_until_another_replaces_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let installed = installed_path(dir.path());
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        fs::write(
+            &installed,
+            "#!/bin/sh\necho 'No space left on device' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(FfmpegState::new(dir.path().to_path_buf()));
+        let source = Source::Search {
+            found: vec![installed.clone()],
+            download: None,
+            install: None,
+        };
+        assert!(prepare(app.handle(), source).is_err());
+        assert!(installed.is_file());
     }
 
     #[cfg(unix)]

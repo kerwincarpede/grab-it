@@ -64,7 +64,7 @@ A GIF also stops by itself after one minute.
 
 The toolbar shows **Saving…** for a moment, then the **Quick Access** card shows the recording with its length and size. Drag the preview or the filename into another app to share the MP4 or GIF, or choose **Copy** and paste the file into a chat, an email or a folder. Click the preview to play it, the folder to find it, or the bin to delete it. An MP4's card also has **Edit**, which opens it in the [video editor](/grab-it/video-editor/).
 
-If something went wrong with part of the recording, the card says so. For example, when ffmpeg isn't ready yet an MP4 is saved as a GIF instead (see [Recording options](/grab-it/recording/options/#format)), and when a sound couldn't be recorded, or the microphone was disconnected partway, the video is kept with the sound that worked.
+If something went wrong with part of the recording, the card says so. For example, when ffmpeg isn't ready yet an MP4 is saved as a GIF instead (see [Recording options](/grab-it/recording/options/#format)), and when a sound couldn't be recorded, or was cut off partway, the video is kept with the sound that worked.
 
 If the screen can't be read for a while, such as during a Windows administrator prompt or while the computer is locked, the video holds its last picture and carries on afterwards. After a minute, or when the display is unplugged, the recording ends and the card says so.
 

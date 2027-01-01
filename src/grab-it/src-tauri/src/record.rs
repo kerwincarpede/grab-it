@@ -144,6 +144,7 @@ pub struct BarStatus {
     pub microphone: Option<bool>,
     pub microphone_lost: bool,
     pub system: Option<bool>,
+    pub system_lost: bool,
     pub webcam: bool,
 }
 
@@ -408,6 +409,7 @@ fn test_session(paused_at: Option<u64>) -> Session {
             microphone: None,
             microphone_lost: false,
             system: None,
+            system_lost: false,
             webcam: false,
         }),
         path: PathBuf::new(),
@@ -661,7 +663,7 @@ pub fn record_webcam(shown: bool, app: AppHandle) {
         return;
     };
     std::thread::spawn(move || {
-        if shown {
+        show_webcam(&app, &session, shown, || {
             crate::webcam::open(
                 &app,
                 &session.monitor,
@@ -669,11 +671,32 @@ pub fn record_webcam(shown: bool, app: AppHandle) {
                 session.rect,
                 &session.recording,
             );
-        } else {
-            crate::webcam::close(&app);
-        }
-        session.update(&app, |status| status.webcam = shown);
+        });
     });
+}
+
+fn webcam_turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn show_webcam(app: &AppHandle, of: &Arc<Session>, shown: bool, open: impl FnOnce()) {
+    let _turn = webcam_turn();
+    if !session(app).is_some_and(|current| Arc::ptr_eq(&current, of)) {
+        return;
+    }
+    if shown {
+        open();
+    } else {
+        crate::webcam::close(app);
+    }
+    of.update(app, |status| status.webcam = shown);
+}
+
+fn no_longer_current(app: &AppHandle) {
+    let _turn = webcam_turn();
+    crate::webcam::close(app);
+    *app.state::<RecordState>().lock() = None;
 }
 
 #[tauri::command]
@@ -1023,6 +1046,7 @@ fn start_session(
             microphone: None,
             microphone_lost: false,
             system: None,
+            system_lost: false,
             webcam: recording.show_webcam,
         }),
         path: path.clone(),
@@ -1190,7 +1214,10 @@ fn start_session(
                                     &mut overlays,
                                     &mut |lost| {
                                         session.update(&handle, |status| {
-                                            status.microphone_lost = lost;
+                                            status.microphone_lost =
+                                                lost.contains(&SoundSource::Microphone);
+                                            status.system_lost =
+                                                lost.contains(&SoundSource::System);
                                         });
                                     },
                                 )
@@ -1202,9 +1229,8 @@ fn start_session(
             } else {
                 None
             };
-            crate::webcam::close(&handle);
             crate::hotkeys::release_recording(&handle);
-            *handle.state::<RecordState>().lock() = None;
+            no_longer_current(&handle);
             crate::tray::set_recording(&handle, false);
             let restart = controls.restart.load(Ordering::SeqCst);
             let discard = restart || controls.discard.load(Ordering::SeqCst);
@@ -1422,6 +1448,18 @@ fn sound_note(kept: bool, failed: &[(&str, String)]) -> Option<String> {
     })
 }
 
+fn partial_note(stopped: &[(&str, String)]) -> Option<String> {
+    match stopped {
+        [(one, why), (other, same)] if why == same => {
+            Some(format!("Recorded only part of {one} and {other}: {why}."))
+        }
+        _ => stopped
+            .iter()
+            .map(|(what, why)| format!("Recorded only part of {what}: {why}."))
+            .reduce(|notes, note| format!("{notes} {note}")),
+    }
+}
+
 fn final_note(failed: &[(&str, String)], kept: bool, muxed: Result<(), String>) -> Option<String> {
     match muxed {
         Err(err) if kept => Some(no_sound(&err)),
@@ -1546,7 +1584,7 @@ fn record_mp4(
     noise_model: Option<&Path>,
     unfinished_dir: Option<&Path>,
     overlays: &mut Overlays,
-    on_microphone_lost: &mut dyn FnMut(bool),
+    on_lost: &mut dyn FnMut(&[SoundSource]),
 ) -> Result<(Duration, Option<String>), String> {
     let mut failed: Vec<(&str, String)> = refused;
     let sounds: Vec<Sound> = inputs
@@ -1578,7 +1616,7 @@ fn record_mp4(
         }
     };
     mute(&sounds);
-    let mut microphone_lost = false;
+    let mut lost = Vec::new();
     let NativeGrab::Frame {
         mut frame,
         mut pointer,
@@ -1650,12 +1688,14 @@ fn record_mp4(
         if let Some(journal) = &mut journal {
             journal.update(started, pacer.gaps(), &sounds);
         }
-        let lost = sounds
+        let now_lost: Vec<SoundSource> = sounds
             .iter()
-            .any(|sound| matches!(sound.input(), Input::Microphone(_)) && sound.lost().is_some());
-        if lost != microphone_lost {
-            microphone_lost = lost;
-            on_microphone_lost(lost);
+            .filter(|sound| sound.lost().is_some())
+            .map(|sound| SoundSource::of(sound.input()))
+            .collect();
+        if now_lost != lost {
+            lost = now_lost;
+            on_lost(&lost);
         }
         let due = started + pacer.next_frame_at();
         let now = Instant::now();
@@ -1713,10 +1753,10 @@ fn record_mp4(
     for sound in sounds {
         let what = sound.what();
         let source = SoundSource::of(sound.input());
-        let prepared = sound.stop().and_then(|sound| {
+        let prepared = sound.stop().and_then(|mut sound| {
             let offset = audio::offset(started, sound.first_sample);
             sound
-                .cut(pacer.gaps(), offset)
+                .cut(pacer.gaps(), offset, path.parent().unwrap_or(path))
                 .map_err(|err| format!("could not cut the sound to the video: {err}"))?;
             Ok((source, sound, offset))
         });
@@ -1725,7 +1765,7 @@ fn record_mp4(
                 let expected = sharing_stopped && track.0 == SoundSource::System;
                 if let Some(why) = track.1.lost.as_ref().filter(|_| !expected) {
                     eprintln!("Grab-it: {what} stopped partway: {why}");
-                    stopped.push(format!("Recorded only part of {what}: {why}."));
+                    stopped.push((what, why.clone()));
                 }
                 captured.push(track);
             }
@@ -1757,11 +1797,12 @@ fn record_mp4(
         }
     }
     track.audio = Some(if muxed.is_ok() { sources } else { Vec::new() });
-    let stopped = stopped.into_iter().next().filter(|_| muxed.is_ok());
+    let stopped = partial_note(&stopped).filter(|_| muxed.is_ok());
     let too_slow = pacer
         .missing_seconds()
         .map(|seconds| too_slow_note(seconds, spec.fps, output_size.0));
-    let note = join_notes(too_slow, final_note(&failed, kept, muxed).or(stopped));
+    let sound = join_notes(final_note(&failed, kept, muxed), stopped);
+    let note = join_notes(too_slow, sound);
     if let Err(err) = track.save(path) {
         eprintln!("Grab-it: no pointer sidecar: {err}");
     }
@@ -2169,6 +2210,38 @@ mod tests {
     }
 
     #[test]
+    fn a_webcam_belongs_to_its_recording_and_is_closed_after_it_has_opened() {
+        let (app, session) = app_with_a_recording();
+        let app = app.handle();
+        let opened = AtomicU64::new(0);
+        let open = || {
+            opened.fetch_add(1, Ordering::SeqCst);
+        };
+        let (opening, begun) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                show_webcam(app, &session, true, || {
+                    opening.send(()).unwrap();
+                    std::thread::sleep(STILL_WAITING);
+                    open();
+                });
+            });
+            begun.recv_timeout(SOON).unwrap();
+            no_longer_current(app);
+            assert_eq!(opened.load(Ordering::SeqCst), 1, "it closed too early");
+        });
+        show_webcam(app, &session, true, open);
+        assert_eq!(opened.load(Ordering::SeqCst), 1, "its recording had ended");
+
+        let next = Arc::new(test_session(None));
+        *app.state::<RecordState>().lock() = Some(Arc::clone(&next));
+        show_webcam(app, &next, true, open);
+        show_webcam(app, &session, false, open);
+        assert!(next.status().webcam);
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
     fn a_rescan_leaves_a_recording_out_until_it_is_saved_or_discarded() {
         use crate::library::{Library, LibraryState, rescan_now};
         let dir = tempfile::tempdir().unwrap();
@@ -2532,6 +2605,28 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&finished).unwrap(),
             r#"{"path":"/p/recordings/Grab-it.mp4","durationMs":5021,"format":"mp4","id":4}"#
+        );
+    }
+
+    #[test]
+    fn the_card_names_every_sound_that_was_recorded_in_part() {
+        let cut_short = |what, why: &str| (what, why.to_owned());
+        let microphone = cut_short("the microphone", "it was disconnected");
+        let system = cut_short("the system sound", "it was disconnected");
+        let full = cut_short("the system sound", "the temporary folder is full");
+        assert_eq!(partial_note(&[]), None);
+        assert_eq!(
+            partial_note(std::slice::from_ref(&system)).unwrap(),
+            "Recorded only part of the system sound: it was disconnected."
+        );
+        assert_eq!(
+            partial_note(&[microphone.clone(), system]).unwrap(),
+            "Recorded only part of the microphone and the system sound: it was disconnected."
+        );
+        assert_eq!(
+            partial_note(&[microphone, full]).unwrap(),
+            "Recorded only part of the microphone: it was disconnected. \
+             Recorded only part of the system sound: the temporary folder is full."
         );
     }
 

@@ -85,6 +85,7 @@ pub fn recording_system_audio() -> bool {
 }
 
 const SILENCE_AFTER: Duration = Duration::from_millis(100);
+const CATCHES_UP_WITHIN: Duration = Duration::from_secs(1);
 const LOSS_AFTER: Duration = Duration::from_millis(5);
 const LOST_AFTER: Duration = Duration::from_secs(3);
 
@@ -113,6 +114,27 @@ impl WavWriter<BufWriter<File>> {
         self.data_bytes = u32::try_from(data_bytes).unwrap_or(u32::MAX);
         Ok(())
     }
+
+    fn keep_written(self, frame_bytes: u64, at_most: u64) -> io::Result<u64> {
+        let (mut file, _unwritten) = self.out.into_parts();
+        let header = u64::from(WAV_HEADER_BYTES);
+        let written = file.metadata()?.len().saturating_sub(header).min(at_most);
+        let data_bytes = written / frame_bytes * frame_bytes;
+        file.set_len(header + data_bytes)?;
+        if let Err(err) = write_sizes(&mut file, u32::try_from(data_bytes).unwrap_or(u32::MAX)) {
+            eprintln!("Grab-it: could not note the length of the sound: {err}");
+        }
+        Ok(data_bytes)
+    }
+}
+
+fn write_sizes<W: Write + Seek>(out: &mut W, data_bytes: u32) -> io::Result<()> {
+    out.seek(SeekFrom::Start(4))?;
+    out.write_all(&(data_bytes.saturating_add(WAV_HEADER_BYTES - 8)).to_le_bytes())?;
+    out.seek(SeekFrom::Start(40))?;
+    out.write_all(&data_bytes.to_le_bytes())?;
+    out.seek(SeekFrom::End(0))?;
+    Ok(())
 }
 
 impl<W: Write + Seek> WavWriter<W> {
@@ -166,15 +188,16 @@ impl<W: Write + Seek> WavWriter<W> {
     }
 
     pub fn finish(mut self) -> io::Result<W> {
-        self.out.seek(SeekFrom::Start(4))?;
-        self.out
-            .write_all(&(self.data_bytes.saturating_add(WAV_HEADER_BYTES - 8)).to_le_bytes())?;
-        self.out.seek(SeekFrom::Start(40))?;
-        self.out.write_all(&self.data_bytes.to_le_bytes())?;
-        self.out.seek(SeekFrom::End(0))?;
+        write_sizes(&mut self.out, self.data_bytes)?;
         self.out.flush()?;
         Ok(self.out)
     }
+}
+
+struct Late {
+    from: u64,
+    by: Duration,
+    since: Instant,
 }
 
 struct Sink {
@@ -185,6 +208,7 @@ struct Sink {
     frames: u64,
     holes: Vec<(u64, u64)>,
     gaps: Gaps,
+    late: Vec<Late>,
     last_push: Option<Instant>,
     captured_to: Option<Duration>,
     lost: Option<String>,
@@ -238,6 +262,7 @@ impl Sink {
             frames: 0,
             holes: Vec::new(),
             gaps,
+            late: Vec::new(),
             last_push: None,
             captured_to: None,
             lost: None,
@@ -269,7 +294,10 @@ impl Sink {
             }
             Some(first) => match self.gaps {
                 Gaps::Ignore => 0,
-                Gaps::Fill => missing_frames(first, self.frames, self.sample_rate, heard),
+                Gaps::Fill => {
+                    self.note_lateness(first, heard);
+                    0
+                }
                 Gaps::FillJumps => skipped.map_or(0, |skipped| {
                     let late = lateness(first, self.frames, self.sample_rate, heard);
                     frames_in(skipped.min(late), self.sample_rate)
@@ -296,10 +324,72 @@ impl Sink {
                 }
                 self.frames += silence + samples.len() as u64 / channels;
             }
-            Err(err) if self.error.is_none() => {
-                self.error = Some(format!("could not write the sound: {err}"));
+            Err(err) => self.stop_writing(&err, u64::MAX),
+        }
+    }
+
+    fn note_lateness(&mut self, first: Instant, heard: Instant) {
+        let late = lateness(first, self.frames, self.sample_rate, heard);
+        let mut noted: Duration = self.late.iter().map(|late| late.by).sum();
+        if late > noted + SILENCE_AFTER {
+            self.late.push(Late {
+                from: self.frames,
+                by: late - noted,
+                since: heard,
+            });
+        }
+        while noted > late
+            && let Some(last) = self.late.last_mut()
+        {
+            let caught_up = last.by.min(noted - late);
+            last.by -= caught_up;
+            noted -= caught_up;
+            if last.by <= SILENCE_AFTER {
+                noted -= last.by;
+                self.late.pop();
             }
-            Err(_) => {}
+        }
+        let settled = self
+            .late
+            .iter()
+            .take_while(|late| heard.saturating_duration_since(late.since) >= CATCHES_UP_WITHIN);
+        self.fill_late(settled.count());
+    }
+
+    fn fill_late(&mut self, count: usize) {
+        let mut filled = 0;
+        for late in self.late.drain(..count) {
+            let silence = frames_in(late.by, self.sample_rate);
+            let from = late.from + filled;
+            self.holes.push((from, from + silence));
+            filled += silence;
+        }
+        for late in &mut self.late {
+            late.from += filled;
+        }
+        self.frames += filled;
+    }
+
+    fn stop_writing(&mut self, err: &io::Error, at_most: u64) {
+        eprintln!("Grab-it: could not write the sound: {err}");
+        self.cut_off = true;
+        let frame_bytes = u64::from(self.channels.max(1)) * 2;
+        let kept = self
+            .writer
+            .take()
+            .map(|writer| writer.keep_written(frame_bytes, at_most));
+        if matches!(kept, Some(Ok(bytes)) if bytes > 0) {
+            self.lost.get_or_insert_with(|| {
+                match err.kind() {
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                        "the temporary folder is full"
+                    }
+                    _ => "it could not be written any further",
+                }
+                .to_owned()
+            });
+        } else {
+            self.error = Some(format!("could not write the sound: {err}"));
         }
     }
 
@@ -315,8 +405,7 @@ impl Sink {
         }
         let bytes = frames * u64::from(self.channels.max(1)) * 2;
         if let Some(Err(err)) = self.writer.as_mut().map(|writer| writer.truncate(bytes)) {
-            self.error
-                .get_or_insert(format!("could not write the sound: {err}"));
+            self.stop_writing(&err, bytes);
         }
         self.frames = frames;
         if frames == 0 {
@@ -335,24 +424,17 @@ impl Sink {
     }
 
     fn finish(&mut self) -> Result<Option<Instant>, String> {
-        if let Some(err) = self.error.take() {
-            return Err(err);
+        self.fill_late(self.late.len());
+        if let Some(Err(err)) = self.writer.as_mut().map(|writer| writer.out.flush()) {
+            self.stop_writing(&err, u64::MAX);
         }
-        if let Some(writer) = self.writer.take() {
-            writer
-                .finish()
-                .map_err(|err| format!("could not write the sound: {err}"))?;
+        if let Some(Err(err)) = self.writer.take().map(WavWriter::finish) {
+            eprintln!("Grab-it: could not note the length of the sound: {err}");
         }
-        Ok(self.first_sample)
-    }
-}
-
-pub fn missing_frames(first: Instant, written: u64, sample_rate: u32, heard: Instant) -> u64 {
-    let late = lateness(first, written, sample_rate, heard);
-    if late > SILENCE_AFTER {
-        frames_in(late, sample_rate)
-    } else {
-        0
+        match self.error.take() {
+            Some(err) => Err(err),
+            None => Ok(self.first_sample),
+        }
     }
 }
 
@@ -501,40 +583,62 @@ impl Captured {
         gaps: &[Gap],
         offset: f64,
         holes: &[(u64, u64)],
+        spare: &Path,
     ) -> io::Result<Self> {
-        let copy = Self {
-            wav: wav.with_extension("kept.wav"),
+        let ranges = gap_frames(gaps, offset, sample_rate);
+        let copy = cut_copy(wav, "kept.wav", spare, |copy| {
+            cut_wav(wav, copy, channels, sample_rate, &ranges, holes)
+        })?;
+        Ok(Self {
+            wav: copy,
             first_sample: Instant::now(),
             channels,
             sample_rate,
             holes: Vec::new(),
             lost: None,
-        };
-        let ranges = gap_frames(gaps, offset, sample_rate);
-        cut_wav(wav, &copy.wav, channels, sample_rate, &ranges, holes)?;
-        Ok(copy)
+        })
     }
 
-    pub fn cut(&self, gaps: &[Gap], offset: f64) -> io::Result<()> {
+    pub fn cut(&mut self, gaps: &[Gap], offset: f64, spare: &Path) -> io::Result<()> {
         let ranges = gap_frames(gaps, offset, self.sample_rate);
         if ranges.is_empty() && self.holes.is_empty() {
             return Ok(());
         }
-        let cut = self.wav.with_extension("cut.wav");
-        let result = cut_wav(
-            &self.wav,
-            &cut,
-            self.channels,
-            self.sample_rate,
-            &ranges,
-            &self.holes,
-        )
-        .and_then(|()| fs::rename(&cut, &self.wav));
-        if result.is_err() {
-            let _ = fs::remove_file(&cut);
-        }
-        result
+        let cut = cut_copy(&self.wav, "cut.wav", spare, |copy| {
+            cut_wav(
+                &self.wav,
+                copy,
+                self.channels,
+                self.sample_rate,
+                &ranges,
+                &self.holes,
+            )
+        })?;
+        let whole = std::mem::replace(&mut self.wav, cut);
+        let _ = fs::remove_file(whole);
+        Ok(())
     }
+}
+
+fn cut_copy(
+    wav: &Path,
+    extension: &str,
+    spare: &Path,
+    write: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    let beside = wav.with_extension(extension);
+    let elsewhere = spare.join(beside.file_name().unwrap_or_default());
+    let attempt = |copy: PathBuf| {
+        write(&copy)
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&copy);
+            })
+            .map(|()| copy)
+    };
+    attempt(beside).or_else(|err| {
+        eprintln!("Grab-it: cutting the sound in the save folder instead: {err}");
+        attempt(elsewhere)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -736,10 +840,13 @@ impl Sound {
             Some(capture) => capture.stop(),
             None => None,
         };
-        let (finished, channels, sample_rate, holes) = {
+        let (finished, channels, sample_rate, holes, lost) = {
             let mut sink = lock(&self.sink);
+            let whole = !sink.cut_off;
+            let finished = sink.finish();
+            let lost = lost.or_else(|| sink.lost.clone().filter(|_| whole && sink.cut_off));
             let holes = std::mem::take(&mut sink.holes);
-            (sink.finish(), sink.channels, sink.sample_rate, holes)
+            (finished, sink.channels, sink.sample_rate, holes, lost)
         };
         let wav = std::mem::take(&mut self.wav);
         match finished {
@@ -964,6 +1071,16 @@ pub fn pulse_failure(text: &str) -> Option<&str> {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn without_media_types(name: &str) -> &str {
+    name.strip_suffix(']')
+        .or_else(|| {
+            let (name, types) = name.rsplit_once("] (")?;
+            types.ends_with(')').then_some(name)
+        })
+        .unwrap_or(name)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_pulse_sources(text: &str) -> Vec<MicrophoneInfo> {
     text.lines()
         .filter(|line| line.starts_with(['*', ' ']))
@@ -975,7 +1092,7 @@ pub fn parse_pulse_sources(text: &str) -> Vec<MicrophoneInfo> {
             };
             let rest = rest.trim_start();
             let (id, name) = match rest.split_once(" [") {
-                Some((id, name)) => (id.trim(), name.strip_suffix(']').unwrap_or(name).trim()),
+                Some((id, name)) => (id.trim(), without_media_types(name).trim()),
                 None => (rest.trim(), ""),
             };
             if id.is_empty() || id.ends_with(MONITOR_SUFFIX) {
@@ -1886,7 +2003,7 @@ mod tests {
         let samples: Vec<i16> = (0..20).flat_map(|n| [n, -n]).collect();
         writer.write(&samples).unwrap();
         writer.finish().unwrap();
-        let sound = Captured {
+        let mut sound = Captured {
             wav: wav.clone(),
             first_sample: Instant::now(),
             channels: 2,
@@ -1898,9 +2015,9 @@ mod tests {
             start: Duration::from_millis(500),
             length: Duration::from_millis(300),
         };
-        sound.cut(&[gap], 0.0).unwrap();
+        sound.cut(&[gap], 0.0, dir.path()).unwrap();
 
-        let bytes = fs::read(&wav).unwrap();
+        let bytes = fs::read(&sound.wav).unwrap();
         let kept: Vec<i16> = bytes[44..]
             .as_chunks::<2>()
             .0
@@ -1916,6 +2033,60 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         drop(sound);
         assert!(!wav.exists());
+    }
+
+    #[test]
+    fn what_was_written_before_the_disk_filled_up_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("mic.wav");
+        let sink = Sink::create(&wav, 2, 1000, Gaps::Ignore).unwrap();
+        let mut sink = lock(&sink);
+        let started = Instant::now();
+        sink.push(&[7; 9000], started);
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        sink.stop_writing(&full, u64::MAX);
+        sink.push(&[9; 9000], started);
+        assert!(sink.finish().unwrap().is_some());
+        assert_eq!(sink.lost.as_deref(), Some("the temporary folder is full"));
+        let bytes = fs::read(&wav).unwrap();
+        let kept = bytes.len() - 44;
+        assert!(kept > 8000 && kept.is_multiple_of(4), "{kept}");
+        assert!(bytes[44..].as_chunks::<2>().0.iter().all(|s| *s == [7, 0]));
+        assert_eq!(bytes[40..44], (kept as u32).to_le_bytes());
+
+        let empty = Sink::create(&dir.path().join("none.wav"), 2, 1000, Gaps::Ignore).unwrap();
+        let mut empty = lock(&empty);
+        empty.push(&[7; 10], started);
+        empty.stop_writing(&full, u64::MAX);
+        assert!(empty.finish().is_err());
+    }
+
+    #[test]
+    fn sound_is_cut_in_the_save_folder_when_the_temporary_one_cannot_take_a_copy() {
+        let (temp, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let wav = temp.path().join("mic.wav");
+        let mut writer =
+            WavWriter::new(BufWriter::new(File::create(&wav).unwrap()), 1, 10).unwrap();
+        writer.write(&[3; 20]).unwrap();
+        writer.finish().unwrap();
+        fs::create_dir(temp.path().join("mic.cut.wav")).unwrap();
+        let mut sound = Captured {
+            wav: wav.clone(),
+            first_sample: Instant::now(),
+            channels: 1,
+            sample_rate: 10,
+            holes: Vec::new(),
+            lost: None,
+        };
+        let gap = Gap {
+            start: Duration::from_millis(500),
+            length: Duration::from_millis(500),
+        };
+        sound.cut(&[gap], 0.0, folder.path()).unwrap();
+        assert!(!wav.exists());
+        assert_eq!(fs::metadata(&sound.wav).unwrap().len(), 44 + 30);
+        drop(sound);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -1938,7 +2109,7 @@ mod tests {
         let samples: Vec<i16> = (0..300).collect();
         writer.write(&samples).unwrap();
         writer.finish().unwrap();
-        let sound = Captured {
+        let mut sound = Captured {
             wav: wav.clone(),
             first_sample: Instant::now(),
             channels: 1,
@@ -1958,9 +2129,9 @@ mod tests {
             gap(1000, 10),
             gap(2500, 1500),
         ];
-        sound.cut(&gaps, 0.0).unwrap();
+        sound.cut(&gaps, 0.0, dir.path()).unwrap();
 
-        let bytes = fs::read(&wav).unwrap();
+        let bytes = fs::read(&sound.wav).unwrap();
         let kept: Vec<i16> = bytes[44..]
             .as_chunks::<2>()
             .0
@@ -2007,6 +2178,24 @@ mod tests {
             ]
         );
         assert_eq!(parse_pulse_sources(""), Vec::new());
+    }
+
+    #[test]
+    fn the_media_types_ffmpeg_8_lists_are_not_part_of_a_microphone_s_name() {
+        let text = "Auto-detected sources for pulse:\n\
+                    \x20 out.monitor [Monitor of Speakers] (none)\n\
+                    * testmic [TestMic] (none)\n\
+                    \x20 yeti [Yeti [USB] (2)] (audio, video)\n\
+                    \x20 older [Yeti (2)]\n\
+                    \x20 odd [Yeti [USB] (2)]\n";
+        let names: Vec<String> = parse_pulse_sources(text)
+            .into_iter()
+            .map(|microphone| microphone.name)
+            .collect();
+        assert_eq!(
+            names,
+            ["TestMic", "Yeti [USB] (2)", "Yeti (2)", "Yeti [USB] (2)"]
+        );
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2112,11 +2301,6 @@ mod tests {
     fn a_late_chunk_of_system_sound_is_preceded_by_silence() {
         let first = Instant::now() + Duration::from_secs(1);
         let ms = Duration::from_millis;
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(1000)), 0);
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(1100)), 0);
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(500)), 0);
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(3500)), 2500);
-
         let dir = tempfile::tempdir().unwrap();
         let record = |name: &str, chunks: &[(i16, Duration)], gaps: &[Gap]| {
             let wav = dir.path().join(name);
@@ -2130,7 +2314,7 @@ mod tests {
                 fs::metadata(&wav).unwrap().len(),
                 44 + 400 * chunks.len() as u64
             );
-            let sound = Captured {
+            let mut sound = Captured {
                 wav: wav.clone(),
                 first_sample: first,
                 channels: 2,
@@ -2138,8 +2322,8 @@ mod tests {
                 holes: std::mem::take(&mut sink.holes),
                 lost: None,
             };
-            sound.cut(gaps, 0.0).unwrap();
-            let bytes = fs::read(&wav).unwrap();
+            sound.cut(gaps, 0.0, dir.path()).unwrap();
+            let bytes = fs::read(&sound.wav).unwrap();
             bytes[44..]
                 .as_chunks::<2>()
                 .0
@@ -2170,6 +2354,50 @@ mod tests {
         lock(&sink).push(&[2; 200], first + ms(700));
         lock(&sink).finish().unwrap();
         assert_eq!(fs::metadata(&wav).unwrap().len(), 44 + 800);
+    }
+
+    fn holes_in_system_sound(chunks: impl IntoIterator<Item = u64>) -> Vec<(u64, u64)> {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Sink::create(&dir.path().join("system.wav"), 1, 1000, Gaps::Fill).unwrap();
+        let mut sink = lock(&sink);
+        let started = Instant::now();
+        for at in chunks {
+            sink.push(&[1; 20], started + Duration::from_millis(at));
+        }
+        sink.finish().unwrap();
+        std::mem::take(&mut sink.holes)
+    }
+
+    #[test]
+    fn system_sound_that_is_held_up_and_then_catches_up_is_not_moved() {
+        let steady = |from: u64, to: u64| (from..=to).step_by(20);
+        let held_up = (0..25).map(|_| 1500);
+        let all = steady(20, 1000).chain(held_up).chain(steady(1520, 5000));
+        assert_eq!(holes_in_system_sound(all), []);
+
+        let slowly = (0..49).map(|n| 1500 + n * 10);
+        let all = steady(20, 1000).chain(slowly).chain(steady(2000, 5000));
+        assert_eq!(holes_in_system_sound(all), []);
+
+        let held_up_twice = [1400, 1400, 1400, 1700]
+            .into_iter()
+            .chain((0..31).map(|_| 1710));
+        let all = steady(20, 1000)
+            .chain(held_up_twice)
+            .chain(steady(1720, 5000));
+        assert_eq!(holes_in_system_sound(all), []);
+    }
+
+    #[test]
+    fn stretches_in_which_nothing_played_are_filled_where_they_were() {
+        let steady = |from: u64, to: u64| (from..=to).step_by(20);
+        let all = steady(20, 1000)
+            .chain(steady(1520, 1800))
+            .chain(steady(2120, 5000));
+        assert_eq!(holes_in_system_sound(all), [(1000, 1500), (1800, 2100)]);
+
+        let to_the_end = steady(20, 1000).chain(steady(1520, 1600));
+        assert_eq!(holes_in_system_sound(to_the_end), [(1000, 1500)]);
     }
 
     #[test]

@@ -36,6 +36,8 @@ Click the microphone to mute it, and again to turn it back on. While it's muted,
 
 When you record the system sound but no microphone, the button mutes the system sound instead. The [menu](#the-menu) mutes either one.
 
+If the system sound is cut off, for example because the sound server on Linux restarts, a red speaker button that can't be pressed appears. What was recorded until then is kept, and the rest of the video is without it.
+
 ## Pause
 
 Click **Pause** to stop recording for a while, for example while you set up the next step. The dot turns amber and stops pulsing, **Recording** changes to **Paused**, the time stops and blinks, and **Pause** slides to **Resume**. Nothing is recorded until you click **Resume**, and the time you were paused is left out of the video.
@@ -52,8 +54,8 @@ Click **⋯** for the rest:
 
 | Item | What it does |
 | --- | --- |
-| **Microphone** | Turn the microphone on or off. Shown when you record one. |
-| **System sound** | Turn the system sound on or off. Shown when you record it. |
+| **Microphone** | Turn the microphone on or off. Shown while you record one. |
+| **System sound** | Turn the system sound on or off. Shown while you record it. |
 | **Webcam** | Show or hide the webcam bubble. It works even if you started without it. |
 | **Restart** | Move what you've recorded so far to the Trash and start again on the same area, with the countdown if you have one. What you muted stays muted, and a hidden webcam stays hidden. |
 | **Discard** | Stop, and move the recording to the Trash instead of saving it. |

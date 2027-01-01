@@ -324,6 +324,7 @@ export type BarStatus_Deserialize = {
 	microphone?: boolean | null,
 	microphoneLost: boolean,
 	system?: boolean | null,
+	systemLost: boolean,
 	webcam: boolean,
 };
 
@@ -338,6 +339,7 @@ export type BarStatus_Serialize = {
 	microphone: boolean | null,
 	microphoneLost: boolean,
 	system: boolean | null,
+	systemLost: boolean,
 	webcam: boolean,
 };
 
