@@ -511,7 +511,7 @@ pub fn editor_export(
     let target = PathBuf::from(target);
     check_export_target(&capture, &target)?;
     let bytes = encode_export(raw_body(&request)?, &target)?;
-    fs::write(&target, bytes).map_err(|err| format!("could not export: {err}"))
+    crate::whole_file::replace(&target, &bytes).map_err(|err| format!("could not export: {err}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

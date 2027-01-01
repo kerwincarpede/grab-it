@@ -156,6 +156,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - JPEG, GIF, BMP and PDF have no transparency, so `onWhite` fills clear parts with white in the page first.
 - TIFF is written by `tiff_with_alpha`, because the `image` crate leaves out the `ExtraSamples` tag and libtiff-based readers then show clear parts as black.
 - A PDF is one page holding the lossless image at 96 pixels per inch.
+- An export is written to a hidden file beside its target and renamed over it once it is whole (`whole_file.rs`), so a full disk leaves the file it was to replace as it was. Guides are exported the same way, and a Markdown guide renames nothing until its text and every picture are written.
 - `check_export_target` refuses the original, its sidecars, and its assets folder.
 - Images travel as raw request bodies, with the export path URI-encoded in the `x-export-path` header. Export dialogs share `chooseExportFile` in `src/app/exportDialog.ts`, which opens in the last export folder.
 - `save_dialog.rs` opens the dialog, not the dialog plugin's own command. A name typed without an ending gets one after the system dialog has closed, so the system never asked about replacing that file; `choose` asks, and **Cancel** goes back to the dialog.
