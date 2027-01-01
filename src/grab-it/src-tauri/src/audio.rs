@@ -85,6 +85,7 @@ pub fn recording_system_audio() -> bool {
 }
 
 const SILENCE_AFTER: Duration = Duration::from_millis(100);
+const CATCHES_UP_WITHIN: Duration = Duration::from_secs(1);
 const LOSS_AFTER: Duration = Duration::from_millis(5);
 const LOST_AFTER: Duration = Duration::from_secs(3);
 
@@ -193,6 +194,12 @@ impl<W: Write + Seek> WavWriter<W> {
     }
 }
 
+struct Late {
+    from: u64,
+    by: Duration,
+    since: Instant,
+}
+
 struct Sink {
     writer: Option<WavWriter<BufWriter<File>>>,
     channels: u16,
@@ -201,6 +208,7 @@ struct Sink {
     frames: u64,
     holes: Vec<(u64, u64)>,
     gaps: Gaps,
+    late: Vec<Late>,
     last_push: Option<Instant>,
     captured_to: Option<Duration>,
     lost: Option<String>,
@@ -254,6 +262,7 @@ impl Sink {
             frames: 0,
             holes: Vec::new(),
             gaps,
+            late: Vec::new(),
             last_push: None,
             captured_to: None,
             lost: None,
@@ -285,7 +294,10 @@ impl Sink {
             }
             Some(first) => match self.gaps {
                 Gaps::Ignore => 0,
-                Gaps::Fill => missing_frames(first, self.frames, self.sample_rate, heard),
+                Gaps::Fill => {
+                    self.note_lateness(first, heard);
+                    0
+                }
                 Gaps::FillJumps => skipped.map_or(0, |skipped| {
                     let late = lateness(first, self.frames, self.sample_rate, heard);
                     frames_in(skipped.min(late), self.sample_rate)
@@ -314,6 +326,48 @@ impl Sink {
             }
             Err(err) => self.stop_writing(&err, u64::MAX),
         }
+    }
+
+    fn note_lateness(&mut self, first: Instant, heard: Instant) {
+        let late = lateness(first, self.frames, self.sample_rate, heard);
+        let mut noted: Duration = self.late.iter().map(|late| late.by).sum();
+        if late > noted + SILENCE_AFTER {
+            self.late.push(Late {
+                from: self.frames,
+                by: late - noted,
+                since: heard,
+            });
+        }
+        while noted > late
+            && let Some(last) = self.late.last_mut()
+        {
+            let caught_up = last.by.min(noted - late);
+            last.by -= caught_up;
+            noted -= caught_up;
+            if last.by <= SILENCE_AFTER {
+                noted -= last.by;
+                self.late.pop();
+            }
+        }
+        let settled = self
+            .late
+            .iter()
+            .take_while(|late| heard.saturating_duration_since(late.since) >= CATCHES_UP_WITHIN);
+        self.fill_late(settled.count());
+    }
+
+    fn fill_late(&mut self, count: usize) {
+        let mut filled = 0;
+        for late in self.late.drain(..count) {
+            let silence = frames_in(late.by, self.sample_rate);
+            let from = late.from + filled;
+            self.holes.push((from, from + silence));
+            filled += silence;
+        }
+        for late in &mut self.late {
+            late.from += filled;
+        }
+        self.frames += filled;
     }
 
     fn stop_writing(&mut self, err: &io::Error, at_most: u64) {
@@ -370,6 +424,7 @@ impl Sink {
     }
 
     fn finish(&mut self) -> Result<Option<Instant>, String> {
+        self.fill_late(self.late.len());
         if let Some(Err(err)) = self.writer.as_mut().map(|writer| writer.out.flush()) {
             self.stop_writing(&err, u64::MAX);
         }
@@ -380,15 +435,6 @@ impl Sink {
             Some(err) => Err(err),
             None => Ok(self.first_sample),
         }
-    }
-}
-
-pub fn missing_frames(first: Instant, written: u64, sample_rate: u32, heard: Instant) -> u64 {
-    let late = lateness(first, written, sample_rate, heard);
-    if late > SILENCE_AFTER {
-        frames_in(late, sample_rate)
-    } else {
-        0
     }
 }
 
@@ -2255,11 +2301,6 @@ mod tests {
     fn a_late_chunk_of_system_sound_is_preceded_by_silence() {
         let first = Instant::now() + Duration::from_secs(1);
         let ms = Duration::from_millis;
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(1000)), 0);
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(1100)), 0);
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(500)), 0);
-        assert_eq!(missing_frames(first, 1000, 1000, first + ms(3500)), 2500);
-
         let dir = tempfile::tempdir().unwrap();
         let record = |name: &str, chunks: &[(i16, Duration)], gaps: &[Gap]| {
             let wav = dir.path().join(name);
@@ -2313,6 +2354,50 @@ mod tests {
         lock(&sink).push(&[2; 200], first + ms(700));
         lock(&sink).finish().unwrap();
         assert_eq!(fs::metadata(&wav).unwrap().len(), 44 + 800);
+    }
+
+    fn holes_in_system_sound(chunks: impl IntoIterator<Item = u64>) -> Vec<(u64, u64)> {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Sink::create(&dir.path().join("system.wav"), 1, 1000, Gaps::Fill).unwrap();
+        let mut sink = lock(&sink);
+        let started = Instant::now();
+        for at in chunks {
+            sink.push(&[1; 20], started + Duration::from_millis(at));
+        }
+        sink.finish().unwrap();
+        std::mem::take(&mut sink.holes)
+    }
+
+    #[test]
+    fn system_sound_that_is_held_up_and_then_catches_up_is_not_moved() {
+        let steady = |from: u64, to: u64| (from..=to).step_by(20);
+        let held_up = (0..25).map(|_| 1500);
+        let all = steady(20, 1000).chain(held_up).chain(steady(1520, 5000));
+        assert_eq!(holes_in_system_sound(all), []);
+
+        let slowly = (0..49).map(|n| 1500 + n * 10);
+        let all = steady(20, 1000).chain(slowly).chain(steady(2000, 5000));
+        assert_eq!(holes_in_system_sound(all), []);
+
+        let held_up_twice = [1400, 1400, 1400, 1700]
+            .into_iter()
+            .chain((0..31).map(|_| 1710));
+        let all = steady(20, 1000)
+            .chain(held_up_twice)
+            .chain(steady(1720, 5000));
+        assert_eq!(holes_in_system_sound(all), []);
+    }
+
+    #[test]
+    fn stretches_in_which_nothing_played_are_filled_where_they_were() {
+        let steady = |from: u64, to: u64| (from..=to).step_by(20);
+        let all = steady(20, 1000)
+            .chain(steady(1520, 1800))
+            .chain(steady(2120, 5000));
+        assert_eq!(holes_in_system_sound(all), [(1000, 1500), (1800, 2100)]);
+
+        let to_the_end = steady(20, 1000).chain(steady(1520, 1600));
+        assert_eq!(holes_in_system_sound(to_the_end), [(1000, 1500)]);
     }
 
     #[test]
