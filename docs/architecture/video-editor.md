@@ -92,7 +92,7 @@ A sidecar that uses everything looks like this:
   "captions": {
     "burnIn": true,
     "style": { "look": "outline", "size": "large", "position": "top" },
-    "cues": [{ "id": "q1", "startMs": 1300, "endMs": 2600, "text": "Click Save." }]
+    "cues": [{ "id": "q1", "startMs": 1300, "endMs": 2600, "text": "Click Save.", "spoken": { "text": "Click Save.", "startMs": 1300, "endMs": 2600 } }]
   }
 }
 ```
@@ -108,6 +108,7 @@ The remaining fields:
 - `backdrop` is the image editor's. Its `aspect` is the export's shape.
 - `zooms` and `captions.cues` are in their recording's time, not the sequence's, so they move with their clip. `source` is absent for the sidecar's own recording. One that lies outside every clip stays saved but hidden.
 - `removeNoise` is absent until the user changes it. The export then follows how the opened recording was made.
+- `spoken` on a cue is what the transcript said and when, whatever the cue's text and times have become since. A cue typed by hand has none.
 - `captions.style` is absent for the default look (Box, Medium, Bottom).
 - `volume`, a whole number from 0 to 99, and `muted: true` can be on an audio track and on its clips. Both are absent at full volume. Muting keeps the volume, so unmuting restores it.
 
@@ -275,5 +276,6 @@ Points to preserve:
 - `cuesFromTranscript` splits segments into cues of at most two 42-character lines and 6 s, and ends a cue at 200 ms of quiet. Transcribing again replaces the cues, after a confirmation.
 - `paintCue` draws both the preview and the PNGs the export burns in, so they match. Paint captions nowhere else. Font size follows the smaller of the height and 9/16 of the width, so narrow videos get smaller text, and `fitCueLines` steps the size down before it uses a third line.
 - Text is measured and broken by grapheme, never inside an emoji or a combining sequence. Scripts written without spaces are split by character, in both `is_unspaced` (`unspaced.rs`) and `UNSPACED`, which cover the same characters. Full-width punctuation takes no space on either side, whatever is beside it.
+- A cue shows only the words its clip still plays (`shownText`), so words that were cut out are not in the preview, the export or the subtitles. `spoken` gives each word its time, by its share of the letters, as `fit_to_voice` places them. The text as it is now is matched to it letter by letter, so corrected words keep their place. Clips that play on from each other count as one. The caption row and the text field show the whole text, because that is what is edited. Older sidecars have no `spoken`: the editor finds it again from the transcript (`withSpoken`).
 - Cues follow Video 1's picture. When sound is moved on its own track, its captions stay with the picture.
 - **Save subtitles…** writes SRT or WebVTT, chosen by the extension, in the exported sequence's time. It wraps at 42 characters rather than the measured width, because players size subtitles themselves. `-->` is shortened in SRT text, `&`, `<` and `>` are escaped in WebVTT, and blank lines are dropped, since each would break the file. It does not depend on **Burn in captions**.
