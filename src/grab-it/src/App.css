@@ -215,11 +215,15 @@ input[type="text"]:focus-visible,
 input[type="search"]:focus-visible,
 input[type="password"]:focus-visible,
 input[type="date"]:focus-visible,
-select:focus-visible,
 textarea:focus-visible {
   border-color: var(--accent);
   outline: none;
   box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-soft);
+}
+
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 button {
