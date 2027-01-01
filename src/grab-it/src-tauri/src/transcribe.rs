@@ -609,10 +609,8 @@ pub fn segments_from_steps(
                 Some(from) => {
                     let to = at.max(from + TIMESTAMP_MS);
                     let end = to.min(window_ms);
-                    if from < end
-                        && let Some(segment) = segment(&text_steps, from, end, offset_ms, &decode)
-                    {
-                        segments.push(segment);
+                    if from < end {
+                        segments.extend(segment(&text_steps, from, end, offset_ms, &decode));
                         last_end = Some(end);
                     }
                     text_steps.clear();
@@ -664,6 +662,38 @@ fn said_all(steps: &[Step]) -> bool {
     matches!(steps, [.., before, last] if is_time(last) && !is_time(before))
 }
 
+fn without_notes(steps: &[Step], decode: &impl Fn(&[TokenId]) -> String) -> Vec<Step> {
+    let mut said = Vec::with_capacity(steps.len());
+    let mut note_at = None;
+    for step in steps {
+        let piece = decode(&[step.token]);
+        if note_at.is_none() && piece.contains('[') {
+            note_at = Some(said.len());
+        }
+        said.push(*step);
+        if piece.contains(']')
+            && let Some(at) = note_at.take()
+        {
+            said.truncate(at);
+        }
+    }
+    let tokens: Vec<TokenId> = said.iter().map(|step| step.token).collect();
+    let text = decode(&tokens);
+    let text = text.trim();
+    let is_all_between = |open: char, close: char| {
+        text.strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+            .is_some_and(|note| !note.contains([open, close]))
+    };
+    let is_music = text
+        .chars()
+        .all(|c| c.is_whitespace() || "♩♪♫♬".contains(c));
+    if is_all_between('(', ')') || is_all_between('*', '*') || is_music {
+        said.clear();
+    }
+    said
+}
+
 fn segment(
     steps: &[Step],
     from: u64,
@@ -671,6 +701,7 @@ fn segment(
     offset_ms: u64,
     decode: &impl Fn(&[TokenId]) -> String,
 ) -> Option<TranscriptSegment> {
+    let steps = without_notes(steps, decode);
     let tokens: Vec<TokenId> = steps.iter().map(|step| step.token).collect();
     let text = decode(&tokens).trim().to_owned();
     if text.is_empty() {
@@ -679,7 +710,7 @@ fn segment(
     let mut groups: Vec<(Vec<TokenId>, u64)> = Vec::new();
     let mut pending: Option<(usize, u64)> = None;
     let mut floor = from;
-    for step in steps {
+    for step in &steps {
         let piece = decode(&[step.token]);
         let at = step
             .likeliest_timestamp
@@ -1426,6 +1457,41 @@ mod tests {
     }
 
     const VOCAB: &[&str] = &[" Hello", " wor", "ld", ".", " Again", " now"];
+
+    #[test]
+    fn notes_about_sounds_are_left_out() {
+        const NOTES: &[&str] = &[
+            " [", "BL", "ANK", "_AUDIO", "]", " (", "music", ")", " *", "*", " ♪", "♪", " Hello",
+            ".",
+        ];
+        let heard = |tokens: &[TokenId]| {
+            let steps: Vec<Step> = [stamp(0)]
+                .into_iter()
+                .chain(tokens.iter().map(|token| text(*token, 0)))
+                .chain([stamp(2000), stamp(2000)])
+                .collect();
+            let (segments, last_end) = segments_from_steps(&steps, 0, WINDOW_MS, decoder(NOTES));
+            assert_eq!(last_end, Some(2000), "{tokens:?}");
+            segments
+                .into_iter()
+                .map(|segment| segment.text)
+                .collect::<String>()
+        };
+        for note in [
+            &[0, 1, 2, 3, 4][..],
+            &[5, 6, 7],
+            &[8, 6, 9],
+            &[10],
+            &[10, 11],
+        ] {
+            assert_eq!(heard(note), "", "{note:?}");
+        }
+        assert_eq!(heard(&[0, 6, 4, 12, 13]), "Hello.");
+        assert_eq!(heard(&[12, 0, 6, 4, 13]), "Hello.");
+        assert_eq!(heard(&[12, 5, 6, 7]), "Hello (music)");
+        assert_eq!(heard(&[10, 12, 11]), "♪ Hello♪");
+        assert_eq!(heard(&[12, 0, 6]), "Hello [music");
+    }
 
     #[test]
     fn segments_and_words_come_from_timestamps() {
