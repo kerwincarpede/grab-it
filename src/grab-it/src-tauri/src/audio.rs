@@ -103,6 +103,18 @@ pub struct WavWriter<W: Write + Seek> {
 
 const WAV_HEADER_BYTES: u32 = 44;
 
+impl WavWriter<BufWriter<File>> {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn truncate(&mut self, data_bytes: u64) -> io::Result<()> {
+        self.out.flush()?;
+        let end = u64::from(WAV_HEADER_BYTES) + data_bytes;
+        self.out.get_ref().set_len(end)?;
+        self.out.seek(SeekFrom::Start(end))?;
+        self.data_bytes = u32::try_from(data_bytes).unwrap_or(u32::MAX);
+        Ok(())
+    }
+}
+
 impl<W: Write + Seek> WavWriter<W> {
     pub fn new(mut out: W, channels: u16, sample_rate: u32) -> io::Result<Self> {
         let block_align = channels * 2;
@@ -175,6 +187,7 @@ struct Sink {
     gaps: Gaps,
     last_push: Option<Instant>,
     lost: Option<String>,
+    cut_off: bool,
     muted: bool,
     meter: Meter,
     error: Option<String>,
@@ -226,6 +239,7 @@ impl Sink {
             gaps,
             last_push: None,
             lost: None,
+            cut_off: false,
             muted: false,
             meter: Meter::default(),
             error: None,
@@ -233,7 +247,7 @@ impl Sink {
     }
 
     fn push(&mut self, samples: &[i16], at: Instant) {
-        if samples.is_empty() {
+        if samples.is_empty() || self.cut_off {
             return;
         }
         let heard = first_sample_at(at, samples.len(), self.channels, self.sample_rate);
@@ -276,6 +290,27 @@ impl Sink {
                 self.error = Some(format!("could not write the sound: {err}"));
             }
             Err(_) => {}
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn cut_off_after(&mut self, frames: u64, why: &str) {
+        if self.cut_off {
+            return;
+        }
+        self.cut_off = true;
+        self.lost.get_or_insert_with(|| why.to_owned());
+        if frames >= self.frames {
+            return;
+        }
+        let bytes = frames * u64::from(self.channels.max(1)) * 2;
+        if let Some(Err(err)) = self.writer.as_mut().map(|writer| writer.truncate(bytes)) {
+            self.error
+                .get_or_insert(format!("could not write the sound: {err}"));
+        }
+        self.frames = frames;
+        if frames == 0 {
+            self.first_sample = None;
         }
     }
 
@@ -597,6 +632,10 @@ impl Sound {
     }
 
     pub fn stop(mut self) -> Result<Captured, String> {
+        #[cfg(target_os = "linux")]
+        if let Some(capture) = &self.capture {
+            capture.check_microphone();
+        }
         let lost = self.lost();
         let said = match self.capture.take() {
             Some(capture) => capture.stop(),
@@ -619,7 +658,9 @@ impl Sound {
             }),
             Ok(None) => {
                 let _ = std::fs::remove_file(&wav);
-                Err(said.unwrap_or_else(|| self.input.silent().to_owned()))
+                Err(said
+                    .or(lost)
+                    .unwrap_or_else(|| self.input.silent().to_owned()))
             }
             Err(err) => {
                 let _ = std::fs::remove_file(&wav);
@@ -806,6 +847,21 @@ fn listing(listed: Result<Vec<MicrophoneInfo>, String>, sound_server: bool) -> M
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const MONITOR_SUFFIX: &str = ".monitor";
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_connected(device: Option<&str>, text: &str) -> Option<bool> {
+    let listed = parse_pulse_sources(text);
+    if listed.is_empty() && !text.contains(MONITOR_SUFFIX) {
+        return None;
+    }
+    Some(match device.filter(|device| !device.is_empty()) {
+        Some(device) => listed.iter().any(|microphone| microphone.id == device),
+        None => !listed.is_empty(),
+    })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn pulse_failure(text: &str) -> Option<&str> {
     text.lines()
         .find_map(|line| line.strip_prefix("Cannot list sources:"))
@@ -827,7 +883,7 @@ pub fn parse_pulse_sources(text: &str) -> Vec<MicrophoneInfo> {
                 Some((id, name)) => (id.trim(), name.strip_suffix(']').unwrap_or(name).trim()),
                 None => (rest.trim(), ""),
             };
-            if id.is_empty() || id.ends_with(".monitor") {
+            if id.is_empty() || id.ends_with(MONITOR_SUFFIX) {
                 return None;
             }
             Some(MicrophoneInfo {
@@ -889,24 +945,101 @@ pub fn pulse_capture_args(source: &str, channels: u16) -> Vec<std::ffi::OsString
 mod platform {
     use std::{
         io::Read,
-        path::Path,
+        path::{Path, PathBuf},
         process::{Child, Stdio},
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
         thread::{self, JoinHandle},
         time::{Duration, Instant},
     };
 
     use super::{
-        Input, MicrophoneInfo, PULSE_RATE, SharedSink, Sink, lock, parse_pulse_sources,
-        pulse_capture_args, pulse_failure, pulse_source,
+        Input, MicrophoneInfo, PULSE_RATE, SharedSink, Sink, is_connected, lock,
+        parse_pulse_sources, pulse_capture_args, pulse_failure, pulse_source,
     };
 
     const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+    const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+    const CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
     pub struct Capture {
         child: Child,
         reader: Option<JoinHandle<()>>,
         stderr: Option<JoinHandle<String>>,
         what: &'static str,
+        microphone: Option<(Arc<Microphone>, mpsc::Sender<()>)>,
+    }
+
+    struct Microphone {
+        ffmpeg: PathBuf,
+        device: Option<String>,
+        sink: SharedSink,
+        frames_from_it: AtomicU64,
+    }
+
+    impl Microphone {
+        fn check(&self) -> bool {
+            let frames = {
+                let sink = lock(&self.sink);
+                if sink.cut_off {
+                    return false;
+                }
+                sink.frames
+            };
+            match connected(&self.ffmpeg, self.device.as_deref()) {
+                Some(true) => {
+                    self.frames_from_it.fetch_max(frames, Ordering::Relaxed);
+                }
+                Some(false) => {
+                    let frames = self.frames_from_it.load(Ordering::Relaxed);
+                    lock(&self.sink).cut_off_after(frames, "it was disconnected");
+                    return false;
+                }
+                None => {}
+            }
+            true
+        }
+
+        fn keep_checking(self: &Arc<Self>) -> mpsc::Sender<()> {
+            let (stop, stopped) = mpsc::channel();
+            let microphone = Arc::clone(self);
+            thread::spawn(move || {
+                while stopped.recv_timeout(CHECK_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout)
+                    && microphone.check()
+                {}
+            });
+            stop
+        }
+    }
+
+    fn connected(ffmpeg: &Path, device: Option<&str>) -> Option<bool> {
+        sources(ffmpeg)
+            .ok()
+            .and_then(|text| is_connected(device, &text))
+    }
+
+    fn sources(ffmpeg: &Path) -> Result<String, String> {
+        let mut child = crate::ffmpeg::command(ffmpeg)
+            .args(["-hide_banner", "-sources", "pulse"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("could not start {}: {err}", ffmpeg.display()))?;
+        let stdout = child.stdout.take();
+        let text = thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut stdout) = stdout {
+                let _ = stdout.read_to_end(&mut text);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        crate::ffmpeg::wait_for(&mut child, LIST_TIMEOUT)
+            .ok_or("the sound server did not answer")?;
+        Ok(text.join().unwrap_or_default())
     }
 
     impl Capture {
@@ -915,6 +1048,14 @@ mod platform {
             input: &Input,
             wav: &Path,
         ) -> Result<(Self, SharedSink), String> {
+            if let Input::Microphone(device) = input
+                && connected(ffmpeg, device.as_deref()) == Some(false)
+            {
+                return Err(match device {
+                    Some(_) => "it is not connected".to_owned(),
+                    None => "there is no microphone".to_owned(),
+                });
+            }
             let (source, channels) = pulse_source(input);
             let sink = Sink::create(wav, channels, PULSE_RATE, input.gaps())?;
             let mut child = crate::ffmpeg::command(ffmpeg)
@@ -961,15 +1102,35 @@ mod platform {
                         .get_or_insert_with(|| "it was disconnected".to_owned());
                 })
             });
+            let microphone = match input {
+                Input::Microphone(device) => {
+                    let microphone = Arc::new(Microphone {
+                        ffmpeg: ffmpeg.to_owned(),
+                        device: device.clone(),
+                        sink: SharedSink::clone(&sink),
+                        frames_from_it: AtomicU64::new(0),
+                    });
+                    let checking = microphone.keep_checking();
+                    Some((microphone, checking))
+                }
+                Input::System => None,
+            };
             Ok((
                 Self {
                     child,
                     reader,
                     stderr,
                     what: input.what(),
+                    microphone,
                 },
                 sink,
             ))
+        }
+
+        pub fn check_microphone(&self) {
+            if let Some((microphone, _)) = &self.microphone {
+                microphone.check();
+            }
         }
 
         pub fn stop(mut self) -> Option<String> {
@@ -998,12 +1159,7 @@ mod platform {
         let Some(ffmpeg) = ffmpeg else {
             return Ok(Vec::new());
         };
-        let output = crate::ffmpeg::command(ffmpeg)
-            .args(["-hide_banner", "-sources", "pulse"])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|err| format!("could not start {}: {err}", ffmpeg.display()))?;
-        let text = String::from_utf8_lossy(&output.stdout);
+        let text = sources(ffmpeg)?;
         match pulse_failure(&text) {
             Some(err) => Err(err.to_owned()),
             None => Ok(parse_pulse_sources(&text)),
@@ -1473,6 +1629,82 @@ mod tests {
         let captured = sound.stop().unwrap();
         assert_eq!(captured.lost.as_deref(), Some("it was disconnected"));
         assert_eq!(fs::metadata(&captured.wav).unwrap().len(), 44 + 2000);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_microphone_that_is_unplugged_is_not_replaced_by_the_speakers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg");
+        let listed = dir.path().join("listed");
+        let heard = dir.path().join("heard");
+        fs::write(
+            &ffmpeg,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *-sources*) exec cat '{}';; esac\nexec tail -s 0.01 -c +1 -f '{}'\n",
+                listed.display(),
+                heard.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+        let plugged = "Auto-detected sources for pulse:\n  speakers.monitor [Monitor] (none)\n* usb-mic [USB] (none)\n";
+        let unplugged = "Auto-detected sources for pulse:\n* speakers.monitor [Monitor] (none)\n";
+        let other = "Auto-detected sources for pulse:\n* built-in [Built-in] (none)\n";
+        let say = |samples: &[i16]| {
+            let bytes: Vec<u8> = samples.iter().flat_map(|one| one.to_le_bytes()).collect();
+            File::options()
+                .append(true)
+                .open(&heard)
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+        };
+        let wait_until = |sound: &Sound, frames| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while lock(&sound.sink).frames < frames && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let named = Some("usb-mic".to_owned());
+        for (device, then) in [
+            (None, unplugged),
+            (named.clone(), unplugged),
+            (named, other),
+        ] {
+            fs::write(&listed, plugged).unwrap();
+            fs::write(&heard, "").unwrap();
+            let sound = Sound::start(&ffmpeg, Input::Microphone(device.clone())).unwrap();
+            say(&[7; 1000]);
+            wait_until(&sound, 1000);
+            sound.capture.as_ref().unwrap().check_microphone();
+            assert_eq!(sound.lost(), None);
+            fs::write(&listed, then).unwrap();
+            say(&[9; 500]);
+            wait_until(&sound, 1500);
+            sound.capture.as_ref().unwrap().check_microphone();
+            assert_eq!(sound.lost().as_deref(), Some("it was disconnected"));
+            say(&[9; 500]);
+            let captured = sound.stop().unwrap();
+            let bytes = fs::read(&captured.wav).unwrap();
+            assert_eq!(bytes.len(), 44 + 2000);
+            assert_eq!(bytes[40..44], 2000u32.to_le_bytes());
+            assert!(
+                bytes[44..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|one| *one == [7, 0])
+            );
+
+            let refused = Sound::start(&ffmpeg, Input::Microphone(device)).err();
+            assert!(refused.is_some());
+        }
+        fs::write(&listed, other).unwrap();
+        let sound = Sound::start(&ffmpeg, Input::Microphone(None)).unwrap();
+        sound.capture.as_ref().unwrap().check_microphone();
+        assert_eq!(sound.lost(), None, "the default is another microphone now");
     }
 
     #[test]

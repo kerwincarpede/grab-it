@@ -223,8 +223,9 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 
 When the recording stops, `ffmpeg::add_audio` muxes the sound into the MP4 as one AAC track and copies the video as it is. Two sources are brought to 48 kHz stereo and mixed with `normalize=0`, so each keeps its level. The result is padded or cut to the video's length, and written to `<name>.muxing.mp4`, which replaces the MP4 only once it is finished.
 
-A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
+A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself or the microphone is no longer listed on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
 
+- When a source goes away, PulseAudio and PipeWire move ffmpeg's stream to the default source without telling it, and with no microphone left that is the speakers' monitor. `-sources pulse` is therefore asked at the start, every two seconds and when the recording stops (`Microphone::check`). Once a chosen microphone is no longer listed, or none is for the default one, the microphone is lost, and what came in since the last good check is cut from the WAV. The default microphone may change to another one, as the system's own choice does. An answer that lists no sources at all proves nothing, so the recording goes on.
 Sound never fails a recording. A source that is refused, cannot start or sends nothing is left out, a failed mux leaves the video silent, and the card says which sound is missing and why (`final_note`).
 
 To check the result, `ffprobe -v error -show_entries stream=codec_name,duration <name>.mp4` should list one `aac` stream about as long as the `h264` one. The sound sidecar lists one for each source.
