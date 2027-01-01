@@ -887,21 +887,26 @@ fn fit_to_voice(segment: &mut TranscriptSegment, voice: &Voice) -> bool {
     }
     segment.start_ms = inside[0].0;
     segment.end_ms = inside[count - 1].1;
-    let at = |mut into: u64, forward: bool| {
+    let longest_part = |from: u64, to: u64| {
+        let mut heard = 0;
+        let mut longest = (segment.end_ms, segment.end_ms);
         for &(start, end) in &inside {
-            let length = end - start;
-            if into < length || (into == length && !forward) {
-                return start + into;
+            let part_from = from.max(heard);
+            let part_to = to.min(heard + end - start);
+            if part_to.saturating_sub(part_from) > longest.1 - longest.0 {
+                longest = (start + part_from - heard, start + part_to - heard);
             }
-            into -= length;
+            heard += end - start;
         }
-        inside[count - 1].1
+        longest
     };
     let mut before = 0;
     for (word, weight) in segment.words.iter_mut().zip(&weights) {
         let after = before + weight;
-        word.start_ms = at(before * voiced / total.max(1), true);
-        word.end_ms = at(after * voiced / total.max(1), false);
+        (word.start_ms, word.end_ms) = longest_part(
+            before * voiced / total.max(1),
+            after * voiced / total.max(1),
+        );
         before = after;
     }
     true
@@ -1708,6 +1713,27 @@ mod tests {
             assert!(pair[0].end_ms <= pair[1].start_ms, "{pair:?}");
         }
         assert!(segment.words.iter().all(|w| w.end_ms <= 5000));
+    }
+
+    #[test]
+    fn no_word_lasts_through_a_pause() {
+        let runs = voice(&sound(22_000, &[(1000, 2000), (20_000, 20_500)]));
+        let times = |words: &[&str]| {
+            let mut segment = spoken(0, 22_000, words);
+            assert!(fit_to_voice(&mut segment, &runs));
+            segment
+                .words
+                .iter()
+                .map(|word| (word.start_ms, word.end_ms))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(times(&["Extraordinarily"]), [(900, 2000)]);
+        let [first, second, third] = times(&["Press", "continue", "now"])[..] else {
+            panic!("three words");
+        };
+        assert_eq!(first.0, 900);
+        assert!(first.1 <= second.0 && second.1 == 2000, "{second:?}");
+        assert!(third.0 > 19_900 && third.1 == 20_600, "{third:?}");
     }
 
     #[test]

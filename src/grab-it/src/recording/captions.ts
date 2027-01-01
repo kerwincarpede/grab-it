@@ -194,7 +194,7 @@ export function cuesFromTranscript(
         return;
       }
       const startMs = Math.round(group[0].startMs);
-      const endMs = Math.round(group[group.length - 1].endMs);
+      const endMs = Math.min(Math.round(group[group.length - 1].endMs), startMs + MAX_CUE_MS);
       const last = made[made.length - 1];
       if (endMs > startMs) made.push({ id: makeId(), ...tag, startMs, endMs, text });
       else if (last) made[made.length - 1] = { ...last, endMs: Math.max(last.endMs, endMs), text: joinText(last.text, text) };

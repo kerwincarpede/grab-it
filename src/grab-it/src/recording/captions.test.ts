@@ -73,6 +73,12 @@ describe("cues from a transcript", () => {
     ]);
   });
 
+  it("shows one word for no longer than 6 s, as older transcripts hold words that last through a pause", () => {
+    const word = { text: "Right.", startMs: 900, endMs: 18_900 };
+    const transcript: Transcript = { version: 1, model: "m", language: "en", segments: [{ startMs: 900, endMs: 18_900, text: "Right.", words: [word] }] };
+    expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids())).toEqual([{ id: "c1", startMs: 900, endMs: 6900, text: "Right." }]);
+  });
+
   it("spreads a segment without word times", () => {
     const transcript: Transcript = { version: 1, model: "m", language: "en", segments: [{ startMs: 1000, endMs: 2000, text: " Hi all ", words: [] }] };
     expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids())).toEqual([{ id: "c1", startMs: 1000, endMs: 2000, text: "Hi all" }]);
