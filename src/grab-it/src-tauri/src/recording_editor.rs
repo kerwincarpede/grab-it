@@ -66,6 +66,7 @@ struct RecordingFile {
 }
 
 pub(crate) const EXPORTING_SUFFIX: &str = ".exporting.mp4";
+const EDITED_SUFFIX: &str = ".edited.muxing.mp4";
 
 struct ActiveExport {
     original: PathBuf,
@@ -499,7 +500,8 @@ fn publish(finished: &Path, original: &Path, format: ExportFormat) -> Result<Pat
     let moved = loop {
         let output = edited_path(original, format);
         match File::create_new(&output) {
-            Ok(_) => {
+            Ok(claimed) => {
+                drop(claimed);
                 break fs::rename(finished, &output)
                     .inspect_err(|_| {
                         let _ = fs::remove_file(&output);
@@ -2453,7 +2455,7 @@ fn export(
         None
     };
     let format = plan.format;
-    let unfinished = sidecar_path(original, ffmpeg::MUXING_SUFFIX);
+    let unfinished = sidecar_path(original, EDITED_SUFFIX);
     let duration_ms = plan.duration_ms();
     let job = ExportJob {
         output: &unfinished,
@@ -4461,7 +4463,7 @@ esac
         let ready = render_fixture(dir.path());
         let original = dir.path().join("tour.mp4");
         let named = dir.path().join("tour (edited).mp4");
-        let unfinished = sidecar_path(&original, ffmpeg::MUXING_SUFFIX);
+        let unfinished = sidecar_path(&original, EDITED_SUFFIX);
         let left = || {
             let mut names: Vec<_> = fs::read_dir(dir.path())
                 .unwrap()
