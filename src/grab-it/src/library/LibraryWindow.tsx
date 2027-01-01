@@ -5,11 +5,14 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
+import { beforeClose } from "../app/closing";
 import { isComposing } from "../app/composing";
 import { chooseExportFile } from "../app/exportDialog";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -68,7 +71,6 @@ import {
   revealShot,
   searchShots,
   setShotKeep,
-  setShotNotes,
   removeAiTag,
   setShotTags,
   shotText,
@@ -110,6 +112,7 @@ import {
   TextIcon,
   TrashIcon,
 } from "./icons";
+import { NoteDrafts } from "./noteDrafts";
 import { useInView, useThumbnail } from "./thumbnails";
 import { copyFinished, pinFinished } from "./finished";
 import { tagStyle } from "./tagColor";
@@ -743,6 +746,8 @@ function stepKeyDelta(event: KeyboardEvent<HTMLElement>): -1 | 1 | null {
 interface DetailsProps {
   shot: Shot;
   aiOff: boolean;
+  noteDrafts: NoteDrafts;
+  onSaveNote: (id: number) => void;
   onUpdated: (shot: Shot) => void;
   onDeleted: (id: number) => void;
   onError: (message: string) => void;
@@ -772,7 +777,7 @@ function useShotText(shot: Shot): ShotText | null {
   return loaded && loaded.shot.id === shot.id ? loaded.text : null;
 }
 
-function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onClose, onStep, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
+function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted, onError, onNotice, onClose, onStep, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
   const pane = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!focusOnOpenRef.current) return;
@@ -780,7 +785,8 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
     pane.current?.focus({ preventScroll: true });
   }, [focusOnOpenRef]);
   const [tags, setTags] = useState(shot.tags);
-  const [notes, setNotes] = useState(shot.notes);
+  const notes = useSyncExternalStore(noteDrafts.subscribe, () => noteDrafts.get(shot.id)) ?? shot.notes;
+  useEffect(() => () => onSaveNote(shot.id), [onSaveNote, shot.id]);
   const [tagSaves, setTagSaves] = useState(0);
   const [shownTags, setShownTags] = useState(shot.tags);
   if (shownTags !== shot.tags) {
@@ -814,15 +820,6 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
         .catch((err: unknown) => onError(errorMessage(err)))
         .finally(() => setTagSaves((count) => count - 1)),
     );
-  }
-
-  async function saveNotes() {
-    if (notes === shot.notes) return;
-    try {
-      onUpdated(await setShotNotes(shot.id, notes));
-    } catch (err) {
-      onError(errorMessage(err));
-    }
   }
 
   async function act(action: (id: number) => Promise<void>, done?: string) {
@@ -1108,11 +1105,8 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
               rows={3}
               value={notes}
               placeholder="Add a note…"
-              onChange={(event) => setNotes(event.target.value)}
-              onBlur={() => void saveNotes()}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") void saveNotes();
-              }}
+              onChange={(event) => noteDrafts.write(shot.id, event.target.value)}
+              onBlur={() => onSaveNote(shot.id)}
             />
           </div>
 
@@ -1583,12 +1577,33 @@ function LibraryWindow({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function updated(shot: Shot) {
-    setError(null);
-    setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
-    setOptionReloads((count) => count + 1);
-    onShotChanged?.();
-  }
+  const updated = useCallback(
+    (shot: Shot) => {
+      setError(null);
+      setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
+      setOptionReloads((count) => count + 1);
+      onShotChanged?.();
+    },
+    [onShotChanged],
+  );
+
+  const [noteDrafts] = useState(() => new NoteDrafts());
+  const noteSaved = useCallback((shot: Shot) => flushSync(() => updated(shot)), [updated]);
+  const saveNote = useCallback(
+    (id: number) => void noteDrafts.save(id, noteSaved).catch((err: unknown) => setError(errorMessage(err))),
+    [noteDrafts, noteSaved],
+  );
+  useEffect(() => {
+    let warnedFor = "";
+    return beforeClose(async () => {
+      await Promise.allSettled(noteDrafts.unsaved().map(([id]) => noteDrafts.save(id, noteSaved)));
+      const left = JSON.stringify(noteDrafts.unsaved());
+      if (left === "[]" || left === warnedFor) return true;
+      warnedFor = left;
+      setError("Could not save the note. Close again to discard it.");
+      return false;
+    });
+  }, [noteDrafts, noteSaved]);
 
   function dismissNotice() {
     setAiNotice(null);
@@ -1629,6 +1644,7 @@ function LibraryWindow({
 
   function deleted(id: number, trashed = false) {
     const gone = shots.find((shot) => shot.id === id);
+    noteDrafts.drop(id);
     setError(null);
     setShots((current) => current.filter((shot) => shot.id !== id));
     setTotal((count) => Math.max(0, count - 1));
@@ -1736,6 +1752,7 @@ function LibraryWindow({
   function removedMany(gone: Shot[], trashed: boolean) {
     if (gone.length === 0) return;
     const ids = new Set(gone.map((item) => item.id));
+    ids.forEach((id) => noteDrafts.drop(id));
     setShots((current) => current.filter((item) => !ids.has(item.id)));
     setTotal((count) => Math.max(0, count - gone.length));
     setSelection((current) => current.filter((item) => !ids.has(item)));
@@ -2053,6 +2070,8 @@ function LibraryWindow({
             key={selected.id}
             shot={selected}
             aiOff={ai?.state === "off"}
+            noteDrafts={noteDrafts}
+            onSaveNote={saveNote}
             onUpdated={updated}
             onDeleted={deleted}
             onError={setError}

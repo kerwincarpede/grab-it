@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { PointerEventsCheckLevel, type UserEvent } from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
+import { mockWindows } from "@tauri-apps/api/mocks";
 import { DEFAULT_AI_PREFERENCES, type Removal } from "../settings/api";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import LibraryWindow from "./LibraryWindow";
@@ -117,6 +118,7 @@ interface Backend {
   removal?: Removal;
   pageSize?: number;
   holdList?: Promise<void>;
+  holdNotes?: Promise<void>;
   openWith?: boolean;
   lastExportFolder?: string;
   saveAs?: string | null;
@@ -233,7 +235,11 @@ function mockBackend(shots: Shot[]): Backend {
     },
     library_stop_clean_up: () => undefined,
     library_set_tags: ({ id, tags }) => update({ ...find(id), tags }),
-    library_set_notes: ({ id, notes }) => update({ ...find(id), notes }),
+    library_set_notes: async ({ id, notes }) => {
+      await backend.holdNotes;
+      return update({ ...find(id), notes });
+    },
+    library_note_typing: () => undefined,
     library_set_keep: ({ id, keep }) => update({ ...find(id), keep }),
     library_delete: ({ id }) => {
       find(id);
@@ -359,6 +365,8 @@ function mockBackend(shots: Shot[]): Backend {
     otherwise: (cmd, payload) => {
       check(cmd, payload);
       switch (cmd) {
+        case "plugin:window|destroy":
+          return null;
         case "choose_export_file":
           return backend.saveAs ?? null;
         case "plugin:dialog|open":
@@ -724,6 +732,56 @@ describe("LibraryWindow", () => {
     expect(backend.shots[0].notes).toBe("Login error on staging");
     fireEvent.blur(notes);
     expect(callsTo(backend, "library_set_notes")).toHaveLength(2);
+  });
+
+  it("saves the note being typed when its capture leaves the search results, and says it is being typed until then", async () => {
+    const backend = mockBackend([shot(1), shot(2)]);
+    let save = () => {};
+    backend.holdNotes = new Promise((resolve) => (save = resolve));
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails()).getByLabelText("Notes"), "ab");
+    expect(payloadsOf(backend, "library_note_typing")).toEqual([{ id: 1, typing: true }]);
+    expect(callsTo(backend, "library_set_notes")).toHaveLength(0);
+    const [typed] = backend.shots;
+    backend.shots = backend.shots.slice(1);
+    await send(LIBRARY_CHANGED_EVENT);
+    await waitFor(() => expect(screen.queryByRole("complementary")).not.toBeInTheDocument());
+    backend.shots = [typed, ...backend.shots];
+    save();
+    await waitFor(() => expect(backend.shots[0].notes).toBe("ab"));
+    await waitFor(() => expect(payloadsOf(backend, "library_note_typing")).toContainEqual({ id: 1, typing: false }));
+  });
+
+  it("keeps a note when stepping to the next capture and back before it has saved", async () => {
+    const backend = mockBackend([shot(1), shot(2)]);
+    let save = () => {};
+    backend.holdNotes = new Promise((resolve) => (save = resolve));
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails("Grab-it 2.png")).getByLabelText("Notes"), "kept");
+    await user.click(screen.getByRole("button", { name: "Next capture" }));
+    expect(screen.getByLabelText("Notes")).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "Previous capture" }));
+    expect(screen.getByLabelText("Notes")).toHaveValue("kept");
+    save();
+    await waitFor(() => expect(backend.shots[1].notes).toBe("kept"));
+    await settle();
+    expect(screen.getByLabelText("Notes")).toHaveValue("kept");
+  });
+
+  it("saves the note being typed when the window closes, holding the first close when that fails", async () => {
+    mockWindows("main");
+    const backend = mockBackend([shot(1)]);
+    const closed = () => callsTo(backend, "plugin:window|destroy").length;
+    backend.failIds = { library_set_notes: [1] };
+    render(<LibraryWindow />);
+    await user.type(within(await openDetails()).getByLabelText("Notes"), "for the report");
+    await send("tauri://close-requested");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not save the note. Close again to discard it."));
+    expect(closed()).toBe(0);
+    backend.failIds = {};
+    await send("tauri://close-requested");
+    await waitFor(() => expect(closed()).toBe(1));
+    expect(backend.shots[0].notes).toBe("for the report");
   });
 
   it("opens a capture in the editor from its details, their preview and by double-click", async () => {

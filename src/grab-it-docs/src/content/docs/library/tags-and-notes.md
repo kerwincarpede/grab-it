@@ -26,7 +26,7 @@ Every tag gets its own colour, the same everywhere it appears. Your most used ta
 
 ## Notes
 
-Type anything in **Notes**: why you took it, the ticket it belongs to, what to do next. It saves when you click away. Search looks in notes too.
+Type anything in **Notes**: why you took it, the ticket it belongs to, what to do next. It saves when you click away, show another capture or close the window. Search looks in notes too.
 
 ## Delete
 
