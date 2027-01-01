@@ -1070,6 +1070,27 @@ describe("RecordingEditor", () => {
     await waitFor(() => expect(savedTracks(backend)[0].clips).toMatchObject([{ startMs: 1000, endMs: 5000 }]));
   });
 
+  it("stops each trim handle half a second from the other, which stays where it is", async () => {
+    const backend = mockBackend({ version: 1, trim: { startMs: 1000, endMs: 5000 } });
+    render(<RecordingEditor />);
+    await loadVideo();
+    placeTimeline(120, 26);
+    drag(screen.getByRole("slider", { name: "Trim start" }), 10, 72);
+    await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 1, trim: { startMs: 4500, endMs: 5000 } }));
+    drag(screen.getByRole("slider", { name: "Trim end" }), 50, 10);
+    expect(screen.getByRole("slider", { name: "Trim end" })).toHaveAttribute("aria-valuenow", "5000");
+    expect(saved(backend)).toHaveLength(1);
+  });
+
+  it("keeps a clip when its trim start is dragged past the end and longer sound is linked to it", async () => {
+    const backend = mockBackend(withTracks([{ id: "a", source: OWN, startMs: 0, endMs: 5000, link: "L" }], [{ id: "s", source: OWN, startMs: 0, endMs: 12_000, atMs: 0, link: "L" }]));
+    render(<RecordingEditor />);
+    await loadVideo();
+    placeTimeline(120, 26);
+    drag(screen.getByRole("slider", { name: "Trim start" }), 0, 80);
+    await waitFor(() => expect(savedTracks(backend)[0].clips).toMatchObject([{ startMs: 4500, endMs: 5000 }]));
+  });
+
   it("says when an edit could not be saved, and saves the next", async () => {
     refused = { recording_save_edits: "No space left on device" };
     const backend = mockBackend();
