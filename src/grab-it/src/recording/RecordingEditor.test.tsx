@@ -2209,6 +2209,31 @@ describe("RecordingEditor", () => {
       await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ id: "z1" }, crossing, { ...later, startMs: 7500, endMs: 8500 }] }));
     });
 
+    it.each([
+      { name: "before its clip", span: [500, 3000], key: "ArrowRight", moved: [600, 3100] },
+      { name: "almost wholly before its clip", span: [500, 1300], key: "ArrowRight", moved: [600, 1400] },
+      { name: "past its clip", span: [4800, 6000], key: "ArrowLeft", moved: [4700, 5900] },
+    ])("nudges a zoom that starts or ends $name without shortening or deleting it", async ({ span, key, moved }) => {
+      const zoom = { ...AREA_ZOOM, startMs: span[0], endMs: span[1] };
+      const backend = mockBackend({ ...JOINED, zooms: [zoom] } as unknown as Value);
+      render(<RecordingEditor />);
+      await loadSequence();
+      fireEvent.keyDown(screen.getByTestId("zoom-segment"), { key });
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ ...zoom, startMs: moved[0], endMs: moved[1] }] }));
+    });
+
+    it("keeps the hidden end of a zoom whose other edge is dragged", async () => {
+      const zoom = { ...AREA_ZOOM, startMs: 500, endMs: 3000 };
+      const backend = mockBackend({ ...JOINED, zooms: [zoom] } as unknown as Value);
+      render(<RecordingEditor />);
+      await loadSequence();
+      placeAt(screen.getByTestId("zoom-track"), 100, 26);
+      drag(screen.getByTestId("zoom-edge-end"), 20, 30);
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ ...zoom, endMs: 4000 }] }));
+      drag(screen.getByTestId("zoom-edge-start"), 0, 10);
+      await waitFor(() => expect(lastSaved(backend)).toMatchObject({ zooms: [{ ...zoom, startMs: 2000, endMs: 4000 }] }));
+    });
+
     it("adds a zoom in the last half second before a cut, but not on a copy whose zoom would show on the first", async () => {
       const backend = mockBackend({
         version: 2,

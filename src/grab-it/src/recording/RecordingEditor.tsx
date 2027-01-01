@@ -980,9 +980,17 @@ export default function RecordingEditor() {
       const { offset, low, high } = spanOf(picture, own, index, durationMs, overlay);
       const was = before.get(zoom.id);
       const original = originals.get(zoom.id);
-      if (was && original && was.startMs === zoom.startMs && was.endMs === zoom.endMs) return [{ ...original, scale: zoom.scale, focus: zoom.focus }];
-      const startMs = Math.max(low, zoom.startMs) - offset;
-      const endMs = Math.min(high, zoom.endMs) - offset;
+      const shownStart = Math.max(low, zoom.startMs);
+      const shownEnd = Math.min(high, zoom.endMs);
+      if (was && original) {
+        const look = { ...original, scale: zoom.scale, focus: zoom.focus };
+        const startBy = shownStart - Math.max(low, was.startMs);
+        const endBy = shownEnd - Math.min(high, was.endMs);
+        if (startBy === endBy) return [{ ...look, startMs: original.startMs + startBy, endMs: original.endMs + endBy }];
+        return [{ ...look, startMs: startBy === 0 ? original.startMs : shownStart - offset, endMs: endBy === 0 ? original.endMs : shownEnd - offset }];
+      }
+      const startMs = shownStart - offset;
+      const endMs = shownEnd - offset;
       if (endMs - startMs < Math.min(MIN_ZOOM_MS, high - low)) return [];
       return [tagZoom({ ...zoom, startMs, endMs }, clip.source, own)];
     });

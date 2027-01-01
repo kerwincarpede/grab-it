@@ -188,6 +188,7 @@ Rules for changing it:
 
 ## Zooms
 
+- The row shows only the part of a zoom inside its clip. `commitZooms` applies how far that part moved to the whole saved zoom, as `commitCueSpan` does for a caption, so the part a cut hides is never lost.
 - A new zoom starts as an area around the pointer at that moment, or the middle of the frame without a pointer track.
 - `viewAt` in `zooms.ts` and `zoom::view_at` must give the same result, or the export stops matching the preview. That covers the 0.3 s ease (half the zoom each when it is shorter than 0.6 s), the smoothstep, growth as `scale ^ strength`, and holding the view inside the frame. Zooms on one recording never overlap.
 - **Follow cursor** needs `<name>.cursor.json`. Rust smooths the path once (`CursorPath::load`) and gives the page the same points, rounded, that the export uses. The filter runs forward and then backward with a 0.25 s time constant, so the view neither lags nor leads.
