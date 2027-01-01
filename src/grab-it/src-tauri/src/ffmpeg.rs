@@ -329,6 +329,22 @@ fn download_from(
     result
 }
 
+pub(crate) fn remove_parts(dir: &Path, in_use: impl Fn(&Path) -> bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let partial = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.starts_with("part-"));
+        if partial && !in_use(&path) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 pub(crate) fn download_hashed(
     agent: &ureq::Agent,
     url: &str,
@@ -1437,6 +1453,9 @@ impl FfmpegState {
 }
 
 pub fn start(app: &AppHandle, app_data: PathBuf, wants_mp4: bool) {
+    if let Some(dir) = installed_path(&app_data).parent() {
+        remove_parts(dir, |_| false);
+    }
     app.manage(FfmpegState::new(app_data));
     if wants_mp4 {
         prepare_in_background(app);
@@ -2429,6 +2448,27 @@ At least one output file must be specified";
             .unwrap(),
             serde_json::json!({ "state": "ready", "path": "/usr/bin/ffmpeg", "encoder": "libopenh264" })
         );
+    }
+
+    #[test]
+    fn starting_removes_what_a_download_cut_short_left() {
+        let data = tempfile::tempdir().unwrap();
+        let installed = installed_path(data.path());
+        let dir = installed.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        fs::write(&installed, b"ffmpeg").unwrap();
+        for name in [LINUX_X64.archive, WINDOWS_X64.archive, executable_name()] {
+            fs::write(dir.join(format!("{name}.part-12-0")), b"cut short").unwrap();
+        }
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        start(app.handle(), data.path().to_owned(), false);
+        let left: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left, [installed]);
     }
 
     fn release_server(replies: Vec<(&'static str, Vec<u8>)>) -> (String, thread::JoinHandle<()>) {

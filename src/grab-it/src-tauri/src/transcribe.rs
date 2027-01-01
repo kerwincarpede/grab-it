@@ -311,23 +311,13 @@ impl Drop for Part {
 }
 
 fn remove_stale_parts(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
     let Ok(active) = ACTIVE_PARTS.lock() else {
         return;
     };
     let active = active.as_ref();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let partial = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.starts_with("part-"));
-        if partial && !active.is_some_and(|active| active.contains(&path)) {
-            let _ = fs::remove_file(&path);
-        }
-    }
+    ffmpeg::remove_parts(dir, |path| {
+        active.is_some_and(|active| active.contains(path))
+    });
 }
 
 struct Throttle {
