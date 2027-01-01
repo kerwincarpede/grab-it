@@ -2773,6 +2773,23 @@ describe("EditorWindow", () => {
     await waitFor(() => expect(last(saved)).toMatchObject({ textBackground: false, textStyle: "outline" }));
   });
 
+  it("takes its shortcuts from the keys of a Russian layout, and the colours from a French digit row", async () => {
+    mockEditor();
+    await ready();
+    fireEvent.keyDown(window, { key: "к", code: "KeyR" });
+    fireEvent.keyUp(window, { key: "к", code: "KeyR" });
+    expect(toolButton("Rectangle")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(window, { key: "ъ", code: "BracketRight" });
+    expect(barButton("Width")).toHaveTextContent("6pt");
+    fireEvent.keyDown(window, { key: '"', code: "Digit3" });
+    expect(barButton("Colour #30a46c")).toHaveAttribute("aria-pressed", "true");
+    drag([150, 150], [200, 200]);
+    fireEvent.keyDown(window, { key: "я", code: "KeyZ", ctrlKey: true });
+    expect(barButton("Redo")).toBeEnabled();
+    fireEvent.keyDown(window, { key: "a", code: "KeyQ" });
+    expect(toolButton("Arrow")).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("keeps today's defaults and saves nothing when preferences cannot load", async () => {
     const saved: EditorPreferences[] = [];
     mockEditor(sidecar, [], { stored: new Error("no settings"), saved });

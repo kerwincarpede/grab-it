@@ -25,6 +25,7 @@ import {
   type Neighbour,
 } from "./api";
 import { settleFocus } from "../app/closing";
+import { shortcutDigit, shortcutKey } from "../app/shortcutKey";
 import BackdropPanel from "./BackdropPanel";
 import AiAnnotatePanel from "./AiAnnotatePanel";
 import { applySuggestions, pendingSuggestions, requestAnnotations, suggestedMessage, suggestionShapes, type PendingSuggestion } from "./aiAnnotate";
@@ -2041,9 +2042,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
         }
       }
       if (typing || (isControl(event.target) && !mod && !event.altKey && (nudgeDelta(event.key, false) || event.key === " " || event.key === "Enter"))) return;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event);
+      const digit = shortcutDigit(event);
       const nudge = mod || event.altKey ? null : nudgeDelta(event.key, event.shiftKey);
-      const swatch = mod || event.altKey ? null : colorForKey(event.key);
+      const swatch = mod || event.altKey || digit === null ? null : colorForKey(digit);
       if (mod && key === "z") {
         event.preventDefault();
         if (event.shiftKey) redoDoc();
@@ -2063,10 +2065,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       } else if (mod && !event.altKey && (key === "=" || key === "+" || key === "-")) {
         event.preventDefault();
         zoomBy(key === "-" ? 1 / ZOOM_STEP : ZOOM_STEP);
-      } else if (mod && !event.altKey && key === "0") {
+      } else if (mod && !event.altKey && digit === "0") {
         event.preventDefault();
         setView(null);
-      } else if (mod && !event.altKey && key === "1") {
+      } else if (mod && !event.altKey && digit === "1") {
         event.preventDefault();
         zoomToActual();
       } else if (mod && key === "d") {
@@ -2101,8 +2103,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
       } else if (event.key === " ") {
         event.preventDefault();
         setSpaceHeld(true);
-      } else if (!mod && !event.altKey && (event.key === "[" || event.key === "]")) {
-        stepWidth(event.key === "[" ? -1 : 1);
+      } else if (!mod && !event.altKey && (key === "[" || key === "]")) {
+        stepWidth(key === "[" ? -1 : 1);
       } else if (swatch) {
         changeStyle({ color: swatch });
       } else if (!mod && !event.altKey && key === "i") {
@@ -2122,7 +2124,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === " ") setSpaceHeld(false);
       if (event.key === "Shift") setShiftHeld(false);
-      if (hold.current?.key === event.key.toLowerCase()) endHold();
+      if (hold.current?.key === shortcutKey(event)) endHold();
     };
     const onBlur = () => {
       endHold();

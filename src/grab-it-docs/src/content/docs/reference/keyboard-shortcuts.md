@@ -5,6 +5,8 @@ sidebar:
   order: 1
 ---
 
+On a keyboard without Latin letters, such as a Russian or Greek one, a shortcut inside a Grab-it window is the key in the same place as on a US keyboard.
+
 ## Hotkeys
 
 These work from any app, while Grab-it is running. It takes the pause and stop hotkeys only while you record, so other apps can use those keys the rest of the time.

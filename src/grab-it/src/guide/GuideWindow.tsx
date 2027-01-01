@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import "../app/app.css";
 import "./guide.css";
 import Dialog from "../app/Dialog";
+import { shortcutKey } from "../app/shortcutKey";
 import { beforeClose } from "../app/closing";
 import { useOutsideClick } from "../library/useOutsideClick";
 import {
@@ -216,7 +217,7 @@ export default function GuideWindow() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "z") return;
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || shortcutKey(event) !== "z") return;
       if (inTextField(event.target) || deleted.current.length === 0) return;
       event.preventDefault();
       undo();

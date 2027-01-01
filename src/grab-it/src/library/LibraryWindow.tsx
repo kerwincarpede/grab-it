@@ -11,6 +11,7 @@ import {
   type RefObject,
 } from "react";
 import { isComposing } from "../app/composing";
+import { shortcutKey } from "../app/shortcutKey";
 import { chooseExportFile } from "../app/exportDialog";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import "./library.css";
@@ -1572,7 +1573,7 @@ function LibraryWindow({
     const onKey = (event: globalThis.KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing = target?.closest("input, textarea, select, [contenteditable]");
-      if (event.key === "/" && !typing) {
+      if (shortcutKey(event) === "/" && !typing) {
         event.preventDefault();
         searchBox.current?.focus();
       } else if (event.key === "Escape" && !event.defaultPrevented) {

@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./pin.css";
+import { shortcutKey } from "../app/shortcutKey";
 import { nudgeDelta } from "../editor/tools";
 import {
   clampOpacity,
@@ -176,7 +177,7 @@ function PinWindow() {
     function onKeyDown(event: KeyboardEvent) {
       const mod = event.ctrlKey || event.metaKey;
       if (event.key === "Escape") actions.current.close();
-      else if (mod && event.key.toLowerCase() === "c") actions.current.copy();
+      else if (mod && shortcutKey(event) === "c") actions.current.copy();
       else if (event.key === "+" || event.key === "=") actions.current.zoom(ZOOM_STEP, middle());
       else if (event.key === "-") actions.current.zoom(1 / ZOOM_STEP, middle());
       else {

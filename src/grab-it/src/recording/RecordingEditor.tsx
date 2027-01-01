@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import "../editor/editor.css";
 import "./recording.css";
 import { beforeClose, settleFocus } from "../app/closing";
+import { shortcutKey } from "../app/shortcutKey";
 import { isComposing } from "../app/composing";
 import { tip } from "../app/tip";
 import Tips from "../app/Tips";
@@ -1375,7 +1376,7 @@ export default function RecordingEditor() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event);
       if (event.key === "Escape" && !event.defaultPrevented && !isEditingText(event.target) && (keysRef.current.previewing || keysRef.current.panelOpen)) {
         event.preventDefault();
         keysRef.current.escapePanel();

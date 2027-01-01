@@ -1,3 +1,5 @@
+import { shortcutKey } from "../app/shortcutKey";
+
 const BUTTON_INPUTS = ["range", "checkbox", "radio", "button", "color", "file"];
 
 export function isEditingText(target: EventTarget | null): boolean {
@@ -11,10 +13,10 @@ export function isTyping(target: EventTarget | null): boolean {
   return target.matches("input, textarea, select") || target.closest('[role="dialog"]') !== null || target.isContentEditable;
 }
 
-type Key = Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">;
+type Key = Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey"> & { code?: string };
 
-export function editsClip({ key, altKey, ctrlKey, metaKey, shiftKey }: Key): boolean {
-  if (ctrlKey || metaKey) return !altKey && !shiftKey && key.toLowerCase() === "d";
+export function editsClip({ key, code, altKey, ctrlKey, metaKey, shiftKey }: Key): boolean {
+  if (ctrlKey || metaKey) return !altKey && !shiftKey && shortcutKey({ key, code }) === "d";
   if (altKey) return key === "ArrowLeft" || key === "ArrowRight";
   return key === "Delete" || key === "Backspace";
 }

@@ -9,6 +9,8 @@ These apply to `src/grab-it/src/`: React, strict TypeScript and Vite.
 - Put pure logic (geometry, history, parsing) in its own `.ts` module with its own tests, apart from the component.
 - A text field that acts on `Enter` or `Escape` first returns if `isComposing` (`src/app/composing.ts`), because those keys also accept or cancel a Japanese or Chinese word that is still being typed. WebKit sends that key after the composition has ended, so `event.isComposing` alone misses it on macOS and Linux.
 
+- A shortcut that is a letter or a mark compares `shortcutKey(event)` (`src/app/shortcutKey.ts`), not `event.key`. It is the letter the layout types, or the letter of the US key in that place when the layout types no Latin one (Russian, Greek, Hebrew, Arabic), so a French, German or Dvorak keyboard keeps the letter printed on the key. A digit compares `shortcutDigit(event)`, because a French keyboard types digits with `Shift` only.
+
 ## Talking to Rust
 
 - Only a folder's `api.ts` calls `invoke`. Components call the typed functions it exports.

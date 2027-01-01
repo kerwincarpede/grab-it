@@ -100,7 +100,8 @@ describe("PinWindow", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "c", ctrlKey: true });
     expect(await screen.findByRole("status")).toHaveTextContent("Copied");
-    expect(commands(backend)).toEqual(["pin_copy", "pin_copy"]);
+    fireEvent.keyDown(window, { key: "с", code: "KeyC", ctrlKey: true });
+    expect(commands(backend)).toEqual(["pin_copy", "pin_copy", "pin_copy"]);
   });
 
   it.each([

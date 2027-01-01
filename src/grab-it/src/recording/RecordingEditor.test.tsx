@@ -2347,7 +2347,7 @@ describe("RecordingEditor", () => {
       const copy = { ...JOINED.clips[1], id: expect.any(String) };
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [...JOINED.clips, copy] }));
       expect(clipOptions()).toHaveLength(3);
-      fireEvent.keyDown(document.body, { key: "d", ctrlKey: true });
+      fireEvent.keyDown(document.body, { key: "в", code: "KeyD", ctrlKey: true });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [...JOINED.clips, copy, copy] }));
       expect(saved(backend)).toHaveLength(2);
 
