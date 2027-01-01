@@ -104,7 +104,29 @@ is unavailable then.
 
 **Show keystrokes and passwords.** On macOS, keys you type into a password field are left out, and the first recording with clicks or keystrokes on asks for **Input Monitoring** permission. Windows and Linux can't tell when you're typing a password, so turn **Show keystrokes** off before you type one.
 
-**Video encoder.** MP4 needs ffmpeg, which isn't shipped with Grab-it. Grab-it uses one already on your computer, or downloads a build the first time you record an MP4, showing *Downloading ffmpeg…* here. On macOS, where there's no build to download, it asks you to install one with `brew install ffmpeg` and press **Retry**. Until ffmpeg works, recordings are saved as GIFs. Once it's ready, this row says which encoder it found, hardware encoders first.
+**Video encoder.** MP4 needs ffmpeg, which isn't shipped with Grab-it. Grab-it uses one already on your computer, or downloads a build the first time it starts, showing *Downloading ffmpeg…* here. If you record GIFs, that waits until you choose MP4 or use something else that needs ffmpeg. On macOS, where there's no build to download, it asks you to install one with `brew install ffmpeg` and press **Retry**. Until ffmpeg works, recordings are saved as GIFs. Once it's ready, this row says which encoder it found, hardware encoders first.
+
+## Storage
+
+Grab-it can remove old captures by itself. It removes nothing until you change a **Keep** setting.
+
+**Keep**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Screenshots**, **GIFs** and **Videos** | Forever | How long to keep each kind: **For 1 week**, **For 30 days**, **For 90 days**, **For 1 year** or **Forever**. Each row shows how many there are, and their size. If a shorter time would remove captures, Grab-it first says how many and asks. |
+
+**Cleanup**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Remove items by** | Moving to the Trash | **Moving to the Trash** lets you restore them, and frees their space when you empty it. **Deleting permanently** frees it at once, and can't be undone. |
+| **Automatic cleanup** | | Runs when Grab-it starts and once a day, and removes captures older than their **Keep** setting. |
+| **Purge now** | | **Purge…** removes every screenshot, GIF or video you pick right away, whatever the **Keep** settings say. It shows how many and asks first. |
+
+**What is never removed.** Cleanup and **Purge now** leave a capture alone if you starred it, gave it a tag or a note, or edited it, and a recording that is used in another video. Tags the AI added don't count. Files that Grab-it can't tell it made stay too; see [Cleanup leaves some old files](/grab-it/reference/troubleshooting/#cleanup-leaves-some-old-files).
+
+You can also see and free space from the [Library](/grab-it/library/#storage).
 
 ## AI integration
 

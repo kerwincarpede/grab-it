@@ -2,12 +2,6 @@ name: CI
 
 on:
   pull_request:
-    paths:
-      - '**'
-      - '!src/grab-it-docs/**'
-      - '!docs/**'
-      - '!**/*.md'
-      - 'src/grab-it/src-tauri/**/*.md'
   workflow_dispatch:
     inputs:
       package:
@@ -64,8 +58,28 @@ env:
     libgbm-dev
 
 jobs:
+  route:
+    name: Choose the jobs
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.route.outputs.code }}
+      docs: ${{ steps.route.outputs.docs }}
+      installer: ${{ steps.route.outputs.installer }}
+      package: ${{ steps.route.outputs.package }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: route
+        shell: bash
+        env:
+          MANUAL_PACKAGE: ${{ inputs.package }}
+        run: bash .github/scripts/ci_route.sh >> "$GITHUB_OUTPUT"
+
   checks:
     name: Checks
+    needs: route
+    if: needs.route.outputs.code == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -140,6 +154,8 @@ jobs:
 
   rust-tests:
     name: Rust tests (${{ matrix.platform }})
+    needs: route
+    if: needs.route.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -171,7 +187,8 @@ jobs:
 
   e2e-linux:
     name: Smoke tests (Linux)
-    if: github.event_name == 'pull_request' && github.workflow != 'Release'
+    needs: route
+    if: github.event_name == 'pull_request' && github.workflow != 'Release' && needs.route.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -224,7 +241,8 @@ jobs:
 
   e2e-windows:
     name: Smoke tests (Windows)
-    if: github.event_name == 'pull_request' && github.workflow != 'Release'
+    needs: route
+    if: github.event_name == 'pull_request' && github.workflow != 'Release' && needs.route.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -328,22 +346,9 @@ jobs:
           path: ${{ github.workspace }}\e2e-run
           if-no-files-found: ignore
 
-  build-route:
-    runs-on: ubuntu-24.04
-    outputs:
-      package: ${{ steps.route.outputs.package }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-      - id: route
-        shell: bash
-        env:
-          MANUAL_PACKAGE: ${{ inputs.package }}
-        run: bash .github/scripts/packaging_route.sh >> "$GITHUB_OUTPUT"
-
   build:
-    needs: build-route
+    needs: route
+    if: needs.route.outputs.code == 'true'
     name: Build (${{ matrix.platform }})
     environment: ${{ inputs.release_id != '' && 'release' || '' }}
     permissions:
@@ -429,12 +434,12 @@ jobs:
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
       - name: Link native app without bundling
-        if: needs.build-route.outputs.package == 'false'
+        if: needs.route.outputs.package == 'false'
         working-directory: src/grab-it
         run: npm run tauri -- build --no-bundle ${{ runner.os == 'macOS' && '--target universal-apple-darwin' || '' }}
 
       - name: Build installers
-        if: needs.build-route.outputs.package == 'true'
+        if: needs.route.outputs.package == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -461,7 +466,7 @@ jobs:
           fi
 
       - name: Upload installers
-        if: needs.build-route.outputs.package == 'true'
+        if: needs.route.outputs.package == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: grab-it-${{ matrix.platform }}
@@ -474,3 +479,43 @@ jobs:
             src/grab-it/src-tauri/target/release/bundle/nsis/*.exe
             src/grab-it/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
 
+  docs-site:
+    name: Docs site
+    needs: route
+    if: needs.route.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --workspace grab-it-docs
+
+      - name: Build
+        working-directory: src/grab-it-docs
+        run: npm run build
+
+  installer:
+    name: Installer
+    needs: route
+    if: needs.route.outputs.installer == 'true'
+    uses: ./.github/workflows/install.yml
+
+  required:
+    name: ${{ github.event_name == 'pull_request' && 'Required checks' || 'All checks' }}
+    needs: [route, checks, rust-tests, e2e-linux, e2e-windows, build, docs-site, installer]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check every job that had to run
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)  \(.key)"' <<< "$NEEDS"
+          jq -e '.route.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"

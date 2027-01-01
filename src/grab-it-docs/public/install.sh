@@ -6,6 +6,7 @@ MANIFEST_URL="https://github.com/kerwincarpede/grab-it/releases/latest/download/
 RELEASES_URL="https://github.com/kerwincarpede/grab-it/releases/latest"
 ICON_URL="https://raw.githubusercontent.com/kerwincarpede/grab-it/main/src/grab-it/src-tauri/icons/128x128.png"
 APP_ID="com.kerwincarpede.grabit"
+QUIT_SECONDS=600
 
 usage() {
   cat <<'EOF'
@@ -67,6 +68,11 @@ as_root() {
   else
     sudo "$@"
   fi
+}
+
+clean_up() {
+  rm -rf "$tmp"
+  [ -z "$staged" ] || $run rm -rf "$staged"
 }
 
 can_be_root() {
@@ -142,6 +148,16 @@ no_build() {
 See $RELEASES_URL for the downloads it does have."
 }
 
+wait_for_quit() {
+  waited=0
+  while pgrep -f "$1" >/dev/null 2>&1; do
+    [ "$waited" -lt "$QUIT_SECONDS" ] ||
+      fail "Grab-it is still open, so nothing was changed. Quit it, then run this again."
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 install_macos() {
   url=$(platform_url "darwin-$arch-app")
   [ -n "$url" ] || no_build "macOS app"
@@ -157,21 +173,26 @@ install_macos() {
   app=$(find "$tmp/app" -maxdepth 1 -name '*.app' | head -n 1)
   [ -n "$app" ] || fail "the download has no .app in it."
 
-  run=""
   if [ ! -w /Applications ] || { [ -e "$dest" ] && [ ! -w "$dest" ]; }; then
     say "/Applications is not writable by you, so this step uses sudo."
     run=sudo
   fi
 
+  say "Installing into $dest..."
+  staged="/Applications/.Grab-it.app.new"
+  $run rm -rf "$staged"
+  $run mv "$app" "$staged" || fail "could not copy Grab-it into /Applications. Is the disk full?"
+
   if pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
     say "Quitting the running Grab-it..."
+    say "If it is still saving a recording or a video, this waits until it is done."
     osascript -e "tell application id \"$APP_ID\" to quit" >/dev/null 2>&1 || true
-    sleep 2
+    wait_for_quit "$dest/Contents/MacOS/"
   fi
 
-  say "Installing into $dest..."
   $run rm -rf "$dest"
-  $run mv "$app" "$dest"
+  $run mv "$staged" "$dest"
+  staged=""
   $run xattr -dr com.apple.quarantine "$dest" 2>/dev/null || true
 
   say "Grab-it $version is installed. Opening it..."
@@ -212,15 +233,24 @@ install_linux_native() {
   [ "$(id -u)" -eq 0 ] || say "Installing the package needs sudo."
   case "$kind" in
     deb)
-      as_root apt-get update
+      as_root apt-get update ||
+        say "Some package sources could not be refreshed. Going on with the others."
       as_root apt-get install -y "$pkg"
       bin=$(dpkg-deb -c "$pkg" | awk '{print $NF}' | sed -n 's|^\./usr/bin/|/usr/bin/|p' | head -n 1)
       ;;
     rpm)
       if has dnf; then
-        as_root dnf install -y "$pkg"
+        as_root dnf install -y "$pkg" || {
+          say "Trying again without the package sources that do not answer..."
+          as_root dnf install -y --setopt='*.skip_if_unavailable=1' "$pkg"
+        }
       else
-        as_root zypper --non-interactive install --allow-unsigned-rpm "$pkg"
+        code=0
+        as_root zypper --non-interactive install --allow-unsigned-rpm "$pkg" || code=$?
+        case "$code" in
+          0 | 106) ;;
+          *) fail "zypper could not install the package." ;;
+        esac
       fi
       bin=$(rpm -qlp "$pkg" 2>/dev/null | grep '^/usr/bin/' | head -n 1 || true)
       ;;
@@ -244,9 +274,12 @@ install_linux_appimage() {
 
   say "Downloading Grab-it $version (AppImage)..."
   download "$url" "$tmp/Grab-it.AppImage"
-  chmod 755 "$tmp/Grab-it.AppImage"
   mkdir -p "$bin_dir" "$apps_dir" "$icon_dir"
-  mv -f "$tmp/Grab-it.AppImage" "$appimage"
+  staged="$bin_dir/.Grab-it.AppImage.new"
+  cp "$tmp/Grab-it.AppImage" "$staged" || fail "could not copy Grab-it into $bin_dir. Is the disk full?"
+  chmod 755 "$staged"
+  mv -f "$staged" "$appimage"
+  staged=""
 
   curl -fsSL -o "$icon_dir/grab-it.png" "$ICON_URL" 2>/dev/null ||
     say "Could not download the icon; the app menu shows a default one."
@@ -293,8 +326,10 @@ main() {
   has tar || fail "tar is required."
   has jq || has python3 || fail "jq or python3 is required to read the release manifest."
 
+  staged=""
+  run=""
   tmp=$(mktemp -d 2>/dev/null || mktemp -d -t grab-it)
-  trap 'rm -rf "$tmp"' EXIT
+  trap clean_up EXIT
   trap 'exit 130' INT TERM
 
   MANIFEST="$tmp/latest.json"

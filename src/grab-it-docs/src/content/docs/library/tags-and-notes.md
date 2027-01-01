@@ -16,6 +16,12 @@ Click a tile to open its **details** on the right. The arrow keys move between t
 - **Text in image**: everything Grab-it read. See [Copy text later](/grab-it/library/copy-text/).
 - **Description**: the AI description. **Redo** describes it again; **Clear** removes the description, category and AI tags.
 
+## Keep forever
+
+Click the star on a tile, or at the top of the details, to keep a capture forever. Cleanup then never removes it, however old it gets; see [Storage](/grab-it/reference/settings/#storage). Click the star again to undo it. You can still delete a starred capture yourself.
+
+A capture with a tag you added, a note or edits is kept too.
+
 ## Tags
 
 Type in **Tags** and press `Enter` to add one. Type a comma to add several at once: `bug, login` adds two. Press `Backspace` in the empty box to remove the last tag, or click the **×** on any tag. Tags save as you add them.

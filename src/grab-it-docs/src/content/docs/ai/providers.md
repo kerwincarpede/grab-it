@@ -113,4 +113,4 @@ Not yet tried: Ollama running (its `/models` list, how it refuses images for a t
 | Endpoint on this computer (`localhost` or `127.x`) | Nowhere. Nothing leaves your computer. |
 | Cloud endpoint | That provider, under your API key |
 
-Settings shows the same note under the provider you picked. With describing off, nothing is sent anywhere. See [Privacy](/grab-it/reference/privacy/) for everything else Grab-it does over the network.
+Settings shows the same note under the provider you picked. With **Use an AI provider** off, nothing is sent to any of them. With only **Describe captures with AI** off, [Tidy up captured text](/grab-it/ai/tidy-text/) still sends the area you drag if it is on, and [Annotate with AI](/grab-it/ai/annotate/) still sends the capture when you press **Suggest**. See [Privacy](/grab-it/reference/privacy/) for everything else Grab-it does over the network.
