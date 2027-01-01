@@ -321,6 +321,15 @@ vi.mock("./textBand", async (original) => ({
   },
 }));
 
+const textHeights = vi.hoisted(() => ({ at: null as ((rect: { x: number; y: number }) => number) | null }));
+vi.mock("./cover", async (original) => {
+  const cover = await original<typeof import("./cover")>();
+  return {
+    ...cover,
+    imageTextHeight: (...args: Parameters<typeof cover.imageTextHeight>) => textHeights.at?.(args[1]) ?? cover.imageTextHeight(...args),
+  };
+});
+
 class LoadedImage {
   width = 400;
   height = 300;
@@ -597,6 +606,7 @@ beforeEach(() => {
   layerRenders.areas = [];
   textBands.band = null;
   textBands.asked = [];
+  textHeights.at = null;
   Object.assign(transformTo, { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 });
   vi.stubGlobal("Image", LoadedImage);
   window.innerWidth = 1700;
@@ -1862,6 +1872,34 @@ describe("EditorWindow", () => {
     fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
     expect(shapeNode("b1").querySelector('[data-name="blur-draft"]')).toBeInTheDocument();
     expect(shapeNode("b1").querySelector('[data-name="spotlight-dim"]')).not.toBeInTheDocument();
+  });
+
+  describe("a blur nudged onto larger text", () => {
+    const blur = (id: string, x: number): Shape => ({ id, type: "blur", x, y: 20, width: 20, height: 20, pixelSize: 12 });
+    const strengths = (doc: Annotations | undefined) => doc?.shapes.map((shape) => shape.type === "blur" && shape.pixelSize);
+
+    it("gets the strength that text needs, as one undo step with the nudges", async () => {
+      textHeights.at = ({ x }) => (x >= 30 ? 90 : 12);
+      const saved = mockEditor({ version: 1, shapes: [blur("b1", 10)], crop: null });
+      await ready();
+      select("b1");
+      fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+      fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+      fireEvent.click(barButton("Copy"));
+      await waitFor(() => expect(strengths(last(saved))).toEqual([50]));
+      expect(last(saved)?.shapes[0]).toMatchObject({ x: 30 });
+      fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+      await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ x: 10, pixelSize: 12 }));
+    });
+
+    it("gets it in a set as well, and keeps the strength picked on the same text", async () => {
+      textHeights.at = ({ x }) => (x >= 30 ? 90 : 12);
+      const saved = mockEditor({ version: 1, shapes: [blur("b1", 25), blur("b2", 5), blur("b3", 100)], crop: null });
+      await ready();
+      fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+      fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+      await waitFor(() => expect(strengths(last(saved))).toEqual([50, 12, 12]));
+    });
   });
 
   it("duplicates and nudges the selected shape from the keyboard", async () => {

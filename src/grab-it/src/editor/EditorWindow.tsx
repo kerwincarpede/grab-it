@@ -680,6 +680,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
   const widthScroll = useRef(0);
   const gesture = useRef<WheelGesture | null>(null);
   const nudgeRun = useRef<number | null>(null);
+  const nudgedFrom = useRef<Annotations | null>(null);
   const setMove = useRef<SetMove | null>(null);
   const outlinesRef = useRef<Konva.Group>(null);
   const railRef = useRef<HTMLDivElement>(null);
@@ -734,14 +735,25 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     setDraggedBy(null);
     return { ids: move.ids, by };
   }, []);
+  const coverMoved = useCallback(
+    (from: Annotations, to: Annotations, picked = 0) => (image ? coverChanged(from, to, (rect) => imageTextHeight(image, rect), picked) : to),
+    [image],
+  );
   const endNudges = useCallback(() => {
     if (nudgeRun.current === null) return;
     window.clearTimeout(nudgeRun.current);
     nudgeRun.current = null;
+    const from = nudgedFrom.current ?? docRef.current;
+    nudgedFrom.current = null;
     const move = endSetMove();
-    if (move) commit(nudgeShapes(docRef.current, move.ids, move.by));
-    else settle();
-  }, [settle, commit, endSetMove]);
+    if (move) {
+      commit(coverMoved(docRef.current, nudgeShapes(docRef.current, move.ids, move.by)));
+      return;
+    }
+    const next = coverMoved(from, docRef.current);
+    if (next !== docRef.current) previewDoc(next);
+    settle();
+  }, [settle, commit, previewDoc, endSetMove, coverMoved]);
   useEffect(() => {
     finishEdits.current = () => flushSync(endNudges);
   }, [endNudges, finishEdits]);
@@ -1341,8 +1353,8 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   const pickedStrength = drawStyle("blur").blurStrength ?? DEFAULT_PIXEL_SIZE;
   const covered = useCallback(
-    (next: Annotations) => (image ? coverChanged(doc, next, (rect) => imageTextHeight(image, rect), pickedStrength) : next),
-    [doc, image, pickedStrength],
+    (next: Annotations) => coverMoved(doc, next, pickedStrength),
+    [doc, coverMoved, pickedStrength],
   );
 
   const changeShape = useStable((id: string, transform: NodeTransform) => {
@@ -1665,8 +1677,10 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
           ? capturePointer && canvas && sprite && withPointer(doc, capturePointer, pointerInside(sprite, movePointer(capturePointer, move.x, move.y), capturePointer, canvas))
           : nudgeShapes(doc, pickedIds, move);
       if (!next || next === doc) return;
-      if (nudgeRun.current === null) settle();
-      else window.clearTimeout(nudgeRun.current);
+      if (nudgeRun.current === null) {
+        settle();
+        nudgedFrom.current = doc;
+      } else window.clearTimeout(nudgeRun.current);
       nudgeRun.current = window.setTimeout(endNudges, NUDGE_RUN_MS);
       previewDoc(next);
     },

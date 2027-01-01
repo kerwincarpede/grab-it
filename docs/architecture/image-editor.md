@@ -239,7 +239,7 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 Strength sets the size of the blocks or clouds, and hides nothing by itself. `coverStrength` gives a blur at least a share of the text's height (`COVER_SHARE`), and never less than the strength picked. This keeps the look in proportion to the text, and hides large text in an older build, which still averages the real pixels.
 
 - The height of a detail or a clicked word comes from its OCR box with the margin added, since the box alone is tighter than the letters. For a blur drawn by hand, `imageTextHeight` looks for the tallest line of text under it.
-- `coverChanged` does the same for a blur dragged or stretched over larger text, or switched to another style. One that stays on the same text keeps the strength the user gave it.
+- `coverChanged` does the same for a blur dragged, nudged or stretched over larger text, or switched to another style. A run of nudges is compared with where it began, in `endNudges`, since a step of one pixel tells too little. One that stays on the same text keeps the strength the user gave it.
 - Faces have no text height, so theirs goes by the shorter side of the face (`FACE_SHARE`).
 - Solid keeps a `pixelSize` that hides the text, because an older build draws it pixelated.
 - The strength is saved per shape, so a blur keeps its block size.
