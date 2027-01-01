@@ -171,6 +171,10 @@ kbd.nav-count {
   border-radius: 50%;
 }
 
+.version-dot.is-failed {
+  background: var(--warning);
+}
+
 .version-channel {
   padding: 0 5px;
   color: var(--accent);

@@ -434,6 +434,17 @@ describe("AppWindow", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("says in the sidebar that a check it started by itself failed, and opens the reason", async () => {
+    backend({ update: { state: "failed", current: "0.2.1", info: null, message: "The server did not answer" } });
+    const { container } = render(<AppWindow />);
+    await user.click(await screen.findByRole("button", { name: "Check failed" }));
+    expect(within(screen.getByRole("dialog", { name: "Updates" })).getByText("The server did not answer")).toBeInTheDocument();
+    expect(container.querySelector(".version-dot")).toHaveClass("is-failed");
+    await act(() => emit("update-status", { status: { state: "upToDate", current: "0.2.1", checkedAt: 1 }, show: false }));
+    expect(screen.queryByRole("button", { name: "Check failed" })).not.toBeInTheDocument();
+    expect(container.querySelector(".version-dot")).not.toHaveClass("is-failed");
+  });
+
   it("shows a waiting update in the sidebar and installs it from the dialog", async () => {
     const calls = backend({ update: { state: "available", info: UPDATE, declined: false } });
     render(<AppWindow />);
