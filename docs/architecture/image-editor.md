@@ -241,6 +241,8 @@ Faces come from `faces.rs`, which runs the [UltraFace](https://github.com/Linzae
 
 - rten cannot load the published opset 9 file, so the bundled copy in `src-tauri/face-models/` is converted to opset 11 and simplified. The script is in `LICENSE.md` there.
 - rten 0.24 panics on the model's own box decoding, so `faces.rs` reads the raw offsets (node `460`) and decodes them against the model's prior boxes. `priors` must keep the order of the model's outputs.
+- The model sees 320 × 240 px, so a face in a large capture would shrink to nothing. `detect` looks at the whole picture, unless that would squeeze it to less than half its shape, and then at overlapping windows of it at halving scales. The finest is full size for a capture of at most 2048 px a side and half size for a larger one, where text and faces are usually drawn at 2×. It finds most faces about 15 px wide and nearly all from 20 px, and takes 0.2 s for 1080p and 0.3 s for 4K.
+- A box that touches the edge of a window is left to the next window or scale, which sees the face whole. A box inside a larger one is dropped, and so is one much wider than high, which is text.
 - To replace the model, update its SHA-256 in `faces::tests::MODEL_SHA256` and in `LICENSE.md`, and check the node name.
 - `GRAB_IT_FACE_MODELS` loads the model from another directory. The bundled one is listed under `bundle.resources` in `tauri.conf.json`.
 
