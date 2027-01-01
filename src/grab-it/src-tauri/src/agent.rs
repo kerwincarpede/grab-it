@@ -756,6 +756,8 @@ const SKILL_TEMPLATE: &str = include_str!("../agent-skill/SKILL.md");
 const SKILL_NAME: &str = "grab-it";
 pub const SKILL_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 
+const SKILL_MARK: &str = "prints one line of JSON per command";
+
 pub fn skill_text(exe: &Path) -> String {
     SKILL_TEMPLATE.replace("{{GRAB_IT}}", &exe.to_string_lossy())
 }
@@ -770,6 +772,16 @@ pub fn skill_paths(home: &Path) -> Vec<PathBuf> {
 pub fn install_skill(home: &Path, exe: &Path) -> Result<Vec<PathBuf>, String> {
     let text = skill_text(exe);
     let paths = skill_paths(home);
+    for path in &paths {
+        if std::fs::read(path)
+            .is_ok_and(|found| !String::from_utf8_lossy(&found).contains(SKILL_MARK))
+        {
+            return Err(format!(
+                "{} is a skill Grab-it did not write. Rename or move its folder, then install again.",
+                path.display()
+            ));
+        }
+    }
     for path in &paths {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
@@ -1247,6 +1259,28 @@ mod tests {
             );
         }
         assert!(text.starts_with("---\nname: grab-it\n"));
+    }
+
+    #[test]
+    fn a_skill_grab_it_did_not_write_is_left_alone() {
+        let home = TempDir::new().unwrap();
+        let exe = Path::new("/opt/grab-it");
+        let [agents, claude] = skill_paths(home.path()).try_into().unwrap();
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(&claude, "---\nname: grab-it\n---\nMy own notes").unwrap();
+        let err = install_skill(home.path(), exe).unwrap_err();
+        assert!(err.contains("did not write"), "{err}");
+        assert!(!agents.exists());
+        assert!(
+            std::fs::read_to_string(&claude)
+                .unwrap()
+                .ends_with("My own notes")
+        );
+
+        let older = skill_text(Path::new("/old/grab-it")).replace("screen recording ", "");
+        std::fs::write(&claude, older).unwrap();
+        install_skill(home.path(), exe).unwrap();
+        assert!(skill_status(home.path(), exe).current);
     }
 
     #[test]

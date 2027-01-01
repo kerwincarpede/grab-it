@@ -525,7 +525,8 @@ pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
     let Some(generation) = shown else {
         return;
     };
-    let clients = ai::Clients::new(tidy::TIDY_TIMEOUT);
+    let mut clients = ai::Clients::new(tidy::TIDY_TIMEOUT);
+    clients.while_unchanged(app, &ai);
     let tidied = tidy::tidy(&clients, &ai, image, &read);
     let clipboard = app.clipboard().read_text().ok();
     let outcome = tidied_outcome(&read, clipboard.as_deref(), &by, tidied);

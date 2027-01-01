@@ -26,7 +26,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ## When AI may be used
 
-- **AI is off until the user turns it on, and Grab-it never turns it on itself.** Every feature checks its setting in the backend at the moment it runs. Work that sends more than once, or that waits first, asks `current_settings` again before each request and never keeps an earlier answer: a step guide for every click, and the queue after it has drawn an edited capture.
+- **AI is off until the user turns it on, and Grab-it never turns it on itself.** Every feature checks its setting in the backend at the moment it runs. Work that sends more than once, or that waits first, asks `current_settings` again before each request and never keeps an earlier answer: a step guide for every click, and the queue after it has drawn an edited capture. `complete` asks `Clients::wanted` before it repeats a request, so that nothing is sent again once the settings have changed.
 - `ai.enabled` (**Use an AI provider**) allows any use. Annotate with AI needs only this, as the user asks for it each time.
 - `AiSettings::describes()` also needs `automaticDescriptions`. It covers the Library queue and the drafts in step guides.
 - `AiSettings::tidies_text()` also needs `tidyText`. It does not depend on descriptions.
@@ -43,7 +43,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ### Claude Code and Codex
 
 - Grab-it runs the user's own signed-in CLI and stores no credentials for it. The default Claude model is `haiku`; Codex uses its own default unless one is set. The author stored with a description is `claude-code/<model>`, or `codex` with `/<model>` when one is set.
-- Each run starts in a new, empty temporary folder, so that the CLI picks up no project files or instructions. Claude Code gets no tools or MCP servers and saves no session. Codex runs read-only and ephemeral.
+- Each run starts in a new, empty temporary folder, so that the CLI picks up no project files or instructions. Claude Code gets no tools or MCP servers and saves no session. Codex runs read-only and ephemeral. Only the user can open the folder, and the prompt goes through standard input, because other accounts on the computer can read a process's arguments.
 - `CLAUDECODE` is removed from the environment, or Claude Code takes the run for a nested session and refuses.
 - Codex writes its reply to a file, and its reason for failing is at the end of standard error after the progress lines, so the tail is what users see.
 - Output is limited to 4 MiB and read on separate threads, so that a full pipe cannot block the CLI. The process is killed at the timeout.
@@ -53,7 +53,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### OpenAI-compatible endpoints
 
-- The request is `POST <endpoint>/chat/completions`, with the key as a bearer token when there is one.
+- The request is `POST <endpoint>/chat/completions`, with the key as a bearer token when there is one. An endpoint on this computer is reached past any proxy set in the environment, which could not reach it and would be given the key and the pictures.
 - Certificates are checked against the operating system's store (`net::tls_config`), so that proxies that inspect TLS work. Use it for any new HTTPS client.
 - Servers support different fields. When a 4xx reply names `response_format`, `max_tokens` or `temperature`, that field is dropped and the request sent again. The prompt therefore describes the JSON as well as the schema does.
 - `ENDPOINT_PRESETS` fills in the URL and is recognised by the URL alone; nothing else is saved. Anthropic's has `listsModels: false`, because its model list does not accept a bearer token.
@@ -157,6 +157,6 @@ How the key is stored, and how a save changes it together with its endpoint, is 
 
 ### The skill
 
-- **Install skill** writes `SKILL.md` to `~/.agents/skills/grab-it/` and `~/.claude/skills/grab-it/`, with `{{GRAB_IT}}` replaced by this copy's path.
+- **Install skill** writes `SKILL.md` to `~/.agents/skills/grab-it/` and `~/.claude/skills/grab-it/`, with `{{GRAB_IT}}` replaced by this copy's path. A file there without `SKILL_MARK`, a phrase every version of the template has had, is the user's own: nothing is written and the message names it. Keep the phrase when you change the template.
 - `skill_status` compares the installed text with what it would write now. A moved app and a changed template both offer the user a new install.
 - When you change a command or its output, change `agent-skill/SKILL.md` in the same pull request. How to try the commands in development is in [development.md](../development.md).

@@ -141,6 +141,31 @@ pub fn agent(stall: Duration) -> ureq::Agent {
         .new_agent()
 }
 
+fn on_this_computer(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    uri.host().is_some_and(|host| {
+        let host = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        host == "localhost"
+            || host.ends_with(".localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+    })
+}
+
+fn past_the_proxy<Any>(request: ureq::RequestBuilder<Any>, url: &str) -> ureq::RequestBuilder<Any> {
+    if on_this_computer(url) {
+        request.config().proxy(None).build()
+    } else {
+        request
+    }
+}
+
 #[derive(Clone)]
 pub struct Clients {
     pub http: ureq::Agent,
@@ -148,6 +173,7 @@ pub struct Clients {
     pub codex: Option<PathBuf>,
     pub cli_timeout: Duration,
     pub reasoning: Arc<Mutex<Option<(String, String)>>>,
+    pub wanted: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Clients {
@@ -158,7 +184,13 @@ impl Clients {
             codex: ai_cli::find_codex(),
             cli_timeout: stall,
             reasoning: Arc::default(),
+            wanted: Arc::new(|| true),
         }
+    }
+
+    pub fn while_unchanged(&mut self, app: &AppHandle, ai: &AiSettings) {
+        let (app, ai) = (app.clone(), ai.clone());
+        self.wanted = Arc::new(move || current_settings(&app) == ai);
     }
 
     fn claude(&self) -> Result<&Path, AiError> {
@@ -319,7 +351,8 @@ fn api_error_message(body: &str) -> String {
 
 fn post(agent: &ureq::Agent, ai: &AiSettings, body: &Value) -> Result<String, Failure> {
     let url = format!("{}/chat/completions", ai.endpoint.trim_end_matches('/'));
-    let mut request = agent.post(&url).header("Content-Type", "application/json");
+    let mut request =
+        past_the_proxy(agent.post(&url), &url).header("Content-Type", "application/json");
     if let Some(key) = ai.api_key.as_deref().filter(|key| !key.is_empty()) {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -411,7 +444,14 @@ fn complete(clients: &Clients, ai: &AiSettings, mut body: Value) -> Result<Strin
         *budget = Value::from(larger);
         raised = true;
     }
+    let mut sent = false;
     loop {
+        if sent && !(clients.wanted)() {
+            return Err(AiError::Endpoint(
+                "The AI settings changed before the provider answered. Try again.".into(),
+            ));
+        }
+        sent = true;
         match post(&clients.http, ai, &body) {
             Ok(text) => match reply_text(&text) {
                 Err(AiError::Response(message)) if message == THOUGHT_OUT => {
@@ -729,7 +769,7 @@ pub fn list_models(
     api_key: Option<&str>,
 ) -> Result<Vec<String>, AiError> {
     let url = format!("{}/models", endpoint.trim().trim_end_matches('/'));
-    let mut request = agent.get(&url);
+    let mut request = past_the_proxy(agent.get(&url), &url);
     if let Some(key) = api_key.map(str::trim).filter(|key| !key.is_empty()) {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -948,6 +988,7 @@ fn step_except(
                 .set_ai_description(id, &description, &ai.model_label())
                 .map(|()| Step::Described(id))
         }
+        Err(_) if !(hooks.unchanged)() => return Ok(Step::Gone(id)),
         Err(AiError::Endpoint(message)) => return Ok(Step::Stopped(message)),
         Err(AiError::Away(_)) => return Ok(Step::Away(id)),
         Err(AiError::Refused(message)) if !refusals.refused(id) => {
@@ -1138,6 +1179,7 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
         codex: None,
         cli_timeout: AI_STALL_TIMEOUT,
         reasoning: Arc::default(),
+        wanted: Arc::new(|| true),
     };
     let mut away = Away::default();
     let mut refusals = Refusals::default();
@@ -1157,6 +1199,7 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
         if ai.describes() && provider == AiProvider::Codex {
             clients.codex = ai_cli::find_codex();
         }
+        clients.while_unchanged(app, &ai);
         let library = app.state::<LibraryState>();
         let hooks = Hooks {
             draw: &|id| crate::drawing::draw(app, id),
@@ -1671,6 +1714,7 @@ pub(crate) mod tests {
             codex: None,
             cli_timeout: Duration::from_secs(10),
             reasoning: Arc::default(),
+            wanted: Arc::new(|| true),
         }
     }
 
@@ -2396,6 +2440,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_provider_on_this_computer_is_reached_past_the_proxy() {
+        let proxied = ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new("http://127.0.0.1:1").unwrap()))
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .new_agent();
+        let server = serve(vec![
+            Reply::Chat("{\"ok\": true}".into()),
+            Reply::Chat("{\"ok\": true}".into()),
+        ]);
+        let ai = settings(&server);
+        let _ = list_models(&proxied, &ai.endpoint, None);
+        let clients = Clients {
+            http: proxied,
+            ..fast()
+        };
+        test_connection(&clients, &ai).unwrap();
+        assert_eq!(server.requests().len(), 2);
+    }
+
+    #[test]
+    fn only_this_computers_own_addresses_skip_the_proxy() {
+        for url in [
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://ollama.localhost:1/v1",
+            "http://127.0.0.2:80/v1",
+            "http://[::1]:1234/v1",
+        ] {
+            assert!(on_this_computer(url), "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://192.168.1.5:11434/v1",
+            "http://localhost.example.com/v1",
+            "not a url",
+        ] {
+            assert!(!on_this_computer(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_capture_is_not_sent_again_once_ai_is_off() {
+        let server = serve(vec![
+            thought_out_reply(),
+            Reply::Chat("{\"ok\": true}".into()),
+        ]);
+        let clients = Clients {
+            wanted: Arc::new(|| false),
+            ..fast()
+        };
+        let err = test_connection(&clients, &settings(&server)).unwrap_err();
+        assert!(err.to_string().contains("settings changed"), "{err}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
     fn a_reasoning_model_that_never_answers_says_so() {
         let server = serve(vec![thought_out_reply(), thought_out_reply()]);
         let err = test_connection(&fast(), &settings(&server)).unwrap_err();
@@ -2744,9 +2845,9 @@ pub(crate) mod tests {
         let log = cli.path().join("log");
         let sent = image::load_from_memory(&std::fs::read(log.join("image")).unwrap()).unwrap();
         assert_eq!(sent.width(), MAX_IMAGE_EDGE);
-        let args = std::fs::read_to_string(log.join("args")).unwrap();
-        assert!(args.contains("Invoice 42 total due"), "{args}");
-        assert!(args.contains(SYSTEM_PROMPT), "{args}");
+        let sent = std::fs::read_to_string(log.join("stdin")).unwrap();
+        assert!(sent.contains("Invoice 42 total due"), "{sent}");
+        assert!(sent.contains(SYSTEM_PROMPT), "{sent}");
         let schema: Value =
             serde_json::from_str(&std::fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(schema, description_schema());
@@ -2812,8 +2913,8 @@ pub(crate) mod tests {
         let message = test_connection(&clients, &codex_settings()).unwrap();
         assert_eq!(message, "Codex answered.");
         let log = cli.path().join("log");
-        let args = std::fs::read_to_string(log.join("args")).unwrap();
-        assert!(args.contains("connection test"), "{args}");
+        let sent = std::fs::read_to_string(log.join("stdin")).unwrap();
+        assert!(sent.contains("connection test"), "{sent}");
         let schema: Value =
             serde_json::from_str(&std::fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(schema, test_schema());
