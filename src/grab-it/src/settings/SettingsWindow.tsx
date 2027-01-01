@@ -217,7 +217,7 @@ function FfmpegRow({ status, onRetry }: { status: FfmpegStatus | null; onRetry: 
       detail = "Checking…";
       break;
     case "missing":
-      detail = "ffmpeg is set up the first time you record an MP4.";
+      detail = "ffmpeg is set up when Grab-it starts, or when you choose MP4.";
       break;
     case "downloading": {
       const megabytes = (bytes: number) => (bytes / 1_048_576).toFixed(1);

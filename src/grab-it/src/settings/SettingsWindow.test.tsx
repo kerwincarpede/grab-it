@@ -1368,7 +1368,7 @@ describe("SettingsWindow recording", () => {
   it("follows ffmpeg from its download to ready", async () => {
     await openPage("recording", { ffmpeg: { state: "missing" } });
     const row = screen.getByTestId("ffmpeg-status");
-    expect(row).toHaveTextContent("ffmpeg is set up the first time you record an MP4.");
+    expect(row).toHaveTextContent("ffmpeg is set up when Grab-it starts, or when you choose MP4.");
 
     const steps: [FfmpegStatus, text: string][] = [
       [{ state: "downloading", downloaded: 2 * MB, total: 0 }, "Downloading ffmpeg… 2.0 MB"],
