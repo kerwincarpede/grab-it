@@ -380,6 +380,25 @@ pub fn interleave_planes(planes: &[(&[f32], usize)], channels: usize) -> Vec<i16
     out
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn surround_to_stereo(samples: &[i16], channels: usize) -> Vec<i16> {
+    const CENTRE: usize = 2;
+    const SIDES: usize = 4;
+    let mix = |frame: &[i16], side: usize| {
+        let others: f32 = frame[SIDES + side..]
+            .iter()
+            .step_by(2)
+            .chain([&frame[CENTRE]])
+            .map(|sample| f32::from(*sample))
+            .sum();
+        (f32::from(frame[side]) + others * std::f32::consts::FRAC_1_SQRT_2).round() as i16
+    };
+    samples
+        .chunks_exact(channels)
+        .flat_map(|frame| [mix(frame, 0), mix(frame, 1)])
+        .collect()
+}
+
 pub fn first_sample_at(at: Instant, samples: usize, channels: u16, sample_rate: u32) -> Instant {
     at.checked_sub(span(samples, channels, sample_rate))
         .unwrap_or(at)
@@ -1048,7 +1067,7 @@ mod platform {
         traits::{DeviceTrait, HostTrait, StreamTrait},
     };
 
-    use super::{Input, MicrophoneInfo, START_TIMEOUT, SharedSink, Sink, lock};
+    use super::{Input, MicrophoneInfo, START_TIMEOUT, SharedSink, Sink, lock, surround_to_stereo};
 
     enum Held {
         Cpal(#[allow(dead_code)] cpal::Stream),
@@ -1196,6 +1215,8 @@ mod platform {
                     let samples = to_i16(data);
                     let samples: Vec<i16> = if kept == channels {
                         samples
+                    } else if !microphone && matches!(channels, 6 | 8) {
+                        surround_to_stereo(&samples, channels)
                     } else {
                         samples
                             .chunks(channels)
@@ -1887,6 +1908,31 @@ mod tests {
             vec![0, 32767]
         );
         assert_eq!(interleave_planes(&[], 2), Vec::<i16>::new());
+    }
+
+    #[test]
+    fn every_speaker_but_the_subwoofer_is_heard_in_stereo() {
+        let only = |channels: usize, speaker: usize| {
+            let mut frame = vec![0; channels];
+            frame[speaker] = 10_000;
+            surround_to_stereo(&frame, channels)
+        };
+        for channels in [6, 8] {
+            assert_eq!(only(channels, 0), [10_000, 0]);
+            assert_eq!(only(channels, 1), [0, 10_000]);
+            assert_eq!(only(channels, 2), [7071, 7071], "voices");
+            assert_eq!(only(channels, 3), [0, 0]);
+            for speaker in 4..channels {
+                let left = speaker % 2 == 0;
+                let heard = if left { [7071, 0] } else { [0, 7071] };
+                assert_eq!(only(channels, speaker), heard);
+            }
+        }
+        assert_eq!(
+            surround_to_stereo(&[i16::MAX; 12], 6),
+            [i16::MAX; 4],
+            "too loud is clipped, not wrapped"
+        );
     }
 
     #[test]
