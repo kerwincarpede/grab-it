@@ -24,7 +24,7 @@ use crate::{
     commands::{SettingsState, lock},
     ffmpeg::{self, FileProgress, FileState, Video, VideoSpec},
     fragments::{keep_whole, write_length},
-    frame_overlays::Overlays,
+    frame_overlays::{Hidden, Overlays},
     frames::{self, FrameSource, NativeGrab},
     gif_writer::GifWriter,
     media::SaveDestination,
@@ -60,6 +60,7 @@ pub struct Controls {
     paused: AtomicBool,
     microphone_muted: AtomicBool,
     system_muted: AtomicBool,
+    hidden: Arc<Hidden>,
     meter: Mutex<Option<audio::Meter>>,
     ended_early: Mutex<Option<&'static str>>,
 }
@@ -576,6 +577,42 @@ pub fn record_mute(input: MutedInput, muted: bool, app: AppHandle) {
 #[specta::specta]
 pub fn record_webcam(shown: bool, app: AppHandle) {
     let Some(session) = session(&app) else {
+pub(crate) fn settings_changed(
+    app: &AppHandle,
+    before: &RecordingSettings,
+    now: &RecordingSettings,
+) {
+    let Some(session) = session(app) else {
+        return;
+    };
+    session
+        .controls
+        .hidden
+        .set(!now.show_clicks, !now.show_keystrokes);
+    if before.audio.microphone() != now.audio.microphone() {
+        record_mute(MutedInput::Microphone, !now.audio.microphone(), app.clone());
+    }
+    if before.audio.system() != now.audio.system() {
+        record_mute(MutedInput::System, !now.audio.system(), app.clone());
+    }
+    if before.show_webcam && !now.show_webcam && session.status().webcam {
+        record_webcam(false, app.clone());
+    }
+}
+
+fn still_wanted(inputs: Vec<Input>, now: &RecordingSettings) -> Vec<Input> {
+    inputs
+        .into_iter()
+        .filter_map(|input| match input {
+            Input::Microphone(_) => now
+                .audio
+                .microphone()
+                .then(|| Input::Microphone(now.microphone.clone())),
+            Input::System => now.audio.system().then_some(Input::System),
+        })
+        .collect()
+}
+
         return;
     };
     std::thread::spawn(move || {
@@ -1050,7 +1087,23 @@ fn start_session(
                     status.phase = if controls.stopped() {
                         Phase::Saving
                     } else {
+                let inputs = {
+                    let settings = handle.state::<SettingsState>();
+                    let store = lock(&settings);
+                    let now = &store.get().recording;
+                    controls.hidden.set(!now.show_clicks, !now.show_keystrokes);
+                    still_wanted(inputs, now)
+                };
                         Phase::Recording
+                    if !inputs
+                        .iter()
+                        .any(|input| matches!(input, Input::Microphone(_)))
+                    {
+                        status.microphone = None;
+                    }
+                    if !inputs.contains(&Input::System) {
+                        status.system = None;
+                    }
                     };
                     status.countdown_ends_at = None;
                     status.started_at = Some(now_ms());
@@ -1065,6 +1118,7 @@ fn start_session(
                     Overlays::none()
                 };
                 let monitor = &session.monitor;
+                    .hiding(Arc::clone(&controls.hidden))
                 let result = match &output {
                     Output::Gif => {
                         frames::open_lasting(monitor, rect, GIF_FPS, recording.show_cursor)
@@ -2101,6 +2155,64 @@ mod tests {
     fn restarting_keeps_what_was_muted_and_a_hidden_webcam() {
         let microphone = Input::Microphone(None);
         let mut session = test_session(None);
+    #[test]
+    fn what_is_turned_off_in_the_settings_stops_in_the_recording_under_way() {
+        let (app, session) = app_with_a_recording();
+        let app = app.handle();
+        {
+            let mut status = lock_status(&session.status);
+            status.microphone = Some(false);
+            status.system = Some(false);
+        }
+        let with = |audio| RecordingSettings {
+            audio,
+            ..RecordingSettings::default()
+        };
+        let (none, both) = (
+            with(crate::settings::RecordingAudio::None),
+            with(crate::settings::RecordingAudio::Both),
+        );
+        let microphone = Input::Microphone(None);
+        settings_changed(app, &both, &none);
+        assert!(session.controls.muted(&microphone) && session.controls.muted(&Input::System));
+        assert_eq!(session.status().microphone, Some(true));
+        assert_eq!(session.status().system, Some(true));
+
+        record_mute(MutedInput::System, false, app.clone());
+        settings_changed(app, &none, &none);
+        assert!(
+            !session.controls.muted(&Input::System),
+            "another setting leaves the toolbar's choice alone"
+        );
+        settings_changed(app, &none, &both);
+        assert!(!session.controls.muted(&microphone));
+    }
+
+    #[test]
+    fn sound_turned_off_during_the_countdown_is_not_recorded() {
+        let chosen = || vec![Input::Microphone(None), Input::System];
+        let now = |audio| RecordingSettings {
+            audio,
+            microphone: Some("usb-mic".into()),
+            ..RecordingSettings::default()
+        };
+        use crate::settings::RecordingAudio;
+        assert_eq!(still_wanted(chosen(), &now(RecordingAudio::None)), []);
+        assert_eq!(
+            still_wanted(chosen(), &now(RecordingAudio::System)),
+            [Input::System]
+        );
+        assert_eq!(
+            still_wanted(chosen(), &now(RecordingAudio::Microphone)),
+            [Input::Microphone(Some("usb-mic".into()))]
+        );
+        assert_eq!(
+            still_wanted(vec![Input::System], &now(RecordingAudio::Both)),
+            [Input::System],
+            "the microphone needs a permission that is asked for at the start"
+        );
+    }
+
         lock_status(&session.status).webcam = true;
         let as_set = Controls::with(session.choices());
         assert!(!as_set.muted(&microphone) && !as_set.muted(&Input::System));
