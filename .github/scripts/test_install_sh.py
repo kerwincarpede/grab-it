@@ -28,7 +28,7 @@ class Sandbox(unittest.TestCase):
         script = INSTALL_SH.read_text()
         self.assertIn("/Applications", script)
         self.script = self.root / "install.sh"
-        script = script.replace("/Applications", str(self.applications))
+        script = script.replace("/Applications", str(self.applications)).replace("QUIT_SECONDS=600", "QUIT_SECONDS=60")
         self.script.write_text(script)
         for tool in TOOLS:
             (self.bin / tool).symlink_to(shutil.which(tool))
@@ -218,6 +218,29 @@ class InstallsSafely(Sandbox):
         self.fake("xattr", "exit 0")
         self.fake("open", 'echo opened >> "$LOG"')
         return app, running
+
+    def test_macos_waits_until_grab_it_has_quit(self):
+        app, running = self.mac(seconds_to_quit=40)
+        self.fake("mv", f'case "$2" in */Grab-it.app) [ ! -s "{running}" ] || echo too early >> "$LOG" ;; esac\n'
+                        f'{shutil.which("mv")} "$@"')
+        done, _ = self.run_installer("Darwin")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("quit\nold\n", self.calls())
+        self.assertNotIn("too early", self.calls())
+        self.assertIn("opened", self.calls())
+        self.assertEqual((app / "version").read_text(), "new\n")
+        self.assertEqual(self.files(self.applications), ["Grab-it.app"])
+
+    def test_macos_keeps_a_grab_it_that_does_not_quit(self):
+        app, _ = self.mac(seconds_to_quit=0)
+        self.fake("pgrep", "exit 0")
+        self.fake("sleep", "exit 0")
+        done, _ = self.run_installer("Darwin")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("still open", done.stderr)
+        self.assertNotIn("opened", self.calls())
+        self.assertEqual((app / "version").read_text(), "old\n")
+        self.assertEqual(self.files(self.applications), ["Grab-it.app"])
 
     def test_macos_keeps_the_old_app_when_the_disk_is_full(self):
         app, _ = self.mac(seconds_to_quit=0)

@@ -6,6 +6,7 @@ MANIFEST_URL="https://github.com/kerwincarpede/grab-it/releases/latest/download/
 RELEASES_URL="https://github.com/kerwincarpede/grab-it/releases/latest"
 ICON_URL="https://raw.githubusercontent.com/kerwincarpede/grab-it/main/src/grab-it/src-tauri/icons/128x128.png"
 APP_ID="com.kerwincarpede.grabit"
+QUIT_SECONDS=600
 
 usage() {
   cat <<'EOF'
@@ -147,6 +148,16 @@ no_build() {
 See $RELEASES_URL for the downloads it does have."
 }
 
+wait_for_quit() {
+  waited=0
+  while pgrep -f "$1" >/dev/null 2>&1; do
+    [ "$waited" -lt "$QUIT_SECONDS" ] ||
+      fail "Grab-it is still open, so nothing was changed. Quit it, then run this again."
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 install_macos() {
   url=$(platform_url "darwin-$arch-app")
   [ -n "$url" ] || no_build "macOS app"
@@ -174,8 +185,9 @@ install_macos() {
 
   if pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
     say "Quitting the running Grab-it..."
+    say "If it is still saving a recording or a video, this waits until it is done."
     osascript -e "tell application id \"$APP_ID\" to quit" >/dev/null 2>&1 || true
-    sleep 2
+    wait_for_quit "$dest/Contents/MacOS/"
   fi
 
   $run rm -rf "$dest"
