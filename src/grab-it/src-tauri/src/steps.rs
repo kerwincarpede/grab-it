@@ -479,6 +479,9 @@ pub fn toggle(app: &AppHandle, trigger: Trigger) {
 }
 
 fn start(app: &AppHandle) {
+    if crate::scroll::holds_back_another(app) {
+        return;
+    }
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
         actions::report_failure(

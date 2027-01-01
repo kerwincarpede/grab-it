@@ -226,6 +226,9 @@ const TIMED_WHILE_OPEN: &str =
     "The timed capture was skipped, because another capture was open when its time was up.";
 
 pub fn timed_capture_blocked(app: &AppHandle) -> bool {
+    if crate::scroll::holds_back_another(app) {
+        return true;
+    }
     if is_open(app) {
         clear_stale(app);
     }

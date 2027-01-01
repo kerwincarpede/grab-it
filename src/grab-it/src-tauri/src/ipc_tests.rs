@@ -3213,6 +3213,38 @@ fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
 }
 
 #[test]
+fn no_other_capture_starts_over_a_running_scrolling_capture() {
+    use crate::{
+        actions::{self, Action},
+        overlay, scroll,
+    };
+    let h = Harness::new();
+    let app = h.app.handle();
+    let was_held_back = scroll::seed_running(app);
+    for action in [
+        Action::Region,
+        Action::Window,
+        Action::Screen,
+        Action::Monitor(0),
+        Action::Repeat,
+        Action::Text,
+        Action::Colour,
+        Action::Record,
+        Action::AllInOne,
+        Action::Steps,
+        Action::Scroll,
+    ] {
+        actions::start(app, action);
+        assert!(was_held_back(), "{action:?}");
+        actions::start_from_hotkey(app, action);
+        assert!(was_held_back(), "{action:?} from its hotkey");
+        assert!(!overlay::is_open(app), "{action:?}");
+    }
+    assert!(overlay::timed_capture_blocked(app));
+    assert!(was_held_back());
+}
+
+#[test]
 fn the_open_window_shows_updates_when_asked_and_stays_as_it_is_on_reopen() {
     use crate::windows;
     use tauri::Listener;

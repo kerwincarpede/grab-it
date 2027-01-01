@@ -327,7 +327,7 @@ use std::{
         Arc,
         atomic::{AtomicU8, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::Manager;
 #[derive(Default)]
@@ -335,12 +335,61 @@ pub struct ScrollState(Mutex<Option<Arc<Control>>>);
 struct Control {
     id: u64,
     end: AtomicU8,
+    held_back: Mutex<Option<Instant>>,
 }
+impl Control {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            end: AtomicU8::new(0),
+            held_back: Mutex::new(None),
+        }
+    }
+    fn hold_back(&self, now: Instant) -> bool {
+        *self.held_back.lock().unwrap_or_else(|p| p.into_inner()) = Some(now);
+        self.end.load(Ordering::SeqCst) == 0
+    }
+    fn held_back_lately(&self, now: Instant) -> bool {
+        self.held_back
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|at| now.saturating_duration_since(at) < HELD_BACK_SHOWN)
+    }
+}
+const HELD_BACK_SHOWN: Duration = Duration::from_secs(5);
+const HELD_BACK: &str = "Finish or cancel this scrolling capture before you start another capture.";
+const STILL_SAVING: &str = "The scrolling capture is still being saved. Try again when it is done.";
 fn state_lock(state: &ScrollState) -> std::sync::MutexGuard<'_, Option<Arc<Control>>> {
     state.0.lock().unwrap_or_else(|p| p.into_inner())
 }
 pub fn active(app: &AppHandle) -> bool {
     state_lock(&app.state::<ScrollState>()).is_some()
+}
+pub fn holds_back_another(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<ScrollState>() else {
+        return false;
+    };
+    let Some(control) = state_lock(&state).clone() else {
+        return false;
+    };
+    if !control.hold_back(Instant::now()) {
+        actions::report_failure(app, STILL_SAVING);
+    }
+    true
+}
+#[cfg(test)]
+pub(crate) fn seed_running(app: &AppHandle) -> impl Fn() -> bool {
+    let control = Arc::new(Control::new(1));
+    *state_lock(&app.state::<ScrollState>()) = Some(control.clone());
+    move || {
+        control.end.load(Ordering::SeqCst) == 0
+            && control
+                .held_back
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+                .is_some()
+    }
 }
 #[tauri::command]
 #[specta::specta]
@@ -464,10 +513,7 @@ pub fn start(
     let _gate = start_lock();
     ensure_idle(crate::record::session(app).is_some(), active(app))?;
     static IDS: AtomicU64 = AtomicU64::new(1);
-    let control = Arc::new(Control {
-        id: IDS.fetch_add(1, Ordering::Relaxed),
-        end: AtomicU8::new(0),
-    });
+    let control = Arc::new(Control::new(IDS.fetch_add(1, Ordering::Relaxed)));
     *state_lock(&app.state::<ScrollState>()) = Some(control.clone());
     crate::hotkeys::hold_scroll_keys(app);
     let handle = app.clone();
@@ -503,6 +549,9 @@ pub fn start(
                 let mut too_fast = false;
                 let state = |s: &Stitcher, a: &AutoScroll, too_fast: bool, saving: bool| {
                     let mut state = bar_state(control.id, s, a.reason, too_fast, saving);
+                    if !saving && control.held_back_lately(Instant::now()) {
+                        state.message = Some(HELD_BACK.to_owned());
+                    }
                     state.enter_finishes = crate::hotkeys::enter_finishes(&handle);
                     state.preview =
                         scroll_bar::preview_url(&s.image, s.axis, s.reverse == Some(true));
@@ -528,6 +577,7 @@ pub fn start(
                 let mut turn = Turn::Scroll;
                 let mut scrolled = false;
                 let mut failures = 0;
+                let mut held_back = false;
                 while control.end.load(Ordering::SeqCst) == 0 {
                     std::thread::sleep(read_interval(auto.reason.is_some()));
                     if !scroll_bar::is_open(&handle) {
@@ -536,6 +586,11 @@ pub fn start(
                     }
                     if control.end.load(Ordering::SeqCst) != 0 {
                         break;
+                    }
+                    let was_held_back = held_back;
+                    held_back = control.held_back_lately(Instant::now());
+                    if held_back != was_held_back {
+                        scroll_bar::update(&handle, state(&stitch, &auto, too_fast, false));
                     }
                     if stitch.capped {
                         continue;
@@ -706,9 +761,9 @@ fn hide_and_wait(
     mut is_visible: impl FnMut() -> Result<bool, String>,
 ) -> Result<(), String> {
     hide()?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(2);
     while is_visible()? {
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return Err("The scrolling capture bar did not hide before the capture".into());
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -728,16 +783,24 @@ mod tests {
     use super::*;
     use crate::stitch::tests::frame;
     fn rejected_start_preserves_scroll() {
-        let control = Control {
-            id: 17,
-            end: AtomicU8::new(0),
-        };
+        let control = Control::new(17);
         let mut bar = Some(ScrollBarState::new(17, (800, 1200), None));
         let before = bar.clone();
         let error = ensure_idle(false, true).unwrap_err();
         report_start_failure(error, |_| bar = None);
         assert_eq!(bar, before);
         assert_eq!(control.end.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn the_bar_says_why_another_capture_was_held_back_for_a_while() {
+        let control = Control::new(1);
+        let now = Instant::now();
+        assert!(!control.held_back_lately(now));
+        assert!(control.hold_back(now));
+        assert!(control.held_back_lately(now + HELD_BACK_SHOWN / 2));
+        assert!(!control.held_back_lately(now + HELD_BACK_SHOWN));
+        finish_control(&control);
+        assert!(!control.hold_back(now));
     }
     #[test]
     fn windows_pointer_target_preserves_negative_monitor_origins() {
