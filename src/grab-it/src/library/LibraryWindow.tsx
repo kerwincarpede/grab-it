@@ -46,6 +46,7 @@ import {
   isoDay,
   itemCount,
   listShots,
+  libraryUnopened,
   ocrStatus,
   onAiStatus,
   onLibraryChanged,
@@ -82,6 +83,7 @@ import {
   type Filters,
   type KindFilter,
   type OcrStatus,
+  type Unopened,
   type SearchHit,
   type SearchQuery,
   type Shot,
@@ -293,6 +295,22 @@ function Snippet({ hit }: { hit: SearchHit }) {
         part.hit ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>,
       )}
     </span>
+  );
+}
+
+function UnopenedBanner({ why }: { why: Unopened }) {
+  return (
+    <div className="ocr-status ocr-status-error" role="alert">
+      <span>
+        {why === "newer"
+          ? "A newer Grab-it wrote this Library, so this version can't open it."
+          : "Grab-it couldn't open the Library's database."}
+      </span>
+      <span className="hint">
+        Your captures are safe, but their stars, tags and notes don't show, and any you add now are lost when Grab-it
+        quits. {why === "newer" ? "Update Grab-it to get them back." : "Quit Grab-it and open it again. If this stays, see Troubleshooting in the docs."}
+      </span>
+    </div>
   );
 }
 
@@ -1300,6 +1318,7 @@ function LibraryWindow({
   const [optionReloads, setOptionReloads] = useState(0);
   const [hits, setHits] = useState<Record<number, SearchHit>>({});
   const [ocr, setOcr] = useState<OcrStatus>({ state: "idle" });
+  const [unopened, setUnopened] = useState<Unopened | null>(null);
   const query = useMemo(() => buildQuery(searchedText, filters), [searchedText, filters]);
   const searching = isSearching(query);
   const lastQuery = useRef("");
@@ -1381,6 +1400,19 @@ function LibraryWindow({
       cancelled = true;
     };
   }, [reloads, optionReloads]);
+
+  useEffect(() => {
+    let cancelled = false;
+    libraryUnopened()
+      .then((why) => {
+        if (!cancelled) setUnopened(why);
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1926,6 +1958,7 @@ function LibraryWindow({
           hideKindFilter={sidebarPicksOne && kindFilter === "recording"}
           now={now}
         />
+        {unopened && <UnopenedBanner why={unopened} />}
         <OcrBanner status={ocr} />
         {aiNotice && (
           <AiNoticeBanner

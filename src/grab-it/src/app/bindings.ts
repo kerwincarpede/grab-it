@@ -124,6 +124,7 @@ export const commands = {
 	recordingTranscript: (source: string, options?: InvokeOptions) => __TAURI_INVOKE<Transcript_Serialize | null>("recording_transcript", { source }, options),
 	recordingTranscribeCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("recording_transcribe_cancel", undefined, options),
 	recordingTranscribe: (source: string, options?: InvokeOptions) => __TAURI_INVOKE<Transcript_Serialize>("recording_transcribe", { source }, options),
+	libraryUnopened: (options?: InvokeOptions) => __TAURI_INVOKE<Unopened | null>("library_unopened", undefined, options),
 	libraryList: (offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<ShotPage_Serialize>("library_list", { offset, limit }, options),
 	librarySetTags: (id: number, tags: string[], options?: InvokeOptions) => __TAURI_INVOKE<Shot_Serialize>("library_set_tags", { id, tags }, options),
 	librarySidebar: (options?: InvokeOptions) => __TAURI_INVOKE<SidebarSummary>("library_sidebar", undefined, options),
@@ -1326,6 +1327,8 @@ export type Transcript_Serialize = {
 	segments: TranscriptSegment[],
 };
 
+export type Unopened = "newer" | "unreadable";
+
 export type UpdateChannel = "stable" | "edge";
 
 export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;
@@ -1487,6 +1490,7 @@ export type MockCommandHandlers = {
     recordingTranscript: (args: { source: string }) => Transcript_Serialize | null | Promise<Transcript_Serialize | null>,
     recordingTranscribeCancel: () => void | Promise<void>,
     recordingTranscribe: (args: { source: string }) => Transcript_Serialize | Promise<Transcript_Serialize>,
+    libraryUnopened: () => Unopened | null | Promise<Unopened | null>,
     libraryList: (args: { offset: number; limit: number }) => ShotPage_Serialize | Promise<ShotPage_Serialize>,
     librarySetTags: (args: { id: number; tags: string[] }) => Shot_Serialize | Promise<Shot_Serialize>,
     librarySidebar: () => SidebarSummary | Promise<SidebarSummary>,
@@ -1692,6 +1696,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "recording_transcript": return mockCommandHandler(mockHandlers.recordingTranscript, "recording_transcript", args);
             case "recording_transcribe_cancel": return mockCommandHandler(mockHandlers.recordingTranscribeCancel, "recording_transcribe_cancel", args);
             case "recording_transcribe": return mockCommandHandler(mockHandlers.recordingTranscribe, "recording_transcribe", args);
+            case "library_unopened": return mockCommandHandler(mockHandlers.libraryUnopened, "library_unopened", args);
             case "library_list": return mockCommandHandler(mockHandlers.libraryList, "library_list", args);
             case "library_set_tags": return mockCommandHandler(mockHandlers.librarySetTags, "library_set_tags", args);
             case "library_sidebar": return mockCommandHandler(mockHandlers.librarySidebar, "library_sidebar", args);

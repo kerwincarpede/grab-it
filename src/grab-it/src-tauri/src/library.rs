@@ -3001,9 +3001,16 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Unopened {
+    Newer,
+    Unreadable,
+}
+
 pub struct LibraryState {
     library: Mutex<Library>,
-    temporary: bool,
+    unopened: Option<Unopened>,
     handed_out: Mutex<HashMap<i64, Instant>>,
 }
 
@@ -3011,17 +3018,21 @@ impl LibraryState {
     pub fn new(library: Library) -> Self {
         Self {
             library: Mutex::new(library),
-            temporary: false,
+            unopened: None,
             handed_out: Mutex::default(),
         }
     }
 
     pub fn is_temporary(&self) -> bool {
-        self.temporary
+        self.unopened.is_some()
+    }
+
+    pub fn unopened(&self) -> Option<Unopened> {
+        self.unopened
     }
 
     pub fn skip_found(&self, skip: bool) {
-        self.lock().skip_found(skip || self.temporary);
+        self.lock().skip_found(skip || self.is_temporary());
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Library> {
@@ -3190,7 +3201,10 @@ pub fn open_for_app(data_dir: &Path) -> LibraryState {
                 Library::open_in_memory().expect("an in-memory SQLite database always opens");
             let state = LibraryState {
                 library: Mutex::new(library),
-                temporary: true,
+                unopened: Some(match err {
+                    LibraryError::TooNew(_) => Unopened::Newer,
+                    _ => Unopened::Unreadable,
+                }),
                 handed_out: Mutex::default(),
             };
             state.skip_found(true);
@@ -3307,6 +3321,12 @@ pub fn record_recording(app: &AppHandle, video: &Path, duration_ms: u64) {
 
 fn to_message(err: LibraryError) -> String {
     err.to_string()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn library_unopened(state: State<'_, LibraryState>) -> Option<Unopened> {
+    state.unopened()
 }
 
 #[tauri::command(async)]
@@ -5788,11 +5808,92 @@ mod tests {
         fs::write(dir.path().join(LIBRARY_FILE), b"not a database, just text").unwrap();
         shoot(dir.path(), 1, (4, 4));
         let state = open_for_app(dir.path());
-        assert!(state.is_temporary());
+        assert_eq!(state.unopened(), Some(Unopened::Unreadable));
         state.skip_found(false);
         state.rescan(dir.path(), None).unwrap();
         assert_eq!(state.lock().count().unwrap(), 1);
         assert!(queued(&state).is_empty());
+    }
+
+    #[test]
+    fn a_newer_library_is_told_apart_from_a_damaged_one_and_left_as_it_is() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(open_for_app(dir.path()).unopened(), None);
+        let db = dir.path().join(LIBRARY_FILE);
+        Connection::open(&db)
+            .unwrap()
+            .pragma_update(None, "user_version", 99)
+            .unwrap();
+        let before = fs::read(&db).unwrap();
+        let state = open_for_app(dir.path());
+        assert_eq!(state.unopened(), Some(Unopened::Newer));
+        shoot(dir.path(), 1, (4, 4));
+        state.rescan(dir.path(), None).unwrap();
+        assert_eq!(fs::read(&db).unwrap(), before);
+    }
+
+    #[test]
+    fn libraries_of_earlier_versions_open_with_every_mark_and_stay_due_for_cleanup() {
+        for version in [6, MIGRATIONS.len()] {
+            let dir = TempDir::new().unwrap();
+            let db = dir.path().join(LIBRARY_FILE);
+            let image = canonical(&shoot(dir.path(), 1, (8, 8)));
+            let plain = canonical(&shoot(dir.path(), 2, (8, 8)));
+            let gif = canonical(&record_gif(dir.path(), "2026-03-07 09-05-03.gif"));
+            let named = canonical(&record_gif(dir.path(), "demo.gif"));
+            let conn = if version == 6 {
+                let conn = Connection::open(&db).unwrap();
+                for (index, sql) in MIGRATIONS.iter().take(version).enumerate() {
+                    conn.execute_batch(sql).unwrap();
+                    conn.pragma_update(None, "user_version", index as i64 + 1)
+                        .unwrap();
+                }
+                conn
+            } else {
+                Library::open(&db).unwrap().conn
+            };
+            for (path, kind, mode) in [
+                (&image, "image", Some("region")),
+                (&plain, "image", Some("region")),
+                (&gif, "gif", None),
+                (&named, "gif", None),
+            ] {
+                conn.execute(
+                    "INSERT INTO shots (path, thumb_path, captured_at, mode, width, height, kind,
+                                        keep, notes, ocr_text, ocr_state, ai_state)
+                     VALUES (?1, ?2, 1000, ?3, 8, 8, ?4, ?5, ?6, 'read', 1, 3)",
+                    params![
+                        path_text(path),
+                        path_text(&thumb_path(path)),
+                        mode,
+                        kind,
+                        path == &image,
+                        if path == &image { "the invoice" } else { "" },
+                    ],
+                )
+                .unwrap();
+            }
+            conn.execute("INSERT INTO shot_tags VALUES (1, 'tax')", [])
+                .unwrap();
+            drop(conn);
+
+            let mut library = Library::open(&db).unwrap();
+            library.rescan(dir.path()).unwrap();
+            library.rescan(dir.path()).unwrap();
+
+            let shots = library.list(0, MAX_PAGE).unwrap().shots;
+            assert_eq!(shots.len(), 4);
+            assert!(has_marks(&library.get(1).unwrap()));
+            assert_eq!(library.ocr_text(2).unwrap().as_deref(), Some("read"));
+            let everything = crate::settings::Retention {
+                image: Some(0),
+                gif: Some(0),
+                ..Default::default()
+            };
+            let due = crate::storage::due(&library, &everything, i64::MAX).unwrap();
+            let paths: Vec<&Path> = due.iter().map(|shot| shot.path.as_path()).collect();
+            assert_eq!(paths, [plain.as_path(), gif.as_path()]);
+        }
     }
 
     fn touch(path: &Path, seconds: u64) {

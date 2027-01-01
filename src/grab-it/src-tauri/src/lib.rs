@@ -542,6 +542,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             transcribe::recording_transcript,
             transcribe::recording_transcribe_cancel,
             transcribe::recording_transcribe,
+            library::library_unopened,
             library::library_list,
             library::library_set_tags,
             search::library_sidebar,

@@ -82,6 +82,13 @@ The AI provider didn't answer.
 
 Describing carries on by itself once the provider works, or straight away when you change a setting. See [AI descriptions](/grab-it/ai/descriptions/#when-it-cant-describe).
 
+## The Library says it can't open its database
+
+Your captures are ordinary files and are still there, but stars, tags and notes live in the database. Grab-it leaves that file as it is, works without it until you quit, and removes nothing in a cleanup meanwhile. Don't add new notes until it is fixed, as they aren't saved.
+
+- **A newer Grab-it wrote this Library**: you have gone back to an older version. Update Grab-it and everything is back.
+- **Grab-it couldn't open the Library's database**: quit Grab-it and open it again. If that doesn't help, the file may be damaged. Put back `library.db` from a backup of Grab-it's data folder, or [open an issue](https://github.com/kerwincarpede/grab-it/issues) before you delete it.
+
 ## Cleanup leaves some old files
 
 Cleanup and **Purge now** remove only files that Grab-it knows it made, so another program's videos in the same folder are safe. Some of your own recordings may stay too, mostly GIFs you renamed and videos without the `.cursor.json` file beside them. Delete those in the Library. **Settings → Storage** shows how many there are.

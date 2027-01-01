@@ -23,6 +23,7 @@ export type {
   NameCount,
   OcrLine,
   OcrStatus,
+  Unopened,
   OcrWord,
   ShotKind,
   ShotText,
@@ -30,7 +31,7 @@ export type {
   SnippetPart,
   Usage,
 } from "../app/bindings";
-import type { Cleaned, FilterOptions, KindUsage, MatchField, OcrLine, OcrStatus, ShotKind, ShotText, SidebarSummary } from "../app/bindings";
+import type { Cleaned, FilterOptions, KindUsage, MatchField, OcrLine, OcrStatus, ShotKind, ShotText, SidebarSummary, Unopened } from "../app/bindings";
 import { aiDescribes } from "../settings/api";
 
 export type Shot = Shot_Serialize;
@@ -431,6 +432,10 @@ export function searchShots(query: SearchQuery, offset: number, limit: number): 
 
 export function filterOptions(): Promise<FilterOptions> {
   return commands.libraryFilterOptions();
+}
+
+export function libraryUnopened(): Promise<Unopened | null> {
+  return commands.libraryUnopened();
 }
 
 export const OCR_STATUS_EVENT = "ocr-status";

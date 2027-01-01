@@ -1694,6 +1694,14 @@ const NO_SHOT: &str = "no capture with id 999 in the library";
 const NOT_A_RECORDING: &str = "That works on screenshots, not recordings.";
 
 #[test]
+fn library_unopened_is_null_for_a_library_that_opened() {
+    assert_eq!(
+        Harness::new().ok("library_unopened", json!({})),
+        Value::Null
+    );
+}
+
+#[test]
 fn library_list_returns_the_shot_shape() {
     let h = Harness::new();
     let seeded = h.seed();
