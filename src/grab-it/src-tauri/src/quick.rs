@@ -53,6 +53,12 @@ pub enum QuickItem {
         original: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tidy: Option<TextTidy>,
+        #[serde(
+            rename = "missesLetters",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        misses_letters: bool,
     },
     Code {
         codes: Vec<Code>,
@@ -140,10 +146,16 @@ impl QuickItem {
     }
 
     pub fn text(text: String) -> Self {
+        Self::read_text(text, None)
+    }
+
+    pub fn read_text(text: String, tidy: Option<TextTidy>) -> Self {
         Self::Text {
+            misses_letters: !matches!(tidy, Some(TextTidy::Working { .. }))
+                && crate::ocr::misses_letters(&text),
             text,
             original: None,
-            tidy: None,
+            tidy,
         }
     }
 
@@ -175,11 +187,13 @@ impl QuickItem {
                 text,
                 original,
                 tidy,
+                misses_letters,
             } => {
                 let copies = original.is_some()
                     || matches!(tidy, Some(TextTidy::Done { copied: false, .. }));
                 let actions = if copies { 38.0 } else { 0.0 };
-                104.0 + actions + LINE * lines(text, LETTERS_IN_TEXT)
+                let hint = if *misses_letters { 2.0 * LINE } else { 0.0 };
+                104.0 + actions + hint + LINE * lines(text, LETTERS_IN_TEXT)
             }
         }
         .min(HEIGHT)
@@ -968,8 +982,18 @@ mod tests {
                 changed: true,
                 copied,
             }),
+            misses_letters: false,
         };
         assert!(tidied(false).height() > tidied(true).height());
+        let read = |misses_letters| QuickItem::Text {
+            text: "a".into(),
+            original: None,
+            tidy: None,
+            misses_letters,
+        };
+        assert!(read(true).height() > read(false).height());
+        let sent = serde_json::to_value(read(true)).unwrap();
+        assert_eq!(sent["missesLetters"], true);
     }
 
     #[cfg(target_os = "linux")]
@@ -1206,6 +1230,7 @@ mod tests {
                 changed: true,
                 copied: true,
             }),
+            misses_letters: false,
         })
         .unwrap();
         assert_eq!(tidied["original"], "{a: 1}");

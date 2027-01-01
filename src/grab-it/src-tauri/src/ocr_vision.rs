@@ -13,6 +13,13 @@ const MIN_SHORT_CONFIDENCE: f32 = 0.5;
 const MIN_STRUCTURAL_CONFIDENCE: f32 = 0.3;
 
 #[cfg(any(target_os = "macos", test))]
+const INK_CONTRAST: f32 = 0.3;
+#[cfg(any(target_os = "macos", test))]
+const SMALL_LETTER: f32 = 0.73;
+#[cfg(any(target_os = "macos", test))]
+const TAIL: f32 = 0.29;
+
+#[cfg(any(target_os = "macos", test))]
 const UPSCALE_MAX_EDGE: u32 = 2048;
 
 #[cfg(any(target_os = "macos", test))]
@@ -288,6 +295,16 @@ fn into_rows(mut lines: Block) -> Vec<Block> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn is_available() -> bool {
+    mac::is_available()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn is_available() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
 pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
     mac::read(image)
 }
@@ -399,58 +416,83 @@ fn is_code_like(lines: &[OcrLine]) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn normalise_mixed_script_homoglyphs(text: &str) -> String {
-    if text.is_ascii() {
-        return text.to_owned();
-    }
-    let fold = |ch: char| -> char {
-        match ch {
-            '\u{0410}' => 'A',
-            '\u{0412}' => 'B',
-            '\u{0421}' => 'C',
-            '\u{0415}' => 'E',
-            '\u{041d}' => 'H',
-            '\u{041a}' => 'K',
-            '\u{041c}' => 'M',
-            '\u{041e}' => 'O',
-            '\u{0420}' => 'P',
-            '\u{0422}' => 'T',
-            '\u{0425}' => 'X',
-            '\u{0430}' => 'a',
-            '\u{0441}' => 'c',
-            '\u{0435}' => 'e',
-            '\u{043e}' => 'o',
-            '\u{0440}' => 'p',
-            '\u{0445}' => 'x',
-            '\u{0443}' => 'y',
-            other => other,
-        }
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut token = String::new();
-    let flush = |tok: &mut String, out: &mut String| {
-        if tok.is_empty() {
-            return;
-        }
-        if tok.chars().any(|c| c.is_ascii_alphabetic()) {
-            for ch in tok.chars() {
-                out.push(fold(ch));
+fn latin_lookalike(ch: char) -> Option<char> {
+    Some(match ch {
+        '\u{0410}' => 'A',
+        '\u{0412}' => 'B',
+        '\u{0421}' => 'C',
+        '\u{0415}' => 'E',
+        '\u{041d}' => 'H',
+        '\u{0406}' => 'I',
+        '\u{0408}' => 'J',
+        '\u{041a}' => 'K',
+        '\u{041c}' => 'M',
+        '\u{041e}' => 'O',
+        '\u{0420}' => 'P',
+        '\u{0405}' => 'S',
+        '\u{0422}' => 'T',
+        '\u{0425}' => 'X',
+        '\u{0423}' => 'Y',
+        '\u{0430}' => 'a',
+        '\u{0441}' => 'c',
+        '\u{0435}' => 'e',
+        '\u{0456}' => 'i',
+        '\u{0458}' => 'j',
+        '\u{043e}' => 'o',
+        '\u{0440}' => 'p',
+        '\u{0455}' => 's',
+        '\u{0445}' => 'x',
+        '\u{0443}' => 'y',
+        _ => return None,
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn fold_lookalikes(text: &str, folds: impl Fn(&str) -> bool) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|token| {
+            if token.is_ascii() || !folds(token) {
+                token.to_owned()
+            } else {
+                token
+                    .chars()
+                    .map(|ch| latin_lookalike(ch).unwrap_or(ch))
+                    .collect()
             }
-        } else {
-            out.push_str(tok);
-        }
-        tok.clear();
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn has_latin(text: &str) -> bool {
+    text.chars().any(|ch| ch.is_ascii_alphabetic())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn normalise_mixed_script_homoglyphs(text: &str) -> String {
+    fold_lookalikes(text, has_latin)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn replace_stray_cyrillic(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
+    let is_cyrillic =
+        |ch: char| ('\u{0400}'..='\u{052f}').contains(&ch) && latin_lookalike(ch).is_none();
+    if lines.iter().any(|line| line.text.chars().any(is_cyrillic)) {
+        return lines;
+    }
+    let code = is_code_like(&lines);
+    let latin = lines.iter().any(|line| has_latin(&line.text));
+    let folds = |token: &str| {
+        code || has_latin(token)
+            || (latin && token.chars().filter(|ch| ch.is_alphabetic()).count() == 1)
     };
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            flush(&mut token, &mut out);
-            out.push(ch);
-        } else {
-            token.push(ch);
+    for line in &mut lines {
+        line.text = fold_lookalikes(&line.text, folds);
+        for word in &mut line.words {
+            word.text = fold_lookalikes(&word.text, folds);
         }
     }
-    flush(&mut token, &mut out);
-    out
+    lines
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -741,7 +783,122 @@ fn vertical_icon_column(idx: usize, lines: &[OcrLine]) -> Option<Option<i32>> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn strip_leading_icons(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ink {
+    width: u32,
+    height: u32,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn leading_ink(image: &RgbImage, line: &OcrLine) -> Option<(Ink, Ink)> {
+    let first = &line.words[0].rect;
+    let second = &line.words[1].rect;
+    let left = first.x.max(0) as u32;
+    let right = (line.rect.x.max(0) as u32 + line.rect.width).min(image.width());
+    let top = line.rect.y.max(0) as u32;
+    let bottom = (top + line.rect.height).min(image.height());
+    if left >= right || top >= bottom {
+        return None;
+    }
+    let luma = |x: u32, y: u32| image::Pixel::to_luma(image.get_pixel(x, y)).0[0];
+    let mut counts = [0u32; 256];
+    for y in top..bottom {
+        for x in left..right {
+            counts[usize::from(luma(x, y))] += 1;
+        }
+    }
+    let paper = (0..=255u8).max_by_key(|&shade| counts[usize::from(shade)])?;
+    let contrast = (0..=255u8)
+        .filter(|&shade| counts[usize::from(shade)] > 0)
+        .map(|shade| shade.abs_diff(paper))
+        .max()?;
+    let is_ink =
+        |x: u32, y: u32| f32::from(luma(x, y).abs_diff(paper)) > f32::from(contrast) * INK_CONTRAST;
+    let inked: Vec<bool> = (left..right)
+        .map(|x| (top..bottom).any(|y| is_ink(x, y)))
+        .collect();
+
+    let until = (second.x + second.width as i32 / 4 - left as i32).max(0) as usize;
+    let mut gap = (0, 0);
+    let mut at = inked.iter().position(|&ink| ink)?;
+    while at < inked.len().min(until) {
+        let blank = inked[at..].iter().take_while(|&&ink| !ink).count();
+        if blank > gap.1 {
+            gap = (at, blank);
+        }
+        at += blank.max(1);
+    }
+    let (end, blank) = gap;
+    if blank == 0 {
+        return None;
+    }
+    let measure = |from: u32, to: u32| {
+        let columns: Vec<u32> = (from..to).filter(|&x| inked[(x - left) as usize]).collect();
+        let rows: Vec<u32> = (top..bottom)
+            .filter(|&y| columns.iter().any(|&x| is_ink(x, y)))
+            .collect();
+        Some(Ink {
+            width: columns.last()? - columns.first()? + 1,
+            height: rows.last()? - rows.first()? + 1,
+        })
+    };
+    Some((
+        measure(left, left + end as u32)?,
+        measure(left + (end + blank) as u32, right)?,
+    ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn cap_height(text: &str, ink: Ink) -> f32 {
+    let small = |ch: char| "acegmnopqrsuvwxyz".contains(ch) || !ch.is_alphanumeric();
+    let hangs = |ch: char| "gjpqyQ,;()[]{}".contains(ch);
+    let above = if text.chars().all(small) {
+        SMALL_LETTER
+    } else {
+        1.0
+    };
+    let below = if text.chars().any(hangs) { TAIL } else { 0.0 };
+    ink.height as f32 / (above + below)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_drawn_like(ch: char, glyph: Ink, cap: f32) -> bool {
+    let (width, height) = match ch {
+        '•' | '·' | '◦' | '▪' | '‣' | '–' | '—' => (1.5, 0.85),
+        'I' | 'i' | 'l' | '1' | 'j' => (0.75, 1.3),
+        'X' | 'x' | 'Х' | 'х' | '×' => (1.1, 1.05),
+        'J' | 'Q' => (1.15, 1.3),
+        'm' | 'w' => (1.2, 0.8),
+        'a' | 'c' | 'e' | 'n' | 'o' | 'r' | 's' | 'u' | 'v' | 'z' => (0.8, 0.8),
+        '0'..='9' => (0.8, 1.1),
+        'A'..='Z' => (1.35, 1.1),
+        '§' | '¶' | '@' => (1.5, 1.45),
+        _ => (1.45, 1.35),
+    };
+    glyph.width as f32 <= cap * width + 1.0 && glyph.height as f32 <= cap * height + 1.0
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn starts_with_text(image: &RgbImage, line: &OcrLine) -> bool {
+    let Some(ch) = line.words[0].text.chars().next() else {
+        return false;
+    };
+    let Some((glyph, label)) = leading_ink(image, line) else {
+        return false;
+    };
+    let rest: String = line.words[1..]
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect();
+    let cap = cap_height(&rest, label);
+    is_drawn_like(ch, glyph, cap)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn strip_leading_icons(
+    mut lines: Vec<OcrLine>,
+    is_text: impl Fn(&OcrLine) -> bool,
+) -> Vec<OcrLine> {
     let mut decisions: Vec<Option<Option<i32>>> = Vec::with_capacity(lines.len());
     for idx in 0..lines.len() {
         let line = &lines[idx];
@@ -762,7 +919,7 @@ fn strip_leading_icons(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
         } else {
             column.is_some() || has_icon_box_geometry(line)
         };
-        if strip {
+        if strip && !is_text(line) {
             decisions.push(Some(column.flatten()));
         } else {
             decisions.push(None);
@@ -920,11 +1077,15 @@ mod mac {
 
     use super::{
         filter_structural_lines, is_code_like, keep_candidate, normalise_mixed_script_homoglyphs,
-        pick_languages, pixel_rect, reading_order, should_upscale, strip_leading_icons,
-        vision_tiles, word_ranges,
+        pick_languages, pixel_rect, reading_order, replace_stray_cyrillic, should_upscale,
+        starts_with_text, strip_leading_icons, vision_tiles, word_ranges,
     };
     use crate::ocr::{OcrLine, OcrWord};
     use crate::ocr_tiles::{merge_tiles, tile_lines};
+
+    pub fn is_available() -> bool {
+        AnyClass::get(c"VNRecognizeTextRequest").is_some()
+    }
 
     pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
         AnyClass::get(c"VNRecognizeTextRequest")?;
@@ -983,7 +1144,7 @@ mod mac {
         let upscale = should_upscale(image.dimensions());
         let tiles = vision_tiles(image.dimensions(), upscale);
         if let [_] = tiles.as_slice() {
-            return recognize_one(image, upscale);
+            return recognize_one(image, upscale).map(replace_stray_cyrillic);
         }
         let mut lines = Vec::new();
         for tile in &tiles {
@@ -991,7 +1152,7 @@ mod mac {
             let read = autoreleasepool(|_| recognize_one(&part, upscale))?;
             lines.extend(tile_lines(read, tile));
         }
-        Ok(reading_order(merge_tiles(lines)))
+        Ok(replace_stray_cyrillic(reading_order(merge_tiles(lines))))
     }
 
     fn recognize_one(image: &RgbImage, upscale: bool) -> Result<Vec<OcrLine>, String> {
@@ -1027,7 +1188,9 @@ mod mac {
         } else {
             first
         };
-        Ok(strip_leading_icons(lines))
+        Ok(strip_leading_icons(lines, |line| {
+            starts_with_text(image, line)
+        }))
     }
 
     fn run_text_request(
@@ -1110,6 +1273,10 @@ mod mac {
 mod tests {
     use super::*;
     use crate::ocr_tiles::tests::boxed;
+
+    fn strip_leading_icons(lines: Vec<OcrLine>) -> Vec<OcrLine> {
+        super::strip_leading_icons(lines, |_| false)
+    }
 
     fn texts(lines: Vec<OcrLine>) -> Vec<String> {
         lines.into_iter().map(|line| line.text).collect()
@@ -1822,6 +1989,140 @@ mod tests {
         }
         for expected in ["Save", "Share link", "Settings", "Search", "OK", "Delete"] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_first_character_that_is_drawn_like_text_is_kept() {
+        let list = || {
+            vec![
+                line_with_words(
+                    "J Smith",
+                    &[("J", 40, 20, 10, 24), ("Smith", 70, 20, 60, 24)],
+                ),
+                line_with_words(
+                    "5 apples",
+                    &[("5", 40, 60, 12, 24), ("apples", 70, 60, 70, 24)],
+                ),
+                line_with_words(
+                    "• Milk",
+                    &[("•", 40, 100, 8, 24), ("Milk", 70, 100, 50, 24)],
+                ),
+            ]
+        };
+        assert_eq!(
+            texts(strip_leading_icons(list())),
+            ["Smith", "apples", "Milk"]
+        );
+        assert_eq!(
+            texts(super::strip_leading_icons(list(), |_| true)),
+            ["J Smith", "5 apples", "• Milk"]
+        );
+    }
+
+    #[test]
+    fn the_ink_of_a_line_tells_a_character_from_an_icon() {
+        let line = |first: &str| {
+            line_with_words(
+                &format!("{first} Milk"),
+                &[(first, 10, 10, 34, 40), ("Milk", 50, 10, 60, 40)],
+            )
+        };
+        let page = |glyph: (u32, u32), paper: u8, ink: u8| {
+            let mut page = RgbImage::from_pixel(120, 60, image::Rgb([paper; 3]));
+            let mut fill = |left: u32, top: u32, (width, height): (u32, u32)| {
+                for (x, y) in
+                    (top..top + height).flat_map(|y| (left..left + width).map(move |x| (x, y)))
+                {
+                    page.put_pixel(x, y, image::Rgb([ink; 3]));
+                }
+            };
+            fill(12, 30 - glyph.1 / 2, glyph);
+            fill(50, 20, (56, 20));
+            page
+        };
+        for (paper, ink) in [(255, 20), (20, 230)] {
+            for (first, glyph, text) in [
+                ("•", (7, 7), true),
+                ("•", (28, 28), false),
+                ("5", (14, 20), true),
+                ("4", (28, 28), false),
+                ("o", (14, 15), true),
+                ("o", (28, 28), false),
+                ("v", (24, 17), false),
+                ("J", (12, 20), true),
+                ("©", (22, 22), true),
+                ("@", (32, 32), false),
+            ] {
+                assert_eq!(
+                    starts_with_text(&page(glyph, paper, ink), &line(first)),
+                    text,
+                    "{first} {glyph:?} on {paper}"
+                );
+            }
+        }
+        let blank = RgbImage::from_pixel(120, 60, image::Rgb([255; 3]));
+        assert!(!starts_with_text(&blank, &line("•")));
+        assert!(!starts_with_text(&RgbImage::new(5, 5), &line("•")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vision_keeps_the_first_character_of_short_lines() {
+        let Some(res) = read(&fixture_image("ocr-short-lines.png")) else {
+            return;
+        };
+        assert_eq!(
+            texts(res.unwrap()),
+            [
+                "Attendees",
+                "J Smith",
+                "T Jones",
+                "Shopping list",
+                "5 apples",
+                "2 pears",
+                "R 20.00",
+                "≥ 18 years",
+                "© 2026 Acme",
+                "• Milk",
+                "• Bread",
+            ]
+        );
+    }
+
+    #[test]
+    fn cyrillic_lookalikes_in_code_become_latin() {
+        let read = |lines: &[&str]| {
+            let lines = lines
+                .iter()
+                .zip(0..)
+                .map(|(text, row)| boxed(text, 10, 30 * row, 200, 20))
+                .collect();
+            texts(replace_stray_cyrillic(lines))
+        };
+        assert_eq!(
+            read(&[
+                "\u{0456}f (\u{0445} === 1) {",
+                "\u{0441} = \u{0430} + \u{0456};",
+                "}"
+            ]),
+            ["if (x === 1) {", "c = a + i;", "}"]
+        );
+        assert_eq!(
+            read(&["\u{0441} = \u{0430};", "\u{0443} = 2;"]),
+            ["c = a;", "y = 2;"]
+        );
+        assert_eq!(
+            read(&["Home", "\u{0425} Close", "\u{0410} Nkosi"]),
+            ["Home", "X Close", "A Nkosi"]
+        );
+        for kept in [
+            &["if (x) {", "// а это ось", "с = 1;"][..],
+            &["НЕТ"],
+            &["СМС", "OK"],
+            &["і так далі", "OK"],
+        ] {
+            assert_eq!(read(kept), kept);
         }
     }
 }

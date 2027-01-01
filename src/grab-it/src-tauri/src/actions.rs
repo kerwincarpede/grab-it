@@ -505,11 +505,7 @@ pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
         }
         Some(quick::show(
             app,
-            QuickItem::Text {
-                text: read.clone(),
-                original: None,
-                tidy: Some(TextTidy::Working { by: by.clone() }),
-            },
+            QuickItem::read_text(read.clone(), Some(TextTidy::Working { by: by.clone() })),
         ))
     };
     let Some(generation) = shown else {
@@ -566,14 +562,13 @@ fn tidied_outcome(
 ) -> TidyOutcome {
     let read_nothing = read.trim().is_empty();
     let kept = |message: String| TidyOutcome {
-        item: QuickItem::Text {
-            text: read.to_owned(),
-            original: None,
-            tidy: Some(TextTidy::Failed {
+        item: QuickItem::read_text(
+            read.to_owned(),
+            Some(TextTidy::Failed {
                 by: by.to_owned(),
                 message,
             }),
-        },
+        ),
         copy: None,
     };
     match tidied {
@@ -601,6 +596,7 @@ fn tidied_outcome(
             let copy = (changed && ours).then(|| tidied.text.clone());
             TidyOutcome {
                 item: QuickItem::Text {
+                    misses_letters: ocr::misses_letters(&tidied.text),
                     original: (changed && !read_nothing).then(|| read.to_owned()),
                     tidy: Some(TextTidy::Done {
                         by: by.to_owned(),
@@ -781,6 +777,7 @@ mod tests {
             QuickItem::Text {
                 text: "{\n  \"a\": 1\n}".into(),
                 original: Some("{a: 1}".into()),
+                misses_letters: false,
                 tidy: Some(TextTidy::Done {
                     by: "Claude Code".into(),
                     format: "json".into(),
@@ -800,6 +797,7 @@ mod tests {
             text,
             original,
             tidy: Some(TextTidy::Done { copied, .. }),
+            ..
         } = outcome.item
         else {
             panic!("{:?}", outcome.item);
@@ -852,6 +850,7 @@ mod tests {
             QuickItem::Text {
                 text: "text".into(),
                 original: None,
+                misses_letters: false,
                 tidy: Some(TextTidy::Failed {
                     by: "Claude Code".into(),
                     message: "Claude Code failed: not signed in".into(),

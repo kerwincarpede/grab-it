@@ -974,13 +974,19 @@ impl Library {
         Ok(row.is_none_or(|row| current.is_some_and(|shot| shot.id == row)))
     }
 
+    #[cfg(test)]
     pub fn next_for_ocr(&self) -> LibraryResult<Option<OcrJob>> {
+        self.next_for_ocr_except(&[])
+    }
+
+    pub fn next_for_ocr_except(&self, away: &[i64]) -> LibraryResult<Option<OcrJob>> {
         Ok(self
             .conn
             .query_row(
                 "SELECT id, path FROM shots WHERE missing = 0 AND ocr_state = 0 AND kind = 'image'
+                 AND id NOT IN (SELECT value FROM json_each(?1))
                  ORDER BY captured_at DESC, id DESC LIMIT 1",
-                [],
+                [serde_json::json!(away).to_string()],
                 |row| {
                     Ok(OcrJob {
                         id: row.get(0)?,
@@ -1116,14 +1122,20 @@ impl Library {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn next_for_ai(&self) -> LibraryResult<Option<AiJob>> {
+        self.next_for_ai_except(&[])
+    }
+
+    pub fn next_for_ai_except(&self, away: &[i64]) -> LibraryResult<Option<AiJob>> {
         Ok(self
             .conn
             .query_row(
                 "SELECT id, path, CASE WHEN ocr_state = 1 THEN ocr_text END, app, window_title
                  FROM shots WHERE missing = 0 AND ai_state = 0 AND ocr_state <> 0 AND kind = 'image'
+                 AND id NOT IN (SELECT value FROM json_each(?1))
                  ORDER BY captured_at DESC, id DESC LIMIT 1",
-                [],
+                [serde_json::json!(away).to_string()],
                 |row| {
                     Ok(AiJob {
                         id: row.get(0)?,

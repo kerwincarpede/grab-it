@@ -12,8 +12,10 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | `src/search.rs` | Full-text search, filters, snippets and the sidebar's counts |
 | `src/storage.rs` | Sizes by kind, disk space and cleanup |
 | `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
+| `src/away.rs` | When the text and AI queues try a file again that could not be reached |
 | `src/ocr_vision.rs`, `src/ocr_windows.rs` | The system engines on macOS and Windows |
 | `src/ocr_tiles.rs` | Reading a large image in tiles, and joining what they found |
+| `src/clear_background.rs` | Putting a picture with clear parts on white or black before it is read |
 | `src/codes.rs` | QR codes and barcodes |
 | `ocr-models/` | The bundled ocrs models with their licence and checksums |
 | `library/LibraryWindow.tsx` | The window: grid, filters, details, selection and bulk actions |
@@ -149,9 +151,12 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 Everything that reads text (the Library queue, Capture text, **Copy text**, Annotate with AI and Blur private details) goes through `Ocr::read_image`. It uses Vision on macOS and Windows.Media.Ocr on Windows, and falls back to [ocrs](https://github.com/robertknight/ocrs) when the system engine is unavailable or fails. Linux always uses ocrs. Nothing leaves the computer.
 
+The engines and the code readers take no transparency, and dropping it turns most clear backgrounds black, which hides black text. `papers` therefore looks at the colours that border a clearer part: dark ones are read on white, light ones on black, and a picture with both is read twice. `read_picture` keeps a line of the second reading only where the first found none.
+
 ### The queue
 
 - One thread (`grab-it-ocr`) reads waiting captures, newest first and one at a time. It waits while a capture overlay is open, so that it does not take the processor from the selection. After each capture it wakes the AI queue.
+- **A capture whose file cannot be reached stays waiting**, as the save folder may be on a drive or share that comes back. `is_away` tells that from a broken file, which is marked failed. `Away` leaves such captures out of the queue, so that they hold up no others, and tries them again after 5 seconds, then half as often each time down to every 5 minutes. A file that is gone for good is hidden by the next rescan. The AI queue does the same.
 - `TextOcr` holds the one engine. The queue and immediate reads (`read_now`) use it at the same time, so that Capture text never waits behind a long queue.
 - **The engine is let go after a quiet minute** (`QUIET`), because it and its buffers keep hundreds of megabytes: five captures of a dense table left 613 MB in use for good, and 190 MB with this. `wait` times the minute from the last use, and `read_now` wakes the thread so that its own reads count. On Linux `release` also calls `malloc_trim`, or glibc keeps the freed memory. Loading the engine again takes 30 to 100 ms, so nothing loads it ahead of time; `GRAB_IT_TRACE_OVERLAY` prints it.
 - **On Linux every thread shares two heaps** (`share_heaps_between_threads`). glibc otherwise gives each its own, and capture buffers freed on a dozen threads left 210 MB in the main process a quiet minute after a few captures, against 56 MB with two. Reading text and encoding are no slower. A fixed `M_MMAP_THRESHOLD` saves as much, but made reading text 12 to 15% slower and the frozen image 1.4 ms (4K: 5 ms) later.
@@ -171,8 +176,9 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - Grab-it sets no macOS minimum version. `read` looks `VNRecognizeTextRequest` up at runtime and gives `None` before macOS 10.15. The list of supported languages is available from macOS 12; earlier versions use Vision's default.
 - Vision's boxes are normalised with the origin at the bottom left. `pixel_rect` converts them, and word ranges are counted in UTF-16 units (`word_ranges`).
 - Images of at most 2048 × 2048 px are upscaled 2× first, because Vision drops or mangles 11–13 px UI text and dark monospace lines. The filter is bilinear, as bicubic leaves halos on thin light-on-dark strokes.
-- Text that looks like code (`is_code_like`) is read again without language correction, so that operators and identifiers keep their spelling. That read is kept only when it has at least as many lines. Without correction Vision can put Cyrillic lookalikes inside Latin words, which `normalise_mixed_script_homoglyphs` fixes while leaving wholly Cyrillic words alone.
-- Icons are often read as letters. Single characters are dropped, two-character lines need a confidence of 0.5, and `strip_leading_icons` removes an icon from the front of a short label. Lone `}`, `{`, `)`, `]` and `;` are kept when they line up with nearby text (`filter_structural_lines`), because code needs them.
+- Text that looks like code (`is_code_like`) is read again without language correction, so that operators and identifiers keep their spelling. That read is kept only when it has at least as many lines. Without correction Vision can put Cyrillic lookalikes inside Latin words, which `normalise_mixed_script_homoglyphs` fixes.
+- Vision also reads short words and names such as `x`, `if` or `c` wholly as Cyrillic. Nothing in the word gives that away, so `replace_stray_cyrillic` looks at the whole capture: one Cyrillic letter without a Latin twin anywhere means the Cyrillic is real, and nothing more is changed. Otherwise every lookalike in code becomes Latin. In other text only words with a Latin letter and single letters do, as `СМС` beside `OK` can be real.
+- Icons are often read as letters. Single characters are dropped, two-character lines need a confidence of 0.5, and `strip_leading_icons` removes an icon from the front of a short label. Vision's text and boxes cannot tell the `J` of `J Smith` or a bullet from an icon, so `starts_with_text` measures the pixels first: a character keeps the size it has in the label's own font (`is_drawn_like`), while an icon is taller or wider. A tick looks the same either way and is removed. Lone `}`, `{`, `)`, `]` and `;` are kept when they line up with nearby text (`filter_structural_lines`), because code needs them.
 
 ### Windows
 
@@ -183,6 +189,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 ### ocrs
 
 - ocrs boxes a word so tightly that the edge of a wide character, such as the `@` of a monospace font, is cut off and read as `?`, `0` or `G`. `read_tile` widens each box by `WORD_MARGIN` before it is read.
+- The bundled model knows ASCII only and puts `?` for any other letter. When no system engine is available, `misses_letters` looks for a `?` in front of a letter, and the card then says so. A `?` at the end of a word cannot be told from a question, so a lone `caf?` gets no hint.
 
 ### Large images
 
@@ -212,7 +219,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 
 - `codes::decode` tries `VNDetectBarcodesRequest` first on macOS and uses [rxing](https://github.com/rxing-core/rxing) when Vision is missing, fails or finds nothing. The fallback is what keeps MaxiCode and light-on-dark codes working there. Windows and Linux use rxing directly.
 - Vision's symbologies are matched by name, because linking the constants would fail on macOS versions that lack the newer ones.
-- rxing finds 1D barcodes in ordinary prose. `validate_1d_result` therefore decodes 3 px bands beside each 1D hit and requires three neighbouring bands to agree on format and value. 2D codes have error correction and skip this.
+- rxing finds 1D barcodes in ordinary prose. `validate_1d_result` therefore decodes 3 px bands beside each 1D hit and requires three neighbouring bands to agree on format and value. The points rxing reports are no guide to how wide the bars are: for Code 39 and Telepen the second one is wrong, and for GS1 DataBar both lie inside the code. Only the first is always on the bars, so `bar_extent` walks from there to the quiet zone on each side. 2D codes have error correction and skip this.
 - rxing's MaxiCode reader panics on a picture under 33 px high or wide, which is too small to hold one. `SMALL_FORMATS` leaves that format out there.
 - rxing is built without its default features to keep its `image` dependency, SVG reading and result parsers out of the binary. `encoders` is a dev-dependency feature, used to draw codes in tests.
 - **Capture text** decodes codes before it reads text. When it finds any, it copies their values, one per line, and the card offers the surrounding text separately. That text is not tidied by AI, and an OCR failure only leaves it out.

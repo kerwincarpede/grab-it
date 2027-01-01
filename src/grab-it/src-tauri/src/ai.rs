@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
     time::{Duration, Instant},
@@ -18,6 +18,7 @@ use tauri::{Emitter, Manager, State};
 use crate::rt::AppHandle;
 use crate::{
     ai_cli,
+    away::{Away, is_away},
     commands::{SettingsState, lock},
     library::{AiDescription, AiJob, LIBRARY_CHANGED_EVENT, LibraryError, LibraryState},
     settings::{AiProvider, AiSettings},
@@ -62,6 +63,7 @@ pub(crate) const SYSTEM_PROMPT: &str = "You describe screenshots for a personal 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiError {
     Image(String),
+    Away(String),
     Response(String),
     Endpoint(String),
 }
@@ -69,7 +71,7 @@ pub enum AiError {
 impl fmt::Display for AiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Image(err) => write!(f, "Could not read the capture: {err}"),
+            Self::Image(err) | Self::Away(err) => write!(f, "Could not read the capture: {err}"),
             Self::Response(err) => write!(f, "The model's answer could not be used: {err}"),
             Self::Endpoint(err) => f.write_str(err),
         }
@@ -163,7 +165,13 @@ impl Clients {
 }
 
 pub fn png_bytes(png: &Path) -> Result<Vec<u8>, AiError> {
-    let image = image::open(png).map_err(|err| AiError::Image(err.to_string()))?;
+    let image = image::open(png).map_err(|err| {
+        if is_away(&err, png) {
+            AiError::Away(err.to_string())
+        } else {
+            AiError::Image(err.to_string())
+        }
+    })?;
     fit_png(image)
 }
 
@@ -739,19 +747,31 @@ pub enum Step {
     Described(i64),
     Failed(i64),
     Gone(i64),
+    Away(i64),
     Stopped(String),
 }
 
+#[cfg(test)]
 pub fn step(
     library: &LibraryState,
     ai: &AiSettings,
     clients: &Clients,
     working: impl FnOnce(i64),
 ) -> Result<Step, LibraryError> {
+    step_except(library, ai, clients, &[], working)
+}
+
+fn step_except(
+    library: &LibraryState,
+    ai: &AiSettings,
+    clients: &Clients,
+    away: &[i64],
+    working: impl FnOnce(i64),
+) -> Result<Step, LibraryError> {
     if !ai.describes() {
         return Ok(Step::Off);
     }
-    let Some(job) = library.lock().next_for_ai()? else {
+    let Some(job) = library.lock().next_for_ai_except(away)? else {
         return Ok(Step::Empty);
     };
     working(job.id);
@@ -765,6 +785,7 @@ pub fn step(
             .set_ai_description(job.id, &description, &ai.model_label())
             .map(|()| Step::Described(job.id)),
         Err(AiError::Endpoint(message)) => return Ok(Step::Stopped(message)),
+        Err(AiError::Away(_)) => return Ok(Step::Away(job.id)),
         Err(err) => {
             eprintln!("Grab-it: could not describe {}: {err}", job.path.display());
             guard.mark_ai_failed(job.id).map(|()| Step::Failed(job.id))
@@ -895,8 +916,12 @@ fn set_status(
     let _ = app.emit(AI_STATUS_EVENT, status);
 }
 
-fn wait(receiver: &Receiver<Wake>) -> bool {
-    if receiver.recv().is_err() {
+fn wait(receiver: &Receiver<Wake>, until: Option<Instant>) -> bool {
+    let woken = match until {
+        Some(until) => receiver.recv_timeout(until.saturating_duration_since(Instant::now())),
+        None => receiver.recv().map_err(RecvTimeoutError::from),
+    };
+    if woken == Err(RecvTimeoutError::Disconnected) {
         return false;
     }
     while receiver.try_recv().is_ok() {}
@@ -941,6 +966,7 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
         cli_timeout: AI_STALL_TIMEOUT,
         reasoning: Arc::default(),
     };
+    let mut away = Away::default();
     loop {
         let ai = current_settings(app);
         let provider = ai.provider();
@@ -951,7 +977,7 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
             clients.codex = ai_cli::find_codex();
         }
         let library = app.state::<LibraryState>();
-        let result = step(&library, &ai, &clients, |id| {
+        let result = step_except(&library, &ai, &clients, away.ids(Instant::now()), |id| {
             set_status(app, AiState::Working, provider, None, Some(id));
         });
         let keep_going = match result {
@@ -960,13 +986,17 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
                 true
             }
             Ok(Step::Gone(_)) => true,
+            Ok(Step::Away(id)) => {
+                away.add(id, Instant::now());
+                true
+            }
             Ok(Step::Off) => {
                 set_status(app, AiState::Off, provider, None, None);
-                wait(receiver)
+                wait(receiver, None)
             }
             Ok(Step::Empty) => {
                 set_status(app, AiState::Idle, provider, None, None);
-                wait(receiver)
+                wait(receiver, away.queue_is_empty())
             }
             Ok(Step::Stopped(message)) => {
                 eprintln!("Grab-it: describing captures stopped: {message}");
@@ -976,7 +1006,7 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
             Err(err) => {
                 eprintln!("Grab-it: could not store a description: {err}");
                 set_status(app, AiState::Idle, provider, None, None);
-                wait(receiver)
+                wait(receiver, None)
             }
         };
         if !keep_going {
@@ -1243,7 +1273,7 @@ mod tests {
         assert_eq!((image.width(), image.height()), (MAX_IMAGE_EDGE, 490));
         assert!(matches!(
             png_bytes(&dir.path().join("missing.png")),
-            Err(AiError::Image(_))
+            Err(AiError::Away(_))
         ));
     }
 
@@ -1510,6 +1540,32 @@ mod tests {
 
         drop(guard);
         assert_eq!(step_again(&library, &ai), Step::Empty);
+    }
+
+    #[test]
+    fn a_capture_waits_to_be_described_while_its_folder_is_away() {
+        let dir = TempDir::new().unwrap();
+        let (library, id) = library_with_shot(dir.path(), Some("Invoice 42"));
+        let server = serve(vec![Reply::Chat(GOOD_REPLY.into())]);
+        let ai = settings(&server);
+        let path = library.lock().get(id).unwrap().path;
+        let elsewhere = dir.path().join("elsewhere.png");
+
+        std::fs::rename(&path, &elsewhere).unwrap();
+        assert_eq!(step_again(&library, &ai), Step::Away(id));
+        assert!(library.lock().ai_waiting(id).unwrap());
+        assert_eq!(
+            step_except(&library, &ai, &fast(), &[id], |_| {}).unwrap(),
+            Step::Empty
+        );
+
+        std::fs::rename(&elsewhere, &path).unwrap();
+        assert_eq!(step_again(&library, &ai), Step::Described(id));
+        assert_eq!(server.requests().len(), 1);
+
+        library.lock().requeue_ai(id).unwrap();
+        std::fs::write(&path, b"not a picture").unwrap();
+        assert_eq!(step_again(&library, &ai), Step::Failed(id));
     }
 
     fn step_again(library: &LibraryState, ai: &AiSettings) -> Step {
