@@ -2980,6 +2980,39 @@ fn library_annotations_refuses_what_it_cannot_read() {
 }
 
 #[test]
+fn the_card_follows_a_capture_renamed_in_the_library() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let old = seeded.invoice_path();
+    let state = h.app.state::<crate::quick::QuickState>();
+    let generation = state.hold(crate::quick::QuickItem::capture(&old, (8, 6), false));
+    let renamed = h.ok(
+        "library_rename",
+        json!({ "id": seeded.invoice, "name": "March" }),
+    );
+    let card = h.ok("quick_info", json!({}));
+    assert_eq!(card["generation"], generation);
+    assert_eq!(card["item"]["path"], renamed["path"]);
+    assert_eq!(card["item"]["fileName"], "March.png");
+
+    for action in ["delete", "copy"] {
+        let generation = state.hold(crate::quick::QuickItem::Recorded {
+            path: old.clone(),
+            file_name: "invoice.png".into(),
+            duration_ms: 1_000,
+            bytes: 10,
+            format: crate::settings::RecordingFormat::Gif,
+            fallback: None,
+        });
+        let said = h.err(
+            "quick_action",
+            json!({ "action": action, "generation": generation }),
+        );
+        assert_eq!(said, "invoice.png is no longer there.", "{action}");
+    }
+}
+
+#[test]
 fn the_card_never_gives_the_original_of_an_edited_capture() {
     let h = Harness::new();
     let seeded = h.seed();

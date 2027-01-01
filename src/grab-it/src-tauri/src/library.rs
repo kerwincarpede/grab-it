@@ -3747,6 +3747,7 @@ pub fn library_rename(
         .follow_rename(&shot.path, || state.lock().rename(id, &name))
         .map_err(to_message)?;
     crate::steps::follow_rename(&shot.path, &renamed.path);
+    crate::quick::follow_rename(&app, &shot.path, &renamed.path);
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
     Ok(renamed)
 }
