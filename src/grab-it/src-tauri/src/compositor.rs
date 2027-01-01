@@ -43,6 +43,38 @@ pub fn cut(window: &crate::rt::WebviewWindow, strips: &[Strip]) {
     window.display().flush();
 }
 
+#[cfg(target_os = "linux")]
+pub fn uncut(window: &crate::rt::WebviewWindow) {
+    use gtk::prelude::WidgetExt;
+
+    if let Ok(window) = window.gtk_window() {
+        window.shape_combine_region(None);
+        window.display().flush();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn cut_while_absent(window: &crate::rt::WebviewWindow, strips: Vec<Strip>) {
+    use gtk::prelude::ObjectExt;
+
+    let Ok(widget) = window.gtk_window() else {
+        return;
+    };
+    let window = window.clone();
+    let shape = move || {
+        if is_running() {
+            uncut(&window);
+        } else {
+            cut(&window, &strips);
+        }
+    };
+    shape();
+    widget.connect_local("composited-changed", false, move |_| {
+        shape();
+        None
+    });
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn rounded((left, top, width, height): Strip, radius: i32) -> Vec<Strip> {
     let radius = radius.clamp(0, width.min(height) / 2);

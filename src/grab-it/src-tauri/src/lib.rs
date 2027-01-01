@@ -80,6 +80,7 @@ mod tidy;
 mod timer_bar;
 mod transcribe;
 mod tray;
+mod unfinished;
 mod unspaced;
 mod update;
 mod waveform;
@@ -325,11 +326,14 @@ pub fn run() {
             app.manage(segmentation::SegmentationState::new(
                 segmentation::models_dir(&app.path().resource_dir()?),
             ));
+            unfinished::clear_abandoned_in_background(&data_dir);
             ffmpeg::start(handle, data_dir.clone(), records_mp4);
             ai::start(handle);
             storage::start(handle, library::current_save_folder(handle));
             pin::clear_stale(handle);
             tray::create(handle)?;
+            #[cfg(target_os = "linux")]
+            record::finish_on_sigterm(handle);
             #[cfg(target_os = "macos")]
             tray::finish_on_terminate(handle);
             update::start(handle);

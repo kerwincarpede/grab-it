@@ -20,6 +20,7 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 | `src/ffmpeg.rs` | Finding, downloading and probing ffmpeg, encoding (`Video`), muxing sound |
 | `src/audio.rs`, `src/audio/system_mac.rs` | Microphone and system sound to WAV, silence, cutting, the setup level meter |
 | `src/noise.rs` | The bundled noise removal model |
+| `src/unfinished.rs` | Adding the sound to a recording that Grab-it could not finish, and removing abandoned sound |
 | `src/input.rs`, `src/frame_overlays.rs` | Global clicks and keys, and drawing them into frames |
 | `src/webcam.rs`, `src/segmentation.rs`, `src/webcam/` (page) | The webcam bubble and its background removal |
 | `src/record_bar.rs`, `src/recordbar/` (page) | The recording toolbar and where it sits |
@@ -37,6 +38,7 @@ Rust paths are under `src/grab-it/src-tauri/`, TypeScript paths under `src/grab-
 - The format is decided at the start. If the settings ask for MP4 and ffmpeg is not ready, the recording is a GIF, the card says why, and ffmpeg is prepared for next time.
 - The output file is reserved as an empty file straight away (`reserve_recording`). A Library rescan ignores empty recordings for this reason.
 - The order before the first frame matters. Permissions are asked first, then the toolbar, outline and webcam open, then the countdown runs, then at least `SETTLE_DELAY` (200 ms) has passed so that the desktop has repainted without the overlay. The countdown's end is published again once the windows are open, because opening them takes time and the number would otherwise run out before the recording starts. On Linux, where the number is on the recorded screen, the delay counts from when the number was taken away, so it also applies after Start now. The webcam opens before the countdown so that the camera is running by the first frame. The click and key listener connects after the delay, so the click that chose the area is not drawn. What it hears during a pause, including the click on Resume, is dropped (`Overlays::skip_input`).
+- The settings are read again when the countdown ends, so a sound that was turned off meanwhile is never opened, and another microphone chosen meanwhile is used. One turned on meanwhile waits for the next recording, because its permission is asked at the start. During the recording, `settings_changed` mutes a sound or closes the webcam when its setting is turned off. It acts only on a setting that changed, as `set_recording` writes the whole section and would otherwise undo what was chosen on the toolbar.
 - Stop during the countdown discards: there is nothing to keep. Restart and Discard stop the recording and move it with its sidecars to the Trash (`discard_recording`). Nothing is ever deleted for good there: where the Trash refuses it or there is none, the recording stays in the Library and a notice says so. After a Restart the card of the next recording says it instead, so that the notice is not in that recording. The menu asks once when ten seconds or more would go. Restart then starts again on the same area with the same `Choices` (what is muted, and whether the webcam shows), leaving the toolbar and outline open. Everything else is read from the settings again.
 - A recording also stops from the tray, from its own Stop shortcut, and from the Record or Capture & record… shortcut (`Action::stops_recording`). The Pause and Stop shortcuts are registered only while a session exists; see [settings.md](settings.md#hotkeys). Every way of closing Grab-it finishes the recording first; see [Closing](#closing-while-something-is-unfinished).
 - A failed screen read does not end a recording, because a UAC prompt, the lock screen and a display change all stop reads for a while. The last frame is repeated, and `frames::Lasting` opens the screen again every 2 seconds, falling back like a first open. It opens only a monitor with the same name, size and place, so that another screen is never recorded by mistake. It gives up after 60 seconds, or 10 once that monitor is gone. A recording that ends this way, or because the area changed size, is kept, and its card says it ended early (`Controls::end_early`).
@@ -56,6 +58,7 @@ An agent's recording has no sound, webcam, countdown, clicks or keystrokes. It k
 - The Dock, a log-out and a restart still send `terminate:`. tao's app delegate has no `applicationShouldTerminate:`, so `tray::finish_on_terminate` adds one. Apple does not say when AppKit looks for that method, so the delegate is set again afterwards, in a later turn of the main loop: at start, AppKit is still in the middle of telling the delegate that the app has launched.
 - While something is unfinished that method answers `NSTerminateLater`. AppKit then runs the main loop in the modal panel mode, one of the common modes tao listens in, until it gets a reply. `mac::leave` must reply rather than call `app.exit`, which would stop the wrong loop, and does so through the main dispatch queue, because tao holds a lock while it handles its own events and needs it again to shut down. A log-out therefore waits for a recording to be saved, for as long as macOS allows. **Quit When Saved** replies no, so that the app can be used during a long export; a log-out is then cancelled.
 - An update stops a running recording when it is chosen. One started while the update downloads is left to end by itself (`finish_before_update`), and only then are new ones refused and the update installed. This comes before the installer runs, because on Windows the installer ends the process. A failed update allows recordings again (`stay_open`).
+- On Linux, `SIGTERM`, which a log-out sends, finishes the recording and then ends the app (`finish_on_sigterm`). Exports are cancelled without asking, as nobody may be there to answer. What a log-out does not wait for is finished at the next start, as after a crash: see [When Grab-it ends first](#when-grab-it-ends-first).
 - A crash can still leave `.exporting.mp4` and `.muxing.mp4` files. Rescans skip them, and `library::remove_unfinished` deletes them at launch once they have not changed for an hour, as another copy of Grab-it may be writing to the same folder. A file with a Library row or sidecars of its own is a recording that was given such a name, so it is kept, and renaming refuses those endings.
 
 ## Windows around a recording
@@ -69,7 +72,7 @@ All three windows are borderless, see-through, always on top and never focused, 
 
 ScreenCaptureKit ignores `content_protected` from macOS 15 on, so there the filter also names the app's own protected windows (`protected_windows`), found by their sharing state. The bubble is not protected, so it stays in.
 
-GTK keeps a window that may not be resized at the size it was built with. The outline and bubble are therefore built at their final size, and the toolbar, which changes size, is resizable on Linux.
+GTK keeps a window that may not be resized at the size it was built with, and makes it at least 200 px each way. The outline and bubble are therefore built at their final size, and all three are resizable on Linux, with a smallest size of 1 px, so that the bubble in a small area is not pushed out of it.
 
 On Linux the outline, toolbar and bubble can be in the recording from its first frame. `App.css` gives every page a solid background until React has run, so `index.html` makes these three see-through before the styles load. Without that the whole recorded area is white for a moment, and with no countdown that moment is recorded.
 
@@ -83,6 +86,11 @@ An X11 desktop shows see-through windows only while a compositing manager runs. 
 - The Quick Access card is cut to its rounded corners (`compositor::rounded`). With a compositor its window is see-through instead (`?clear=1`), which gives smooth corners. On Windows and macOS the system rounds the window.
 
 It is asked when each window is made, so a compositor started later counts for the next recording. The card's window is kept, so it asks again at each size, in case the compositor has gone.
+
+A compositor can also stop during a recording, which would turn the recorded area black:
+
+- The outline's window is cut to its lines under a compositor too, from the moment the countdown's number goes. No change has to be noticed, so not one frame is black.
+- The bubble is cut when GTK reports the change (`cut_while_absent`), and whole again once a compositor is back.
 
 ### Toolbar
 
@@ -181,11 +189,13 @@ There is no time limit.
 
 Finishing has no time limit either, only a stall limit (`Limit::Stalled`), because adding sound to an hour of video takes minutes. ffmpeg is ended once its output file has had no new size or time for 60 seconds. The limit grows with the file, by a second for every 4 MB, because `+faststart` rewrites the copy in place without changing its size and some file systems report the new time late.
 
+ffmpeg can also stop answering while it is being fed, and a write to its pipe then never returns. Frames are therefore written by a thread of their own (`Feeder`), which gives the same buffer back. `write_raw` waits 60 seconds for it, or until a cancelled export aborts it. ffmpeg is then ended, and what it wrote is kept as after any other failure. A process that hangs on a lost network share cannot even be killed, so every wait after a kill has a limit too, and the file's state is read on a thread (`FileWatch`) that can be left behind. An export waits five minutes for the next frame it reads, as a clip with few keyframes can take long to seek in.
+
 ### When writing fails
 
 An ordinary MP4 is unreadable until its index is written at the very end. A full disk, or an ffmpeg the system killed, would therefore cost the whole recording.
 
-- `Video::start_recording` writes a fragment for each keyframe, so the file plays at any moment up to its last fragment. At most the last few seconds are lost. `delay_moov` writes the first header late enough to hold the delay of an encoder with B-frames; with `empty_moov` alone, such a video starts late. Exports still use `Video::start`.
+- `Video::start_recording` writes a fragment for each keyframe, so the file plays at any moment up to its last fragment. At most the last few seconds are lost. `delay_moov` writes the first header late enough to hold the delay of an encoder with B-frames; with `empty_moov` alone, such a video starts late. `-flush_packets` writes each fragment out at once: ffmpeg otherwise holds back 32 KB, which is half a minute or more of a small area that does not move. Exports still use `Video::start`.
 - Adding the sound copies the video into an ordinary MP4 with `+faststart`. Without sound, `ffmpeg::join_fragments` does the same. The packets and their times are those ffmpeg would have written without fragments, and the encoder and the processor do the same work. What it costs is room for a second copy, which sound always needed. If that copy fails, the recording stays in fragments, which the players, ffmpeg and the video editor read as well.
 - The header of a file in fragments does not say how long it is, and WebKitGTK then takes only the fragments it has read so far as the length. So when the recording stays in fragments, `fragments::write_length` writes the length into `mvhd`, in place, which needs no space on the disk. It writes nothing unless the file is in fragments, has one `mvhd` of a known version and has no length yet. `mdhd` must stay at zero: AVFoundation adds the fragments to it and shows twice the length. GStreamer reads only `mvhd`.
 - If the sound cannot be added because the disk is full, the card says so instead of showing ffmpeg's own words (`why_sound_was_not_added`). ffmpeg does not always name the reason, and the unfinished copy is gone by then, so less free space than the copy needs counts as full too.
@@ -207,7 +217,7 @@ A GIF is encoded in Grab-it at about ten frames a second, at most 1280 px wide, 
 
 ## Sound
 
-Each source is written to its own 16-bit PCM WAV in the temporary folder, noting when its first sample was heard. The WAVs are deleted once the recording is done.
+Each source is written to its own 16-bit PCM WAV in the temporary folder, noting when its first sample was heard. Only the user may read it (`create_private`), as the folder can be shared with other accounts. The WAVs are deleted once the recording is done.
 
 | | Microphone | System sound |
 | --- | --- | --- |
@@ -217,6 +227,7 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 
 - A Mac without a microphone names device 0 as its default input, and cpal cannot format a device whose name it cannot read. `label` returns nothing for it, where `to_string` would panic.
 - On Linux, PipeWire's Pulse server answers ffmpeg's PulseAudio input too. The microphone list is empty until ffmpeg is ready. `recording_microphones` returns a `note` beside the list, which says in plain words why it is empty; ffmpeg's own error goes to the log.
+- When a source goes away, PulseAudio and PipeWire move ffmpeg's stream to the default source without telling it, and with no microphone left that is the speakers' monitor. `-sources pulse` is therefore asked at the start, every two seconds and when the recording stops (`Microphone::check`). Once a chosen microphone is no longer listed, or none is for the default one, the microphone is lost, and what came in since the last good check is cut from the WAV. The default microphone may change to another one, as the system's own choice does. An answer that lists no sources at all proves nothing, so the recording goes on.
 - The macOS stream has to capture the display as well, so it asks for a 2×2 picture once a second and throws it away. It leaves out Grab-it's own sound. When macOS ends the stream, as it may when a display is unplugged, its delegate marks the sound as lost, because silence alone would pass for a computer that plays nothing.
 - Sound capture starts before the first grab, so it covers the first frame. `audio::offset` is the gap between the first frame and the first sample. A negative one is cut with `-ss`, a positive one becomes silence with `adelay`.
 - WASAPI loopback sends nothing while nothing plays. When system sound arrives more than 100 ms later than the samples account for, the stretch is noted as a hole. `Captured::cut` writes the silence afterwards, after removing the video's gaps, so an hour of sleep is never written to disk. The microphone sends silence itself, so a late chunk of it is only late, and is not padded.
@@ -227,11 +238,21 @@ Each source is written to its own 16-bit PCM WAV in the temporary folder, noting
 
 When the recording stops, `ffmpeg::add_audio` muxes the sound into the MP4 as one AAC track and copies the video as it is. Two sources are brought to 48 kHz stereo and mixed with `normalize=0`, so each keeps its level. The result is padded or cut to the video's length, and written to `<name>.muxing.mp4`, which replaces the MP4 only once it is finished.
 
-A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). On Windows a new default device is not such a failure: Windows moves the stream to it, but cpal reports a bare `StreamInvalidated` (`goes_on`). One that carries a message did end the stream. Whether a loopback stream is moved as well is not documented, so system sound still counts as cut short. The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
+A microphone counts as lost when its stream fails for good, when ffmpeg ends by itself or the microphone is no longer listed on Linux, or when nothing has arrived for 3 seconds (`Sound::lost`). On Windows a new default device is not such a failure: Windows moves the stream to it, but cpal reports a bare `StreamInvalidated` (`goes_on`). One that carries a message did end the stream. Whether a loopback stream is moved as well is not documented, so system sound still counts as cut short. The toolbar then shows it as disconnected (`BarStatus::microphone_lost`), what was heard is kept, and the card says that only part was recorded.
 
 Sound never fails a recording. A source that is refused, cannot start or sends nothing is left out, a failed mux leaves the video silent, and the card says which sound is missing and why (`final_note`).
 
 To check the result, `ffprobe -v error -show_entries stream=codec_name,duration <name>.mp4` should list one `aac` stream about as long as the `h264` one. The sound sidecar lists one for each source.
+
+### When Grab-it ends first
+
+After a crash, a power cut or a log-out that did not wait, the video is whole up to its last fragment, but its sound is still in the WAVs. What is needed to add it is therefore noted while recording, in `unfinished-recordings/<name>-<pid>.jsonl` in the app data directory:
+
+- The first line names the video, its frame rate and each WAV. Later lines add what is only known as the recording goes on: when each source was first heard, the gaps and the holes. Lines are only added, so a line cut short by the crash costs only itself. `Journal` removes the file when the recording ends by itself.
+- The file is locked while it is written, so that another copy of Grab-it leaves a running recording alone.
+- `finish_left_behind` runs once ffmpeg is ready. It cuts the video after its last whole fragment, adds the sound as usual, keeps the file's date, as the Library sorts by it, and writes a pointer sidecar without positions, so that the video editor knows what is in the sound sidecar. The cut sound is a copy, because a second try must start from the original.
+- A recording that was deleted takes its sound with it. If its folder is not there, or adding fails, it is tried again at each start for a week.
+- `clear_abandoned` removes what no such file mentions and has not changed for an hour, such as the sound that older versions left behind.
 
 ### Noise removal
 
@@ -273,6 +294,7 @@ These are drawn into each frame after the pointer and before encoding, so they n
 - Windows sends a left Ctrl just before AltGr. A Ctrl first pressed that close to it is dropped and the label says `AltGr`; a Ctrl that is held and repeating is not. On X11 the right Alt key is AltGr only when the layout says so.
 - The font in `src-tauri/fonts/` is cut down to printable ASCII, Latin-1, Latin Extended-A, accents, the euro, the arrows and the macOS key symbols, so a new label must use only those.
 - **Passwords**: on macOS no key is kept while secure input is on, as it is in a password field. Modifiers are still followed, so that the next label is right. Windows and X11 cannot tell, and the setting's hint says so.
+- **Show clicks** and **Show keystrokes** are followed while recording (`Hidden`), so that turning one off also removes what is on the next frame. Turning one on works only if the recording started with it, as it may need a permission.
 - A ring is drawn where the pointer was in the first frame after the click, not where rdev says, so it is in the frame's own pixels on every platform.
 - Characters typed within a second of each other join into one label, at most 24 long (`InputKind::Typed`). A shortcut, a click or a pause ends the run.
 - The label is rasterised once and reused until its text changes, rather than 60 times a second.

@@ -1,5 +1,8 @@
 use std::{
-    sync::OnceLock,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -103,8 +106,30 @@ struct CachedLabel {
     pixels: Vec<[u8; 4]>,
 }
 
+#[derive(Debug, Default)]
+pub struct Hidden {
+    clicks: AtomicBool,
+    keys: AtomicBool,
+}
+
+impl Hidden {
+    pub fn set(&self, clicks: bool, keys: bool) {
+        self.clicks.store(clicks, Ordering::SeqCst);
+        self.keys.store(keys, Ordering::SeqCst);
+    }
+
+    fn clicks(&self) -> bool {
+        self.clicks.load(Ordering::SeqCst)
+    }
+
+    fn keys(&self) -> bool {
+        self.keys.load(Ordering::SeqCst)
+    }
+}
+
 pub struct Overlays {
     input: Option<input::Capture>,
+    hidden: Arc<Hidden>,
     scale: f32,
     rings: Vec<Ring>,
     label: Option<Label>,
@@ -115,6 +140,7 @@ impl Overlays {
     pub fn none() -> Self {
         Self {
             input: None,
+            hidden: Arc::default(),
             scale: 1.0,
             rings: Vec::new(),
             label: None,
@@ -134,12 +160,28 @@ impl Overlays {
         overlays
     }
 
-    #[cfg(test)]
-    pub fn apply(&mut self, frame: &mut RgbaImage, pointer: Option<(i32, i32)>, now: Instant) {
+    pub fn hiding(mut self, hidden: Arc<Hidden>) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
+    fn take_input(&mut self, pointer: Option<(i32, i32)>) {
         if let Some(input) = &self.input {
             let events = input.take();
             self.add(events, pointer);
         }
+        if self.hidden.clicks() {
+            self.rings.clear();
+        }
+        if self.hidden.keys() {
+            self.label = None;
+            self.cached_label = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn apply(&mut self, frame: &mut RgbaImage, pointer: Option<(i32, i32)>, now: Instant) {
+        self.take_input(pointer);
         self.draw(frame, now);
     }
 
@@ -149,10 +191,7 @@ impl Overlays {
         pointer: Option<(i32, i32)>,
         now: Instant,
     ) -> bool {
-        if let Some(input) = &self.input {
-            let events = input.take();
-            self.add(events, pointer);
-        }
+        self.take_input(pointer);
         self.draw_canvas(
             &mut Canvas {
                 pixels: &mut frame.data,
@@ -630,6 +669,34 @@ mod tests {
         let mut frame = black(200, 120);
         overlays.apply(&mut frame, Some((50, 50)), now);
         assert_eq!(changed(&frame), 0);
+    }
+
+    #[test]
+    fn keys_and_clicks_turned_off_while_recording_are_gone_from_the_next_frame() {
+        let now = Instant::now();
+        let hidden = Arc::new(Hidden::default());
+        let mut overlays = Overlays::none().hiding(Arc::clone(&hidden));
+        let event = |kind| InputEvent {
+            at: now,
+            kind,
+            position: None,
+        };
+        let events = vec![event(InputKind::Keys("A".into())), event(InputKind::Click)];
+        overlays.add(events, Some((50, 50)));
+        let mut frame = black(200, 120);
+        overlays.apply(&mut frame, Some((50, 50)), now);
+        assert!(changed(&frame) > 0);
+        assert!(overlays.label.is_some() && !overlays.rings.is_empty());
+
+        hidden.set(false, true);
+        overlays.apply(&mut black(200, 120), Some((50, 50)), now);
+        assert!(overlays.label.is_none() && !overlays.rings.is_empty());
+
+        hidden.set(true, true);
+        let mut frame = black(200, 120);
+        overlays.apply(&mut frame, Some((50, 50)), now);
+        assert_eq!(changed(&frame), 0);
+        assert!(!overlays.may_draw());
     }
 
     #[test]

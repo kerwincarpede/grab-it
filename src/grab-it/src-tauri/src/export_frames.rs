@@ -3,9 +3,13 @@ use std::{
     io::{self, BufWriter, Read},
     path::Path,
     process::ChildStdout,
-    sync::mpsc::{Receiver, SyncSender, channel, sync_channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, channel, sync_channel},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use image::RgbaImage;
@@ -19,6 +23,10 @@ use crate::{
 
 const FRAMES_AHEAD: usize = 2;
 const MAX_CREW: usize = 6;
+const DECODE_STALL_TIMEOUT: Duration = Duration::from_secs(300);
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+const QUEUE_POLL: Duration = Duration::from_millis(1);
+const CANCELLED: &str = "Export cancelled";
 
 pub fn crew_size(cores: usize) -> usize {
     (cores / 2).clamp(1, MAX_CREW)
@@ -36,34 +44,50 @@ pub fn crew() -> Result<ThreadPool, String> {
 pub fn read_frames(
     mut stdout: ChildStdout,
     frame_bytes: usize,
+    cancelled: &AtomicBool,
     mut frame: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<u64, String> {
-    thread::scope(|scope| {
-        let (filled, frames) = sync_channel::<io::Result<Vec<u8>>>(FRAMES_AHEAD);
-        let (spent, spare) = channel::<Vec<u8>>();
-        scope.spawn(move || {
-            loop {
-                let mut buffer = spare.try_recv().unwrap_or_else(|_| vec![0; frame_bytes]);
-                let read = match stdout.read_exact(&mut buffer) {
-                    Ok(()) => Ok(buffer),
-                    Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return,
-                    Err(err) => Err(err),
-                };
-                let failed = read.is_err();
-                if filled.send(read).is_err() || failed {
-                    return;
-                }
+    let (filled, frames) = sync_channel::<io::Result<Vec<u8>>>(FRAMES_AHEAD);
+    let (spent, spare) = channel::<Vec<u8>>();
+    thread::spawn(move || {
+        loop {
+            let mut buffer = spare.try_recv().unwrap_or_else(|_| vec![0; frame_bytes]);
+            let read = match stdout.read_exact(&mut buffer) {
+                Ok(()) => Ok(buffer),
+                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return,
+                Err(err) => Err(err),
+            };
+            let failed = read.is_err();
+            if filled.send(read).is_err() || failed {
+                return;
             }
-        });
-        let mut done = 0;
-        for read in frames {
-            let buffer = read.map_err(|err| format!("could not read the frames: {err}"))?;
-            frame(&buffer, done)?;
-            let _ = spent.send(buffer);
-            done += 1;
         }
-        Ok(done)
-    })
+    });
+    let mut done = 0;
+    while let Some(read) = next_frame(&frames, cancelled)? {
+        let buffer = read.map_err(|err| format!("could not read the frames: {err}"))?;
+        frame(&buffer, done)?;
+        let _ = spent.send(buffer);
+        done += 1;
+    }
+    Ok(done)
+}
+
+fn next_frame<T>(frames: &Receiver<T>, cancelled: &AtomicBool) -> Result<Option<T>, String> {
+    let deadline = Instant::now() + DECODE_STALL_TIMEOUT;
+    loop {
+        match frames.recv_timeout(CANCEL_POLL) {
+            Ok(frame) => return Ok(Some(frame)),
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(RecvTimeoutError::Timeout) if cancelled.load(Ordering::Relaxed) => {
+                return Err(CANCELLED.to_owned());
+            }
+            Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                return Err("ffmpeg stopped sending frames".to_owned());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 pub enum Output {
@@ -123,15 +147,21 @@ impl Output {
     }
 }
 
-pub struct FrameWriter {
+pub struct FrameWriter<'a> {
     size: (u32, u32),
+    cancelled: &'a AtomicBool,
+    aborter: Option<Arc<AtomicBool>>,
     frames: Option<SyncSender<RgbaImage>>,
     spare: Receiver<RgbaImage>,
     writing: Option<thread::JoinHandle<(Output, Result<(), String>)>>,
 }
 
-impl FrameWriter {
-    pub fn new(mut output: Output, size: (u32, u32)) -> Self {
+impl<'a> FrameWriter<'a> {
+    pub fn new(mut output: Output, size: (u32, u32), cancelled: &'a AtomicBool) -> Self {
+        let aborter = match &output {
+            Output::Video { video, .. } => Some(video.aborter()),
+            Output::Gif { .. } => None,
+        };
         let (frames, queued) = sync_channel::<RgbaImage>(FRAMES_AHEAD);
         let (spent, spare) = channel();
         let writing = thread::spawn(move || {
@@ -148,6 +178,8 @@ impl FrameWriter {
         });
         Self {
             size,
+            cancelled,
+            aborter,
             frames: Some(frames),
             spare,
             writing: Some(writing),
@@ -162,12 +194,19 @@ impl FrameWriter {
     }
 
     pub fn write(&mut self, frame: RgbaImage) -> Result<(), String> {
-        let sent = self
-            .frames
-            .as_ref()
-            .is_some_and(|frames| frames.send(frame).is_ok());
-        if sent {
-            return Ok(());
+        let mut waiting = frame;
+        while let Some(frames) = &self.frames {
+            match frames.try_send(waiting) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Disconnected(_)) => break,
+                Err(TrySendError::Full(_)) if self.cancelled.load(Ordering::Relaxed) => {
+                    return Err(CANCELLED.to_owned());
+                }
+                Err(TrySendError::Full(frame)) => {
+                    waiting = frame;
+                    thread::sleep(QUEUE_POLL);
+                }
+            }
         }
         match self.stop() {
             Some((_, Err(err))) => Err(err),
@@ -183,11 +222,20 @@ impl FrameWriter {
 
     fn stop(&mut self) -> Option<(Output, Result<(), String>)> {
         drop(self.frames.take());
-        self.writing.take()?.join().ok()
+        let writing = self.writing.take()?;
+        while !writing.is_finished() {
+            if self.cancelled.load(Ordering::Relaxed)
+                && let Some(aborter) = &self.aborter
+            {
+                aborter.store(true, Ordering::SeqCst);
+            }
+            thread::sleep(QUEUE_POLL);
+        }
+        writing.join().ok()
     }
 }
 
-impl Drop for FrameWriter {
+impl Drop for FrameWriter<'_> {
     fn drop(&mut self) {
         self.stop();
     }
@@ -216,7 +264,8 @@ mod tests {
     fn frames_are_read_whole_and_in_order() {
         let mut child = printing("printf aabbccddeef");
         let mut seen = Vec::new();
-        let done = read_frames(child.stdout.take().unwrap(), 2, |frame, index| {
+        let going = AtomicBool::new(false);
+        let done = read_frames(child.stdout.take().unwrap(), 2, &going, |frame, index| {
             seen.push((index, String::from_utf8(frame.to_vec()).unwrap()));
             Ok(())
         });
@@ -236,7 +285,8 @@ mod tests {
     fn a_refused_frame_stops_the_reading() {
         let mut child = printing("yes");
         let mut seen = 0;
-        let done = read_frames(child.stdout.take().unwrap(), 4096, |_, index| {
+        let going = AtomicBool::new(false);
+        let done = read_frames(child.stdout.take().unwrap(), 4096, &going, |_, index| {
             seen += 1;
             if index == 3 {
                 Err("enough".to_owned())

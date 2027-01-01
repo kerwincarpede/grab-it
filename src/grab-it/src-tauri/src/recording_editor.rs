@@ -2018,6 +2018,7 @@ struct ExportJob<'a> {
     noise_model: Option<PathBuf>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_clip(
     ffmpeg_path: &Path,
     input: &Path,
@@ -2025,6 +2026,7 @@ fn decode_clip(
     fps: u32,
     first_sample_tick: u128,
     count: u64,
+    cancelled: &AtomicBool,
     frame: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<u64, String> {
     let mut decoder = ffmpeg::command(ffmpeg_path)
@@ -2038,12 +2040,12 @@ fn decode_clip(
     let stdout = decoder.stdout.take().ok_or("ffmpeg gave no frames")?;
     let (width, height) = clip.decode_size();
     let frame_bytes = width as usize * height as usize * 4;
-    let decoded = export_frames::read_frames(stdout, frame_bytes, frame);
+    let decoded = export_frames::read_frames(stdout, frame_bytes, cancelled, frame);
     if decoded.is_err() {
         let _ = decoder.kill();
     }
     let status = ffmpeg::wait_for(&mut decoder, Duration::from_secs(10));
-    let said = said.join().unwrap_or_default();
+    let said = ffmpeg::said_by(said);
     let done = decoded?;
     match status {
         Some(status) if status.success() => Ok(done),
@@ -2148,7 +2150,7 @@ fn render(
             ExportFormat::Gif => Output::gif(&silent, fps)?,
         };
         let crew = export_frames::crew()?;
-        let mut writer = FrameWriter::new(frames, size);
+        let mut writer = FrameWriter::new(frames, size, cancelled);
         let total = plan.frames(fps);
         let video_box = (plan.video_width, plan.video_height);
         let mut done: u64 = 0;
@@ -2229,6 +2231,7 @@ fn render(
                 fps,
                 first_sample,
                 count,
+                cancelled,
                 &mut render,
             )?;
             if frames < count {
@@ -3637,7 +3640,9 @@ mod tests {
             source_height: 32,
             ..clip()
         };
-        let error = decode_clip(&ffmpeg, &input, &cut, 30, 0, 60, |_, _| Ok(())).unwrap_err();
+        let going = AtomicBool::new(false);
+        let error =
+            decode_clip(&ffmpeg, &input, &cut, 30, 0, 60, &going, |_, _| Ok(())).unwrap_err();
         assert!(
             error.starts_with("ffmpeg could not read clip.mp4:"),
             "{error}"
