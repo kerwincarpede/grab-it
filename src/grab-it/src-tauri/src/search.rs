@@ -92,12 +92,31 @@ pub struct SidebarSummary {
 
 const SIDEBAR_TAGS: u32 = 8;
 
+const MAX_WORDS: usize = 16;
+const MAX_WORD_CHARS: usize = 64;
+
 pub fn fts_query(text: &str) -> Option<String> {
-    let terms: Vec<String> = text
-        .split_whitespace()
-        .map(|word| word.replace('"', ""))
-        .filter(|word| word.chars().any(char::is_alphanumeric))
-        .map(|word| format!("\"{}\"*", split_for_search(&word)))
+    let mut words: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let word: String = word
+            .chars()
+            .filter(|c| *c != '"')
+            .take(MAX_WORD_CHARS)
+            .collect();
+        if !word.chars().any(char::is_alphanumeric)
+            || words.iter().any(|longer| longer.starts_with(&word))
+        {
+            continue;
+        }
+        words.retain(|shorter| !word.starts_with(shorter.as_str()));
+        words.push(word);
+        if words.len() == MAX_WORDS {
+            break;
+        }
+    }
+    let terms: Vec<String> = words
+        .iter()
+        .map(|word| format!("\"{}\"*", split_for_search(word)))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" "))
 }
@@ -315,7 +334,7 @@ impl Library {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn library_search(
     query: SearchQuery,
@@ -496,6 +515,21 @@ mod tests {
         assert_eq!(
             fts_query("a\"b OR NEAR(x"),
             Some("\"ab\"* \"OR\"* \"NEAR(x\"*".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_pasted_page_becomes_a_short_query() {
+        assert_eq!(
+            fts_query("w wo word wo word w words other"),
+            Some("\"words\"* \"other\"*".to_owned())
+        );
+        let page: String = (0..5_000).map(|n| format!("{n}x ")).collect();
+        assert_eq!(fts_query(&page).unwrap().matches("\"*").count(), MAX_WORDS);
+        let sentence = "\u{91d1}".repeat(50_000);
+        assert_eq!(
+            fts_query(&sentence).unwrap().matches('\u{91d1}').count(),
+            MAX_WORD_CHARS
         );
     }
 
