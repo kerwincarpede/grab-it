@@ -1564,10 +1564,20 @@ fn made_by_grab_it(recording: &Path, kind: ShotKind) -> bool {
     }
 }
 
+#[cfg(any(test, feature = "bench"))]
 pub fn scan_files(
     known: &[KnownShot],
     save_folder: &Path,
     ffmpeg: Option<&Path>,
+) -> LibraryResult<ScanResult> {
+    scan_files_telling(known, save_folder, ffmpeg, &mut |_| {})
+}
+
+fn scan_files_telling(
+    known: &[KnownShot],
+    save_folder: &Path,
+    ffmpeg: Option<&Path>,
+    certainly_new: &mut dyn FnMut(&PreparedShot),
 ) -> LibraryResult<ScanResult> {
     let mut scan = ScanResult::default();
     let pictures = media_in(&save_folder.join(ORIGINALS_DIR), |path| {
@@ -1643,6 +1653,7 @@ pub fn scan_files(
         }
     }
     let paths: HashSet<&Path> = known.iter().map(|shot| shot.path.as_path()).collect();
+    let lost_sizes: HashSet<i64> = lost.iter().filter_map(|row| row.bytes).collect();
     let mut found = Vec::new();
     for (path, is_recording) in &on_disk {
         if paths.contains(path.as_path()) {
@@ -1654,7 +1665,15 @@ pub fn scan_files(
             prepare_capture(path)
         };
         match prepared {
-            Ok(shot) => found.push(shot),
+            Ok(shot) => {
+                if shot
+                    .bytes
+                    .is_none_or(|bytes| !lost_sizes.contains(&(bytes as i64)))
+                {
+                    certainly_new(&shot);
+                }
+                found.push(shot);
+            }
             Err(err) => eprintln!("Grab-it: skipped {}: {err}", path.display()),
         }
     }
@@ -2111,6 +2130,8 @@ struct OtherSpelling {
 
 const FILE_TIME_STEP_MS: i64 = 2_000;
 const DRAWN_MARK: &[u8; 8] = b"GIDRAW01";
+const SHOW_FOUND_EVERY: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 0 } else { 2_000 });
 const MANY_GONE: usize = 100;
 const TELLING_DIGITS: usize = 12;
 
@@ -3360,7 +3381,7 @@ impl LibraryState {
 
     #[cfg(test)]
     pub fn rescan(&self, save_folder: &Path, ffmpeg: Option<&Path>) -> LibraryResult<RescanReport> {
-        self.rescan_around(save_folder, ffmpeg, &|_| false)
+        self.rescan_around(save_folder, ffmpeg, &|_| false, &|| {})
     }
 
     pub fn rescan_around(
@@ -3368,12 +3389,41 @@ impl LibraryState {
         save_folder: &Path,
         ffmpeg: Option<&Path>,
         in_progress: &dyn Fn(&Path) -> bool,
+        added: &dyn Fn(),
     ) -> LibraryResult<RescanReport> {
         let known = self.lock().known()?;
-        let mut scan = scan_files(&known, save_folder, ffmpeg)?;
+        let mut early = RescanReport::default();
+        let mut waiting = Vec::new();
+        let mut last = Instant::now();
+        let mut scan = scan_files_telling(&known, save_folder, ffmpeg, &mut |shot| {
+            waiting.push(shot.clone());
+            if last.elapsed() < SHOW_FOUND_EVERY {
+                return;
+            }
+            waiting.retain(|shot| !in_progress(&shot.path));
+            let batch = ScanResult {
+                new: std::mem::take(&mut waiting),
+                ..Default::default()
+            };
+            let applied = self.lock().apply(&batch);
+            match applied {
+                Ok(report) => {
+                    early.added += report.added;
+                    early.refreshed += report.refreshed;
+                    if report.changed() {
+                        added();
+                    }
+                }
+                Err(err) => eprintln!("Grab-it: could not add what was found so far: {err}"),
+            }
+            last = Instant::now();
+        })?;
         scan.new.retain(|shot| !in_progress(&shot.path));
         scan.moved.retain(|(_, shot)| !in_progress(&shot.path));
-        self.lock().apply(&scan)
+        let mut report = self.lock().apply(&scan)?;
+        report.added += early.added;
+        report.refreshed += early.refreshed;
+        Ok(report)
     }
 
     pub fn add_capture(&self, png: &Path) -> LibraryResult<Shot> {
@@ -3609,9 +3659,14 @@ pub fn rescan_now(app: &AppHandle, save_folder: &Path) {
         return;
     };
     let ffmpeg = crate::ffmpeg::ready(app).map(|ready| ready.path);
-    let report = state.rescan_around(save_folder, ffmpeg.as_deref(), &|path| {
-        crate::record::is_unsaved(app, path)
-    });
+    let report = state.rescan_around(
+        save_folder,
+        ffmpeg.as_deref(),
+        &|path| crate::record::is_unsaved(app, path),
+        &|| {
+            let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+        },
+    );
     crate::ocr::wake(app);
     crate::ai::wake(app);
     match report {
@@ -5356,6 +5411,47 @@ mod tests {
         .unwrap();
         assert!(!library.get(shot.id).unwrap().thumb_stale);
         image::open(&shot.thumb_path).unwrap();
+    }
+
+    #[test]
+    fn a_moved_capture_keeps_its_marks_when_others_are_shown_first() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let shot = state.add_capture(&shoot(dir.path(), 1, (40, 30))).unwrap();
+        star(&mut state.lock(), &shot.path);
+        let moved = shot.path.with_file_name("a moved capture.png");
+        fs::rename(&shot.path, &moved).unwrap();
+        shoot(dir.path(), 2, (8, 8));
+        let shown = std::cell::Cell::new(0);
+        let report = state
+            .rescan_around(dir.path(), None, &|_| false, &|| {
+                shown.set(shown.get() + 1);
+                let library = state.lock();
+                assert!(library.id_for_path(&moved).unwrap().is_none());
+            })
+            .unwrap();
+        assert_eq!((shown.get(), report.added), (1, 2));
+        let library = state.lock();
+        let id = library.id_for_path(&moved).unwrap().unwrap();
+        assert!(library.get(id).unwrap().keep);
+    }
+
+    #[test]
+    fn captures_found_in_a_folder_show_while_the_rest_are_read() {
+        let dir = TempDir::new().unwrap();
+        for second in 1..=4 {
+            shoot(dir.path(), second, (8, 8));
+        }
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let counts = std::cell::RefCell::new(Vec::new());
+        let report = state
+            .rescan_around(dir.path(), None, &|_| false, &|| {
+                counts.borrow_mut().push(state.lock().count().unwrap());
+            })
+            .unwrap();
+        assert_eq!(*counts.borrow(), [1, 2, 3, 4]);
+        assert_eq!(report.added, 4);
+        assert!(!state.rescan(dir.path(), None).unwrap().changed());
     }
 
     #[test]
