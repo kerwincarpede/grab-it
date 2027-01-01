@@ -1477,10 +1477,10 @@ pub fn push_clip_sound(
 ) {
     match input {
         Some(inputs) => {
+            let start = seconds(clip.start_ms);
             let trim = |stream: usize| {
                 format!(
-                    "[{inputs}:a:{stream}]atrim=start={}:end={},asetpts=PTS-STARTPTS,",
-                    seconds(clip.start_ms),
+                    "[{inputs}:a:{stream}]atrim=start={start}:end={},asetpts=PTS-{start}/TB,",
                     seconds(clip.end_ms),
                 )
             };
@@ -1509,7 +1509,7 @@ pub fn push_clip_sound(
                 format!("volume={},", clip.gain)
             };
             filters.push(format!(
-                "{sound}aresample=48000,{STEREO},{volume}\
+                "{sound}aresample=48000:first_pts=0,{STEREO},{volume}\
                  apad,atrim=duration={}[a{index}]",
                 seconds(clip.duration_ms())
             ));
@@ -2850,13 +2850,13 @@ mod tests {
             strings(clip_sound_args(&sound).unwrap()),
             "-hide_banner -loglevel error -ss 0.250 \
              -i /rec/clip.sound.m4a -filter_complex \
-             [0:a:0]atrim=start=1.000:end=9.250,asetpts=PTS-STARTPTS,\
+             [0:a:0]atrim=start=1.000:end=9.250,asetpts=PTS-1.000/TB,\
              aresample=48000,asetnsamples=n=480:p=1,arnndn=m=/opt/bd.rnnn,\
              aformat=sample_rates=48000:channel_layouts=stereo[m0];\
-             [0:a:1]atrim=start=1.000:end=9.250,asetpts=PTS-STARTPTS,\
+             [0:a:1]atrim=start=1.000:end=9.250,asetpts=PTS-1.000/TB,\
              aformat=sample_rates=48000:channel_layouts=stereo[s0];\
              [m0][s0]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,\
-             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
+             aresample=48000:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
              pan=stereo|FL<FL+FC|FR<FR+FC,\
              apad,atrim=duration=8.250[a0] \
              -map [a0] -c:a pcm_f32le -f f32le pipe:1"
@@ -2919,8 +2919,8 @@ mod tests {
         assert_eq!(
             strings(clip_sound_args(&sound).unwrap()),
             "-hide_banner -loglevel error -i /rec/clip.sound.m4a -filter_complex \
-             [0:a:0]atrim=start=0.500:end=9.500,asetpts=PTS-STARTPTS,\
-             aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
+             [0:a:0]atrim=start=0.500:end=9.500,asetpts=PTS-0.500/TB,\
+             aresample=48000:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=mono|stereo,\
              pan=stereo|FL<FL+FC|FR<FR+FC,\
              apad,atrim=duration=9.000[a0] \
              -map [a0] -c:a pcm_f32le -f f32le pipe:1"
@@ -3388,6 +3388,47 @@ mod tests {
                 let heard = loudness(side, 100, 900);
                 assert!((heard - wanted).abs() < 0.01, "{sides}: {heard}");
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_keeps_a_sound_that_starts_late_in_step_with_the_picture() {
+        let ffmpeg = installed_ffmpeg();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip.mp4");
+        make(
+            &ffmpeg,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=32x32:r=30:d=6",
+                "-itsoffset",
+                "3",
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=0.4*sin(2*PI*440*t)|0.4*sin(2*PI*440*t):d=3",
+                "-c:v",
+                "libx264",
+            ],
+            &file,
+        );
+        for (start_ms, sound_at) in [(0, 3000), (500, 2500), (2500, 500), (4000, 0)] {
+            let sound = ClipSound {
+                start_ms,
+                end_ms: 6000,
+                gain: 1.0,
+                from: SoundFrom::Video(&file),
+            };
+            let [left, _] = sides_of(&ffmpeg, &sound);
+            assert_eq!(left.len() as u64, (6000 - start_ms) * SAMPLES_PER_MS);
+            let first = left.iter().position(|sample| sample.abs() > 0.1).unwrap();
+            assert!(
+                first.abs_diff(sound_at * 48) < 48 * 30,
+                "from {start_ms} ms the sound starts at sample {first}"
+            );
         }
     }
 
