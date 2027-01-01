@@ -493,11 +493,12 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static STARTING: AtomicBool = AtomicBool::new(false);
 static GUIDE_WRITE: Mutex<()> = Mutex::new(());
 static OPEN_GUIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn is_running() -> bool {
-    lock(&SESSION).is_some()
+    STARTING.load(Ordering::SeqCst) || lock(&SESSION).is_some()
 }
 
 pub fn tally() -> StepsTally {
@@ -543,21 +544,52 @@ fn start(app: &AppHandle) {
     std::thread::spawn(move || begin(&app));
 }
 
-fn begin(app: &AppHandle) {
-    let mut session = lock(&SESSION);
-    if session.is_some() {
-        return;
+struct Starting;
+
+impl Starting {
+    fn claim() -> Option<Self> {
+        (!STARTING.swap(true, Ordering::SeqCst)).then_some(Self)
     }
-    let capture = match input::Capture::start(true, false) {
-        Ok(capture) => capture,
-        Err(err) => return actions::report_failure(app, &err),
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn open_session(open: impl FnOnce() -> Result<Session, String>) -> Result<bool, String> {
+    let Some(_starting) = Starting::claim() else {
+        return Ok(false);
     };
+    if lock(&SESSION).is_some() {
+        return Ok(false);
+    }
+    let session = open()?;
+    *lock(&SESSION) = Some(session);
+    Ok(true)
+}
+
+fn begin(app: &AppHandle) {
+    match open_session(|| prepare(app)) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => return actions::report_failure(app, &err),
+    }
+    tray::set_steps(app, true);
+    crate::steps_bar::show(app);
+    if !is_running() {
+        tray::set_steps(app, false);
+        crate::steps_bar::close(app);
+    }
+}
+
+fn prepare(app: &AppHandle) -> Result<Session, String> {
+    let capture = input::Capture::start(true, false)?;
     crate::quick::hide_for_capture(app);
     let folder = save_folder(app);
     let guide = guide_path(&folder, &Local::now());
-    if let Err(err) = write_guide(&guide, &Guide::default()) {
-        return actions::report_failure(app, &err);
-    }
+    write_guide(&guide, &Guide::default())?;
     tray::reset_hover();
     let tally = Arc::new(Tally::default());
     let stop = Arc::new(AtomicBool::new(false));
@@ -582,26 +614,17 @@ fn begin(app: &AppHandle) {
                 );
             })
     };
-    let thread = match thread {
-        Ok(thread) => thread,
-        Err(err) => {
-            let _ = fs::remove_file(&guide);
-            return actions::report_failure(app, &format!("could not start step capture: {err}"));
-        }
-    };
-    *session = Some(Session {
+    let thread = thread.map_err(|err| {
+        let _ = fs::remove_file(&guide);
+        format!("could not start step capture: {err}")
+    })?;
+    Ok(Session {
         tally,
         stop,
         stopped_by_click,
         guide,
         thread: Some(thread),
-    });
-    drop(session);
-    tray::set_steps(app, true);
-    crate::steps_bar::show(app);
-    if !is_running() {
-        crate::steps_bar::close(app);
-    }
+    })
 }
 
 fn stop(app: &AppHandle, trigger: Trigger) -> bool {
@@ -1574,6 +1597,23 @@ mod tests {
         let end = ending(&read_guide(&guide), &tally);
         assert!(!end.opens && !end.discards);
         assert!(matches!(end.says, Some(QuickItem::Error { .. })));
+    }
+
+    #[test]
+    fn a_step_capture_that_is_starting_never_holds_up_the_main_thread() {
+        let (send, answered) = mpsc::channel();
+        let opened = open_session(|| {
+            std::thread::spawn(move || {
+                let running = is_running();
+                let again = open_session(|| Err("a second start".into()));
+                let _ = send.send((running, tally(), again));
+            });
+            let answer = answered.recv_timeout(Duration::from_secs(5));
+            assert_eq!(answer, Ok((true, StepsTally::default(), Ok(false))));
+            Err("only a test".into())
+        });
+        assert_eq!(opened, Err("only a test".into()));
+        assert!(!is_running());
     }
 
     #[test]
