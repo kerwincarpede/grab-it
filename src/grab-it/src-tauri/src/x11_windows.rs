@@ -19,6 +19,8 @@ x11rb::atom_manager! {
         _NET_SUPPORTING_WM_CHECK,
         _NET_WM_DESKTOP,
         _NET_WM_NAME,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DESKTOP,
         UTF8_STRING,
     }
 }
@@ -95,9 +97,17 @@ impl Windows {
         if state.is_some_and(|state| state != MapState::VIEWABLE) {
             return false;
         }
+        if self.is_wallpaper(window) {
+            return false;
+        }
         self.hidden_by_desktop.is_none_or(|current| {
             on_desktop(self.number(window, self.atoms._NET_WM_DESKTOP), current)
         })
+    }
+
+    fn is_wallpaper(&self, window: Window) -> bool {
+        self.numbers(window, self.atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 16)
+            .contains(&self.atoms._NET_WM_WINDOW_TYPE_DESKTOP)
     }
 
     fn inside(&self, window: Window) -> Option<Rect> {
@@ -373,5 +383,30 @@ mod tests {
         let image = windows.image(window).unwrap();
         assert_eq!(image.dimensions(), (160, 80));
         assert!(image.pixels().all(|pixel| pixel.0 == [0, 0, 255, 255]));
+    }
+
+    #[test]
+    #[ignore = "requires a live X11 display (run under Xvfb)"]
+    fn live_x11_windows_leave_out_the_one_that_draws_the_wallpaper() {
+        let windows = Windows::open().expect("connect to X11");
+        let conn = &windows.conn;
+        let desktop = painted(conn, windows.root, (0, 0), (1280, 800), 0x0000_8080);
+        let window = painted(conn, windows.root, (40, 50), (200, 120), 0x0000_ff00);
+        conn.map_window(desktop).unwrap();
+        conn.map_window(window).unwrap();
+        conn.sync().unwrap();
+        assert!(windows.shown(desktop));
+
+        conn.change_property32(
+            PropMode::REPLACE,
+            desktop,
+            windows.atoms._NET_WM_WINDOW_TYPE,
+            AtomEnum::ATOM,
+            &[windows.atoms._NET_WM_WINDOW_TYPE_DESKTOP],
+        )
+        .unwrap();
+        conn.sync().unwrap();
+        assert!(!windows.shown(desktop));
+        assert!(windows.shown(window));
     }
 }
