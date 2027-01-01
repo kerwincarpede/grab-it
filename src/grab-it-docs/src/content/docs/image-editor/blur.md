@@ -21,13 +21,15 @@ The top bar has three styles:
 | **Smooth** | A soft blur |
 | **Solid** | A plain dark cover, with nothing of the text left |
 
-Switch with a blur selected to change it, or before you draw to change the next ones. For a password or a key, use **Solid**: there is nothing under it to guess from.
+Switch with a blur selected to change it, or before you draw to change the next ones.
+
+**Pixelate** and **Smooth** don't scramble the text, they replace it: the pattern is made up, and only the main colour comes from your screenshot. So the text can't be worked out from the blocks, at any strength. It also means that a blurred photo becomes one pattern in its main colour. **Solid** keeps not even the colour.
 
 ## Strength
 
-**Strength**, beside the style, sets how heavily **Pixelate** and **Smooth** hide things, from 8 to 192. `[` and `]`, or `Alt/⌥ + scroll`, change it too.
+**Strength**, beside the style, sets the size of the blocks or the softness, from 8 to 192. It changes only the look: everything is hidden at any strength. `[` and `]`, or `Alt/⌥ + scroll`, change it too.
 
-Large text needs a stronger blur, so a new blur is made strong enough for the text under it, whatever you picked. So is one you stretch over larger text or switch to another style. You can then make it weaker or stronger yourself. **Solid** covers everything, so it has no strength. Blur has no colour.
+A new blur over large text gets a higher strength than you picked, to suit the size of the text. So does one you stretch over larger text or switch to another style. You can then make it weaker or stronger yourself. **Solid** covers everything, so it has no strength. Blur has no colour.
 
 ## Blur private details
 

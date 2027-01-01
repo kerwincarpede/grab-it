@@ -127,8 +127,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - **The preview and the export draw the backdrop separately.** The preview uses Konva nodes and the export uses `composeBackdrop`. They agree because both use `backdropLayout`, `backdropPaint` and `blurredBackdrop`. Change those shared functions rather than one side.
 - `BlurNode` applies its filter by caching the node in an effect, because Konva filters work only on a cached node. Before that effect runs the node shows unblurred pixels, so an off-screen render must wait for a frame and redraw before it flattens, as `renderCapture` does.
 - Blur and Magnify read the joined image, not what is drawn on the stage. A blur draws nothing past the capture's edges, so it cannot hide part of an added image there, and a lens shows its spot unblurred even when a blur covers that spot.
-- A blur must be as solid as the capture under it, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` puts back each pixel's own alpha after the filter, which would otherwise spread the clear pixels of a jagged join or a rounded window corner.
-- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release. The same stand-in shows while a set of shapes is dragged or nudged, since filtering dozens of blurs on every move takes most of the frame. It is stretched from averaged copies of the capture (`averaged`), kept for each capture: picking single pixels out of the full picture made the blocks flicker as they moved. `render` ends a run of nudges first, so a Copy never holds the stand-in. The stand-in is swapped in a layout effect, before the browser paints, so no frame shows the text under it.
+- A blur must be solid, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` makes every pixel in it opaque, clear ones too. Keeping each pixel's own alpha would keep the shape of letters written on a clear background. So a blur over a jagged join or a rounded window corner fills it, as Solid does. Only an area with nothing in it at all stays clear.
+- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release. The same stand-in shows while a set of shapes is dragged or nudged, since filtering dozens of blurs on every move takes most of the frame. It is stretched from averaged copies of the capture (`averaged`), kept for each capture: picking single pixels out of the full picture made the blocks flicker as they moved. `render` ends a run of nudges first, so a Copy never holds the stand-in. The stand-in is swapped in a layout effect, before the browser paints, so no frame shows the text under it. Unlike the finished blur it is made from the real pixels, so it must never reach a picture that leaves the editor.
 - `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only. A blur is drawn above the shade, so `BlurNode` shades its own part again (`dim`).
 
 ### Backdrop
@@ -222,15 +222,24 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - Text and faces are looked for separately. When one of them fails, what the other found is still blurred, and `privateReport` names what was not checked. That message stays longer than others (`WARNING_MS`), with the reason in its tooltip.
 - Everything runs on the computer. Keep it that way.
 
+### What a blur keeps
+
+**Pixelate and Smooth are not made from the pixels they cover.** Real averages can be undone: whoever knows the font and size draws each possible digit, blurs it the same way and compares. That read 16-digit numbers back from both styles at the strengths the app picks. `blurFilters.ts` takes one colour from the whole box, the middle value of each channel rounded to `TONE_STEP`, and shades it with a fixed pattern of blocks or soft clouds.
+
+- The pattern comes only from the blur's place and strength, so the window, Copy, every export, thumbnails and guides agree, and two blurs of one size do not look alike. Nothing of the content may go into it, not even as a seed: a list of guesses could be checked against that.
+- On a plain background the middle value is the background, whatever the text says. Over a gradient, or under letters so heavy that they fill about half the box, it can move by a step, which tells a few pictures apart but no characters.
+- The layout of a photo under a blur is lost too, because nothing tells a photo from a photo of text.
+- It happens when the blur is drawn, so blurs in existing sidecars are safe as well. They keep their place, style, tone and block size; only the pattern is new.
+
 ### Strength
 
-A fixed strength does not hide large text: 12 px blocks leave the 60 px letters of a 5K capture readable. `coverStrength` therefore gives a blur at least a share of the text's height (`COVER_SHARE`), and never less than the strength picked. Smooth needs about three times the share of Pixelate, because letters stay readable long after they look soft. The shares were found by reading exports of a 5120 × 2880 capture at 100%; check them the same way when you change them.
+Strength sets the size of the blocks or clouds, and hides nothing by itself. `coverStrength` gives a blur at least a share of the text's height (`COVER_SHARE`), and never less than the strength picked. This keeps the look in proportion to the text, and hides large text in an older build, which still averages the real pixels.
 
 - The height of a detail or a clicked word comes from its OCR box with the margin added, since the box alone is tighter than the letters. For a blur drawn by hand, `imageTextHeight` looks for the tallest line of text under it.
 - `coverChanged` does the same for a blur dragged or stretched over larger text, or switched to another style. One that stays on the same text keeps the strength the user gave it.
 - Faces have no text height, so theirs goes by the shorter side of the face (`FACE_SHARE`).
 - Solid keeps a `pixelSize` that hides the text, because an older build draws it pixelated.
-- The strength is saved per shape, so blurs made before this keep the look they had.
+- The strength is saved per shape, so a blur keeps its block size.
 
 ### Faces
 

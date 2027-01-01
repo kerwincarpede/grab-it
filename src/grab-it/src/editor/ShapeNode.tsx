@@ -104,7 +104,6 @@ function BlurCover({ shape, image, box, at }: { shape: BlurShape; image: Capture
       crop={box}
       filters={[smooth ? smoothFilter : pixelateFilter]}
       pixelSize={shape.pixelSize}
-      blurRadius={shape.pixelSize}
     />
   );
 }
