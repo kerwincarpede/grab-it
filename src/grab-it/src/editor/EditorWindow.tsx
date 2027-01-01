@@ -6,7 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { chooseExportFile } from "../app/exportDialog";
 import "./editor.css";
-import { getEditorPreferences, MAX_BACKDROP_PRESETS, MAX_FAVORITE_COLORS, setBackdropPresets, setFavoriteColors } from "../settings/api";
+import { getEditorPreferences, getSettings, MAX_BACKDROP_PRESETS, MAX_FAVORITE_COLORS, onSettingsChanged, setBackdropPresets, setFavoriteColors } from "../settings/api";
 import { isMacPlatform } from "../settings/accelerator";
 import { shortcutLabel } from "../hub/keys";
 import Loupe from "../overlay/Loupe";
@@ -31,7 +31,7 @@ import { applySuggestions, pendingSuggestions, requestAnnotations, suggestedMess
 import { SparkleIcon } from "../library/icons";
 import { openMain } from "../app/api";
 import { defaultTailOffset } from "./callout";
-import { aiStatus, copyShotText, hasShotText, onAiStatus, textCopied, watchShotText, type OcrLine, type ShotText } from "../library/api";
+import { copyShotText, hasShotText, textCopied, watchShotText, type OcrLine, type ShotText } from "../library/api";
 import { capturePixel, pixelColor } from "./eyedropper";
 import { blursFor, findDetails, findWord, privateReport, wordAt } from "./redact";
 import { imageEdges, NO_EDGES, orientEdges, type Edges } from "./edges";
@@ -983,13 +983,15 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
 
   useEffect(() => {
     let live = true;
-    const show = (state: string) => {
-      if (live) setAiOff(state === "off");
+    const load = () => {
+      getSettings()
+        .then((settings) => {
+          if (live) setAiOff(!settings.ai?.enabled);
+        })
+        .catch(ignore);
     };
-    aiStatus()
-      .then((status) => show(status.state))
-      .catch(ignore);
-    const listening = onAiStatus((status) => show(status.state)).catch(() => null);
+    load();
+    const listening = onSettingsChanged(load).catch(() => null);
     return () => {
       live = false;
       listening.then((stop) => stop?.()).catch(ignore);

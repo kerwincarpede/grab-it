@@ -263,6 +263,8 @@ Faces come from `faces.rs`, which runs the [UltraFace](https://github.com/Linzae
 
 The request and the provider are covered in [AI](ai.md). In the editor:
 
+- **Annotate with AI** is offered while `ai.enabled` is on. Whether captures are described is another setting, so `aiStatus` must not decide it. `set_preferences` emits `SETTINGS_CHANGED_EVENT` when AI is turned on or off, for editors that are already open.
+- `⌘`/`Ctrl` with `Enter` in the request field stops there, because the window takes those keys to copy and close wherever the focus is.
 - Suggestions stay in original pixels and outside the document. They pass through the current cuts and tool styles on every draw and again on **Apply**, so a cut made or undone during the preview moves them too.
 - **Apply** adds them all in one undo step, and they are ordinary shapes from then on.
 - **Cancel** only increases `aiRequest`, so a late answer is ignored. The call itself runs on.

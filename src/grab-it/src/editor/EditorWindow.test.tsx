@@ -363,10 +363,11 @@ interface PreferencesMock {
   asset?: Promise<ArrayBuffer>;
   faces?: { x: number; y: number; width: number; height: number }[] | Error;
   pointer?: CapturedPointer;
-  ai?: "off" | "idle";
+  ai?: { enabled: boolean };
   annotate?: (AnnotateOutcome | Error | Promise<AnnotateOutcome>)[];
   steps?: StepsMock;
   exportTo?: string | null;
+  listening?: Record<string, number>;
   fails?: string[];
 }
 
@@ -495,7 +496,6 @@ function mockEditor(
         if (answer instanceof Error) throw answer;
         return answer;
       },
-      ai_status: () => ({ state: preferences.ai ?? "idle", done: 0, total: 0, error: null, provider: "claudeCode", current: null }),
       hub_open: (payload) => {
         record("hub_open", payload);
         return null;
@@ -513,7 +513,7 @@ function mockEditor(
       otherwise: (cmd, payload) => {
         switch (cmd) {
           case "get_settings":
-            return { saveFolder: "/pictures", lastExportFolder: "/exports" };
+            return { saveFolder: "/pictures", lastExportFolder: "/exports", ai: preferences.ai ?? { enabled: true } };
           case "choose_export_file":
             record(cmd, payload);
             return preferences.exportTo === undefined ? "/desktop/edited.png" : preferences.exportTo;
@@ -523,7 +523,11 @@ function mockEditor(
             return null;
           case "plugin:dialog|open":
             return preferences.picked ?? null;
-          case "plugin:event|listen":
+          case "plugin:event|listen": {
+            const { event, handler } = payload as { event: string; handler: number };
+            (preferences.listening ??= {})[event] = handler;
+            return 1;
+          }
           case "plugin:event|unlisten":
             return 1;
           case "plugin:window|close":
@@ -1406,9 +1410,15 @@ describe("EditorWindow", () => {
   });
 
   it("offers Annotate with AI only while AI is on", async () => {
-    mockEditor(sidecar, [], { ai: "off" });
+    const mock: PreferencesMock = { ai: { enabled: false } };
+    mockEditor(sidecar, [], mock);
     await ready();
-    expect(screen.queryByRole("button", { name: "Annotate with AI" })).not.toBeInTheDocument();
+    const button = () => screen.queryByRole("button", { name: "Annotate with AI" });
+    expect(button()).not.toBeInTheDocument();
+    mock.ai = { enabled: true };
+    const changed = mock.listening?.["settings-changed"] ?? 0;
+    act(() => (window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, event: unknown) => void } }).__TAURI_INTERNALS__.runCallback(changed, { event: "settings-changed", id: 1, payload: null }));
+    await waitFor(() => expect(button()).toBeInTheDocument());
   });
 
   describe("stepping captures", () => {
