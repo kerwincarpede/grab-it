@@ -9,6 +9,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | Path | What it owns |
 | --- | --- |
 | `src/library.rs` | `library.db`: migrations, rows, rescans, thumbnails, rename, duplicate, delete, export and the `library_*` commands |
+| `src/picture.rs` | Opening a picture, for every part of the app |
 | `src/search.rs` | Full-text search, filters, snippets and the sidebar's counts |
 | `src/storage.rs` | Sizes by kind, disk space and cleanup |
 | `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
@@ -43,6 +44,12 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Commands that take the lock or touch files are `#[tauri::command(async)]`, which runs them off the main thread. The three commands in `search.rs` are the exception and run on the main thread.
 - Commands that create a window (`library_open`, `library_pin`) are `async fn`, because creating one on the main thread inside a command deadlocks on Windows.
 - `library_thumbnail`, `library_image`, `library_asset_image` and `library_save_thumbnail` carry raw bytes. They are in `BYTE_COMMANDS` in `lib.rs`, outside the generated bindings, so `api.ts` calls them with `invoke`.
+
+### Opening a picture
+
+- Captures, pictures from other apps and PNGs the page drew are opened through `picture.rs`, never with `image::open` or `image::load_from_memory`. The crate stops at 512 MiB of pixels, which a scrolling capture passes at 5120 × 26,214 px.
+- `MAX_MEMORY` is 2 GiB, room for the longest scrolling capture (`stitch::MAX_LENGTH`) at 17,895 px wide. It stays a limit because a small broken file can claim any size, and the memory is set aside before the file is read.
+- JPG has no transparency, so export puts white behind clear parts (`on_white`), as the image editor does. The crate's own `to_rgb8` drops the transparency and shows the colour stored under it, usually black.
 
 ### Rescans
 

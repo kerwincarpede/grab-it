@@ -165,7 +165,7 @@ impl Clients {
 }
 
 pub fn png_bytes(png: &Path) -> Result<Vec<u8>, AiError> {
-    let image = image::open(png).map_err(|err| {
+    let image = crate::picture::open(png).map_err(|err| {
         if is_away(&err, png) {
             AiError::Away(err.to_string())
         } else {

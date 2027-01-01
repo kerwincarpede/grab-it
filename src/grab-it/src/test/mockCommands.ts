@@ -12,6 +12,8 @@ type TypedCommands = {
 
 type ByteCommands = {
   quick_thumbnail: () => ArrayBuffer;
+  quick_image: (args: { generation: number }) => ArrayBuffer;
+  quick_asset_image: (args: { generation: number; name: string }) => ArrayBuffer;
   pin_image: () => ArrayBuffer;
   overlay_image: () => ArrayBuffer;
   editor_image: () => ArrayBuffer;

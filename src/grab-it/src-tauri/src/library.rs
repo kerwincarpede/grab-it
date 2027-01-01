@@ -1467,7 +1467,7 @@ pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
         ensure_thumbnail(&path, &thumb_path)?;
     }
     let meta = read_meta(&path);
-    let dimensions = match (image::image_dimensions(&path), &meta) {
+    let dimensions = match (crate::picture::dimensions(&path), &meta) {
         (Ok(size), _) => size,
         (Err(_), Some(meta)) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
         (Err(err), _) => return Err(err.into()),
@@ -1500,7 +1500,7 @@ pub fn prepare_recording(
         .unwrap_or_default();
     let size = probe.size.or_else(|| {
         (kind == ShotKind::Gif)
-            .then(|| image::image_dimensions(&path).ok())
+            .then(|| crate::picture::dimensions(&path).ok())
             .flatten()
     });
     let (width, height) = size.unwrap_or((0, 0));
@@ -1957,7 +1957,7 @@ fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
     if !resized && shot.modified_at.is_none_or(|known| known == modified) {
         return Ok(None);
     }
-    let image = image::open(&shot.path)?;
+    let image = crate::picture::open(&shot.path)?;
     if is_edited(&shot.path) {
         remove_if_present(&shot.thumb_path)?;
     } else {
@@ -2442,7 +2442,7 @@ pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     if thumb.is_file() {
         return Ok(());
     }
-    make_thumbnail(png, &image::open(png)?, thumb)
+    make_thumbnail(png, &crate::picture::open(png)?, thumb)
 }
 
 fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
@@ -2470,7 +2470,7 @@ pub fn save_thumbnail(
     if newer(&sidecar) {
         return Err(LibraryError::OutOfDate);
     }
-    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)?;
+    let image = crate::picture::from_png(png)?;
     write_thumbnail(&image, thumb)?;
     let stamp = UNIX_EPOCH + std::time::Duration::from_millis(drawn_from.max(0) as u64);
     fs::File::options()
@@ -3072,7 +3072,7 @@ pub fn export_shot(shot: &Shot, target: &Path) -> Result<PathBuf, String> {
         None => fs::copy(&shot.path, &tmp)
             .map(|_| ())
             .map_err(|err| format!("could not export it: {err}")),
-        Some(format) => image::open(&shot.path)
+        Some(format) => crate::picture::open(&shot.path)
             .map_err(|err| format!("could not open {}: {err}", shot.path.display()))
             .and_then(|image| write_image(&image, format, &tmp)),
     }
@@ -3097,7 +3097,7 @@ fn write_image(
         fs::File::create(path).map_err(|err| format!("could not export it: {err}"))?,
     );
     match format {
-        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgb8(image.to_rgb8())
+        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgb8(crate::picture::on_white(image))
             .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
                 &mut writer,
                 JPEG_QUALITY,
@@ -3922,12 +3922,20 @@ pub fn library_annotations(
     app: AppHandle,
     window: WebviewWindow,
 ) -> Result<ShotAnnotations, String> {
+    annotations_to_draw(&existing_image(&app, id)?, &app, &window)
+}
+
+pub(crate) fn annotations_to_draw(
+    png: &Path,
+    app: &AppHandle,
+    window: &WebviewWindow,
+) -> Result<ShotAnnotations, String> {
     let show_pointer = lock(&app.state::<SettingsState>())
         .get()
         .editor
         .show_pointer
         .unwrap_or(false);
-    let mut saved = shot_annotations(&existing_image(&app, id)?, show_pointer)?;
+    let mut saved = shot_annotations(png, show_pointer)?;
     if saved.scale_factor.is_none() {
         saved.scale_factor = capture::valid_scale(window.scale_factor().ok());
     }
@@ -4036,7 +4044,7 @@ pub fn library_copy_text(id: i64, app: AppHandle) -> Result<String, String> {
         ShotText::Read { text } => text,
         ShotText::Waiting | ShotText::Failed => {
             let path = existing_image(&app, id)?;
-            let image = image::open(&path)
+            let image = crate::picture::open(&path)
                 .map_err(|err| format!("could not open {}: {err}", path.display()))?
                 .into_rgba8();
             let lines = crate::ocr::read_now(&app, &image)
@@ -7004,6 +7012,40 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.png", "b.jpg", "c.JPEG", "d.webp"]);
+    }
+
+    #[test]
+    fn exporting_to_jpg_puts_white_behind_the_clear_parts() {
+        let dir = TempDir::new().unwrap();
+        let mut picture = RgbaImage::new(64, 32);
+        for (x, _, pixel) in picture.enumerate_pixels_mut() {
+            *pixel = match x / 16 {
+                0 => Rgba([0, 0, 0, 0]),
+                1 => Rgba([0, 0, 0, 255]),
+                2 => Rgba([0, 0, 0, 128]),
+                _ => Rgba([10, 120, 230, 255]),
+            };
+        }
+        let png = dir.path().join("clear.png");
+        picture.save(&png).unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&png).unwrap();
+
+        let jpg = export_shot(&shot, &dir.path().join("clear.jpg")).unwrap();
+        let jpg = image::open(jpg).unwrap().to_rgb8();
+        for (x, expected) in [
+            (8, [255, 255, 255]),
+            (24, [0, 0, 0]),
+            (40, [127, 127, 127]),
+            (56, [10, 120, 230]),
+        ] {
+            let found = jpg.get_pixel(x, 16).0;
+            let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 4);
+            assert!(near, "{found:?} at {x}, not {expected:?}");
+        }
+
+        let webp = export_shot(&shot, &dir.path().join("clear.webp")).unwrap();
+        assert_eq!(image::open(webp).unwrap().to_rgba8(), picture);
     }
 
     #[test]

@@ -273,6 +273,8 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 - **Delete waits for the card.** The file stays where it is while the card says *Deleted* and offers **Undo**. It moves to the Trash when that card closes, is replaced, or Grab-it quits (`settle_deletion`). Undo therefore works on every platform, though not every Trash can give a file back, and a crash keeps the file.
 - The window is as tall as its item (`QuickItem::height`), and its place is worked out again when the item changes. On Linux its height is set with a size request, not by making it resizable: Tauri gives a resizable window without a frame an invisible edge for resizing, which works from an old position after the window moves and takes clicks meant for the buttons. It is placed again once shown, because a window manager may first move it to fit its last height.
 - **Copy** draws the pointer in when `showPointer` is on, as the first copy did.
+- **Copy and Pin never give out the original of an edited capture.** The page asks `quick_edits` at each click, draws saved edits with `renderCapture` and sends the result to `editor_copy` or `editor_pin`. These commands go by the card's generation rather than a Library id, because `grab-it --open quick` can show a file the Library does not have. `quick_action` checks the sidecar again and refuses, so an edit saved in between, or edits this build cannot read, give an error and not the original. Dragging hands over the file, and its tooltip says it is the original.
+- While the edits are drawn the card stays and takes no other action, because a hidden window is not given the frame that drawing waits for. A newer card drops the result, so it never replaces a newer copy.
 - Every item has a `generation`. Actions, dismissals and replacements for an older one are dropped, so that a late click or a finished AI request cannot act on a newer card. `replace` keeps the lock while it tells the page, so updates arrive in order. The page reads `quick_info` again after it subscribes.
 - Wayland has no way for a window to choose its place or stay on top, and GTK drops both requests without an error. `windows::desktop_places_windows` finds this from the display GTK opened, not from `WAYLAND_DISPLAY`, because with `GDK_BACKEND=x11` Grab-it runs through XWayland, where both work. Settings and the first pin then say so. Layer-shell would allow it, but GNOME does not support it.
 - The time on screen comes from Appearance; 0 means until closed. Errors stay at least 10 s and recordings at least 12 s. Unfinished work does not time out.
@@ -294,8 +296,11 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 
 All writes go through `file_clipboard.rs`, so that each plays the sound once.
 
-- `copy_image` and `copy_files` wait for the main thread on macOS, and `copy_files` on Linux too, so call them from another thread.
+- `copy_image` and `copy_files` wait for the main thread on macOS and Linux, so call them from another thread.
 - macOS gets PNG and TIFF, because some apps read only one. Files go as file URLs on macOS, `CF_HDROP` on Windows, and `text/uri-list` with GNOME's own format on Linux.
+- On X11 a picture goes through GTK's clipboard, like files. `arboard`, which the clipboard plugin uses, sends it as one X11 request, and the server takes at most 16 MB in one: the program pasting then waited for an answer that never came. GTK sends it in pieces.
+- GTK's pictures are marked as storable, and `hand_over_picture` gives them to the clipboard manager when Grab-it quits, as `arboard` does with what it holds. Without one they go with the app.
+- On Wayland pictures stay with `arboard`. It can write to the clipboard without a focused window where the desktop has the data-control protocol, and GTK cannot.
 - Windows opens the clipboard up to 10 times, because another app may be holding it.
 
 ### Copy sound

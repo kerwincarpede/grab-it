@@ -120,7 +120,7 @@ impl Ocr {
     }
 
     pub fn read_capture(&self, png: &Path) -> OcrResult<(Vec<OcrLine>, RgbaImage)> {
-        let image = image::open(png)?.into_rgba8();
+        let image = crate::picture::open(png)?.into_rgba8();
         let lines = self.read_picture(&image)?;
         Ok((lines, image))
     }

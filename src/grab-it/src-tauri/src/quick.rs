@@ -16,7 +16,7 @@ use crate::rt::{AppHandle, WebviewWindow};
 use crate::windows::E2eBrowserArgs;
 use crate::{
     codes::{self, Code},
-    library::LibraryState,
+    library::{self, LibraryState, ShotAnnotations},
     pin,
     settings::RecordingFormat,
     windows,
@@ -34,6 +34,7 @@ const MARGIN: f64 = 20.0;
 #[cfg(any(target_os = "macos", all(target_os = "linux", not(test))))]
 const CORNER_RADIUS: f64 = 12.0;
 const THUMB_MAX: u32 = 672;
+const NO_CAPTURE: &str = "there is no capture on the card";
 const HIDE_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
@@ -227,6 +228,19 @@ pub struct QuickState {
     see_through: AtomicBool,
 }
 
+#[cfg(test)]
+impl QuickState {
+    pub(crate) fn hold(&self, item: QuickItem) -> u64 {
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed) + 1;
+        *lock(&self.current) = Some(Shown {
+            generation,
+            item,
+            seconds: 8,
+        });
+        generation
+    }
+}
+
 struct Deletion {
     generation: u64,
     path: PathBuf,
@@ -327,7 +341,7 @@ fn last_item(remembered: Option<QuickItem>, library: Option<&LibraryState>) -> O
             None
         })?,
     };
-    let size = image::image_dimensions(&path).unwrap_or_default();
+    let size = crate::picture::dimensions(&path).unwrap_or_default();
     Some(QuickItem::capture(&path, size, false))
 }
 
@@ -570,9 +584,8 @@ pub fn quick_thumbnail(
             path,
             format: RecordingFormat::Gif,
             ..
-        } => {
-            image::open(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?
-        }
+        } => crate::picture::open(&path)
+            .map_err(|err| format!("could not open {}: {err}", path.display()))?,
         QuickItem::Recorded {
             path, duration_ms, ..
         } => {
@@ -584,7 +597,7 @@ pub fn quick_thumbnail(
                 THUMB_MAX,
             )?
         }
-        _ => return Err("there is no capture on the card".to_owned()),
+        _ => return Err(NO_CAPTURE.to_owned()),
     };
     thumbnail_png(image).map(tauri::ipc::Response::new)
 }
@@ -636,7 +649,8 @@ pub async fn quick_drag(generation: u64, app: AppHandle) -> Result<(), String> {
     }
     let image = match image {
         DragImage::Thumbnail => drag::Image::Raw(thumbnail_png(
-            image::open(&path).map_err(|err| format!("could not open the capture: {err}"))?,
+            crate::picture::open(&path)
+                .map_err(|err| format!("could not open the capture: {err}"))?,
         )?),
         DragImage::AppIcon => drag::Image::Raw(include_bytes!("../icons/128x128.png").to_vec()),
     };
@@ -746,6 +760,59 @@ fn start_gtk_file_drag(
     }
 }
 
+fn capture_on_card(state: &QuickState, generation: u64) -> Option<PathBuf> {
+    match lock(&state.current).as_ref() {
+        Some(Shown {
+            generation: current,
+            item: QuickItem::Capture { path, .. },
+            ..
+        }) if *current == generation => Some(path.clone()),
+        _ => None,
+    }
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn quick_edits(
+    generation: u64,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<ShotAnnotations>, String> {
+    let Some(path) = capture_on_card(&app.state::<QuickState>(), generation) else {
+        return Ok(None);
+    };
+    let saved = library::annotations_to_draw(&path, &app, &window)?;
+    Ok(saved.annotations.is_some().then_some(saved))
+}
+
+#[tauri::command(async)]
+pub fn quick_image(
+    generation: u64,
+    state: State<'_, QuickState>,
+) -> Result<tauri::ipc::Response, String> {
+    let path = capture_on_card(&state, generation).ok_or(NO_CAPTURE)?;
+    std::fs::read(&path)
+        .map(tauri::ipc::Response::new)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))
+}
+
+#[tauri::command(async)]
+pub fn quick_asset_image(
+    generation: u64,
+    name: String,
+    state: State<'_, QuickState>,
+) -> Result<tauri::ipc::Response, String> {
+    let path = capture_on_card(&state, generation).ok_or(NO_CAPTURE)?;
+    crate::editor::read_asset(&path, &name).map(tauri::ipc::Response::new)
+}
+
+fn check_unedited(path: &Path) -> Result<(), String> {
+    match crate::editor::read_annotations(path)? {
+        Some(_) => Err("This capture has just been edited. Try again.".to_owned()),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum QuickAction {
@@ -806,7 +873,10 @@ pub async fn quick_action(
             windows::show_recording_editor(&app, path).map_err(|err| err.to_string())?;
             dismiss(&app, generation);
         }
-        (QuickAction::Copy, QuickItem::Capture { path, .. }) => copy_capture(&app, path)?,
+        (QuickAction::Copy, QuickItem::Capture { path, .. }) => {
+            check_unedited(path)?;
+            copy_capture(&app, path)?;
+        }
         (QuickAction::Copy, QuickItem::Recorded { path, .. }) => {
             crate::file_clipboard::copy_files(&app, std::slice::from_ref(path))?;
         }
@@ -836,10 +906,11 @@ pub async fn quick_action(
             dismiss(&app, generation);
         }
         (QuickAction::Pin, QuickItem::Capture { path, .. }) => {
+            check_unedited(path)?;
             pin::open(&app, path, false)?;
             dismiss(&app, generation);
         }
-        _ => return Err("there is no capture on the card".to_owned()),
+        _ => return Err(NO_CAPTURE.to_owned()),
     }
     Ok(())
 }
@@ -857,7 +928,7 @@ fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
 }
 
 fn open_image(path: &Path) -> Result<RgbaImage, String> {
-    Ok(image::open(path)
+    Ok(crate::picture::open(path)
         .map_err(|err| format!("could not open {}: {err}", path.display()))?
         .into_rgba8())
 }

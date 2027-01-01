@@ -2906,6 +2906,65 @@ fn library_annotations_refuses_what_it_cannot_read() {
 }
 
 #[test]
+fn the_card_never_gives_the_original_of_an_edited_capture() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let path = seeded.invoice_path();
+    let item = crate::quick::QuickItem::capture(&path, (8, 6), false);
+    let generation = h.app.state::<crate::quick::QuickState>().hold(item);
+    let edits = || h.invoke("quick_edits", json!({ "generation": generation }));
+    let act = |action: &str| {
+        h.err(
+            "quick_action",
+            json!({ "action": action, "generation": generation }),
+        )
+    };
+    assert_eq!(edits(), Ok(Value::Null));
+
+    let annotations = json!({ "version": 1, "shapes": [{ "type": "blur" }] });
+    let sidecar = capture::annotations_path(&path);
+    fs::write(&sidecar, annotations.to_string()).unwrap();
+    let saved = edits().unwrap();
+    assert_eq!(saved["annotations"], annotations);
+    assert_eq!(saved["scaleFactor"], 2.0);
+    for action in ["copy", "pin"] {
+        assert_eq!(
+            act(action),
+            "This capture has just been edited. Try again.",
+            "{action}"
+        );
+    }
+    assert_eq!(
+        h.bytes("quick_image", json!({ "generation": generation })),
+        fs::read(&path).unwrap()
+    );
+    let assets = capture::assets_dir(&path);
+    fs::create_dir_all(&assets).unwrap();
+    fs::copy(seeded.plain_path(), assets.join("logo.png")).unwrap();
+    assert_eq!(
+        h.bytes(
+            "quick_asset_image",
+            json!({ "generation": generation, "name": "logo.png" })
+        ),
+        fs::read(seeded.plain_path()).unwrap()
+    );
+
+    fs::write(&sidecar, json!({ "version": 9, "shapes": [] }).to_string()).unwrap();
+    let unknown = "unsupported annotations version 9";
+    assert_eq!(edits(), Err(json!(unknown)));
+    for action in ["copy", "pin"] {
+        assert_eq!(act(action), unknown, "{action}");
+    }
+
+    let newer = json!({ "generation": generation + 1 });
+    assert_eq!(h.ok("quick_edits", newer.clone()), Value::Null);
+    assert_eq!(
+        h.err("quick_image", newer),
+        "there is no capture on the card"
+    );
+}
+
+#[test]
 fn editor_image_sends_the_original_bytes() {
     let h = Harness::new();
     let seeded = h.seed();

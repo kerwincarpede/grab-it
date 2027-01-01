@@ -47,6 +47,7 @@ mod overlay;
 #[cfg(target_os = "macos")]
 mod panel;
 mod permissions;
+mod picture;
 mod pin;
 mod pixel_format;
 mod pixel_rows;
@@ -354,7 +355,11 @@ pub fn run() {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
-        RunEvent::Exit => quick::settle_deletion(app),
+        RunEvent::Exit => {
+            quick::settle_deletion(app);
+            #[cfg(target_os = "linux")]
+            file_clipboard::hand_over_picture();
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
             if let Err(err) = windows::reopen(app) {
@@ -408,6 +413,8 @@ macro_rules! byte_commands {
 
 byte_commands![
     quick::quick_thumbnail,
+    quick::quick_image,
+    quick::quick_asset_image,
     pin::pin_image,
     pin::editor_pin,
     overlay::overlay_image,
@@ -475,6 +482,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             save_dialog::choose_export_file,
             quick::quick_info,
             quick::quick_hovered,
+            quick::quick_edits,
             quick::quick_action,
             quick::quick_drag,
             windows::window_position_ignored,
