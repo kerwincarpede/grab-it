@@ -715,6 +715,29 @@ struct Bar {
     track: Vec<Rgba<u8>>,
 }
 
+fn thumb_starts_outside(
+    last: &RgbaImage,
+    next: &RgbaImage,
+    x: u32,
+    inside: std::ops::Range<u32>,
+    (back, front): (u32, u32),
+) -> bool {
+    let h = next.height();
+    let shade = |y: u32| next.get_pixel(x, y).0.cmp(&last.get_pixel(x, y).0);
+    if shade(back) != shade(front) {
+        return false;
+    }
+    let other_end =
+        |rows: std::ops::Range<u32>| rows.filter(|&y| shade(y) == shade(back).reverse()).count();
+    let (above, below) = (other_end(0..inside.start), other_end(inside.end..h));
+    let (behind, ahead, left, right) = if back <= front {
+        (above, below, back, h - front)
+    } else {
+        (below, above, h - back, front)
+    };
+    behind > ahead || (behind == ahead && right > left)
+}
+
 fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
     let (w, h) = next.dimensions();
     let (from, to) = (m.head.max(BAR_ENDS), h.saturating_sub(m.tail.max(BAR_ENDS)));
@@ -742,15 +765,29 @@ fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
     if held < BAR_NARROWEST {
         return None;
     }
-    let track = (w - width..w)
-        .map(|x| {
-            let mut moved = (from..to).filter(|&y| last.get_pixel(x, y) != next.get_pixel(x, y));
-            let left = if m.offset > 0 {
-                moved.next()
-            } else {
-                moved.next_back()
-            };
-            *next.get_pixel(x, left.unwrap_or(h / 2))
+    let columns = w - width..w;
+    let changed =
+        |x: u32| (from..to).filter(move |&y| last.get_pixel(x, y) != next.get_pixel(x, y));
+    let ends = |x: u32| {
+        let (top, bottom) = (changed(x).next()?, changed(x).next_back()?);
+        Some(if m.offset > 0 {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        })
+    };
+    let starts_outside = columns
+        .clone()
+        .filter(|&x| {
+            ends(x).is_some_and(|ends| thumb_starts_outside(last, next, x, from..to, ends))
+        })
+        .count();
+    let starts_outside = starts_outside * 2 > width as usize;
+    let track = columns
+        .map(|x| match ends(x) {
+            Some((_, front)) if starts_outside => *last.get_pixel(x, front),
+            Some((back, _)) => *next.get_pixel(x, back),
+            None => *next.get_pixel(x, h / 2),
         })
         .collect();
     Some(Bar {
@@ -1794,6 +1831,48 @@ pub(crate) mod tests {
                 assert_eq!(*s.image.get_pixel(100, y), rows(y, 100), "row {y}");
             }
         }
+    }
+    #[test]
+    fn a_scrollbars_thumb_at_the_end_of_its_track_shows_once() {
+        let (thumb, track) = (Rgba([193, 193, 193, 255]), Rgba([241, 241, 241, 255]));
+        let (h, step) = (400, 120);
+        let mut wrong = vec![];
+        for up in [false, true] {
+            for (length, moved) in [(44, 2), (44, 13), (44, 40), (44, 70), (250, 13), (250, 30)] {
+                for header in [0, 60] {
+                    for gap in [0, 3, 16] {
+                        let view = |at: u32| {
+                            let offset = if up { (4 - at) * step } else { at * step };
+                            let top = if up {
+                                h - gap - length - at * moved
+                            } else {
+                                gap + at * moved
+                            };
+                            RgbaImage::from_fn(240, h, |x, y| match x {
+                                0..225 if y < header => page(y, x),
+                                0..225 => page(y + offset + 500, x),
+                                _ if (top..top + length).contains(&y) => thumb,
+                                _ => track,
+                            })
+                        };
+                        let hint = i64::from(step) * if up { -1 } else { 1 };
+                        let mut s = Stitcher::new(view(0));
+                        for at in 1..=4 {
+                            assert_eq!(s.push_with_hint(view(at), Some(hint)), Push::Grew);
+                        }
+                        let (_, tall) = s.image.dimensions();
+                        assert_eq!(tall, h + 4 * step);
+                        let drawn = (0..tall)
+                            .filter(|&y| *s.image.get_pixel(232, y) == thumb)
+                            .count();
+                        if drawn > length as usize {
+                            wrong.push((up, length, moved, header, gap, drawn));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
     #[test]
     fn a_page_without_a_scrollbar_keeps_its_right_edge() {
