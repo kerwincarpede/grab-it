@@ -86,6 +86,9 @@ time; the user can stop it from Grab-it's recording toolbar too, and `record
 --for` then prints what was saved early. Recordings go in the Library tagged
 `agent`, with a short "Recorded by an agent" notice.
 
+`stop` ends only a recording that `record` started. When the user is
+recording, `record` and `stop` fail and say so: wait until they have finished.
+
 ## Make a GIF or a contact sheet of a video
 
 Both work on any video file, such as a recording's `path`.

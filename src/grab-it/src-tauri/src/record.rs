@@ -199,6 +199,10 @@ impl Session {
         &self.path
     }
 
+    pub fn by_agent(&self) -> bool {
+        self.agent.is_some()
+    }
+
     pub fn format(&self) -> RecordingFormat {
         lock_status(&self.status).format
     }
@@ -362,6 +366,20 @@ pub(crate) fn wait_for_playback(app: &AppHandle, ticket: u64, drain: Duration) -
 pub(crate) fn mark_test_recording(app: &AppHandle, paused_at: Option<u64>) {
     app.state::<RecordState>()
         .start(Arc::new(test_session(paused_at)))
+        .unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn mark_test_agent_recording(app: &AppHandle) {
+    app.state::<RecordState>()
+        .start(Arc::new(Session {
+            agent: Some(AgentOptions {
+                format: RecordingFormat::Gif,
+                fps: 30,
+                show_cursor: false,
+            }),
+            ..test_session(None)
+        }))
         .unwrap();
 }
 

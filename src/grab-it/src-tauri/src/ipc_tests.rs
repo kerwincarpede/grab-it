@@ -1339,6 +1339,40 @@ fn set_last_export_folder_keeps_the_chosen_absolute_path() {
 }
 
 #[test]
+fn turning_agent_access_off_stops_an_agents_recording_and_no_other() {
+    use crate::record;
+    for by_agent in [true, false] {
+        let h = Harness::new();
+        h.ok("set_agent_access", json!({ "enabled": true }));
+        if by_agent {
+            record::mark_test_agent_recording(h.app.handle());
+        } else {
+            record::mark_test_recording(h.app.handle(), None);
+        }
+        h.ok("set_agent_access", json!({ "enabled": true }));
+        assert_eq!(h.ok("record_bar_status", json!({}))["phase"], "recording");
+        h.ok("set_agent_access", json!({ "enabled": false }));
+        assert_eq!(
+            h.ok("record_bar_status", json!({}))["phase"],
+            if by_agent { "saving" } else { "recording" }
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_agent_cannot_stop_the_users_recording() {
+    let h = Harness::new();
+    if crate::portal::is_wayland() {
+        return;
+    }
+    crate::record::mark_test_recording(h.app.handle(), None);
+    let refused = crate::agent::run(h.app.handle(), crate::control::Request::Stop).unwrap_err();
+    assert!(refused.contains("the user's own"), "{refused}");
+    assert_eq!(h.ok("record_bar_status", json!({}))["phase"], "recording");
+}
+
+#[test]
 fn set_agent_access_saves_the_switch() {
     let h = Harness::new();
     let settings = h.ok("set_agent_access", json!({ "enabled": true }));
