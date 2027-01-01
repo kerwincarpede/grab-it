@@ -3062,7 +3062,7 @@ pub fn export_shot(shot: &Shot, target: &Path) -> Result<PathBuf, String> {
         let format = export_format(&target).ok_or(
             "A screenshot exports as .png, .jpg or .webp: give the file one of those names.",
         )?;
-        (format != image::ImageFormat::Png || source_extension != "png").then_some(format)
+        (format != image::ImageFormat::Png || !crate::picture::is_png(&shot.path)).then_some(format)
     };
     let name = target
         .file_name()
@@ -7032,6 +7032,21 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.png", "b.jpg", "c.JPEG", "d.webp"]);
+    }
+
+    #[test]
+    fn a_jpeg_named_png_is_listed_and_exported_as_a_real_png() {
+        let dir = TempDir::new().unwrap();
+        let saved = dir.path().join("from a page.png");
+        image::RgbImage::new(6, 4)
+            .save_with_format(&saved, image::ImageFormat::Jpeg)
+            .unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&saved).unwrap();
+        assert_eq!((shot.width, shot.height), (6, 4));
+        let png = export_shot(&shot, &dir.path().join("out.png")).unwrap();
+        let format = image::guess_format(&fs::read(png).unwrap()).unwrap();
+        assert_eq!(format, image::ImageFormat::Png);
     }
 
     #[test]

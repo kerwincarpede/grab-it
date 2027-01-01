@@ -369,8 +369,10 @@ fn pinned_png(window: &WebviewWindow, state: &PinState) -> Result<Arc<[u8]>, Str
     if let Some(png) = kept {
         return Ok(png);
     }
-    let png: Arc<[u8]> = fs::read(&path)
-        .map_err(|err| format!("could not open {}: {err}", path.display()))?
+    let fail = |err: &dyn std::fmt::Display| format!("could not open {}: {err}", path.display());
+    let bytes = fs::read(&path).map_err(|err| fail(&err))?;
+    let png: Arc<[u8]> = crate::picture::for_the_page(bytes)
+        .map_err(|err| fail(&err))?
         .into();
     if let Some(pin) = state.lock().get_mut(window.label()) {
         pin.png = Some(png.clone());

@@ -14,11 +14,13 @@ const SRGB_GAMMA: u32 = 45_455;
 const GAMMA_TOLERANCE: u32 = 1_000;
 
 pub fn open(path: &Path) -> ImageResult<DynamicImage> {
-    decode(ImageReader::open(path)?, gamma(path))
+    decode(ImageReader::open(path)?.with_guessed_format()?, gamma(path))
 }
 
 pub fn dimensions(path: &Path) -> ImageResult<(u32, u32)> {
-    ImageReader::open(path)?.into_dimensions()
+    ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_dimensions()
 }
 
 pub fn from_bytes(bytes: &[u8]) -> ImageResult<DynamicImage> {
@@ -33,6 +35,21 @@ pub fn from_png(bytes: &[u8]) -> ImageResult<DynamicImage> {
         ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png),
         png_gamma(Cursor::new(bytes)),
     )
+}
+
+pub fn is_png(path: &Path) -> bool {
+    ImageReader::open(path)
+        .and_then(|reader| reader.with_guessed_format())
+        .is_ok_and(|reader| reader.format() == Some(ImageFormat::Png))
+}
+
+pub fn for_the_page(bytes: Vec<u8>) -> ImageResult<Vec<u8>> {
+    if !matches!(image::guess_format(&bytes), Ok(ImageFormat::Tiff)) {
+        return Ok(bytes);
+    }
+    let mut png = Cursor::new(Vec::new());
+    from_bytes(&bytes)?.write_to(&mut png, ImageFormat::Png)?;
+    Ok(png.into_inner())
 }
 
 pub fn limits() -> Limits {
@@ -198,6 +215,33 @@ pub(crate) mod tests {
             for read in [open(&path), from_png(&png)] {
                 let err = read.expect_err("the file holds four pixels");
                 assert_eq!(matches!(err, ImageError::Limits(_)), refused, "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_opens_by_what_it_holds_whatever_its_name_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved from a page.png");
+        for (format, png) in [
+            (ImageFormat::Jpeg, false),
+            (ImageFormat::WebP, false),
+            (ImageFormat::Tiff, false),
+            (ImageFormat::Png, true),
+        ] {
+            let mut file = Cursor::new(Vec::new());
+            RgbImage::new(6, 4).write_to(&mut file, format).unwrap();
+            let bytes = file.into_inner();
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(dimensions(&path).unwrap(), (6, 4), "{format:?}");
+            assert_eq!(open(&path).unwrap().width(), 6, "{format:?}");
+            assert_eq!(is_png(&path), png, "{format:?}");
+            let shown = for_the_page(bytes.clone()).unwrap();
+            if format == ImageFormat::Tiff {
+                assert_eq!(image::guess_format(&shown).unwrap(), ImageFormat::Png);
+                assert_eq!(from_png(&shown).unwrap().height(), 4);
+            } else {
+                assert!(shown == bytes, "{format:?}");
             }
         }
     }
