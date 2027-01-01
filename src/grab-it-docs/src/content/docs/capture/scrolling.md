@@ -15,7 +15,7 @@ Scrolling capture saves a page, document or list that is longer than the screen 
 | The hub | Choose **Scrolling capture** |
 | The Library | Open the menu beside **New capture** and choose **Scrolling capture** |
 | Capture & record… | Choose **Scroll**, or press `7` |
-| A hotkey | Set one under **Settings → Capture hotkeys → Scrolling capture**. It has none by default. |
+| A hotkey | Set one under **Settings → Hotkeys → Scrolling capture**. It has none by default. |
 
 Each one opens Capture & record… with **Scroll** already picked.
 

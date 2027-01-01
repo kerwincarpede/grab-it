@@ -342,7 +342,7 @@ ffmpeg is not bundled. `ffmpeg::prepare_in_background` gets it ready at launch w
 3. Then the copy downloaded earlier to `ffmpeg/` in the app data directory. If it fails the checks below, it is deleted, as it may be damaged.
 4. Then this platform's build is downloaded. macOS has none, so Settings shows `brew install ffmpeg` and Retry.
 
-- The download is checked against the SHA-256 compiled into `ffmpeg.rs`. It is unpacked beside its target and renamed into place only after the checksum matched, so a damaged download is never taken for ffmpeg.
+- The download is checked against the SHA-256 compiled into `ffmpeg.rs`. It is unpacked beside its target and renamed into place only after the checksum matched, so a damaged download is never taken for ffmpeg. Quitting ends a download at once, so `ffmpeg::start` removes the partial files of the last run.
 - Every network phase gives up after 30 s without progress, so a stalled connection becomes a failure that can be retried.
 - An encoder counts as working only once it has encoded a real frame, with a 10 s limit in case a driver hangs. The probe frame is 256×256, above every hardware encoder's minimum.
 - It must also mix two sounds into that frame with the filters `add_audio` uses. ffmpeg older than 4.4 lacks `amix`'s `normalize` and would save every recording silent, so it is passed over like one without an encoder. That check is tried twice, because a refused download is deleted and one failure may only mean a busy computer.

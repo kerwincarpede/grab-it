@@ -35,7 +35,8 @@ def bump(version, kind, message=""):
 
 def code_change(paths):
     return any(
-        not (p.startswith(("docs/", "src/grab-it-docs/")) or p.endswith(".md"))
+        p.startswith("src/grab-it/src-tauri/")
+        or not (p.startswith(("docs/", "src/grab-it-docs/")) or p.endswith(".md"))
         for p in paths
     )
 

@@ -19,8 +19,8 @@ In PowerShell on Windows, put `&` in front and `| Out-Host` after it. Without a
 pipe, PowerShell doesn't wait for the command or set `$LASTEXITCODE`.
 
 Grab-it starts in the tray by itself when it is not running. The user must
-have turned on **Settings › AI agents › Let AI agents use Grab-it**; until
-then every command fails with a message saying so. Ask the user to turn it on
+have turned on **Settings › AI integration › Let AI agents use Grab-it**;
+until then every command fails with a message saying so. Ask the user to turn it on
 rather than looking for another way to capture.
 
 ## List what can be captured

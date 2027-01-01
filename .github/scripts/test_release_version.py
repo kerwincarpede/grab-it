@@ -36,6 +36,11 @@ class Versions(unittest.TestCase):
         self.assertFalse(code_change(["README.md"]))
         self.assertTrue(code_change(["README.md", ".github/workflows/ci.yml"]))
 
+    def test_the_skill_built_into_the_app_is_released(self):
+        skill = "src/grab-it/src-tauri/agent-skill/SKILL.md"
+        self.assertTrue((Path(__file__).resolve().parents[2] / skill).exists())
+        self.assertTrue(code_change([skill]))
+
     def test_first_release_uses_config_and_dispatch_can_release_docs(self):
         self.assertEqual(choose([commit("one")], {}, (0, 2, 0)), (0, 2, 0))
         self.assertEqual(choose([commit("base"), commit("docs", paths=["README.md"])],

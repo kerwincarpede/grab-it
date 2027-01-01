@@ -145,7 +145,7 @@ AI providers and AI agents share one page. Changes to the provider and its switc
 
 Settings from an earlier version are kept: a provider you had on stays on, with the same model, API key and switches.
 
-**AI agents**
+**Command line**
 
 | Setting | Default | What it does |
 | --- | --- | --- |

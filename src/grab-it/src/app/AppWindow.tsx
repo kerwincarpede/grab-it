@@ -233,14 +233,20 @@ function UpdateSlot({ status, channel, onOpen, onCheck }: UpdateSlotProps) {
   }
   const version = currentVersion(status);
   const checking = status?.state === "checking";
+  const failed = status?.state === "failed";
   return (
     <div className="version">
-      <span className="version-dot" aria-hidden="true" />
+      <span className={`version-dot${failed ? " is-failed" : ""}`} aria-hidden="true" />
       {version && <span>v{version}</span>}
       {channel === "edge" && (
         <span className="version-channel" title="This copy updates to every change as soon as it is built.">
           Edge
         </span>
+      )}
+      {failed && (
+        <button type="button" className="link-button" title={`Couldn't check for updates: ${status.message}`} onClick={onOpen}>
+          Check failed
+        </button>
       )}
       <button
         type="button"

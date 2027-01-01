@@ -1,6 +1,11 @@
+import re
+import textwrap
 import unittest
+from pathlib import Path
 
 import promote
+
+WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
 
 
 def release(tag, **extra):
@@ -84,6 +89,32 @@ class StableBody(unittest.TestCase):
     def test_keeps_notes_without_one(self):
         self.assertEqual(promote.stable_body("## Install\n"), "## Install\n")
         self.assertEqual(promote.stable_body(None), "")
+
+
+class Workflow(unittest.TestCase):
+    def test_the_version_is_chosen_before_the_approval(self):
+        choose, approved = (WORKFLOWS / "promote.yml").read_text().split("\n  promote:\n")
+        self.assertIn("inputs.version", choose)
+        self.assertNotIn("environment:", choose)
+        self.assertIn("environment: stable", approved)
+        self.assertNotIn("inputs.version", approved)
+
+
+class ReleasePage(unittest.TestCase):
+    def setUp(self):
+        workflow = (WORKFLOWS / "release.yml").read_text()
+        body = re.search(r"<<'BODY'\n(.*?)\n *BODY\n", workflow, re.S).group(1)
+        self.edge = textwrap.dedent(body)
+
+    def test_says_that_the_install_command_installs_stable(self):
+        for page in [self.edge, promote.stable_body(self.edge)]:
+            before = page.split("install.sh | sh")[0]
+            self.assertIn("installs the latest Stable release", before)
+            self.assertNotIn("offers this update itself", page)
+
+    def test_promoting_takes_out_every_word_about_edge(self):
+        self.assertIn("Edge", self.edge)
+        self.assertNotIn("Edge", promote.stable_body(self.edge))
 
 
 if __name__ == "__main__":

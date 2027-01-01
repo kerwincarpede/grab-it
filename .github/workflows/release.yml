@@ -3,10 +3,12 @@ name: Release
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - src/grab-it-docs/**
-      - docs/**
-      - '**/*.md'
+    paths:
+      - '**'
+      - '!src/grab-it-docs/**'
+      - '!docs/**'
+      - '!**/*.md'
+      - 'src/grab-it/src-tauri/**/*.md'
   workflow_dispatch:
     inputs:
       bump:
@@ -74,11 +76,11 @@ jobs:
           TAG: v${{ steps.next.outputs.version }}
         run: |
           body=$(cat <<'BODY'
-          **Edge build.** Copies of Grab-it on the Edge update channel (**Settings → General → Updates**) offer this update; Stable copies get it if it is promoted to Stable.
+          **Edge build.** Copies of Grab-it on the Edge update channel (**Settings → General → Updates**) offer this update; Stable copies get it if it is promoted to Stable. To install this build yourself, take it from **Assets** below.
 
           ## Install
 
-          **macOS and Linux:** install and open it with one command:
+          **macOS and Linux:** one command installs the latest Stable release and opens it:
 
           ```sh
           curl -fsSL https://kerwincarpede.github.io/grab-it/install.sh | sh
@@ -90,7 +92,7 @@ jobs:
           brew install --cask kerwincarpede/tap/grab-it
           ```
 
-          Or download the installer for your platform from **Assets** below:
+          To install exactly this version, download the installer for your platform from **Assets** below:
 
           | Platform | Installer |
           | --- | --- |
@@ -101,7 +103,7 @@ jobs:
 
           The installers are not signed with a paid certificate, so Windows SmartScreen and macOS Gatekeeper warn on first launch.
 
-          Already using a Grab-it that has **Check for updates…** in its tray menu? It offers this update itself.
+          Already using Grab-it? **Check for updates…** in its tray menu offers the newest release of your update channel.
 
           **macOS:** open the `.dmg`, drag Grab-it to Applications and open it. When macOS says it cannot verify the app, choose **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Alternatively run `xattr -dr com.apple.quarantine /Applications/Grab-it.app` once.
           BODY
@@ -160,7 +162,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Prepare release notes and add the updater manifest
+      - name: Prepare the release notes and the updater manifest
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.version.outputs.release_id }}
@@ -181,12 +183,6 @@ jobs:
             --release-notes release-notes.md \
             > latest.json
           cat latest.json
-          curl --fail-with-body -sS -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Content-Type: application/json" \
-            --data-binary @latest.json \
-            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=latest.json" \
-            > /dev/null
 
       - name: Name the release
         id: title
@@ -199,15 +195,12 @@ jobs:
           python3 .github/scripts/release_titles.py title \
             --releases releases.json --version "$VERSION" | tee -a "$GITHUB_OUTPUT"
 
-      - name: Publish the draft as a pre-release
+      - name: Add the manifest and publish the draft as a pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.version.outputs.release_id }}
           NAME: ${{ steps.title.outputs.name }}
-        run: |
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
-            -F draft=false -F prerelease=true -f make_latest=false -f name="$NAME" -F body=@release-notes.md \
-            --jq '"Published \(.tag_name) as \(.name): \(.html_url)"'
+        run: bash .github/scripts/publish_release.sh
 
       - name: Delete abandoned drafts
         env:
