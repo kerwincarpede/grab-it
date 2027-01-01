@@ -143,8 +143,34 @@ class InstallsSafely(Sandbox):
         self.fake("sudo", '"$@"')
         self.fake("id", "echo 1000")
 
+    def files(self, folder):
+        return sorted(path.name for path in folder.iterdir())
+
     def calls(self):
         return (self.root / "log").read_text()
+
+    def old_appimage(self):
+        path = self.home / ".local/bin/Grab-it.AppImage"
+        path.parent.mkdir(parents=True)
+        path.write_text("old")
+        return path
+
+    def test_an_appimage_is_replaced_only_by_a_whole_copy(self):
+        path = self.old_appimage()
+        self.fake("cp", 'printf cut > "$2"; exit 1')
+        self.fake("mv", 'rm -f "$3"; printf cut > "$3"; exit 1')
+        done, _ = self.run_installer("Linux")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(path.read_text(), "old")
+        self.assertEqual(self.files(path.parent), ["Grab-it.AppImage"])
+
+    def test_an_appimage_is_updated(self):
+        path = self.old_appimage()
+        done, _ = self.run_installer("Linux")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(path.read_text(), "new\n")
+        self.assertTrue(os.access(path, os.X_OK))
+        self.assertEqual(self.files(path.parent), ["Grab-it.AppImage"])
 
     def test_deb_with_a_dead_package_source(self):
         self.fake("dpkg", "exit 9")
@@ -176,6 +202,30 @@ class InstallsSafely(Sandbox):
             with self.subTest(code):
                 done, _ = self.run_installer("Linux")
                 self.assertEqual(done.returncode == 0, works, done.stdout + done.stderr)
+
+    def mac(self, seconds_to_quit):
+        app = self.applications / "Grab-it.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / "version").write_text("old\n")
+        running = self.root / "running"
+        running.write_text("x" * seconds_to_quit)
+        self.fake("sysctl", "echo 0")
+        self.fake("defaults", "echo 0.17.1")
+        self.fake("tar", 'mkdir "$4/Grab-it.app"; echo new > "$4/Grab-it.app/version"')
+        self.fake("pgrep", f'[ -s "{running}" ]')
+        self.fake("sleep", f'read -r left < "{running}"; printf %s "${{left#x}}" > "{running}"; [ -e "{app}/version" ] || echo too early >> "$LOG"')
+        self.fake("osascript", f'echo quit >> "$LOG"; cat "{app}/version" >> "$LOG"')
+        self.fake("xattr", "exit 0")
+        self.fake("open", 'echo opened >> "$LOG"')
+        return app, running
+
+    def test_macos_keeps_the_old_app_when_the_disk_is_full(self):
+        app, _ = self.mac(seconds_to_quit=0)
+        self.fake("mv", 'mkdir -p "$2"; exit 1')
+        done, _ = self.run_installer("Darwin")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual((app / "version").read_text(), "old\n")
+        self.assertEqual(self.files(self.applications), ["Grab-it.app"])
 
 
 if __name__ == "__main__":

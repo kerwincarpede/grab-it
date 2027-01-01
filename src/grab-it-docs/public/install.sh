@@ -69,6 +69,11 @@ as_root() {
   fi
 }
 
+clean_up() {
+  rm -rf "$tmp"
+  [ -z "$staged" ] || $run rm -rf "$staged"
+}
+
 can_be_root() {
   [ "$(id -u)" -eq 0 ] || has sudo
 }
@@ -157,11 +162,15 @@ install_macos() {
   app=$(find "$tmp/app" -maxdepth 1 -name '*.app' | head -n 1)
   [ -n "$app" ] || fail "the download has no .app in it."
 
-  run=""
   if [ ! -w /Applications ] || { [ -e "$dest" ] && [ ! -w "$dest" ]; }; then
     say "/Applications is not writable by you, so this step uses sudo."
     run=sudo
   fi
+
+  say "Installing into $dest..."
+  staged="/Applications/.Grab-it.app.new"
+  $run rm -rf "$staged"
+  $run mv "$app" "$staged" || fail "could not copy Grab-it into /Applications. Is the disk full?"
 
   if pgrep -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
     say "Quitting the running Grab-it..."
@@ -169,9 +178,9 @@ install_macos() {
     sleep 2
   fi
 
-  say "Installing into $dest..."
   $run rm -rf "$dest"
-  $run mv "$app" "$dest"
+  $run mv "$staged" "$dest"
+  staged=""
   $run xattr -dr com.apple.quarantine "$dest" 2>/dev/null || true
 
   say "Grab-it $version is installed. Opening it..."
@@ -253,9 +262,12 @@ install_linux_appimage() {
 
   say "Downloading Grab-it $version (AppImage)..."
   download "$url" "$tmp/Grab-it.AppImage"
-  chmod 755 "$tmp/Grab-it.AppImage"
   mkdir -p "$bin_dir" "$apps_dir" "$icon_dir"
-  mv -f "$tmp/Grab-it.AppImage" "$appimage"
+  staged="$bin_dir/.Grab-it.AppImage.new"
+  cp "$tmp/Grab-it.AppImage" "$staged" || fail "could not copy Grab-it into $bin_dir. Is the disk full?"
+  chmod 755 "$staged"
+  mv -f "$staged" "$appimage"
+  staged=""
 
   curl -fsSL -o "$icon_dir/grab-it.png" "$ICON_URL" 2>/dev/null ||
     say "Could not download the icon; the app menu shows a default one."
@@ -302,8 +314,10 @@ main() {
   has tar || fail "tar is required."
   has jq || has python3 || fail "jq or python3 is required to read the release manifest."
 
+  staged=""
+  run=""
   tmp=$(mktemp -d 2>/dev/null || mktemp -d -t grab-it)
-  trap 'rm -rf "$tmp"' EXIT
+  trap clean_up EXIT
   trap 'exit 130' INT TERM
 
   MANIFEST="$tmp/latest.json"
