@@ -254,7 +254,7 @@ A guide is `{"version": 1, "steps": [{"capture", "description"}]}`.
 - **A step whose edits cannot be read has no picture.** Showing the bare capture would reveal what its blurs hide. That step, one with a missing capture and one with a damaged capture are exported with their number and description, and the window names them.
 - `GUIDE_WRITE` covers every change to the file, because descriptions arrive while the user edits. A guide without steps is deleted.
 - The Guide window holds its close with `beforeClose`, as the [image editor](image-editor.md) does, until the description being typed is saved. `capabilities/guide.json` lets it destroy itself afterwards.
-- `guide_export.rs` writes the Word and PowerPoint files by hand, without a library. The page renders the images and sends them in.
+- `guide_export.rs` writes the Word and PowerPoint files by hand, without a library. `escape` turns the soft line break that PowerPoint copies (`U+000B`) into a line break, and leaves out every other character XML 1.0 forbids, because one makes the whole file invalid. The page renders the images and sends them in.
 
 ## Pills and timed capture
 

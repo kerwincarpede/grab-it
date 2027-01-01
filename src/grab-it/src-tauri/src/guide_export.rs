@@ -136,7 +136,9 @@ pub fn escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
+            '\u{b}' | '\u{c}' => out.push('\n'),
+            '\t' | '\n' | '\r' | ' '.. if !matches!(ch, '\u{fffe}' | '\u{ffff}') => out.push(ch),
+            _ => {}
         }
     }
     out
@@ -622,6 +624,26 @@ mod tests {
         assert_eq!(document.matches("<wp:inline").count(), 3);
         assert!(entry(&bytes, "word/_rels/document.xml.rels").contains("media/step-02.png"));
         assert!(entry(&bytes, "_rels/.rels").contains("Target=\"word/document.xml\""));
+    }
+
+    #[test]
+    fn a_control_character_in_a_description_keeps_the_office_files_valid() {
+        let forbidden = |ch: char| {
+            (ch < ' ' && !matches!(ch, '\t' | '\n' | '\r')) || matches!(ch, '\u{fffe}' | '\u{ffff}')
+        };
+        let text = "Choose\u{b}Save\u{0}\u{1b}\u{8} as…\u{fffe}\u{ffff} 😀";
+        let steps = [Step::new(text.into(), None).unwrap()];
+        for archive in [docx(text, &steps).unwrap(), pptx(text, &steps).unwrap()] {
+            for name in names(&archive) {
+                let part = entry(&archive, &name);
+                assert!(!part.contains(forbidden), "{name}");
+            }
+            let step = ["word/document.xml", "ppt/slides/slide2.xml"]
+                .into_iter()
+                .find(|name| names(&archive).iter().any(|file| file == name))
+                .unwrap();
+            assert!(entry(&archive, step).contains("1. Choose\nSave as… 😀<"));
+        }
     }
 
     #[test]
