@@ -5771,6 +5771,39 @@ mod tests {
     }
 
     #[test]
+    fn an_original_is_still_starred_after_its_copy_was_deleted() {
+        let dir = TempDir::new().unwrap();
+        let [drive, away, folder] =
+            ["Drive", "Unplugged", "Copy"].map(|name| dir.path().join(name));
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(&drive, 1, (8, 8))).unwrap();
+        star(&mut library, &shot.path);
+        fs::rename(&drive, &away).unwrap();
+        fs::create_dir_all(folder.join(ORIGINALS_DIR)).unwrap();
+        for file in fs::read_dir(away.join(ORIGINALS_DIR)).unwrap().flatten() {
+            let to = folder.join(ORIGINALS_DIR).join(file.file_name());
+            fs::copy(file.path(), to).unwrap();
+        }
+        library.rescan(&folder).unwrap();
+        let copy = only_shot(&library);
+        assert!(has_marks(&copy));
+        library.delete(copy.id).unwrap();
+
+        fs::rename(&away, &drive).unwrap();
+        library.rescan(&folder).unwrap();
+
+        let back = only_shot(&library);
+        assert_eq!(back.path, shot.path);
+        assert!(has_marks(&back));
+        let everything = crate::settings::Retention {
+            image: Some(0),
+            ..Default::default()
+        };
+        let due = crate::storage::due(&library, &everything, i64::MAX).unwrap();
+        assert!(due.is_empty());
+    }
+
+    #[test]
     fn a_file_renamed_in_the_file_manager_keeps_its_marks() {
         for with_sidecar in [true, false] {
             let dir = TempDir::new().unwrap();

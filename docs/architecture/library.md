@@ -58,7 +58,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
   - two captures that both have a `meta.json` are the same only if their capture times are equal to the millisecond;
   - otherwise the modified times must be equal, or within two seconds when the file name is the same too, because some drives store coarse times. A time in whole seconds is not enough without the name.
 - **A file that could belong to more than one row, and a row that could belong to more than one file, gets nothing.** Marks on the wrong file are worse than marks left on a hidden row. An equal name settles a tie, and a row lost in this scan goes before one hidden earlier.
-- The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too.
+- The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too. A later identical copy can then get them as well. That is one star too many on the same picture, while clearing them would let cleanup remove a starred original once its copy was deleted and its drive returned.
 
 ### Missing files
 
