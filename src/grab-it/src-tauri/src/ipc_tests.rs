@@ -2039,8 +2039,25 @@ fn library_rename_moves_the_file_and_its_sidecars() {
     assert_eq!(same["path"], shot["path"]);
 }
 
-fn open_editor_page(h: &Harness, path: &Path, saves: bool) -> std::sync::mpsc::Receiver<bool> {
+fn answer_save_requests(
+    window: &tauri::WebviewWindow<MockRuntime>,
+    saves: bool,
+    asked: impl Fn() + Send + 'static,
+) {
     use tauri::Listener;
+    let page = window.clone();
+    window.listen(crate::closing::SAVE_EDITS_EVENT, move |event| {
+        asked();
+        let request = event.payload().parse().unwrap();
+        let page = page.clone();
+        std::thread::spawn(move || {
+            let state = page.state::<crate::closing::ClosingState>();
+            crate::closing::edits_saved(request, saves, page.clone(), state);
+        });
+    });
+}
+
+fn open_editor_page(h: &Harness, path: &Path, saves: bool) -> std::sync::mpsc::Receiver<bool> {
     let label = "editor-7";
     let window = WebviewWindowBuilder::new(&h.app, label, WebviewUrl::default())
         .build()
@@ -2049,16 +2066,8 @@ fn open_editor_page(h: &Harness, path: &Path, saves: bool) -> std::sync::mpsc::R
         .state::<EditorState>()
         .insert(label, path.to_path_buf());
     let (send, files_when_asked) = std::sync::mpsc::channel();
-    let (page, path) = (window.clone(), path.to_path_buf());
-    window.listen(crate::closing::SAVE_EDITS_EVENT, move |event| {
-        send.send(path.is_file()).unwrap();
-        let request = event.payload().parse().unwrap();
-        let page = page.clone();
-        std::thread::spawn(move || {
-            let state = page.state::<crate::closing::ClosingState>();
-            crate::closing::edits_saved(request, saves, page.clone(), state);
-        });
-    });
+    let path = path.to_path_buf();
+    answer_save_requests(&window, saves, move || send.send(path.is_file()).unwrap());
     files_when_asked
 }
 
@@ -2118,6 +2127,7 @@ fn a_recording_is_not_renamed_or_removed_while_it_is_exported() {
     use crate::recording_editor::RecordingEditorState;
     let h = Harness::new();
     let video = h.open_recording("tour.mp4");
+    answer_save_requests(&h.webview, true, || ());
     library::record_recording(h.app.handle(), &video, 1000);
     let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
     let editors = h.app.state::<RecordingEditorState>();
@@ -2145,6 +2155,7 @@ fn a_transcript_follows_its_recording_and_goes_with_it() {
     use crate::transcribe::{TranscribeState, silent_transcript, transcript_path};
     let h = Harness::new();
     let video = h.open_recording("talk.mp4");
+    answer_save_requests(&h.webview, true, || ());
     library::record_recording(h.app.handle(), &video, 1000);
     let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
     let transcribing = h.app.state::<TranscribeState>();

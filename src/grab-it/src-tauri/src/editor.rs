@@ -773,11 +773,9 @@ pub fn capture_lines(
 }
 
 fn page_turns(format: image::ImageFormat) -> bool {
-    match format {
-        image::ImageFormat::Jpeg => true,
-        image::ImageFormat::Png => cfg!(not(target_os = "linux")),
-        _ => cfg!(target_os = "macos"),
-    }
+    format == image::ImageFormat::Jpeg
+        || (format == image::ImageFormat::Png && cfg!(not(target_os = "linux")))
+        || cfg!(target_os = "macos")
 }
 
 fn picture_decoder(path: &Path) -> Result<(impl ImageDecoder, Orientation), String> {
