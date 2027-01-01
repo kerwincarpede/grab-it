@@ -186,6 +186,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - Each tile owns a core that ends halfway through the overlap, and offers lines whose middle is at the height of its core or up to 32 px past it. Tiles measure the same line a pixel or two apart, so without that slack a line on a seam could fall outside both cores.
 - `merge_tiles` joins what neighbours read of one row into one line. Of a word read twice it keeps the one that is whole, and a word cut in both tiles is put together from the letters they share. What is left over and covered by at least half by another tile's line is dropped.
 - `reading_order` then sorts the merged lines. Vision's version, which ocrs uses too, reads side-by-side columns one after the other; the Windows version sorts by rows only.
+- A scrolling capture can hold thousands of lines, so each step has to grow about in step with them. `split_around_multiline_columns` tries every row as the start of a block of columns, but adds the rows below one at a time to the columns found so far, and stops once one column spans everything that is left.
 - The tile and filter logic is also compiled for tests on every platform, so it can be changed and tested on Linux. Only the engine calls need the real system.
 
 ### Models

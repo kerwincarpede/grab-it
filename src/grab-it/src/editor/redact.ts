@@ -33,9 +33,9 @@ function joinFragments(lines: OcrLine[]): Pick<OcrLine, "words">[] {
     const last = joined[joined.length - 1];
     if (last && continues(last.rect, line)) {
       last.rect = union(last.rect, line);
-      last.words = [...last.words, ...line.words];
+      last.words.push(...line.words);
     } else {
-      joined.push({ rect: rectOf(line), words: line.words });
+      joined.push({ rect: rectOf(line), words: [...line.words] });
     }
   }
   return joined;
@@ -78,8 +78,14 @@ function union(a: Rect, b: Rect): Rect {
 
 function rectsForSpan(index: TextIndex, start: number, end: number): Rect[] {
   const byLine = new Map<number, Rect>();
-  for (const word of index.words) {
-    if (word.start >= end || word.end <= start) continue;
+  let first = 0;
+  for (let beyond = index.words.length; first < beyond; ) {
+    const middle = (first + beyond) >> 1;
+    if (index.words[middle].end <= start) first = middle + 1;
+    else beyond = middle;
+  }
+  for (let i = first; i < index.words.length && index.words[i].start < end; i += 1) {
+    const word = index.words[i];
     const seen = byLine.get(word.line);
     byLine.set(word.line, seen ? union(seen, word.rect) : word.rect);
   }
@@ -171,19 +177,54 @@ function spans(text: string, pattern: RegExp, kind: DetailKind, keep: (match: st
 
 const MISREAD: Record<string, string> = { o: "[o0]", g: "[gq]", z: "[z27]", ".": "[.,:] ?" };
 
-function emailSpans(text: string): Span[] {
-  const found = spans(text, EMAIL, "email", () => true);
-  const look = (pattern: RegExp) => found.push(...spans(without(text, found), pattern, "email", () => true));
-  MISREAD_AT.forEach(look);
-  const domains = new Set(
-    found.map(({ start, end }) => /[@?¿©®€¢]([^@?¿©®€¢]+)$/.exec(text.slice(start, end))?.[1].replace(/ /g, "").toLowerCase() ?? ""),
-  );
-  for (const domain of domains) {
+const foldMisread = (text: string) =>
+  text.toLowerCase().replace(/[.,:] ?/g, ".").replace(/0/g, "o").replace(/q/g, "g").replace(/[27]/g, "z");
+
+function domainsIn(text: string, domains: Map<string, string[]>, longest: number): string[] {
+  const found = new Set<string>();
+  for (const [run] of foldMisread(text).matchAll(/[a-z0-9.-]+/g)) {
+    for (let end = run.indexOf(".", run.indexOf(".") + 1); ; end = run.indexOf(".", end + 1)) {
+      const stop = end < 0 ? run.length : end;
+      for (let start = Math.max(0, stop - longest); start < stop; start += 1) {
+        domains.get(run.slice(start, stop))?.forEach((domain) => found.add(domain));
+      }
+      if (end < 0) break;
+    }
+  }
+  return [...found];
+}
+
+function lostAtSpans(text: string, emails: Span[]): Span[] {
+  const domains = new Map<string, string[]>();
+  for (const { start, end } of emails) {
+    const domain = /[@?¿©®€¢]([^@?¿©®€¢]+)$/.exec(text.slice(start, end))?.[1].replace(/ /g, "").toLowerCase() ?? "";
     if (!/^[a-z0-9-]{2,}\.[a-z0-9.-]{2,}$/.test(domain)) continue;
-    const misread = [...domain].map((letter) => MISREAD[letter] ?? letter).join("");
-    look(new RegExp(String.raw`${WORD_START}(?:[A-Z]\w*\. )?[A-Z][\w.%+-]+(?<![.-])${misread}(?![\w@-])`, "gi"));
+    const folded = foldMisread(domain);
+    const same = domains.get(folded);
+    if (!same) domains.set(folded, [domain]);
+    else if (!same.includes(domain)) same.push(domain);
+  }
+  const longest = Math.max(0, ...[...domains.keys()].map((domain) => domain.length));
+  const found: Span[] = [];
+  let offset = 0;
+  for (const line of without(text, emails).split("\n")) {
+    let left = line;
+    for (const domain of domainsIn(line, domains, longest)) {
+      const misread = [...domain].map((letter) => MISREAD[letter] ?? letter).join("");
+      const pattern = new RegExp(String.raw`${WORD_START}(?:[A-Z]\w*\. )?[A-Z][\w.%+-]+(?<![.-])${misread}(?![\w@-])`, "gi");
+      const lost = spans(left, pattern, "email", () => true);
+      left = without(left, lost);
+      for (const { kind, start, end } of lost) found.push({ kind, start: start + offset, end: end + offset });
+    }
+    offset += line.length + 1;
   }
   return found;
+}
+
+function emailSpans(text: string): Span[] {
+  const found = spans(text, EMAIL, "email", () => true);
+  for (const pattern of MISREAD_AT) found.push(...spans(without(text, found), pattern, "email", () => true));
+  return [...found, ...lostAtSpans(text, found)];
 }
 
 const PHONE_IN_RUN = new RegExp(
@@ -210,9 +251,11 @@ function phoneSpans(text: string, cards: Span[]): Span[] {
   return [...whole, ...spans(without(text, whole), PHONE_IN_RUN, "phone", isPhone)].filter(({ start, end }) => !isAmount(text, start, end));
 }
 
+const MAX_CARD_DIGITS = 19;
+
 function isCard(number: string): boolean {
   const digits = digitCount(number);
-  return digits >= 13 && digits <= 19 && luhn(number);
+  return digits >= 13 && digits <= MAX_CARD_DIGITS && luhn(number);
 }
 
 function cardSpans(text: string): Span[] {
@@ -225,7 +268,10 @@ function cardSpans(text: string): Span[] {
   for (const run of text.matchAll(DIGIT_RUN)) {
     const groups = [...run[0].matchAll(/\d+/g)].map((group) => ({ start: run.index + group.index, length: group[0].length }));
     groups.forEach((first, from) => {
+      let digits = 0;
       for (let to = from; to < groups.length; to += 1) {
+        digits += groups[to].length;
+        if (digits > MAX_CARD_DIGITS) break;
         const end = groups[to].start + groups[to].length;
         const whole = from === 0 && to === groups.length - 1;
         if ((whole || groups.slice(from, Math.max(from + 1, to)).every((group) => group.length >= 4)) && isCard(text.slice(first.start, end))) {
@@ -238,7 +284,13 @@ function cardSpans(text: string): Span[] {
 }
 
 function without(text: string, taken: Span[]): string {
-  return taken.reduce((left, { start, end }) => left.slice(0, start) + "\n".repeat(end - start) + left.slice(end), text);
+  let left = "";
+  let done = 0;
+  for (const { start, end } of [...taken].sort((a, b) => a.start - b.start)) {
+    left += text.slice(done, start) + "\n".repeat(end - start);
+    done = end;
+  }
+  return left + text.slice(done);
 }
 
 const blank = (text: string, pattern: RegExp) => text.replace(pattern, (match) => "\n".repeat(match.length));

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use image::RgbImage;
 
 use crate::{
@@ -10,6 +12,7 @@ const WORD_OVERLAP: u32 = 512;
 const LINE_OVERLAP: u32 = 128;
 const SEAM_SLACK: u32 = LINE_OVERLAP / 4;
 const MIN_SHARED_TEXT: usize = 3;
+const BAND: i32 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tile {
@@ -233,9 +236,43 @@ fn joined(group: Vec<TileLine>) -> OcrLine {
     }
 }
 
+#[derive(Default)]
+struct Groups {
+    found: Vec<Vec<TileLine>>,
+    by_height: HashMap<i32, Vec<usize>>,
+}
+
+impl Groups {
+    fn bands(rect: &Rect) -> std::ops::RangeInclusive<i32> {
+        let bottom = rect.y.saturating_add_unsigned(rect.height);
+        rect.y.div_euclid(BAND)..=bottom.div_euclid(BAND)
+    }
+
+    fn beside(&self, rect: &Rect) -> Vec<usize> {
+        let mut near: Vec<usize> = Self::bands(rect)
+            .filter_map(|band| self.by_height.get(&band))
+            .flatten()
+            .copied()
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        near
+    }
+
+    fn push(&mut self, group: Vec<TileLine>) {
+        for band in group.iter().flat_map(|line| Self::bands(&line.line.rect)) {
+            let groups = self.by_height.entry(band).or_default();
+            if groups.last() != Some(&self.found.len()) {
+                groups.push(self.found.len());
+            }
+        }
+        self.found.push(group);
+    }
+}
+
 pub fn merge_tiles(mut lines: Vec<TileLine>) -> Vec<OcrLine> {
     lines.sort_by_key(|l| (!l.in_core, std::cmp::Reverse(area(&l.line.rect))));
-    let mut groups: Vec<Vec<TileLine>> = Vec::with_capacity(lines.len());
+    let mut groups = Groups::default();
     for line in lines {
         let continues = |other: &TileLine| {
             other.tile != line.tile
@@ -246,15 +283,17 @@ pub fn merge_tiles(mut lines: Vec<TileLine>) -> Vec<OcrLine> {
                     .iter()
                     .any(|a| line.line.words.iter().any(|b| same_text(&a.rect, &b.rect)))
         };
-        let (same, apart): (Vec<_>, Vec<_>) = groups
-            .into_iter()
-            .partition(|group| group.iter().any(continues));
-        groups = apart;
-        let mut group: Vec<TileLine> = same.into_iter().flatten().collect();
+        let near = groups.beside(&line.line.rect);
+        let mut group: Vec<TileLine> = Vec::new();
+        for &i in &near {
+            if groups.found[i].iter().any(continues) {
+                group.append(&mut groups.found[i]);
+            }
+        }
         let repeated = group.is_empty()
-            && groups
+            && near
                 .iter()
-                .flatten()
+                .flat_map(|&i| &groups.found[i])
                 .any(|other| other.tile != line.tile && repeats(&other.line.rect, &line.line.rect));
         if !repeated {
             group.push(line);
@@ -262,7 +301,9 @@ pub fn merge_tiles(mut lines: Vec<TileLine>) -> Vec<OcrLine> {
         }
     }
     groups
+        .found
         .into_iter()
+        .filter(|group| !group.is_empty())
         .map(|mut group| {
             if group.len() == 1 {
                 group.remove(0).line

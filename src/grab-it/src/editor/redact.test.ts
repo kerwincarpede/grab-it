@@ -259,6 +259,13 @@ describe("emails whose text was misread", () => {
     expect(emails("ann@example.com", "www.example.com", "https://example.com/a", "shop.example.com").map(([, text]) => text)).toEqual(["ann@example.com"]);
   });
 
+  it("stays quick on a long page of addresses at many domains", () => {
+    const rows = Array.from({ length: 2000 }, (_, i) => [`ann${i}@shop${i}.example.com`, `bill.leeshop${i}.example.com`]).flat();
+    const started = performance.now();
+    expect(emails(...rows)).toEqual(rows.map((text) => ["email", text]));
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
   it("stays quick on long text without spaces", () => {
     const started = performance.now();
     findDetails(lines("a.b-".repeat(5000), "a".repeat(20000), "x0".repeat(5000), "a1. ".repeat(3000).trim()));
