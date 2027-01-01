@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { RegionIcon, ScreenIcon, WindowIcon } from "../app/icons";
 import {
   DEFAULT_RECORDING,
@@ -6,6 +6,7 @@ import {
   knownCameras,
   listCameras,
   listMicrophones,
+  onSettingsChanged,
   rememberListing,
   setRecording,
   systemSoundAvailable,
@@ -60,21 +61,34 @@ export function useRecordingOptions(enabled: boolean, preload = false): Recordin
   const [system, setSystem] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const turn = useRef(0);
+  const load = useCallback(async () => {
+    const mine = ++turn.current;
+    try {
+      const settings = await getSettings();
+      if (mine === turn.current) setLocal({ ...DEFAULT_RECORDING, ...settings.recording });
+    } catch (err) {
+      if (mine === turn.current) setError(String(err));
+    }
+  }, []);
+
   const wanted = enabled || preload;
   useEffect(() => {
     if (!wanted) return;
     let cancelled = false;
-    getSettings()
-      .then((settings) => {
-        if (!cancelled) setLocal({ ...DEFAULT_RECORDING, ...settings.recording });
+    let unlisten: (() => void) | undefined;
+    onSettingsChanged(() => void load())
+      .then((stop) => (cancelled ? stop() : (unlisten = stop)))
+      .catch(() => {
       })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(String(err));
+      .finally(() => {
+        if (!cancelled) void load();
       });
     return () => {
       cancelled = true;
+      unlisten?.();
     };
-  }, [wanted]);
+  }, [wanted, load]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -106,11 +120,13 @@ export function useRecordingOptions(enabled: boolean, preload = false): Recordin
 
   function save(next: RecordingSettings) {
     const before = recording;
+    turn.current++;
     setLocal(next);
     setError(null);
     setRecording(next).catch((err: unknown) => {
       setLocal(before);
       setError(String(err));
+      void load();
     });
   }
 

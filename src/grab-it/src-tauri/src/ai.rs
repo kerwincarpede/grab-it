@@ -847,7 +847,14 @@ pub fn retry(app: &AppHandle) {
     }
 }
 
+pub fn skip_found_captures(app: &AppHandle, ai: &AiSettings) {
+    if let Some(library) = app.try_state::<LibraryState>() {
+        library.skip_found(ai.describes() && ai.new_captures_only);
+    }
+}
+
 pub fn settings_saved(app: &AppHandle, before: &AiSettings, after: &AiSettings) {
+    skip_found_captures(app, after);
     if skips_existing(before, after)
         && let Some(library) = app.try_state::<LibraryState>()
         && let Err(err) = library.lock().skip_waiting_ai()

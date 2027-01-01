@@ -6,6 +6,7 @@ import {
   formatSize,
   libraryStorage,
   onLibraryChanged,
+  unprovenNote,
   type LibraryStorage,
 } from "../library/api";
 import {
@@ -184,6 +185,11 @@ function StorageSection({ saved, disabled, onSave }: Props) {
               <span className="row-hint">
                 Runs when Grab-it starts and once a day. Starred, tagged, noted and annotated items are never removed, nor are recordings used in another video.
               </span>
+              {(storage?.unproven ?? 0) > 0 && (
+                <span className="row-hint" data-testid="unproven-hint">
+                  {unprovenNote(storage?.unproven ?? 0)}
+                </span>
+              )}
             </span>
           </div>
           <div className="row">

@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    ffi::OsStr,
     fs, io,
     path::Path,
     sync::{
@@ -34,6 +35,7 @@ const RELEASE_PAGE_SIZE: usize = 100;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const RESTORE_FILE: &str = "update-library-restore.json";
+const VERSION_FILE: &str = "version";
 
 #[derive(Deserialize)]
 struct GithubRelease {
@@ -465,6 +467,17 @@ fn clear_restore(path: &Path) -> io::Result<()> {
     }
 }
 
+pub fn note_appimage_version(data_dir: &Path, current: &Version, appimage: Option<&OsStr>) {
+    if appimage.is_none() {
+        return;
+    }
+    let noted = fs::create_dir_all(data_dir)
+        .and_then(|()| fs::write(data_dir.join(VERSION_FILE), format!("{current}\n")));
+    if let Err(err) = noted {
+        eprintln!("Grab-it: could not note which version this is: {err}");
+    }
+}
+
 pub fn take_library_restore(data_dir: &Path, current: &Version) -> bool {
     let path = data_dir.join(RESTORE_FILE);
     let contents = match fs::read(&path) {
@@ -687,6 +700,20 @@ mod tests {
         .unwrap();
         assert!(take_library_restore(dir.path(), &version));
         assert!(!take_library_restore(dir.path(), &version));
+    }
+
+    #[test]
+    fn only_an_appimage_notes_its_version_for_the_installer() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let note = data.join("version");
+        note_appimage_version(&data, &Version::new(1, 2, 3), None);
+        assert!(!note.exists());
+        let appimage = Some(OsStr::new("/home/me/.local/bin/Grab-it.AppImage"));
+        for version in [Version::new(1, 3, 0), Version::new(1, 2, 4)] {
+            note_appimage_version(&data, &version, appimage);
+            assert_eq!(fs::read_to_string(&note).unwrap(), format!("{version}\n"));
+        }
     }
 
     #[test]

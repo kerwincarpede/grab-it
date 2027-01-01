@@ -1,8 +1,9 @@
 use image::RgbImage;
 
-#[cfg(any(target_os = "macos", test))]
 use crate::capture::Rect;
 use crate::ocr::OcrLine;
+#[cfg(any(target_os = "macos", test))]
+use crate::ocr_tiles::{Tile, tiles};
 
 #[cfg(any(target_os = "macos", test))]
 const SHORT_LINE_CHARS: usize = 2;
@@ -15,139 +16,31 @@ const MIN_STRUCTURAL_CONFIDENCE: f32 = 0.3;
 const UPSCALE_MAX_EDGE: u32 = 2048;
 
 #[cfg(any(target_os = "macos", test))]
-const MAX_TILE: u32 = 4096;
+const MAX_TILE: u32 = 1792;
 #[cfg(any(target_os = "macos", test))]
-const TILE_OVERLAP: u32 = 128;
-#[cfg(any(target_os = "macos", test))]
-const SEAM_SLACK: u32 = TILE_OVERLAP / 4;
+const UPSCALED_TILE_HEIGHT: u32 = 712;
 
 #[cfg(any(target_os = "macos", test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Tile {
-    rect: Rect,
-    core: (u32, u32, u32, u32),
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn spans(length: u32) -> Vec<(u32, u32, u32, u32)> {
-    if length <= MAX_TILE {
-        return vec![(0, length, 0, length)];
-    }
-    let extra = length - MAX_TILE;
-    let count = 1 + extra.div_ceil(MAX_TILE - TILE_OVERLAP);
-    let step = extra.div_ceil(count - 1);
-    let starts: Vec<u32> = (0..count).map(|i| (i * step).min(extra)).collect();
-    let boundary = |i: usize| -> u32 {
-        if i == 0 {
-            0
-        } else if i == starts.len() {
-            length
-        } else {
-            (starts[i] + starts[i - 1] + MAX_TILE) / 2
-        }
+fn vision_tiles((width, height): (u32, u32), upscale: bool) -> Vec<Tile> {
+    let max_height = if upscale {
+        UPSCALED_TILE_HEIGHT
+    } else {
+        width.clamp(UPSCALED_TILE_HEIGHT, MAX_TILE)
     };
-    starts
-        .iter()
-        .enumerate()
-        .map(|(i, &start)| (start, MAX_TILE, boundary(i), boundary(i + 1)))
-        .collect()
+    let max_width = if upscale { width } else { MAX_TILE };
+    tiles((width, height), (max_width, max_height))
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn tiles((width, height): (u32, u32)) -> Vec<Tile> {
-    let columns = spans(width);
-    spans(height)
-        .into_iter()
-        .flat_map(|(y, h, top, bottom)| {
-            columns.iter().map(move |&(x, w, left, right)| Tile {
-                rect: Rect {
-                    x: x as i32,
-                    y: y as i32,
-                    width: w,
-                    height: h,
-                },
-                core: (left, right, top, bottom),
-            })
-        })
-        .collect()
-}
-
-#[cfg(any(target_os = "macos", test))]
-#[derive(Debug)]
-struct TileLine {
-    line: OcrLine,
-    tile: Tile,
-    in_core: bool,
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn tile_lines(lines: Vec<OcrLine>, tile: &Tile) -> Vec<TileLine> {
-    let shift = |rect: &mut Rect| {
-        rect.x += tile.rect.x;
-        rect.y += tile.rect.y;
-    };
-    let (left, right, top, bottom) = tile.core;
-    let within = |rect: &Rect, slack: u32| {
-        let cx = 2 * i64::from(rect.x) + i64::from(rect.width);
-        let cy = 2 * i64::from(rect.y) + i64::from(rect.height);
-        let slack = 2 * i64::from(slack);
-        (2 * i64::from(left) - slack..2 * i64::from(right) + slack).contains(&cx)
-            && (2 * i64::from(top) - slack..2 * i64::from(bottom) + slack).contains(&cy)
-    };
-    lines
-        .into_iter()
-        .filter_map(|mut line| {
-            shift(&mut line.rect);
-            for word in &mut line.words {
-                shift(&mut word.rect);
-            }
-            within(&line.rect, SEAM_SLACK).then(|| TileLine {
-                in_core: within(&line.rect, 0),
-                line,
-                tile: *tile,
-            })
-        })
-        .collect()
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn shared_area(a: &Rect, b: &Rect) -> i64 {
-    let span = |a0: i32, a1: u32, b0: i32, b1: u32| {
-        let start = i64::from(a0.max(b0));
-        let end = (i64::from(a0) + i64::from(a1)).min(i64::from(b0) + i64::from(b1));
-        (end - start).max(0)
-    };
-    span(a.x, a.width, b.x, b.width) * span(a.y, a.height, b.y, b.height)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn merge_tiles(mut lines: Vec<TileLine>) -> Vec<OcrLine> {
-    let area = |rect: &Rect| i64::from(rect.width) * i64::from(rect.height);
-    lines.sort_by_key(|l| (!l.in_core, std::cmp::Reverse(area(&l.line.rect))));
-    let mut kept: Vec<TileLine> = Vec::with_capacity(lines.len());
-    for line in lines {
-        let repeated = kept.iter().any(|other| {
-            other.tile != line.tile
-                && 2 * shared_area(&other.line.rect, &line.line.rect)
-                    >= area(&other.line.rect).min(area(&line.line.rect))
-        });
-        if !repeated {
-            kept.push(line);
-        }
-    }
-    kept.into_iter().map(|l| l.line).collect()
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn reading_order(lines: Vec<OcrLine>) -> Vec<OcrLine> {
+pub fn reading_order(lines: Vec<OcrLine>) -> Vec<OcrLine> {
     if lines.len() <= 1 {
         return lines;
     }
     let ref_h = median_height(&lines).unwrap_or(20);
-    order_block(lines, ref_h)
+    let mut ordered = Vec::with_capacity(lines.len());
+    order_block(lines.iter().collect(), ref_h, &mut ordered);
+    ordered.into_iter().cloned().collect()
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn median_height(lines: &[OcrLine]) -> Option<u32> {
     let mut heights: Vec<u32> = lines
         .iter()
@@ -161,209 +54,225 @@ fn median_height(lines: &[OcrLine]) -> Option<u32> {
     Some(heights[heights.len() / 2])
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn order_block(lines: Vec<OcrLine>, ref_h: u32) -> Vec<OcrLine> {
-    if lines.len() <= 1 {
-        return lines;
+type Block<'a> = Vec<&'a OcrLine>;
+
+fn order_block<'a>(mut lines: Block<'a>, ref_h: u32, ordered: &mut Block<'a>) {
+    while lines.len() > 1 {
+        if let Some(bands) = split_section_bands(&lines, ref_h)
+            && bands.iter().any(|band| has_multiline_columns(band, ref_h))
+        {
+            for band in bands {
+                order_block(band, ref_h, ordered);
+            }
+            return;
+        }
+        if let Some(columns) = split_multiline_columns(&lines, ref_h) {
+            for column in columns {
+                order_block(column, ref_h, ordered);
+            }
+            return;
+        }
+        let Some((before, middle, after)) = split_around_multiline_columns(&lines, ref_h) else {
+            break;
+        };
+        order_block(before, ref_h, ordered);
+        order_block(middle, ref_h, ordered);
+        lines = after;
     }
-    if let Some(bands) = split_section_bands(&lines, ref_h)
-        && bands
-            .iter()
-            .any(|band| split_multiline_columns(band, ref_h).is_some())
-    {
-        return bands
-            .into_iter()
-            .flat_map(|band| order_block(band, ref_h))
-            .collect();
-    }
-    if let Some(columns) = split_multiline_columns(&lines, ref_h) {
-        return columns
-            .into_iter()
-            .flat_map(|col| order_block(col, ref_h))
-            .collect();
-    }
-    if let Some((before, middle, after)) = split_around_multiline_columns(&lines, ref_h) {
-        let mut ordered = Vec::with_capacity(lines.len());
-        ordered.extend(order_block(before, ref_h));
-        ordered.extend(order_block(middle, ref_h));
-        ordered.extend(order_block(after, ref_h));
-        return ordered;
-    }
-    row_order(lines)
+    ordered.extend(into_rows(lines).into_iter().flat_map(|mut row| {
+        row.sort_by_key(|line| line.rect.x);
+        row
+    }));
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn split_multiline_columns(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrLine>>> {
-    if lines.len() < 4 {
-        return None;
-    }
-    let gutter_min = i64::from((ref_h * 2).max(24));
-    let mut indices: Vec<usize> = (0..lines.len()).collect();
-    indices.sort_by_key(|&i| (lines[i].rect.x, lines[i].rect.y));
+fn gutter(ref_h: u32) -> i64 {
+    i64::from((ref_h * 2).max(24))
+}
 
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut current: Vec<usize> = vec![indices[0]];
-    let mut max_right =
-        i64::from(lines[indices[0]].rect.x) + i64::from(lines[indices[0]].rect.width);
-    for &idx in &indices[1..] {
-        let left = i64::from(lines[idx].rect.x);
-        let right = left + i64::from(lines[idx].rect.width);
-        if left - max_right >= gutter_min {
-            groups.push(current);
-            current = vec![idx];
-            max_right = right;
-        } else {
-            current.push(idx);
-            max_right = max_right.max(right);
+struct Column {
+    left: i64,
+    right: i64,
+    top: i64,
+    bottom: i64,
+    first_middle: i64,
+    last_middle: i64,
+}
+
+impl Column {
+    fn of(line: &OcrLine) -> Self {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = line.rect;
+        let (left, top) = (i64::from(x), i64::from(y));
+        let middle = 2 * top + i64::from(height);
+        Self {
+            left,
+            right: left + i64::from(width),
+            top,
+            bottom: top + i64::from(height),
+            first_middle: middle,
+            last_middle: middle,
         }
     }
-    groups.push(current);
 
-    if groups.len() < 2 {
-        return None;
+    fn is_apart(&self, other: &Self, gutter: i64) -> bool {
+        self.left - other.right >= gutter || other.left - self.right >= gutter
     }
 
-    let is_multiline = |group: &[usize]| -> bool {
-        if group.len() < 2 {
+    fn join(&mut self, other: &Self) {
+        self.left = self.left.min(other.left);
+        self.right = self.right.max(other.right);
+        self.top = self.top.min(other.top);
+        self.bottom = self.bottom.max(other.bottom);
+        self.first_middle = self.first_middle.min(other.first_middle);
+        self.last_middle = self.last_middle.max(other.last_middle);
+    }
+}
+
+#[derive(Default)]
+struct Columns {
+    found: Vec<Column>,
+    lines: usize,
+}
+
+impl Columns {
+    fn add(&mut self, line: &OcrLine, gutter: i64) {
+        let mut column = Column::of(line);
+        self.found.retain(|other| {
+            let apart = other.is_apart(&column, gutter);
+            if !apart {
+                column.join(other);
+            }
+            apart
+        });
+        self.found.push(column);
+        self.lines += 1;
+    }
+
+    fn are_side_by_side(&self, ref_h: u32) -> bool {
+        if self.lines < 4 || self.found.len() < 2 {
             return false;
         }
-        let mut ys: Vec<i64> = group
+        let multiline: Vec<&Column> = self
+            .found
             .iter()
-            .map(|&i| 2 * i64::from(lines[i].rect.y) + i64::from(lines[i].rect.height))
+            .filter(|column| {
+                column.last_middle - column.first_middle >= 2 * i64::from(ref_h.max(1))
+            })
             .collect();
-        ys.sort_unstable();
-        ys.last().copied().unwrap_or(0) - ys.first().copied().unwrap_or(0)
-            >= 2 * i64::from(ref_h.max(1))
-    };
-
-    let multiline_groups: Vec<&Vec<usize>> = groups.iter().filter(|g| is_multiline(g)).collect();
-    if multiline_groups.len() < 2 {
-        return None;
+        multiline.iter().enumerate().any(|(i, a)| {
+            multiline[i + 1..]
+                .iter()
+                .any(|b| a.top.max(b.top) < a.bottom.min(b.bottom))
+        })
     }
-
-    let y_span = |group: &[usize]| -> (i64, i64) {
-        let min_y = group
-            .iter()
-            .map(|&i| i64::from(lines[i].rect.y))
-            .min()
-            .unwrap_or(0);
-        let max_y = group
-            .iter()
-            .map(|&i| i64::from(lines[i].rect.y) + i64::from(lines[i].rect.height))
-            .max()
-            .unwrap_or(0);
-        (min_y, max_y)
-    };
-    let spans: Vec<(i64, i64)> = multiline_groups.iter().map(|g| y_span(g)).collect();
-    let any_overlap = spans.iter().enumerate().any(|(i, &(a0, a1))| {
-        spans[i + 1..]
-            .iter()
-            .any(|&(b0, b1)| a0.max(b0) < a1.min(b1))
-    });
-    if !any_overlap {
-        return None;
-    }
-
-    Some(
-        groups
-            .into_iter()
-            .map(|group| group.into_iter().map(|i| lines[i].clone()).collect())
-            .collect(),
-    )
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn split_section_bands(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrLine>>> {
-    if lines.len() < 2 {
+fn has_multiline_columns(lines: &[&OcrLine], ref_h: u32) -> bool {
+    let mut columns = Columns::default();
+    for line in lines {
+        columns.add(line, gutter(ref_h));
+    }
+    columns.are_side_by_side(ref_h)
+}
+
+fn split_multiline_columns<'a>(lines: &[&'a OcrLine], ref_h: u32) -> Option<Vec<Block<'a>>> {
+    if !has_multiline_columns(lines, ref_h) {
         return None;
     }
+    let mut sorted = lines.to_vec();
+    sorted.sort_by_key(|line| (line.rect.x, line.rect.y));
+    let mut columns: Vec<Block> = Vec::new();
+    let mut max_right = i64::MIN;
+    for line in sorted {
+        let left = i64::from(line.rect.x);
+        match columns.last_mut() {
+            Some(column) if left - max_right < gutter(ref_h) => column.push(line),
+            _ => columns.push(vec![line]),
+        }
+        max_right = max_right.max(left + i64::from(line.rect.width));
+    }
+    Some(columns)
+}
+
+fn split_section_bands<'a>(lines: &[&'a OcrLine], ref_h: u32) -> Option<Vec<Block<'a>>> {
     let gap_threshold = i64::from(ref_h.max(1)) * 3;
-    let mut indices: Vec<usize> = (0..lines.len()).collect();
-    indices.sort_by_key(|&i| (lines[i].rect.y, lines[i].rect.x));
+    let mut sorted = lines.to_vec();
+    sorted.sort_by_key(|line| (line.rect.y, line.rect.x));
 
-    let mut bands: Vec<Vec<usize>> = Vec::new();
-    let mut current = vec![indices[0]];
-    let mut max_bottom =
-        i64::from(lines[indices[0]].rect.y) + i64::from(lines[indices[0]].rect.height);
-    for &idx in &indices[1..] {
-        let top = i64::from(lines[idx].rect.y);
-        let bottom = top + i64::from(lines[idx].rect.height);
-        if (top - max_bottom) * 2 > gap_threshold {
-            bands.push(current);
-            current = vec![idx];
-            max_bottom = bottom;
-        } else {
-            current.push(idx);
-            max_bottom = max_bottom.max(bottom);
+    let mut bands: Vec<Block> = Vec::new();
+    let mut max_bottom = i64::MIN;
+    for line in sorted {
+        let top = i64::from(line.rect.y);
+        match bands.last_mut() {
+            Some(band) if (top - max_bottom) * 2 <= gap_threshold => band.push(line),
+            _ => bands.push(vec![line]),
         }
+        max_bottom = max_bottom.max(top + i64::from(line.rect.height));
     }
-    bands.push(current);
-
-    if bands.len() < 2 {
-        return None;
-    }
-    Some(
-        bands
-            .into_iter()
-            .map(|band| band.into_iter().map(|i| lines[i].clone()).collect())
-            .collect(),
-    )
+    (bands.len() >= 2).then_some(bands)
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn split_around_multiline_columns(
-    lines: &[OcrLine],
+fn split_around_multiline_columns<'a>(
+    lines: &[&'a OcrLine],
     ref_h: u32,
-) -> Option<(Vec<OcrLine>, Vec<OcrLine>, Vec<OcrLine>)> {
-    let mut indices: Vec<usize> = (0..lines.len()).collect();
-    indices.sort_by_key(|&i| (lines[i].rect.y, lines[i].rect.x));
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut rest = indices.into_iter().peekable();
-    while let Some(first) = rest.next() {
-        let bottom = i64::from(lines[first].rect.y) + i64::from(lines[first].rect.height);
-        let mut row = vec![first];
-        while let Some(next) = rest.next_if(|&i| {
-            2 * i64::from(lines[i].rect.y) + i64::from(lines[i].rect.height) < 2 * bottom
-        }) {
-            row.push(next);
-        }
-        rows.push(row);
-    }
+) -> Option<(Block<'a>, Block<'a>, Block<'a>)> {
+    let rows = into_rows(lines.to_vec());
     if rows.len() < 3 {
         return None;
     }
+    let gutter = gutter(ref_h);
+    let mut extents_below = vec![(i64::MAX, i64::MIN)];
+    for row in rows.iter().rev() {
+        let below = extents_below[extents_below.len() - 1];
+        extents_below.push(row.iter().map(|line| Column::of(line)).fold(
+            below,
+            |(first_right, last_left), line| {
+                (first_right.min(line.right), last_left.max(line.left))
+            },
+        ));
+    }
+    extents_below.reverse();
+
     for start in 0..rows.len() {
-        for end in ((start + 2)..=rows.len()).rev() {
-            if start == 0 && end == rows.len() {
-                continue;
+        let mut columns = Columns::default();
+        let mut found = None;
+        for (row, end) in rows[start..].iter().zip(start + 1..) {
+            for line in row {
+                columns.add(line, gutter);
             }
-            let middle: Vec<OcrLine> = rows[start..end]
-                .iter()
-                .flatten()
-                .map(|&i| lines[i].clone())
-                .collect();
-            if split_multiline_columns(&middle, ref_h).is_some() {
-                let before: Vec<OcrLine> = rows[..start]
-                    .iter()
-                    .flatten()
-                    .map(|&i| lines[i].clone())
-                    .collect();
-                let after: Vec<OcrLine> = rows[end..]
-                    .iter()
-                    .flatten()
-                    .map(|&i| lines[i].clone())
-                    .collect();
-                return Some((before, middle, after));
+            if end >= start + 2
+                && (start, end) != (0, rows.len())
+                && columns.are_side_by_side(ref_h)
+            {
+                found = Some(end);
             }
+            let (first_right, last_left) = extents_below[end];
+            if let [only] = columns.found.as_slice()
+                && first_right > only.left - gutter
+                && last_left < only.right + gutter
+            {
+                break;
+            }
+        }
+        if let Some(end) = found {
+            let block = |rows: &[Block<'a>]| rows.concat();
+            return Some((
+                block(&rows[..start]),
+                block(&rows[start..end]),
+                block(&rows[end..]),
+            ));
         }
     }
     None
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn row_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
+fn into_rows(mut lines: Block) -> Vec<Block> {
     lines.sort_by_key(|line| (line.rect.y, line.rect.x));
-    let mut ordered = Vec::with_capacity(lines.len());
+    let mut rows = Vec::new();
     let mut rest = lines.into_iter().peekable();
     while let Some(first) = rest.next() {
         let bottom = i64::from(first.rect.y) + i64::from(first.rect.height);
@@ -373,10 +282,9 @@ fn row_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
         {
             row.push(next);
         }
-        row.sort_by_key(|line| line.rect.x);
-        ordered.extend(row);
+        rows.push(row);
     }
-    ordered
+    rows
 }
 
 #[cfg(target_os = "macos")]
@@ -1011,11 +919,12 @@ mod mac {
     };
 
     use super::{
-        filter_structural_lines, is_code_like, keep_candidate, merge_tiles,
-        normalise_mixed_script_homoglyphs, pick_languages, pixel_rect, reading_order,
-        should_upscale, strip_leading_icons, tile_lines, tiles, word_ranges,
+        filter_structural_lines, is_code_like, keep_candidate, normalise_mixed_script_homoglyphs,
+        pick_languages, pixel_rect, reading_order, should_upscale, strip_leading_icons,
+        vision_tiles, word_ranges,
     };
     use crate::ocr::{OcrLine, OcrWord};
+    use crate::ocr_tiles::{merge_tiles, tile_lines};
 
     pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
         AnyClass::get(c"VNRecognizeTextRequest")?;
@@ -1071,31 +980,24 @@ mod mac {
     }
 
     fn recognize(image: &RgbImage) -> Result<Vec<OcrLine>, String> {
-        let tiles = tiles(image.dimensions());
+        let upscale = should_upscale(image.dimensions());
+        let tiles = vision_tiles(image.dimensions(), upscale);
         if let [_] = tiles.as_slice() {
-            return recognize_one(image);
+            return recognize_one(image, upscale);
         }
         let mut lines = Vec::new();
         for tile in &tiles {
-            let rect = tile.rect;
-            let part = image::imageops::crop_imm(
-                image,
-                rect.x.unsigned_abs(),
-                rect.y.unsigned_abs(),
-                rect.width,
-                rect.height,
-            )
-            .to_image();
-            let read = autoreleasepool(|_| recognize_one(&part))?;
+            let part = tile.crop(image);
+            let read = autoreleasepool(|_| recognize_one(&part, upscale))?;
             lines.extend(tile_lines(read, tile));
         }
         Ok(reading_order(merge_tiles(lines)))
     }
 
-    fn recognize_one(image: &RgbImage) -> Result<Vec<OcrLine>, String> {
+    fn recognize_one(image: &RgbImage, upscale: bool) -> Result<Vec<OcrLine>, String> {
         let orig_size = image.dimensions();
         let upscaled;
-        let source = if should_upscale(orig_size) {
+        let source = if upscale {
             upscaled = image::imageops::resize(
                 image,
                 orig_size.0 * 2,
@@ -1207,6 +1109,49 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ocr_tiles::tests::boxed;
+
+    fn texts(lines: Vec<OcrLine>) -> Vec<String> {
+        lines.into_iter().map(|line| line.text).collect()
+    }
+
+    #[test]
+    fn a_long_capture_is_put_in_order_quickly() {
+        let started = std::time::Instant::now();
+        let column = |name: &str, x: i32| -> Vec<OcrLine> {
+            (0..2000)
+                .map(|row| boxed(&format!("{name}{row}"), x, 40 + row * 15, 200, 12))
+                .collect()
+        };
+        let order = |lines: &[OcrLine]| {
+            let mut mixed = lines.to_vec();
+            mixed.sort_by_key(|line| (line.rect.y, -line.rect.x));
+            assert_eq!(texts(reading_order(mixed)), texts(lines.to_vec()));
+        };
+        let mut lines = column("a", 0);
+        order(&lines);
+        lines.insert(0, boxed("title", 0, 0, 900, 20));
+        lines.extend(column("b", 300));
+        lines.extend(column("c", 600));
+        order(&lines);
+        let took = started.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+    }
+
+    #[test]
+    fn columns_whose_rows_never_line_up_are_read_one_by_one() {
+        let lines = vec![
+            boxed("title", 0, 0, 500, 20),
+            boxed("left 1", 0, 30, 100, 20),
+            boxed("right 1", 300, 60, 100, 20),
+            boxed("left 2", 0, 90, 100, 20),
+            boxed("right 2", 300, 120, 100, 20),
+        ];
+        assert_eq!(
+            texts(reading_order(lines)),
+            ["title", "left 1", "left 2", "right 1", "right 2"]
+        );
+    }
 
     #[test]
     fn a_box_at_the_bottom_left_lands_at_the_bottom_left_in_pixels() {
@@ -1314,222 +1259,6 @@ mod tests {
     }
 
     #[test]
-    fn a_small_image_is_one_tile() {
-        let tiles = tiles((4096, 2000));
-        assert_eq!(
-            tiles,
-            vec![Tile {
-                rect: Rect {
-                    x: 0,
-                    y: 0,
-                    width: 4096,
-                    height: 2000,
-                },
-                core: (0, 4096, 0, 2000),
-            }]
-        );
-    }
-
-    fn check_spans(length: u32) -> Vec<(u32, u32, u32, u32)> {
-        let spans = spans(length);
-        assert_eq!(spans[0].0, 0, "{spans:?}");
-        assert_eq!(spans[0].2, 0, "{spans:?}");
-        let last = spans[spans.len() - 1];
-        assert_eq!(last.0 + last.1, length, "{spans:?}");
-        assert_eq!(last.3, length, "{spans:?}");
-        for &(start, len, core_start, core_end) in &spans {
-            assert!(len <= MAX_TILE, "{spans:?}");
-            assert!(start <= core_start && core_end <= start + len, "{spans:?}");
-            assert!(core_start < core_end, "{spans:?}");
-        }
-        for pair in spans.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            assert!(a.0 + a.1 >= b.0 + TILE_OVERLAP, "overlap {spans:?}");
-            assert_eq!(a.3, b.2, "{spans:?}");
-        }
-        spans
-    }
-
-    #[test]
-    fn a_wide_image_is_read_in_overlapping_tiles() {
-        let spans = check_spans(10832);
-        assert_eq!(spans.len(), 3, "{spans:?}");
-        for length in [4097, 4224, 7000, 8064, 8065, 12000, 40000] {
-            check_spans(length);
-        }
-    }
-
-    #[test]
-    fn tiles_cover_both_directions_row_by_row() {
-        let tiles = tiles((10832, 5000));
-        assert_eq!(tiles.len(), 3 * 2);
-        assert_eq!((tiles[0].rect.x, tiles[0].rect.y), (0, 0));
-        assert_eq!((tiles[1].rect.y, tiles[3].rect.x), (0, 0));
-        assert!(tiles[3].rect.y > 0);
-        for tile in &tiles {
-            assert!(tile.rect.width <= MAX_TILE && tile.rect.height <= MAX_TILE);
-        }
-    }
-
-    fn boxed(text: &str, x: i32, y: i32, width: u32, height: u32) -> OcrLine {
-        let rect = Rect {
-            x,
-            y,
-            width,
-            height,
-        };
-        OcrLine {
-            text: text.to_owned(),
-            rect,
-            words: vec![crate::ocr::OcrWord {
-                text: text.to_owned(),
-                rect,
-            }],
-        }
-    }
-
-    #[test]
-    fn tile_lines_move_into_image_pixels() {
-        let tile = Tile {
-            rect: Rect {
-                x: 1000,
-                y: 500,
-                width: 4096,
-                height: 4096,
-            },
-            core: (1064, 5000, 500, 4596),
-        };
-        let kept = merge_tiles(tile_lines(vec![boxed("Newest", 100, 20, 60, 10)], &tile));
-        assert_eq!(kept, vec![boxed("Newest", 1100, 520, 60, 10)]);
-    }
-
-    #[test]
-    fn a_line_in_the_overlap_is_kept_by_one_tile_only() {
-        let spans = spans(10832);
-        let make = |(x, w, left, right): (u32, u32, u32, u32)| Tile {
-            rect: Rect {
-                x: x as i32,
-                y: 0,
-                width: w,
-                height: 3780,
-            },
-            core: (left, right, 0, 3780),
-        };
-        let (first, second) = (make(spans[0]), make(spans[1]));
-        let image_x = second.rect.x + 10;
-        let from_first = vec![boxed("Labels", image_x - first.rect.x, 40, 50, 12)];
-        let from_second = vec![boxed("Labels", image_x - second.rect.x, 40, 50, 12)];
-        let mut lines = tile_lines(from_first, &first);
-        lines.extend(tile_lines(from_second, &second));
-        assert_eq!(merge_tiles(lines).len(), 1);
-    }
-
-    #[test]
-    fn a_line_on_a_seam_is_kept_once_however_each_tile_measures_it() {
-        let spans = spans(9000);
-        let make = |(x, w, left, right): (u32, u32, u32, u32)| Tile {
-            rect: Rect {
-                x: x as i32,
-                y: 0,
-                width: w,
-                height: 400,
-            },
-            core: (left, right, 0, 400),
-        };
-        let (first, second) = (make(spans[0]), make(spans[1]));
-        let boundary = first.core.1 as i32;
-        let seen = |tile: &Tile, centre: i32| {
-            tile_lines(
-                vec![boxed("pineapple", centre - 224 - tile.rect.x, 58, 448, 49)],
-                tile,
-            )
-        };
-        let mut lines = seen(&first, boundary + 1);
-        lines.extend(seen(&second, boundary - 2));
-        assert_eq!(merge_tiles(lines).len(), 1);
-    }
-
-    #[test]
-    fn a_line_well_past_a_tile_core_is_left_to_its_neighbour() {
-        let spans = spans(9000);
-        let (x, w, left, right) = spans[0];
-        let first = Tile {
-            rect: Rect {
-                x: x as i32,
-                y: 0,
-                width: w,
-                height: 400,
-            },
-            core: (left, right, 0, 400),
-        };
-        let past = (right + SEAM_SLACK) as i32;
-        let lines = tile_lines(vec![boxed("Labels", past, 40, 50, 12)], &first);
-        assert!(lines.is_empty(), "{lines:?}");
-    }
-
-    #[test]
-    fn a_whole_line_wins_over_its_part_cut_at_a_tile_edge() {
-        let tile = |x: i32, core: (u32, u32, u32, u32)| Tile {
-            rect: Rect {
-                x,
-                y: 0,
-                width: MAX_TILE,
-                height: 400,
-            },
-            core,
-        };
-        let seam = MAX_TILE - TILE_OVERLAP / 2;
-        let first = tile(0, (0, seam, 0, 400));
-        let second = tile((MAX_TILE - TILE_OVERLAP) as i32, (seam, 8000, 0, 400));
-        let mut lines = tile_lines(vec![boxed("pine", 4000, 40, 96, 12)], &first);
-        assert_eq!(lines.len(), 1);
-        lines.extend(tile_lines(
-            vec![boxed("pineapple", 4000 - second.rect.x, 40, 200, 12)],
-            &second,
-        ));
-        let kept = merge_tiles(lines);
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(kept[0].text, "pineapple");
-    }
-
-    #[test]
-    fn lines_from_side_by_side_tiles_read_top_to_bottom() {
-        let spans = spans(6400);
-        let make = |(x, w, left, right): (u32, u32, u32, u32)| Tile {
-            rect: Rect {
-                x: x as i32,
-                y: 0,
-                width: w,
-                height: 3600,
-            },
-            core: (left, right, 0, 3600),
-        };
-        let (left, right) = (make(spans[0]), make(spans[1]));
-        let at = |tile: &Tile, text: &str, image_x: i32, y: i32| {
-            boxed(text, image_x - tile.rect.x, y, 80, 20)
-        };
-        let mut lines = tile_lines(
-            vec![
-                at(&left, "New issue", 100, 40),
-                at(&left, "Labels", 100, 400),
-            ],
-            &left,
-        );
-        lines.extend(tile_lines(
-            vec![
-                at(&right, "Newest", 6000, 39),
-                at(&right, "Assignee", 6000, 200),
-            ],
-            &right,
-        ));
-        let text: Vec<String> = reading_order(merge_tiles(lines))
-            .into_iter()
-            .map(|line| line.text)
-            .collect();
-        assert_eq!(text, ["New issue", "Labels", "Newest", "Assignee"]);
-    }
-
-    #[test]
     fn lines_on_one_row_read_left_to_right() {
         let lines = vec![
             boxed("right", 300, 10, 50, 20),
@@ -1611,7 +1340,8 @@ mod tests {
         use crate::ocr::tests::{FIXTURE_WORD, fixture_png};
         let fixture = image::open(fixture_png()).unwrap().into_rgb8();
         let mut wide = RgbImage::from_pixel(9000, 400, image::Rgb([255, 255, 255]));
-        let seam = spans(9000)[0].3;
+        let tiles = vision_tiles((9000, 400), false);
+        let seam = (tiles[0].rect.width + tiles[1].rect.x.unsigned_abs()) / 2;
         for x in [200, seam - fixture.width() / 2, 8000] {
             image::imageops::overlay(&mut wide, &fixture, i64::from(x), 120);
         }
@@ -1625,6 +1355,37 @@ mod tests {
             .filter(|word| word.text.to_lowercase() == FIXTURE_WORD)
             .count();
         assert_eq!(found, 3, "{lines:?}");
+    }
+
+    #[test]
+    fn a_capture_is_read_in_tiles_vision_does_not_shrink() {
+        let sizes = |size, upscale| -> Vec<(u32, u32)> {
+            vision_tiles(size, upscale)
+                .iter()
+                .map(|tile| (tile.rect.width, tile.rect.height))
+                .collect()
+        };
+        assert_eq!(sizes((900, 500), true), [(900, 500)]);
+        assert_eq!(sizes((1920, 1080), true), [(1920, 604); 2]);
+        assert_eq!(sizes((3024, 1964), false), [(1768, 1046); 4]);
+        assert_eq!(sizes((3840, 2160), false).len(), 6);
+        for (width, height) in sizes((1000, 20000), false) {
+            assert!(width == 1000 && height <= 1000, "{width} x {height}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vision_reads_small_text_in_large_and_tall_captures() {
+        use crate::ocr::tests::{email_rows, emails_read};
+        for (columns, rows) in [(8, 98), (2, 260)] {
+            let Some(read) = read(&email_rows(columns, rows)) else {
+                return;
+            };
+            let found = emails_read(&read.unwrap());
+            let all = (columns * rows) as usize;
+            assert!(found >= all * 95 / 100 && found <= all, "{found} of {all}");
+        }
     }
 
     #[cfg(target_os = "macos")]

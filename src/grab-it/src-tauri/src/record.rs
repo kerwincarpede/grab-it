@@ -1,7 +1,9 @@
 use std::{
+    cell::Cell,
     fs::{self, File},
-    io::BufWriter,
+    io::{BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -21,6 +23,7 @@ use crate::{
     capture::{self, Rect},
     commands::{SettingsState, lock},
     ffmpeg::{self, FileProgress, FileState, Video, VideoSpec},
+    fragments::{keep_whole, write_length},
     frame_overlays::Overlays,
     frames::{self, FrameSource, NativeGrab},
     gif_writer::GifWriter,
@@ -30,6 +33,7 @@ use crate::{
     recording_editor::RecordingEditorState,
     screen::MonitorInfo,
     settings::{RecordingFormat, RecordingSettings, Removal},
+    storage::disk_space,
 };
 
 pub const RECORDINGS_DIR: &str = "recordings";
@@ -1119,6 +1123,11 @@ fn start_session(
                         "the recording was discarded".to_owned()
                     })
                 }
+                Some(Ok(_)) if !path.is_file() => {
+                    let message = folder_gone(microphone || system);
+                    actions::report_failure(&handle, &message);
+                    Err(message)
+                }
                 Some(Ok((duration, _))) if session.agent.is_some() => {
                     let duration_ms = duration.as_millis() as u64;
                     let id = crate::agent::add_recording(&handle, &path, duration_ms);
@@ -1280,6 +1289,111 @@ fn final_note(failed: &[(&str, String)], kept: bool, muxed: Result<(), String>) 
     }
 }
 
+const DISK_FULL: &str = "the disk is full";
+const DISK_NEARLY_FULL: &str = "the disk is almost full";
+const WRITING_STOPPED: &str = "the file could not be written any further";
+const FULL_BELOW: u64 = 1_000_000;
+
+fn disk_is_full(path: &Path, err: &str, needed: u64) -> bool {
+    err.contains("No space left") || disk_space(path).is_some_and(|disk| disk.free < needed)
+}
+
+fn why_writing_stopped(path: &Path, err: &str) -> &'static str {
+    if disk_is_full(path, err, FULL_BELOW) {
+        DISK_FULL
+    } else {
+        WRITING_STOPPED
+    }
+}
+
+fn why_sound_was_not_added(path: &Path, err: String) -> String {
+    let second_copy = fs::metadata(path).map_or(0, |video| video.len());
+    if disk_is_full(path, &err, second_copy.max(FULL_BELOW)) {
+        DISK_FULL.to_owned()
+    } else {
+        err
+    }
+}
+
+fn folder_gone(had_sound: bool) -> String {
+    let without = if had_sound { ", without its sound" } else { "" };
+    format!(
+        "the save folder is no longer there. What was recorded is still in that folder{without}, \
+         and shows in the Library once the folder is back."
+    )
+}
+
+const ROOM_INTERVAL: Duration = Duration::from_secs(1);
+const RESERVE_SECONDS: u64 = 10;
+const SOUND_BYTES_PER_SECOND: u64 = 60_000;
+
+struct Room {
+    reserve: u64,
+    sound: bool,
+    look_at: Duration,
+    watched: bool,
+}
+
+impl Room {
+    fn new(spec: &VideoSpec, sound: bool) -> Self {
+        Self {
+            reserve: spec.bitrate() / 8 * RESERVE_SECONDS,
+            sound,
+            look_at: Duration::ZERO,
+            watched: true,
+        }
+    }
+
+    fn needed(&self, written: u64, length: Duration) -> u64 {
+        let second_copy = if self.sound {
+            written + length.as_secs() * SOUND_BYTES_PER_SECOND
+        } else {
+            0
+        };
+        self.reserve + second_copy
+    }
+
+    fn runs_out(&mut self, length: Duration, path: &Path, has: impl Fn(u64) -> bool) -> bool {
+        if !self.watched || length < self.look_at {
+            return false;
+        }
+        let first = self.look_at.is_zero();
+        self.look_at = length + ROOM_INTERVAL;
+        let short = fs::metadata(path).is_ok_and(|file| !has(self.needed(file.len(), length)));
+        if first && short {
+            self.watched = false;
+        }
+        short && self.watched
+    }
+}
+
+fn has_room(path: &Path, needed: u64) -> bool {
+    disk_space(path).is_none_or(|disk| disk.free >= needed) || can_be_freed(path, needed)
+}
+
+#[cfg(target_os = "macos")]
+fn can_be_freed(path: &Path, needed: u64) -> bool {
+    use objc2_foundation::{
+        NSNumber, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey as CAPACITY,
+    };
+    objc2::rc::autoreleasepool(|_| {
+        let Some(url) = NSURL::from_file_path(path) else {
+            return false;
+        };
+        let mut value = None;
+        let key = unsafe { CAPACITY };
+        unsafe { url.getResourceValue_forKey_error(&mut value, key) }.is_ok()
+            && value
+                .and_then(|value| value.downcast::<NSNumber>().ok())
+                .is_some_and(|free| free.as_u64() >= needed)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn can_be_freed(_path: &Path, _needed: u64) -> bool {
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_mp4(
     source: &mut dyn FrameSource,
@@ -1346,35 +1460,40 @@ fn record_mp4(
     let mut converter = FrameConverter::new(grabbed_size, output_size, target_format);
     let mut encoded_frame = vec![0u8; converter.output_bytes()];
     converter.convert(&frame, &mut encoded_frame);
-    let mut video =
-        Video::start(&ready.path, ready.encoder, &spec, path).map_err(|err| err.to_string())?;
+    let mut video = Video::start_recording(&ready.path, ready.encoder, &spec, path)
+        .map_err(|err| err.to_string())?;
+    let mut room = Room::new(&spec, !sounds.is_empty());
     let mut track = CursorTrack::new(grabbed_size, &spec);
     let started = Instant::now();
     let mut pacer = Pacer::new(spec.fps);
-    loop {
-        video
-            .write_raw(&encoded_frame)
-            .map_err(|err| err.to_string())?;
+    let written = 'recording: loop {
+        if let Err(err) = video.write_raw(&encoded_frame) {
+            break Err(err);
+        }
         track.push(pointer, 1);
         for _ in 0..pacer.wrote_frame(started.elapsed()) {
             if controls.stopped() {
                 break;
             }
-            video
-                .write_raw(&encoded_frame)
-                .map_err(|err| err.to_string())?;
+            if let Err(err) = video.write_raw(&encoded_frame) {
+                break 'recording Err(err);
+            }
             pacer.repeated();
             track.push(pointer, 1);
         }
         if controls.stopped() {
-            break;
+            break Ok(());
+        }
+        if room.runs_out(pacer.duration(), path, |needed| has_room(path, needed)) {
+            controls.end_early(DISK_NEARLY_FULL, DISK_NEARLY_FULL);
+            break Ok(());
         }
         if controls.paused() {
             controls.wait_while_paused();
             overlays.skip_input();
             pacer.resume(started.elapsed());
             if controls.stopped() {
-                break;
+                break Ok(());
             }
         }
         mute(&sounds);
@@ -1412,16 +1531,28 @@ fn record_mp4(
             }
             Ok(NativeGrab::Frame { .. }) => {
                 controls.end_early(AREA_CHANGED, AREA_CHANGED);
-                break;
+                break Ok(());
             }
             Err(_) if source.interrupted() => last_generation = None,
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
-                break;
+                break Ok(());
             }
         }
+    };
+    let mut length = pacer.duration();
+    if let Err(err) = written.and_then(|()| video.finish()) {
+        let err = err.to_string();
+        match keep_whole(path) {
+            Ok(0) => return Err(err),
+            Ok(frames) => {
+                length = length.min(Duration::from_secs_f64(frames as f64 / f64::from(spec.fps)));
+                track.positions.truncate(frames as usize);
+            }
+            Err(unread) => eprintln!("Grab-it: could not check {}: {unread}", path.display()),
+        }
+        controls.end_early(why_writing_stopped(path, &err), &err);
     }
-    video.finish().map_err(|err| err.to_string())?;
     let mut captured = Vec::new();
     let mut stopped = Vec::new();
     for sound in sounds {
@@ -1467,12 +1598,12 @@ fn record_mp4(
             let sidecar_job = has_mic.then(|| {
                 let ffmpeg_path = &ready.path;
                 let tracks = &tracks;
-                let duration = pacer.duration();
+                let duration = length;
                 let sidecar = &sidecar;
                 scope.spawn(move || ffmpeg::write_sound(ffmpeg_path, tracks, duration, sidecar))
             });
             let mux_result = mux_removing_noise(noise_for_mux, |model| {
-                ffmpeg::add_audio(&ready.path, path, &tracks, model, pacer.duration())
+                ffmpeg::add_audio(&ready.path, path, &tracks, model, length)
             });
             let sidecar_err = sidecar_job.and_then(|job| match job.join() {
                 Ok(Ok(())) => None,
@@ -1481,6 +1612,7 @@ fn record_mp4(
             });
             (mux_result, sidecar_err)
         });
+        let muxed = muxed.map_err(|err| why_sound_was_not_added(path, err));
         track.remove_noise = denoised;
         if muxed.is_err() {
             if has_mic {
@@ -1493,6 +1625,16 @@ fn record_mp4(
     } else {
         Ok(())
     };
+    if (!kept || muxed.is_err())
+        && let Err(err) = ffmpeg::join_fragments(&ready.path, path)
+    {
+        eprintln!("Grab-it: the recording stays in fragments: {err}");
+        match write_length(path, length) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("Grab-it: its header is not one that can take its length"),
+            Err(err) => eprintln!("Grab-it: could not write its length: {err}"),
+        }
+    }
     track.audio = Some(if muxed.is_ok() { sources } else { Vec::new() });
     let stopped = stopped.into_iter().next().filter(|_| muxed.is_ok());
     let too_slow = pacer
@@ -1502,7 +1644,7 @@ fn record_mp4(
     if let Err(err) = track.save(path) {
         eprintln!("Grab-it: no pointer sidecar: {err}");
     }
-    Ok((pacer.duration(), note))
+    Ok((length, note))
 }
 
 fn mux_removing_noise<E: std::fmt::Display>(
@@ -1540,14 +1682,12 @@ pub fn record_gif_paced(
     overlays: &mut Overlays,
     interval: Duration,
 ) -> Result<Duration, String> {
-    let file = File::create(path).map_err(|err| format!("could not create the file: {err}"))?;
-    let mut writer = GifWriter::new(BufWriter::new(file));
+    let mut gif = GifFile::create(path)?;
     let mut last = LastGrab::default();
 
     let mut started = Instant::now();
     let mut pending: Option<(RgbaImage, Instant)> = None;
-    let mut total = Duration::ZERO;
-    loop {
+    let stopped = loop {
         let grabbed_at = Instant::now();
         let frame = match grab(source, overlays, &mut last) {
             Ok(frame) => frame,
@@ -1558,7 +1698,7 @@ pub fn record_gif_paced(
             }
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
-                break;
+                break None;
             }
         };
         pending = match (pending, frame) {
@@ -1570,16 +1710,22 @@ pub fn record_gif_paced(
                 {
                     controls.end_early(AREA_CHANGED, AREA_CHANGED);
                     pending = Some((previous, since));
-                    break;
+                    break None;
                 }
                 let elapsed = grabbed_at.saturating_duration_since(since);
                 match frame.filter(|frame| *frame != previous) {
                     Some(frame) => {
-                        total += writer.write(previous, elapsed)?;
+                        if let Err(err) = gif.write(previous, elapsed) {
+                            pending = None;
+                            break Some(err);
+                        }
                         Some((frame, grabbed_at))
                     }
                     None if elapsed >= MAX_COALESCED_DELAY => {
-                        total += writer.write(previous.clone(), elapsed)?;
+                        if let Err(err) = gif.write(previous.clone(), elapsed) {
+                            pending = None;
+                            break Some(err);
+                        }
                         Some((previous, grabbed_at))
                     }
                     None => Some((previous, since)),
@@ -1596,19 +1742,100 @@ pub fn record_gif_paced(
             }
         }
         if controls.stopped() || started.elapsed() >= MAX_DURATION {
-            break;
+            break None;
         }
         let spent = grabbed_at.elapsed();
         if spent < interval {
             std::thread::sleep(interval - spent);
         }
+    };
+    let written = match (stopped, pending) {
+        (Some(err), _) => Err(err),
+        (None, Some((last, since))) => gif.write(last, since.elapsed().max(FRAME_INTERVAL)),
+        (None, None) => Ok(()),
+    };
+    let GifFile { writer, whole, .. } = gif;
+    let finished = match written {
+        Ok(()) => writer.finish(),
+        Err(err) => {
+            drop(writer);
+            Err(err)
+        }
+    };
+    match finished {
+        Ok(()) => Ok(whole.last().map_or(Duration::ZERO, |(_, shown)| *shown)),
+        Err(err) => {
+            let kept = keep_whole_frames(path, &whole).ok_or_else(|| err.clone())?;
+            controls.end_early(why_writing_stopped(path, &err), &err);
+            Ok(kept)
+        }
     }
-    if let Some((last, since)) = pending {
-        let shown = since.elapsed().max(FRAME_INTERVAL);
-        total += writer.write(last, shown)?;
+}
+
+struct Counted {
+    out: BufWriter<File>,
+    bytes: Rc<Cell<u64>>,
+}
+
+impl Write for Counted {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.out.write(bytes)?;
+        self.bytes.set(self.bytes.get() + written as u64);
+        Ok(written)
     }
-    writer.finish()?;
-    Ok(total)
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+struct GifFile {
+    writer: GifWriter<Counted>,
+    bytes: Rc<Cell<u64>>,
+    whole: Vec<(u64, Duration)>,
+}
+
+impl GifFile {
+    fn create(path: &Path) -> Result<Self, String> {
+        let file = File::create(path).map_err(|err| format!("could not create the file: {err}"))?;
+        let bytes = Rc::new(Cell::new(0));
+        Ok(Self {
+            writer: GifWriter::new(Counted {
+                out: BufWriter::new(file),
+                bytes: Rc::clone(&bytes),
+            }),
+            bytes,
+            whole: Vec::new(),
+        })
+    }
+
+    fn write(&mut self, image: RgbaImage, shown: Duration) -> Result<(), String> {
+        let shown = self.writer.write(image, shown)?;
+        let before = self
+            .whole
+            .last()
+            .map_or(Duration::ZERO, |(_, total)| *total);
+        self.whole.push((self.bytes.get(), before + shown));
+        Ok(())
+    }
+}
+
+const GIF_TRAILER: u8 = 0x3b;
+
+fn keep_whole_frames(path: &Path, whole: &[(u64, Duration)]) -> Option<Duration> {
+    let Ok(mut file) = File::options().write(true).open(path) else {
+        return whole.last().map(|(_, shown)| *shown);
+    };
+    let length = file.metadata().ok()?.len();
+    let (end, shown) = *whole.iter().rfind(|(end, _)| *end <= length)?;
+    let ended = file
+        .set_len(end)
+        .and_then(|()| file.seek(SeekFrom::Start(end)))
+        .and_then(|_| file.write_all(&[GIF_TRAILER]));
+    if let Err(err) = ended {
+        eprintln!("Grab-it: could not end {}: {err}", path.display());
+    }
+    Some(shown)
 }
 
 fn downscale_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
@@ -2029,6 +2256,29 @@ mod tests {
     }
 
     #[test]
+    fn a_full_disk_is_named_as_why_there_is_no_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        fs::write(&path, [0; 50]).unwrap();
+        let full =
+            "ffmpeg failed: [out#0/mp4 @ 0x5581] Error writing trailer: No space left on device";
+        let note = |err: &str| {
+            let why = why_sound_was_not_added(&path, err.to_owned());
+            final_note(&[], true, Err(why)).unwrap()
+        };
+        assert_eq!(note(full), "Saved without sound: the disk is full.");
+        assert_eq!(
+            note("ffmpeg failed: it exited with 1"),
+            "Saved without sound: ffmpeg failed: it exited with 1."
+        );
+        assert!(disk_is_full(
+            &path,
+            "ffmpeg failed: it exited with 1",
+            u64::MAX
+        ));
+    }
+
+    #[test]
     fn frames_on_time_are_written_once() {
         let mut pacer = Pacer::new(30);
         let ms = Duration::from_millis;
@@ -2435,6 +2685,258 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].buffer().get_pixel(0, 0), &Rgba([255, 0, 0, 255]));
         assert_eq!(frames[1].buffer().get_pixel(0, 0), &Rgba([0, 0, 255, 255]));
+    }
+
+    struct Busy {
+        frame: u32,
+        at: Option<(u32, Box<dyn Fn()>)>,
+    }
+
+    impl FrameSource for Busy {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            self.frame += 1;
+            if let Some((_, act)) = self.at.take_if(|(at, _)| *at == self.frame) {
+                act();
+            }
+            let mut value = self.frame;
+            let image = RgbaImage::from_fn(640, 360, |_, _| {
+                value = value.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let [_, red, green, blue] = value.to_be_bytes();
+                Rgba([red, green, blue, 255])
+            });
+            Ok(Grabbed {
+                image,
+                pointer: Some((1, 1)),
+            })
+        }
+    }
+
+    fn record_busy(
+        ready: &ffmpeg::Ready,
+        path: &Path,
+        controls: &Controls,
+        at: Option<(u32, Box<dyn Fn()>)>,
+    ) -> Result<(Duration, Option<String>), String> {
+        record_mp4(
+            &mut Busy { frame: 0, at },
+            path,
+            controls,
+            ready,
+            &RecordingSettings::default(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            &mut Overlays::none(),
+            &mut |_| (),
+        )
+    }
+
+    fn assert_plays(ready: &ffmpeg::Ready, path: &Path, length: Duration) {
+        let probed = ffmpeg::probe_file(&ready.path, path).duration_ms.unwrap();
+        assert!(
+            probed.abs_diff(length.as_millis() as u64) <= 20,
+            "{probed} ms, not {length:?}"
+        );
+        let last = length.as_millis() as u64 - 100;
+        ffmpeg::video_frame(&ready.path, path, last, 640).unwrap();
+        let track: serde_json::Value =
+            serde_json::from_slice(&fs::read(cursor_path(path)).unwrap()).unwrap();
+        let positions = track["positions"].as_array().unwrap().len() as u64;
+        assert_eq!(positions, (length.as_secs_f64() * 30.0).round() as u64);
+    }
+
+    #[test]
+    fn an_ordinary_recording_has_one_index_in_front() {
+        let Some(ready) = ffmpeg::testing::installed() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("whole.mp4");
+        let controls = Arc::new(Controls::default());
+        let stop = Arc::clone(&controls);
+        let stop = move || stop.stop.store(true, Ordering::SeqCst);
+        let (length, note) =
+            record_busy(&ready, &path, &controls, Some((30, Box::new(stop)))).unwrap();
+        assert_eq!((note, controls.ended_early()), (None, None));
+        assert_plays(&ready, &path, length);
+        assert_eq!(keep_whole(&path).unwrap(), 0, "still in fragments");
+        let bytes = fs::read(&path).unwrap();
+        let place = |kind: &[u8]| bytes.windows(4).position(|part| part == kind).unwrap();
+        assert!(place(b"moov") < place(b"mdat"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    fn wrapped(ready: &ffmpeg::Ready, dir: &Path, before: &str) -> ffmpeg::Ready {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("ffmpeg");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *pipe:0*) {before};; esac\nexec '{}' \"$@\"\n",
+            ready.path.display()
+        );
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        ffmpeg::Ready {
+            path,
+            encoder: ready.encoder,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_is_kept_up_to_where_ffmpeg_was_killed() {
+        let Some(ready) = ffmpeg::testing::installed() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("killed.mp4");
+        let pid = dir.path().join("pid");
+        let ready = wrapped(
+            &ready,
+            dir.path(),
+            &format!("echo $$ > '{}'", pid.display()),
+        );
+        let kill = move || {
+            let pid = fs::read_to_string(&pid).unwrap();
+            let killed = std::process::Command::new("kill")
+                .args(["-9", pid.trim()])
+                .status();
+            assert!(killed.unwrap().success());
+        };
+        let controls = Controls::default();
+        let began = Instant::now();
+        let (length, _) =
+            record_busy(&ready, &path, &controls, Some((240, Box::new(kill)))).unwrap();
+        assert!(length >= Duration::from_secs(2), "{length:?}");
+        assert!(length < began.elapsed(), "{length:?}");
+        assert!(
+            controls
+                .ended_early()
+                .is_some_and(|why| why.contains(WRITING_STOPPED))
+        );
+        assert_plays(&ready, &path, length);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_that_can_grow_no_further_is_kept() {
+        let Some(ready) = ffmpeg::testing::installed() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("full.mp4");
+        let blocks = if cfg!(target_os = "macos") {
+            1800
+        } else {
+            7200
+        };
+        let limit = format!("trap '' XFSZ; ulimit -f {blocks}");
+        let ready = wrapped(&ready, dir.path(), &limit);
+        let controls = Controls::default();
+        let began = Instant::now();
+        let (length, _) = record_busy(&ready, &path, &controls, None).unwrap();
+        assert!(length >= Duration::from_secs(2), "{length:?}");
+        assert!(length < began.elapsed(), "{length:?}");
+        assert!(controls.ended_early().is_some());
+        assert_plays(&ready, &path, length);
+    }
+
+    #[cfg(unix)]
+    fn copies_nothing(ready: &ffmpeg::Ready, dir: &Path) -> ffmpeg::Ready {
+        let full = "echo 'No space left on device' >&2; exit 1";
+        wrapped(ready, dir, &format!(":;; *.muxing.mp4*) {full}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_left_in_fragments_says_its_length_in_its_header() {
+        let Some(whole) = ffmpeg::testing::installed() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fragments.mp4");
+        let ready = copies_nothing(&whole, dir.path());
+        let controls = Arc::new(Controls::default());
+        let stop = Arc::clone(&controls);
+        let stop = move || stop.stop.store(true, Ordering::SeqCst);
+        let (length, _) =
+            record_busy(&ready, &path, &controls, Some((130, Box::new(stop)))).unwrap();
+        let frames = (length.as_secs_f64() * 30.0).round() as u64;
+        assert_eq!(keep_whole(&path).unwrap(), frames);
+        let header = fs::read(&path).unwrap();
+        let movie = header.windows(4).position(|part| part == b"mvhd").unwrap() + 4;
+        let number = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().unwrap());
+        let seconds = f64::from(number(movie + 16)) / f64::from(number(movie + 12));
+        assert!(
+            (seconds - length.as_secs_f64()).abs() < 0.002,
+            "{seconds} s in the header, not {length:?}"
+        );
+        assert_plays(&whole, &path, length);
+
+        ffmpeg::join_fragments(&whole.path, &path).unwrap();
+        assert_eq!(keep_whole(&path).unwrap(), 0, "still in fragments");
+        assert_plays(&whole, &path, length);
+    }
+
+    #[test]
+    fn a_recording_stops_while_there_is_room_to_add_its_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        fs::write(&path, vec![0; 50_000]).unwrap();
+        let spec = VideoSpec {
+            input: (640, 360),
+            input_format: crate::pixel_format::PixelFormat::Yuv420p,
+            output: (640, 360),
+            fps: 30,
+            bits_per_pixel: 0.1,
+        };
+        let reserve = spec.bitrate() / 8 * RESERVE_SECONDS;
+        let at = Duration::from_secs;
+        let has = |free: u64| move |needed| free >= needed;
+        let mut silent = Room::new(&spec, false);
+        assert!(!silent.runs_out(at(0), &path, has(u64::MAX)));
+        assert!(!silent.runs_out(at(2), &path, has(reserve)));
+        assert!(!silent.runs_out(at(2), &path, |_| panic!("asked again at once")));
+        assert!(silent.runs_out(at(4), &path, has(reserve - 1)));
+
+        let mut heard = Room::new(&spec, true);
+        let second_copy = 50_000 + 4 * SOUND_BYTES_PER_SECOND;
+        assert!(!heard.runs_out(at(0), &path, has(u64::MAX)));
+        assert!(!heard.runs_out(at(4), &path, has(reserve + second_copy)));
+        assert!(heard.runs_out(at(6), &path, has(reserve + second_copy)));
+
+        let mut small_disk = Room::new(&spec, false);
+        assert!(!small_disk.runs_out(at(0), &path, has(reserve - 1)));
+        assert!(!small_disk.runs_out(at(9), &path, has(0)));
+        assert!(has_room(&path, 1));
+        assert!(!has_room(&path, u64::MAX));
+    }
+
+    #[test]
+    fn a_gif_that_was_cut_off_keeps_its_whole_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.gif");
+        let mut gif = GifFile::create(&path).unwrap();
+        let mut source = Busy { frame: 0, at: None };
+        for _ in 0..3 {
+            let image = source.grab().unwrap().image;
+            gif.write(image, Duration::from_millis(200)).unwrap();
+        }
+        let GifFile { writer, whole, .. } = gif;
+        writer.finish().unwrap();
+        for missing in [1, 40_000] {
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_len(whole[1].0 + if missing == 1 { 0 } else { missing })
+                .unwrap();
+            let shown = keep_whole_frames(&path, &whole);
+            assert_eq!(shown, Some(Duration::from_millis(400)));
+            let bytes = std::io::BufReader::new(File::open(&path).unwrap());
+            let frames = GifDecoder::new(bytes).unwrap().into_frames();
+            assert_eq!(frames.collect_frames().unwrap().len(), 2);
+        }
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_len(whole[0].0 - 1).unwrap();
+        assert_eq!(keep_whole_frames(&path, &whole), None);
     }
 
     #[test]

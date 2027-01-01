@@ -13,6 +13,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 | `src/storage.rs` | Sizes by kind, disk space and cleanup |
 | `src/ocr.rs` | The OCR queue, engine choice, `lines_text`, `store_text` and the ocrs fallback |
 | `src/ocr_vision.rs`, `src/ocr_windows.rs` | The system engines on macOS and Windows |
+| `src/ocr_tiles.rs` | Reading a large image in tiles, and joining what they found |
 | `src/codes.rs` | QR codes and barcodes |
 | `ocr-models/` | The bundled ocrs models with their licence and checksums |
 | `library/LibraryWindow.tsx` | The window: grid, filters, details, selection and bulk actions |
@@ -26,7 +27,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
 - `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`, 9 the index rebuilt for scripts without spaces.
-- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`).
+- When the database cannot be opened, or a newer Grab-it wrote it (`LibraryError::TooNew`), `open_for_app` uses an in-memory library for that run. Captures still work, but tags and notes made then are lost. Cleanup refuses to run, because this library does not know what is starred, tagged or noted (`is_temporary`). `LibraryState::unopened` keeps which of the two it was, and the window shows it in a banner that stays, because an empty-looking Library gives no other sign and notes added then are lost. The file itself is left as it is.
 - `ocr_state` is 0 waiting, 1 read, 2 failed. `ai_state` is 0 waiting, 1 described, 2 failed, 3 skipped. The queries spell these numbers out.
 - A recording is inserted as read with no text and skipped by AI. The OCR and AI queue queries also require `kind = 'image'`.
 - Adding a known path again (`insert_prepared`) refreshes its metadata and keeps its tags, notes, text and description. An unknown width, duration or size never overwrites a known one.
@@ -50,6 +51,15 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Captures opened through **Open with…** or the default app are also compared when the main window gets the focus (`handed_out`, `find_changed`). Nothing says when the other app is done, and it may save more than once, so a capture is compared for 24 hours after it was last opened that way. Later changes wait for a rescan.
 - A capture without a readable `meta.json` time uses its file's modified time, as every recording does.
 
+### Moved and renamed files
+
+- A disk that ignores capitals or the form of an accent finds a file under more than one spelling. `settle_spelling` compares each row's path with the folder listing and gives the row the spelling on disk. When two rows turn out to be one file, `take_over` merges their marks into the row with the right spelling and the other row goes. Without that, deleting the second row would delete the only file. A symlinked file is never treated as another spelling.
+- `find_origins` matches files that are new to the Library with rows that lost their file, so that moving the save folder or renaming a file elsewhere keeps its star, tags, notes, text and description. Kind and size in bytes must be equal, and then:
+  - two captures that both have a `meta.json` are the same only if their capture times are equal to the millisecond;
+  - otherwise the modified times must be equal, or within two seconds when the file name is the same too, because some drives store coarse times. A time in whole seconds is not enough without the name.
+- **A file that could belong to more than one row, and a row that could belong to more than one file, gets nothing.** Marks on the wrong file are worse than marks left on a hidden row. An equal name settles a tie, and a row lost in this scan goes before one hidden earlier.
+- The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too. A later identical copy can then get them as well. That is one star too many on the same picture, while clearing them would let cleanup remove a starred original once its copy was deleted and its drive returned.
+
 ### Missing files
 
 - A row whose file cannot be found is hidden with `missing = 1`, not deleted, so that its star, tags and notes are there when the file is back. **Every query that lists, counts, queues or changes shots must leave out `missing` rows.** To the rest of the app they do not exist.
@@ -57,7 +67,8 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - A row whose file is gone, or was moved to the Trash, loses its text and AI description, so that nothing read from a deleted picture stays in the database. A rescan then deletes the row unless it has a star, tag or note.
 - Delete, Trash and cleanup fail for a file that is neither there nor gone (`require_reachable`).
 - Files that are back are found by a rescan, and by `find_returned` each time the main window gets the focus. It looks only at hidden rows, and asks once for each folder, because a network drive that is away can take seconds to answer.
-- A new capture, a rename or a duplicate that takes a hidden row's path deletes that row, so that it never inherits another capture's marks.
+- A new capture, a rename or a duplicate that takes a hidden row's path, in any spelling that reaches the same file, deletes that row, so that it never inherits another capture's marks. For the same reason a hidden row does not come back while a visible row holds its file.
+- `other_spellings` reads every path once per call, however many it is asked about, because hundreds of files can come back together. It folds only a path whose last digits match, as no spelling changes a digit and default names differ in theirs. `find_returned` compares the files themselves without the lock.
 
 ### Changing files
 
@@ -110,8 +121,14 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ## Cleanup
 
 - Cleanup removes items older than their kind's Keep setting, by capture time, to the Trash or for good. It runs after the startup rescan and once a day. The thread checks hourly, so a computer that slept through the day still cleans up soon after.
-- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor is left for the next run.
+- **Protected items are never removed** (`is_protected`): starred, tagged by the user, with notes, or with annotations or recording edits. AI tags do not protect an item. So is a recording that another one's edits use (`Joined` in `joins.rs`), and when those edits cannot be read from the disk. An item open in an editor, or a recording still being made, is left for the next run.
+- **Cleanup removes only what Grab-it made** (`is_proven`), because the save folder may be one that other programs fill too. The proof is `shots.mode`, which a file without proof does not have:
+  - a screenshot gets it from its `meta.json`;
+  - a recording gets it when Grab-it saves it. A rescan gives it to an MP4 with a `.cursor.json`, which every MP4 recording has, or with a name only Grab-it gives: one from an earlier version, or an edited export. A GIF needs a name in Grab-it's form. An MP4 named only by its date and time proves nothing, as OBS uses the same name;
+  - a rename, a move and a duplicate keep it. A new file that may belong to a starred row, but could not be matched, gets `unclear`, which counts as no proof.
+- Old files left for lack of proof are counted in `LibraryStorage::unproven`. Settings and the Clean up dialogs show the count, so that recordings kept this way are no surprise.
 - Each item is read and checked again just before removal, so starring or editing it during a run spares it.
+- The Keep and removal settings are read again before each item as well (`KeepRules`), so a choice saved in Settings counts for everything a run has not reached yet.
 - The Clean up dialog sends the count and size it showed as `confirmed`. When more is due by then, nothing is removed and the user is asked again.
 - **Purge now** is the same command with zero days for the chosen kinds. Protected items stay.
 - An item that cannot be removed stays and is counted in `Cleaned::failed`. The dialog and the Library's notice say so, and `CleanupLock` keeps the last run's count for the Storage popover, because an automatic run usually has no window to tell.
@@ -152,12 +169,25 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - The engine reports no confidence, so only single-character lines are dropped, as with ocrs.
 - Its own line text has a space between every word, and it returns each Chinese or Japanese character as a word. `line_text` joins the words itself: `unspaced::runs_on` says which take no space, and a gap as wide as the line is high keeps one.
 
+### ocrs
+
+- ocrs boxes a word so tightly that the edge of a wide character, such as the `@` of a monospace font, is cut off and read as `?`, `0` or `G`. `read_tile` widens each box by `WORD_MARGIN` before it is read.
+
 ### Large images
 
-- Vision shrinks a very large image until ordinary text is unreadable, and Windows refuses a side over `OcrEngine::MaxImageDimension`. Images over 4096 px a side (Vision) or that limit (Windows) are read in tiles that overlap by at least 128 px.
-- Each tile owns a core that ends halfway through the overlap, and offers lines centred in its core or up to 32 px past it. Tiles measure the same line a pixel or two apart, so without that slack a line on a seam could fall outside both cores.
-- `merge_tiles` drops a line when another tile's line covers at least half of the smaller box. It prefers the one centred in its core, then the larger.
-- `reading_order` then sorts the merged lines. Vision's version reads side-by-side columns one after the other; the Windows version sorts by rows only.
+- Every engine shrinks a large image until ordinary text is unreadable, or refuses it, so `ocr_tiles.rs` cuts it into tiles:
+
+  | Engine | Tiles |
+  | --- | --- |
+  | Vision | At most 1792 px a side and never taller than wide, since it shrinks a tall picture more. An image that is upscaled first is read in strips of its full width, at most 712 px high. |
+  | Windows | `OcrEngine::MaxImageDimension` a side |
+  | ocrs | Full width, and three quarters as high (at least 1200 px). It squeezes each picture to 800 × 600, so text in a wide, flat tile would be lost. |
+
+- Neighbours share at least 128 px of height and 512 px of width, so that a row, or a word as long as an email address, is whole in one of them. Tiles shrink evenly to fit, so none is a narrow leftover.
+- Each tile owns a core that ends halfway through the overlap, and offers lines whose middle is at the height of its core or up to 32 px past it. Tiles measure the same line a pixel or two apart, so without that slack a line on a seam could fall outside both cores.
+- `merge_tiles` joins what neighbours read of one row into one line. Of a word read twice it keeps the one that is whole, and a word cut in both tiles is put together from the letters they share. What is left over and covered by at least half by another tile's line is dropped.
+- `reading_order` then sorts the merged lines. Vision's version, which ocrs uses too, reads side-by-side columns one after the other; the Windows version sorts by rows only.
+- A scrolling capture can hold thousands of lines, so each step has to grow about in step with them. `split_around_multiline_columns` tries every row as the start of a block of columns, but adds the rows below one at a time to the columns found so far, and stops once one column spans everything that is left.
 - The tile and filter logic is also compiled for tests on every platform, so it can be changed and tested on Linux. Only the engine calls need the real system.
 
 ### Models
@@ -172,6 +202,7 @@ Everything that reads text (the Library queue, Capture text, **Copy text**, Anno
 - `codes::decode` tries `VNDetectBarcodesRequest` first on macOS and uses [rxing](https://github.com/rxing-core/rxing) when Vision is missing, fails or finds nothing. The fallback is what keeps MaxiCode and light-on-dark codes working there. Windows and Linux use rxing directly.
 - Vision's symbologies are matched by name, because linking the constants would fail on macOS versions that lack the newer ones.
 - rxing finds 1D barcodes in ordinary prose. `validate_1d_result` therefore decodes 3 px bands beside each 1D hit and requires three neighbouring bands to agree on format and value. 2D codes have error correction and skip this.
+- rxing's MaxiCode reader panics on a picture under 33 px high or wide, which is too small to hold one. `SMALL_FORMATS` leaves that format out there.
 - rxing is built without its default features to keep its `image` dependency, SVG reading and result parsers out of the binary. `encoders` is a dev-dependency feature, used to draw codes in tests.
 - **Capture text** decodes codes before it reads text. When it finds any, it copies their values, one per line, and the card offers the surrounding text separately. That text is not tidied by AI, and an OCR failure only leaves it out.
 - **A decoded link is never opened by itself.** Only `http://` and `https://` values count as links, since a code can hold any scheme, and only the card's **Open link** opens one.

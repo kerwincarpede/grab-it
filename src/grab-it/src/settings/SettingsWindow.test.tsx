@@ -64,6 +64,7 @@ interface Backend {
   usage: Record<KindName, { count: number; bytes: number }>;
   older: Record<KindName, { count: number; bytes: number }>;
   storageFails?: boolean;
+  unproven?: number;
   ffmpeg: FfmpegStatus;
   ffmpegAfterRetry: FfmpegStatus;
   ffmpegRetryError?: string;
@@ -198,6 +199,7 @@ function mockBackend(initial: Partial<Backend> = {}): Backend {
           ...backend.usage,
           disk: { free: 100 * GB, total: 500 * GB },
           due: { image: due("image"), gif: due("gif"), video: due("video") },
+          unproven: backend.unproven ?? 0,
           failed: 0,
         };
       },
@@ -1640,8 +1642,16 @@ describe("listCameras", () => {
 describe("SettingsWindow storage", () => {
   const kept: Retention = { image: null, gif: 90, video: 30, removal: "trash" };
 
+  it("says how many old files cleanup leaves because Grab-it may not have made them", async () => {
+    await openPage("storage", { retention: kept, unproven: 3 });
+    expect(await screen.findByTestId("unproven-hint")).toHaveTextContent(
+      "3 more items stay, because Grab-it can't tell whether it made them.",
+    );
+  });
+
   it("shows each kind's Keep setting with its count, size and what is due", async () => {
     const backend = await openPage("storage", { retention: kept });
+    expect(screen.queryByTestId("unproven-hint")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Storage" })).toBeInTheDocument();
     expect(screen.getByText("Changes save as you make them.")).toBeInTheDocument();
 

@@ -2239,7 +2239,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
     const corner = imageSize ? toCapture(shownCorner, imageSize, orientation) : shownCorner;
     return [tip.x, tip.y, corner.x, corner.y];
   })();
-  const inPlace = draft?.type === "highlighter" || draft?.type === "spotlight";
+  const inPlace = draft?.type === "highlighter" || draft?.type === "spotlight" || draft?.type === "blur";
   const shapes = draft && inPlace ? [...placed, draft] : placed;
   const handleBase =
     hasLineHandles(selected) && editable
@@ -2932,7 +2932,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                       editable={editable && shape !== draft}
                       hitBand={hitBand}
                       hidden={shape.id === editingId}
-                      drafting={settling && shape.type === "blur" && pickedSet.has(shape.id)}
+                      drafting={shape === draft || (settling && shape.type === "blur" && pickedSet.has(shape.id))}
                       orientation={oriented ? orientation : undefined}
                       onSelect={pickShape}
                       onChange={changeShape}
@@ -2976,9 +2976,7 @@ function CaptureEditor({ onMoved }: { onMoved: () => void }) {
                     <ShapeNode
                       shape={draft}
                       image={image}
-                      dim={draft.type === "blur" ? dim : undefined}
                       editable={false}
-                      drafting
                       orientation={oriented ? orientation : undefined}
                       onSelect={ignore}
                       onChange={ignore}

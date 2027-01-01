@@ -84,7 +84,15 @@ struct Match {
     fixed: Vec<bool>,
     followed: Vec<bool>,
     held: Vec<Option<bool>>,
+    pinned: Vec<Option<Rows>>,
+    slid: Vec<i64>,
     support: f64,
+}
+
+type Rows = (i64, i64);
+
+fn shared(a: Rows, b: Rows) -> Rows {
+    (a.0.max(b.0), a.1.min(b.1))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,6 +166,27 @@ impl Pair<'_> {
         (stayed != moved).then_some(stayed)
     }
 
+    fn pinned(&self, s: usize, rows: std::ops::Range<usize>) -> Option<Rows> {
+        let moved_up = |y: usize| {
+            let to = usize::try_from(y as i64 - self.offset).unwrap_or(0);
+            (1..self.next[s].len()).contains(&to)
+                && self.last[s][y - 1..=y] == self.next[s][to - 1..=to]
+        };
+        let mut kept = self.features[s]
+            .iter()
+            .filter(|y| rows.contains(y))
+            .filter(|&&y| self.stays(s, y) && self.moves(s, y) != Some(true) && !moved_up(y))
+            .map(|&y| y as i64);
+        let first = kept.next()?;
+        let last = kept.next_back().unwrap_or(first);
+        let h = self.next[s].len() as i64;
+        let (from, to) = (first - rows.start as i64, rows.end as i64 - last);
+        Some((
+            if from <= CUT_TEXT { 0 } else { first },
+            if to <= CUT_TEXT { h } else { last },
+        ))
+    }
+
     fn row_lines_up(&self, y: usize, moving: &[usize]) -> bool {
         let from = (y as i64 + self.offset) as usize;
         let equal = moving
@@ -227,6 +256,7 @@ fn longest_run(rows: &[usize], out: impl Fn(usize) -> bool) -> std::ops::Range<u
     longest
 }
 
+const CUT_TEXT: i64 = 24;
 const REPEATS: usize = 6;
 const PLAYING_SUPPORT: f64 = 0.9;
 const PLAYING_EVIDENCE: u64 = 48;
@@ -514,17 +544,31 @@ fn estimate(last: &[Vec<u64>], next: &[Vec<u64>], hint: Option<i64>) -> Result<M
     }
     let kinds = kinds(head..h - tail);
     let is = |wanted: Strip| kinds.iter().map(|kind| *kind == wanted).collect();
-    let edge = unmatched_rows(last, next, offset, offset > 0, &moving);
+    let edge = unmatched_rows(last, next, offset, offset > 0, &moving).min(h / 8);
+    let inside = if offset > 0 {
+        head..h - tail.max(edge)
+    } else {
+        head.max(edge)..h - tail
+    };
+    let slid = |s: usize| {
+        best[s]
+            .filter(|(d, c)| *c > stay(s) && d.signum() == offset.signum())
+            .map_or(0, |(d, _)| d)
+    };
     Ok(Match {
         offset,
         head: head as u32,
         tail: tail as u32,
-        edge: edge.min(h / 8) as u32,
+        edge: edge as u32,
         fixed: is(Strip::Fixed),
         followed: (0..strips)
             .map(|s| textured[s] && kinds[s] == Strip::Moving)
             .collect(),
         held: (0..strips).map(|s| pair.held(s, head..h - tail)).collect(),
+        pinned: (0..strips)
+            .map(|s| pair.pinned(s, inside.clone()))
+            .collect(),
+        slid: (0..strips).map(slid).collect(),
         support,
     })
 }
@@ -731,6 +775,55 @@ struct Sides {
     followed: Vec<bool>,
     filled: Vec<bool>,
     held: Vec<bool>,
+    spans: Vec<Option<Rows>>,
+    page: Rows,
+    unsure: Option<(Rows, i64)>,
+    start: Vec<Vec<u64>>,
+}
+
+impl Sides {
+    fn is_fixed(&self, s: usize) -> bool {
+        self.fixed_seen[s] && !self.followed[s]
+    }
+
+    fn widen(&mut self, s: usize, rows: Rows) {
+        let (from, to) = self.spans[s].unwrap_or(rows);
+        self.spans[s] = Some((from.min(rows.0), to.max(rows.1)));
+    }
+
+    fn new_rows(
+        &self,
+        last: &[Vec<u64>],
+        next: &[Vec<u64>],
+        m: &Match,
+        rows: Rows,
+        strips: usize,
+    ) -> Option<Rows> {
+        let seen = i64::from(m.head)..last[0].len() as i64 - i64::from(m.tail);
+        if seen.is_empty() {
+            return None;
+        }
+        let found: Vec<Option<Rows>> = (0..strips)
+            .map(|s| {
+                let (top, bottom) = self.spans[s].filter(|_| self.is_fixed(s))?;
+                let is_new = |y: &i64| {
+                    let from = y + m.slid[s];
+                    let was = from.clamp(seen.start, seen.end - 1) as usize;
+                    !(top..bottom).contains(&from)
+                        && ![last[s][was], self.start[s][was]].contains(&next[s][*y as usize])
+                };
+                let first = (rows.0..rows.1).find(is_new)?;
+                Some((first, (rows.0..rows.1).rfind(is_new)? + 1))
+            })
+            .collect();
+        found
+            .windows(2)
+            .filter_map(|pair| {
+                let (a, b) = pair[0].zip(pair[1])?;
+                Some((a.0.min(b.0), a.1.max(b.1)))
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
 }
 
 pub struct Stitcher {
@@ -866,6 +959,10 @@ impl Stitcher {
                 followed: vec![false; n],
                 filled: vec![false; n],
                 held: vec![false; n],
+                spans: vec![None; n],
+                page: (i64::MIN, i64::MAX),
+                unsure: None,
+                start: signatures(&first, axis),
             });
         }
         self.join(axis, next, next_sig, &m)
@@ -875,6 +972,7 @@ impl Stitcher {
         if axis == Axis::Vertical && self.bar.is_none() {
             self.bar = scrollbar(&self.last, &next, m);
         }
+        self.settle_sides(axis, &next_sig, m);
         let grew = self.compose(axis, &next, &next_sig, m);
         self.offset = m.offset;
         let (head, tail) = self.margins.unwrap_or((m.head, m.tail));
@@ -949,7 +1047,7 @@ impl Stitcher {
         let end = h - end;
         let (head, tail) = self.margins?;
         let plain = |from: usize, to: usize| page.iter().all(|&s| last[s][from] == last[s][to]);
-        let mut lo = first.max(head as usize);
+        let mut lo = first.max((head as usize).min(h / 2));
         while lo > first && plain(lo - 1, lo) {
             lo -= 1;
         }
@@ -998,6 +1096,8 @@ impl Stitcher {
             fixed,
             followed: vec![false; strips],
             held: vec![None; strips],
+            pinned: vec![None; strips],
+            slid: vec![0; strips],
             support: 1.0,
         }))
     }
@@ -1089,10 +1189,10 @@ impl Stitcher {
             self.image = out;
             (start, content_start)
         } else {
-            self.record_sides(m, None);
+            self.record_sides(m, None, next_sig);
             return false;
         };
-        self.record_sides(m, Some(added));
+        self.record_sides(m, Some(added), next_sig);
         self.clear_bar();
         true
     }
@@ -1124,17 +1224,80 @@ impl Stitcher {
         }
     }
 
-    fn record_sides(&mut self, m: &Match, added: Option<(i64, i64)>) {
+    fn settle_sides(&mut self, axis: Axis, next: &[Vec<u64>], m: &Match) {
+        let Some(last) = &self.last_sigs[axis as usize] else {
+            return;
+        };
+        let Some(sides) = self.sides.as_mut() else {
+            return;
+        };
+        let Some((rows, pos)) = sides.unsure.take() else {
+            return;
+        };
+        let seen = i64::from(m.head).max(1)..last[0].len() as i64 - i64::from(m.tail);
+        let (mut stayed, mut moved, mut hidden) = (0u32, 0u32, 0u32);
+        let mut marks: Vec<Option<Rows>> = vec![None; last.len()];
+        for s in (0..last.len()).filter(|&s| sides.is_fixed(s)) {
+            let row = |sig: &[Vec<u64>], y: i64| (sig[s][y as usize - 1], sig[s][y as usize]);
+            for y in rows.0.max(1)..rows.1 {
+                let mark = row(last, y);
+                let to = y - m.offset;
+                if mark.0 == mark.1 {
+                    continue;
+                }
+                if !seen.contains(&to) {
+                    hidden += 1;
+                    continue;
+                }
+                stayed += u32::from(row(next, y) == mark);
+                moved += u32::from(
+                    (to - 1..=to + 1).any(|to| seen.contains(&to) && row(next, to) == mark),
+                );
+                marks[s] = Some((marks[s].map_or(y, |(first, _)| first), y));
+            }
+        }
+        if moved > stayed || (hidden > 0 && marks.iter().all(Option::is_none)) {
+            return;
+        }
+        for (s, mark) in marks.iter().enumerate() {
+            if let Some(mark) = mark
+                && (stayed > 0 || mark.1 - mark.0 > OUTLINE as i64)
+            {
+                sides.widen(s, *mark);
+            }
+        }
+        if sides.page.1 == pos + rows.0 {
+            sides.page.1 = i64::MAX;
+        } else {
+            sides.page.0 = i64::MIN;
+        }
+        let cross = length(&self.image, other(axis));
+        let at = pos - self.lo;
+        for s in (0..last.len()).filter(|&s| sides.is_fixed(s)) {
+            let span = strip_span(cross, last.len() as u32, s as u32);
+            let along = (rows.0 + at, rows.1 + at);
+            fill(&mut self.image, axis, along, span, sides.colours[s]);
+        }
+    }
+
+    fn record_sides(&mut self, m: &Match, added: Option<Rows>, next: &[Vec<u64>]) {
         let Some(axis) = self.axis else { return };
+        let Some(last) = &self.last_sigs[axis as usize] else {
+            return;
+        };
         let Some(sides) = self.sides.as_mut() else {
             return;
         };
         if sides.colours.len() != m.fixed.len() {
             return;
         }
+        let all_sides = sides.page == (i64::MIN, i64::MAX);
         for s in 0..m.fixed.len() {
             if m.fixed[s] {
                 sides.fixed_seen[s] = true;
+                if let Some(rows) = m.pinned[s].filter(|_| all_sides) {
+                    sides.widen(s, rows);
+                }
             } else if m.followed[s] {
                 sides.followed[s] = true;
             }
@@ -1145,15 +1308,46 @@ impl Stitcher {
         let cross = length(&self.image, other(axis));
         let strips = sides.colours.len() as u32;
         let lo = self.lo;
+        let pos = self.pos;
         let (f0, f1) = self.first_span;
         let len = i64::from(length(&self.image, axis));
+        let forward = m.offset > 0;
+        let page = sides.page;
+        let begun = if forward {
+            page.1 < i64::MAX
+        } else {
+            page.0 > i64::MIN
+        };
+        if let Some((a, b)) = added.filter(|_| !begun) {
+            let n = next[0].len() as i64;
+            let inside = if forward {
+                (0, n - i64::from(m.tail.max(m.edge)))
+            } else {
+                (i64::from(m.head.max(m.edge)), n)
+            };
+            let rows = shared((a - pos, b - pos), inside);
+            let beside_bar = if axis == Axis::Vertical {
+                (cross - BAR_WIDEST.min(cross / 4)) * strips / cross
+            } else {
+                strips
+            };
+            if let Some(new) = sides.new_rows(last, next, m, rows, beside_bar as usize) {
+                if forward {
+                    sides.page.1 = pos + new.0;
+                    sides.unsure = Some(((new.0, rows.1), pos));
+                } else {
+                    sides.page.0 = pos + new.1;
+                    sides.unsure = Some(((rows.0, new.1), pos));
+                }
+            }
+        }
         for s in 0..sides.colours.len() {
-            if !sides.fixed_seen[s] || sides.followed[s] {
+            if !sides.is_fixed(s) {
                 continue;
             }
             let span = strip_span(cross, strips, s as u32);
             let colour = sides.colours[s];
-            let ranges: Vec<(i64, i64)> = if sides.filled[s] {
+            let mut ranges: Vec<Rows> = if sides.filled[s] {
                 match added {
                     Some((a, b)) => vec![(a.max(f1), b), (a, b.min(f0))],
                     None => vec![],
@@ -1161,6 +1355,22 @@ impl Stitcher {
             } else {
                 vec![(lo, f0), (f1, lo + len)]
             };
+            for range in &mut ranges {
+                *range = shared(*range, sides.page);
+            }
+            let covered = if begun {
+                let kept = if m.fixed[s] {
+                    sides.spans[s]
+                } else {
+                    m.pinned[s]
+                };
+                sides.spans[s].zip(kept).map(|(all, now)| shared(all, now))
+            } else {
+                sides.spans[s].map(|(top, bottom)| (top - m.slid[s], bottom - m.slid[s]))
+            };
+            if let Some(((top, bottom), added)) = covered.zip(added) {
+                ranges.push(shared((pos + top, pos + bottom), added));
+            }
             for (a, b) in ranges {
                 if b > a {
                     fill(&mut self.image, axis, (a - lo, b - lo), span, colour);
@@ -1348,6 +1558,84 @@ pub(crate) mod tests {
                 Rgba([240, 240, 245, 255]),
                 "row {y}"
             );
+        }
+    }
+    const SIDE: Rgba<u8> = Rgba([240, 240, 245, 255]);
+    fn with_footer(offset: u32, side: std::ops::Range<u32>) -> RgbaImage {
+        let pushed = (side.end + offset).saturating_sub(500);
+        RgbaImage::from_fn(240, 200, |x, y| {
+            if x >= 80 || y + offset >= 500 {
+                page(y + offset, x)
+            } else if side.contains(&(y + pushed)) {
+                sidebar(x, y + pushed)
+            } else {
+                SIDE
+            }
+        })
+    }
+    fn assert_footer(image: &RgbaImage, step: u32) {
+        assert_eq!(image.height(), 700);
+        for y in 200..700 {
+            for x in 0..240 {
+                let wanted = if x >= 80 || y >= 500 {
+                    page(y, x)
+                } else {
+                    SIDE
+                };
+                assert_eq!(
+                    *image.get_pixel(x, y),
+                    wanted,
+                    "step {step}, row {y}, x {x}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn a_footer_below_a_fixed_sidebar_is_kept() {
+        for side in [10..80, 10..150, 0..200] {
+            for step in [20, 50, 100] {
+                let mut s = Stitcher::new(with_footer(0, side.clone()));
+                for at in 1..=500 / step {
+                    let view = with_footer(at * step, side.clone());
+                    assert_eq!(s.push_with_hint(view, Some(i64::from(step))), Push::Grew);
+                }
+                assert_footer(&s.image, step);
+            }
+        }
+    }
+    #[test]
+    fn a_header_above_a_fixed_sidebar_is_kept_when_scrolling_up() {
+        for step in [20, 50, 100] {
+            let view = |at: u32| imageops::flip_vertical(&with_footer(at * step, 10..80));
+            let mut s = Stitcher::new(view(0));
+            for at in 1..=500 / step {
+                assert_eq!(
+                    s.push_with_hint(view(at), Some(-i64::from(step))),
+                    Push::Grew
+                );
+            }
+            assert_footer(&imageops::flip_vertical(&s.image), step);
+        }
+    }
+    #[test]
+    fn a_fixed_sidebar_that_changes_at_its_end_shows_once() {
+        let view = |offset: u32| {
+            let mut view = with_footer(offset, 10..80);
+            for y in 160..185 {
+                for x in 4..70 {
+                    view.put_pixel(x, y, page(y + offset * 7, x));
+                }
+            }
+            view
+        };
+        let mut s = Stitcher::new(view(0));
+        for at in 1..=6 {
+            assert_eq!(s.push_with_hint(view(at * 50), Some(50)), Push::Grew);
+        }
+        for y in 200..500 {
+            for x in 0..80 {
+                assert_eq!(*s.image.get_pixel(x, y), SIDE, "row {y}, x {x}");
+            }
         }
     }
     #[test]
@@ -1719,6 +2007,53 @@ pub(crate) mod tests {
         assert_eq!(s.image.height(), 120 + 480);
         for y in 10..600 {
             assert_eq!(*s.image.get_pixel(60, y), gap(y, 60), "row {y}");
+        }
+    }
+    #[test]
+    fn a_page_that_changes_only_in_a_narrow_column_is_joined() {
+        let numbers = |v: u32, x: u32| {
+            if (10..30).contains(&x) && v % 20 < 11 {
+                page(v, x)
+            } else {
+                PLAIN
+            }
+        };
+        let shot = |offset: u32| RgbaImage::from_fn(1200, 200, |x, y| numbers(y + offset, x));
+        for up in [false, true] {
+            for hinted in [false, true] {
+                let at = |step: u32| shot(if up { 300 - step * 60 } else { step * 60 });
+                let hint = hinted.then_some(if up { -60 } else { 60 });
+                let mut s = Stitcher::new(at(0));
+                for step in 1..=5 {
+                    assert_eq!(s.push_with_hint(at(step), hint), Push::Grew);
+                }
+                assert_page(&s, 500, numbers);
+            }
+        }
+    }
+    #[test]
+    fn a_page_that_narrows_to_a_column_beside_a_fixed_sidebar_is_joined() {
+        let view = |offset: u32| {
+            RgbaImage::from_fn(1200, 200, |x, y| {
+                if x < 50 {
+                    sidebar(x, y)
+                } else if y + offset < 190 || (300..350).contains(&x) {
+                    page(y + offset, x)
+                } else {
+                    PLAIN
+                }
+            })
+        };
+        let mut s = Stitcher::new(view(0));
+        for step in 1..=8 {
+            assert_eq!(s.push_with_hint(view(step * 60), Some(60)), Push::Grew);
+        }
+        assert_eq!(s.image.height(), 680);
+        for y in 0..680 {
+            assert_eq!(*s.image.get_pixel(325, y), page(y, 325), "row {y}");
+        }
+        for y in 200..680 {
+            assert_eq!(*s.image.get_pixel(31, y), SIDE, "row {y}");
         }
     }
     #[test]

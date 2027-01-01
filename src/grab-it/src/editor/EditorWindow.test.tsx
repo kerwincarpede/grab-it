@@ -140,6 +140,7 @@ vi.mock("react-konva", async () => {
       y: () => pointerAt.y,
       scaleX: () => 1,
       scaleY: () => 1,
+      rotation: () => 0,
       scale: () => undefined,
       setAttrs: () => undefined,
       position: (to?: { x: number; y: number }) => {
@@ -2340,6 +2341,79 @@ describe("EditorWindow", () => {
     expect(coarse()).toBe(2);
     fireEvent.click(barButton("Copy"));
     expect(coarse()).toBe(0);
+  });
+
+  it.each<[string, Shape]>([
+    ["blur", { id: "f", type: "blur", x: 100, y: 40, width: 60, height: 40, pixelSize: 12 }],
+    ["rectangle", { id: "f", type: "rect", color: "#e5484d", strokeWidth: 2, x: 100, y: 40, width: 60, height: 40 }],
+    ["spotlight", { id: "f", type: "spotlight", x: 100, y: 40, width: 60, height: 40 }],
+  ])("leaves a %s where it is seen after a side is pulled past the opposite one", async (_name, shape) => {
+    const saved = mockEditor({ version: 1, shapes: [shape], crop: null });
+    await ready();
+    Object.assign(transformTo, { x: 100, y: 40, scaleX: 1, scaleY: -1, rotation: -180 });
+    fireEvent.transitionEnd(shapeNode("f"));
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ x: 40, y: 40, width: 60, height: 40 }));
+  });
+
+  it("leaves a stroke where it is seen after a side is pulled past the opposite one", async () => {
+    const saved = mockEditor({ version: 1, shapes: [{ id: "f", type: "freehand", color: "#e5484d", strokeWidth: 2, points: [10, 20, 30, 50] }], crop: null });
+    await ready();
+    Object.assign(transformTo, { x: 100, y: 0, scaleX: 1, scaleY: -1, rotation: 180 });
+    fireEvent.transitionEnd(shapeNode("f"));
+    await waitFor(() => expect(last(saved)?.shapes[0]).toMatchObject({ points: [90, 20, 70, 50] }));
+  });
+
+  it("keeps a cover ready under a blur that starts past the edge, for while it is dragged in", async () => {
+    const blur = (id: string, x: number, solid = false): Shape => ({ id, type: "blur", x, y: 20, width: 60, height: 40, pixelSize: 12, ...(solid ? { solid } : {}) });
+    mockEditor({ version: 1, shapes: [blur("inside", 40), blur("partly", -30), blur("past", 900), blur("solid", -30, true)], crop: null });
+    await ready();
+    const under = (id: string) => shapeNode(id).querySelector('[data-name="blur-under"]');
+    expect(under("inside")).toBeNull();
+    for (const id of ["partly", "past", "solid"]) expect(under(id)).toBeInTheDocument();
+  });
+
+  it("covers what a blur being drawn hides in a Copy pressed before the button is let go", async () => {
+    const saved = mockEditor();
+    await ready();
+    fireEvent.click(toolButton("Blur"));
+    Object.assign(pointerAt, { x: 300, y: 50 });
+    fireEvent.mouseDown(stage());
+    Object.assign(pointerAt, { x: 360, y: 90 });
+    fireEvent.mouseMove(stage());
+    const copied = () => document.querySelector('[data-name="blur-draft"]')?.closest('[data-konva="Layer"]')?.querySelector('[data-id="s1"]');
+    expect(copied()).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "c", ctrlKey: true });
+    await waitFor(() => expect(flattened.calls).toHaveLength(1));
+    expect(copied()).toBeInTheDocument();
+    Object.assign(pointerAt, { x: 400, y: 120 });
+    fireEvent.mouseMove(stage());
+    fireEvent.mouseUp(stage());
+    await waitFor(() => expect(last(saved)?.shapes[4]).toMatchObject({ type: "blur", x: 300, y: 50, width: 100, height: 70 }));
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(shapeIds()).toHaveLength(4);
+  });
+
+  it("goes on dragging a set of blurs after a Copy, as one step to undo", async () => {
+    const blur = (id: string, x: number): Shape => ({ id, type: "blur", x, y: 20, width: 60, height: 40, pixelSize: 12 });
+    const saved = mockEditor({ version: 1, shapes: [blur("b1", 10), blur("b2", 100)], crop: null });
+    await ready();
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    const moveTo = (x: number, y: number) => {
+      Object.assign(pointerAt, { x, y });
+      fireEvent.drag(shapeNode("b1"));
+    };
+    moveTo(30, 40);
+    expect(document.querySelectorAll('[data-name="blur-draft"]')).toHaveLength(2);
+    fireEvent.keyDown(window, { key: "c", ctrlKey: true });
+    await waitFor(() => expect(flattened.calls).toHaveLength(1));
+    expect(saved).toEqual([]);
+
+    moveTo(60, 50);
+    fireEvent.dragEnd(shapeNode("b1"));
+    await waitFor(() => expect(last(saved)?.shapes).toMatchObject([{ x: 60, y: 50 }, { x: 150, y: 50 }]));
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(last(saved)?.shapes ?? []).toMatchObject([{ x: 10, y: 20 }, { x: 100, y: 20 }]));
   });
 
   it("leaves the arrow keys alone when nothing is selected", async () => {

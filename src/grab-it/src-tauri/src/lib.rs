@@ -20,6 +20,7 @@ mod feedback;
 mod ffmpeg;
 mod file_clipboard;
 mod filmstrip;
+mod fragments;
 mod frame_overlays;
 mod frames;
 #[cfg(target_os = "windows")]
@@ -37,6 +38,7 @@ mod media;
 mod net;
 mod noise;
 mod ocr;
+mod ocr_tiles;
 mod ocr_vision;
 mod ocr_windows;
 mod overlay;
@@ -261,7 +263,11 @@ pub fn run() {
             },
         );
     #[cfg(target_os = "linux")]
-    let builder = builder.plugin(recording_player::plays_files());
+    let builder = builder
+        .plugin(recording_player::plays_files())
+        .register_uri_scheme_protocol(recording_player::PAGE_SCHEME, |ctx, request| {
+            recording_player::serve_page(ctx.app_handle(), &request)
+        });
     #[cfg(target_os = "macos")]
     let builder = builder.menu(tray::app_menu);
     let app = manage_states(builder)
@@ -289,7 +295,18 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let restore_library =
                 update::take_library_restore(&data_dir, &app.package_info().version);
+            update::note_appimage_version(
+                &data_dir,
+                &app.package_info().version,
+                std::env::var_os("APPIMAGE").as_deref(),
+            );
             app.manage(library::open_for_app(&data_dir));
+            let describing = commands::lock(&app.state::<commands::SettingsState>())
+                .get()
+                .preferences
+                .ai
+                .clone();
+            ai::skip_found_captures(app.handle(), &describing);
 
             let handle = app.handle();
             #[cfg(not(target_os = "linux"))]
@@ -531,6 +548,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             transcribe::recording_transcript,
             transcribe::recording_transcribe_cancel,
             transcribe::recording_transcribe,
+            library::library_unopened,
             library::library_list,
             library::library_set_tags,
             search::library_sidebar,

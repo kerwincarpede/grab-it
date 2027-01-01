@@ -127,8 +127,8 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 - **The preview and the export draw the backdrop separately.** The preview uses Konva nodes and the export uses `composeBackdrop`. They agree because both use `backdropLayout`, `backdropPaint` and `blurredBackdrop`. Change those shared functions rather than one side.
 - `BlurNode` applies its filter by caching the node in an effect, because Konva filters work only on a cached node. Before that effect runs the node shows unblurred pixels, so an off-screen render must wait for a frame and redraw before it flattens, as `renderCapture` does.
 - Blur and Magnify read the joined image, not what is drawn on the stage. A blur draws nothing past the capture's edges, so it cannot hide part of an added image there, and a lens shows its spot unblurred even when a blur covers that spot.
-- A blur must be as solid as the capture under it, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` puts back each pixel's own alpha after the filter, which would otherwise spread the clear pixels of a jagged join or a rounded window corner.
-- While a blur is drawn, `ShapeNode` shows a coarse stand-in, made by shrinking the picture and stretching it back. The filter runs once, on release. The same stand-in shows while a set of shapes is dragged or nudged, since filtering dozens of blurs on every move takes most of the frame. It is stretched from averaged copies of the capture (`averaged`), kept for each capture: picking single pixels out of the full picture made the blocks flicker as they moved. `render` ends a run of nudges first, so a Copy never holds the stand-in. The stand-in is swapped in a layout effect, before the browser paints, so no frame shows the text under it.
+- A blur must be solid, or the sharp pixels show through. `BlurNode` therefore grows its box to whole pixels inside the capture (`wholePixels`), and `blurFilters.ts` makes every pixel in it opaque, clear ones too. Keeping each pixel's own alpha would keep the shape of letters written on a clear background. So a blur over a jagged join or a rounded window corner fills it, as Solid does. Only an area with nothing in it at all stays clear.
+- While a blur is drawn, and while a set of shapes is dragged or nudged, `ShapeNode` shows a stand-in from `rough.ts`, since filtering a large blur or dozens of them on every move takes most of the frame. The filter runs once, on release. **The stand-in is a cover too**: Copy, Pin and Export can be pressed with the mouse button still down, and they draw the content layer as it is, without ending the drag. So it draws the pattern of the finished blur (see [What a blur keeps](#what-a-blur-keeps)) from a tone read at a few thousand single pixels, never from averages, and where it finds nothing it draws grey rather than leave the picture bare. A blur being drawn is in the content layer as well, or a Copy would leave it out and show what it is being drawn over. The stand-in is swapped in a layout effect, before the browser paints, so no frame shows the text under it.
 - `SpotlightDim` fills non-overlapping rectangles as one path, so the shade neither doubles up nor leaves seams. It covers the capture only. A blur is drawn above the shade, so `BlurNode` shades its own part again (`dim`).
 
 ### Backdrop
@@ -217,20 +217,32 @@ The edits apply in a fixed order: cuts, annotations, crop, rotation and mirrorin
 
 - `findDetails` matches emails, phone numbers, Luhn-checked card numbers and street addresses against the capture's OCR word boxes. `editor_words` returns the boxes the Library stored, or reads them now (see [library](library.md)). Clicking a word with the Blur tool uses the same boxes to blur it everywhere.
 - Matching runs over words joined with spaces, and lines joined with newlines, then maps back to one rectangle per line. Each kind is looked for in what the ones before it left: emails, then dates and times, which are nothing private, then cards, then phone numbers. A card is tried at every group of digits in a run, since a quantity, expiry date or security code often stands beside it; inside a longer run its groups must have at least 4 digits, except the last, so that a row of small numbers rarely passes for one. Street suffixes that are also button labels, such as "Close" and "Row", are left out so that "Step 2 Click Close" is not an address.
-- A match that reads as a sum of money, such as `R 12 450.00`, is not a phone number (`isAmount`).
+- Vision often returns one number in a monospace font as several lines side by side. `joinFragments` puts them together first, by the same rule as `should_merge_fragments` for copied text.
+- Text engines misread the `@` of small monospace text as `?`, `©`, `0` or `G`, put a space beside it or beside a dot, or lose it. `MISREAD_AT` takes those for an email only when the word ends in a common domain ending and is not part of a web address; `G` and `0` need more, since `TheGuardian.com` is no address. An email with no `@` at all is found only when the page shows another at the same domain.
+- A run of digits that is too long for one phone number is searched again for the shapes of `PHONE_IN_RUN`, so that an order number or a second phone column beside it does not hide it.
+- A match that reads as a sum of money, such as `R 12 450.00`, is not a phone number (`isAmount`). A currency sign that is followed by digits belongs to those: in `5551234567 $45.00` the first number is a phone number.
 - Results become ordinary `blur` shapes in one undo step, each grown by `coverMargin`. OCR boxes are tight and are read from a smaller copy of a large capture, so on a 5K one they miss the tops of the letters by several pixels, and the margin has to grow with the text. Turning the button off removes only the blurs it added.
 - Text and faces are looked for separately. When one of them fails, what the other found is still blurred, and `privateReport` names what was not checked. That message stays longer than others (`WARNING_MS`), with the reason in its tooltip.
 - Everything runs on the computer. Keep it that way.
 
+### What a blur keeps
+
+**Pixelate and Smooth are not made from the pixels they cover.** Real averages can be undone: whoever knows the font and size draws each possible digit, blurs it the same way and compares. That read 16-digit numbers back from both styles at the strengths the app picks. `blurFilters.ts` takes one colour from the whole box, the middle value of each channel rounded to `TONE_STEP`, and shades it with a fixed pattern of blocks or soft clouds.
+
+- The pattern comes only from the blur's place and strength, so the window, Copy, every export, thumbnails and guides agree, and two blurs of one size do not look alike. Nothing of the content may go into it, not even as a seed: a list of guesses could be checked against that.
+- On a plain background the middle value is the background, whatever the text says. Over a gradient, or under letters so heavy that they fill about half the box, it can move by a step, which tells a few pictures apart but no characters.
+- The layout of a photo under a blur is lost too, because nothing tells a photo from a photo of text.
+- It happens when the blur is drawn, so blurs in existing sidecars are safe as well. They keep their place, style, tone and block size; only the pattern is new.
+
 ### Strength
 
-A fixed strength does not hide large text: 12 px blocks leave the 60 px letters of a 5K capture readable. `coverStrength` therefore gives a blur at least a share of the text's height (`COVER_SHARE`), and never less than the strength picked. Smooth needs about three times the share of Pixelate, because letters stay readable long after they look soft. The shares were found by reading exports of a 5120 × 2880 capture at 100%; check them the same way when you change them.
+Strength sets the size of the blocks or clouds, and hides nothing by itself. `coverStrength` gives a blur at least a share of the text's height (`COVER_SHARE`), and never less than the strength picked. This keeps the look in proportion to the text, and hides large text in an older build, which still averages the real pixels.
 
 - The height of a detail or a clicked word comes from its OCR box with the margin added, since the box alone is tighter than the letters. For a blur drawn by hand, `imageTextHeight` looks for the tallest line of text under it.
 - `coverChanged` does the same for a blur dragged or stretched over larger text, or switched to another style. One that stays on the same text keeps the strength the user gave it.
 - Faces have no text height, so theirs goes by the shorter side of the face (`FACE_SHARE`).
 - Solid keeps a `pixelSize` that hides the text, because an older build draws it pixelated.
-- The strength is saved per shape, so blurs made before this keep the look they had.
+- The strength is saved per shape, so a blur keeps its block size.
 
 ### Faces
 
@@ -238,6 +250,10 @@ Faces come from `faces.rs`, which runs the [UltraFace](https://github.com/Linzae
 
 - rten cannot load the published opset 9 file, so the bundled copy in `src-tauri/face-models/` is converted to opset 11 and simplified. The script is in `LICENSE.md` there.
 - rten 0.24 panics on the model's own box decoding, so `faces.rs` reads the raw offsets (node `460`) and decodes them against the model's prior boxes. `priors` must keep the order of the model's outputs.
+- The model sees 320 × 240 px, so a face in a large capture would shrink to nothing. `detect` looks at the whole picture, unless that would squeeze it to less than half its shape, and then at overlapping windows of it at halving scales. The finest is full size for a capture of at most 2048 px a side and half size for a larger one, where text and faces are usually drawn at 2×. It finds most faces about 15 px wide and nearly all from 20 px.
+- There are 70 such windows in a 1080p or 4K capture and 590 in one of 2000 × 40,000 px, at about 5 ms of one core each. Up to eight threads (`MAX_CREW`) share them, each with a one-thread rten pool, since one small window gains little from more. Windows of one colour are skipped (`is_plain`). On an M-series Mac that takes 0.06 s for 1080p and 0.7 s for 2000 × 40,000 px.
+- A box that touches the edge of a window is left to the next window or scale, which sees the face whole. A box inside a larger one is dropped, and so is one much wider than high, which is text.
+- An enlarged photo can get a false face from the finest scales. Keeping a large box only when the next coarser scale finds it too removes a third to half of those, but loses a few partly covered faces, so it is not done.
 - To replace the model, update its SHA-256 in `faces::tests::MODEL_SHA256` and in `LICENSE.md`, and check the node name.
 - `GRAB_IT_FACE_MODELS` loads the model from another directory. The bundled one is listed under `bundle.resources` in `tauri.conf.json`.
 

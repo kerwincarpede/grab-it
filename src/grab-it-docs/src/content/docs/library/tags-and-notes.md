@@ -39,3 +39,5 @@ To keep a way back, right-click a tile and choose **Move to Trash**. When you pu
 Captures are files in your [save folder](/grab-it/reference/settings/#general), `Pictures/Grab-it` by default, so you can open them in any app. The Library scans `originals` and `recordings`, including their month folders, and shows the files together by date. Changing the save folder leaves earlier captures where they are, and they stay in your Library.
 
 If they are on a drive that isn't connected, they are hidden until it is, and keep their stars, tags and notes.
+
+You can move the whole save folder, then choose its new place in Settings, or rename a capture in your file manager. Each one keeps its star, tags and notes, as long as Grab-it can tell which file it was. Two identical copies of a renamed capture, for example, both start without them. Edits are in separate files named after the capture, so rename those too, or rename it in the Library, which does it for you.

@@ -21,10 +21,14 @@ use crate::{
     capture::Rect,
     codes::{self, Code},
     library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState},
+    ocr_tiles::{merge_tiles, tile_lines, tiles},
+    ocr_vision::reading_order,
     unspaced::runs_on,
 };
 
 const MAX_INDENT_CHARS: f64 = 8.0;
+const MIN_OCRS_TILE: u32 = 1200;
+const WORD_MARGIN: f32 = 0.2;
 
 pub const MODELS_DIR: &str = "ocr-models";
 pub const MODELS_DIR_ENV: &str = "GRAB_IT_OCR_MODELS";
@@ -134,11 +138,37 @@ impl Ocr {
     }
 
     fn read_with_ocrs(&self, image: &image::RgbImage) -> OcrResult<Vec<OcrLine>> {
+        let (width, height) = image.dimensions();
+        let max_height = (width / 4 * 3).max(MIN_OCRS_TILE);
+        let tiles = tiles((width, height), (width, max_height));
+        if let [_] = tiles.as_slice() {
+            return self.read_tile(image);
+        }
+        let mut lines = Vec::new();
+        for tile in &tiles {
+            lines.extend(tile_lines(self.read_tile(&tile.crop(image))?, tile));
+        }
+        Ok(reading_order(merge_tiles(lines)))
+    }
+
+    fn read_tile(&self, image: &image::RgbImage) -> OcrResult<Vec<OcrLine>> {
         let size = image.dimensions();
         let source = ImageSource::from_bytes(image.as_raw(), size).map_err(engine_error)?;
         let input = self.engine.prepare_input(source).map_err(engine_error)?;
         let words = self.engine.detect_words(&input).map_err(engine_error)?;
-        let lines = self.engine.find_text_lines(&input, &words);
+        let lines: Vec<Vec<_>> = self
+            .engine
+            .find_text_lines(&input, &words)
+            .into_iter()
+            .map(|line| {
+                line.into_iter()
+                    .map(|word| {
+                        let margin = word.width().min(word.height()) * WORD_MARGIN;
+                        word.expanded(margin, margin)
+                    })
+                    .collect()
+            })
+            .collect();
         let lines = self
             .engine
             .recognize_text(&input, &lines)
@@ -346,7 +376,7 @@ fn should_merge_fragments(prev: &Rect, next: &Rect) -> bool {
     gap >= -(avg_h * 0.5) && gap <= avg_h * 1.1
 }
 
-fn union_rect(a: Rect, b: Rect) -> Rect {
+pub fn union_rect(a: Rect, b: Rect) -> Rect {
     let left = a.x.min(b.x);
     let top = a.y.min(b.y);
     let right = (i64::from(a.x) + i64::from(a.width)).max(i64::from(b.x) + i64::from(b.width));
@@ -804,6 +834,31 @@ pub(crate) mod tests {
     pub fn engine() -> &'static Ocr {
         static ENGINE: OnceLock<Ocr> = OnceLock::new();
         ENGINE.get_or_init(|| Ocr::load(&bundled_models_dir()).expect("load the ocrs models"))
+    }
+
+    pub fn email_rows(columns: u32, rows: u32) -> image::RgbImage {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("ocr-email-row.png");
+        let row = image::open(fixture).unwrap().into_rgb8();
+        let mut page = image::RgbImage::new(columns * row.width(), rows * row.height());
+        image::imageops::tile(&mut page, &row);
+        page
+    }
+
+    pub fn emails_read(lines: &[OcrLine]) -> usize {
+        lines
+            .iter()
+            .map(|line| line.text.matches("user1001@example.com").count())
+            .sum()
+    }
+
+    #[test]
+    fn ocrs_reads_small_text_in_a_tall_capture() {
+        let lines = engine().read_with_ocrs(&email_rows(2, 260)).unwrap();
+        let found = emails_read(&lines);
+        assert!((500..=520).contains(&found), "{found} of 520");
     }
 
     #[test]

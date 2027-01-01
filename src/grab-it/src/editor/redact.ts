@@ -17,15 +17,44 @@ interface TextIndex {
   words: IndexedWord[];
 }
 
+function continues(line: Rect, next: Rect): boolean {
+  const overlap = Math.min(line.y + line.height, next.y + next.height) - Math.max(line.y, next.y);
+  const right = line.x + line.width;
+  if (overlap <= 0 || overlap * 2 < Math.min(line.height, next.height)) return false;
+  if (next.x < line.x || next.x + next.width <= right) return false;
+  const height = (line.height + next.height) / 2;
+  const gap = next.x - right;
+  return gap >= -height * 0.5 && gap <= height * 1.1;
+}
+
+function joinFragments(lines: OcrLine[]): Pick<OcrLine, "words">[] {
+  const joined: { rect: Rect; words: OcrLine["words"] }[] = [];
+  for (const line of lines) {
+    const last = joined[joined.length - 1];
+    if (last && continues(last.rect, line)) {
+      last.rect = union(last.rect, line);
+      last.words.push(...line.words);
+    } else {
+      joined.push({ rect: rectOf(line), words: [...line.words] });
+    }
+  }
+  return joined;
+}
+
+const LOOKALIKES: Record<string, string> = {
+  А: "A", В: "B", С: "C", Е: "E", Н: "H", І: "I", К: "K", М: "M", О: "O", Р: "P", Т: "T", Х: "X",
+  а: "a", с: "c", е: "e", і: "i", о: "o", р: "p", х: "x", у: "y",
+};
+
 function indexText(lines: OcrLine[]): TextIndex {
   let text = "";
   const words: IndexedWord[] = [];
-  lines.forEach((line, lineIndex) => {
+  joinFragments(lines).forEach((line, lineIndex) => {
     if (lineIndex > 0) text += "\n";
     line.words.forEach((word, wordIndex) => {
       if (wordIndex > 0) text += " ";
       const start = text.length;
-      text += word.text;
+      text += word.text.replace(/[\u0400-\u04ff]/g, (letter) => LOOKALIKES[letter] ?? letter);
       words.push({ line: lineIndex, start, end: text.length, rect: rectOf(word) });
     });
   });
@@ -49,8 +78,14 @@ function union(a: Rect, b: Rect): Rect {
 
 function rectsForSpan(index: TextIndex, start: number, end: number): Rect[] {
   const byLine = new Map<number, Rect>();
-  for (const word of index.words) {
-    if (word.start >= end || word.end <= start) continue;
+  let first = 0;
+  for (let beyond = index.words.length; first < beyond; ) {
+    const middle = (first + beyond) >> 1;
+    if (index.words[middle].end <= start) first = middle + 1;
+    else beyond = middle;
+  }
+  for (let i = first; i < index.words.length && index.words[i].start < end; i += 1) {
+    const word = index.words[i];
     const seen = byLine.get(word.line);
     byLine.set(word.line, seen ? union(seen, word.rect) : word.rect);
   }
@@ -72,11 +107,23 @@ export function luhn(number: string): boolean {
   return sum % 10 === 0;
 }
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+const LOCAL = String.raw`(?:(?<![\w.@/-])[A-Za-z][\w%+-]*(?:\. | (?=\.)))?[A-Za-z0-9._%+-]+`;
+const LABEL = "[A-Za-z0-9-]+";
+const ENDING = String.raw`(?:c[o0][mn]?|[o0]r[gqo]|net|edu|gov|info|biz|[z27]a|uk|io|ai|de|fr|nl|eu|ca|au|nz|app|dev)(?![\w@-])`;
+const DOMAIN = String.raw`(?:${LABEL} )?${LABEL}(?:\.${LABEL})*(?:[.,:] ?(?:${LABEL}[.,:] ?)?${ENDING})+`;
+const ANY_DOMAIN = String.raw`${LABEL}(?:\.${LABEL})*\.[A-Za-z]{2,}`;
+const EMAIL = new RegExp(`${LOCAL}(?:[:;,(]{0,2}@(?:${DOMAIN}|${ANY_DOMAIN})|(?: @|@ )${DOMAIN})`, "gi");
+const WORD_START = String.raw`(?<![\w.@/:=?&%+-])(?!www\.)`;
+const MISREAD_AT = [
+  new RegExp(String.raw`${WORD_START}${LOCAL}(?:[?©®€¢]|[¿‚]+ ?[¿‚]* ?)${DOMAIN}`, "gi"),
+  new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. [A-Za-z]|[A-Za-z][\w%+-]*[.\d])[\w.%+-]*(?<=[a-z\d])[GQ](?=[a-z])(?:${DOMAIN})`, "g"),
+  new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. )?[A-Za-z][\w.%+-]*[a-z]{2}0(?=[a-z]{3})(?:${DOMAIN})`, "g"),
+];
 const DIGIT_RUN = /\d+(?:[ -]\d+)*/g;
 const DATE = /(?<![\w+.-])(?:(?:19|20)\d{2}([-./])\d{1,2}\1\d{1,2}|\d{1,2}([-./])\d{1,2}\2(?:19|20)\d{2})(?![\w-]|\.\d)/g;
 const TIME = /(?<![\w+.:-])\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?![\w:-])/g;
-const PHONE = /(?<![\w+.-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{1,4}(?:[ .-]?\d{2,4}){1,5}(?![\w-])/g;
+const PHONE = /(?<![\w+.-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{1,4}(?:[ .-]?\d{2,4}){1,5}(?: ?(?:x|ext\.?) ?\d{1,6})?(?![\w-])/gi;
+const EXTENSION = / ?(?:x|ext\.?) ?\d{1,6}$/i;
 const DATE_LIKE = /^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})$/;
 const STREET_SUFFIXES = [
   "Street", "St", "Avenue", "Ave", "Road", "Rd", "Boulevard", "Blvd", "Lane", "Ln", "Drive", "Dr",
@@ -96,6 +143,7 @@ const CENTS = /^,\d{2}(?!\d)/;
 const CURRENCY = String.raw`(?:[$€£¥₹₩₦₽₺]|(?<![A-Za-z])(?:R|Rs|kr|CHF|ZAR|USD|EUR|GBP|AUD|CAD|NZD|JPY|CNY|INR|NGN|KES|BWP|NAD))`;
 const CURRENCY_BEFORE = new RegExp(`${CURRENCY}[ ]?-?$`);
 const CURRENCY_AFTER = new RegExp(`^(?:,\\d{2})?[ ]?${CURRENCY}(?![A-Za-z])`);
+const NEXT_AMOUNT = /^ ?(?:[$£¥₹₦]|Rs?(?![A-Za-z])) ?-?\d/;
 
 export function isAmount(text: string, start: number, end: number): boolean {
   const number = text.slice(start, end);
@@ -104,7 +152,8 @@ export function isAmount(text: string, start: number, end: number): boolean {
   if (groups && (/\d,\d{2}$/.test(number) || CENTS.test(after))) return true;
   if (groups && groups[1] === " " && /\.\d{2}$/.test(number)) return true;
   if (!groups && !PLAIN_AMOUNT.test(number)) return false;
-  return !number.startsWith("0") && (CURRENCY_BEFORE.test(text.slice(Math.max(0, start - 8), start)) || CURRENCY_AFTER.test(after));
+  const unit = CURRENCY_AFTER.test(after) && (groups !== null || !NEXT_AMOUNT.test(after));
+  return !number.startsWith("0") && (CURRENCY_BEFORE.test(text.slice(Math.max(0, start - 8), start)) || unit);
 }
 
 function digitCount(text: string): number {
@@ -126,9 +175,90 @@ function spans(text: string, pattern: RegExp, kind: DetailKind, keep: (match: st
   return found;
 }
 
+const MISREAD: Record<string, string> = { o: "[o0]", g: "[gq]", z: "[z27]", ".": "[.,:] ?" };
+
+const foldMisread = (text: string) =>
+  text.replace(/[A-Z]/g, (letter) => letter.toLowerCase()).replace(/[.,:] ?/g, ".").replace(/0/g, "o").replace(/q/g, "g").replace(/[27]/g, "z");
+
+function domainsIn(text: string, domains: Map<string, string[]>, longest: number): string[] {
+  const found = new Set<string>();
+  for (const [run] of foldMisread(text).matchAll(/[a-z0-9.-]+/g)) {
+    for (let end = run.indexOf(".", run.indexOf(".") + 1); ; end = run.indexOf(".", end + 1)) {
+      const stop = end < 0 ? run.length : end;
+      for (let start = Math.max(0, stop - longest); start < stop; start += 1) {
+        domains.get(run.slice(start, stop))?.forEach((domain) => found.add(domain));
+      }
+      if (end < 0) break;
+    }
+  }
+  return [...found];
+}
+
+function lostAtSpans(text: string, emails: Span[]): Span[] {
+  const domains = new Map<string, string[]>();
+  const order = new Map<string, number>();
+  for (const { start, end } of emails) {
+    const domain = /[@?¿©®€¢]([^@?¿©®€¢]+)$/.exec(text.slice(start, end))?.[1].replace(/ /g, "").toLowerCase() ?? "";
+    if (!/^[a-z0-9-]{2,}\.[a-z0-9.-]{2,}$/.test(domain)) continue;
+    if (!order.has(domain)) order.set(domain, order.size);
+    const folded = foldMisread(domain);
+    const same = domains.get(folded);
+    if (!same) domains.set(folded, [domain]);
+    else if (!same.includes(domain)) same.push(domain);
+  }
+  const longest = Math.max(0, ...[...domains.keys()].map((domain) => domain.length));
+  const found: Span[] = [];
+  let offset = 0;
+  for (const line of without(text, emails).split("\n")) {
+    let left = line;
+    const inPageOrder = domainsIn(line, domains, longest).sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+    for (const domain of inPageOrder) {
+      const misread = [...domain].map((letter) => MISREAD[letter] ?? letter).join("");
+      const pattern = new RegExp(String.raw`${WORD_START}(?:[A-Z]\w*\. )?[A-Z][\w.%+-]+(?<![.-])${misread}(?![\w@-])`, "gi");
+      const lost = spans(left, pattern, "email", () => true);
+      left = without(left, lost);
+      for (const { kind, start, end } of lost) found.push({ kind, start: start + offset, end: end + offset });
+    }
+    offset += line.length + 1;
+  }
+  return found;
+}
+
+function emailSpans(text: string): Span[] {
+  const found = spans(text, EMAIL, "email", () => true);
+  for (const pattern of MISREAD_AT) found.push(...spans(without(text, found), pattern, "email", () => true));
+  return [...found, ...lostAtSpans(text, found)];
+}
+
+const PHONE_IN_RUN = new RegExp(
+  String.raw`(?<![\w+.-])(?:${[
+    String.raw`0\d{2}[ .-]\d{3}[ .-]\d{4}`,
+    String.raw`0\d{2}[ .-]\d{4}[ .-]\d{4}`,
+    String.raw`0\d{3}[ .-]\d{3}[ .-]\d{4}`,
+    String.raw`0\d{4}[ .-]\d{3}[ .-]?\d{3}`,
+    String.raw`0\d[ .-]\d{4}[ .-]\d{4}`,
+    String.raw`0\d(?:[ .-]\d{2}){4}`,
+    String.raw`[2-9]\d{2}(?:-\d{3}-|\.\d{3}\.|[ .-][2-9]\d{2}[ .-])\d{4}`,
+    String.raw`\+\d{1,3}(?:[ .-]?\d{2,4}){2,3}`,
+    String.raw`\d{10,12}`,
+  ].join("|")})(?![\w-])`,
+  "g",
+);
+
+function phoneSpans(text: string, cards: Span[]): Span[] {
+  const isPhone = (match: string) => {
+    const digits = digitCount(match.replace(EXTENSION, ""));
+    return digits >= 7 && digits <= 15 && !DATE_LIKE.test(match);
+  };
+  const whole = spans(without(text, cards), PHONE, "phone", isPhone);
+  return [...whole, ...spans(without(text, whole), PHONE_IN_RUN, "phone", isPhone)].filter(({ start, end }) => !isAmount(text, start, end));
+}
+
+const MAX_CARD_DIGITS = 19;
+
 function isCard(number: string): boolean {
   const digits = digitCount(number);
-  return digits >= 13 && digits <= 19 && luhn(number);
+  return digits >= 13 && digits <= MAX_CARD_DIGITS && luhn(number);
 }
 
 function cardSpans(text: string): Span[] {
@@ -141,7 +271,10 @@ function cardSpans(text: string): Span[] {
   for (const run of text.matchAll(DIGIT_RUN)) {
     const groups = [...run[0].matchAll(/\d+/g)].map((group) => ({ start: run.index + group.index, length: group[0].length }));
     groups.forEach((first, from) => {
+      let digits = 0;
       for (let to = from; to < groups.length; to += 1) {
+        digits += groups[to].length;
+        if (digits > MAX_CARD_DIGITS) break;
         const end = groups[to].start + groups[to].length;
         const whole = from === 0 && to === groups.length - 1;
         if ((whole || groups.slice(from, Math.max(from + 1, to)).every((group) => group.length >= 4)) && isCard(text.slice(first.start, end))) {
@@ -154,7 +287,13 @@ function cardSpans(text: string): Span[] {
 }
 
 function without(text: string, taken: Span[]): string {
-  return taken.reduce((left, { start, end }) => left.slice(0, start) + "\n".repeat(end - start) + left.slice(end), text);
+  let left = "";
+  let done = 0;
+  for (const { start, end } of [...taken].sort((a, b) => a.start - b.start)) {
+    left += text.slice(done, start) + "\n".repeat(end - start);
+    done = end;
+  }
+  return left + text.slice(done);
 }
 
 const blank = (text: string, pattern: RegExp) => text.replace(pattern, (match) => "\n".repeat(match.length));
@@ -168,13 +307,10 @@ export interface Detail {
 export function findDetails(lines: OcrLine[]): Detail[] {
   const index = indexText(lines);
   const { text } = index;
-  const emails = spans(text, EMAIL, "email", () => true);
+  const emails = emailSpans(text);
   const undated = blank(blank(without(text, emails), DATE), TIME);
   const cards = cardSpans(undated);
-  const phones = spans(without(undated, cards), PHONE, "phone", (match) => {
-    const digits = digitCount(match);
-    return digits >= 7 && digits <= 15 && !DATE_LIKE.test(match);
-  }).filter(({ start, end }) => !isAmount(undated, start, end));
+  const phones = phoneSpans(undated, cards);
   const addresses = spans(text, ADDRESS, "address", (match) => match.split("\n").length <= 2);
   return [...emails, ...cards, ...phones, ...addresses]
     .sort((a, b) => a.start - b.start)

@@ -156,6 +156,128 @@ describe("findDetails", () => {
   });
 });
 
+describe("phone numbers beside other numbers", () => {
+  const phones = (...texts: string[]) => findDetails(lines(...texts)).map((detail) => [detail.kind, detail.text]);
+
+  it.each([
+    ["100234 082 123 4567 Paid", ["082 123 4567"]],
+    ["Mia Lopez 5551234567 $45.00", ["5551234567"]],
+    ["27821234567 R 120.00", ["27821234567"]],
+    ["082 123 4567 083 765 4321", ["082 123 4567", "083 765 4321"]],
+    ["555-123-4567 555-987-6543", ["555-123-4567", "555-987-6543"]],
+    ["100234 +27 82 123 4567 Paid", ["+27 82 123 4567"]],
+    ["555-123-4567x89", ["555-123-4567x89"]],
+    ["(555) 987-6543 ext. 210", ["(555) 987-6543 ext. 210"]],
+  ])("finds the numbers in %s", (text, numbers) => {
+    expect(phones(text)).toEqual(numbers.map((number) => ["phone", number]));
+  });
+
+  it.each([
+    ["100234 100235 100236 100237"],
+    ["4500000 ZAR 3900000 ZAR"],
+    ["12 450 000 ZAR"],
+    ["1920 1080 3840 2160 5120 2880"],
+    ["Order 100234 2026-11-17 R 1 200.00"],
+    ["Order 100234 17/11/2026 $45.00 $120.00"],
+  ])("leaves %s alone", (text) => {
+    expect(phones(text)).toEqual([]);
+  });
+});
+
+describe("text read in pieces", () => {
+  function pieces(height: number, ...parts: [string, number][]): OcrLine[] {
+    return parts.map(([text, x], i) => {
+      const box = { x, y: i % 2, width: text.length * 10, height };
+      return { text, ...box, words: [{ text, ...box }] };
+    });
+  }
+
+  it("finds a card and a phone number whose groups came back as lines of their own", () => {
+    const card = findDetails(pieces(20, ["4111", 0], ["1111", 50], ["1111", 100], ["1111", 150]));
+    expect(card.map((detail) => [detail.kind, detail.text])).toEqual([["card", "4111 1111 1111 1111"]]);
+    expect(card[0].rects).toEqual([{ x: 0, y: 0, width: 190, height: 21 }]);
+    const phone = findDetails(pieces(20, ["082", 0], ["555", 40], ["0100", 80]));
+    expect(phone.map((detail) => detail.text)).toEqual(["082 555 0100"]);
+  });
+
+  it("keeps table columns and separate rows apart", () => {
+    expect(findDetails(pieces(20, ["4111", 0], ["1111", 150], ["1111", 300], ["1111", 450]))).toEqual([]);
+    expect(findDetails(lines("082", "555", "0100"))).toEqual([]);
+  });
+
+  it("covers the first name when a space was read after its dot", () => {
+    expect(findDetails(lines("Mail bill. lee@example.com now")).map((detail) => detail.text)).toEqual(["bill. lee@example.com"]);
+  });
+});
+
+describe("emails whose text was misread", () => {
+  const emails = (...texts: string[]) => findDetails(lines(...texts)).map((detail) => [detail.kind, detail.text]);
+
+  it.each([
+    "bill.lee?example.com",
+    "bill.lee©example.com",
+    "bill.leeGexample.com",
+    "user1001Gexample.com",
+    "bill.lee0example.com",
+    "bill.lee@example. com",
+    "bill.lee@ example.com",
+    "bill.lee@example.c0m",
+    "b\u0456ll.lee@example.com",
+  ])("finds %s", (address) => {
+    expect(emails(`Mail ${address} now`)).toHaveLength(1);
+    expect(emails(`Mail ${address} now`)[0][0]).toBe("email");
+  });
+
+  it("finds an address that lost its @ when the page has others at that domain", () => {
+    expect(emails("ann@example.com", "bill.leeexample.com")).toEqual([
+      ["email", "ann@example.com"],
+      ["email", "bill.leeexample.com"],
+    ]);
+    expect(emails("bill.leeexample.com")).toEqual([]);
+  });
+
+  it("covers the whole of an address that lost its @ when one domain begins another", () => {
+    const found = emails("Sydney kim@acme.com.au", "Head office ann@acme.com", "salesacme.com.au", "bobacme.com\u0130").map(([, text]) => text);
+    expect(found).toEqual(["kim@acme.com.au", "ann@acme.com", "salesacme.com.au", "bobacme.com"]);
+  });
+
+  it.each([
+    "Read TheGuardian.com and www.example.com",
+    "Open https://example.com/search?example.com now",
+    "https://shop.example.co.uk/cart?id=12&ref=mail.com",
+    "AT&T Inc. and R&D. Done",
+    "api.example.com and docs.google.com",
+    "BBCGoodFood.com recipes",
+    "Is it ready? example.com is down",
+    "Copyright © example.com 2026",
+    "Costs €20 at example.com",
+    "main.rs lib.rs index.html config.dev",
+    "version2.0 node.io v10.15.io",
+    "Hello. World",
+    "ping 10.0.0.1 from web01.example.com",
+    "office365.com photo500px.com",
+  ])("takes no address from %s", (text) => {
+    expect(emails(text)).toEqual([]);
+  });
+
+  it("leaves web addresses alone beside an email at the same domain", () => {
+    expect(emails("ann@example.com", "www.example.com", "https://example.com/a", "shop.example.com").map(([, text]) => text)).toEqual(["ann@example.com"]);
+  });
+
+  it("stays quick on a long page of addresses at many domains", () => {
+    const rows = Array.from({ length: 2000 }, (_, i) => [`ann${i}@shop${i}.example.com`, `bill.leeshop${i}.example.com`]).flat();
+    const started = performance.now();
+    expect(emails(...rows)).toEqual(rows.map((text) => ["email", text]));
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
+  it("stays quick on long text without spaces", () => {
+    const started = performance.now();
+    findDetails(lines("a.b-".repeat(5000), "a".repeat(20000), "x0".repeat(5000), "a1. ".repeat(3000).trim()));
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
 describe("privateReport", () => {
   it("counts what was blurred", () => {
     expect(privateReport({ blurred: 1 })).toEqual({ text: "Blurred 1 private detail" });

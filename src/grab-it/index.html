@@ -7,6 +7,9 @@
     <title>Grab-it</title>
     <script>
       if (location.hash === "#/recording") document.documentElement.style.background = "#16181d";
+      if (/Linux/.test(navigator.userAgent) && /^#\/(recordframe|recordbar|webcam)\b(?!.*\bsolid=1)/.test(location.hash)) {
+        document.documentElement.style.background = "transparent";
+      }
     </script>
   </head>
 

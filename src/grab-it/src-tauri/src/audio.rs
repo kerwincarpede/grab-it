@@ -1014,6 +1014,7 @@ mod platform {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod platform {
     use std::{
+        fmt::Write,
         path::Path,
         sync::mpsc,
         thread::{self, JoinHandle},
@@ -1105,16 +1106,21 @@ mod platform {
         start_stream(&device, supported, wav, &Input::System)
     }
 
+    pub fn label(device: &impl std::fmt::Display) -> Option<String> {
+        let mut label = String::new();
+        write!(label, "{device}").ok()?;
+        Some(label)
+    }
+
     fn open_microphone(
         name: Option<&str>,
         wav: &Path,
     ) -> Result<(cpal::Stream, SharedSink), String> {
         let host = cpal::default_host();
         let named = name.and_then(|name| {
-            let found = host
-                .input_devices()
-                .ok()
-                .and_then(|mut devices| devices.find(|device| device.to_string() == name));
+            let found = host.input_devices().ok().and_then(|mut devices| {
+                devices.find(|device| label(device).as_deref() == Some(name))
+            });
             if found.is_none() {
                 eprintln!("Grab-it: no microphone named {name}; recording the default one");
             }
@@ -1221,13 +1227,17 @@ mod platform {
 
     pub fn microphones(_ffmpeg: Option<&Path>) -> Result<Vec<MicrophoneInfo>, String> {
         let host = cpal::default_host();
-        let default = host.default_input_device().map(|device| device.to_string());
+        let default = host
+            .default_input_device()
+            .and_then(|device| label(&device));
         let devices = host
             .input_devices()
             .map_err(|err| format!("could not list the microphones: {err}"))?;
         let mut list: Vec<MicrophoneInfo> = Vec::new();
         for device in devices {
-            let name = device.to_string();
+            let Some(name) = label(&device) else {
+                continue;
+            };
             if list.iter().any(|known| known.id == name) {
                 continue;
             }
@@ -1630,6 +1640,19 @@ mod tests {
             ]
         );
         assert_eq!(parse_pulse_sources(""), Vec::new());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_microphone_that_cannot_be_named_is_left_out() {
+        struct Gone;
+        impl std::fmt::Display for Gone {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                Err(std::fmt::Error)
+            }
+        }
+        assert_eq!(platform::label(&Gone), None);
+        assert_eq!(platform::label(&"Mic"), Some("Mic".into()));
     }
 
     #[test]

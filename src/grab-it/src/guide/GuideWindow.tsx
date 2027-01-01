@@ -18,6 +18,7 @@ import {
   EXPORT_FORMATS,
   insertStep,
   mergeDescriptions,
+  mergeEdits,
   moveStep,
   readStep,
   removeStep,
@@ -28,6 +29,7 @@ import {
   type GuideStep,
 } from "./model";
 import { pictureStore } from "./pictures";
+import { onLibraryChanged } from "../library/api";
 
 const TOAST_MS = 8000;
 
@@ -61,8 +63,8 @@ function StepCard({ step, number, count, pictureOf, onDescription, onCommit, onM
     let cancelled = false;
     void pictureOf({ capture, annotations, parts, problem }, number).then((picture) => {
       if (cancelled) return;
-      if ("problem" in picture) setFailed(picture.problem);
-      else setThumb(URL.createObjectURL(new Blob([picture.png as BlobPart], { type: "image/png" })));
+      setFailed("problem" in picture ? picture.problem : null);
+      setThumb("problem" in picture ? null : URL.createObjectURL(new Blob([picture.png as BlobPart], { type: "image/png" })));
     });
     return () => {
       cancelled = true;
@@ -146,18 +148,14 @@ export default function GuideWindow() {
         setSteps(info.steps.map(readStep));
       })
       .catch((err: unknown) => setError(String(err)));
-    let disposed = false;
-    let stop: (() => void) | null = null;
-    onGuideChanged(() => {
+    const refresh = () => {
       guideInfo()
-        .then((info) => setSteps((current) => current && mergeDescriptions(current, info.steps, edited.current)))
+        .then((info) => setSteps((current) => current && mergeEdits(mergeDescriptions(current, info.steps, edited.current), info.steps)))
         .catch(() => {});
-    })
-      .then((unlisten) => (disposed ? unlisten() : (stop = unlisten)))
-      .catch(() => {});
+    };
+    const listening = [onGuideChanged(refresh), onLibraryChanged(refresh)];
     return () => {
-      disposed = true;
-      stop?.();
+      for (const stop of listening) stop.then((unlisten) => unlisten()).catch(() => {});
     };
   }, []);
 
@@ -228,7 +226,8 @@ export default function GuideWindow() {
   }, [undo]);
 
   const drawnSteps = useCallback(async (): Promise<{ payload: ExportStep[]; note: string }> => {
-    const shown = steps ?? [];
+    await saving.current;
+    const shown = mergeEdits(steps ?? [], (await guideInfo()).steps);
     const pictures = await Promise.all(shown.map((step, index) => pictureOf(step, index + 1)));
     const payload = shown.map((step, index) => {
       const picture = pictures[index];
