@@ -173,6 +173,7 @@ pub struct Clients {
     pub codex: Option<PathBuf>,
     pub cli_timeout: Duration,
     pub reasoning: Arc<Mutex<Option<(String, String)>>>,
+    pub wanted: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Clients {
@@ -183,7 +184,13 @@ impl Clients {
             codex: ai_cli::find_codex(),
             cli_timeout: stall,
             reasoning: Arc::default(),
+            wanted: Arc::new(|| true),
         }
+    }
+
+    pub fn while_unchanged(&mut self, app: &AppHandle, ai: &AiSettings) {
+        let (app, ai) = (app.clone(), ai.clone());
+        self.wanted = Arc::new(move || current_settings(&app) == ai);
     }
 
     fn claude(&self) -> Result<&Path, AiError> {
@@ -437,7 +444,14 @@ fn complete(clients: &Clients, ai: &AiSettings, mut body: Value) -> Result<Strin
         *budget = Value::from(larger);
         raised = true;
     }
+    let mut sent = false;
     loop {
+        if sent && !(clients.wanted)() {
+            return Err(AiError::Endpoint(
+                "The AI settings changed before the provider answered. Try again.".into(),
+            ));
+        }
+        sent = true;
         match post(&clients.http, ai, &body) {
             Ok(text) => match reply_text(&text) {
                 Err(AiError::Response(message)) if message == THOUGHT_OUT => {
@@ -974,6 +988,7 @@ fn step_except(
                 .set_ai_description(id, &description, &ai.model_label())
                 .map(|()| Step::Described(id))
         }
+        Err(_) if !(hooks.unchanged)() => return Ok(Step::Gone(id)),
         Err(AiError::Endpoint(message)) => return Ok(Step::Stopped(message)),
         Err(AiError::Away(_)) => return Ok(Step::Away(id)),
         Err(AiError::Refused(message)) if !refusals.refused(id) => {
@@ -1164,6 +1179,7 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
         codex: None,
         cli_timeout: AI_STALL_TIMEOUT,
         reasoning: Arc::default(),
+        wanted: Arc::new(|| true),
     };
     let mut away = Away::default();
     let mut refusals = Refusals::default();
@@ -1183,6 +1199,7 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
         if ai.describes() && provider == AiProvider::Codex {
             clients.codex = ai_cli::find_codex();
         }
+        clients.while_unchanged(app, &ai);
         let library = app.state::<LibraryState>();
         let hooks = Hooks {
             draw: &|id| crate::drawing::draw(app, id),
@@ -1697,6 +1714,7 @@ pub(crate) mod tests {
             codex: None,
             cli_timeout: Duration::from_secs(10),
             reasoning: Arc::default(),
+            wanted: Arc::new(|| true),
         }
     }
 
@@ -2461,6 +2479,21 @@ pub(crate) mod tests {
         ] {
             assert!(!on_this_computer(url), "{url}");
         }
+    }
+
+    #[test]
+    fn a_capture_is_not_sent_again_once_ai_is_off() {
+        let server = serve(vec![
+            thought_out_reply(),
+            Reply::Chat("{\"ok\": true}".into()),
+        ]);
+        let clients = Clients {
+            wanted: Arc::new(|| false),
+            ..fast()
+        };
+        let err = test_connection(&clients, &settings(&server)).unwrap_err();
+        assert!(err.to_string().contains("settings changed"), "{err}");
+        assert_eq!(server.requests().len(), 1);
     }
 
     #[test]

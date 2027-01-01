@@ -557,7 +557,8 @@ pub fn editor_annotate(
         Vec::new()
     });
     state.check_still_shown(window.label(), &path)?;
-    let clients = Clients::new(ANNOTATE_TIMEOUT);
+    let mut clients = Clients::new(ANNOTATE_TIMEOUT);
+    clients.while_unchanged(&app, &ai);
     let (suggestions, skipped) =
         annotate(&clients, &ai, image, &lines, instruction).map_err(|err| err.to_string())?;
     Ok(AnnotateOutcome::Suggested {

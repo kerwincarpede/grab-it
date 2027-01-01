@@ -26,7 +26,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ## When AI may be used
 
-- **AI is off until the user turns it on, and Grab-it never turns it on itself.** Every feature checks its setting in the backend at the moment it runs. Work that sends more than once, or that waits first, asks `current_settings` again before each request and never keeps an earlier answer: a step guide for every click, and the queue after it has drawn an edited capture.
+- **AI is off until the user turns it on, and Grab-it never turns it on itself.** Every feature checks its setting in the backend at the moment it runs. Work that sends more than once, or that waits first, asks `current_settings` again before each request and never keeps an earlier answer: a step guide for every click, and the queue after it has drawn an edited capture. `complete` asks `Clients::wanted` before it repeats a request, so that nothing is sent again once the settings have changed.
 - `ai.enabled` (**Use an AI provider**) allows any use. Annotate with AI needs only this, as the user asks for it each time.
 - `AiSettings::describes()` also needs `automaticDescriptions`. It covers the Library queue and the drafts in step guides.
 - `AiSettings::tidies_text()` also needs `tidyText`. It does not depend on descriptions.

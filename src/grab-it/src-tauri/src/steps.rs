@@ -1147,8 +1147,10 @@ fn describe_steps(app: &AppHandle, guide: &Path, queue: &mpsc::Receiver<Describe
         if !ai.describes() {
             continue;
         }
+        let clients = clients.get_or_insert_with(|| ai::Clients::new(DESCRIBE_TIMEOUT));
+        clients.while_unchanged(app, &ai);
         let reply = ai::ask(
-            clients.get_or_insert_with(|| ai::Clients::new(DESCRIBE_TIMEOUT)),
+            clients,
             &ai,
             &ai::Ask {
                 system: STEP_SYSTEM_PROMPT,
