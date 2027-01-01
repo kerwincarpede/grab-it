@@ -240,6 +240,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER shots_last_id AFTER INSERT ON shots BEGIN
         UPDATE last_shot SET id = new.id WHERE id < new.id;
     END;",
+    concat!(
+        "DROP TABLE shots_fts;
+        CREATE VIRTUAL TABLE shots_fts USING fts5 (
+            ocr_text, tags, notes, app, window_title, ai_description, ai_tags,
+            tokenize = \"unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'\"
+        ); ",
+        fts_split_row!("s.id")
+    ),
 ];
 
 #[cfg(test)]
@@ -896,13 +904,7 @@ impl Library {
             return Ok(None);
         }
         let target = moved_to(shot, shot.path.with_file_name(&file_name));
-        let too_long = std::iter::once(target.path.clone())
-            .chain(extra_files(&target))
-            .any(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().len() > MAX_NAME_BYTES)
-            });
-        if too_long {
+        if !names_fit(&target) {
             return Err(LibraryError::BadName("That name is too long.".into()));
         }
         if let Some(sibling) = sibling_recording(&target, Some(&shot.path)) {
@@ -926,12 +928,21 @@ impl Library {
             .map(|ext| format!(".{}", ext.to_string_lossy()))
             .unwrap_or_default();
         for n in 1..=MAX_COPIES {
-            let name = if n == 1 {
-                format!("{stem} copy{extension}")
+            let copy = if n == 1 {
+                " copy".to_owned()
             } else {
-                format!("{stem} copy {n}{extension}")
+                format!(" copy {n}")
             };
-            let target = moved_to(shot, shot.path.with_file_name(name));
+            let mut kept = stem.as_str();
+            let target = loop {
+                let name = format!("{}{copy}{extension}", kept.trim_end());
+                let target = moved_to(shot, shot.path.with_file_name(name));
+                let shorter = kept.char_indices().next_back().map_or(0, |(at, _)| at);
+                if shorter == 0 || names_fit(&target) {
+                    break target;
+                }
+                kept = &kept[..shorter];
+            };
             if self.is_free(&target, None)? {
                 return Ok(target);
             }
@@ -1445,7 +1456,9 @@ pub(crate) fn prepare_capture_from_image(
     let path = canonical(png);
     let thumb_path = thumb_path(&path);
     if !is_edited(&path) && !thumb_path.is_file() {
-        write_thumbnail_rgba(image, &thumb_path)?;
+        let saved = encode_thumbnail_rgba(image)
+            .and_then(|png| write_thumb_atomic(&thumb_path, &png).map_err(LibraryError::from));
+        log_unsaved(&thumb_path, saved);
     }
     let dimensions = if meta.width > 0 && meta.height > 0 {
         (meta.width, meta.height)
@@ -1464,8 +1477,9 @@ pub(crate) fn prepare_capture_from_image(
 pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
     let path = canonical(png);
     let thumb_path = thumb_path(&path);
-    if !is_edited(&path) {
-        ensure_thumbnail(&path, &thumb_path)?;
+    if !is_edited(&path) && !thumb_path.is_file() {
+        let image = crate::picture::open(&path)?;
+        log_unsaved(&thumb_path, make_thumbnail(&path, &image, &thumb_path));
     }
     let meta = read_meta(&path);
     let dimensions = match (crate::picture::dimensions(&path), &meta) {
@@ -2023,19 +2037,29 @@ fn forget_unmarked(conn: &Connection, id: i64) -> LibraryResult<()> {
 }
 
 fn forget_missing_at(conn: &Connection, path: &Path) -> LibraryResult<()> {
-    conn.execute(
-        "DELETE FROM shots WHERE path = ?1 AND missing = 1",
-        [path_text(path)],
-    )?;
-    for other in other_spellings(conn, &[path])? {
-        if same_file(&other.path, path) {
-            conn.execute(
-                "DELETE FROM shots WHERE id = ?1 AND missing = 1",
-                [other.id],
-            )?;
-        }
+    for id in rows_at(conn, path)? {
+        conn.execute("DELETE FROM shots WHERE id = ?1 AND missing = 1", [id])?;
     }
     Ok(())
+}
+
+fn rows_at(conn: &Connection, path: &Path) -> LibraryResult<Vec<i64>> {
+    let mut rows: Vec<i64> = conn
+        .query_row(
+            "SELECT id FROM shots WHERE path = ?1",
+            [path_text(path)],
+            |row| row.get(0),
+        )
+        .optional()?
+        .into_iter()
+        .collect();
+    rows.extend(
+        other_spellings(conn, &[path])?
+            .iter()
+            .filter(|other| same_file(&other.path, path))
+            .map(|other| other.id),
+    );
+    Ok(rows)
 }
 
 struct OtherSpelling {
@@ -2289,36 +2313,26 @@ fn separate_shared_thumbnails(conn: &Connection) -> LibraryResult<Vec<PathBuf>> 
 }
 
 fn thumbnail_bytes(shot: &Shot, ffmpeg: Option<&Path>) -> LibraryResult<Vec<u8>> {
-    if shot.kind == ShotKind::Video {
-        ensure_video_thumbnail(&shot.path, &shot.thumb_path, shot.duration_ms, ffmpeg)?;
-    } else if is_edited(&shot.path) {
-        if !shot.thumb_path.is_file() {
-            return Err(LibraryError::NoThumbnail);
+    if shot.thumb_path.is_file() {
+        return Ok(fs::read(&shot.thumb_path)?);
+    }
+    let image = match shot.kind {
+        ShotKind::Video => {
+            let ffmpeg = ffmpeg.ok_or(LibraryError::NoPreview)?;
+            let at = crate::ffmpeg::preview_at_ms(shot.duration_ms);
+            crate::ffmpeg::video_frame(ffmpeg, &shot.path, at, THUMB_SIZE)
+                .map_err(|err| LibraryError::Io(io::Error::other(err)))?
         }
-    } else {
-        ensure_thumbnail(&shot.path, &shot.thumb_path)?;
+        _ if is_edited(&shot.path) => return Err(LibraryError::NoThumbnail),
+        _ => crate::picture::open(&shot.path)?,
+    };
+    let png = encode_thumbnail(&image)?;
+    let saved = write_thumb_atomic(&shot.thumb_path, &png).map_err(LibraryError::from);
+    log_unsaved(&shot.thumb_path, saved);
+    if shot.kind != ShotKind::Video {
+        date_like(&shot.path, &shot.thumb_path);
     }
-    Ok(fs::read(&shot.thumb_path)?)
-}
-
-pub fn ensure_video_thumbnail(
-    video: &Path,
-    thumb: &Path,
-    duration_ms: Option<u64>,
-    ffmpeg: Option<&Path>,
-) -> LibraryResult<()> {
-    if thumb.is_file() {
-        return Ok(());
-    }
-    let ffmpeg = ffmpeg.ok_or(LibraryError::NoPreview)?;
-    let frame = crate::ffmpeg::video_frame(
-        ffmpeg,
-        video,
-        crate::ffmpeg::preview_at_ms(duration_ms),
-        THUMB_SIZE,
-    )
-    .map_err(|err| LibraryError::Io(io::Error::other(err)))?;
-    write_thumbnail(&frame, thumb)
+    Ok(png)
 }
 
 pub(crate) fn shot_from_row(row: &Row<'_>) -> rusqlite::Result<Shot> {
@@ -2443,11 +2457,22 @@ pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     if thumb.is_file() {
         return Ok(());
     }
+    if let Some(dir) = thumb.parent() {
+        fs::create_dir_all(dir)?;
+    }
     make_thumbnail(png, &crate::picture::open(png)?, thumb)
 }
 
 fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
-    write_thumbnail(image, thumb)?;
+    write_thumb_atomic(thumb, &encode_thumbnail(image)?)?;
+    date_like(png, thumb);
+    Ok(())
+}
+
+fn date_like(png: &Path, thumb: &Path) {
+    if !thumb.is_file() {
+        return;
+    }
     if let Ok(taken) = fs::metadata(png).and_then(|meta| meta.modified()) {
         let stamped = fs::File::options()
             .write(true)
@@ -2457,7 +2482,6 @@ fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> Libr
             eprintln!("Grab-it: could not date {}: {err}", thumb.display());
         }
     }
-    Ok(())
 }
 
 pub fn save_thumbnail(
@@ -2472,7 +2496,7 @@ pub fn save_thumbnail(
         return Err(LibraryError::OutOfDate);
     }
     let image = crate::picture::from_png(png)?;
-    write_thumbnail(&image, thumb)?;
+    write_thumb_atomic(thumb, &encode_thumbnail(&image)?)?;
     let stamp = UNIX_EPOCH + std::time::Duration::from_millis(drawn_from.max(0) as u64);
     fs::File::options()
         .write(true)
@@ -2501,27 +2525,27 @@ fn thumbnail_size(width: u32, height: u32, max: u32) -> (u32, u32) {
     }
 }
 
-fn write_thumb_atomic(
-    thumb: &Path,
-    encode: impl FnOnce(io::BufWriter<fs::File>) -> image::ImageResult<()>,
-) -> LibraryResult<()> {
+fn write_thumb_atomic(thumb: &Path, png: &[u8]) -> io::Result<()> {
     if let Some(dir) = thumb.parent() {
         fs::create_dir_all(dir)?;
     }
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
-    let tmp = thumb.with_extension(format!(
-        "png.{}-{}.tmp",
+    let tmp = thumb.with_file_name(format!(
+        "{}-{}.tmp",
         std::process::id(),
         NEXT_TMP.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = fs::File::create(&tmp)
-        .map_err(LibraryError::from)
-        .and_then(|file| encode(io::BufWriter::new(file)).map_err(LibraryError::from))
-        .and_then(|()| fs::rename(&tmp, thumb).map_err(LibraryError::from));
+    let written = fs::write(&tmp, png).and_then(|()| fs::rename(&tmp, thumb));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+fn log_unsaved(thumb: &Path, saved: LibraryResult<()>) {
+    if let Err(err) = saved {
+        eprintln!("Grab-it: could not save {}: {err}", thumb.display());
+    }
 }
 
 fn box_thumbnail_rgba(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::RgbaImage {
@@ -2577,7 +2601,7 @@ fn box_thumbnail_rgba(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::
     image::RgbaImage::from_raw(dst_w, dst_h, out).expect("buffer size matches dst_w * dst_h * 4")
 }
 
-fn write_thumbnail_rgba(image: &image::RgbaImage, thumb: &Path) -> LibraryResult<()> {
+fn encode_thumbnail_rgba(image: &image::RgbaImage) -> LibraryResult<Vec<u8>> {
     use image::{ImageEncoder, codecs::png::PngEncoder};
     let resized;
     let small = if image.width() > THUMB_SIZE || image.height() > THUMB_SIZE {
@@ -2587,30 +2611,28 @@ fn write_thumbnail_rgba(image: &image::RgbaImage, thumb: &Path) -> LibraryResult
     } else {
         image
     };
-    write_thumb_atomic(thumb, |mut writer| {
-        PngEncoder::new(&mut writer).write_image(
-            small.as_raw(),
-            small.width(),
-            small.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
-        io::Write::flush(&mut writer).map_err(image::ImageError::IoError)
-    })
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(
+        small.as_raw(),
+        small.width(),
+        small.height(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(png)
 }
 
-fn write_thumbnail(image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
+fn encode_thumbnail(image: &image::DynamicImage) -> LibraryResult<Vec<u8>> {
     if let image::DynamicImage::ImageRgba8(rgba) = image {
-        return write_thumbnail_rgba(rgba, thumb);
+        return encode_thumbnail_rgba(rgba);
     }
     let small = if image.width() > THUMB_SIZE || image.height() > THUMB_SIZE {
         image.thumbnail(THUMB_SIZE, THUMB_SIZE)
     } else {
         image.clone()
     };
-    write_thumb_atomic(thumb, |mut writer| {
-        small.write_with_encoder(image::codecs::png::PngEncoder::new(&mut writer))?;
-        io::Write::flush(&mut writer).map_err(image::ImageError::IoError)
-    })
+    let mut png = Vec::new();
+    small.write_with_encoder(image::codecs::png::PngEncoder::new(&mut png))?;
+    Ok(png)
 }
 
 fn read_meta(png: &Path) -> Option<CaptureMeta> {
@@ -2762,11 +2784,20 @@ fn companion_files(path: &Path, kind: ShotKind, thumb: &Path) -> Vec<PathBuf> {
     extras
 }
 
+fn names_fit(shot: &Shot) -> bool {
+    std::iter::once(shot.path.clone())
+        .chain(extra_files(shot))
+        .all(|path| {
+            path.file_name()
+                .is_none_or(|name| name.to_string_lossy().len() <= MAX_NAME_BYTES)
+        })
+}
+
 fn loose_files(path: &Path) -> Vec<PathBuf> {
     let kind = ShotKind::of_recording(path).unwrap_or(ShotKind::Image);
     let thumb = thumb_path(path);
     let mut files = vec![path.to_path_buf()];
-    if kind == ShotKind::Gif && path.with_extension("mp4").is_file() {
+    if kind == ShotKind::Gif && has_video_beside(path) {
         return files;
     }
     files.push(capture::assets_dir(path));
@@ -2778,8 +2809,28 @@ fn loose_files(path: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn in_any_case(path: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut spellings = vec![String::new()];
+    for letter in extension.chars() {
+        let mut cases = vec![letter.to_ascii_lowercase(), letter.to_ascii_uppercase()];
+        cases.dedup();
+        spellings = spellings
+            .iter()
+            .flat_map(|start| cases.iter().map(move |letter| format!("{start}{letter}")))
+            .collect();
+    }
+    spellings
+        .iter()
+        .map(|extension| path.with_extension(extension))
+        .collect()
+}
+
+fn has_video_beside(gif: &Path) -> bool {
+    in_any_case(gif, "mp4").iter().any(|video| video.is_file())
+}
+
 fn own_files(shot: &Shot) -> Vec<PathBuf> {
-    if shot.kind == ShotKind::Gif && shot.path.with_extension("mp4").is_file() {
+    if shot.kind == ShotKind::Gif && has_video_beside(&shot.path) {
         vec![shot.thumb_path.clone()]
     } else {
         extra_files(shot)
@@ -2886,7 +2937,7 @@ fn sibling_recording(target: &Shot, current: Option<&Path>) -> Option<String> {
     }
     ["mp4", "gif"]
         .iter()
-        .map(|extension| target.path.with_extension(extension))
+        .flat_map(|extension| in_any_case(&target.path, extension))
         .filter(|sibling| *sibling != target.path && taken(sibling, current))
         .find_map(|sibling| Some(sibling.file_name()?.to_string_lossy().into_owned()))
 }
@@ -2919,14 +2970,21 @@ pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
         return Err(err);
     }
     for (from, to) in sidecar_moves(shot, target) {
-        if from.is_file()
-            && let Err(err) = fs::copy(&from, &to)
-        {
-            eprintln!(
-                "Grab-it: could not copy {} to {}: {err}",
-                from.display(),
-                to.display()
-            );
+        let Err(err) = copy_if_present(&from, &to) else {
+            continue;
+        };
+        eprintln!(
+            "Grab-it: could not copy {} to {}: {err}",
+            from.display(),
+            to.display()
+        );
+        if from != shot.thumb_path {
+            for (_, copied) in sidecar_moves(shot, target) {
+                let _ = remove_if_present(&copied);
+            }
+            remove_assets(&target.path);
+            fs::remove_file(&target.path)?;
+            return Err(err.into());
         }
     }
     if shot.kind == ShotKind::Video {
@@ -2948,6 +3006,13 @@ pub fn copy_files(shot: &Shot, target: &Shot) -> LibraryResult<PreparedShot> {
             .ok()
             .or(shot.bytes),
     })
+}
+
+fn copy_if_present(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_file() {
+        fs::copy(from, to)?;
+    }
+    Ok(())
 }
 
 fn copy_assets(from: &Path, to: &Path) -> LibraryResult<()> {
@@ -3291,11 +3356,7 @@ impl LibraryState {
             if !shot.path.is_file() {
                 continue;
             }
-            match changed_file(shot) {
-                Ok(Some(changed)) => found |= apply_changed(&self.lock().conn, &changed)? > 0,
-                Ok(None) => {}
-                Err(err) => eprintln!("Grab-it: could not reread {}: {err}", shot.path.display()),
-            }
+            found |= self.reread(shot)?;
         }
         self.handed_out_ids().retain(|id, since| {
             !ids.contains(id)
@@ -3303,6 +3364,17 @@ impl LibraryState {
                     && now.saturating_duration_since(*since) < HANDED_OUT_FOR)
         });
         Ok(found)
+    }
+
+    fn reread(&self, shot: &KnownShot) -> LibraryResult<bool> {
+        match changed_file(shot) {
+            Ok(Some(changed)) => Ok(apply_changed(&self.lock().conn, &changed)? > 0),
+            Ok(None) => Ok(false),
+            Err(err) => {
+                eprintln!("Grab-it: could not reread {}: {err}", shot.path.display());
+                Ok(false)
+            }
+        }
     }
 
     pub fn find_returned(&self) -> LibraryResult<bool> {
@@ -3345,6 +3417,10 @@ impl LibraryState {
     }
 
     pub fn duplicate(&self, id: i64) -> LibraryResult<Shot> {
+        let known = self.lock().known_images(&[id])?;
+        for shot in &known {
+            self.reread(shot)?;
+        }
         let (shot, target) = {
             let library = self.lock();
             let shot = library.get(id)?;
@@ -3355,8 +3431,18 @@ impl LibraryState {
             mode: shot.mode.clone(),
             ..copy_files(&shot, &target)?
         };
+        self.add_copy(&shot, &prepared)
+    }
+
+    fn add_copy(&self, shot: &Shot, prepared: &PreparedShot) -> LibraryResult<Shot> {
         let mut library = self.lock();
-        let copy = library.insert(&prepared)?;
+        let tx = library.conn.transaction()?;
+        for id in rows_at(&tx, &prepared.path)? {
+            tx.execute("DELETE FROM shots WHERE id = ?1", [id])?;
+        }
+        let id = insert_prepared(&tx, prepared)?;
+        tx.commit()?;
+        let copy = library.get(id)?;
         if library.skips_found {
             skip_if_waiting(&library.conn, copy.id)?;
         }
@@ -4924,6 +5010,121 @@ mod tests {
         library.delete(41).unwrap();
         let next = library.add_capture(&shoot(dir.path(), 2, (8, 8))).unwrap();
         assert_eq!(next.id, 42);
+    }
+
+    #[test]
+    fn a_capture_with_the_longest_name_keeps_its_edits_when_marked_and_duplicated() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let longest = (1..=127)
+            .rev()
+            .find_map(|letters| library.rename(shot.id, &"\u{436}".repeat(letters)).ok())
+            .unwrap();
+        let edits = serde_json::json!({ "version": 1, "shapes": [] });
+        crate::editor::write_annotations(&longest.path, &edits).unwrap();
+        remove_if_present(&longest.thumb_path).unwrap();
+        ensure_thumbnail(&longest.path, &longest.thumb_path).unwrap();
+
+        let state = LibraryState::new(library);
+        for _ in 0..2 {
+            let copy = state.duplicate(shot.id).unwrap();
+            assert!(copy.file_name.contains(" copy"));
+            assert_eq!(
+                crate::editor::read_annotations(&copy.path)
+                    .unwrap()
+                    .as_ref(),
+                Some(&edits)
+            );
+        }
+    }
+
+    #[test]
+    fn a_duplicate_that_would_lose_its_edits_is_not_made() {
+        let dir = TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let shot = library.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        crate::editor::write_annotations(
+            &shot.path,
+            &serde_json::json!({ "version": 1, "shapes": [] }),
+        )
+        .unwrap();
+        let target = library.copy_target(&shot).unwrap();
+        fs::create_dir(capture::annotations_path(&target.path)).unwrap();
+        assert!(copy_files(&shot, &target).is_err());
+        assert!(!target.path.exists() && !target.thumb_path.exists());
+    }
+
+    #[test]
+    fn deleting_a_gif_leaves_the_sidecars_of_a_video_with_capitals_in_its_ending() {
+        let spelt = in_any_case(Path::new("demo.gif"), "mp4");
+        assert_eq!(
+            spelt,
+            ["demo.mp4", "demo.mP4", "demo.Mp4", "demo.MP4"].map(PathBuf::from)
+        );
+        for ending in ["MP4", "Mp4"] {
+            let dir = TempDir::new().unwrap();
+            if ignores_capitals(dir.path()) {
+                return;
+            }
+            let (_, gif, mp4) = recordings_named_demo(dir.path());
+            let video = mp4.path.with_extension(ending);
+            fs::rename(&mp4.path, &video).unwrap();
+            assert_eq!(own_files(&gif), [gif.thumb_path.clone()]);
+            assert_eq!(loose_files(&gif.path), [gif.path.clone()]);
+            let mut taken = gif.clone();
+            taken.path = gif.path.with_file_name("other.gif");
+            assert!(sibling_recording(&gif, None).is_some());
+            assert!(sibling_recording(&taken, None).is_none());
+        }
+    }
+
+    #[test]
+    fn a_duplicate_found_half_made_inherits_nothing() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let shot = state.add_capture(&shoot(dir.path(), 1, (8, 8))).unwrap();
+        let first = state.duplicate(shot.id).unwrap();
+        star(&mut state.lock(), &first.path);
+        state.trash(first.id, &delete_for_good).unwrap();
+
+        let target = state.lock().copy_target(&shot).unwrap();
+        assert_eq!(target.path, first.path);
+        let prepared = copy_files(&shot, &target).unwrap();
+        assert!(state.look_again().unwrap(), "the window got the focus");
+        let copy = state.add_copy(&shot, &prepared).unwrap();
+        assert!(!copy.keep && copy.tags.is_empty() && copy.notes.is_empty());
+        assert_eq!(state.lock().count().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_duplicate_of_a_capture_changed_elsewhere_has_its_new_picture_and_size() {
+        let dir = TempDir::new().unwrap();
+        let state = LibraryState::new(Library::open_in_memory().unwrap());
+        let shot = state.add_capture(&shoot(dir.path(), 1, (40, 20))).unwrap();
+        crop_elsewhere(&shot.path, (10, 30), 1_900_000_000);
+
+        let copy = state.duplicate(shot.id).unwrap();
+        assert_eq!((copy.width, copy.height), (10, 30));
+        let thumb = image::open(&copy.thumb_path).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (10, 30));
+        let shot = state.lock().get(shot.id).unwrap();
+        assert_eq!((shot.width, shot.height), (10, 30));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_folder_that_cannot_be_written_lists_its_captures_with_pictures() {
+        let dir = TempDir::new().unwrap();
+        let png = shoot(dir.path(), 1, (600, 300));
+        fs::write(dir.path().join(THUMBS_DIR), b"no folder can be made here").unwrap();
+        fs::write(png.with_file_name("broken.png"), b"not a picture").unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(dir.path()).unwrap();
+        let shot = only_shot(&library);
+        assert_eq!((shot.width, shot.height), (600, 300));
+        let thumb = image::load_from_memory(&library.thumbnail(shot.id).unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (400, 200));
     }
 
     #[test]

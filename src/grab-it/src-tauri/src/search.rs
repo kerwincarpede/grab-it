@@ -92,12 +92,31 @@ pub struct SidebarSummary {
 
 const SIDEBAR_TAGS: u32 = 8;
 
+const MAX_WORDS: usize = 16;
+const MAX_WORD_CHARS: usize = 64;
+
 pub fn fts_query(text: &str) -> Option<String> {
-    let terms: Vec<String> = text
-        .split_whitespace()
-        .map(|word| word.replace('"', ""))
-        .filter(|word| word.chars().any(char::is_alphanumeric))
-        .map(|word| format!("\"{}\"*", split_for_search(&word)))
+    let mut words: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let word: String = word
+            .chars()
+            .filter(|c| *c != '"')
+            .take(MAX_WORD_CHARS)
+            .collect();
+        if !word.chars().any(char::is_alphanumeric)
+            || words.iter().any(|longer| longer.starts_with(&word))
+        {
+            continue;
+        }
+        words.retain(|shorter| !word.starts_with(shorter.as_str()));
+        words.push(word);
+        if words.len() == MAX_WORDS {
+            break;
+        }
+    }
+    let terms: Vec<String> = words
+        .iter()
+        .map(|word| format!("\"{}\"*", split_for_search(word)))
         .collect();
     (!terms.is_empty()).then(|| terms.join(" "))
 }
@@ -315,7 +334,7 @@ impl Library {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn library_search(
     query: SearchQuery,
@@ -359,6 +378,7 @@ mod tests {
         path::{Path, PathBuf},
     };
     use tempfile::TempDir;
+    use unicode_normalization::UnicodeNormalization;
 
     fn day(day: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 3, day, 9, 0, 0).unwrap()
@@ -411,6 +431,56 @@ mod tests {
     }
 
     #[test]
+    fn vowels_count_and_decomposed_text_is_found() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut library = Library::open_in_memory().unwrap();
+        let mut add = |second: u32, text: &str| {
+            let png = dir.path().join(format!("{second}.png"));
+            image::RgbaImage::new(4, 4).save(&png).unwrap();
+            let shot = library.add_capture(&png).unwrap();
+            library.set_ocr_text(shot.id, text).unwrap();
+            shot.id
+        };
+        let hindi = add(1, "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} text");
+        let other_hindi = add(2, "\u{939}\u{93e}\u{928}\u{941}\u{926}\u{947} text");
+        let thai = add(3, "\u{e1b}\u{e35}\u{e43}\u{e2b}\u{e21}\u{e48}");
+        let other_thai = add(4, "\u{e1b}\u{e39}\u{e43}\u{e2b}\u{e21}\u{e49}");
+        let korean = add(
+            5,
+            &"\u{d55c}\u{ae00} \u{ac00}\u{ac01}"
+                .nfd()
+                .collect::<String>(),
+        );
+        let japanese = add(6, "\u{304b}\u{3099}\u{30d5}\u{309a}");
+        let accent = add(7, "cafe\u{301} sun\u{2600}\u{fe0f}shine");
+        let found = |text: &str| {
+            let query = SearchQuery {
+                text: text.into(),
+                ..Default::default()
+            };
+            let hits = library.search(&query, 0, 50).unwrap().hits;
+            hits.iter().map(|hit| hit.shot.id).collect::<Vec<_>>()
+        };
+        assert_eq!(found("\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}"), [hindi]);
+        assert_eq!(found("\u{939}\u{93f}"), [hindi]);
+        assert_eq!(found("\u{939}\u{93e}\u{928}"), [other_hindi]);
+        assert_eq!(found("\u{e1b}\u{e35}"), [thai]);
+        assert_eq!(found("\u{e1b}\u{e39}\u{e43}"), [other_thai]);
+        assert_eq!(found("\u{d55c}\u{ae00}"), [korean]);
+        assert_eq!(found(&"\u{ac00}".nfd().collect::<String>()), [korean]);
+        assert_eq!(found("\u{304c}\u{30d7}"), [japanese]);
+        for text in [
+            "caf\u{e9}",
+            "cafe",
+            "cafe\u{301}",
+            "shine",
+            "sun\u{2600}\u{fe0f}",
+        ] {
+            assert_eq!(found(text), [accent], "{text}");
+        }
+    }
+
+    #[test]
     fn search_narrows_to_captures_or_recordings_and_the_sidebar_counts_them() {
         let dir = tempfile::TempDir::new().unwrap();
         let recordings = dir.path().join(crate::record::RECORDINGS_DIR);
@@ -445,6 +515,21 @@ mod tests {
         assert_eq!(
             fts_query("a\"b OR NEAR(x"),
             Some("\"ab\"* \"OR\"* \"NEAR(x\"*".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_pasted_page_becomes_a_short_query() {
+        assert_eq!(
+            fts_query("w wo word wo word w words other"),
+            Some("\"words\"* \"other\"*".to_owned())
+        );
+        let page: String = (0..5_000).map(|n| format!("{n}x ")).collect();
+        assert_eq!(fts_query(&page).unwrap().matches("\"*").count(), MAX_WORDS);
+        let sentence = "\u{91d1}".repeat(50_000);
+        assert_eq!(
+            fts_query(&sentence).unwrap().matches('\u{91d1}').count(),
+            MAX_WORD_CHARS
         );
     }
 
