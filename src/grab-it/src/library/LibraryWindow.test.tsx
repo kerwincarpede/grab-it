@@ -1013,6 +1013,13 @@ describe("LibraryWindow", () => {
     getSelection()?.removeAllRanges();
   });
 
+  it("tells a screen reader a tile's window, app, time and tags", async () => {
+    mockBackend([shot(1, { tags: ["bug", "login"] })]);
+    render(<LibraryWindow />);
+    const described = (await findTile("Grab-it 1.png")).getAttribute("aria-description");
+    expect(described).toMatch(/^Docs, firefox, .*\d.*, bug, login$/);
+  });
+
   it("loads more captures a page at a time", async () => {
     const backend = mockBackend([shot(1), shot(2), shot(3)]);
     backend.pageSize = 2;
@@ -2431,9 +2438,12 @@ describe("LibraryWindow search", () => {
     render(<LibraryWindow />);
     await screen.findByRole("button", { name: /^2 captures/ });
 
+    const spoken = document.querySelector("[aria-live='polite']")!;
+    expect(spoken).toBeEmptyDOMElement();
     await user.type(searchBox(), "zebra{Enter}");
     expect(await screen.findByText(/No captures match/)).toBeInTheDocument();
-    expect(screen.getByText("0 results")).toBeInTheDocument();
+    expect(spoken).toHaveTextContent("0 results");
+    expect(spoken).toHaveAttribute("aria-busy", "false");
     expect(screen.queryByRole("button", { name: /captures/ })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Clear" }));

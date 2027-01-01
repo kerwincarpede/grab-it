@@ -2071,6 +2071,7 @@ describe("RecordingEditor", () => {
       render(<RecordingEditor />);
       await loadSequence();
       expect(clipOptions().map((option) => option.getAttribute("aria-label"))).toEqual([`${OWN}, 0:04.0`, `${OTHER}, 0:06.0`]);
+      expect(clipOptions().map((option) => option.getAttribute("aria-description"))).toEqual(["at 0:00.0", "at 0:04.0"]);
       tap(screen.getByRole("option", { name: `${OTHER}, 0:06.0` }), 0);
       fireEvent.keyDown(document.body, { key: "ArrowLeft", altKey: true });
       await waitFor(() => expect(lastSaved(backend)).toEqual({ version: 2, clips: [JOINED.clips[1], JOINED.clips[0]] }));

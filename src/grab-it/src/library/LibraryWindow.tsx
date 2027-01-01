@@ -660,6 +660,7 @@ const Tile = memo(function Tile({ shot, hit, selected, index, tabStop, onFocus, 
         aria-pressed={selected}
         aria-haspopup="menu"
         aria-label={shot.fileName}
+        aria-description={[shot.windowTitle, ...meta, ...tags].filter(Boolean).join(", ")}
         title={menuOpen ? undefined : OPEN_HINTS[shot.kind ?? "image"]}
         onClick={(event) => {
           if (event.detail > 1) return;
@@ -1363,6 +1364,7 @@ function LibraryWindow({
   const query = useMemo(() => buildQuery(searchedText, filters), [searchedText, filters]);
   const searching = isSearching(query);
   const lastQuery = useRef("");
+  const [listedQuery, setListedQuery] = useState<SearchQuery | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
@@ -1404,6 +1406,7 @@ function LibraryWindow({
       .then((page) => {
         if (cancelled) return;
         shownQuery.current = query;
+        setListedQuery(query);
         shownCount.current = page.shots.length;
         setShots(page.shots);
         setTotal(page.total);
@@ -2018,17 +2021,17 @@ function LibraryWindow({
         <div className="library-bar" data-tauri-drag-region>
           <div className="library-title" data-tauri-drag-region>
             <h1>{title}</h1>
-            {loaded &&
-              (searching ? (
-                <span className="count-pill">{total === 1 ? "1 result" : `${total} results`}</span>
-              ) : (
-                <StoragePill
-                  count={total}
-                  version={reloads}
-                  onCleanUp={() => setCleaning(true)}
-                  onOpenSettings={showStorageSettings}
-                />
-              ))}
+            <span className="result-count" aria-live="polite" aria-busy={listedQuery !== query}>
+              {loaded && searching && <span className="count-pill">{total === 1 ? "1 result" : `${total} results`}</span>}
+            </span>
+            {loaded && !searching && (
+              <StoragePill
+                count={total}
+                version={reloads}
+                onCleanUp={() => setCleaning(true)}
+                onOpenSettings={showStorageSettings}
+              />
+            )}
           </div>
           <SearchField text={text} searchRef={searchBox} onText={setText} onSubmit={() => setSearchedText(text)} />
           {toolbarEnd}

@@ -59,6 +59,10 @@
   white-space: nowrap;
 }
 
+.result-count {
+  display: contents;
+}
+
 .count-pill {
   flex: none;
   color: var(--text-faint);
