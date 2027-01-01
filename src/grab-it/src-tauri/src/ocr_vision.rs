@@ -406,58 +406,83 @@ fn is_code_like(lines: &[OcrLine]) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn normalise_mixed_script_homoglyphs(text: &str) -> String {
-    if text.is_ascii() {
-        return text.to_owned();
-    }
-    let fold = |ch: char| -> char {
-        match ch {
-            '\u{0410}' => 'A',
-            '\u{0412}' => 'B',
-            '\u{0421}' => 'C',
-            '\u{0415}' => 'E',
-            '\u{041d}' => 'H',
-            '\u{041a}' => 'K',
-            '\u{041c}' => 'M',
-            '\u{041e}' => 'O',
-            '\u{0420}' => 'P',
-            '\u{0422}' => 'T',
-            '\u{0425}' => 'X',
-            '\u{0430}' => 'a',
-            '\u{0441}' => 'c',
-            '\u{0435}' => 'e',
-            '\u{043e}' => 'o',
-            '\u{0440}' => 'p',
-            '\u{0445}' => 'x',
-            '\u{0443}' => 'y',
-            other => other,
-        }
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut token = String::new();
-    let flush = |tok: &mut String, out: &mut String| {
-        if tok.is_empty() {
-            return;
-        }
-        if tok.chars().any(|c| c.is_ascii_alphabetic()) {
-            for ch in tok.chars() {
-                out.push(fold(ch));
+fn latin_lookalike(ch: char) -> Option<char> {
+    Some(match ch {
+        '\u{0410}' => 'A',
+        '\u{0412}' => 'B',
+        '\u{0421}' => 'C',
+        '\u{0415}' => 'E',
+        '\u{041d}' => 'H',
+        '\u{0406}' => 'I',
+        '\u{0408}' => 'J',
+        '\u{041a}' => 'K',
+        '\u{041c}' => 'M',
+        '\u{041e}' => 'O',
+        '\u{0420}' => 'P',
+        '\u{0405}' => 'S',
+        '\u{0422}' => 'T',
+        '\u{0425}' => 'X',
+        '\u{0423}' => 'Y',
+        '\u{0430}' => 'a',
+        '\u{0441}' => 'c',
+        '\u{0435}' => 'e',
+        '\u{0456}' => 'i',
+        '\u{0458}' => 'j',
+        '\u{043e}' => 'o',
+        '\u{0440}' => 'p',
+        '\u{0455}' => 's',
+        '\u{0445}' => 'x',
+        '\u{0443}' => 'y',
+        _ => return None,
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn fold_lookalikes(text: &str, folds: impl Fn(&str) -> bool) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|token| {
+            if token.is_ascii() || !folds(token) {
+                token.to_owned()
+            } else {
+                token
+                    .chars()
+                    .map(|ch| latin_lookalike(ch).unwrap_or(ch))
+                    .collect()
             }
-        } else {
-            out.push_str(tok);
-        }
-        tok.clear();
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn has_latin(text: &str) -> bool {
+    text.chars().any(|ch| ch.is_ascii_alphabetic())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn normalise_mixed_script_homoglyphs(text: &str) -> String {
+    fold_lookalikes(text, has_latin)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn replace_stray_cyrillic(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
+    let is_cyrillic =
+        |ch: char| ('\u{0400}'..='\u{052f}').contains(&ch) && latin_lookalike(ch).is_none();
+    if lines.iter().any(|line| line.text.chars().any(is_cyrillic)) {
+        return lines;
+    }
+    let code = is_code_like(&lines);
+    let latin = lines.iter().any(|line| has_latin(&line.text));
+    let folds = |token: &str| {
+        code || has_latin(token)
+            || (latin && token.chars().filter(|ch| ch.is_alphabetic()).count() == 1)
     };
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            flush(&mut token, &mut out);
-            out.push(ch);
-        } else {
-            token.push(ch);
+    for line in &mut lines {
+        line.text = fold_lookalikes(&line.text, folds);
+        for word in &mut line.words {
+            word.text = fold_lookalikes(&word.text, folds);
         }
     }
-    flush(&mut token, &mut out);
-    out
+    lines
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -1042,8 +1067,8 @@ mod mac {
 
     use super::{
         filter_structural_lines, is_code_like, keep_candidate, normalise_mixed_script_homoglyphs,
-        pick_languages, pixel_rect, reading_order, should_upscale, starts_with_text,
-        strip_leading_icons, vision_tiles, word_ranges,
+        pick_languages, pixel_rect, reading_order, replace_stray_cyrillic, should_upscale,
+        starts_with_text, strip_leading_icons, vision_tiles, word_ranges,
     };
     use crate::ocr::{OcrLine, OcrWord};
     use crate::ocr_tiles::{merge_tiles, tile_lines};
@@ -1105,7 +1130,7 @@ mod mac {
         let upscale = should_upscale(image.dimensions());
         let tiles = vision_tiles(image.dimensions(), upscale);
         if let [_] = tiles.as_slice() {
-            return recognize_one(image, upscale);
+            return recognize_one(image, upscale).map(replace_stray_cyrillic);
         }
         let mut lines = Vec::new();
         for tile in &tiles {
@@ -1113,7 +1138,7 @@ mod mac {
             let read = autoreleasepool(|_| recognize_one(&part, upscale))?;
             lines.extend(tile_lines(read, tile));
         }
-        Ok(reading_order(merge_tiles(lines)))
+        Ok(replace_stray_cyrillic(reading_order(merge_tiles(lines))))
     }
 
     fn recognize_one(image: &RgbImage, upscale: bool) -> Result<Vec<OcrLine>, String> {
@@ -2049,5 +2074,41 @@ mod tests {
                 "• Bread",
             ]
         );
+    }
+
+    #[test]
+    fn cyrillic_lookalikes_in_code_become_latin() {
+        let read = |lines: &[&str]| {
+            let lines = lines
+                .iter()
+                .zip(0..)
+                .map(|(text, row)| boxed(text, 10, 30 * row, 200, 20))
+                .collect();
+            texts(replace_stray_cyrillic(lines))
+        };
+        assert_eq!(
+            read(&[
+                "\u{0456}f (\u{0445} === 1) {",
+                "\u{0441} = \u{0430} + \u{0456};",
+                "}"
+            ]),
+            ["if (x === 1) {", "c = a + i;", "}"]
+        );
+        assert_eq!(
+            read(&["\u{0441} = \u{0430};", "\u{0443} = 2;"]),
+            ["c = a;", "y = 2;"]
+        );
+        assert_eq!(
+            read(&["Home", "\u{0425} Close", "\u{0410} Nkosi"]),
+            ["Home", "X Close", "A Nkosi"]
+        );
+        for kept in [
+            &["if (x) {", "// а это ось", "с = 1;"][..],
+            &["НЕТ"],
+            &["СМС", "OK"],
+            &["і так далі", "OK"],
+        ] {
+            assert_eq!(read(kept), kept);
+        }
     }
 }
