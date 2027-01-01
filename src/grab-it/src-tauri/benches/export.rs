@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_macros)]
+
 use std::{
     ffi::OsStr,
     hint::black_box,

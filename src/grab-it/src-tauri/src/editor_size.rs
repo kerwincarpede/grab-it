@@ -91,14 +91,11 @@ pub fn opening(app: &AppHandle, area: Option<(f64, f64)>) -> EditorSize {
 
 pub fn remember(window: &WebviewWindow) {
     let app = window.app_handle();
-    let (Some(path), Ok(size), Ok(scale)) =
-        (size_path(app), window.inner_size(), window.scale_factor())
-    else {
+    let (Some(path), Some(size)) = (size_path(app), crate::windows::content_size(window)) else {
         return;
     };
-    let logical = size.to_logical::<f64>(scale);
     let Some(next) = read(&path).closing(
-        (logical.width.round(), logical.height.round()),
+        (size.0.round(), size.1.round()),
         window.is_minimized().unwrap_or(false),
         window.is_maximized().unwrap_or(false),
     ) else {

@@ -18,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::{
     capture::{self, CaptureMeta, ORIGINALS_DIR},
+    closing,
     commands::{SettingsState, lock},
     editor::EditorState,
     media::is_month_folder,
@@ -3641,12 +3642,23 @@ pub(crate) fn refuse_while_exporting(app: &AppHandle, path: &Path) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn close_editor(app: &AppHandle, path: &Path) {
+fn open_editor(app: &AppHandle, path: &Path) -> Option<WebviewWindow> {
     let editor = app.state::<EditorState>().label_for(path).or_else(|| {
         app.state::<crate::recording_editor::RecordingEditorState>()
             .label_for(path)
     });
-    if let Some(window) = editor.and_then(|label| app.get_webview_window(&label)) {
+    editor.and_then(|label| app.get_webview_window(&label))
+}
+
+fn close_editor(app: &AppHandle, path: &Path) {
+    if let Some(window) = open_editor(app, path) {
+        let _ = window.destroy();
+    }
+}
+
+pub(crate) fn save_and_close_editor(app: &AppHandle, path: &Path) {
+    if let Some(window) = open_editor(app, path) {
+        closing::save_window(&window);
         let _ = window.destroy();
     }
 }
@@ -3682,7 +3694,7 @@ pub fn library_trash(
 ) -> Result<(), String> {
     let path = state.lock().get(id).map_err(to_message)?.path;
     refuse_while_exporting(&app, &path)?;
-    close_editor(&app, &path);
+    save_and_close_editor(&app, &path);
     app.state::<TranscribeState>().cancel_for(&path);
     state
         .trash(id, &crate::storage::remove_files)
@@ -3720,7 +3732,15 @@ pub fn library_rename(
             ));
         }
         refuse_while_exporting(&app, &shot.path)?;
-        close_editor(&app, &shot.path);
+        if let Some(window) = open_editor(&app, &shot.path) {
+            if closing::save_window(&window) != closing::Edits::Saved {
+                return Err(
+                    "The edits open in its editor could not be saved. Close that window first."
+                        .into(),
+                );
+            }
+            let _ = window.destroy();
+        }
     }
     let renamed = app
         .state::<TranscribeState>()

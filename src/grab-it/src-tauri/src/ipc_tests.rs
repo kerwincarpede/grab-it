@@ -1969,6 +1969,54 @@ fn library_rename_moves_the_file_and_its_sidecars() {
     assert_eq!(same["path"], shot["path"]);
 }
 
+fn open_editor_page(h: &Harness, path: &Path, saves: bool) -> std::sync::mpsc::Receiver<bool> {
+    use tauri::Listener;
+    let label = "editor-7";
+    let window = WebviewWindowBuilder::new(&h.app, label, WebviewUrl::default())
+        .build()
+        .unwrap();
+    h.app
+        .state::<EditorState>()
+        .insert(label, path.to_path_buf());
+    let (send, files_when_asked) = std::sync::mpsc::channel();
+    let (page, path) = (window.clone(), path.to_path_buf());
+    window.listen(crate::closing::SAVE_EDITS_EVENT, move |event| {
+        send.send(path.is_file()).unwrap();
+        let request = event.payload().parse().unwrap();
+        let page = page.clone();
+        std::thread::spawn(move || {
+            let state = page.state::<crate::closing::ClosingState>();
+            crate::closing::edits_saved(request, saves, page.clone(), state);
+        });
+    });
+    files_when_asked
+}
+
+#[test]
+fn an_open_editor_saves_what_is_being_typed_before_its_capture_is_renamed() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let files_when_asked = open_editor_page(&h, &seeded.invoice_path(), true);
+    let rename = json!({ "id": seeded.invoice, "name": "New" });
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.png");
+    assert_eq!(files_when_asked.try_iter().collect::<Vec<_>>(), [true]);
+}
+
+#[test]
+fn a_capture_is_not_renamed_while_its_editor_cannot_save() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let _files = open_editor_page(&h, &seeded.invoice_path(), false);
+    assert_eq!(
+        h.err(
+            "library_rename",
+            json!({ "id": seeded.invoice, "name": "New" })
+        ),
+        "The edits open in its editor could not be saved. Close that window first."
+    );
+    assert!(seeded.invoice_path().is_file());
+}
+
 #[test]
 fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
     let h = Harness::new();
