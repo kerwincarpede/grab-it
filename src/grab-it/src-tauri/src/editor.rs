@@ -22,18 +22,68 @@ use crate::{
 pub const ANNOTATIONS_VERSION: u64 = 1;
 pub const EXPORT_PATH_HEADER: &str = "x-export-path";
 
+struct OpenCapture {
+    path: PathBuf,
+    has_window: bool,
+}
+
 #[derive(Default)]
-pub struct EditorState(Mutex<HashMap<String, PathBuf>>);
+pub struct EditorState(Mutex<HashMap<String, OpenCapture>>);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claim {
+    Taken,
+    Opening,
+    OpenIn(String),
+}
+
+fn label_of(open: &HashMap<String, OpenCapture>, path: &Path) -> Option<String> {
+    let wanted = fs::canonicalize(path).ok();
+    open.iter()
+        .find(|(_, open)| {
+            open.path == path
+                || wanted.as_ref().is_some_and(|wanted| {
+                    fs::canonicalize(&open.path).ok().as_ref() == Some(wanted)
+                })
+        })
+        .map(|(label, _)| label.clone())
+}
 
 impl EditorState {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, PathBuf>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, OpenCapture>> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn insert(&self, label: &str, path: PathBuf) {
-        self.lock().insert(label.to_owned(), path);
+        let open = OpenCapture {
+            path,
+            has_window: true,
+        };
+        self.lock().insert(label.to_owned(), open);
+    }
+
+    pub fn claim(&self, label: &str, path: &Path) -> Claim {
+        let mut open = self.lock();
+        if let Some(other) = label_of(&open, path) {
+            return match open[&other].has_window {
+                true => Claim::OpenIn(other),
+                false => Claim::Opening,
+            };
+        }
+        let claimed = OpenCapture {
+            path: path.to_path_buf(),
+            has_window: false,
+        };
+        open.insert(label.to_owned(), claimed);
+        Claim::Taken
+    }
+
+    pub fn opened(&self, label: &str) {
+        if let Some(open) = self.lock().get_mut(label) {
+            open.has_window = true;
+        }
     }
 
     pub fn remove(&self, label: &str) {
@@ -41,22 +91,13 @@ impl EditorState {
     }
 
     pub fn label_for(&self, path: &Path) -> Option<String> {
-        let wanted = fs::canonicalize(path).ok();
-        self.lock()
-            .iter()
-            .find(|(_, open)| {
-                open.as_path() == path
-                    || wanted
-                        .as_ref()
-                        .is_some_and(|wanted| fs::canonicalize(open).ok().as_ref() == Some(wanted))
-            })
-            .map(|(label, _)| label.clone())
+        label_of(&self.lock(), path)
     }
 
     pub(crate) fn path_for(&self, label: &str) -> Result<PathBuf, String> {
         self.lock()
             .get(label)
-            .cloned()
+            .map(|open| open.path.clone())
             .ok_or_else(|| "this window is not an editor".to_owned())
     }
 }
@@ -925,6 +966,34 @@ mod tests {
         state.insert("editor-3", canonical);
         assert_eq!(state.label_for(&spelled).as_deref(), Some("editor-3"));
         assert_eq!(state.label_for(&dir.path().join("missing.png")), None);
+    }
+
+    #[test]
+    fn one_of_several_editors_opened_at_once_gets_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        fs::write(&png, b"png").unwrap();
+        let spelled = dir.path().join(".").join("shot.png");
+        let state = EditorState::default();
+        let claims: Vec<Claim> = std::thread::scope(|scope| {
+            let opening: Vec<_> = (0..8)
+                .map(|n| {
+                    let (state, path) = (&state, if n % 2 == 0 { &png } else { &spelled });
+                    scope.spawn(move || state.claim(&format!("editor-{n}"), path))
+                })
+                .collect();
+            opening.into_iter().map(|it| it.join().unwrap()).collect()
+        });
+        let taken = claims.iter().position(|claim| *claim == Claim::Taken);
+        let label = format!("editor-{}", taken.expect("one editor opens"));
+        assert_eq!(
+            claims.iter().filter(|it| **it == Claim::Opening).count(),
+            claims.len() - 1
+        );
+        state.opened(&label);
+        assert_eq!(state.claim("editor-9", &png), Claim::OpenIn(label.clone()));
+        state.remove(&label);
+        assert_eq!(state.claim("editor-9", &png), Claim::Taken);
     }
 
     #[cfg(unix)]

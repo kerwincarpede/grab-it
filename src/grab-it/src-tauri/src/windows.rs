@@ -11,7 +11,10 @@ use tauri::{Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowE
 
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::{
-    actions, cli::OpenTarget, editor::EditorState, editor_size, hotkeys, pin, quick,
+    actions,
+    cli::OpenTarget,
+    editor::{Claim, EditorState},
+    editor_size, hotkeys, pin, quick,
     recording_editor::RecordingEditorState,
 };
 
@@ -323,17 +326,21 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
     static NEXT_EDITOR: AtomicU32 = AtomicU32::new(1);
 
     let state = app.state::<EditorState>();
-    if let Some(window) = state
-        .label_for(capture)
-        .and_then(|label| app.get_webview_window(&label))
-    {
-        return bring_to_front(&window);
-    }
-
     let label = format!(
         "{EDITOR_LABEL_PREFIX}{}",
         NEXT_EDITOR.fetch_add(1, Ordering::Relaxed)
     );
+    match state.claim(&label, capture) {
+        Claim::Taken => {}
+        Claim::Opening => return Ok(()),
+        Claim::OpenIn(other) => {
+            if let Some(window) = app.get_webview_window(&other) {
+                return bring_to_front(&window);
+            }
+            state.remove(&other);
+            state.insert(&label, capture.to_path_buf());
+        }
+    }
     let before = last_editor(app);
     let area = match &before {
         Some(window) => window.current_monitor().ok().flatten(),
@@ -362,7 +369,6 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
                 area?,
             ))
         });
-    state.insert(&label, capture.to_path_buf());
     let builder =
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#/editor".into()))
             .e2e_browser_args()
@@ -381,6 +387,7 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
             return Err(err);
         }
     };
+    state.opened(&label);
     let app = app.clone();
     let sized = window.clone();
     let shown = Mutex::new(EditorSize {
