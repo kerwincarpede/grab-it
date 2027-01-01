@@ -3,7 +3,7 @@ use std::{
     os::fd::AsFd,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ashpd::desktop::{
@@ -24,11 +24,49 @@ use crate::{
 
 const ASKING: &str =
     "Grab-it needs your permission to capture the screen.\nYour desktop asks for it once.";
-const REFUSED: &str = "Your desktop did not let Grab-it capture the screen. If it asked for permission before, allow it in the desktop's settings, under the permissions of Grab-it.";
-const REFUSED_BY_GNOME: &str = "GNOME does not let Grab-it capture the screen. Turn on Screenshots in GNOME's Settings, under Apps → Grab-it, then capture again.";
+const REFUSED: &str = "Grab-it is missing the permission to capture the screen. Allow it in your desktop's settings, under the permissions of Grab-it, then capture again.";
+const REFUSED_BY_GNOME: &str = "Grab-it is missing the permission to capture the screen. Turn on Screenshots in GNOME's Settings, under Apps → Grab-it, then capture again.";
+const REFUSED_BY_KDE: &str = "Grab-it is missing the permission to capture the screen. Set Take screenshots to Allow in System Settings, under Security & Privacy → Application Permissions → Grab-it, then capture again.";
+const QUICKEST_CANCEL: Duration = Duration::from_millis(250);
 const ASK_MARGIN: i32 = 32;
 const FOCUS_PATIENCE: Duration = Duration::from_secs(2);
 const WINDOW_FADE: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    Gnome,
+    Kde,
+    Other,
+}
+
+impl Desktop {
+    pub fn current() -> Self {
+        Self::named(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+    }
+
+    fn named(names: &str) -> Self {
+        let has = |wanted: &str| {
+            names
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case(wanted))
+        };
+        if has("GNOME") {
+            Self::Gnome
+        } else if has("KDE") {
+            Self::Kde
+        } else {
+            Self::Other
+        }
+    }
+
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::Gnome => REFUSED_BY_GNOME,
+            Self::Kde => REFUSED_BY_KDE,
+            Self::Other => REFUSED,
+        }
+    }
+}
 
 pub fn is_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
@@ -36,6 +74,7 @@ pub fn is_wayland() -> bool {
 
 pub async fn screenshot(app: &AppHandle, mode: CaptureMode) -> Result<Option<RgbaImage>, String> {
     let interactive = !matches!(mode, CaptureMode::Screen);
+    let asked = Instant::now();
     let taken = match request_screenshot(interactive).await {
         Err(err) if !interactive && is_refused(&err) => ask_to_capture(app).await?,
         taken => taken,
@@ -43,6 +82,9 @@ pub async fn screenshot(app: &AppHandle, mode: CaptureMode) -> Result<Option<Rgb
     match taken {
         Ok(response) => read_screenshot(&response).map(Some),
         Err(err) if is_cancelled(&err) => Ok(None),
+        Err(err) if interactive && was_closed(Desktop::current(), &err, asked.elapsed()) => {
+            Ok(None)
+        }
         Err(err) => Err(format!("the screenshot portal failed: {err}")),
     }
 }
@@ -80,12 +122,9 @@ fn remove_portal_copy(path: &Path) {
 async fn ask_to_capture(app: &AppHandle) -> Result<ashpd::Result<Screenshot>, String> {
     static ASKED: AtomicBool = AtomicBool::new(false);
 
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if !is_gnome(&desktop) {
-        return Err(REFUSED.to_owned());
-    }
-    if ASKED.swap(true, Ordering::Relaxed) {
-        return Err(REFUSED_BY_GNOME.to_owned());
+    let desktop = Desktop::current();
+    if desktop != Desktop::Gnome || ASKED.swap(true, Ordering::Relaxed) {
+        return Err(desktop.refusal().to_owned());
     }
     let window = AskWindow::open(app).await?;
     let asked = request_screenshot(false).await;
@@ -100,16 +139,10 @@ async fn ask_to_capture(app: &AppHandle) -> Result<ashpd::Result<Screenshot>, St
         }
         Err(err) if is_refused(&err) || is_cancelled(&err) => {
             ASKED.store(was_in_front, Ordering::Relaxed);
-            Err(REFUSED_BY_GNOME.to_owned())
+            Err(desktop.refusal().to_owned())
         }
         Err(err) => Ok(Err(err)),
     }
-}
-
-fn is_gnome(desktop: &str) -> bool {
-    desktop
-        .split(':')
-        .any(|name| name.eq_ignore_ascii_case("GNOME"))
 }
 
 struct AskWindow {
@@ -168,6 +201,7 @@ impl AskWindow {
 }
 
 pub async fn pick_colour() -> Result<Option<[u8; 3]>, String> {
+    let asked = Instant::now();
     let picked = ashpd::desktop::Color::pick()
         .send()
         .await
@@ -176,7 +210,7 @@ pub async fn pick_colour() -> Result<Option<[u8; 3]>, String> {
         Ok(colour) => Ok(Some(
             [colour.red(), colour.green(), colour.blue()].map(channel_to_byte),
         )),
-        Err(err) if is_cancelled(&err) => Ok(None),
+        Err(err) if was_closed(Desktop::current(), &err, asked.elapsed()) => Ok(None),
         Err(err) => Err(format!("the colour picker portal failed: {err}")),
     }
 }
@@ -184,6 +218,7 @@ pub async fn pick_colour() -> Result<Option<[u8; 3]>, String> {
 pub async fn open_with(path: &Path) -> Result<(), String> {
     let file =
         fs::File::open(path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    let asked = Instant::now();
     let opened = OpenFileRequest::default()
         .ask(true)
         .send_file(&file.as_fd())
@@ -191,7 +226,7 @@ pub async fn open_with(path: &Path) -> Result<(), String> {
         .and_then(|request| request.response());
     match opened {
         Ok(()) => Ok(()),
-        Err(err) if is_cancelled(&err) => Ok(()),
+        Err(err) if was_closed(Desktop::current(), &err, asked.elapsed()) => Ok(()),
         Err(err) => Err(format!("could not ask which app to open it with: {err}")),
     }
 }
@@ -208,6 +243,10 @@ fn is_cancelled(err: &ashpd::Error) -> bool {
         err,
         ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)
     )
+}
+
+fn was_closed(desktop: Desktop, err: &ashpd::Error, open_for: Duration) -> bool {
+    is_cancelled(err) || (is_refused(err) && desktop != Desktop::Kde && open_for >= QUICKEST_CANCEL)
 }
 
 pub fn channel_to_byte(value: f64) -> u8 {
@@ -406,12 +445,50 @@ mod tests {
     }
 
     #[test]
-    fn gnome_is_known_by_any_of_the_desktops_names() {
-        assert!(is_gnome("GNOME"));
-        assert!(is_gnome("ubuntu:GNOME"));
-        assert!(!is_gnome("KDE"));
-        assert!(!is_gnome("GNOME-Flashback"));
-        assert!(!is_gnome(""));
+    fn the_desktop_is_known_by_any_of_its_names() {
+        assert_eq!(Desktop::named("GNOME"), Desktop::Gnome);
+        assert_eq!(Desktop::named("ubuntu:GNOME"), Desktop::Gnome);
+        assert_eq!(Desktop::named("KDE"), Desktop::Kde);
+        for other in ["GNOME-Flashback", "sway", ""] {
+            assert_eq!(Desktop::named(other), Desktop::Other, "{other}");
+        }
+    }
+
+    #[test]
+    fn closing_the_picker_is_not_a_failure() {
+        use ashpd::desktop::ResponseError::{Cancelled, Other};
+        let closed = |desktop, response, millis| {
+            was_closed(
+                desktop,
+                &ashpd::Error::Response(response),
+                Duration::from_millis(millis),
+            )
+        };
+        for desktop in [Desktop::Gnome, Desktop::Kde, Desktop::Other] {
+            assert!(closed(desktop, Cancelled, 0));
+        }
+        assert!(closed(Desktop::Gnome, Other, 1500));
+        assert!(closed(Desktop::Other, Other, 1500));
+        assert!(!closed(Desktop::Kde, Other, 1500));
+        assert!(!closed(Desktop::Other, Other, 20));
+        assert!(!was_closed(
+            Desktop::Gnome,
+            &ashpd::Error::NoResponse,
+            Duration::from_secs(5)
+        ));
+    }
+
+    #[test]
+    fn a_refusal_names_the_missing_permission_and_where_it_is() {
+        for (desktop, place) in [
+            (Desktop::Gnome, "Apps → Grab-it"),
+            (Desktop::Kde, "Application Permissions → Grab-it"),
+            (Desktop::Other, "your desktop's settings"),
+        ] {
+            let message = desktop.refusal();
+            assert!(message.contains("missing the permission"), "{message}");
+            assert!(message.contains(place), "{message}");
+        }
     }
 
     #[test]
