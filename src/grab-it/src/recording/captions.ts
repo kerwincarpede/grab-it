@@ -636,7 +636,15 @@ export const cueLabel = (cue: Cue) => (cue.text.trim() ? cue.text.trim() : "Empt
 
 export async function cuePng(text: string, style: CaptionStyle, width: number, height: number): Promise<{ box: CueBox; png: Uint8Array } | null> {
   const canvas = document.createElement("canvas");
-  const box = paintCue(text, style, width, height, canvas);
+  canvas.style.position = "fixed";
+  canvas.style.visibility = "hidden";
+  document.body.append(canvas);
+  let box: CueBox | null;
+  try {
+    box = paintCue(text, style, width, height, canvas);
+  } finally {
+    canvas.remove();
+  }
   if (!box) return null;
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error("could not draw a caption");
