@@ -145,6 +145,8 @@ fn file_stem_or(path: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+const STAMP_DIGITS: usize = 13;
+
 fn save_fresh(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|err| format!("could not create {}: {err}", dir.display()))?;
     let stamp = std::time::SystemTime::now()
@@ -174,6 +176,23 @@ fn save_fresh(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<P
         }
     }
     Err("no free file name".to_owned())
+}
+
+pub(crate) fn is_asset_name(name: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_stamp = |text: &str| text.len() == STAMP_DIGITS && digits(text);
+    let Some((stem, _)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let Some((rest, last)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    is_stamp(last)
+        || (last.len() <= 3
+            && digits(last)
+            && rest
+                .rsplit_once('-')
+                .is_some_and(|(_, stamp)| is_stamp(stamp)))
 }
 
 pub fn add_image_file(capture: &Path, source: &Path) -> Result<String, String> {
