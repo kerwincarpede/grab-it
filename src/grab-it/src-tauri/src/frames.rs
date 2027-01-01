@@ -48,6 +48,9 @@ pub trait FrameSource {
     fn interrupted(&mut self) -> bool {
         false
     }
+    fn stopped_by_user(&self) -> bool {
+        false
+    }
 }
 
 const RETRY_FOR: Duration = Duration::from_secs(60);
@@ -74,6 +77,9 @@ struct Lasting<R> {
 
 impl<R: FnMut() -> Reopened> Lasting<R> {
     fn interrupted_at(&mut self, now: Instant) -> bool {
+        if self.source.stopped_by_user() {
+            return false;
+        }
         let interruption = self.interruption.get_or_insert(Interruption {
             since: now,
             tried_at: now,
@@ -120,6 +126,10 @@ impl<R: FnMut() -> Reopened> FrameSource for Lasting<R> {
 
     fn interrupted(&mut self) -> bool {
         self.interrupted_at(Instant::now())
+    }
+
+    fn stopped_by_user(&self) -> bool {
+        self.source.stopped_by_user()
     }
 }
 
@@ -1232,6 +1242,10 @@ mod mac {
     }
 
     impl FrameSource for ScreenStream {
+        fn stopped_by_user(&self) -> bool {
+            self.stream.stopped_by_user()
+        }
+
         fn grab(&mut self) -> Result<Grabbed, String> {
             match self.grab_native(None)? {
                 NativeGrab::Frame { frame, pointer, .. } => Ok(Grabbed {
@@ -1620,6 +1634,28 @@ mod tests {
         assert_eq!(ran, [1, 5, 6]);
 
         keep_open(&stopping, REOPEN_EVERY, || Some(()), |()| panic!("stopped"));
+    }
+
+    #[test]
+    fn a_screen_the_user_stopped_sharing_is_not_opened_again() {
+        struct Withdrawn;
+        impl FrameSource for Withdrawn {
+            fn grab(&mut self) -> Result<Grabbed, String> {
+                Err("the stream was stopped by the user".into())
+            }
+
+            fn stopped_by_user(&self) -> bool {
+                true
+            }
+        }
+        let mut source = Lasting {
+            source: Box::new(Withdrawn),
+            reopen: || panic!("sharing was stopped"),
+            interruption: None,
+        };
+        assert!(source.grab().is_err());
+        assert!(!source.interrupted());
+        assert!(source.stopped_by_user());
     }
 
     #[test]

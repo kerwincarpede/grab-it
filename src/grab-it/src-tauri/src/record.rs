@@ -1534,6 +1534,7 @@ fn record_mp4(
                 break Ok(());
             }
             Err(_) if source.interrupted() => last_generation = None,
+            Err(_) if source.stopped_by_user() => break Ok(()),
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
                 break Ok(());
@@ -1555,6 +1556,7 @@ fn record_mp4(
     }
     let mut captured = Vec::new();
     let mut stopped = Vec::new();
+    let sharing_stopped = source.stopped_by_user();
     for sound in sounds {
         let what = sound.what();
         let source = SoundSource::of(sound.input());
@@ -1567,7 +1569,8 @@ fn record_mp4(
         });
         match prepared {
             Ok(track) => {
-                if let Some(why) = &track.1.lost {
+                let expected = sharing_stopped && track.0 == SoundSource::System;
+                if let Some(why) = track.1.lost.as_ref().filter(|_| !expected) {
                     eprintln!("Grab-it: {what} stopped partway: {why}");
                     stopped.push(format!("Recorded only part of {what}: {why}."));
                 }
@@ -1696,6 +1699,7 @@ pub fn record_gif_paced(
                 last = LastGrab::default();
                 None
             }
+            Err(_) if source.stopped_by_user() => break None,
             Err(err) => {
                 controls.end_early(SCREEN_LOST, &err);
                 break None;
@@ -1996,6 +2000,42 @@ mod tests {
         assert!(refused(app));
         stay_open(app);
         assert!(!refused(app), "a failed update lets recordings start again");
+    }
+
+    struct Withdrawn(usize);
+
+    impl FrameSource for Withdrawn {
+        fn grab(&mut self) -> Result<Grabbed, String> {
+            self.0 += 1;
+            if self.0 > 3 {
+                return Err("the stream was stopped by the user".into());
+            }
+            Ok(Grabbed {
+                image: RgbaImage::from_pixel(256, 256, Rgba([200, 40, 40, 255])),
+                pointer: None,
+            })
+        }
+
+        fn stopped_by_user(&self) -> bool {
+            self.0 > 3
+        }
+    }
+
+    #[test]
+    fn stop_sharing_ends_a_recording_like_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let gif = dir.path().join("a.gif");
+        let controls = Controls::default();
+        let length = record_gif_paced(
+            &mut Withdrawn(0),
+            &gif,
+            &controls,
+            &mut Overlays::none(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert!(length > Duration::ZERO);
+        assert_eq!(controls.ended_early(), None);
     }
 
     struct Unreadable {
