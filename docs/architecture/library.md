@@ -73,7 +73,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ### Changing files
 
 - Every path that belongs to an item is listed in `companion_files`, which `extra_files` reads. Delete, Trash, cleanup, rename, duplicate and the choice of an export's name all use it, so a new sidecar must be added there and to the sibling list in `SaveDestination::reserve` (`media.rs`). The `<name>.assets/` folder is handled separately (`remove_assets`, `copy_assets`, `trashed_files`), because it is a folder.
-- Delete, Trash and rename close the item's editor first, since an open editor would save to the old path. Rename validates the name before closing it, so that a refused name does not cost the user their open editor.
+- Delete, Trash and rename close the item's editor first, since an open editor would save to the old path. Trash and rename first let it [save](capture.md#saving-before-grab-it-ends) what is being typed, and a rename is refused when it cannot. Rename validates the name before closing it, so that a refused name does not cost the user their open editor.
 - A recording is not renamed while a recording it is joined into is open in the video editor, because that window would save the old name again.
 - The main file goes first. If it cannot be removed or renamed, nothing else changes; a sidecar that fails is only logged. When the row cannot be updated after a rename, the files are moved back.
 - Names are refused if any supported system would refuse them (reserved characters, Windows device names, a leading or trailing dot), so that a save folder can move between systems. The 255-byte limit is checked against the longest sidecar name as well as the file's own.

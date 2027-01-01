@@ -335,7 +335,7 @@ pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
 }
 
 fn delete(app: &AppHandle, shown: Shown, path: &Path) {
-    crate::library::close_editor(app, path);
+    crate::library::save_and_close_editor(app, path);
     let state = app.state::<QuickState>();
     if matches!(shown.item, QuickItem::Capture { .. }) {
         *lock(&state.last_capture) = None;
