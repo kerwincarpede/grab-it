@@ -11,9 +11,14 @@ The Starlight site in `src/grab-it-docs/`, its landing page, and the generated a
 | `docs/assets/social.py` | `public/social.png`, the preview shown when a link to the site is shared |
 | `docs/assets/tours.py` | The four tour SVGs in `src/components/landing/tours/` |
 | `src/styles/tokens.css`, `theme.css` | Site colours, and Starlight restyled with them |
+| `src/components/starlight/` | Starlight components replaced with ours: the site title, and the footer |
 | `src/components/landing/` | The landing page: hero demo, tour, downloads, 3D field |
 | `public/install.sh` | The one-line installer; see [releases](../releases.md#the-manifest) |
 | `public/google8995e554d35e06f2.html` | Proves ownership to Google Search Console; removing it ends the verification |
+
+## The newest build
+
+Every merge that touches the docs publishes the site, but Stable copies get a build only once it is promoted. The footer of every docs page says so, so a page describes what `main` does and need not say which version has it.
 
 ## Generated animations
 

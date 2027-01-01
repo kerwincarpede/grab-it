@@ -28,6 +28,8 @@ Installing an older version by hand can leave it unable to read your Library. Gr
 If checking for updates on Edge fails, [download the newest versioned release from GitHub](https://github.com/kerwincarpede/grab-it/releases) and install it once. Older Edge copies read an update address that cannot be repaired because GitHub locked that release. Current copies find the newest published version directly.
 :::
 
+This site describes the newest build, which is the one on Edge. Stable may be a little behind, so something described here may not have reached it yet.
+
 ## Packages
 
 Updates install the same kind of package you installed: the `.deb` or `.rpm` asks for your password, like `apt` or `dnf` would.
