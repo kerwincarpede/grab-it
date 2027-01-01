@@ -238,13 +238,17 @@ fn share_heaps_between_threads() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if let Some(code) = cli::run_command(std::env::args()) {
+    let args = cli::arguments(std::env::args_os()).unwrap_or_else(|err| {
+        cli::report(&err);
+        std::process::exit(2);
+    });
+    if let Some(code) = cli::run_command(&args) {
         std::process::exit(code);
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     share_heaps_between_threads();
     let caller_dir = cli::caller_dir();
-    let open_target = cli::requested_target(std::env::args(), &caller_dir).unwrap_or_else(|err| {
+    let open_target = cli::requested_target(&args, &caller_dir).unwrap_or_else(|err| {
         cli::report(&err);
         None
     });
