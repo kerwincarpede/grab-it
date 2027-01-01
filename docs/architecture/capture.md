@@ -126,7 +126,7 @@ Compatibility rules are in [saved-data.md](../standards/saved-data.md).
 The pointer is never drawn into the original. `pointer::snapshot` reads it as the screen freezes, and `meta.json` keeps `x`, `y` (its hot spot in the saved image), `hotX`, `hotY`, `width`, `height` (of the pointer's own image) and `image` (a base64 PNG).
 
 - On Windows the snapshot must come before the frozen screens are shown. Afterwards the pointer is over one of Grab-it's windows.
-- `CursorImage` is premultiplied ARGB. Windows cannot give the alpha of every pointer, so it is drawn over black and over white and the alpha worked out from the difference (`from_backgrounds`).
+- `CursorImage` is premultiplied ARGB. Windows cannot give the alpha of every pointer, so it is drawn over black and over white and the alpha worked out from the difference (`from_backgrounds`). Parts that invert the screen, as in the text pointer, come out light over black and dark over white. A picture cannot hold that, so they become black with a white outline, which shows on any page.
 - Its image is resized when the pointer's density and the capture's differ.
 - There is none on Wayland, in scrolling captures, or when the hot spot is outside the captured area.
 - With `showPointer` on, it is drawn into the clipboard's copy as well.
