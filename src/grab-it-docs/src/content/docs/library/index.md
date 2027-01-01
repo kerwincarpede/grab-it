@@ -42,6 +42,10 @@ The image editor, Library and guide share the last folder you chose for export. 
 
 **Copy as file**, **Export…**, **Open with…** and **Show in folder** still give the original file, and **Copy text in image** reads the original. To share the finished image as a file, export it from the [editor](/grab-it/image-editor/mark-it-up/).
 
+## Storage
+
+The button beside the page's title shows how many captures there are and how much space they take. Click it to see that by type and how full the disk is. **Storage settings…** opens the [settings](/grab-it/reference/settings/#storage) that decide how long captures are kept. Once you've set a limit there, **Clean up** removes what is older than it, after asking.
+
 ## Keyboard
 
 | Key | What it does |
