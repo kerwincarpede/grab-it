@@ -206,7 +206,7 @@ An ordinary MP4 is unreadable until its index is written at the very end. A full
 
 ## GIF
 
-A GIF is encoded in Grab-it at about ten frames a second, at most 1280 px wide, silent and without sidecars, and stops after 60 seconds. Identical consecutive frames become one frame with a longer delay. A pause does not count towards the limit, or towards how long a frame shows.
+A GIF is encoded in Grab-it at about ten frames a second, at most 1280 px wide, silent and without sidecars, and stops after 60 seconds. Identical consecutive frames become one frame with a longer delay. A pause does not count towards the limit, or towards how long a frame shows. Nor does a stretch of ten seconds or more in which the recorder did not run at all, because the computer slept (`Awake`). Only the clock of Windows goes on during a sleep.
 
 `GifWriter` stores only what changed:
 

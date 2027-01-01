@@ -1871,13 +1871,46 @@ pub fn record_gif_paced(
     overlays: &mut Overlays,
     interval: Duration,
 ) -> Result<Duration, String> {
+    record_gif_by(&Instant::now, source, path, controls, overlays, interval)
+}
+
+struct Awake {
+    seen: Instant,
+}
+
+impl Awake {
+    fn slept(&mut self, now: Instant) -> Duration {
+        let away = now.saturating_duration_since(self.seen);
+        self.seen = now;
+        if away >= Duration::from_secs(SLEPT_SECONDS) {
+            away
+        } else {
+            Duration::ZERO
+        }
+    }
+}
+
+fn record_gif_by(
+    clock: &dyn Fn() -> Instant,
+    source: &mut dyn FrameSource,
+    path: &Path,
+    controls: &Controls,
+    overlays: &mut Overlays,
+    interval: Duration,
+) -> Result<Duration, String> {
     let mut gif = GifFile::create(path)?;
     let mut last = LastGrab::default();
 
-    let mut started = Instant::now();
+    let mut started = clock();
+    let mut awake = Awake { seen: started };
     let mut pending: Option<(RgbaImage, Instant)> = None;
     let stopped = loop {
-        let grabbed_at = Instant::now();
+        let grabbed_at = clock();
+        let slept = awake.slept(grabbed_at);
+        started += slept;
+        if let Some((_, since)) = pending.as_mut() {
+            *since += slept;
+        }
         let frame = match grab(source, overlays, &mut last) {
             Ok(frame) => frame,
             Err(err) if pending.is_none() => return Err(err),
@@ -1923,25 +1956,30 @@ pub fn record_gif_paced(
             }
         };
 
+        let mut away = awake.slept(clock());
         if controls.paused() {
-            let paused = controls.wait_while_paused();
+            away += controls.wait_while_paused();
             overlays.skip_input();
-            started += paused;
-            if let Some((_, since)) = pending.as_mut() {
-                *since += paused;
-            }
+            awake.seen = clock();
         }
-        if controls.stopped() || started.elapsed() >= MAX_DURATION {
+        started += away;
+        if let Some((_, since)) = pending.as_mut() {
+            *since += away;
+        }
+        if controls.stopped() || clock().saturating_duration_since(started) >= MAX_DURATION {
             break None;
         }
-        let spent = grabbed_at.elapsed();
+        let spent = clock().saturating_duration_since(grabbed_at);
         if spent < interval {
             std::thread::sleep(interval - spent);
         }
     };
     let written = match (stopped, pending) {
         (Some(err), _) => Err(err),
-        (None, Some((last, since))) => gif.write(last, since.elapsed().max(FRAME_INTERVAL)),
+        (None, Some((last, since))) => {
+            let shown = clock().saturating_duration_since(since);
+            gif.write(last, shown.max(FRAME_INTERVAL))
+        }
         (None, None) => Ok(()),
     };
     let GifFile { writer, whole, .. } = gif;
@@ -2955,6 +2993,56 @@ mod tests {
         let refuse = |_: &[PathBuf], _| Err(std::io::Error::other("no Trash"));
         assert!(!discard_recording(&path, &refuse));
         assert!(files.iter().all(|file| file.exists()));
+    }
+
+    #[test]
+    fn a_gif_recorded_across_a_sleep_does_not_stand_still() {
+        struct Dozing<'a> {
+            clock: &'a Cell<Instant>,
+            controls: &'a Controls,
+            sleeps_at: u8,
+            grabs: u8,
+        }
+        impl FrameSource for Dozing<'_> {
+            fn grab(&mut self) -> Result<Grabbed, String> {
+                let hour = Duration::from_secs(3600);
+                let took = if self.grabs == self.sleeps_at {
+                    hour
+                } else {
+                    Duration::from_millis(100)
+                };
+                self.clock.set(self.clock.get() + took);
+                self.grabs += 1;
+                self.controls.stop.store(self.grabs == 10, Ordering::SeqCst);
+                Ok(Grabbed {
+                    image: RgbaImage::from_pixel(8, 8, Rgba([self.grabs, 0, 0, 255])),
+                    pointer: None,
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for sleeps_at in [0, 4, 9] {
+            let clock = Cell::new(Instant::now());
+            let controls = Controls::default();
+            let mut source = Dozing {
+                clock: &clock,
+                controls: &controls,
+                sleeps_at,
+                grabs: 0,
+            };
+            let length = record_gif_by(
+                &|| clock.get(),
+                &mut source,
+                &dir.path().join("a.gif"),
+                &controls,
+                &mut Overlays::none(),
+                Duration::ZERO,
+            )
+            .unwrap();
+            assert_eq!(source.grabs, 10, "the recording goes on after the sleep");
+            let about = Duration::from_millis(800)..=Duration::from_millis(1100);
+            assert!(about.contains(&length), "{sleeps_at}: {length:?}");
+        }
     }
 
     #[test]
