@@ -1,11 +1,16 @@
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
 };
 
-use image::{RgbaImage, imageops::FilterType};
-use rten::Model;
+use image::{GenericImageView, RgbaImage, SubImage, imageops::FilterType};
+use rayon::prelude::*;
+use rten::{Model, RunOptions};
 use rten_tensor::{NdTensor, prelude::*};
 use tauri::Manager;
 
@@ -30,6 +35,8 @@ const SHARP_MAX_EDGE: u32 = 2048;
 const MAX_SQUEEZE: f32 = 2.;
 const MAX_FACE_RATIO: f32 = 1.5;
 const CUT_MARGIN: f32 = 2.;
+const PLAIN_RANGE: u8 = 16;
+const MAX_CREW: usize = 8;
 
 #[derive(Debug)]
 pub enum FaceError {
@@ -217,6 +224,17 @@ fn windows((width, height): (u32, u32)) -> Vec<(u32, u32)> {
         .collect()
 }
 
+fn is_plain(window: &SubImage<&RgbaImage>) -> bool {
+    let (mut darkest, mut lightest) = ([u8::MAX; 3], [0; 3]);
+    for (_, _, pixel) in window.pixels() {
+        for channel in 0..3 {
+            darkest[channel] = darkest[channel].min(pixel[channel]);
+            lightest[channel] = lightest[channel].max(pixel[channel]);
+        }
+    }
+    (0..3).all(|channel| lightest[channel] - darkest[channel] < PLAIN_RANGE)
+}
+
 pub struct Faces {
     model: Model,
 }
@@ -233,31 +251,28 @@ impl Faces {
         if size.0 == 0 || size.1 == 0 {
             return Ok(Vec::new());
         }
-        let mut detections = Vec::new();
+        let levels: Vec<RgbaImage> = scales(size)
+            .into_par_iter()
+            .map(|scale| {
+                let [width, height] =
+                    [size.0, size.1].map(|side| ((side as f32 / scale).round() as u32).max(1));
+                image::imageops::resize(image, width, height, FilterType::Triangle)
+            })
+            .collect();
+        let mut looks: Vec<(&RgbaImage, (u32, u32))> = levels
+            .iter()
+            .flat_map(|level| {
+                windows(level.dimensions())
+                    .into_iter()
+                    .map(move |at| (level, at))
+            })
+            .collect();
+        let whole;
         if fits_whole(size) {
-            let whole =
-                image::imageops::resize(image, INPUT_WIDTH, INPUT_HEIGHT, FilterType::Triangle);
-            detections = self.run(&whole)?;
+            whole = image::imageops::resize(image, INPUT_WIDTH, INPUT_HEIGHT, FilterType::Triangle);
+            looks.push((&whole, (0, 0)));
         }
-        for scale in scales(size) {
-            let [width, height] =
-                [size.0, size.1].map(|side| ((side as f32 / scale).round() as u32).max(1));
-            let level = image::imageops::resize(image, width, height, FilterType::Triangle);
-            for (x, y) in windows((width, height)) {
-                let mut input = RgbaImage::new(INPUT_WIDTH, INPUT_HEIGHT);
-                image::imageops::replace(
-                    &mut input,
-                    &*image::imageops::crop_imm(&level, x, y, INPUT_WIDTH, INPUT_HEIGHT),
-                    0,
-                    0,
-                );
-                detections.extend(
-                    self.run(&input)?
-                        .into_iter()
-                        .filter_map(|found| found.in_window((x, y), (width, height))),
-                );
-            }
-        }
+        let detections = self.look(&looks)?;
         Ok(suppress(detections)
             .into_iter()
             .map(|detection| detection.to_rect(size))
@@ -266,7 +281,44 @@ impl Faces {
             .collect())
     }
 
-    fn run(&self, image: &RgbaImage) -> FaceResult<Vec<Detection>> {
+    fn look(&self, looks: &[(&RgbaImage, (u32, u32))]) -> FaceResult<Vec<Detection>> {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let pool = Arc::new(rten::ThreadPool::with_num_threads(1));
+            let options = RunOptions::default().with_thread_pool(Some(pool));
+            let mut found = Vec::new();
+            while let Some(&(level, (x, y))) = looks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let window = image::imageops::crop_imm(level, x, y, INPUT_WIDTH, INPUT_HEIGHT);
+                if is_plain(&window) {
+                    continue;
+                }
+                let mut input = RgbaImage::new(INPUT_WIDTH, INPUT_HEIGHT);
+                image::imageops::replace(&mut input, &*window, 0, 0);
+                found.extend(
+                    self.run(&input, &options)?
+                        .into_iter()
+                        .filter(|detection| detection.score >= MIN_SCORE)
+                        .filter_map(|found| found.in_window((x, y), level.dimensions())),
+                );
+            }
+            Ok(found)
+        };
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        let crew = cores.min(MAX_CREW).min(looks.len());
+        let found: FaceResult<Vec<Vec<Detection>>> = thread::scope(|scope| {
+            let crew: Vec<_> = (0..crew).map(|_| scope.spawn(work)).collect();
+            crew.into_iter()
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|_| Err(FaceError::Engine("a thread stopped".into())))
+                })
+                .collect()
+        });
+        Ok(found?.concat())
+    }
+
+    fn run(&self, image: &RgbaImage, options: &RunOptions) -> FaceResult<Vec<Detection>> {
         let mut input =
             NdTensor::<f32, 4>::zeros([1, 3, INPUT_HEIGHT as usize, INPUT_WIDTH as usize]);
         for (x, y, pixel) in image.enumerate_pixels() {
@@ -286,7 +338,7 @@ impl Faces {
             .run_n(
                 vec![(node(INPUT_NODE)?, input.into())],
                 [node(SCORES_NODE)?, node(LOCATIONS_NODE)?],
-                None,
+                Some(options.clone()),
             )
             .map_err(|err| FaceError::Engine(err.to_string()))?;
         let scores: NdTensor<f32, 3> = scores
@@ -486,6 +538,32 @@ mod tests {
         let article: Vec<(u32, u32)> = (0..4).map(|row| (760, 760 + row * 2000)).collect();
         assert_heads_found((2000, 8000), 480, &article);
         assert_heads_found((1200, 9000), 96, &[(40, 3000), (900, 8800)]);
+    }
+
+    #[test]
+    fn a_long_capture_is_searched_to_its_end() {
+        let spots = [(300, 700), (900, 11_000), (40, 19_800)];
+        assert_heads_found((1200, 20_000), 96, &spots);
+    }
+
+    #[test]
+    fn only_a_window_of_one_colour_is_plain() {
+        let mut page = RgbaImage::from_pixel(400, 300, image::Rgba([245, 246, 248, 255]));
+        let plain = |page: &RgbaImage| {
+            is_plain(&image::imageops::crop_imm(
+                page,
+                40,
+                30,
+                INPUT_WIDTH,
+                INPUT_HEIGHT,
+            ))
+        };
+        page.put_pixel(200, 100, image::Rgba([238, 246, 248, 255]));
+        assert!(plain(&page));
+        page.put_pixel(39, 100, image::Rgba([0, 0, 0, 255]));
+        assert!(plain(&page));
+        page.put_pixel(200, 100, image::Rgba([245, 200, 248, 255]));
+        assert!(!plain(&page));
     }
 
     #[test]

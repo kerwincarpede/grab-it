@@ -1,6 +1,5 @@
 use image::RgbImage;
 
-#[cfg(any(target_os = "macos", test))]
 use crate::capture::Rect;
 use crate::ocr::OcrLine;
 #[cfg(any(target_os = "macos", test))]
@@ -37,7 +36,9 @@ pub fn reading_order(lines: Vec<OcrLine>) -> Vec<OcrLine> {
         return lines;
     }
     let ref_h = median_height(&lines).unwrap_or(20);
-    order_block(lines, ref_h)
+    let mut ordered = Vec::with_capacity(lines.len());
+    order_block(lines.iter().collect(), ref_h, &mut ordered);
+    ordered.into_iter().cloned().collect()
 }
 
 fn median_height(lines: &[OcrLine]) -> Option<u32> {
@@ -53,204 +54,225 @@ fn median_height(lines: &[OcrLine]) -> Option<u32> {
     Some(heights[heights.len() / 2])
 }
 
-fn order_block(lines: Vec<OcrLine>, ref_h: u32) -> Vec<OcrLine> {
-    if lines.len() <= 1 {
-        return lines;
+type Block<'a> = Vec<&'a OcrLine>;
+
+fn order_block<'a>(mut lines: Block<'a>, ref_h: u32, ordered: &mut Block<'a>) {
+    while lines.len() > 1 {
+        if let Some(bands) = split_section_bands(&lines, ref_h)
+            && bands.iter().any(|band| has_multiline_columns(band, ref_h))
+        {
+            for band in bands {
+                order_block(band, ref_h, ordered);
+            }
+            return;
+        }
+        if let Some(columns) = split_multiline_columns(&lines, ref_h) {
+            for column in columns {
+                order_block(column, ref_h, ordered);
+            }
+            return;
+        }
+        let Some((before, middle, after)) = split_around_multiline_columns(&lines, ref_h) else {
+            break;
+        };
+        order_block(before, ref_h, ordered);
+        order_block(middle, ref_h, ordered);
+        lines = after;
     }
-    if let Some(bands) = split_section_bands(&lines, ref_h)
-        && bands
-            .iter()
-            .any(|band| split_multiline_columns(band, ref_h).is_some())
-    {
-        return bands
-            .into_iter()
-            .flat_map(|band| order_block(band, ref_h))
-            .collect();
-    }
-    if let Some(columns) = split_multiline_columns(&lines, ref_h) {
-        return columns
-            .into_iter()
-            .flat_map(|col| order_block(col, ref_h))
-            .collect();
-    }
-    if let Some((before, middle, after)) = split_around_multiline_columns(&lines, ref_h) {
-        let mut ordered = Vec::with_capacity(lines.len());
-        ordered.extend(order_block(before, ref_h));
-        ordered.extend(order_block(middle, ref_h));
-        ordered.extend(order_block(after, ref_h));
-        return ordered;
-    }
-    row_order(lines)
+    ordered.extend(into_rows(lines).into_iter().flat_map(|mut row| {
+        row.sort_by_key(|line| line.rect.x);
+        row
+    }));
 }
 
-fn split_multiline_columns(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrLine>>> {
-    if lines.len() < 4 {
-        return None;
-    }
-    let gutter_min = i64::from((ref_h * 2).max(24));
-    let mut indices: Vec<usize> = (0..lines.len()).collect();
-    indices.sort_by_key(|&i| (lines[i].rect.x, lines[i].rect.y));
+fn gutter(ref_h: u32) -> i64 {
+    i64::from((ref_h * 2).max(24))
+}
 
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut current: Vec<usize> = vec![indices[0]];
-    let mut max_right =
-        i64::from(lines[indices[0]].rect.x) + i64::from(lines[indices[0]].rect.width);
-    for &idx in &indices[1..] {
-        let left = i64::from(lines[idx].rect.x);
-        let right = left + i64::from(lines[idx].rect.width);
-        if left - max_right >= gutter_min {
-            groups.push(current);
-            current = vec![idx];
-            max_right = right;
-        } else {
-            current.push(idx);
-            max_right = max_right.max(right);
+struct Column {
+    left: i64,
+    right: i64,
+    top: i64,
+    bottom: i64,
+    first_middle: i64,
+    last_middle: i64,
+}
+
+impl Column {
+    fn of(line: &OcrLine) -> Self {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = line.rect;
+        let (left, top) = (i64::from(x), i64::from(y));
+        let middle = 2 * top + i64::from(height);
+        Self {
+            left,
+            right: left + i64::from(width),
+            top,
+            bottom: top + i64::from(height),
+            first_middle: middle,
+            last_middle: middle,
         }
     }
-    groups.push(current);
 
-    if groups.len() < 2 {
-        return None;
+    fn is_apart(&self, other: &Self, gutter: i64) -> bool {
+        self.left - other.right >= gutter || other.left - self.right >= gutter
     }
 
-    let is_multiline = |group: &[usize]| -> bool {
-        if group.len() < 2 {
+    fn join(&mut self, other: &Self) {
+        self.left = self.left.min(other.left);
+        self.right = self.right.max(other.right);
+        self.top = self.top.min(other.top);
+        self.bottom = self.bottom.max(other.bottom);
+        self.first_middle = self.first_middle.min(other.first_middle);
+        self.last_middle = self.last_middle.max(other.last_middle);
+    }
+}
+
+#[derive(Default)]
+struct Columns {
+    found: Vec<Column>,
+    lines: usize,
+}
+
+impl Columns {
+    fn add(&mut self, line: &OcrLine, gutter: i64) {
+        let mut column = Column::of(line);
+        self.found.retain(|other| {
+            let apart = other.is_apart(&column, gutter);
+            if !apart {
+                column.join(other);
+            }
+            apart
+        });
+        self.found.push(column);
+        self.lines += 1;
+    }
+
+    fn are_side_by_side(&self, ref_h: u32) -> bool {
+        if self.lines < 4 || self.found.len() < 2 {
             return false;
         }
-        let mut ys: Vec<i64> = group
+        let multiline: Vec<&Column> = self
+            .found
             .iter()
-            .map(|&i| 2 * i64::from(lines[i].rect.y) + i64::from(lines[i].rect.height))
+            .filter(|column| {
+                column.last_middle - column.first_middle >= 2 * i64::from(ref_h.max(1))
+            })
             .collect();
-        ys.sort_unstable();
-        ys.last().copied().unwrap_or(0) - ys.first().copied().unwrap_or(0)
-            >= 2 * i64::from(ref_h.max(1))
-    };
-
-    let multiline_groups: Vec<&Vec<usize>> = groups.iter().filter(|g| is_multiline(g)).collect();
-    if multiline_groups.len() < 2 {
-        return None;
+        multiline.iter().enumerate().any(|(i, a)| {
+            multiline[i + 1..]
+                .iter()
+                .any(|b| a.top.max(b.top) < a.bottom.min(b.bottom))
+        })
     }
-
-    let y_span = |group: &[usize]| -> (i64, i64) {
-        let min_y = group
-            .iter()
-            .map(|&i| i64::from(lines[i].rect.y))
-            .min()
-            .unwrap_or(0);
-        let max_y = group
-            .iter()
-            .map(|&i| i64::from(lines[i].rect.y) + i64::from(lines[i].rect.height))
-            .max()
-            .unwrap_or(0);
-        (min_y, max_y)
-    };
-    let spans: Vec<(i64, i64)> = multiline_groups.iter().map(|g| y_span(g)).collect();
-    let any_overlap = spans.iter().enumerate().any(|(i, &(a0, a1))| {
-        spans[i + 1..]
-            .iter()
-            .any(|&(b0, b1)| a0.max(b0) < a1.min(b1))
-    });
-    if !any_overlap {
-        return None;
-    }
-
-    Some(
-        groups
-            .into_iter()
-            .map(|group| group.into_iter().map(|i| lines[i].clone()).collect())
-            .collect(),
-    )
 }
 
-fn split_section_bands(lines: &[OcrLine], ref_h: u32) -> Option<Vec<Vec<OcrLine>>> {
-    if lines.len() < 2 {
+fn has_multiline_columns(lines: &[&OcrLine], ref_h: u32) -> bool {
+    let mut columns = Columns::default();
+    for line in lines {
+        columns.add(line, gutter(ref_h));
+    }
+    columns.are_side_by_side(ref_h)
+}
+
+fn split_multiline_columns<'a>(lines: &[&'a OcrLine], ref_h: u32) -> Option<Vec<Block<'a>>> {
+    if !has_multiline_columns(lines, ref_h) {
         return None;
     }
+    let mut sorted = lines.to_vec();
+    sorted.sort_by_key(|line| (line.rect.x, line.rect.y));
+    let mut columns: Vec<Block> = Vec::new();
+    let mut max_right = i64::MIN;
+    for line in sorted {
+        let left = i64::from(line.rect.x);
+        match columns.last_mut() {
+            Some(column) if left - max_right < gutter(ref_h) => column.push(line),
+            _ => columns.push(vec![line]),
+        }
+        max_right = max_right.max(left + i64::from(line.rect.width));
+    }
+    Some(columns)
+}
+
+fn split_section_bands<'a>(lines: &[&'a OcrLine], ref_h: u32) -> Option<Vec<Block<'a>>> {
     let gap_threshold = i64::from(ref_h.max(1)) * 3;
-    let mut indices: Vec<usize> = (0..lines.len()).collect();
-    indices.sort_by_key(|&i| (lines[i].rect.y, lines[i].rect.x));
+    let mut sorted = lines.to_vec();
+    sorted.sort_by_key(|line| (line.rect.y, line.rect.x));
 
-    let mut bands: Vec<Vec<usize>> = Vec::new();
-    let mut current = vec![indices[0]];
-    let mut max_bottom =
-        i64::from(lines[indices[0]].rect.y) + i64::from(lines[indices[0]].rect.height);
-    for &idx in &indices[1..] {
-        let top = i64::from(lines[idx].rect.y);
-        let bottom = top + i64::from(lines[idx].rect.height);
-        if (top - max_bottom) * 2 > gap_threshold {
-            bands.push(current);
-            current = vec![idx];
-            max_bottom = bottom;
-        } else {
-            current.push(idx);
-            max_bottom = max_bottom.max(bottom);
+    let mut bands: Vec<Block> = Vec::new();
+    let mut max_bottom = i64::MIN;
+    for line in sorted {
+        let top = i64::from(line.rect.y);
+        match bands.last_mut() {
+            Some(band) if (top - max_bottom) * 2 <= gap_threshold => band.push(line),
+            _ => bands.push(vec![line]),
         }
+        max_bottom = max_bottom.max(top + i64::from(line.rect.height));
     }
-    bands.push(current);
-
-    if bands.len() < 2 {
-        return None;
-    }
-    Some(
-        bands
-            .into_iter()
-            .map(|band| band.into_iter().map(|i| lines[i].clone()).collect())
-            .collect(),
-    )
+    (bands.len() >= 2).then_some(bands)
 }
 
-fn split_around_multiline_columns(
-    lines: &[OcrLine],
+fn split_around_multiline_columns<'a>(
+    lines: &[&'a OcrLine],
     ref_h: u32,
-) -> Option<(Vec<OcrLine>, Vec<OcrLine>, Vec<OcrLine>)> {
-    let mut indices: Vec<usize> = (0..lines.len()).collect();
-    indices.sort_by_key(|&i| (lines[i].rect.y, lines[i].rect.x));
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut rest = indices.into_iter().peekable();
-    while let Some(first) = rest.next() {
-        let bottom = i64::from(lines[first].rect.y) + i64::from(lines[first].rect.height);
-        let mut row = vec![first];
-        while let Some(next) = rest.next_if(|&i| {
-            2 * i64::from(lines[i].rect.y) + i64::from(lines[i].rect.height) < 2 * bottom
-        }) {
-            row.push(next);
-        }
-        rows.push(row);
-    }
+) -> Option<(Block<'a>, Block<'a>, Block<'a>)> {
+    let rows = into_rows(lines.to_vec());
     if rows.len() < 3 {
         return None;
     }
+    let gutter = gutter(ref_h);
+    let mut extents_below = vec![(i64::MAX, i64::MIN)];
+    for row in rows.iter().rev() {
+        let below = extents_below[extents_below.len() - 1];
+        extents_below.push(row.iter().map(|line| Column::of(line)).fold(
+            below,
+            |(first_right, last_left), line| {
+                (first_right.min(line.right), last_left.max(line.left))
+            },
+        ));
+    }
+    extents_below.reverse();
+
     for start in 0..rows.len() {
-        for end in ((start + 2)..=rows.len()).rev() {
-            if start == 0 && end == rows.len() {
-                continue;
+        let mut columns = Columns::default();
+        let mut found = None;
+        for (row, end) in rows[start..].iter().zip(start + 1..) {
+            for line in row {
+                columns.add(line, gutter);
             }
-            let middle: Vec<OcrLine> = rows[start..end]
-                .iter()
-                .flatten()
-                .map(|&i| lines[i].clone())
-                .collect();
-            if split_multiline_columns(&middle, ref_h).is_some() {
-                let before: Vec<OcrLine> = rows[..start]
-                    .iter()
-                    .flatten()
-                    .map(|&i| lines[i].clone())
-                    .collect();
-                let after: Vec<OcrLine> = rows[end..]
-                    .iter()
-                    .flatten()
-                    .map(|&i| lines[i].clone())
-                    .collect();
-                return Some((before, middle, after));
+            if end >= start + 2
+                && (start, end) != (0, rows.len())
+                && columns.are_side_by_side(ref_h)
+            {
+                found = Some(end);
             }
+            let (first_right, last_left) = extents_below[end];
+            if let [only] = columns.found.as_slice()
+                && first_right > only.left - gutter
+                && last_left < only.right + gutter
+            {
+                break;
+            }
+        }
+        if let Some(end) = found {
+            let block = |rows: &[Block<'a>]| rows.concat();
+            return Some((
+                block(&rows[..start]),
+                block(&rows[start..end]),
+                block(&rows[end..]),
+            ));
         }
     }
     None
 }
 
-fn row_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
+fn into_rows(mut lines: Block) -> Vec<Block> {
     lines.sort_by_key(|line| (line.rect.y, line.rect.x));
-    let mut ordered = Vec::with_capacity(lines.len());
+    let mut rows = Vec::new();
     let mut rest = lines.into_iter().peekable();
     while let Some(first) = rest.next() {
         let bottom = i64::from(first.rect.y) + i64::from(first.rect.height);
@@ -260,10 +282,9 @@ fn row_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
         {
             row.push(next);
         }
-        row.sort_by_key(|line| line.rect.x);
-        ordered.extend(row);
+        rows.push(row);
     }
-    ordered
+    rows
 }
 
 #[cfg(target_os = "macos")]
@@ -1089,6 +1110,48 @@ mod mac {
 mod tests {
     use super::*;
     use crate::ocr_tiles::tests::boxed;
+
+    fn texts(lines: Vec<OcrLine>) -> Vec<String> {
+        lines.into_iter().map(|line| line.text).collect()
+    }
+
+    #[test]
+    fn a_long_capture_is_put_in_order_quickly() {
+        let started = std::time::Instant::now();
+        let column = |name: &str, x: i32| -> Vec<OcrLine> {
+            (0..2000)
+                .map(|row| boxed(&format!("{name}{row}"), x, 40 + row * 15, 200, 12))
+                .collect()
+        };
+        let order = |lines: &[OcrLine]| {
+            let mut mixed = lines.to_vec();
+            mixed.sort_by_key(|line| (line.rect.y, -line.rect.x));
+            assert_eq!(texts(reading_order(mixed)), texts(lines.to_vec()));
+        };
+        let mut lines = column("a", 0);
+        order(&lines);
+        lines.insert(0, boxed("title", 0, 0, 900, 20));
+        lines.extend(column("b", 300));
+        lines.extend(column("c", 600));
+        order(&lines);
+        let took = started.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+    }
+
+    #[test]
+    fn columns_whose_rows_never_line_up_are_read_one_by_one() {
+        let lines = vec![
+            boxed("title", 0, 0, 500, 20),
+            boxed("left 1", 0, 30, 100, 20),
+            boxed("right 1", 300, 60, 100, 20),
+            boxed("left 2", 0, 90, 100, 20),
+            boxed("right 2", 300, 120, 100, 20),
+        ];
+        assert_eq!(
+            texts(reading_order(lines)),
+            ["title", "left 1", "left 2", "right 1", "right 2"]
+        );
+    }
 
     #[test]
     fn a_box_at_the_bottom_left_lands_at_the_bottom_left_in_pixels() {
