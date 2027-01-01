@@ -13,6 +13,7 @@ const DEEPEST_FRAME: usize = 16;
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
+        _GTK_FRAME_EXTENTS,
         _NET_CURRENT_DESKTOP,
         _NET_FRAME_EXTENTS,
         _NET_SUPPORTING_WM_CHECK,
@@ -99,19 +100,25 @@ impl Windows {
         })
     }
 
-    pub fn rect(&self, window: Window) -> Option<Rect> {
+    fn inside(&self, window: Window) -> Option<Rect> {
         let geometry = self.conn.get_geometry(window).ok()?;
         let corner = self
             .conn
             .translate_coordinates(window, self.root, 0, 0)
             .ok()?;
         let (geometry, corner) = (geometry.reply().ok()?, corner.reply().ok()?);
-        let inside = Rect {
+        let whole = Rect {
             x: i32::from(corner.dst_x),
             y: i32::from(corner.dst_y),
             width: u32::from(geometry.width),
             height: u32::from(geometry.height),
         };
+        let shadow = self.numbers(window, self.atoms._GTK_FRAME_EXTENTS, AtomEnum::CARDINAL, 4);
+        Some(without_shadow(whole, &shadow))
+    }
+
+    pub fn rect(&self, window: Window) -> Option<Rect> {
+        let inside = self.inside(window)?;
         let extents = self.numbers(window, self.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, 4);
         Some(with_frame(inside, &extents))
     }
@@ -168,6 +175,28 @@ fn on_desktop(desktop: Option<u32>, current: u32) -> bool {
     desktop.is_none_or(|desktop| desktop == current || desktop == EVERY_DESKTOP)
 }
 
+fn without_shadow(whole: Rect, shadow: &[u32]) -> Rect {
+    let &[left, right, top, bottom] = shadow else {
+        return whole;
+    };
+    let less = |size: u32, before: u32, after: u32| {
+        size.checked_sub(before.checked_add(after)?)
+            .filter(|rest| *rest > 0)
+    };
+    match (
+        less(whole.width, left, right),
+        less(whole.height, top, bottom),
+    ) {
+        (Some(width), Some(height)) => Rect {
+            x: whole.x + left as i32,
+            y: whole.y + top as i32,
+            width,
+            height,
+        },
+        _ => whole,
+    }
+}
+
 fn with_frame(inside: Rect, extents: &[u32]) -> Rect {
     let &[left, right, top, bottom] = extents else {
         return inside;
@@ -213,6 +242,23 @@ mod tests {
         );
         assert_eq!(with_frame(INSIDE, &[]), INSIDE);
         assert_eq!(with_frame(INSIDE, &[0, 0, u32::MAX, 0]), INSIDE);
+    }
+
+    #[test]
+    fn a_window_ends_where_the_shadow_around_it_begins() {
+        assert_eq!(
+            without_shadow(INSIDE, &[26, 26, 23, 29]),
+            Rect {
+                x: 131,
+                y: 153,
+                width: 348,
+                height: 248,
+            }
+        );
+        assert_eq!(without_shadow(INSIDE, &[]), INSIDE);
+        assert_eq!(without_shadow(INSIDE, &[0; 4]), INSIDE);
+        assert_eq!(without_shadow(INSIDE, &[200, 200, 0, 0]), INSIDE);
+        assert_eq!(without_shadow(INSIDE, &[u32::MAX, 1, 0, 0]), INSIDE);
     }
 
     #[test]
@@ -296,5 +342,36 @@ mod tests {
         conn.unmap_window(frame).unwrap();
         conn.sync().unwrap();
         assert!(!windows.shown(client));
+    }
+
+    #[test]
+    #[ignore = "requires a live X11 display (run under Xvfb)"]
+    fn live_x11_windows_with_their_own_title_bar_are_saved_without_their_shadow() {
+        let windows = Windows::open().expect("connect to X11");
+        let conn = &windows.conn;
+        let window = painted(conn, windows.root, (40, 50), (200, 120), 0x0000_ff00);
+        let body = painted(conn, window, (20, 10), (160, 80), 0x0000_00ff);
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            windows.atoms._GTK_FRAME_EXTENTS,
+            AtomEnum::CARDINAL,
+            &[20, 20, 10, 30],
+        )
+        .unwrap();
+        conn.map_window(body).unwrap();
+        conn.map_window(window).unwrap();
+        conn.sync().unwrap();
+
+        let seen = Rect {
+            x: 60,
+            y: 60,
+            width: 160,
+            height: 80,
+        };
+        assert_eq!(windows.rect(window), Some(seen));
+        let image = windows.image(window).unwrap();
+        assert_eq!(image.dimensions(), (160, 80));
+        assert!(image.pixels().all(|pixel| pixel.0 == [0, 0, 255, 255]));
     }
 }
