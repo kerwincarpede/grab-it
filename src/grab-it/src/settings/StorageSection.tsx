@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Dialog from "../app/Dialog";
 import { CleanUpDialog } from "../library/storage";
 import {
@@ -21,8 +21,7 @@ import {
 
 interface Props {
   saved: Retention;
-  disabled: boolean;
-  onSave: (retention: Retention) => Promise<boolean>;
+  onSave: (retention: Partial<Retention>) => Promise<boolean>;
 }
 
 interface Pending {
@@ -38,10 +37,10 @@ function plural(count: number, one: string, many: string): string {
 
 const keepValue = (days: number | null) => (days === null ? "" : String(days));
 
-function StorageSection({ saved, disabled, onSave }: Props) {
+function StorageSection({ saved, onSave }: Props) {
   const [storage, setStorage] = useState<LibraryStorage | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
-  const [asking, setAsking] = useState(false);
+  const asking = useRef(false);
   const [purging, setPurging] = useState(false);
   const savedKey = JSON.stringify(saved);
 
@@ -68,21 +67,21 @@ function StorageSection({ saved, disabled, onSave }: Props) {
   }, [savedKey]);
 
   async function changeKeep(kind: RetentionKind, days: number | null) {
-    const next: Retention = { ...saved, [kind]: days };
+    if (asking.current) return;
     if (days === null || !keepsLess(saved[kind], days)) {
-      await onSave(next);
+      await onSave({ [kind]: days });
       return;
     }
-    setAsking(true);
+    asking.current = true;
     let due: { count: number; bytes: number } | null = null;
     try {
-      due = (await libraryStorage(next)).due?.[kind] ?? null;
+      due = (await libraryStorage({ ...saved, [kind]: days })).due?.[kind] ?? null;
     } catch {
     } finally {
-      setAsking(false);
+      asking.current = false;
     }
     if (due !== null && due.count === 0) {
-      await onSave(next);
+      await onSave({ [kind]: days });
       return;
     }
     setPending({ kind, days, count: due?.count ?? 0, bytes: due?.bytes ?? 0 });
@@ -90,12 +89,10 @@ function StorageSection({ saved, disabled, onSave }: Props) {
 
   async function confirm() {
     if (!pending) return;
-    const next: Retention = { ...saved, [pending.kind]: pending.days };
     setPending(null);
-    await onSave(next);
+    await onSave({ [pending.kind]: pending.days });
   }
 
-  const off = disabled || asking || pending !== null || purging;
   const pendingKind = pending && STORAGE_KINDS.find((item) => item.kind === pending.kind);
   const removal = REMOVALS.find((choice) => choice.value === saved.removal) ?? REMOVALS[0];
 
@@ -137,7 +134,6 @@ function StorageSection({ saved, disabled, onSave }: Props) {
                   id={`keep-${kind}`}
                   className="row-field"
                   value={keepValue(days)}
-                  disabled={off}
                   onChange={(event) =>
                     void changeKeep(kind, event.target.value === "" ? null : Number(event.target.value))
                   }
@@ -169,8 +165,7 @@ function StorageSection({ saved, disabled, onSave }: Props) {
               id="storage-removal"
               className="row-field"
               value={saved.removal}
-              disabled={off}
-              onChange={(event) => void onSave({ ...saved, removal: event.target.value as Removal })}
+              onChange={(event) => void onSave({ removal: event.target.value as Removal })}
             >
               {REMOVALS.map((choice) => (
                 <option key={choice.value} value={choice.value}>
@@ -199,7 +194,7 @@ function StorageSection({ saved, disabled, onSave }: Props) {
                 Removes every unprotected screenshot, GIF or video you pick right away, whatever the Keep settings say.
               </span>
             </span>
-            <button type="button" className="btn" disabled={off} onClick={() => setPurging(true)}>
+            <button type="button" className="btn" onClick={() => setPurging(true)}>
               Purge…
             </button>
           </div>

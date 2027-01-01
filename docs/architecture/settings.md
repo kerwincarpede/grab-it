@@ -124,6 +124,7 @@ Welcome also opens on the first run, because a tray app otherwise shows nothing 
 - When a control in a dialog is turned off or goes while it has the focus, the browser drops the focus. `Tab` then goes on from where it was.
 - A shortcut field lets `⌥ Tab` through as it does `Tab`, because without **Keyboard navigation** macOS reaches buttons only that way.
 - `textScale` (85 to 130, default 110) zooms the whole main window and `hubScale` the hub. The slider saves when it is released, because zooming moves the slider under the pointer. `apply_zoom` animates, and a newer change replaces a running one.
+- The Settings dialog saves one change at a time, each merged onto the latest settings, so quick changes never undo one another. Controls stay enabled while a save runs, because disabling the focused one drops the keyboard focus.
 - `appearance-changed` tells an open Settings page about a size changed with the keyboard.
 - `settings-changed` tells an open Settings page to read everything again, and the setup toolbar on each display to read the recording options again. `set_recording` sends it, because both save the same settings, and so does a key read late.
 - `popupSeconds` is at most 60, and 0 keeps the Quick Access card until it is closed.
