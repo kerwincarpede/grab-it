@@ -1392,8 +1392,13 @@ fn decode_args(
     } else {
         "tpad=stop=-1:stop_mode=clone,"
     };
+    let matrix = if source.untagged_hd {
+        ":in_color_matrix=bt709"
+    } else {
+        ""
+    };
     push(&format!(
-        "settb=1/{ticks_per_second},setpts=PTS-{first_sample_tick},{hold}fps={fps}:start_time=0:round=up,scale={width}:{height}:flags=bicubic,format=rgba"
+        "settb=1/{ticks_per_second},setpts=PTS-{first_sample_tick},{hold}fps={fps}:start_time=0:round=up,scale={width}:{height}:flags=bicubic{matrix},format=rgba"
     ));
     for arg in ["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"] {
         push(arg);
@@ -2040,6 +2045,7 @@ struct ClipSource {
     remove_noise: bool,
     kept: Option<KeptSound>,
     cut_short: bool,
+    untagged_hd: bool,
 }
 
 struct ExportJob<'a> {
@@ -2440,6 +2446,7 @@ fn probe_source(
         remove_noise: sidecar_remove_noise(&path),
         kept: kept_sound(&path),
         cut_short: is_cut_short(&path),
+        untagged_hd: probe.untagged_hd,
         path,
     })
 }
@@ -3885,6 +3892,50 @@ mod tests {
                 let expected = (16 + 2 * (frame + at as u64)) as f64;
                 assert!((level - expected).abs() < 1.2, "from {frame}: {shown:?}");
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_reads_the_colours_of_an_hd_video_without_tags() {
+        let ffmpeg = installed_ffmpeg();
+        let dir = tempfile::tempdir().unwrap();
+        let cancelled = AtomicBool::new(false);
+        for (size, matrix) in [("1280x720", "bt709"), ("640x480", "bt601")] {
+            make(
+                &ffmpeg,
+                &[
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=0x28b43c:s={size}:r=30:d=1,format=rgb24"),
+                    "-vf",
+                    &format!(
+                        "scale=out_color_matrix={matrix},format=yuv420p,setparams=colorspace=unknown"
+                    ),
+                    "-c:v",
+                    "libx264",
+                ],
+                &dir.path().join("clip.mp4"),
+            );
+            let source = probe_source(&ffmpeg, dir.path(), "clip.mp4", &cancelled).unwrap();
+            let cut = ExportClip {
+                start_ms: 0,
+                end_ms: 100,
+                width: 32,
+                height: 32,
+                source_width: 1280,
+                source_height: 720,
+                ..clip()
+            };
+            decode_clip(&ffmpeg, &source, &cut, 30, 0, 1, |picture, _| {
+                for (shown, drawn) in picture.iter().zip([0x28, 0xb4, 0x3c]) {
+                    assert!(shown.abs_diff(drawn) < 5, "{size}: {:?}", &picture[..3]);
+                }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
