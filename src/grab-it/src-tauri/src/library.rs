@@ -2777,7 +2777,7 @@ fn loose_files(path: &Path) -> Vec<PathBuf> {
     let kind = ShotKind::of_recording(path).unwrap_or(ShotKind::Image);
     let thumb = thumb_path(path);
     let mut files = vec![path.to_path_buf()];
-    if kind == ShotKind::Gif && path.with_extension("mp4").is_file() {
+    if kind == ShotKind::Gif && has_video_beside(path) {
         return files;
     }
     files.push(capture::assets_dir(path));
@@ -2789,8 +2789,28 @@ fn loose_files(path: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn in_any_case(path: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut spellings = vec![String::new()];
+    for letter in extension.chars() {
+        let mut cases = vec![letter.to_ascii_lowercase(), letter.to_ascii_uppercase()];
+        cases.dedup();
+        spellings = spellings
+            .iter()
+            .flat_map(|start| cases.iter().map(move |letter| format!("{start}{letter}")))
+            .collect();
+    }
+    spellings
+        .iter()
+        .map(|extension| path.with_extension(extension))
+        .collect()
+}
+
+fn has_video_beside(gif: &Path) -> bool {
+    in_any_case(gif, "mp4").iter().any(|video| video.is_file())
+}
+
 fn own_files(shot: &Shot) -> Vec<PathBuf> {
-    if shot.kind == ShotKind::Gif && shot.path.with_extension("mp4").is_file() {
+    if shot.kind == ShotKind::Gif && has_video_beside(&shot.path) {
         vec![shot.thumb_path.clone()]
     } else {
         extra_files(shot)
@@ -2897,7 +2917,7 @@ fn sibling_recording(target: &Shot, current: Option<&Path>) -> Option<String> {
     }
     ["mp4", "gif"]
         .iter()
-        .map(|extension| target.path.with_extension(extension))
+        .flat_map(|extension| in_any_case(&target.path, extension))
         .filter(|sibling| *sibling != target.path && taken(sibling, current))
         .find_map(|sibling| Some(sibling.file_name()?.to_string_lossy().into_owned()))
 }
@@ -4973,6 +4993,30 @@ mod tests {
         fs::create_dir(capture::annotations_path(&target.path)).unwrap();
         assert!(copy_files(&shot, &target).is_err());
         assert!(!target.path.exists() && !target.thumb_path.exists());
+    }
+
+    #[test]
+    fn deleting_a_gif_leaves_the_sidecars_of_a_video_with_capitals_in_its_ending() {
+        let spelt = in_any_case(Path::new("demo.gif"), "mp4");
+        assert_eq!(
+            spelt,
+            ["demo.mp4", "demo.mP4", "demo.Mp4", "demo.MP4"].map(PathBuf::from)
+        );
+        for ending in ["MP4", "Mp4"] {
+            let dir = TempDir::new().unwrap();
+            if ignores_capitals(dir.path()) {
+                return;
+            }
+            let (_, gif, mp4) = recordings_named_demo(dir.path());
+            let video = mp4.path.with_extension(ending);
+            fs::rename(&mp4.path, &video).unwrap();
+            assert_eq!(own_files(&gif), [gif.thumb_path.clone()]);
+            assert_eq!(loose_files(&gif.path), [gif.path.clone()]);
+            let mut taken = gif.clone();
+            taken.path = gif.path.with_file_name("other.gif");
+            assert!(sibling_recording(&gif, None).is_some());
+            assert!(sibling_recording(&taken, None).is_none());
+        }
     }
 
     #[test]
