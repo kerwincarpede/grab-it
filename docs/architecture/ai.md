@@ -43,7 +43,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 ### Claude Code and Codex
 
 - Grab-it runs the user's own signed-in CLI and stores no credentials for it. The default Claude model is `haiku`; Codex uses its own default unless one is set. The author stored with a description is `claude-code/<model>`, or `codex` with `/<model>` when one is set.
-- Each run starts in a new, empty temporary folder, so that the CLI picks up no project files or instructions. Claude Code gets no tools or MCP servers and saves no session. Codex runs read-only and ephemeral.
+- Each run starts in a new, empty temporary folder, so that the CLI picks up no project files or instructions. Claude Code gets no tools or MCP servers and saves no session. Codex runs read-only and ephemeral. Only the user can open the folder, and the prompt goes through standard input, because other accounts on the computer can read a process's arguments.
 - `CLAUDECODE` is removed from the environment, or Claude Code takes the run for a nested session and refuses.
 - Codex writes its reply to a file, and its reason for failing is at the end of standard error after the progress lines, so the tail is what users see.
 - Output is limited to 4 MiB and read on separate threads, so that a full pipe cannot block the CLI. The process is killed at the timeout.

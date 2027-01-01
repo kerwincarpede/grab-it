@@ -2812,9 +2812,9 @@ pub(crate) mod tests {
         let log = cli.path().join("log");
         let sent = image::load_from_memory(&std::fs::read(log.join("image")).unwrap()).unwrap();
         assert_eq!(sent.width(), MAX_IMAGE_EDGE);
-        let args = std::fs::read_to_string(log.join("args")).unwrap();
-        assert!(args.contains("Invoice 42 total due"), "{args}");
-        assert!(args.contains(SYSTEM_PROMPT), "{args}");
+        let sent = std::fs::read_to_string(log.join("stdin")).unwrap();
+        assert!(sent.contains("Invoice 42 total due"), "{sent}");
+        assert!(sent.contains(SYSTEM_PROMPT), "{sent}");
         let schema: Value =
             serde_json::from_str(&std::fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(schema, description_schema());
@@ -2880,8 +2880,8 @@ pub(crate) mod tests {
         let message = test_connection(&clients, &codex_settings()).unwrap();
         assert_eq!(message, "Codex answered.");
         let log = cli.path().join("log");
-        let args = std::fs::read_to_string(log.join("args")).unwrap();
-        assert!(args.contains("connection test"), "{args}");
+        let sent = std::fs::read_to_string(log.join("stdin")).unwrap();
+        assert!(sent.contains("connection test"), "{sent}");
         let schema: Value =
             serde_json::from_str(&std::fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(schema, test_schema());

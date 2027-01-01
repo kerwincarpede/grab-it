@@ -162,13 +162,23 @@ struct WorkDir(PathBuf);
 impl WorkDir {
     fn new() -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = env::temp_dir().join(format!(
-            "grab-it-ai-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        let parent = env::temp_dir();
+        fs::create_dir_all(&parent)?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        loop {
+            let path = parent.join(format!(
+                "grab-it-ai-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match builder.create(&path) {
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                created => return created.map(|()| Self(path)),
+            }
+        }
     }
 }
 
@@ -441,13 +451,7 @@ const CODEX_IMAGE: &str = "capture.png";
 const CODEX_SCHEMA: &str = "schema.json";
 const CODEX_REPLY: &str = "reply.txt";
 
-pub fn codex_args(
-    image: &Path,
-    schema: &Path,
-    reply: &Path,
-    prompt: &str,
-    model: Option<&str>,
-) -> Vec<OsString> {
+pub fn codex_args(image: &Path, schema: &Path, reply: &Path, model: Option<&str>) -> Vec<OsString> {
     let flag = OsString::from;
     let mut args = vec![
         flag("exec"),
@@ -467,7 +471,7 @@ pub fn codex_args(
     if let Some(model) = model {
         args.extend([flag("-m"), flag(model)]);
     }
-    args.push(flag(prompt));
+    args.push(flag("-"));
     args
 }
 
@@ -534,14 +538,9 @@ pub fn codex_reply(
         .map_err(|err| {
             AiError::Endpoint(format!("could not give {CODEX_NAME} the capture: {err}"))
         })?;
-    let args = codex_args(
-        &image,
-        &schema_path,
-        &reply,
-        &codex_prompt(system, text),
-        model,
-    );
-    let output = run(program, &args, None, &dir.0, timeout)?;
+    let args = codex_args(&image, &schema_path, &reply, model);
+    let input = codex_prompt(system, text).into_bytes();
+    let output = run(program, &args, Some(input), &dir.0, timeout)?;
     codex_answer(&output, &reply)
 }
 
@@ -917,13 +916,21 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn no_other_account_can_open_the_folder_a_cli_runs_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = WorkDir::new().unwrap();
+        let mode = fs::metadata(&dir.0).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
     #[test]
     fn codex_is_asked_for_the_chosen_model() {
         let args: Vec<String> = codex_args(
             Path::new("/tmp/run/capture.png"),
             Path::new("/tmp/run/schema.json"),
             Path::new("/tmp/run/reply.txt"),
-            "Describe it.",
             Some("gpt-5-mini"),
         )
         .into_iter()
@@ -931,7 +938,7 @@ pub(crate) mod tests {
         .collect();
         let at = args.iter().position(|arg| arg == "-m").unwrap();
         assert_eq!(args[at + 1], "gpt-5-mini");
-        assert_eq!(args.last().unwrap(), "Describe it.");
+        assert_eq!(args.last().unwrap(), "-");
     }
 
     #[test]
@@ -950,7 +957,6 @@ pub(crate) mod tests {
             Path::new("/tmp/run/capture.png"),
             Path::new("/tmp/run/schema.json"),
             Path::new("/tmp/run/reply.txt"),
-            "Describe it.",
             None,
         )
         .into_iter()
@@ -972,7 +978,7 @@ pub(crate) mod tests {
                 "/tmp/run/reply.txt",
                 "-c",
                 "model_reasoning_effort=\"low\"",
-                "Describe it.",
+                "-",
             ]
         );
         let prompt = codex_prompt(SYSTEM_PROMPT, "Describe it.");
@@ -1050,12 +1056,15 @@ pub(crate) mod tests {
         let log = dir.path().join("log");
         let args = fs::read_to_string(log.join("args")).unwrap();
         assert!(args.starts_with("exec\n-i\n"), "{args}");
-        assert!(args.contains("Describe it."), "{args}");
+        assert!(!args.contains("Describe it."), "{args}");
         assert_eq!(fs::read(log.join("image")).unwrap(), b"png bytes");
         let sent: Value =
             serde_json::from_str(&fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(sent, schema);
-        assert_eq!(fs::read_to_string(log.join("stdin")).unwrap(), "");
+        assert_eq!(
+            fs::read_to_string(log.join("stdin")).unwrap(),
+            codex_prompt(SYSTEM_PROMPT, "Describe it.")
+        );
         let cwd = PathBuf::from(fs::read_to_string(log.join("cwd")).unwrap().trim());
         assert_ne!(cwd, env::current_dir().unwrap());
         assert_eq!(
