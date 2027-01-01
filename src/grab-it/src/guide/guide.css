@@ -110,7 +110,7 @@
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: #e5484d;
+  background: var(--solid-red);
   color: #fff;
   font-weight: 600;
 }

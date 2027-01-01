@@ -33,7 +33,7 @@ Float a capture above everything else as a reference while you work. Pin it from
 
 - **Drag** it anywhere.
 - **Scroll** to zoom it around the pointer, or press `+` and `-`.
-- **`Ctrl/⌘ + scroll`**, or the slider in its toolbar, fades it.
+- **`Ctrl/⌘ + scroll`**, or the slider in its toolbar, fades it. On Linux this needs a desktop with window effects (compositing) turned on.
 - **Arrow keys** move it (hold `Shift` for bigger steps).
 - **`Ctrl/⌘ + C`** or **Copy** copies it, and **Annotate** opens it in the editor (for a saved capture).
 - **Lock** lets clicks pass through it to the window underneath. **Unlock pinned captures** in the tray menu makes it clickable again.

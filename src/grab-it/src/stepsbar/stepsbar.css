@@ -56,6 +56,10 @@
   font-weight: 600;
 }
 
+.stepsbar-failed {
+  color: var(--sb-rec);
+}
+
 .stepsbar-count {
   min-width: 48px;
   margin-right: 4px;
@@ -77,14 +81,14 @@
   color: #fff;
   font: inherit;
   font-weight: 600;
-  background: var(--sb-rec);
+  background: var(--solid-red);
   border: 0;
   border-radius: 999px;
   cursor: pointer;
 }
 
 .stepsbar-stop:hover:not(:disabled) {
-  background: #ff6163;
+  background: var(--solid-red-hover);
 }
 
 .stepsbar-stop:focus-visible {

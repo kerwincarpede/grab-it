@@ -101,6 +101,7 @@ describe("trimming", () => {
     expect(trimOf({ version: 1, trim: { startMs: 1000, endMs: 60_000 } }, 12_000)).toEqual({ startMs: 1000, endMs: 12_000 });
     expect(isWhole({ startMs: 0, endMs: 12_000 }, 12_000)).toBe(true);
     expect(isWhole({ startMs: 0, endMs: 11_000 }, 12_000)).toBe(false);
+    expect(isWhole({ startMs: 0, endMs: 5000 }, 0)).toBe(false);
   });
 
   it("shows times to the tenth of a second", () => {

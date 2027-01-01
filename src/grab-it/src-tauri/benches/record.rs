@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_macros)]
+
 use std::{hint::black_box, path::PathBuf};
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
@@ -90,8 +92,8 @@ fn pipe(c: &mut Criterion) {
             b.iter(|| {
                 let mut video = Video::start(&ffmpeg, encoder, &spec, &output).expect("ffmpeg");
                 for _ in 0..PIPE_FRAMES {
-                    let rgba = source.clone().into_rgba();
-                    video.write_raw(rgba.as_raw()).expect("write a frame");
+                    let mut rgba = source.clone().into_rgba().into_raw();
+                    video.write_raw(&mut rgba).expect("write a frame");
                 }
                 video.finish().expect("finish the video");
             });
@@ -112,7 +114,7 @@ fn pipe(c: &mut Criterion) {
                 for _ in 0..PIPE_FRAMES {
                     let frame = source.clone();
                     converter.convert(&frame, &mut out);
-                    video.write_raw(&out).expect("write a frame");
+                    video.write_raw(&mut out).expect("write a frame");
                 }
                 video.finish().expect("finish the video");
             });

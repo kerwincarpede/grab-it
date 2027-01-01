@@ -104,7 +104,29 @@ is unavailable then.
 
 **Show keystrokes and passwords.** On macOS, keys you type into a password field are left out, and the first recording with clicks or keystrokes on asks for **Input Monitoring** permission. Windows and Linux can't tell when you're typing a password, so turn **Show keystrokes** off before you type one.
 
-**Video encoder.** MP4 needs ffmpeg, which isn't shipped with Grab-it. Grab-it uses one already on your computer, or downloads a build the first time you record an MP4, showing *Downloading ffmpeg…* here. On macOS, where there's no build to download, it asks you to install one with `brew install ffmpeg` and press **Retry**. Until ffmpeg works, recordings are saved as GIFs. Once it's ready, this row says which encoder it found, hardware encoders first.
+**Video encoder.** MP4 needs ffmpeg, which isn't shipped with Grab-it. Grab-it uses one already on your computer, or downloads a build the first time it starts, showing *Downloading ffmpeg…* here. If you record GIFs, that waits until you choose MP4 or use something else that needs ffmpeg. On macOS, where there's no build to download, it asks you to install one with `brew install ffmpeg` and press **Retry**. Until ffmpeg works, recordings are saved as GIFs. Once it's ready, this row says which encoder it found, hardware encoders first.
+
+## Storage
+
+Grab-it can remove old captures by itself. It removes nothing until you change a **Keep** setting.
+
+**Keep**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Screenshots**, **GIFs** and **Videos** | Forever | How long to keep each kind: **For 1 week**, **For 30 days**, **For 90 days**, **For 1 year** or **Forever**. Each row shows how many there are, and their size. If a shorter time would remove captures, Grab-it first says how many and asks. |
+
+**Cleanup**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Remove items by** | Moving to the Trash | **Moving to the Trash** lets you restore them, and frees their space when you empty it. **Deleting permanently** frees it at once, and can't be undone. |
+| **Automatic cleanup** | | Runs when Grab-it starts and once a day, and removes captures older than their **Keep** setting. |
+| **Purge now** | | **Purge…** removes every screenshot, GIF or video you pick right away, whatever the **Keep** settings say. It shows how many and asks first. |
+
+**What is never removed.** Cleanup and **Purge now** leave a capture alone if you starred it, gave it a tag or a note, or edited it, and a recording that is used in another video. Tags the AI added don't count. Files that Grab-it can't tell it made stay too; see [Cleanup leaves some old files](/grab-it/reference/troubleshooting/#cleanup-leaves-some-old-files).
+
+You can also see and free space from the [Library](/grab-it/library/#storage).
 
 ## AI integration
 
@@ -123,7 +145,7 @@ AI providers and AI agents share one page. Changes to the provider and its switc
 
 Settings from an earlier version are kept: a provider you had on stays on, with the same model, API key and switches.
 
-**AI agents**
+**Command line**
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -137,12 +159,14 @@ Settings from an earlier version are kept: a provider you had on stays on, with 
 
 Press **Save hotkeys** to use them, or **Revert** to go back. Grab-it refuses an empty hotkey, one it can't use, or the same keys for two actions. A hotkey works in every app, so it needs `Ctrl`, `Alt` or `Super` (`⌘`, `⌥` or `⌃` on a Mac), unless it's `PrintScreen`, `Pause`, `ScrollLock` or a function key. **Scrolling capture**, **Record** and the pause and stop hotkeys can have none: press `Backspace` in the field, or **Clear**. **Scrolling capture** and **Record** have none until you choose one. The pause and stop hotkeys are taken only while you record.
 
-If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works.
+On Windows and Linux, a hotkey with a letter is the key that types that letter in your keyboard layout. On Linux it moves with the letter when you switch layouts, and keys such as `ö` can't be used.
+
+If another app already holds a hotkey, this page says which one couldn't be registered. Close that app and press **Save hotkeys** to try again, or pick other keys; the tray menu always works. It also says when your keyboard, or macOS, has no such key, as for `F21` to `F24` on a Mac.
 
 The defaults for each system are in [Keyboard shortcuts](/grab-it/reference/keyboard-shortcuts/).
 
 :::note[Linux on Wayland]
-Your desktop binds Grab-it's hotkeys. After changing them, restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings. The recording hotkeys aren't offered, as Grab-it can't record on Wayland.
+Your desktop keeps Grab-it's hotkeys, and a change here doesn't reach it. [Change them in the desktop's settings](/grab-it/capture/wayland/#hotkeys) instead. This page says which keys differ or are missing. The recording hotkeys aren't offered, as Grab-it can't record on Wayland.
 :::
 
 ## Where settings are kept

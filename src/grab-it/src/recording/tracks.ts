@@ -375,6 +375,13 @@ export function splitAt(timeline: Timeline, ms: number, only?: string, minMs: nu
   return { main, tracks };
 }
 
+function hiddenAfterCut(track: Track, before: Clip[], after: Clip[], startMs: number, endMs: number): Pick<Track, "hidden"> {
+  if (!track.hidden || startMs > 0) return {};
+  const [was, now] = [before[0], after[0]];
+  const by = !isGap(was) && was.source === now.source && now.startMs > was.startMs ? now.startMs - was.startMs : endMs - startMs;
+  return { hidden: track.hidden.map((clip) => ({ ...clip, atMs: clip.atMs - by })) };
+}
+
 export function cutSpan(timeline: Timeline, startMs: number, endMs: number, makeId: () => string = newClipId): Timeline | Refusal {
   const start = Math.round(startMs);
   const end = Math.round(endMs);
@@ -403,6 +410,7 @@ export function cutSpan(timeline: Timeline, startMs: number, endMs: number, make
       ? track
       : {
           ...track,
+          ...hiddenAfterCut(track, timeline.main, main, start, end),
           clips: track.clips.filter((clip) => !(clip.atMs >= start && placedEnd(clip) <= end)).map((clip) => (clip.atMs >= end ? { ...clip, atMs: clip.atMs - length } : clip)),
         },
   );
@@ -420,7 +428,7 @@ function liftOut(timeline: Timeline, id: string, startMs: number, endMs: number)
     tracks: timeline.tracks.map((track) =>
       isMain(track)
         ? track
-        : { ...track, clips: track.clips.filter((clip) => !ids.has(clip.id)).map((clip) => (follows(clip) ? { ...clip, atMs: clip.atMs - (endMs - startMs) } : clip)) },
+        : { ...track, ...hiddenAfterCut(track, timeline.main, main, startMs, endMs), clips: track.clips.filter((clip) => !ids.has(clip.id)).map((clip) => (follows(clip) ? { ...clip, atMs: clip.atMs - (endMs - startMs) } : clip)) },
     ),
   });
   return result ?? { refused: "A clip that isn’t linked to this one is in the way. Use Leave gap, or move or link that clip first.", overlap: true };
@@ -539,6 +547,7 @@ export function reconcile(
   hasAudio: (source: string) => boolean,
   makeId: () => string = newClipId,
   durationOf: (source: string) => number = () => 0,
+  copyId?: string,
 ): Timeline | null {
   const before = new Map(timeline.main.map((clip) => [clip.id, clip]));
   const mainLinks = new Set(timeline.main.flatMap((clip) => (clip.link ? [clip.link] : [])));
@@ -550,7 +559,7 @@ export function reconcile(
   for (const clip of next) {
     if (isGap(clip) || !clip.link) {
       main.push(clip);
-      if (!isGap(clip) && !before.has(clip.id)) added.push(clip);
+      if (!isGap(clip) && !before.has(clip.id) && clip.id !== copyId) added.push(clip);
       continue;
     }
     const old = before.get(clip.id);
@@ -631,6 +640,14 @@ export function shiftUnlinked(timeline: Timeline, byMs: number): Timeline {
       return hidden.length > 0 ? { ...rest, hidden } : rest;
     }),
   };
+}
+
+export function trimLone(timeline: Timeline, trimmed: Clip, hasAudio: (source: string) => boolean, durationOf: (source: string) => number): Timeline | null {
+  const linkedOnly = { ...timeline, tracks: timeline.tracks.map((track) => ({ ...track, clips: track.clips.filter((clip) => clip.link) })) };
+  const result = reconcile(linkedOnly, [trimmed], hasAudio, undefined, durationOf);
+  if (!result) return null;
+  const tracks = result.tracks.map((track, index) => ({ ...track, clips: [...track.clips, ...timeline.tracks[index].clips.filter((clip) => !clip.link)] }));
+  return realign(shiftUnlinked({ ...result, tracks }, result.main[0].startMs - timeline.main[0].startMs));
 }
 
 export function renameTrack(timeline: Timeline, id: string, name: string): Timeline {

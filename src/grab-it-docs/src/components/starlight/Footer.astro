@@ -1,0 +1,16 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro';
+---
+
+<p class="newest-build">
+	These pages describe the newest build of Grab-it. <a href="/grab-it/get-started/updates/#stable-and-edge">Stable</a> may be a little behind.
+</p>
+<Default />
+
+<style>
+	.newest-build {
+		margin-top: 3rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+	}
+</style>

@@ -16,6 +16,12 @@ Click a tile to open its **details** on the right. The arrow keys move between t
 - **Text in image**: everything Grab-it read. See [Copy text later](/grab-it/library/copy-text/).
 - **Description**: the AI description. **Redo** describes it again; **Clear** removes the description, category and AI tags.
 
+## Keep forever
+
+Click the star on a tile, or at the top of the details, to keep a capture forever. Cleanup then never removes it, however old it gets; see [Storage](/grab-it/reference/settings/#storage). Click the star again to undo it. You can still delete a starred capture yourself.
+
+A capture with a tag you added, a note or edits is kept too.
+
 ## Tags
 
 Type in **Tags** and press `Enter` to add one. Type a comma to add several at once: `bug, login` adds two. Press `Backspace` in the empty box to remove the last tag, or click the **×** on any tag. Tags save as you add them.
@@ -26,13 +32,13 @@ Every tag gets its own colour, the same everywhere it appears. Your most used ta
 
 ## Notes
 
-Type anything in **Notes**: why you took it, the ticket it belongs to, what to do next. It saves when you click away. Search looks in notes too.
+Type anything in **Notes**: why you took it, the ticket it belongs to, what to do next. It saves when you click away, show another capture or close the window. Search looks in notes too.
 
 ## Delete
 
 **Delete…** at the bottom asks *Delete this capture and its annotations?* (or *Delete this recording and its edits?*). **Delete permanently** removes the file from your disk along with its edits, tags and notes. It can't be undone.
 
-To keep a way back, right-click a tile and choose **Move to Trash**. When you put the file back from the Trash, it returns to the Library with its star, tags and notes the next time you switch to the Grab-it window. Edits are separate files next to it in the Trash, so put those back too.
+To keep a way back, right-click a tile, or press **More actions** in its details, and choose **Move to Trash**. When you put the file back from the Trash, it returns to the Library with its star, tags and notes the next time you switch to the Grab-it window. Edits are separate files next to it in the Trash, so put those back too.
 
 ## Where captures live
 

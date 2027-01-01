@@ -32,12 +32,12 @@ Clicking **Transcribe** again when the video already has captions asks first, th
 
 ## The caption row
 
-Captions sit on their own row under the zooms. Each shows its text. A caption follows the words it belongs to: trim, cut, move or duplicate a clip and its captions go with it, showing wherever those words play.
+Captions sit on their own row under the zooms. Each shows its text. A caption follows the words it belongs to: trim, cut, move or duplicate a clip and its captions go with it, showing wherever those words play. Words you cut out of the recording leave the picture and the subtitles too, though the row still shows the whole caption. The times of words are close but not exact, so check the captions on both sides of a cut. A caption you typed yourself always shows whole.
 
-- **Select** a caption by clicking it. Its text shows under the preview: type there to correct it. Double-clicking a caption, or pressing `Enter` on it, goes straight to its text.
-- **Move** it by dragging it, and **resize** it by dragging its edges.
+- **Select** a caption by clicking it. Its text shows under the preview: type there to correct it. Double-clicking a caption, or pressing `Enter` once you've reached it with `Tab`, goes straight to its text.
+- **Move** it by dragging it, or with `←` and `→` by 0.1 seconds (1 second with `Shift`), and **resize** it by dragging its edges.
 - **Add** one by double-clicking an empty stretch of the row over a clip. The playhead moves there, and playback pauses, so you can type its text. Captions can't be added over a gap.
-- **Delete** the selected caption with the bin, or press `Delete`.
+- **Delete** the selected caption with the bin, or press `Delete` or `Backspace`.
 
 Click an empty part of the row, or press `Esc`, to deselect it. Every change is one step you can undo.
 

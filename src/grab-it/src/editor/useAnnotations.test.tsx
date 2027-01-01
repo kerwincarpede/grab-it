@@ -14,7 +14,7 @@ fakeTimersInEachTest();
 const step: Shape = { id: "s1", type: "step", color: "#e5484d", x: 10, y: 10, radius: 16 };
 const rect: Shape = { id: "r1", type: "rect", color: "#0090ff", strokeWidth: 4, x: 1, y: 2, width: 30, height: 40 };
 
-function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = [], disk = { full: false }, around: { hasNewer: boolean; hasOlder: boolean; annotations?: Value } = { hasNewer: false, hasOlder: false }): Annotations[] {
+function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [step] }, calls: string[] = [], disk = { full: false }, around: { hasNewer: boolean; hasOlder: boolean; annotations?: Value } = { hasNewer: false, hasOlder: false }, written?: () => Promise<void>): Annotations[] {
   const saved: Annotations[] = [];
   mockWindows("editor-1");
   mockCommands(
@@ -24,7 +24,7 @@ function mockEditor(annotations: Annotations | Value = { version: 1, shapes: [st
         if (disk.full) throw "the disk is full";
         saved.push(JSON.parse(JSON.stringify(payload.annotations)));
         calls.push("save");
-        return null;
+        return written ? written().then(() => null) : null;
       },
     },
     {
@@ -206,6 +206,42 @@ describe("useAnnotations", () => {
     expect(last(saved)?.shapes).toEqual([step, rect]);
     await act(() => emit("tauri://close-requested"));
     await waitFor(() => expect(calls).toEqual(["save", "destroy"]));
+  });
+
+  describe("with a slow save that fails once a newer one waits", () => {
+    const answers: ((err?: string) => void)[] = [];
+    const slow = async () => {
+      answers.length = 0;
+      const saved = mockEditor(undefined, [], undefined, undefined, () => new Promise<void>((done, fail) => answers.push((err) => (err ? fail(new Error(err)) : done()))));
+      const hook = await loaded();
+      act(() => hook.result.current.commit(addShape(hook.result.current.doc, rect)));
+      await pass(AUTOSAVE_DELAY_MS);
+      act(() => hook.result.current.commit({ ...hook.result.current.doc, shapes: [rect] }));
+      await pass(AUTOSAVE_DELAY_MS);
+      expect(answers).toHaveLength(1);
+      await act(async () => answers[0]("the drive is gone"));
+      await waitFor(() => expect(answers).toHaveLength(2));
+      return { ...hook, saved };
+    };
+
+    it("never writes the older edits over the newer ones", async () => {
+      const { result, saved } = await slow();
+      await act(async () => answers[1]());
+      await waitFor(() => expect(result.current.status).toBe("saved"));
+      await pass(SAVE_RETRY_MS * 2);
+      expect(saved.map((doc) => doc.shapes)).toEqual([[step, rect], [rect]]);
+    });
+
+    it("still saves the older edits when the newer one fails too and is undone", async () => {
+      const { result, saved } = await slow();
+      await act(async () => answers[1]("the drive is gone"));
+      await waitFor(() => expect(result.current.status).toBe("error"));
+      act(() => result.current.undo());
+      await pass(AUTOSAVE_DELAY_MS);
+      await act(async () => answers[2]());
+      await waitFor(() => expect(result.current.status).toBe("saved"));
+      expect(last(saved)?.shapes).toEqual([step, rect]);
+    });
   });
 
   it("closes at once when the edit that could not be saved was undone", async () => {

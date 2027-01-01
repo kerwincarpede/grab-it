@@ -1,9 +1,11 @@
-import { memo, useRef, useState, type PointerEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { laneAt } from "./clipDrag";
 import ClipFilm from "./ClipFilm";
 import { clipLength } from "./clips";
 import { formatTime } from "./edits";
 import { hiddenEnds, sourceName, type Filmstrip, type FilmView } from "./film";
+import { editsClip } from "./keys";
 import { rangeLabel } from "./ruler";
 import type { SourceMeta } from "./sources";
 import TimelineRow from "./TimelineRow";
@@ -29,6 +31,7 @@ export interface TrackRowProps extends Omit<TrackHeadProps, "selected" | "onSele
   named: boolean;
   films: Record<string, Filmstrip>;
   meta: Record<string, SourceMeta>;
+  missing: ReadonlySet<string>;
   view: FilmView | null;
   onDrop: (drop: Drop | null) => void;
   onSelect: (id: string, adding: boolean) => void;
@@ -63,6 +66,7 @@ function TrackRow({
   named,
   films,
   meta,
+  missing,
   view,
   onDrop,
   onSelect,
@@ -109,6 +113,15 @@ function TrackRow({
     onDrop(null);
   };
 
+  const keys = (clip: PlacedClip) => (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onSelect(clip.id, false);
+    } else if (editsClip(event)) {
+      flushSync(() => onSelect(clip.id, false));
+    }
+  };
+
   const label = track.kind === "audio" ? "Audio track" : "Video track";
   const here = drop?.trackId === track.id ? (drop.refused ? "refused" : "true") : undefined;
   return (
@@ -126,10 +139,11 @@ function TrackRow({
         {track.clips.map((clip) => {
           const moving = drag?.id === clip.id ? draft : null;
           const at = moving?.atMs ?? clip.atMs;
-          const text = `${clip.source}, ${formatTime(clipLength(clip))} at ${formatTime(at)}${clip.link ? ", linked" : ""}`;
+          const gone = missing.has(clip.source);
+          const text = `${clip.source}${gone ? " (missing)" : ""}, ${formatTime(clipLength(clip))} at ${formatTime(at)}${clip.link ? ", linked" : ""}`;
           const past = offsetMs + at >= limit;
           const shownMs = Math.min(placedEnd(clip) - clip.atMs, limit - offsetMs - at);
-          const film = track.kind === "video" ? films[clip.source] : undefined;
+          const film = track.kind === "video" && !gone ? films[clip.source] : undefined;
           const size = meta[clip.source] as SourceMeta | undefined;
           const heard = heardLevel(track, clip);
           const hidden = past ? { start: 0, end: 0 } : hiddenEnds(offsetMs + at, shownMs, view);
@@ -142,7 +156,8 @@ function TrackRow({
               aria-disabled={track.locked ? true : undefined}
               aria-selected={selected.has(clip.id)}
               aria-label={text}
-              title={`${sourceName(clip.source)}, ${formatTime(clipLength(clip))}`}
+              title={`${gone ? "Missing: " : ""}${sourceName(clip.source)}, ${formatTime(clipLength(clip))}`}
+              data-missing={gone ? "true" : undefined}
               data-linked={clip.link ? "true" : undefined}
               data-past-end={past ? "true" : undefined}
               data-quiet={heard.gain === 0 ? "true" : undefined}
@@ -155,6 +170,7 @@ function TrackRow({
               onPointerMove={move}
               onPointerUp={end}
               onPointerCancel={end}
+              onKeyDown={track.locked ? undefined : keys(clip)}
             >
               {film && size && view && !past && (
                 <ClipFilm
@@ -169,8 +185,8 @@ function TrackRow({
                 />
               )}
               <span className="clip-name" style={{ left: hidden.start }}>
-                {rangeLabel(clip.startMs, clip.endMs)}
-                {named && <span className="clip-source"> {sourceName(clip.source)}</span>}
+                {gone ? `Missing: ${sourceName(clip.source)}` : rangeLabel(clip.startMs, clip.endMs)}
+                {named && !gone && <span className="clip-source"> {sourceName(clip.source)}</span>}
               </span>
               {heard.label && <span className="clip-volume" style={{ right: hidden.end }}>{heard.label}</span>}
             </div>

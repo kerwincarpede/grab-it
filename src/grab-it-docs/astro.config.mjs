@@ -33,6 +33,7 @@ export default defineConfig({
 				'./src/styles/theme.css',
 			],
 			components: {
+				Footer: './src/components/starlight/Footer.astro',
 				SiteTitle: './src/components/starlight/SiteTitle.astro',
 			},
 			expressiveCode: {

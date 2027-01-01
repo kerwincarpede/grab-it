@@ -11,7 +11,10 @@ use tauri::{Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowE
 
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::{
-    actions, cli::OpenTarget, editor::EditorState, editor_size, hotkeys, pin, quick,
+    actions,
+    cli::OpenTarget,
+    editor::{Claim, EditorState},
+    editor_size, hotkeys, pin, quick,
     recording_editor::RecordingEditorState,
 };
 
@@ -112,7 +115,7 @@ pub fn open(app: &AppHandle, target: OpenTarget) -> tauri::Result<()> {
         },
         OpenTarget::Quick(path) => {
             if let Some(path) = existing_file(&path) {
-                let size = image::image_dimensions(&path).unwrap_or_default();
+                let size = crate::picture::dimensions(&path).unwrap_or_default();
                 quick::show(app, quick::QuickItem::capture(&path, size, false));
             }
             Ok(())
@@ -129,13 +132,11 @@ pub fn open(app: &AppHandle, target: OpenTarget) -> tauri::Result<()> {
 }
 
 fn existing_file(path: &Path) -> Option<std::path::PathBuf> {
-    match std::fs::canonicalize(path) {
-        Ok(path) if path.is_file() => Some(path),
-        _ => {
-            eprintln!("Grab-it: no capture at {}", path.display());
-            None
-        }
+    let found = Some(crate::library::canonical(path)).filter(|path| path.is_file());
+    if found.is_none() {
+        eprintln!("Grab-it: no capture at {}", path.display());
     }
+    found
 }
 
 pub fn desktop_places_windows() -> bool {
@@ -270,6 +271,32 @@ fn fills(size: (f64, f64), area: Area) -> bool {
     size.0 >= area.width - 1.0 && size.1 >= area.room().1 - 1.0
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
+pub fn content_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+    let size = window
+        .inner_size()
+        .ok()?
+        .to_logical::<f64>(window.scale_factor().ok()?);
+    Some((size.width, size.height))
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+pub fn content_size(window: &WebviewWindow) -> Option<(f64, f64)> {
+    use gtk::prelude::GtkWindowExt;
+
+    let (send, size) = std::sync::mpsc::channel();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if let Ok(window) = target.gtk_window() {
+                let _ = send.send(window.size());
+            }
+        })
+        .ok()?;
+    let (width, height) = size.recv_timeout(Duration::from_secs(1)).ok()?;
+    Some((f64::from(width), f64::from(height)))
+}
+
 fn settled_size(window: &WebviewWindow) -> Option<(f64, f64)> {
     let odd = window.is_maximized().unwrap_or(true)
         || window.is_minimized().unwrap_or(true)
@@ -277,11 +304,7 @@ fn settled_size(window: &WebviewWindow) -> Option<(f64, f64)> {
     if odd {
         return None;
     }
-    let size = window
-        .inner_size()
-        .ok()?
-        .to_logical::<f64>(window.scale_factor().ok()?);
-    let size = (size.width, size.height);
+    let size = content_size(window)?;
     let area = window
         .current_monitor()
         .ok()
@@ -325,17 +348,21 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
     static NEXT_EDITOR: AtomicU32 = AtomicU32::new(1);
 
     let state = app.state::<EditorState>();
-    if let Some(window) = state
-        .label_for(capture)
-        .and_then(|label| app.get_webview_window(&label))
-    {
-        return bring_to_front(&window);
-    }
-
     let label = format!(
         "{EDITOR_LABEL_PREFIX}{}",
         NEXT_EDITOR.fetch_add(1, Ordering::Relaxed)
     );
+    match state.claim(&label, capture) {
+        Claim::Taken => {}
+        Claim::Opening => return Ok(()),
+        Claim::OpenIn(other) => {
+            if let Some(window) = app.get_webview_window(&other) {
+                return bring_to_front(&window);
+            }
+            state.remove(&other);
+            state.insert(&label, capture.to_path_buf());
+        }
+    }
     let before = last_editor(app);
     let area = match &before {
         Some(window) => window.current_monitor().ok().flatten(),
@@ -364,7 +391,6 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
                 area?,
             ))
         });
-    state.insert(&label, capture.to_path_buf());
     let builder =
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html#/editor".into()))
             .e2e_browser_args()
@@ -383,6 +409,7 @@ pub fn show_editor(app: &AppHandle, capture: &Path) -> tauri::Result<()> {
             return Err(err);
         }
     };
+    state.opened(&label);
     let app = app.clone();
     let sized = window.clone();
     let shown = Mutex::new(EditorSize {
@@ -562,6 +589,17 @@ pub fn show_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
         window,
         ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
     );
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        use gtk::prelude::GtkWindowExt;
+
+        let target = window.clone();
+        window.run_on_main_thread(move || {
+            if let Ok(window) = target.gtk_window() {
+                window.set_focus_on_map(false);
+            }
+        })?;
+    }
     #[cfg(not(all(target_os = "windows", not(test))))]
     window.show()
 }

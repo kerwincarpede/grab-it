@@ -7,7 +7,7 @@ sidebar:
 
 ## I can't see Grab-it anywhere
 
-It runs in the menu bar or system tray. Look for its icon near the clock (on Windows, check the **^** overflow arrow). On a Mac it has no Dock icon unless you turn on **Settings → Show Grab-it in the Dock**. Opening Grab-it again from your app menu opens the Grab-it window.
+It runs in the menu bar or system tray. Look for its icon near the clock (on Windows, check the **^** overflow arrow). On a Mac it has no Dock icon unless you turn on **Settings → General → Show Grab-it in the Dock**. Opening Grab-it again from your app menu opens the Grab-it window.
 
 ## My PrintScreen key opens a different screenshot tool
 
@@ -37,7 +37,7 @@ On macOS 15 and later, macOS asks about once a month: *"Grab-it" is requesting t
 
 ## On Linux (Wayland), the desktop asks me to pick an area itself
 
-That's normal on Wayland: only the desktop is allowed to read the screen, so captures go through its own screenshot picker. *Repeat last region* and recording aren't available there yet. If your desktop doesn't support global shortcuts for apps, use the tray menu.
+That's normal on Wayland: only the desktop is allowed to read the screen, so captures go through its own screenshot picker. On KDE Plasma, whose picker can't pick an area, Grab-it's overlay shows. *Repeat last region* and recording aren't available there yet. If your desktop doesn't support global shortcuts for apps, use the tray menu.
 
 ## macOS captures show only my wallpaper again after an update
 
@@ -49,7 +49,7 @@ Grab-it reads captures one at a time in the background, newest first, so give it
 
 ## A hotkey does nothing
 
-Another app may hold it. Open [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys): it says which hotkey couldn't be registered. Close the other app and press **Save hotkeys** to try again, pick other keys, or use the tray menu. On Wayland, your desktop binds the hotkeys: restart Grab-it after changing them, then confirm them in your desktop's shortcut settings.
+Another app may hold it. Open [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys): it says which hotkey couldn't be registered. Close the other app and press **Save hotkeys** to try again, pick other keys, or use the tray menu. On Wayland, your desktop keeps the hotkeys: [change them in its settings](/grab-it/capture/wayland/#hotkeys).
 
 ## Recordings come out as GIFs, not MP4s
 

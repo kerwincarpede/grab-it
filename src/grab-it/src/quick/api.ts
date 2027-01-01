@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { commands, type Code, type QuickAction, type QuickItem_Serialize, type Shown_Serialize, type TextTidy_Serialize } from "../app/bindings";
+import { commands, type Code, type QuickAction, type QuickItem_Serialize, type ShotAnnotations_Serialize, type Shown_Serialize, type TextTidy_Serialize } from "../app/bindings";
 
 export const TEXT_FORMATS = ["plain", "json", "yaml", "xml", "sql", "code", "table"] as const;
 export type TextFormat = (typeof TEXT_FORMATS)[number];
@@ -27,6 +27,18 @@ export function quickHovered(): Promise<boolean> {
 
 export function quickThumbnail(): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>("quick_thumbnail");
+}
+
+export function quickEdits(generation: number): Promise<ShotAnnotations_Serialize | null> {
+  return commands.quickEdits(generation);
+}
+
+export function quickImage(generation: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("quick_image", { generation });
+}
+
+export function quickAsset(generation: number, name: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("quick_asset_image", { generation, name });
 }
 
 export async function quickAction(action: QuickAction, generation: number): Promise<void> {

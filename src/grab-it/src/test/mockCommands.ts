@@ -12,6 +12,8 @@ type TypedCommands = {
 
 type ByteCommands = {
   quick_thumbnail: () => ArrayBuffer;
+  quick_image: (args: { generation: number }) => ArrayBuffer;
+  quick_asset_image: (args: { generation: number; name: string }) => ArrayBuffer;
   pin_image: () => ArrayBuffer;
   overlay_image: () => ArrayBuffer;
   editor_image: () => ArrayBuffer;
@@ -32,6 +34,7 @@ type ByteCommands = {
   recording_frame: (args: { fileName: string; atMs: number }) => ArrayBuffer;
   recording_waveform: (args: { fileName: string; audio: number }) => ArrayBuffer;
   webcam_segment: (args: InvokeArgs) => ArrayBuffer;
+  drawing_done: (args: InvokeArgs) => null;
 };
 
 type Commands = TypedCommands & ByteCommands;

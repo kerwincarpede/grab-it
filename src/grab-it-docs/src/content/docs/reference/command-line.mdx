@@ -31,6 +31,7 @@ Launching Grab-it again with no `--open` opens the Library.
 | `colour` (or `color`) | Starts the colour picker |
 | `record` | Starts a recording, or stops the one under way |
 | `steps` | Starts a [step capture](/grab-it/capture/step-capture/), or stops the one under way and opens its guide |
+| `scroll` | Starts a [scrolling capture](/grab-it/capture/scrolling/) |
 | `editor <file>` | Opens a capture in the image editor |
 | `quick <file>` | Shows a capture on the Quick Access card |
 | `pin <file>` | Pins an image above other windows |
@@ -99,7 +100,7 @@ grab-it stop
 # {"path":"/home/me/Pictures/Grab-it/recordings/2026-11-17 09-01-00.mp4","durationMs":8400,"format":"mp4","id":44}
 ```
 
-Without `--for`, `record` answers as soon as it starts, and the recording runs until `grab-it stop` or the **Stop** button on the [recording toolbar](/grab-it/recording/toolbar/). With `--for`, `record` waits for it to be saved and prints it, sooner if you stop it first. Only one recording runs at a time.
+Without `--for`, `record` answers as soon as it starts, and the recording runs until `grab-it stop` or the **Stop** button on the [recording toolbar](/grab-it/recording/toolbar/). With `--for`, `record` waits for it to be saved and prints it, sooner if you stop it first. Only one recording runs at a time, and `stop` ends only one that `record` started, never your own.
 
 | Option | What it does |
 | --- | --- |

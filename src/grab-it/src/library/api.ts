@@ -189,6 +189,10 @@ export function setShotNotes(id: number, notes: string): Promise<Shot> {
   return commands.librarySetNotes(id, notes);
 }
 
+export function noteTyping(id: number, typing: boolean): Promise<void> {
+  return commands.libraryNoteTyping(id, typing);
+}
+
 export async function deleteShot(id: number): Promise<void> {
   await commands.libraryDelete(id);
 }
@@ -537,9 +541,11 @@ export function dateFilterLabel(fromDate: string, toDate: string, now = Date.now
     return range.fromDate === fromDate && range.toDate === toDate;
   });
   if (preset) return preset.label;
+  const thisYear = isoDay(now).slice(0, 4);
+  const year = [fromDate, toDate].every((date) => !date || date.startsWith(thisYear)) ? undefined : "numeric";
   const short = (date: string) => {
     const ms = dayStart(date);
-    return ms === null ? date : new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return ms === null ? date : new Date(ms).toLocaleDateString(undefined, { year, month: "short", day: "numeric" });
   };
   if (fromDate && toDate) return fromDate === toDate ? short(fromDate) : `${short(fromDate)} – ${short(toDate)}`;
   return fromDate ? `Since ${short(fromDate)}` : `Until ${short(toDate)}`;

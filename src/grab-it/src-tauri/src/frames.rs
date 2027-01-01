@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 use image::RgbaImage;
 
@@ -45,6 +48,9 @@ pub trait FrameSource {
     fn interrupted(&mut self) -> bool {
         false
     }
+    fn stopped_by_user(&self) -> bool {
+        false
+    }
 }
 
 const RETRY_FOR: Duration = Duration::from_secs(60);
@@ -71,6 +77,9 @@ struct Lasting<R> {
 
 impl<R: FnMut() -> Reopened> Lasting<R> {
     fn interrupted_at(&mut self, now: Instant) -> bool {
+        if self.source.stopped_by_user() {
+            return false;
+        }
         let interruption = self.interruption.get_or_insert(Interruption {
             since: now,
             tried_at: now,
@@ -118,6 +127,10 @@ impl<R: FnMut() -> Reopened> FrameSource for Lasting<R> {
     fn interrupted(&mut self) -> bool {
         self.interrupted_at(Instant::now())
     }
+
+    fn stopped_by_user(&self) -> bool {
+        self.source.stopped_by_user()
+    }
 }
 
 fn same_monitor(monitors: &[MonitorInfo], wanted: &MonitorInfo) -> Option<MonitorInfo> {
@@ -146,7 +159,7 @@ pub fn open_lasting(
         source,
         reopen: move || match crate::screen::monitors() {
             Ok(monitors) => match same_monitor(&monitors, &wanted) {
-                Some(monitor) => open(&monitor, rect, fps, show_cursor).map_or_else(
+                Some(monitor) => reopen(&monitor, rect, fps, show_cursor).map_or_else(
                     |err| {
                         eprintln!("Grab-it: could not reopen the screen: {err}");
                         Reopened::NotYet
@@ -159,6 +172,42 @@ pub fn open_lasting(
         },
         interruption: None,
     }))
+}
+
+#[cfg(target_os = "windows")]
+fn reopen(
+    monitor: &MonitorInfo,
+    rect: Rect,
+    _fps: u32,
+    show_cursor: bool,
+) -> Result<Box<dyn FrameSource>, String> {
+    Ok(Box::new(win::Duplication::open_when_ready(
+        monitor,
+        rect,
+        show_cursor,
+    )?))
+}
+
+#[cfg(not(target_os = "windows"))]
+use open as reopen;
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn keep_open<S>(
+    stopping: &AtomicBool,
+    every: Duration,
+    mut open: impl FnMut() -> Option<S>,
+    mut run: impl FnMut(S),
+) {
+    const STOP_POLL: Duration = Duration::from_millis(20);
+    while !stopping.load(Ordering::SeqCst) {
+        if let Some(opened) = open() {
+            run(opened);
+        }
+        let again = Instant::now() + every;
+        while !stopping.load(Ordering::SeqCst) && Instant::now() < again {
+            std::thread::sleep(STOP_POLL.min(every));
+        }
+    }
 }
 
 pub fn open(
@@ -369,8 +418,54 @@ impl X11BgraReader {
     }
 }
 
+struct WholeDisplay {
+    size: Option<(u32, u32)>,
+    asked_at: Option<Instant>,
+    changed: bool,
+}
+
+impl WholeDisplay {
+    fn new(rect: Rect, size: (u32, u32), scale: f64) -> Self {
+        let pixels = |length: u32| (f64::from(length) * scale).round() as u32;
+        let whole = rect.x <= 0
+            && rect.y <= 0
+            && rect.width >= pixels(size.0)
+            && rect.height >= pixels(size.1);
+        Self {
+            size: whole.then_some(size),
+            asked_at: None,
+            changed: false,
+        }
+    }
+
+    fn of(info: &MonitorInfo, rect: Rect) -> Self {
+        Self::new(rect, (info.width, info.height), desktop_scale(info))
+    }
+
+    fn check(
+        &mut self,
+        now: Instant,
+        size: impl FnOnce() -> Option<(u32, u32)>,
+    ) -> Result<(), String> {
+        const EVERY: Duration = Duration::from_secs(1);
+        let due = self
+            .asked_at
+            .is_none_or(|asked| now.saturating_duration_since(asked) >= EVERY);
+        if let Some(recorded) = self.size.filter(|_| due) {
+            self.asked_at = Some(now);
+            self.changed = size().map_or(self.changed, |now| now != recorded);
+        }
+        if self.changed {
+            Err("the recorded display changed size".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 struct RegionSource {
-    monitor: xcap::Monitor,
+    whole: WholeDisplay,
+    monitor: crate::screen::Monitor,
     rect: Rect,
     origin: (i32, i32),
     scale: f64,
@@ -384,13 +479,14 @@ struct RegionSource {
 
 impl RegionSource {
     fn open(info: &MonitorInfo, rect: Rect, show_cursor: bool) -> Result<Self, String> {
-        let monitors =
-            xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
+        let monitors = crate::screen::Monitor::all()
+            .map_err(|err| format!("could not list monitors: {err}"))?;
         let monitor = monitors
             .into_iter()
             .nth(info.index)
             .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
         Ok(Self {
+            whole: WholeDisplay::of(info, rect),
             monitor,
             rect,
             origin: (info.x, info.y),
@@ -461,6 +557,9 @@ impl FrameSource for RegionSource {
     }
 
     fn grab_native(&mut self, _reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+        self.whole.check(Instant::now(), || {
+            crate::screen::monitor_size(&self.monitor)
+        })?;
         let mut frame = self.grab_raw()?;
         let (origin, scale, rect, show) = (self.origin, self.scale, self.rect, self.show_cursor);
         let pointer = self.pointer.as_mut().and_then(|pointer| {
@@ -488,7 +587,9 @@ fn desktop_scale(info: &MonitorInfo) -> f64 {
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use super::{FrameSource, Grabbed, NativeGrab, desktop_scale};
+    use std::time::Instant;
+
+    use super::{FrameSource, Grabbed, NativeGrab, WholeDisplay, desktop_scale};
     use crate::{
         capture::Rect,
         pixel_format::NativeFrame,
@@ -499,14 +600,15 @@ mod x11 {
 
     pub struct ShmSource {
         capturer: X11ShmCapturer,
-        output_id: u32,
+        whole: WholeDisplay,
+        monitor_id: u32,
         rect: Rect,
         monitor_origin: (i32, i32),
         root_rect: Rect,
         scale: f64,
         show_cursor: bool,
         pointer: Option<Pointer>,
-        fallback_monitor: xcap::Monitor,
+        fallback_monitor: crate::screen::Monitor,
         use_fallback: bool,
         moved: bool,
         drawn: Option<((f64, f64), Option<u32>)>,
@@ -519,18 +621,18 @@ mod x11 {
             if rect.x < 0 || rect.y < 0 || rect.width == 0 || rect.height == 0 {
                 return Err("the recorded area is off screen".to_owned());
             }
-            let monitors =
-                xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
+            let monitors = crate::screen::Monitor::all()
+                .map_err(|err| format!("could not list monitors: {err}"))?;
             let fallback_monitor = monitors
                 .into_iter()
                 .nth(info.index)
                 .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
-            let output_id = fallback_monitor
+            let monitor_id = fallback_monitor
                 .id()
                 .map_err(|err| format!("could not read monitor id: {err}"))?;
 
             let mut capturer = X11ShmCapturer::connect()?;
-            let monitor_rect = capturer.monitor_rect(output_id)?;
+            let monitor_rect = capturer.monitor_rect(monitor_id)?;
             let root_size = capturer.root_size()?;
             let root_rect = capture_rect_in_root(monitor_rect, rect, root_size)?;
             capturer.prepare_for(root_rect.width, root_rect.height)?;
@@ -539,7 +641,8 @@ mod x11 {
 
             Ok(Self {
                 capturer,
-                output_id,
+                whole: WholeDisplay::new(rect, (monitor_rect.width, monitor_rect.height), 1.0),
+                monitor_id,
                 rect,
                 monitor_origin: (monitor_rect.x, monitor_rect.y),
                 root_rect,
@@ -555,7 +658,10 @@ mod x11 {
             })
         }
 
-        fn grab_fallback(&self) -> Result<NativeFrame, String> {
+        fn grab_fallback(&mut self) -> Result<NativeFrame, String> {
+            self.whole.check(Instant::now(), || {
+                crate::screen::monitor_size(&self.fallback_monitor)
+            })?;
             self.fallback_monitor
                 .capture_region(
                     self.rect.x as u32,
@@ -594,7 +700,11 @@ mod x11 {
         }
 
         fn refresh_bounds(&mut self) -> Result<(), String> {
-            let monitor_rect = self.capturer.monitor_rect(self.output_id)?;
+            let monitor_rect = self.capturer.monitor_rect(self.monitor_id)?;
+            self.whole.asked_at = None;
+            self.whole.check(Instant::now(), || {
+                Some((monitor_rect.width, monitor_rect.height))
+            })?;
             let root_size = self.capturer.root_size()?;
             let updated = capture_rect_in_root(monitor_rect, self.rect, root_size)?;
             self.monitor_origin = (monitor_rect.x, monitor_rect.y);
@@ -604,7 +714,7 @@ mod x11 {
 
         fn recover_or_fallback(&mut self, initial_err: String) -> Result<NativeFrame, String> {
             if let (Ok(monitor_rect), Ok(root_size)) = (
-                self.capturer.monitor_rect(self.output_id),
+                self.capturer.monitor_rect(self.monitor_id),
                 self.capturer.root_size(),
             ) {
                 let updated = capture_rect_in_root(monitor_rect, self.rect, root_size)?;
@@ -616,12 +726,12 @@ mod x11 {
                     }
                 }
             } else if let Ok(monitors) = self.capturer.randr_monitors()
-                && crate::x11_shm::resolve_monitor_rect(&monitors, self.output_id).is_none()
+                && crate::x11_shm::resolve_monitor_rect(&monitors, self.monitor_id).is_none()
             {
                 return Err("the monitor is no longer connected".to_owned());
             }
 
-            eprintln!("Grab-it: switching recording to xcap after MIT-SHM error: {initial_err}");
+            eprintln!("Grab-it: recording without MIT-SHM after an error: {initial_err}");
             self.use_fallback = true;
             self.grab_fallback()
         }
@@ -687,7 +797,7 @@ mod win {
 
     use windows::{
         Win32::{
-            Foundation::{HMODULE, POINT},
+            Foundation::{HMODULE, POINT, RECT},
             Graphics::{
                 Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
                 Direct3D11::{
@@ -713,7 +823,10 @@ mod win {
         core::Interface,
     };
 
-    use super::{FrameSource, Grabbed, NativeGrab, RegionSource, Rotation, crop_rotated};
+    use super::{
+        FrameSource, Grabbed, NativeGrab, REOPEN_EVERY, RegionSource, Rotation, crop_rotated,
+        keep_open,
+    };
     use crate::{
         capture::Rect,
         pixel_format::{ColorOrder, NativeFrame},
@@ -726,10 +839,14 @@ mod win {
 
     type Latest = Arc<Mutex<Option<(u64, Arc<NativeFrame>)>>>;
 
-    unsafe fn open_duplication(
-        h_monitor: HMONITOR,
-        monitor_id: u32,
-    ) -> Result<(ID3D11Device, ID3D11DeviceContext, IDXGIOutputDuplication), String> {
+    struct Opened {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        duplication: IDXGIOutputDuplication,
+        place: RECT,
+    }
+
+    unsafe fn open_duplication(h_monitor: HMONITOR, monitor_id: u32) -> Result<Opened, String> {
         unsafe {
             let factory: IDXGIFactory1 =
                 CreateDXGIFactory1().map_err(|err| format!("CreateDXGIFactory1: {err}"))?;
@@ -793,7 +910,12 @@ mod win {
                     let duplication = output1
                         .DuplicateOutput(&dxgi_device)
                         .map_err(|err| format!("DuplicateOutput: {err}"))?;
-                    return Ok((d3d_device, d3d_context, duplication));
+                    return Ok(Opened {
+                        device: d3d_device,
+                        context: d3d_context,
+                        duplication,
+                        place: desc.DesktopCoordinates,
+                    });
                 }
             }
         }
@@ -860,6 +982,74 @@ mod win {
         }
     }
 
+    fn duplicate(
+        opened: &Opened,
+        rect: Rect,
+        stopping: &AtomicBool,
+        slot: &Latest,
+        generation: &mut u64,
+    ) {
+        let Opened {
+            device,
+            context,
+            duplication,
+            ..
+        } = opened;
+        let rotation = match unsafe { duplication.GetDesc() }.Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => Rotation::Quarter,
+            DXGI_MODE_ROTATION_ROTATE180 => Rotation::Half,
+            DXGI_MODE_ROTATION_ROTATE270 => Rotation::ThreeQuarters,
+            _ => Rotation::None,
+        };
+
+        let mut staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)> = None;
+        while !stopping.load(Ordering::SeqCst) {
+            let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            let acquired = unsafe {
+                duplication.AcquireNextFrame(ACQUIRE_TIMEOUT_MS, &mut frame_info, &mut resource)
+            };
+            match acquired {
+                Ok(()) => {
+                    let copy_result = if frame_info.LastPresentTime != 0 {
+                        resource
+                            .ok_or_else(|| "AcquireNextFrame gave no resource".to_owned())
+                            .and_then(|res| {
+                                res.cast::<ID3D11Texture2D>().map_err(|err| err.to_string())
+                            })
+                            .and_then(|tex| unsafe {
+                                copy_rect_bgra(device, context, &tex, &mut staging, rect, rotation)
+                            })
+                    } else {
+                        Ok(None)
+                    };
+                    let released = unsafe { duplication.ReleaseFrame() };
+                    match copy_result {
+                        Ok(Some(frame)) => {
+                            *generation += 1;
+                            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some((*generation, Arc::new(frame)));
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!("Grab-it: desktop duplication: {err}");
+                            break;
+                        }
+                    }
+                    if let Err(err) = released {
+                        eprintln!("Grab-it: desktop duplication release: {err}");
+                        break;
+                    }
+                }
+                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                Err(err) => {
+                    eprintln!("Grab-it: desktop duplication lost: {err}");
+                    break;
+                }
+            }
+        }
+    }
+
     pub struct Duplication {
         latest: Latest,
         alive: Arc<AtomicBool>,
@@ -872,17 +1062,37 @@ mod win {
 
     impl Duplication {
         pub fn open(info: &MonitorInfo, rect: Rect, show_cursor: bool) -> Result<Self, String> {
+            let (mut source, opened) = Self::start(info, rect, show_cursor)?;
+            let Ok(result) = opened.recv_timeout(OPEN_TIMEOUT) else {
+                source.stop.store(true, Ordering::SeqCst);
+                source.worker = None;
+                return Err("desktop duplication did not open".to_owned());
+            };
+            result.map(|()| source)
+        }
+
+        pub fn open_when_ready(
+            info: &MonitorInfo,
+            rect: Rect,
+            show_cursor: bool,
+        ) -> Result<Self, String> {
+            Self::start(info, rect, show_cursor).map(|(source, _)| source)
+        }
+
+        fn start(
+            info: &MonitorInfo,
+            rect: Rect,
+            show_cursor: bool,
+        ) -> Result<(Self, mpsc::Receiver<Result<(), String>>), String> {
             let fallback = RegionSource::open(info, rect, show_cursor)?;
             let monitor_id = fallback.monitor.id().map_err(|err| err.to_string())?;
             let center = POINT {
                 x: info.x + (info.width as i32) / 2,
                 y: info.y + (info.height as i32) / 2,
             };
-            let h_monitor_raw =
-                unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) }.0 as usize;
 
             let latest: Latest = Arc::new(Mutex::new(None));
-            let alive = Arc::new(AtomicBool::new(true));
+            let alive = Arc::new(AtomicBool::new(false));
             let stop = Arc::new(AtomicBool::new(false));
             let (ready, opened) = mpsc::channel::<Result<(), String>>();
 
@@ -892,97 +1102,35 @@ mod win {
             let worker = thread::Builder::new()
                 .name("grab-it-duplication".into())
                 .spawn(move || {
-                    let h_monitor = HMONITOR(h_monitor_raw as *mut std::ffi::c_void);
-                    let opened_dupl = unsafe { open_duplication(h_monitor, monitor_id) };
-                    let (d3d_device, d3d_context, duplication) = match opened_dupl {
-                        Ok(dupl) => dupl,
-                        Err(err) => {
+                    let mut place = None;
+                    let mut generation = 0;
+                    keep_open(
+                        &stopping,
+                        REOPEN_EVERY,
+                        || {
+                            let h_monitor =
+                                unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
+                            match unsafe { open_duplication(h_monitor, monitor_id) } {
+                                Ok(opened) => (*place.get_or_insert(opened.place) == opened.place)
+                                    .then_some(opened),
+                                Err(err) => {
+                                    let _ = ready.send(Err(err));
+                                    None
+                                }
+                            }
+                        },
+                        |opened| {
+                            living.store(true, Ordering::SeqCst);
+                            let _ = ready.send(Ok(()));
+                            duplicate(&opened, rect, &stopping, &slot, &mut generation);
                             living.store(false, Ordering::SeqCst);
-                            let _ = ready.send(Err(err));
-                            return;
-                        }
-                    };
-                    let _ = ready.send(Ok(()));
-                    let rotation = match unsafe { duplication.GetDesc() }.Rotation {
-                        DXGI_MODE_ROTATION_ROTATE90 => Rotation::Quarter,
-                        DXGI_MODE_ROTATION_ROTATE180 => Rotation::Half,
-                        DXGI_MODE_ROTATION_ROTATE270 => Rotation::ThreeQuarters,
-                        _ => Rotation::None,
-                    };
-
-                    let mut staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)> = None;
-                    let mut generation: u64 = 0;
-                    while !stopping.load(Ordering::SeqCst) {
-                        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
-                        let mut resource: Option<IDXGIResource> = None;
-                        let acquired = unsafe {
-                            duplication.AcquireNextFrame(
-                                ACQUIRE_TIMEOUT_MS,
-                                &mut frame_info,
-                                &mut resource,
-                            )
-                        };
-                        match acquired {
-                            Ok(()) => {
-                                let copy_result = if frame_info.LastPresentTime != 0 {
-                                    resource
-                                        .ok_or_else(|| {
-                                            "AcquireNextFrame gave no resource".to_owned()
-                                        })
-                                        .and_then(|res| {
-                                            res.cast::<ID3D11Texture2D>()
-                                                .map_err(|err| err.to_string())
-                                        })
-                                        .and_then(|tex| unsafe {
-                                            copy_rect_bgra(
-                                                &d3d_device,
-                                                &d3d_context,
-                                                &tex,
-                                                &mut staging,
-                                                rect,
-                                                rotation,
-                                            )
-                                        })
-                                } else {
-                                    Ok(None)
-                                };
-                                let released = unsafe { duplication.ReleaseFrame() };
-                                match copy_result {
-                                    Ok(Some(frame)) => {
-                                        generation += 1;
-                                        *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                                            Some((generation, Arc::new(frame)));
-                                    }
-                                    Ok(None) => {}
-                                    Err(err) => {
-                                        eprintln!("Grab-it: desktop duplication: {err}");
-                                        break;
-                                    }
-                                }
-                                if let Err(err) = released {
-                                    eprintln!("Grab-it: desktop duplication release: {err}");
-                                    break;
-                                }
-                            }
-                            Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
-                            Err(err) => {
-                                eprintln!("Grab-it: desktop duplication lost: {err}");
-                                break;
-                            }
-                        }
-                    }
-                    living.store(false, Ordering::SeqCst);
-                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                            *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                        },
+                    );
                 })
                 .map_err(|err| err.to_string())?;
 
-            let Ok(result) = opened.recv_timeout(OPEN_TIMEOUT) else {
-                stop.store(true, Ordering::SeqCst);
-                return Err("desktop duplication did not open".to_owned());
-            };
-            result?;
-
-            Ok(Self {
+            let source = Self {
                 latest,
                 alive,
                 stop,
@@ -990,7 +1138,8 @@ mod win {
                 fallback,
                 last_pointer: None,
                 last_cursor_id: 0,
-            })
+            };
+            Ok((source, opened))
         }
     }
 
@@ -1107,7 +1256,7 @@ mod mac {
     };
     use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 
-    use super::{FrameSource, Grabbed, NativeGrab, crop_rows_raw};
+    use super::{FrameSource, Grabbed, NativeGrab, WholeDisplay, crop_rows_raw};
     use crate::{
         capture::Rect,
         pixel_format::{ColorOrder, NativeFrame},
@@ -1120,6 +1269,8 @@ mod mac {
 
     pub struct ScreenStream {
         stream: VideoStream,
+        whole: WholeDisplay,
+        monitor: xcap::Monitor,
         pointer: Pointer,
         origin: (i32, i32),
         scale: f64,
@@ -1135,16 +1286,18 @@ mod mac {
         ) -> Result<Self, String> {
             let monitors =
                 xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
-            let display = monitors
-                .get(info.index)
-                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?
-                .id()
-                .map_err(|err| err.to_string())?;
+            let monitor = monitors
+                .into_iter()
+                .nth(info.index)
+                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
+            let display = monitor.id().map_err(|err| err.to_string())?;
             let region = region_config(info, rect)
                 .ok_or_else(|| "the recorded area is off screen".to_owned())?;
             let stream = VideoStream::start(display, region, fps, show_cursor)?;
             Ok(Self {
                 stream,
+                whole: WholeDisplay::of(info, rect),
+                monitor,
                 pointer: Pointer,
                 origin: (info.x, info.y),
                 scale: super::desktop_scale(info),
@@ -1154,6 +1307,10 @@ mod mac {
     }
 
     impl FrameSource for ScreenStream {
+        fn stopped_by_user(&self) -> bool {
+            self.stream.stopped_by_user()
+        }
+
         fn grab(&mut self) -> Result<Grabbed, String> {
             match self.grab_native(None)? {
                 NativeGrab::Frame { frame, pointer, .. } => Ok(Grabbed {
@@ -1167,6 +1324,9 @@ mod mac {
         }
 
         fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            self.whole.check(Instant::now(), || {
+                crate::screen::monitor_size(&self.monitor)
+            })?;
             let (generation, frame) = self.stream.latest()?;
             let pointer = self.pointer.position().map(|position| {
                 let at = pointer_in_frame(position, self.origin, self.scale, self.rect);
@@ -1257,6 +1417,8 @@ mod mac {
         _input: Retained<AVCaptureScreenInput>,
         _output: Retained<AVCaptureVideoDataOutput>,
         _delegate: Retained<FrameDelegate>,
+        whole: WholeDisplay,
+        monitor: xcap::Monitor,
         latest: Latest,
         pointer: Pointer,
         origin: (i32, i32),
@@ -1273,11 +1435,11 @@ mod mac {
         ) -> Result<Self, String> {
             let monitors =
                 xcap::Monitor::all().map_err(|err| format!("could not list monitors: {err}"))?;
-            let display = monitors
-                .get(info.index)
-                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?
-                .id()
-                .map_err(|err| err.to_string())?;
+            let monitor = monitors
+                .into_iter()
+                .nth(info.index)
+                .ok_or_else(|| format!("monitor {} is no longer connected", info.index + 1))?;
+            let display = monitor.id().map_err(|err| err.to_string())?;
             let scale = super::desktop_scale(info);
             let crop = CGRect {
                 origin: CGPoint {
@@ -1332,6 +1494,8 @@ mod mac {
                     _input: input,
                     _output: output,
                     _delegate: delegate,
+                    whole: WholeDisplay::of(info, rect),
+                    monitor,
                     latest,
                     pointer: Pointer,
                     origin: (info.x, info.y),
@@ -1375,6 +1539,9 @@ mod mac {
         }
 
         fn grab_native(&mut self, reuse_generation: Option<u64>) -> Result<NativeGrab, String> {
+            self.whole.check(Instant::now(), || {
+                crate::screen::monitor_size(&self.monitor)
+            })?;
             let (generation, frame_arc) = self
                 .latest_frame()
                 .ok_or_else(|| "the display stopped sending frames".to_owned())?;
@@ -1519,6 +1686,80 @@ mod tests {
         let mut unplugged = blind(|| Reopened::MonitorGone);
         let ended = (0..60).find(|secs| !unplugged.interrupted_at(at(*secs)));
         assert_eq!(ended, Some(12));
+    }
+
+    #[test]
+    fn a_lost_duplication_is_opened_again_until_the_recording_stops() {
+        let stopping = AtomicBool::new(false);
+        let mut tries = 0;
+        let mut ran = Vec::new();
+        keep_open(
+            &stopping,
+            Duration::ZERO,
+            || {
+                tries += 1;
+                let locked = (2..5).contains(&tries);
+                (!locked).then_some(tries)
+            },
+            |opened| {
+                ran.push(opened);
+                stopping.store(ran.len() == 3, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(ran, [1, 5, 6]);
+
+        keep_open(&stopping, REOPEN_EVERY, || Some(()), |()| panic!("stopped"));
+    }
+
+    #[test]
+    fn a_screen_the_user_stopped_sharing_is_not_opened_again() {
+        struct Withdrawn;
+        impl FrameSource for Withdrawn {
+            fn grab(&mut self) -> Result<Grabbed, String> {
+                Err("the stream was stopped by the user".into())
+            }
+
+            fn stopped_by_user(&self) -> bool {
+                true
+            }
+        }
+        let mut source = Lasting {
+            source: Box::new(Withdrawn),
+            reopen: || panic!("sharing was stopped"),
+            interruption: None,
+        };
+        assert!(source.grab().is_err());
+        assert!(!source.interrupted());
+        assert!(source.stopped_by_user());
+    }
+
+    #[test]
+    fn a_whole_display_that_changes_size_is_not_recorded_in_part() {
+        let rect = |x, width, height| Rect {
+            x,
+            y: 0,
+            width,
+            height,
+        };
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let (small, large) = ((1920, 1080), (3840, 2160));
+
+        let mut whole = WholeDisplay::new(rect(0, 1920, 1080), small, 1.0);
+        assert!(whole.check(at(0), || Some(small)).is_ok());
+        assert!(whole.check(at(500), || panic!("asked too often")).is_ok());
+        assert!(whole.check(at(1000), || Some(large)).is_err());
+        assert!(whole.check(at(1500), || panic!("asked too often")).is_err());
+        assert!(whole.check(at(2000), || None).is_err());
+        assert!(whole.check(at(3000), || Some(small)).is_ok());
+
+        let mut retina = WholeDisplay::new(rect(0, 3024, 1964), (1512, 982), 2.0);
+        assert!(retina.check(at(0), || Some((1800, 1169))).is_err());
+
+        for part in [rect(10, 1910, 1080), rect(0, 1920, 1000)] {
+            let mut region = WholeDisplay::new(part, small, 1.0);
+            assert!(region.check(at(0), || Some(large)).is_ok());
+        }
     }
 
     #[test]

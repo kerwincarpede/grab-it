@@ -32,6 +32,7 @@ import {
   type Settings_Serialize,
   type WebcamShape_Serialize,
 } from "../app/bindings";
+import { shortcutDigit } from "../app/shortcutKey";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -282,7 +283,7 @@ export const DEFAULT_APPEARANCE: Appearance = { textScale: 110, hubScale: 110, p
 
 export const TEXT_SCALE = { min: 85, max: 130, step: 5 };
 
-export function textSizeStep(event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean }): TextSizeStep | null {
+export function textSizeStep(event: { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey?: boolean }): TextSizeStep | null {
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return null;
   switch (event.key) {
     case "+":
@@ -291,10 +292,8 @@ export function textSizeStep(event: { key: string; metaKey: boolean; ctrlKey: bo
     case "-":
     case "_":
       return "smaller";
-    case "0":
-      return "reset";
     default:
-      return null;
+      return shortcutDigit(event) === "0" ? "reset" : null;
   }
 }
 
@@ -520,6 +519,10 @@ export function hasDock(): boolean {
   return /Mac/.test(navigator.userAgent);
 }
 
+export function iconPlace(): string {
+  return hasDock() ? "menu bar" : "system tray";
+}
+
 export function setShowInDock(enabled: boolean): Promise<Settings> {
   return commands.setShowInDock(enabled);
 }
@@ -600,8 +603,9 @@ export function getEditorPreferences(): Promise<EditorPreferences> {
   return commands.getEditorPreferences();
 }
 
-export function setEditorPreferences(preferences: EditorPreferences): Promise<EditorPreferences> {
+export function setEditorPreferences(before: EditorPreferences, preferences: EditorPreferences): Promise<EditorPreferences> {
   return commands.setEditorPreferences(
+    before as unknown as EditorPreferences_Deserialize,
     preferences as unknown as EditorPreferences_Deserialize,
   );
 }
@@ -634,10 +638,6 @@ export function setAutostart(enabled: boolean): Promise<boolean> {
 
 export function setHotkeys(hotkeys: Hotkeys): Promise<HotkeysUpdate> {
   return commands.setHotkeys(hotkeys);
-}
-
-export function hotkeyProblems(): Promise<string[]> {
-  return commands.hotkeyProblems();
 }
 
 export function pauseHotkeys(): Promise<void> {

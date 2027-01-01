@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { isolateTopDialog, nextFocus, openDialog, topDialog } from "./isolate";
 
 interface DialogProps {
   title: string;
@@ -19,35 +20,45 @@ function Dialog({ title, hideTitle = false, className = "", onClose, children }:
   });
 
   useEffect(() => {
+    const dialog = box.current;
+    if (!dialog) return;
     const previous = document.activeElement as HTMLElement | null;
-    const first = box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? box.current;
-    first?.focus();
+    const closed = openDialog(dialog);
+    let last: HTMLElement = dialog;
+    const onFocus = (event: FocusEvent) => {
+      last = event.target as HTMLElement;
+    };
+    dialog.addEventListener("focusin", onFocus);
+    (dialog.querySelector<HTMLElement>("[data-autofocus]") ?? dialog).focus();
     const onKey = (event: KeyboardEvent) => {
-      if (box.current?.querySelector('[aria-modal="true"]')) return;
+      if (topDialog() !== dialog) return;
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
         event.stopPropagation();
         latestClose.current();
         return;
       }
-      if (event.key !== "Tab" || !box.current) return;
-      const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (items.length === 0) return;
-      const [head, tail] = [items[0], items[items.length - 1]];
-      if (event.shiftKey && document.activeElement === head) {
-        event.preventDefault();
-        tail.focus();
-      } else if (!event.shiftKey && document.activeElement === tail) {
-        event.preventDefault();
-        head.focus();
-      }
+      if (event.key !== "Tab") return;
+      const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      const focused = document.activeElement;
+      const edge = items[event.shiftKey ? 0 : items.length - 1];
+      const kept = dialog.contains(focused) && !focused?.matches(":disabled");
+      if (kept && edge && focused !== edge && focused !== dialog) return;
+      event.preventDefault();
+      const from = kept && focused ? focused : last;
+      nextFocus(items, from.isConnected ? from : dialog, event.shiftKey)?.focus();
     };
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
+      dialog.removeEventListener("focusin", onFocus);
+      closed();
       previous?.focus?.();
+      if (!document.activeElement || document.activeElement === document.body) topDialog()?.focus();
     };
   }, []);
+
+  useEffect(isolateTopDialog);
 
   return (
     <div

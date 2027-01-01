@@ -16,6 +16,7 @@ const BAR_STATUS: CommandResult<"record_bar_status"> = {
   microphone: null,
   microphoneLost: false,
   system: null,
+  systemLost: false,
   webcam: false,
 };
 
@@ -45,6 +46,7 @@ describe("App", () => {
         ocr_status: () => ({ state: "idle" }),
         ai_status: () => ({ state: "idle", done: 0, total: 0, error: null, provider: "endpoint", current: null }),
         record_bar_status: () => BAR_STATUS,
+        steps_bar_taken: () => ({ taken: 0, failed: 0 }),
       },
       { shouldMockEvents: true, otherwise: () => null },
     );

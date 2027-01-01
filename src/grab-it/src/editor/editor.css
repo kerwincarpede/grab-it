@@ -87,13 +87,13 @@
 }
 
 .editor button.primary {
-  background: var(--ed-accent);
+  background: var(--solid-blue);
   color: #ffffff;
   font-weight: 600;
 }
 
 .editor button.primary:hover:not(:disabled) {
-  background: var(--ed-accent-hover);
+  background: var(--solid-blue-hover);
 }
 
 .editor button[data-on="true"] {
@@ -323,7 +323,7 @@
 
 .bar-group.segmented button[aria-pressed="true"],
 .bar-group.segmented button[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--ed-accent);
+  background: var(--solid-blue);
   color: #ffffff;
 }
 
@@ -665,7 +665,7 @@
 }
 
 .editor .backdrop-aspects button[aria-pressed="true"] {
-  background: var(--ed-accent);
+  background: var(--solid-blue);
   color: #ffffff;
 }
 
@@ -756,7 +756,7 @@
 
 .editor .editor-rail button[aria-pressed="true"],
 .editor .editor-rail button[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--ed-accent);
+  background: var(--solid-blue);
   color: #ffffff;
 }
 
@@ -777,6 +777,19 @@
   background-image: radial-gradient(var(--ed-canvas-dot) 1px, transparent 1px);
   background-size: 18px 18px;
   cursor: crosshair;
+}
+
+.editor-canvas:focus {
+  outline: none;
+}
+
+.editor-canvas[data-keys]:focus::after {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  border: 2px solid var(--ed-accent);
+  content: "";
+  pointer-events: none;
 }
 
 .editor-canvas.tool-select {
@@ -832,7 +845,7 @@
 
 .editor .tool-wheel button[aria-checked="true"],
 .editor .tool-wheel button[aria-checked="true"]:hover:not(:disabled) {
-  background: var(--ed-accent);
+  background: var(--solid-blue);
   color: #ffffff;
 }
 

@@ -178,6 +178,7 @@ function Menu({ status, recorded, wide, away, onDone }: MenuProps) {
         !status.microphoneLost &&
         toggle("Microphone", !status.microphone, <MicIcon size={15} />, () => muteInput("microphone", !status.microphone))}
       {status.system !== null &&
+        !status.systemLost &&
         toggle("System sound", !status.system, <SpeakerIcon size={15} />, () => muteInput("system", !status.system))}
       {toggle("Webcam", status.webcam, <CameraIcon size={15} />, () => showWebcam(!status.webcam))}
       <div className="recordbar-separator" role="separator" />
@@ -234,6 +235,7 @@ function RecordBar({ status: given }: RecordBarProps) {
   const phase = status?.phase ?? null;
   const paused = status?.pausedAt !== null && status?.pausedAt !== undefined;
   const micLost = status?.microphoneLost === true;
+  const systemLost = status?.systemLost === true;
   const micOn = status?.microphone === false && !micLost;
   const menuOpen = menuChosen && phase !== "saving";
   const level = useLevel(micOn && phase === "recording" && !paused);
@@ -338,7 +340,8 @@ function RecordBar({ status: given }: RecordBarProps) {
 
   const recorded = recordedMs(status, now);
   const micLabel = micLost ? "Microphone disconnected" : status.microphone ? "Turn the microphone on" : "Mute the microphone";
-  const systemLabel = status.system ? "Turn the system sound on" : "Mute the system sound";
+  const systemOff = systemLost || status.system === true;
+  const systemLabel = systemLost ? "System sound disconnected" : status.system ? "Turn the system sound on" : "Mute the system sound";
   const grip = { text: "Drag to move" };
   const stopKeys = hotkeys.recordStop;
   let tips: Record<string, { text: string; keys?: string }> = { grip };
@@ -426,15 +429,16 @@ function RecordBar({ status: given }: RecordBarProps) {
             </Tool>
           </>
         )}
-        {status.microphone === null && status.system !== null && (
+        {status.system !== null && (status.microphone === null || systemLost) && (
           <Tool
             label={systemLabel}
             tip="system"
-            className={status.system ? "recordbar-off" : undefined}
-            pressed={status.system}
+            className={systemOff ? "recordbar-off" : undefined}
+            pressed={systemLost ? undefined : status.system}
+            disabled={systemLost}
             onClick={() => run(() => muteInput("system", !status.system))}
           >
-            {status.system ? <SpeakerOffIcon size={16} /> : <SpeakerIcon size={16} />}
+            {systemOff ? <SpeakerOffIcon size={16} /> : <SpeakerIcon size={16} />}
           </Tool>
         )}
         <button

@@ -32,9 +32,11 @@ Grab-it takes these keys only while a recording runs and gives them back when it
 
 ## Mute
 
-Click the microphone to mute it, and again to turn it back on. While it's muted, silence is recorded in its place, so the video and its sound stay in step. The meter before it shows how loud the microphone is, so you can tell it's working. If the microphone is disconnected, the button turns red and can't be pressed; what it recorded until then is kept.
+Click the microphone to mute it, and again to turn it back on. While it's muted, silence is recorded in its place, so the video and its sound stay in step. The meter before it shows how loud the microphone is, so you can tell it's working. If the microphone is disconnected, the button turns red and can't be pressed; what it recorded until then is kept. On Linux that can take two seconds to show, and up to two seconds before it are left out.
 
 When you record the system sound but no microphone, the button mutes the system sound instead. The [menu](#the-menu) mutes either one.
+
+If the system sound is cut off, for example because the sound server on Linux restarts, a red speaker button that can't be pressed appears. What was recorded until then is kept, and the rest of the video is without it.
 
 ## Pause
 
@@ -52,8 +54,8 @@ Click **⋯** for the rest:
 
 | Item | What it does |
 | --- | --- |
-| **Microphone** | Turn the microphone on or off. Shown when you record one. |
-| **System sound** | Turn the system sound on or off. Shown when you record it. |
+| **Microphone** | Turn the microphone on or off. Shown while you record one. |
+| **System sound** | Turn the system sound on or off. Shown while you record it. |
 | **Webcam** | Show or hide the webcam bubble. It works even if you started without it. |
 | **Restart** | Move what you've recorded so far to the Trash and start again on the same area, with the countdown if you have one. What you muted stays muted, and a hidden webcam stays hidden. |
 | **Discard** | Stop, and move the recording to the Trash instead of saving it. |
@@ -61,7 +63,7 @@ Click **⋯** for the rest:
 
 The menu closes when you choose **Restart**, **Discard** or **Move back to the top**, when you click **⋯** again, or once the pointer has been off the toolbar for a second and a half.
 
-Once you've recorded ten seconds or more, **Restart** and **Discard** ask first: click again within five seconds to go ahead. A recording you didn't mean to discard is still in your computer's Trash (the Recycle Bin on Windows).
+Once you've recorded ten seconds or more, **Restart** and **Discard** ask first: click again within five seconds to go ahead. A recording you didn't mean to discard is still in your computer's Trash (the Recycle Bin on Windows). If it can't be moved there, Grab-it keeps it in your Library and tells you.
 
 **Restart** isn't available during the countdown. Once the toolbar says **Saving…**, the menu can't be opened.
 

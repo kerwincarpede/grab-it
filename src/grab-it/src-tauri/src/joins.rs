@@ -51,23 +51,35 @@ fn sources_in(sidecar: &Path) -> io::Result<HashSet<String>> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
         Err(err) => return Err(err),
     };
+    Ok(match serde_json::from_slice::<Value>(&bytes) {
+        Ok(edits) => sources_of(edits),
+        Err(err) => {
+            eprintln!("Grab-it: could not parse {}: {err}", sidecar.display());
+            HashSet::new()
+        }
+    })
+}
+
+pub(crate) fn sources_of(mut edits: Value) -> HashSet<String> {
     let mut sources = HashSet::new();
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(mut edits) => each_source(&mut edits, &mut |source| {
-            sources.insert(source.clone());
-        }),
-        Err(err) => eprintln!("Grab-it: could not parse {}: {err}", sidecar.display()),
-    }
-    Ok(sources)
+    each_source(&mut edits, &mut |source| {
+        sources.insert(source.clone());
+    });
+    sources
+}
+
+pub(crate) fn sources_saved(video: &Path) -> HashSet<String> {
+    sources_in(&edits_path(video)).unwrap_or_default()
+}
+
+pub(crate) fn source_beside(editing: &Path, video: &Path) -> Option<String> {
+    let (editing_root, _) = source_of(editing)?;
+    let (root, source) = source_of(video)?;
+    (editing_root == root).then_some(source)
 }
 
 pub(crate) fn uses(editing: &Path, video: &Path) -> bool {
-    let (Some((editing_root, _)), Some((root, source))) = (source_of(editing), source_of(video))
-    else {
-        return false;
-    };
-    editing_root == root
-        && sources_in(&edits_path(editing)).is_ok_and(|sources| sources.contains(&source))
+    source_beside(editing, video).is_some_and(|source| sources_saved(editing).contains(&source))
 }
 
 pub(crate) fn rename_in(video: &Path, from: &Path, to: &Path) {

@@ -107,7 +107,7 @@ body:has(.hub) {
   & .is-primary > .icon:first-child,
   & .is-primary .hub-key {
     color: var(--on-accent);
-    opacity: 0.75;
+    opacity: 0.95;
   }
 
   & .is-primary:hover {

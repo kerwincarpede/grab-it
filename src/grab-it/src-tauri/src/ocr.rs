@@ -18,9 +18,11 @@ use image::RgbaImage;
 
 use crate::rt::AppHandle;
 use crate::{
+    away::{Away, is_away},
     capture::Rect,
+    clear_background::{on_paper, papers},
     codes::{self, Code},
-    library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState},
+    library::{LIBRARY_CHANGED_EVENT, LibraryResult, LibraryState, OcrJob},
     ocr_tiles::{merge_tiles, tile_lines, tiles},
     ocr_vision::reading_order,
     unspaced::runs_on,
@@ -118,9 +120,30 @@ impl Ocr {
     }
 
     pub fn read_capture(&self, png: &Path) -> OcrResult<(Vec<OcrLine>, RgbaImage)> {
-        let image = image::open(png)?.into_rgba8();
-        let lines = self.read_image(&image::DynamicImage::ImageRgba8(image.clone()).into_rgb8())?;
+        let image = crate::picture::open(png)?.into_rgba8();
+        let lines = self.read_picture(&image)?;
         Ok((lines, image))
+    }
+
+    pub fn read_picture(&self, image: &RgbaImage) -> OcrResult<Vec<OcrLine>> {
+        let papers = papers(image);
+        let Some((first, others)) = papers.split_first() else {
+            return self.read_image(&image::DynamicImage::ImageRgba8(image.clone()).into_rgb8());
+        };
+        let mut lines = self.read_image(&on_paper(image, *first))?;
+        for paper in others {
+            let known = lines.len();
+            for line in self.read_image(&on_paper(image, *paper))? {
+                if !lines[..known]
+                    .iter()
+                    .any(|seen| covers(&seen.rect, &line.rect))
+                {
+                    lines.push(line);
+                }
+            }
+            lines = reading_order(lines);
+        }
+        Ok(lines)
     }
 
     pub fn read_image(&self, image: &image::RgbImage) -> OcrResult<Vec<OcrLine>> {
@@ -209,6 +232,16 @@ pub struct OcrWord {
     pub text: String,
     #[serde(flatten)]
     pub rect: Rect,
+}
+
+fn covers(seen: &Rect, line: &Rect) -> bool {
+    let shared = |a: i32, a_length: u32, b: i32, b_length: u32| {
+        let end = (i64::from(a) + i64::from(a_length)).min(i64::from(b) + i64::from(b_length));
+        (end - i64::from(a.max(b))).max(0)
+    };
+    let both = shared(seen.x, seen.width, line.x, line.width)
+        * shared(seen.y, seen.height, line.y, line.height);
+    2 * both >= i64::from(line.width) * i64::from(line.height)
 }
 
 fn clamped(item: &impl TextItem, (width, height): (u32, u32)) -> Rect {
@@ -544,6 +577,21 @@ fn normalise_ellipses(text: &str) -> String {
     out
 }
 
+pub fn misses_letters(text: &str) -> bool {
+    has_unread_letters(text)
+        && !crate::ocr_vision::is_available()
+        && !crate::ocr_windows::is_available()
+}
+
+fn has_unread_letters(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|word| !word.contains(['/', '=']))
+        .any(|word| {
+            word.match_indices('?')
+                .any(|(at, _)| word[at + 1..].starts_with(char::is_alphabetic))
+        })
+}
+
 pub fn with_codes(text: &str, codes: &[Code]) -> String {
     let values = codes::values(codes);
     if values.is_empty() {
@@ -687,8 +735,7 @@ impl TextOcr {
 
 pub fn read_now(app: &AppHandle, image: &image::RgbaImage) -> OcrResult<Vec<OcrLine>> {
     let engine = app.state::<TextOcr>().engine()?;
-    let rgb = image::DynamicImage::ImageRgba8(image.clone()).into_rgb8();
-    let read = engine.read_image(&rgb);
+    let read = engine.read_picture(image);
     wake(app);
     read
 }
@@ -716,9 +763,15 @@ fn set_status(app: &AppHandle, status: OcrStatus) {
     let _ = app.emit(OCR_STATUS_EVENT, status);
 }
 
-fn wait(receiver: &Receiver<()>, ocr: &TextOcr) -> bool {
+fn wait(receiver: &Receiver<()>, ocr: &TextOcr, until: Option<Instant>) -> bool {
     loop {
-        let woken = match ocr.quiet_in(Instant::now()) {
+        let now = Instant::now();
+        let left = until.map(|until| until.saturating_duration_since(now));
+        if left == Some(Duration::ZERO) {
+            break;
+        }
+        let quiet = ocr.quiet_in(now);
+        let woken = match quiet.into_iter().chain(left).min() {
             Some(left) => receiver.recv_timeout(left),
             None => receiver.recv().map_err(RecvTimeoutError::from),
         };
@@ -736,16 +789,42 @@ fn wait(receiver: &Receiver<()>, ocr: &TextOcr) -> bool {
     true
 }
 
+fn finish(
+    library: &LibraryState,
+    job: &OcrJob,
+    read: OcrResult<(Vec<OcrLine>, RgbaImage)>,
+    away: &mut Away,
+) -> LibraryResult<bool> {
+    match read {
+        Ok((lines, image)) => store_text(library, job.id, &lines, &image).map(|_| true),
+        Err(OcrError::Image(err)) if is_away(&err, &job.path) => {
+            if away.is_first_try() {
+                eprintln!(
+                    "Grab-it: could not reach {}, trying again later: {err}",
+                    job.path.display()
+                );
+            }
+            away.add(job.id, Instant::now());
+            Ok(false)
+        }
+        Err(err) => {
+            eprintln!("Grab-it: could not OCR {}: {err}", job.path.display());
+            library.lock().mark_ocr_failed(job.id).map(|()| true)
+        }
+    }
+}
+
 fn run(app: &AppHandle, receiver: &Receiver<()>) {
     let engines = app.state::<TextOcr>();
+    let mut away = Away::default();
     loop {
         let library = app.state::<LibraryState>();
-        let next = library.lock().next_for_ocr();
+        let next = library.lock().next_for_ocr_except(away.ids(Instant::now()));
         let job = match next {
             Ok(Some(job)) => job,
             Ok(None) => {
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, away.queue_is_empty()) {
                     return;
                 }
                 continue;
@@ -753,7 +832,7 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
             Err(err) => {
                 eprintln!("Grab-it: could not read the OCR queue: {err}");
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, None) {
                     return;
                 }
                 continue;
@@ -770,7 +849,7 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
                         message: err.to_string(),
                     },
                 );
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, None) {
                     return;
                 }
                 continue;
@@ -783,15 +862,9 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
         let pending = library.lock().pending_ocr_count().unwrap_or(1);
         set_status(app, OcrStatus::Working { pending });
         let read = ocr.read_capture(&job.path);
-        let saved = match read {
-            Ok((lines, image)) => store_text(&library, job.id, &lines, &image).map(|_| ()),
-            Err(err) => {
-                eprintln!("Grab-it: could not OCR {}: {err}", job.path.display());
-                library.lock().mark_ocr_failed(job.id)
-            }
-        };
-        match saved {
-            Ok(()) => {
+        match finish(&library, &job, read, &mut away) {
+            Ok(false) => {}
+            Ok(true) => {
                 let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
                 crate::ai::wake(app);
             }
@@ -799,7 +872,7 @@ fn run(app: &AppHandle, receiver: &Receiver<()>) {
             Err(err) => {
                 eprintln!("Grab-it: could not store OCR text: {err}");
                 set_status(app, OcrStatus::Idle);
-                if !wait(receiver, &engines) {
+                if !wait(receiver, &engines, None) {
                     return;
                 }
             }
@@ -881,10 +954,14 @@ pub(crate) mod tests {
         let (sender, receiver) = mpsc::channel();
         sender.send(()).unwrap();
         sender.send(()).unwrap();
-        assert!(wait(&receiver, &ocr));
+        assert!(wait(&receiver, &ocr, None));
         assert!(receiver.try_recv().is_err());
+        assert!(wait(&receiver, &ocr, Some(Instant::now())));
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert!(wait(&receiver, &ocr, Some(soon)));
+        assert!(Instant::now() >= soon);
         drop(sender);
-        assert!(!wait(&receiver, &ocr));
+        assert!(!wait(&receiver, &ocr, None));
     }
 
     #[test]
@@ -978,6 +1055,34 @@ pub(crate) mod tests {
             text.to_lowercase().contains(FIXTURE_WORD),
             "ocrs read {text:?}"
         );
+    }
+
+    #[test]
+    fn letters_ocrs_does_not_know_are_noticed() {
+        let fixture = fixture_png().with_file_name("ocr-accents.png");
+        let image = image::open(fixture).unwrap().into_rgb8();
+        let text = lines_text(&engine().read_with_ocrs(&image).unwrap());
+        assert!(has_unread_letters(&text), "ocrs read {text:?}");
+
+        for text in ["D?j? pay?, tr?s bien", "El ni?o", "??p"] {
+            assert!(has_unread_letters(text), "{text}");
+        }
+        for text in [
+            "Are you there? Yes",
+            "a ? b : c",
+            "x?.y ?? z",
+            "https://example.com/find?q=1",
+            "What??",
+            "",
+        ] {
+            assert!(!has_unread_letters(text), "{text}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_engine_misses_no_letters() {
+        assert!(!misses_letters("Gr??e ?bertragen"));
     }
 
     #[test]
@@ -1396,6 +1501,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_capture_waits_while_its_folder_is_away() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (library, id) = library_with_a_capture(dir.path());
+        let originals = dir.path().join(crate::capture::ORIGINALS_DIR);
+        let elsewhere = dir.path().join("elsewhere");
+        let mut away = Away::default();
+        let now = Instant::now();
+        let mut read_next = |now: Instant| {
+            let job = library.lock().next_for_ocr_except(away.ids(now)).unwrap()?;
+            let read = engine().read_capture(&job.path);
+            Some(finish(&library, &job, read, &mut away).unwrap())
+        };
+
+        fs::rename(&originals, &elsewhere).unwrap();
+        assert_eq!(read_next(now), Some(false));
+        assert_eq!(read_next(now), None);
+        assert_eq!(stored(&library, id), crate::library::ShotText::Waiting);
+
+        fs::rename(&elsewhere, &originals).unwrap();
+        assert_eq!(read_next(now + Duration::from_secs(6)), Some(true));
+        assert!(matches!(
+            stored(&library, id),
+            crate::library::ShotText::Read { text } if text.to_lowercase().contains(FIXTURE_WORD)
+        ));
+    }
+
+    #[test]
+    fn a_broken_capture_is_given_up() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (library, id) = library_with_a_capture(dir.path());
+        let job = library.lock().next_for_ocr().unwrap().unwrap();
+        fs::write(&job.path, b"not a picture").unwrap();
+        let read = engine().read_capture(&job.path);
+        assert!(finish(&library, &job, read, &mut Away::default()).unwrap());
+        assert_eq!(stored(&library, id), crate::library::ShotText::Failed);
+    }
+
+    #[test]
     fn a_deleted_capture_is_not_decoded() {
         use crate::codes::tests::canvas;
         let library = LibraryState::new(crate::library::Library::open_in_memory().unwrap());
@@ -1413,6 +1556,37 @@ pub(crate) mod tests {
             .save(&blank)
             .unwrap();
         assert_eq!(engine().read_capture(&blank).unwrap().0, vec![]);
+    }
+
+    #[test]
+    fn text_on_a_clear_background_is_read_whatever_its_colour() {
+        let fixture = image::open(fixture_png()).unwrap().into_luma8();
+        let (width, height) = fixture.dimensions();
+        let written = |shades: &[u8]| {
+            let height = height * shades.len() as u32;
+            RgbaImage::from_fn(width, height, |x, y| {
+                let shade = shades[(y / fixture.height()) as usize];
+                let ink = 255 - fixture.get_pixel(x, y % fixture.height()).0[0];
+                let shade = if ink == 0 { 0 } else { shade };
+                image::Rgba([shade, shade, shade, ink])
+            })
+        };
+        for shades in [&[0][..], &[70], &[255], &[0, 255], &[255, 0]] {
+            let image = written(shades);
+            let words = |lines: Vec<OcrLine>| {
+                lines_text(&lines)
+                    .to_lowercase()
+                    .matches(FIXTURE_WORD)
+                    .count()
+            };
+            let read = engine().read_picture(&image).unwrap();
+            assert_eq!(words(read), shades.len(), "{shades:?}");
+            let ocrs: usize = papers(&image)
+                .into_iter()
+                .map(|paper| words(engine().read_with_ocrs(&on_paper(&image, paper)).unwrap()))
+                .sum();
+            assert_eq!(ocrs, shades.len(), "{shades:?} with ocrs");
+        }
     }
 
     #[test]

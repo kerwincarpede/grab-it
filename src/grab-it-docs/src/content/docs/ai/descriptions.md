@@ -38,7 +38,11 @@ Recordings aren't described.
 
 ## What the AI is sent
 
-Each screenshot goes scaled down to at most 1568 pixels on its long edge, with up to 2,000 characters of the text Grab-it read in it, the app name and the window title. Where it goes depends on the [provider](/grab-it/ai/providers/#what-goes-where).
+Each screenshot goes scaled down to at most 1568 pixels on its long edge, with up to 2,000 characters of the text Grab-it read in it, the app name and the window title.
+
+A screenshot you have edited goes as you edited it: what you covered or cropped away isn't in the picture, and the text is read again from that picture. Its window title is left out, since it may repeat what you covered. If Grab-it can't draw the edits, it sends nothing for that screenshot, and the Library says so. A description written before you covered something stays until you **Redo** or **Clear** it.
+
+Where it goes depends on the [provider](/grab-it/ai/providers/#what-goes-where).
 
 ## Old captures
 
@@ -50,7 +54,7 @@ To redo one capture, click **Redo** next to its **Description** in the details p
 
 ## When it can't describe
 
-If the provider can't be reached, times out, or isn't signed in, describing pauses and the Library says *Could not describe captures*, with the reason and an **Open Settings** button. Captures wait their turn; Grab-it tries again with the next capture, no sooner than a minute later, or straight away when you change the AI settings. A capture whose answer can't be used is skipped, and the rest carry on.
+If the provider can't be reached, times out, or isn't signed in, describing pauses and the Library says *Could not describe captures*, with the reason and an **Open Settings** button. Captures wait their turn; Grab-it tries again with the next capture, no sooner than a minute later, or straight away when you change the AI settings. A capture whose answer can't be used is skipped, and the rest carry on. One that the provider refuses, because it's too large or breaks its rules, is tried once more after the others and then skipped; the Library says which, and why.
 
 A local model on a slow computer can take minutes for one image, so Grab-it gives an endpoint up to five minutes without progress before it gives up.
 

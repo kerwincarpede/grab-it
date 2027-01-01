@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub const CAPTURE_SAVED_EVENT: &str = "capture-saved";
+pub const CAPTURE_KEPT_EVENT: &str = "capture-kept";
 pub const CAPTURE_FAILED_EVENT: &str = "capture-failed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +141,9 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     if toggle_chooser && overlay::cancel_chooser(app) {
         return;
     }
+    if crate::scroll::holds_back_another(app) {
+        return;
+    }
     if action == Action::Scroll
         && let Err(message) = scroll_available()
     {
@@ -158,7 +162,7 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
     }
 
     #[cfg(target_os = "linux")]
-    if crate::portal::is_wayland() {
+    if crate::portal::is_wayland() && !crate::portal::crops_itself(action) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let mode = action.mode();
@@ -176,6 +180,9 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 );
                 return;
             }
+            let hiding = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || quick::hide_for_capture(&hiding))
+                .await;
             if action == Action::Colour {
                 match crate::portal::pick_colour().await {
                     Ok(Some(rgb)) => finish_colour(&app, rgb),
@@ -184,9 +191,6 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
                 }
                 return;
             }
-            let hiding = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || quick::hide_for_capture(&hiding))
-                .await;
             match crate::portal::screenshot(&app, mode).await {
                 Ok(Some(image)) if action == Action::Text => {
                     std::thread::spawn(move || finish_text(&app, &image));
@@ -209,7 +213,12 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         .get()
         .preferences
         .region_toolbar;
-    let chooser = action.chooser(region_toolbar);
+    let chooser = overlay::lists_windows() && action.chooser(region_toolbar);
+    let mode = if overlay::lists_windows() {
+        action.mode()
+    } else {
+        CaptureMode::Region
+    };
     let restore_region = chooser && action != Action::Region;
     let choice = action.choice(region_toolbar);
     let job = match action {
@@ -239,7 +248,7 @@ fn dispatch(app: &AppHandle, action: Action, toggle_chooser: bool) {
         let result = match job {
             CaptureJob::Overlay(id) => overlay::open(
                 &app,
-                action.mode(),
+                mode,
                 action.intent(),
                 chooser,
                 restore_region,
@@ -344,29 +353,39 @@ pub fn finish(
         pointer,
     };
     let destination = SaveDestination::current(app);
+    let mut note = None;
     let saved = save(
         &destination,
         shot,
         preferences.copy_to_clipboard,
         show_pointer,
         |saved, meta, bytes| {
-            crate::library::record_capture_image(app, &saved.path, image, meta, bytes);
+            note = crate::library::record_capture_image(app, &saved.path, image, meta, bytes);
         },
         |image, png| file_clipboard::copy_image_with_png(app, image, png),
     );
     match saved {
         Ok((saved, copied)) => {
             let _ = app.emit(CAPTURE_SAVED_EVENT, &saved);
-            let item = QuickItem::capture(&saved.path, image.dimensions(), copied);
+            let _ = app.emit(CAPTURE_KEPT_EVENT, copied);
+            let noted = note.is_some();
+            let item = QuickItem::capture(&saved.path, image.dimensions(), copied).noted(note);
             match preferences.after_capture {
                 AfterCapture::QuickAccess => {
                     quick::show(app, item);
                 }
                 AfterCapture::Editor => {
-                    quick::remember(app, item);
+                    if noted {
+                        quick::show(app, item);
+                    } else {
+                        quick::remember(app, item);
+                    }
                     if let Err(err) = windows::show_editor(app, &saved.path) {
                         eprintln!("Grab-it: saved, but could not open the editor: {err}");
                     }
+                }
+                AfterCapture::Nothing if noted => {
+                    quick::show(app, item);
                 }
                 AfterCapture::Nothing => quick::remember(app, item),
             }
@@ -505,17 +524,14 @@ pub fn finish_text(app: &AppHandle, image: &RgbaImage) {
         }
         Some(quick::show(
             app,
-            QuickItem::Text {
-                text: read.clone(),
-                original: None,
-                tidy: Some(TextTidy::Working { by: by.clone() }),
-            },
+            QuickItem::read_text(read.clone(), Some(TextTidy::Working { by: by.clone() })),
         ))
     };
     let Some(generation) = shown else {
         return;
     };
-    let clients = ai::Clients::new(tidy::TIDY_TIMEOUT);
+    let mut clients = ai::Clients::new(tidy::TIDY_TIMEOUT);
+    clients.while_unchanged(app, &ai);
     let tidied = tidy::tidy(&clients, &ai, image, &read);
     let clipboard = app.clipboard().read_text().ok();
     let outcome = tidied_outcome(&read, clipboard.as_deref(), &by, tidied);
@@ -566,14 +582,13 @@ fn tidied_outcome(
 ) -> TidyOutcome {
     let read_nothing = read.trim().is_empty();
     let kept = |message: String| TidyOutcome {
-        item: QuickItem::Text {
-            text: read.to_owned(),
-            original: None,
-            tidy: Some(TextTidy::Failed {
+        item: QuickItem::read_text(
+            read.to_owned(),
+            Some(TextTidy::Failed {
                 by: by.to_owned(),
                 message,
             }),
-        },
+        ),
         copy: None,
     };
     match tidied {
@@ -601,6 +616,7 @@ fn tidied_outcome(
             let copy = (changed && ours).then(|| tidied.text.clone());
             TidyOutcome {
                 item: QuickItem::Text {
+                    misses_letters: ocr::misses_letters(&tidied.text),
                     original: (changed && !read_nothing).then(|| read.to_owned()),
                     tidy: Some(TextTidy::Done {
                         by: by.to_owned(),
@@ -629,6 +645,9 @@ pub fn finish_colour(app: &AppHandle, rgb: [u8; 3]) {
 pub fn report_failure(app: &AppHandle, message: &str) {
     eprintln!("Grab-it: capture failed: {message}");
     let _ = app.emit(CAPTURE_FAILED_EVENT, message);
+    if cfg!(test) {
+        return;
+    }
     let app = app.clone();
     let message = message.to_owned();
     std::thread::spawn(move || quick::show(&app, QuickItem::Error { message }));
@@ -781,6 +800,7 @@ mod tests {
             QuickItem::Text {
                 text: "{\n  \"a\": 1\n}".into(),
                 original: Some("{a: 1}".into()),
+                misses_letters: false,
                 tidy: Some(TextTidy::Done {
                     by: "Claude Code".into(),
                     format: "json".into(),
@@ -800,6 +820,7 @@ mod tests {
             text,
             original,
             tidy: Some(TextTidy::Done { copied, .. }),
+            ..
         } = outcome.item
         else {
             panic!("{:?}", outcome.item);
@@ -852,6 +873,7 @@ mod tests {
             QuickItem::Text {
                 text: "text".into(),
                 original: None,
+                misses_letters: false,
                 tidy: Some(TextTidy::Failed {
                     by: "Claude Code".into(),
                     message: "Claude Code failed: not signed in".into(),

@@ -8,13 +8,14 @@ export function hasEdits(shot: Edited): boolean {
   return typeof shot.editedAt === "number";
 }
 
-export async function drawShot(id: number): Promise<{ png: Uint8Array; editedAt: number | null }> {
+export async function drawShot(id: number, whole = false): Promise<{ png: Uint8Array; editedAt: number | null }> {
   const [image, saved] = await Promise.all([shotImage(id), shotAnnotations(id)]);
   const png = await renderCapture(image, saved.annotations, {
     scaleFactor: saved.scaleFactor,
     pointer: saved.pointer,
     showPointer: saved.showPointer,
     asset: (name) => shotAsset(id, name),
+    whole,
   });
   return { png, editedAt: saved.editedAt ?? null };
 }

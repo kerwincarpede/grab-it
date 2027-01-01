@@ -13,7 +13,7 @@ The Library is the Grab-it window: every screenshot and recording you've taken, 
 ## Open it
 
 - On Windows and macOS, double-click the Grab-it icon in the tray or menu bar.
-- Click the Grab-it icon in the menu bar or tray and choose **Open Grab-it…**. On a Mac with **Settings → Show Grab-it in the Dock** turned on, you can also click its Dock icon.
+- Click the Grab-it icon in the menu bar or tray and choose **Open Grab-it…**. On a Mac with **Settings → General → Show Grab-it in the Dock** turned on, you can also click its Dock icon.
 - Press the **Open library** hotkey: `Alt + Shift + PrintScreen` on Windows and Linux, `⌘ ⇧ 0` on macOS.
 - Open Grab-it again from your app menu while it's running.
 
@@ -41,6 +41,10 @@ Once you've edited a screenshot, its tile, its details and the hub's recent capt
 The image editor, Library and guide share the last folder you chose for export. The first time, the dialog opens in your Grab-it save folder.
 
 **Copy as file**, **Export…**, **Open with…** and **Show in folder** still give the original file, and **Copy text in image** reads the original. To share the finished image as a file, export it from the [editor](/grab-it/image-editor/mark-it-up/).
+
+## Storage
+
+The button beside the page's title shows how many captures there are and how much space they take. Click it to see that by type and how full the disk is. **Storage settings…** opens the [settings](/grab-it/reference/settings/#storage) that decide how long captures are kept. Once you've set a limit there, **Clean up** removes what is older than it, after asking.
 
 ## Keyboard
 

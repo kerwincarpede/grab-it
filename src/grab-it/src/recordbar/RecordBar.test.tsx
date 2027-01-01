@@ -20,6 +20,7 @@ const RECORDING: BarStatus = {
   microphone: false,
   microphoneLost: false,
   system: null,
+  systemLost: false,
   webcam: false,
 };
 
@@ -179,6 +180,18 @@ describe("RecordBar", () => {
     expect(screen.getByTestId("recordbar-meter")).toHaveAttribute("data-off", "true");
     await user.click(screen.getByRole("button", { name: "More" }));
     expect(screen.queryByRole("menuitemcheckbox", { name: "Microphone" })).not.toBeInTheDocument();
+  });
+
+  it("shows when the system sound was cut off, beside a microphone that goes on", async () => {
+    mockBackend({ ...RECORDING, system: false });
+    render(<RecordBar />);
+    await screen.findByRole("button", { name: "Mute the microphone" });
+    expect(screen.queryByRole("button", { name: /system sound/i })).not.toBeInTheDocument();
+    await act(() => emit(RECORD_BAR_EVENT, { ...RECORDING, system: false, systemLost: true }));
+    expect(await screen.findByRole("button", { name: "System sound disconnected" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Mute the microphone" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("menuitemcheckbox", { name: "System sound" })).not.toBeInTheDocument();
   });
 
   it("follows what the backend says, such as a pause", async () => {

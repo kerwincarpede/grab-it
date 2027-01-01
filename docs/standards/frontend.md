@@ -8,6 +8,9 @@ These apply to `src/grab-it/src/`: React, strict TypeScript and Vite.
 - `src/app/` holds what more than one window shares. Move code there only when a second window needs it.
 - Put pure logic (geometry, history, parsing) in its own `.ts` module with its own tests, apart from the component.
 - A text field that acts on `Enter` or `Escape` first returns if `isComposing` (`src/app/composing.ts`), because those keys also accept or cancel a Japanese or Chinese word that is still being typed. WebKit sends that key after the composition has ended, so `event.isComposing` alone misses it on macOS and Linux.
+- A shortcut that is a letter or a mark compares `shortcutKey(event)` (`src/app/shortcutKey.ts`), not `event.key`. It is the letter the layout types, or the letter of the US key in that place when the layout types no Latin one (Russian, Greek, Hebrew, Arabic), so a French, German or Dvorak keyboard keeps the letter printed on the key. A digit compares `shortcutDigit(event)`, because a French keyboard types digits with `Shift` only.
+- WebKitGTK gives a text field no undo keys of its own. `undoTypingWithKeys` (`src/app/textUndo.ts`) adds `Ctrl+Z`, `Ctrl+Shift+Z` and `Ctrl+Y` to every window on Linux. A window's own undo must leave those keys alone while someone types.
+- A menu or panel closes on `Esc` through `useEscape` (`src/app/escape.ts`), so that only the one opened last closes, wherever the focus is. `closeToOpener` gives the focus back to its button, and closes first, because blurring a field would save what `Esc` should drop.
 
 ## Talking to Rust
 
@@ -20,6 +23,8 @@ These apply to `src/grab-it/src/`: React, strict TypeScript and Vite.
 
 - Colours come from the tokens in `App.css` (`--bg`, `--text`, `--accent`), which are redefined for dark mode. Never hard-code a colour that has a token, and check new UI in light and dark.
 - A window's stylesheet uses the shared tokens and does not redefine them.
+- Text needs a contrast of 4.5 against what is behind it, hovered too. `--text-faint` is the faintest text allowed, and white text goes on `--solid-blue` or `--solid-red`, not on the lighter accents.
+- Windows contrast themes (`forced-colors`) replace backgrounds and drop shadows, so a control whose state shows only in those needs a rule in `forcedColours.css`, in system colours. It uses `!important` because the windows' stylesheets load after it. A pressed button, a chosen radio and a `.switch` are covered already.
 - Move anything that follows the pointer with `transform`, and give it no transition. For `prefers-reduced-motion`, use `transition: none`, because even a 0.01 ms transition paints a frame late.
 
 ## Tests

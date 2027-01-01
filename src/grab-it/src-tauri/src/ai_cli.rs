@@ -8,6 +8,7 @@ use std::{
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver},
     },
     thread,
     time::{Duration, Instant},
@@ -15,7 +16,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::ai::{AiError, truncate};
+use crate::ai::{AiError, blames_the_capture, truncate};
 
 pub const CLAUDE: &str = "claude";
 pub const CLAUDE_NAME: &str = "Claude Code";
@@ -26,6 +27,7 @@ pub const CODEX_NAME: &str = "Codex";
 const SHELL_PATH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(25);
+const QUIET_AFTER_EXIT: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 const PATH_MARK: &str = "__GRAB_IT_PATH__";
 
@@ -160,13 +162,23 @@ struct WorkDir(PathBuf);
 impl WorkDir {
     fn new() -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = env::temp_dir().join(format!(
-            "grab-it-ai-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        let parent = env::temp_dir();
+        fs::create_dir_all(&parent)?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        loop {
+            let path = parent.join(format!(
+                "grab-it-ai-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match builder.create(&path) {
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                created => return created.map(|()| Self(path)),
+            }
+        }
     }
 }
 
@@ -183,14 +195,39 @@ struct Output {
     stderr: String,
 }
 
-fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
+fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ = pipe.take(MAX_OUTPUT_BYTES).read_to_end(&mut bytes);
+        let Some(pipe) = pipe else { return };
+        let mut pipe = pipe.take(MAX_OUTPUT_BYTES);
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if sender.send(buffer[..read].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
         }
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+    });
+    receiver
+}
+
+fn output_of_ended(pipe: &Receiver<Vec<u8>>, until: Instant) -> String {
+    let mut bytes = Vec::new();
+    loop {
+        let quiet = until
+            .saturating_duration_since(Instant::now())
+            .min(QUIET_AFTER_EXIT);
+        match pipe.recv_timeout(quiet) {
+            Ok(read) => bytes.extend(read),
+            Err(_) => return String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
 }
 
 fn display_name(program: &Path) -> String {
@@ -273,10 +310,11 @@ fn run(
             }
         }
     };
+    let until = (started + timeout).max(Instant::now() + QUIET_AFTER_EXIT);
     Ok(Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: output_of_ended(&stdout, until),
+        stderr: output_of_ended(&stderr, until),
     })
 }
 
@@ -320,6 +358,15 @@ pub fn claude_input(text: &str, png_base64: &str) -> String {
     format!("{message}\n")
 }
 
+fn failed(name: &str, why: &str) -> AiError {
+    let message = format!("{name} failed: {why}");
+    if blames_the_capture(why) {
+        AiError::Refused(message)
+    } else {
+        AiError::Endpoint(message)
+    }
+}
+
 fn claude_answer(output: &Output) -> Result<String, AiError> {
     let result = output
         .stdout
@@ -351,10 +398,7 @@ fn claude_answer(output: &Output) -> Result<String, AiError> {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| format!("it exited with {}", output.status));
-        return Err(AiError::Endpoint(format!(
-            "{CLAUDE_NAME} failed: {}",
-            truncate(&why, 300)
-        )));
+        return Err(failed(CLAUDE_NAME, &truncate(&why, 300)));
     }
     text.map(str::to_owned).ok_or_else(|| {
         AiError::Response(format!(
@@ -407,13 +451,7 @@ const CODEX_IMAGE: &str = "capture.png";
 const CODEX_SCHEMA: &str = "schema.json";
 const CODEX_REPLY: &str = "reply.txt";
 
-pub fn codex_args(
-    image: &Path,
-    schema: &Path,
-    reply: &Path,
-    prompt: &str,
-    model: Option<&str>,
-) -> Vec<OsString> {
+pub fn codex_args(image: &Path, schema: &Path, reply: &Path, model: Option<&str>) -> Vec<OsString> {
     let flag = OsString::from;
     let mut args = vec![
         flag("exec"),
@@ -433,7 +471,7 @@ pub fn codex_args(
     if let Some(model) = model {
         args.extend([flag("-m"), flag(model)]);
     }
-    args.push(flag(prompt));
+    args.push(flag("-"));
     args
 }
 
@@ -465,7 +503,7 @@ fn codex_answer(output: &Output, reply: &Path) -> Result<String, AiError> {
         } else {
             format!("it exited with {}", output.status)
         };
-        return Err(AiError::Endpoint(format!("{CODEX_NAME} failed: {why}")));
+        return Err(failed(CODEX_NAME, &why));
     }
     let text = fs::read_to_string(reply).unwrap_or_default();
     let text = text.trim();
@@ -500,14 +538,9 @@ pub fn codex_reply(
         .map_err(|err| {
             AiError::Endpoint(format!("could not give {CODEX_NAME} the capture: {err}"))
         })?;
-    let args = codex_args(
-        &image,
-        &schema_path,
-        &reply,
-        &codex_prompt(system, text),
-        model,
-    );
-    let output = run(program, &args, None, &dir.0, timeout)?;
+    let args = codex_args(&image, &schema_path, &reply, model);
+    let input = codex_prompt(system, text).into_bytes();
+    let output = run(program, &args, Some(input), &dir.0, timeout)?;
     codex_answer(&output, &reply)
 }
 
@@ -824,6 +857,45 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_program_left_running_does_not_hold_up_the_answer() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("claude");
+        executable(&program, "echo early; sleep 20 & printf late");
+        let started = Instant::now();
+        let output = run(&program, &[], None, dir.path(), Duration::from_secs(10)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(9),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(output.stdout, "early\nlate");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_answer_is_read_to_its_end() {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("claude");
+        executable(&program, "head -c 1000000 /dev/zero | tr '\\0' x");
+        let output = run(&program, &[], None, dir.path(), Duration::from_secs(30)).unwrap();
+        assert_eq!(output.stdout.len(), 1_000_000);
+    }
+
+    #[test]
+    fn a_refusal_of_one_capture_is_told_from_a_failing_cli() {
+        for why in [
+            "API Error: 400 image exceeds 5 MB maximum",
+            "This request appears to violate our Usage Policy",
+        ] {
+            assert!(matches!(failed(CLAUDE_NAME, why), AiError::Refused(_)));
+        }
+        for why in ["Not logged in", "You have exceeded your usage limit"] {
+            assert!(matches!(failed(CODEX_NAME, why), AiError::Endpoint(_)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_stalled_cli_is_killed_after_the_timeout() {
         let dir = TempDir::new().unwrap();
         let claude = fake_claude(dir.path(), "exec sleep 30");
@@ -844,13 +916,21 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn no_other_account_can_open_the_folder_a_cli_runs_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = WorkDir::new().unwrap();
+        let mode = fs::metadata(&dir.0).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
     #[test]
     fn codex_is_asked_for_the_chosen_model() {
         let args: Vec<String> = codex_args(
             Path::new("/tmp/run/capture.png"),
             Path::new("/tmp/run/schema.json"),
             Path::new("/tmp/run/reply.txt"),
-            "Describe it.",
             Some("gpt-5-mini"),
         )
         .into_iter()
@@ -858,7 +938,7 @@ pub(crate) mod tests {
         .collect();
         let at = args.iter().position(|arg| arg == "-m").unwrap();
         assert_eq!(args[at + 1], "gpt-5-mini");
-        assert_eq!(args.last().unwrap(), "Describe it.");
+        assert_eq!(args.last().unwrap(), "-");
     }
 
     #[test]
@@ -877,7 +957,6 @@ pub(crate) mod tests {
             Path::new("/tmp/run/capture.png"),
             Path::new("/tmp/run/schema.json"),
             Path::new("/tmp/run/reply.txt"),
-            "Describe it.",
             None,
         )
         .into_iter()
@@ -899,7 +978,7 @@ pub(crate) mod tests {
                 "/tmp/run/reply.txt",
                 "-c",
                 "model_reasoning_effort=\"low\"",
-                "Describe it.",
+                "-",
             ]
         );
         let prompt = codex_prompt(SYSTEM_PROMPT, "Describe it.");
@@ -977,12 +1056,15 @@ pub(crate) mod tests {
         let log = dir.path().join("log");
         let args = fs::read_to_string(log.join("args")).unwrap();
         assert!(args.starts_with("exec\n-i\n"), "{args}");
-        assert!(args.contains("Describe it."), "{args}");
+        assert!(!args.contains("Describe it."), "{args}");
         assert_eq!(fs::read(log.join("image")).unwrap(), b"png bytes");
         let sent: Value =
             serde_json::from_str(&fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(sent, schema);
-        assert_eq!(fs::read_to_string(log.join("stdin")).unwrap(), "");
+        assert_eq!(
+            fs::read_to_string(log.join("stdin")).unwrap(),
+            codex_prompt(SYSTEM_PROMPT, "Describe it.")
+        );
         let cwd = PathBuf::from(fs::read_to_string(log.join("cwd")).unwrap().trim());
         assert_ne!(cwd, env::current_dir().unwrap());
         assert_eq!(

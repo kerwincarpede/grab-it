@@ -16,6 +16,8 @@ import {
   WindowIcon,
 } from "./icons";
 import { onNavigate, startCapture, type CaptureKind, type MainView } from "./api";
+import { shortcutKey } from "./shortcutKey";
+import { useOutsideClick } from "../library/useOutsideClick";
 import Dialog from "./Dialog";
 import SettingsDialog from "./SettingsDialog";
 import UpdateDialog from "./UpdateDialog";
@@ -115,24 +117,13 @@ function CaptureButton({ onError }: { onError: (message: string) => void }) {
   const hotkeys = useEffectiveHotkeys();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const more = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
     box.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !box.current?.contains(event.target as Node)) {
-        if (event instanceof KeyboardEvent) more.current?.focus();
-        setOpen(false);
-      }
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", close);
-    };
   }, [open]);
+  const close = useCallback(() => setOpen(false), []);
+  useOutsideClick(box, open, close);
 
   function capture(kind: CaptureKind) {
     setOpen(false);
@@ -152,7 +143,6 @@ function CaptureButton({ onError }: { onError: (message: string) => void }) {
       </button>
       <button
         type="button"
-        ref={more}
         className="capture-more"
         aria-label="More captures"
         aria-haspopup="menu"
@@ -232,14 +222,20 @@ function UpdateSlot({ status, channel, onOpen, onCheck }: UpdateSlotProps) {
   }
   const version = currentVersion(status);
   const checking = status?.state === "checking";
+  const failed = status?.state === "failed";
   return (
     <div className="version">
-      <span className="version-dot" aria-hidden="true" />
+      <span className={`version-dot${failed ? " is-failed" : ""}`} aria-hidden="true" />
       {version && <span>v{version}</span>}
       {channel === "edge" && (
         <span className="version-channel" title="This copy updates to every change as soon as it is built.">
           Edge
         </span>
+      )}
+      {failed && (
+        <button type="button" className="link-button" title={`Couldn't check for updates: ${status.message}`} onClick={onOpen}>
+          Check failed
+        </button>
       )}
       <button
         type="button"
@@ -345,7 +341,7 @@ function AppWindow({ initialView = "library" }: { initialView?: MainView }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if (event.key === "," && (event.metaKey || event.ctrlKey)) {
+      if (shortcutKey(event) === "," && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setOpen((was) => (was?.kind === "settings" ? was : { kind: "settings", section: "general" }));
         return;

@@ -156,13 +156,15 @@ The capture overlay has its own bench in the running app: see [capture overlay p
 
 | Workflow | Runs |
 | --- | --- |
-| `ci.yml` | On pull requests that change more than docs: checks and coverage on Ubuntu 24.04, Rust tests on Windows and macOS, smoke tests on Linux and Windows, and native builds |
+| `ci.yml` | On every pull request. One that changes more than docs gets checks and coverage on Ubuntu 24.04, Rust tests on Windows and macOS, smoke tests on Linux and Windows, and native builds. One that changes the docs site gets a build of it, and one that changes the installer gets `install.yml` |
 | `release.yml` | On pushes to `main` that change more than docs; it calls `ci.yml`. See [releases](releases.md) |
 | `bench.yml` | Benchmarks on pull requests that touch benched code, and a stored baseline for each push to `main` |
-| `docs.yml` | Builds the docs site on pull requests and publishes it from `main` |
-| `install.yml` | The one-line installer, when it changes |
+| `docs.yml` | Publishes the docs site from `main` |
+| `install.yml` | Tests the one-line installer; `ci.yml` calls it |
 
-- Installers are built only when packaging inputs change (`packaging_route.sh`), for releases, or when asked for through **Actions → CI → Run workflow**. Other pull requests link the app without bundling it.
+- `ci_route.sh` chooses the jobs from the files a pull request changes. The workflow itself has no path filter, because a workflow that never starts also never reports, and a pull request would wait for it for ever.
+- **Required checks** is the one job to require before a merge. It always runs, and passes only when every other job passed or was not needed. A new job in `ci.yml` must be in its `needs`, which `test_ci_route.py` checks. It must keep `if: always()`: GitHub counts a skipped check as passed. Runs that are not for a pull request call it **All checks**, so that a manual run, which has no smoke tests, cannot stand in for it.
+- Installers are built only when packaging inputs change, for releases, or when asked for through **Actions → CI → Run workflow**. Other pull requests link the app without bundling it.
 - `build.rs` embeds `windows-app-manifest.xml` through the linker. Tauri's own manifest covers only the app, and without it the Windows test executables fail to start.
 - The Rust cache key names the build targets. A cache with an unchanged key is never saved again, so without them the universal macOS build would keep restoring a single-architecture cache.
 - `install_linux_deps.py` downloads all packages before installing any, with time limits and a second mirror, so that a timeout never interrupts dpkg.

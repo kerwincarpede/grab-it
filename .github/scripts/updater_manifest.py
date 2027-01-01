@@ -129,6 +129,21 @@ def is_version(release):
     return bool(VERSION_TAG.match(release.get("tag_name", "")))
 
 
+def without_repeats(releases):
+    seen = set()
+    listed = []
+    for release in reversed(releases):
+        _, section, _ = split_change_section(release.get("body"))
+        items = []
+        for _, title, credit in visible_changes(section):
+            change = credit.split()[-1] if credit else title
+            if change not in seen:
+                seen.add(change)
+                items.append(title)
+        listed.append({"version": version_of(release), "items": items})
+    return listed[::-1]
+
+
 def changes(release, history):
     earlier = [
         r
@@ -139,10 +154,7 @@ def changes(release, history):
         and version_key(version_of(r)) < version_key(version_of(release))
     ]
     earlier.sort(key=lambda r: version_key(version_of(r)), reverse=True)
-    return [
-        {"version": version_of(r), "items": change_items(r.get("body"))}
-        for r in [release, *earlier][:HISTORY]
-    ]
+    return without_repeats([release, *earlier])[:HISTORY]
 
 
 def main():

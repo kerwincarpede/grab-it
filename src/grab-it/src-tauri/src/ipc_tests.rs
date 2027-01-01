@@ -349,6 +349,8 @@ fn recording_editor_uses_the_opened_recordings_root_for_streams_and_sources() {
     let info = h.ok("recording_info", json!({}));
     assert_eq!(info["fileName"], "same.mp4");
     assert_eq!(info["source"], "2026-03/same.mp4");
+    assert_eq!(info["audio"], json!(["mixed"]));
+    assert_eq!(info["separateMicrophone"], false);
     assert_eq!(
         info["recordingsFolder"],
         json!(fs::canonicalize(&recordings).unwrap())
@@ -522,7 +524,7 @@ fn recording_transcribe_refuses_sources_it_cannot_resolve() {
     assert!(
         h.app
             .state::<crate::transcribe::TranscribeState>()
-            .begin(LABEL)
+            .begin(LABEL, &outside)
             .is_ok()
     );
 }
@@ -1234,6 +1236,32 @@ fn set_recording_saves_the_recording_settings() {
 }
 
 #[test]
+fn turning_ai_on_or_off_tells_the_other_windows() {
+    use tauri::Listener;
+
+    let h = Harness::new();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = told.clone();
+    h.app
+        .listen_any(crate::commands::SETTINGS_CHANGED_EVENT, move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    let save = |enabled: bool, model: &str| {
+        let ai = json!({ "enabled": enabled, "automaticDescriptions": false, "provider": "claudeCode", "claudeModel": model });
+        h.ok(
+            "set_preferences",
+            json!({ "preferences": { "afterCapture": "nothing", "copyToClipboard": false, "ai": ai } }),
+        );
+    };
+    save(true, "haiku");
+    save(true, "sonnet");
+    save(false, "sonnet");
+    wait_for("the other windows to be told", || {
+        told.load(std::sync::atomic::Ordering::SeqCst) == 2
+    });
+}
+
+#[test]
 fn a_saved_recording_setting_tells_the_other_windows() {
     use tauri::Listener;
 
@@ -1339,6 +1367,40 @@ fn set_last_export_folder_keeps_the_chosen_absolute_path() {
 }
 
 #[test]
+fn turning_agent_access_off_stops_an_agents_recording_and_no_other() {
+    use crate::record;
+    for by_agent in [true, false] {
+        let h = Harness::new();
+        h.ok("set_agent_access", json!({ "enabled": true }));
+        if by_agent {
+            record::mark_test_agent_recording(h.app.handle());
+        } else {
+            record::mark_test_recording(h.app.handle(), None);
+        }
+        h.ok("set_agent_access", json!({ "enabled": true }));
+        assert_eq!(h.ok("record_bar_status", json!({}))["phase"], "recording");
+        h.ok("set_agent_access", json!({ "enabled": false }));
+        assert_eq!(
+            h.ok("record_bar_status", json!({}))["phase"],
+            if by_agent { "saving" } else { "recording" }
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_agent_cannot_stop_the_users_recording() {
+    let h = Harness::new();
+    if crate::portal::is_wayland() {
+        return;
+    }
+    crate::record::mark_test_recording(h.app.handle(), None);
+    let refused = crate::agent::run(h.app.handle(), crate::control::Request::Stop).unwrap_err();
+    assert!(refused.contains("the user's own"), "{refused}");
+    assert_eq!(h.ok("record_bar_status", json!({}))["phase"], "recording");
+}
+
+#[test]
 fn set_agent_access_saves_the_switch() {
     let h = Harness::new();
     let settings = h.ok("set_agent_access", json!({ "enabled": true }));
@@ -1372,7 +1434,7 @@ fn editor_preferences_round_trip() {
     });
     let saved = h.ok(
         "set_editor_preferences",
-        json!({ "preferences": preferences }),
+        json!({ "before": {}, "preferences": preferences }),
     );
     assert_eq!(saved, preferences);
     assert_eq!(h.ok("get_editor_preferences", json!({})), preferences);
@@ -1386,7 +1448,7 @@ fn set_editor_preferences_keeps_what_settings_owns() {
     h.ok("set_favorite_colors", json!({ "colors": ["#123456"] }));
     let saved = h.ok(
         "set_editor_preferences",
-        json!({ "preferences": {
+        json!({ "before": {}, "preferences": {
             "tool": "rect",
             "autoBackdrop": false,
             "favoriteColors": [],
@@ -1399,12 +1461,48 @@ fn set_editor_preferences_keeps_what_settings_owns() {
 }
 
 #[test]
+fn an_editor_saves_only_the_choices_it_changed() {
+    let h = Harness::new();
+    let before = json!({ "tool": "blur", "blurMode": "blur", "widths": { "arrow": 4, "text": 24, "step": 9 }, "textBackground": false, "fill": false });
+    h.ok(
+        "set_editor_preferences",
+        json!({ "before": {}, "preferences": before }),
+    );
+    let mut first = before.clone();
+    first["blurMode"] = json!("solid");
+    first["widths"]["text"] = json!(30);
+    first["textBackground"] = json!(true);
+    let mut second = before.clone();
+    second["tool"] = json!("text");
+    second["widths"]["arrow"] = json!(12);
+    second["widths"].as_object_mut().unwrap().remove("step");
+    for change in [first, second.clone()] {
+        h.ok(
+            "set_editor_preferences",
+            json!({ "before": before, "preferences": change }),
+        );
+    }
+    assert_eq!(
+        h.ok("get_editor_preferences", json!({})),
+        json!({ "tool": "text", "blurMode": "solid", "widths": { "arrow": 12, "text": 30 }, "textBackground": true, "fill": false })
+    );
+
+    second["textStyle"] = json!("outline");
+    let saved = h.ok(
+        "set_editor_preferences",
+        json!({ "before": before, "preferences": second }),
+    );
+    assert_eq!(saved["textStyle"], "outline");
+    assert_eq!(saved["textBackground"], false);
+}
+
+#[test]
 fn set_editor_preferences_refuses_invalid_preferences() {
     let h = Harness::new();
     assert_invalid_arg(
         &h.err(
             "set_editor_preferences",
-            json!({ "preferences": { "widths": { "arrow": -1 } } }),
+            json!({ "before": {}, "preferences": { "widths": { "arrow": -1 } } }),
         ),
         "set_editor_preferences",
         "preferences",
@@ -1413,7 +1511,7 @@ fn set_editor_preferences_refuses_invalid_preferences() {
     assert!(
         !h.err(
             "set_editor_preferences",
-            json!({ "preferences": { "tool": "arrow" } }),
+            json!({ "before": {}, "preferences": { "tool": "arrow" } }),
         )
         .is_empty()
     );
@@ -1941,6 +2039,97 @@ fn library_rename_moves_the_file_and_its_sidecars() {
     assert_eq!(same["path"], shot["path"]);
 }
 
+fn answer_when_asked_to_save<T: Send + 'static>(
+    window: &WebviewWindow,
+    saves: bool,
+    seen: impl Fn() -> T + Send + 'static,
+) -> std::sync::mpsc::Receiver<T> {
+    use tauri::Listener;
+    let (send, when_asked) = std::sync::mpsc::channel();
+    let page = window.clone();
+    window.listen(crate::closing::SAVE_EDITS_EVENT, move |event| {
+        send.send(seen()).unwrap();
+        let request = event.payload().parse().unwrap();
+        let page = page.clone();
+        std::thread::spawn(move || {
+            let state = page.state::<crate::closing::ClosingState>();
+            crate::closing::edits_saved(request, saves, page.clone(), state);
+        });
+    });
+    when_asked
+}
+
+fn open_editor_page(h: &Harness, path: &Path, saves: bool) -> std::sync::mpsc::Receiver<bool> {
+    let label = "editor-7";
+    let window = WebviewWindowBuilder::new(&h.app, label, WebviewUrl::default())
+        .build()
+        .unwrap();
+    h.app
+        .state::<EditorState>()
+        .insert(label, path.to_path_buf());
+    let path = path.to_path_buf();
+    answer_when_asked_to_save(&window, saves, move || path.is_file())
+}
+
+#[test]
+fn an_open_editor_saves_what_is_being_typed_before_its_capture_is_renamed() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let files_when_asked = open_editor_page(&h, &seeded.invoice_path(), true);
+    let rename = json!({ "id": seeded.invoice, "name": "New" });
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.png");
+    assert_eq!(files_when_asked.try_iter().collect::<Vec<_>>(), [true]);
+}
+
+#[test]
+fn the_open_guide_saves_what_is_being_typed_before_another_takes_its_window() {
+    let _alone = crate::steps::alone_with_no_open_guide();
+    let h = Harness::new();
+    let app = h.app.handle();
+    let guide = |name: &str| {
+        let path = h.dir.path().join(format!("{name}.guide.json"));
+        fs::write(&path, json!({ "version": 1, "steps": [] }).to_string()).unwrap();
+        path
+    };
+    crate::steps::show_guide(app, &guide("First")).unwrap();
+    let window = app.get_webview_window(crate::windows::GUIDE_LABEL).unwrap();
+    let title = |app: &crate::rt::AppHandle| crate::steps::guide_info(app.clone()).unwrap().title;
+    let page = app.clone();
+    let titles = answer_when_asked_to_save(&window, true, move || title(&page));
+    crate::steps::show_guide(app, &guide("Second")).unwrap();
+    assert_eq!(titles.try_iter().collect::<Vec<_>>(), ["First"]);
+    assert_eq!(title(app), "Second");
+}
+
+#[test]
+fn a_guide_that_cannot_be_saved_keeps_its_window() {
+    let _alone = crate::steps::alone_with_no_open_guide();
+    let h = Harness::new();
+    let app = h.app.handle();
+    let guide = h.dir.path().join("First.guide.json");
+    fs::write(&guide, json!({ "version": 1, "steps": [] }).to_string()).unwrap();
+    crate::steps::show_guide(app, &guide).unwrap();
+    let window = app.get_webview_window(crate::windows::GUIDE_LABEL).unwrap();
+    let _asked = answer_when_asked_to_save(&window, false, || ());
+    crate::steps::show_guide(app, &h.dir.path().join("Second.guide.json")).unwrap();
+    assert_eq!(h.ok("guide_info", json!({}))["title"], "First");
+}
+
+#[test]
+fn a_capture_is_not_renamed_while_its_editor_cannot_save() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let _files = open_editor_page(&h, &seeded.invoice_path(), false);
+    assert_eq!(
+        h.err(
+            "library_rename",
+            json!({ "id": seeded.invoice, "name": "New" })
+        ),
+        "The edits open in its editor could not be saved. Close that window first."
+    );
+    assert!(seeded.invoice_path().is_file());
+}
+
 #[test]
 fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
     let h = Harness::new();
@@ -1965,6 +2154,89 @@ fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
     assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
     let saved = fs::read_to_string(joined.with_file_name("joined.edits.json")).unwrap();
     assert!(saved.contains("New.mp4") && !saved.contains("used.mp4"));
+}
+
+#[test]
+fn a_recording_is_not_renamed_while_undo_could_bring_it_back() {
+    let h = Harness::new();
+    let joined = h.open_recording("joined.mp4");
+    let used = joined.with_file_name("used.mp4");
+    fs::write(&used, b"video bytes").unwrap();
+    library::record_recording(h.app.handle(), &used, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let clip = json!({ "id": "c", "source": "used.mp4", "startMs": 0, "endMs": 900 });
+    crate::recording_editor::write_edits(&joined, &json!({ "version": 2, "clips": [clip] }))
+        .unwrap();
+    h.ok("recording_save_edits", json!({ "edits": { "version": 1 } }));
+    let rename = json!({ "id": id, "name": "New" });
+    assert_eq!(
+        h.err("library_rename", rename.clone()),
+        "Undo could bring it back into joined.mp4, which is open in the video editor. Close that window first."
+    );
+    assert!(used.is_file());
+
+    h.app
+        .state::<crate::recording_editor::RecordingEditorState>()
+        .remove(LABEL);
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+}
+
+#[test]
+fn a_recording_is_not_renamed_or_removed_while_it_is_exported() {
+    use crate::recording_editor::RecordingEditorState;
+    let h = Harness::new();
+    let video = h.open_recording("tour.mp4");
+    let _asked = answer_when_asked_to_save(&h.webview, true, || ());
+    library::record_recording(h.app.handle(), &video, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let editors = h.app.state::<RecordingEditorState>();
+    let original = fs::canonicalize(&video).unwrap();
+    editors.begin_export(LABEL, &original).unwrap();
+
+    let busy = "It is being exported. Wait for the export to finish, or cancel it first.";
+    let rename = json!({ "id": id, "name": "New" });
+    assert_eq!(h.err("library_rename", rename.clone()), busy);
+    assert_eq!(h.err("library_trash", json!({ "id": id })), busy);
+    assert_eq!(h.err("library_delete", json!({ "id": id })), busy);
+    assert_eq!(
+        library::move_to_trash(h.app.handle(), &video),
+        Err(busy.to_owned())
+    );
+    assert!(video.is_file());
+    assert_eq!(editors.label_for(&video).as_deref(), Some(LABEL));
+
+    editors.finish_export(LABEL);
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+}
+
+#[test]
+fn a_transcript_follows_its_recording_and_goes_with_it() {
+    use crate::transcribe::{TranscribeState, silent_transcript, transcript_path};
+    let h = Harness::new();
+    let video = h.open_recording("talk.mp4");
+    let _asked = answer_when_asked_to_save(&h.webview, true, || ());
+    library::record_recording(h.app.handle(), &video, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let transcribing = h.app.state::<TranscribeState>();
+    let opened = fs::canonicalize(&video).unwrap();
+
+    transcribing.begin(LABEL, &opened).unwrap();
+    h.ok("library_rename", json!({ "id": id, "name": "New" }));
+    transcribing.save(LABEL, &silent_transcript()).unwrap();
+    let renamed = video.with_file_name("New.mp4");
+    assert!(transcript_path(&renamed).is_file());
+    assert!(!transcript_path(&video).exists());
+
+    transcribing.finish(LABEL);
+    transcribing
+        .begin(LABEL, &fs::canonicalize(&renamed).unwrap())
+        .unwrap();
+    h.ok("library_delete", json!({ "id": id }));
+    assert_eq!(
+        transcribing.save(LABEL, &silent_transcript()),
+        Err("Transcribing cancelled".to_owned())
+    );
+    assert!(!transcript_path(&renamed).exists());
 }
 
 #[test]
@@ -2765,7 +3037,8 @@ fn editor_save_annotations_round_trips_the_sidecar() {
     );
     let sidecar = capture::annotations_path(&path);
     let saved: Value = serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
-    assert_eq!(saved, annotations);
+    assert_eq!(saved["shapes"], annotations["shapes"]);
+    assert_eq!(saved["backdrop"], annotations["backdrop"]);
     assert_eq!(h.ok("editor_info", json!({}))["annotations"], annotations);
 
     let read = h.ok("library_annotations", json!({ "id": seeded.invoice }));
@@ -2848,6 +3121,98 @@ fn library_annotations_refuses_what_it_cannot_read() {
 }
 
 #[test]
+fn the_card_follows_a_capture_renamed_in_the_library() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let old = seeded.invoice_path();
+    let state = h.app.state::<crate::quick::QuickState>();
+    let generation = state.hold(crate::quick::QuickItem::capture(&old, (8, 6), false));
+    let renamed = h.ok(
+        "library_rename",
+        json!({ "id": seeded.invoice, "name": "March" }),
+    );
+    let card = h.ok("quick_info", json!({}));
+    assert_eq!(card["generation"], generation);
+    assert_eq!(card["item"]["path"], renamed["path"]);
+    assert_eq!(card["item"]["fileName"], "March.png");
+
+    for action in ["delete", "copy"] {
+        let generation = state.hold(crate::quick::QuickItem::Recorded {
+            path: old.clone(),
+            file_name: "invoice.png".into(),
+            duration_ms: 1_000,
+            bytes: 10,
+            format: crate::settings::RecordingFormat::Gif,
+            fallback: None,
+        });
+        let said = h.err(
+            "quick_action",
+            json!({ "action": action, "generation": generation }),
+        );
+        assert_eq!(said, "invoice.png is no longer there.", "{action}");
+    }
+}
+
+#[test]
+fn the_card_never_gives_the_original_of_an_edited_capture() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let path = seeded.invoice_path();
+    let item = crate::quick::QuickItem::capture(&path, (8, 6), false);
+    let generation = h.app.state::<crate::quick::QuickState>().hold(item);
+    let edits = || h.invoke("quick_edits", json!({ "generation": generation }));
+    let act = |action: &str| {
+        h.err(
+            "quick_action",
+            json!({ "action": action, "generation": generation }),
+        )
+    };
+    assert_eq!(edits(), Ok(Value::Null));
+
+    let annotations = json!({ "version": 1, "shapes": [{ "type": "blur" }] });
+    let sidecar = capture::annotations_path(&path);
+    fs::write(&sidecar, annotations.to_string()).unwrap();
+    let saved = edits().unwrap();
+    assert_eq!(saved["annotations"], annotations);
+    assert_eq!(saved["scaleFactor"], 2.0);
+    for action in ["copy", "pin"] {
+        assert_eq!(
+            act(action),
+            "This capture has just been edited. Try again.",
+            "{action}"
+        );
+    }
+    assert_eq!(
+        h.bytes("quick_image", json!({ "generation": generation })),
+        fs::read(&path).unwrap()
+    );
+    let assets = capture::assets_dir(&path);
+    fs::create_dir_all(&assets).unwrap();
+    fs::copy(seeded.plain_path(), assets.join("logo.png")).unwrap();
+    assert_eq!(
+        h.bytes(
+            "quick_asset_image",
+            json!({ "generation": generation, "name": "logo.png" })
+        ),
+        fs::read(seeded.plain_path()).unwrap()
+    );
+
+    fs::write(&sidecar, json!({ "version": 9, "shapes": [] }).to_string()).unwrap();
+    let unknown = "unsupported annotations version 9";
+    assert_eq!(edits(), Err(json!(unknown)));
+    for action in ["copy", "pin"] {
+        assert_eq!(act(action), unknown, "{action}");
+    }
+
+    let newer = json!({ "generation": generation + 1 });
+    assert_eq!(h.ok("quick_edits", newer.clone()), Value::Null);
+    assert_eq!(
+        h.err("quick_image", newer),
+        "there is no capture on the card"
+    );
+}
+
+#[test]
 fn editor_image_sends_the_original_bytes() {
     let h = Harness::new();
     let seeded = h.seed();
@@ -2864,6 +3229,30 @@ fn editor_image_sends_the_original_bytes() {
     assert_starts_with(
         &h.err("editor_image", json!({})),
         &format!("could not open {}: ", seeded.invoice_path().display()),
+    );
+}
+
+#[test]
+fn words_are_not_read_from_a_picture_another_app_has_changed() {
+    let h = Harness::new();
+    let seeded = h.seed();
+    let path = seeded.invoice_path();
+    h.edit(&path);
+    let shown = h.bytes("editor_image", json!({}));
+    let words = h.ok("editor_words", json!({}));
+    assert_ne!(words, json!([]));
+
+    write_png(&path, 30, 20);
+    for command in ["editor_words", "editor_faces"] {
+        assert_starts_with(
+            &h.err(command, json!({})),
+            "Another app has changed this picture.",
+        );
+    }
+    fs::write(&path, shown).unwrap();
+    assert_eq!(
+        h.app.state::<EditorState>().check_still_shown(LABEL, &path),
+        Ok(())
     );
 }
 
@@ -3213,6 +3602,38 @@ fn overlay_opaque_requires_an_open_session_for_the_calling_window() {
 }
 
 #[test]
+fn no_other_capture_starts_over_a_running_scrolling_capture() {
+    use crate::{
+        actions::{self, Action},
+        overlay, scroll,
+    };
+    let h = Harness::new();
+    let app = h.app.handle();
+    let was_held_back = scroll::seed_running(app);
+    for action in [
+        Action::Region,
+        Action::Window,
+        Action::Screen,
+        Action::Monitor(0),
+        Action::Repeat,
+        Action::Text,
+        Action::Colour,
+        Action::Record,
+        Action::AllInOne,
+        Action::Steps,
+        Action::Scroll,
+    ] {
+        actions::start(app, action);
+        assert!(was_held_back(), "{action:?}");
+        actions::start_from_hotkey(app, action);
+        assert!(was_held_back(), "{action:?} from its hotkey");
+        assert!(!overlay::is_open(app), "{action:?}");
+    }
+    assert!(overlay::timed_capture_blocked(app));
+    assert!(was_held_back());
+}
+
+#[test]
 fn the_open_window_shows_updates_when_asked_and_stays_as_it_is_on_reopen() {
     use crate::windows;
     use tauri::Listener;
@@ -3279,5 +3700,67 @@ fn a_pin_keeps_its_image_and_explains_annotate_once_its_capture_is_deleted() {
     assert_eq!(
         h.err("pin_edit", json!({})),
         "This capture is no longer in the Library."
+    );
+}
+
+fn describe_with(h: &Harness, enabled: bool, endpoint: &str) {
+    h.ok(
+        "set_preferences",
+        json!({ "preferences": {
+            "afterCapture": "nothing",
+            "copyToClipboard": false,
+            "ai": {
+                "enabled": enabled,
+                "automaticDescriptions": true,
+                "provider": "endpoint",
+                "endpoint": endpoint,
+                "model": "vision",
+            },
+        } }),
+    );
+}
+
+#[test]
+fn a_step_capture_follows_the_ai_settings_while_it_runs() {
+    use crate::ai::tests::{Reply, serve};
+
+    let reply = || Reply::Chat(r#"{"description": "Click Save."}"#.into());
+    let h = Harness::new();
+    let (old, new) = (serve(vec![reply(), reply()]), serve(vec![reply()]));
+    describe_with(&h, true, &old.endpoint);
+    let (steps, received) = std::sync::mpsc::channel();
+    let app = h.app.handle().clone();
+    let guide = h.dir.path().join("guide.json");
+    let describing =
+        std::thread::spawn(move || crate::steps::describe_test_steps(&app, &guide, received));
+
+    steps.send(vec![1]).unwrap();
+    wait_for("the first step", || old.requests().len() == 1);
+    describe_with(&h, true, &new.endpoint);
+    steps.send(vec![2]).unwrap();
+    wait_for("the new provider", || new.requests().len() == 1);
+    describe_with(&h, false, &new.endpoint);
+    steps.send(vec![3]).unwrap();
+    drop(steps);
+    describing.join().unwrap();
+    assert_eq!((old.requests().len(), new.requests().len()), (1, 1));
+}
+
+#[test]
+fn a_drawn_capture_reaches_whoever_asked_for_it() {
+    let h = Harness::new();
+    let app = h.app.handle();
+    let expected = crate::drawing::expect_test_picture(app, LABEL);
+    h.invoke_raw("drawing_done", vec![1, 2], HeaderMap::new())
+        .unwrap();
+    assert_eq!(expected.recv_timeout(WAIT).unwrap(), Ok(vec![1, 2]));
+    let expected = crate::drawing::expect_test_picture(app, LABEL);
+    h.ok("drawing_failed", json!({ "message": "no" }));
+    assert_eq!(expected.recv_timeout(WAIT).unwrap(), Err("no".into()));
+    assert!(!h.err("drawing_done", json!({})).is_empty());
+
+    assert_eq!(
+        crate::drawing::test_picture(app, 1),
+        Err("it took too long".into())
     );
 }

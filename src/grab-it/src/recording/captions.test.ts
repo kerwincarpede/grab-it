@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   cueBox,
   fitCueLines,
-  graphemes,
   cueShowings,
+  shownText,
+  withSpoken,
   cuesFromTranscript,
   DEFAULT_CAPTION_STYLE,
+  graphemes,
   MAX_CUE_MS,
   MAX_LINE_CHARS,
   moveCueWithin,
@@ -73,9 +75,15 @@ describe("cues from a transcript", () => {
     ]);
   });
 
+  it("shows one word for no longer than 6 s, as older transcripts hold words that last through a pause", () => {
+    const word = { text: "Right.", startMs: 900, endMs: 18_900 };
+    const transcript: Transcript = { version: 1, model: "m", language: "en", segments: [{ startMs: 900, endMs: 18_900, text: "Right.", words: [word] }] };
+    expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids())).toEqual([{ id: "c1", startMs: 900, endMs: 6900, text: "Right.", spoken: { startMs: 900, endMs: 6900, text: "Right." } }]);
+  });
+
   it("spreads a segment without word times", () => {
     const transcript: Transcript = { version: 1, model: "m", language: "en", segments: [{ startMs: 1000, endMs: 2000, text: " Hi all ", words: [] }] };
-    expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids())).toEqual([{ id: "c1", startMs: 1000, endMs: 2000, text: "Hi all" }]);
+    expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids())).toEqual([{ id: "c1", startMs: 1000, endMs: 2000, text: "Hi all", spoken: { startMs: 1000, endMs: 2000, text: "Hi all" } }]);
   });
 
   it("splits text written without spaces between characters, keeping the line and time limits", () => {
@@ -112,10 +120,26 @@ describe("cues from a transcript", () => {
     [["你", "好", "，", "Kim", "！"], "你好，Kim！"],
     [["𠮷", "野", "家"], "𠮷野家"],
     [["Hello,", "world!"], "Hello, world!"],
-  ])("puts no space around full-width punctuation in %j", (texts, text) => {
+    [["你", "好", ",", "世", "界", "!"], "你好,世界!"],
+    [["你", "好,", "世", "界"], "你好,世界"],
+    [["我", "用", "Rust,", "你", "呢", "?"], "我用 Rust, 你呢?"],
+    [["你", "好", ",", "Kim"], "你好, Kim"],
+  ])("puts no space around full-width punctuation or plain punctuation in Chinese in %j", (texts, text) => {
     const words = texts.map((each, index) => ({ text: each, startMs: index * 500, endMs: (index + 1) * 500 }));
     const transcript = { version: 1, model: "whisper-base", language: null, segments: [{ startMs: 0, endMs: texts.length * 500, text, words }] };
     expect(cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids()).map((cue) => cue.text)).toEqual([text]);
+  });
+
+  it("never starts a caption with a vowel or tone mark that belongs to the letter before", () => {
+    const text = "ที่นี่มีน้ำดื่มให้ผู้เข้าร่วมทุกคน".repeat(8);
+    const marks = Array.from(text);
+    for (const words of [[text], marks]) {
+      const timed = words.map((each, index) => ({ text: each, startMs: (index * 20_000) / words.length, endMs: ((index + 1) * 20_000) / words.length }));
+      const transcript = { version: 1, model: "whisper-base", language: "th", segments: [{ startMs: 0, endMs: 20_000, text, words: timed }] };
+      const cues = cuesFromTranscript(transcript, "a.mp4", "a.mp4", ids());
+      expect(cues.length).toBeGreaterThan(3);
+      expect(cues.flatMap((cue) => graphemes(cue.text))).toEqual(graphemes(text));
+    }
   });
 
   it("keeps cues inside their segment and the recording, and makes none past its end", () => {
@@ -227,6 +251,55 @@ describe("cues on the sequence", () => {
     ];
     const long: Cue = { ...cue, text: "word ".repeat(12).trim() };
     expect(subtitleCues([long], split, "a.mp4")).toEqual([{ startMs: 1000, endMs: 3000, text: `${"word ".repeat(8).trim()}\n${"word ".repeat(4).trim()}` }]);
+  });
+
+  describe("words that are cut out", () => {
+    const text = "My pin is 4821 thank you";
+    const said: Cue = { id: "q", startMs: 1000, endMs: 3000, text, spoken: { text, startMs: 1000, endMs: 3000 } };
+    const around = (fromMs: number, toMs: number): Clip[] => [
+      { id: "one", source: "a.mp4", startMs: 0, endMs: fromMs },
+      { id: "two", source: "a.mp4", startMs: toMs, endMs: 5000 },
+    ];
+    const shown = (cue: Cue, clips: Clip[]) => cueShowings([cue], clips, "a.mp4", true).map((each) => shownText(each.cue, each.heard));
+    const cut = around(1700, 2200);
+
+    it("leave the caption and the subtitles on both sides of the cut", () => {
+      expect(shown(said, cut)).toEqual(["My pin is", "thank you"]);
+      expect(subtitleCues([said], cut, "a.mp4")).toEqual([
+        { startMs: 1000, endMs: 1700, text: "My pin is" },
+        { startMs: 1700, endMs: 2500, text: "thank you" },
+      ]);
+    });
+
+    it("leave it when the recording is trimmed", () => {
+      const [showing] = cueShowings([said], [{ id: "own", source: "a.mp4", startMs: 0, endMs: 1700 }], "a.mp4", false);
+      expect(shownText(showing.cue, showing.heard)).toBe("My pin is");
+    });
+
+    it("leave it after its text was corrected, which keeps the corrections", () => {
+      expect(shown({ ...said, text: "My PIN code is 4821, thank you!" }, cut)).toEqual(["My PIN code is", "thank you!"]);
+      expect(shown({ ...said, text: "My pin is thank you" }, cut)).toEqual(["My pin is", "thank you"]);
+      expect(shown({ ...said, text: "My pin is" }, cut)).toEqual(["My pin is", ""]);
+    });
+
+    it("leave text written without spaces", () => {
+      const thai = "一二三四五六七八九十";
+      expect(shown({ ...said, text: thai, spoken: { text: thai, startMs: 1000, endMs: 3000 } }, around(1600, 2200))).toEqual(["一二三", "七八九十"]);
+    });
+
+    it("stay when nothing was cut, and in a caption typed by hand", () => {
+      expect(shown(said, around(1700, 1700))).toEqual([text, text]);
+      expect(shown({ ...said, spoken: undefined }, cut)).toEqual([text, text]);
+      expect(shown({ ...said, startMs: 3500, endMs: 4500 }, cut)).toEqual([text]);
+    });
+
+    it("are known again in captions saved without them, from the transcript", () => {
+      const made = [said, { ...said, id: "r", source: "b.mp4" }];
+      const old: Cue = { id: "old", startMs: 1000, endMs: 3000, text: "My pin is 4812 thank you" };
+      const moved: Cue = { id: "moved", startMs: 1500, endMs: 3200, text };
+      const typed: Cue = { id: "typed", startMs: 1200, endMs: 2000, text: "Press Save" };
+      expect(withSpoken([old, moved, typed], made)).toEqual([{ ...old, spoken: said.spoken }, { ...moved, spoken: said.spoken }, typed]);
+    });
   });
 
   it("moves and resizes a cue inside its room", () => {

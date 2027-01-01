@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
     time::{Duration, Instant},
@@ -18,6 +18,7 @@ use tauri::{Emitter, Manager, State};
 use crate::rt::AppHandle;
 use crate::{
     ai_cli,
+    away::{Away, is_away},
     commands::{SettingsState, lock},
     library::{AiDescription, AiJob, LIBRARY_CHANGED_EVENT, LibraryError, LibraryState},
     settings::{AiProvider, AiSettings},
@@ -62,16 +63,23 @@ pub(crate) const SYSTEM_PROMPT: &str = "You describe screenshots for a personal 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiError {
     Image(String),
+    Away(String),
     Response(String),
+    Undrawn(String),
+    Refused(String),
     Endpoint(String),
 }
 
 impl fmt::Display for AiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Image(err) => write!(f, "Could not read the capture: {err}"),
+            Self::Image(err) | Self::Away(err) => write!(f, "Could not read the capture: {err}"),
             Self::Response(err) => write!(f, "The model's answer could not be used: {err}"),
-            Self::Endpoint(err) => f.write_str(err),
+            Self::Undrawn(err) => write!(
+                f,
+                "Nothing was sent, because the capture could not be drawn with its edits: {err}"
+            ),
+            Self::Refused(err) | Self::Endpoint(err) => f.write_str(err),
         }
     }
 }
@@ -133,6 +141,31 @@ pub fn agent(stall: Duration) -> ureq::Agent {
         .new_agent()
 }
 
+fn on_this_computer(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    uri.host().is_some_and(|host| {
+        let host = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        host == "localhost"
+            || host.ends_with(".localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+    })
+}
+
+fn past_the_proxy<Any>(request: ureq::RequestBuilder<Any>, url: &str) -> ureq::RequestBuilder<Any> {
+    if on_this_computer(url) {
+        request.config().proxy(None).build()
+    } else {
+        request
+    }
+}
+
 #[derive(Clone)]
 pub struct Clients {
     pub http: ureq::Agent,
@@ -140,6 +173,7 @@ pub struct Clients {
     pub codex: Option<PathBuf>,
     pub cli_timeout: Duration,
     pub reasoning: Arc<Mutex<Option<(String, String)>>>,
+    pub wanted: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Clients {
@@ -150,7 +184,13 @@ impl Clients {
             codex: ai_cli::find_codex(),
             cli_timeout: stall,
             reasoning: Arc::default(),
+            wanted: Arc::new(|| true),
         }
+    }
+
+    pub fn while_unchanged(&mut self, app: &AppHandle, ai: &AiSettings) {
+        let (app, ai) = (app.clone(), ai.clone());
+        self.wanted = Arc::new(move || current_settings(&app) == ai);
     }
 
     fn claude(&self) -> Result<&Path, AiError> {
@@ -163,7 +203,13 @@ impl Clients {
 }
 
 pub fn png_bytes(png: &Path) -> Result<Vec<u8>, AiError> {
-    let image = image::open(png).map_err(|err| AiError::Image(err.to_string()))?;
+    let image = crate::picture::open(png).map_err(|err| {
+        if is_away(&err, png) {
+            AiError::Away(err.to_string())
+        } else {
+            AiError::Image(err.to_string())
+        }
+    })?;
     fit_png(image)
 }
 
@@ -305,7 +351,8 @@ fn api_error_message(body: &str) -> String {
 
 fn post(agent: &ureq::Agent, ai: &AiSettings, body: &Value) -> Result<String, Failure> {
     let url = format!("{}/chat/completions", ai.endpoint.trim_end_matches('/'));
-    let mut request = agent.post(&url).header("Content-Type", "application/json");
+    let mut request =
+        past_the_proxy(agent.post(&url), &url).header("Content-Type", "application/json");
     if let Some(key) = ai.api_key.as_deref().filter(|key| !key.is_empty()) {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -397,7 +444,14 @@ fn complete(clients: &Clients, ai: &AiSettings, mut body: Value) -> Result<Strin
         *budget = Value::from(larger);
         raised = true;
     }
+    let mut sent = false;
     loop {
+        if sent && !(clients.wanted)() {
+            return Err(AiError::Endpoint(
+                "The AI settings changed before the provider answered. Try again.".into(),
+            ));
+        }
+        sent = true;
         match post(&clients.http, ai, &body) {
             Ok(text) => match reply_text(&text) {
                 Err(AiError::Response(message)) if message == THOUGHT_OUT => {
@@ -450,8 +504,32 @@ fn refuses_images(model: &str, detail: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
+pub(crate) fn blames_the_capture(detail: &str) -> bool {
+    let lower = detail.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    says(&[
+        "content policy",
+        "content_policy",
+        "content_filter",
+        "usage policy",
+        "safety",
+        "moderation",
+    ]) || (says(&["image"]) && says(&["too large", "too big", "exceed", "could not process"]))
+}
+
 fn endpoint_error(model: &str, failure: Failure) -> AiError {
     let message = failure.message;
+    let blamed =
+        !matches!(failure.status, None | Some(401 | 429)) && blames_the_capture(&failure.detail);
+    let misfit = matches!(
+        failure.status,
+        Some(400 | 405..=407 | 409..=428 | 430..=500)
+    ) && !refuses_images(model, &failure.detail);
+    if blamed || misfit {
+        return AiError::Refused(format!(
+            "The provider did not accept the request. Details: {message}"
+        ));
+    }
     AiError::Endpoint(match failure.status {
         None => format!(
             "The server did not answer. Check that it is running and that the URL is right. Details: {message}"
@@ -599,15 +677,19 @@ pub fn ask(clients: &Clients, ai: &AiSettings, question: &Ask) -> Result<String,
     }
 }
 
-pub fn describe(clients: &Clients, ai: &AiSettings, job: &AiJob) -> Result<AiDescription, AiError> {
-    let png = png_bytes(&job.path)?;
+fn describe(
+    clients: &Clients,
+    ai: &AiSettings,
+    job: &AiJob,
+    png: &[u8],
+) -> Result<AiDescription, AiError> {
     let reply = ask(
         clients,
         ai,
         &Ask {
             system: SYSTEM_PROMPT,
             prompt: &prompt(job),
-            png: &png,
+            png,
             schema: &description_schema(),
             max_tokens: DESCRIPTION_MAX_TOKENS,
         },
@@ -687,7 +769,7 @@ pub fn list_models(
     api_key: Option<&str>,
 ) -> Result<Vec<String>, AiError> {
     let url = format!("{}/models", endpoint.trim().trim_end_matches('/'));
-    let mut request = agent.get(&url);
+    let mut request = past_the_proxy(agent.get(&url), &url);
     if let Some(key) = api_key.map(str::trim).filter(|key| !key.is_empty()) {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -737,37 +819,190 @@ pub enum Step {
     Off,
     Empty,
     Described(i64),
-    Failed(i64),
+    Failed(i64, String),
+    SetAside(i64),
     Gone(i64),
+    Away(i64),
     Stopped(String),
 }
 
+pub struct Drawn {
+    pub image: image::DynamicImage,
+    pub text: Option<String>,
+}
+
+pub struct Hooks<'a> {
+    pub draw: &'a dyn Fn(i64) -> Result<Drawn, String>,
+    pub unchanged: &'a dyn Fn() -> bool,
+}
+
+const REFUSALS_IN_A_ROW: usize = 3;
+
+struct Refusal {
+    id: i64,
+    answered_since: bool,
+}
+
+#[derive(Default)]
+pub struct Refusals {
+    set_aside: Vec<Refusal>,
+    in_a_row: usize,
+}
+
+impl Refusals {
+    fn resume(&mut self) {
+        self.in_a_row = 0;
+    }
+
+    fn answered(&mut self, id: i64) {
+        self.in_a_row = 0;
+        self.set_aside.retain(|refusal| refusal.id != id);
+        for refusal in &mut self.set_aside {
+            refusal.answered_since = true;
+        }
+    }
+
+    fn refused(&mut self, id: i64) -> bool {
+        if let Some(at) = self
+            .set_aside
+            .iter()
+            .position(|refusal| refusal.id == id && refusal.answered_since)
+        {
+            self.set_aside.remove(at);
+            return true;
+        }
+        self.in_a_row += 1;
+        if !self.set_aside.iter().any(|refusal| refusal.id == id) {
+            self.set_aside.push(Refusal {
+                id,
+                answered_since: false,
+            });
+        }
+        false
+    }
+
+    fn next(
+        &mut self,
+        library: &LibraryState,
+        away: &[i64],
+    ) -> Result<Option<AiJob>, LibraryError> {
+        let library = library.lock();
+        let mut waiting = Vec::new();
+        for refusal in std::mem::take(&mut self.set_aside) {
+            if library.ai_waiting(refusal.id)? {
+                waiting.push(refusal);
+            }
+        }
+        self.set_aside = waiting;
+        if self.in_a_row >= REFUSALS_IN_A_ROW {
+            return Ok(None);
+        }
+        let refused = self.set_aside.iter().map(|refusal| refusal.id);
+        let all: Vec<i64> = away.iter().copied().chain(refused).collect();
+        if let Some(job) = library.next_for_ai_except(&all)? {
+            return Ok(Some(job));
+        }
+        let unproven: Vec<i64> = self
+            .set_aside
+            .iter()
+            .filter(|refusal| !refusal.answered_since && self.in_a_row > 0)
+            .map(|refusal| refusal.id)
+            .chain(away.iter().copied())
+            .collect();
+        library.next_for_ai_except(&unproven)
+    }
+}
+
+fn edits_of(capture: &Path) -> Option<Option<i64>> {
+    let sidecar = crate::capture::annotations_path(capture);
+    match std::fs::symlink_metadata(&sidecar) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(crate::library::modified_at(&sidecar)),
+    }
+}
+
+fn as_edited(mut job: AiJob, hooks: &Hooks) -> Result<(AiJob, Vec<u8>), AiError> {
+    if edits_of(&job.path).is_none() {
+        let png = png_bytes(&job.path)?;
+        return Ok((job, png));
+    }
+    let drawn = (hooks.draw)(job.id).map_err(|err| {
+        let unreachable = std::fs::File::open(&job.path)
+            .err()
+            .is_some_and(|unread| is_away(&image::ImageError::IoError(unread), &job.path));
+        if unreachable {
+            AiError::Away(err)
+        } else {
+            AiError::Undrawn(err)
+        }
+    })?;
+    job.ocr_text = drawn.text;
+    job.window_title = None;
+    Ok((job, fit_png(drawn.image)?))
+}
+
+#[cfg(test)]
 pub fn step(
     library: &LibraryState,
     ai: &AiSettings,
     clients: &Clients,
+    refusals: &mut Refusals,
+    hooks: &Hooks,
+    working: impl FnOnce(i64),
+) -> Result<Step, LibraryError> {
+    step_except(library, ai, clients, refusals, hooks, &[], working)
+}
+
+fn step_except(
+    library: &LibraryState,
+    ai: &AiSettings,
+    clients: &Clients,
+    refusals: &mut Refusals,
+    hooks: &Hooks,
+    away: &[i64],
     working: impl FnOnce(i64),
 ) -> Result<Step, LibraryError> {
     if !ai.describes() {
         return Ok(Step::Off);
     }
-    let Some(job) = library.lock().next_for_ai()? else {
+    let Some(job) = refusals.next(library, away)? else {
         return Ok(Step::Empty);
     };
-    working(job.id);
-    let described = describe(clients, ai, &job);
-    let mut guard = library.lock();
-    if !guard.ai_waiting(job.id)? {
-        return Ok(Step::Gone(job.id));
+    let (id, path) = (job.id, job.path.clone());
+    working(id);
+    let edits = edits_of(&path);
+    let described = match as_edited(job, hooks) {
+        Ok(_) if edits != edits_of(&path) || !(hooks.unchanged)() => return Ok(Step::Gone(id)),
+        Ok((job, png)) => describe(clients, ai, &job, &png),
+        Err(err) => Err(err),
+    };
+    let waiting = library.lock().ai_waiting(id)?;
+    if !waiting {
+        return Ok(Step::Gone(id));
     }
     let saved = match described {
-        Ok(description) => guard
-            .set_ai_description(job.id, &description, &ai.model_label())
-            .map(|()| Step::Described(job.id)),
+        Ok(description) => {
+            refusals.answered(id);
+            library
+                .lock()
+                .set_ai_description(id, &description, &ai.model_label())
+                .map(|()| Step::Described(id))
+        }
+        Err(_) if !(hooks.unchanged)() => return Ok(Step::Gone(id)),
         Err(AiError::Endpoint(message)) => return Ok(Step::Stopped(message)),
+        Err(AiError::Away(_)) => return Ok(Step::Away(id)),
+        Err(AiError::Refused(message)) if !refusals.refused(id) => {
+            return Ok(match refusals.next(library, away)? {
+                Some(_) => Step::SetAside(id),
+                None => Step::Stopped(message),
+            });
+        }
         Err(err) => {
-            eprintln!("Grab-it: could not describe {}: {err}", job.path.display());
-            guard.mark_ai_failed(job.id).map(|()| Step::Failed(job.id))
+            eprintln!("Grab-it: could not describe {}: {err}", path.display());
+            library.lock().mark_ai_failed(id).map(|()| {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                Step::Failed(id, format!("{}: {err}", name.to_string_lossy()))
+            })
         }
     };
     match saved {
@@ -895,8 +1130,12 @@ fn set_status(
     let _ = app.emit(AI_STATUS_EVENT, status);
 }
 
-fn wait(receiver: &Receiver<Wake>) -> bool {
-    if receiver.recv().is_err() {
+fn wait(receiver: &Receiver<Wake>, until: Option<Instant>) -> bool {
+    let woken = match until {
+        Some(until) => receiver.recv_timeout(until.saturating_duration_since(Instant::now())),
+        None => receiver.recv().map_err(RecvTimeoutError::from),
+    };
+    if woken == Err(RecvTimeoutError::Disconnected) {
         return false;
     }
     while receiver.try_recv().is_ok() {}
@@ -940,9 +1179,19 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
         codex: None,
         cli_timeout: AI_STALL_TIMEOUT,
         reasoning: Arc::default(),
+        wanted: Arc::new(|| true),
     };
+    let mut away = Away::default();
+    let mut refusals = Refusals::default();
+    let mut before: Option<AiSettings> = None;
+    let mut skipped: Option<String> = None;
+    let mut resumed = false;
     loop {
         let ai = current_settings(app);
+        if before.as_ref().is_some_and(|before| *before != ai) {
+            refusals = Refusals::default();
+        }
+        before = Some(ai.clone());
         let provider = ai.provider();
         if ai.describes() && provider == AiProvider::ClaudeCode {
             clients.claude = ai_cli::find_claude();
@@ -950,33 +1199,64 @@ fn run(app: &AppHandle, receiver: &Receiver<Wake>) {
         if ai.describes() && provider == AiProvider::Codex {
             clients.codex = ai_cli::find_codex();
         }
+        clients.while_unchanged(app, &ai);
         let library = app.state::<LibraryState>();
-        let result = step(&library, &ai, &clients, |id| {
-            set_status(app, AiState::Working, provider, None, Some(id));
-        });
+        let hooks = Hooks {
+            draw: &|id| crate::drawing::draw(app, id),
+            unchanged: &|| current_settings(app) == ai,
+        };
+        let asleep = away.ids(Instant::now());
+        let result = step_except(
+            &library,
+            &ai,
+            &clients,
+            &mut refusals,
+            &hooks,
+            asleep,
+            |id| {
+                set_status(app, AiState::Working, provider, None, Some(id));
+            },
+        );
+        if matches!(result, Ok(Step::Described(_) | Step::Failed(..))) && resumed {
+            skipped = None;
+            resumed = false;
+        }
         let keep_going = match result {
-            Ok(Step::Described(_) | Step::Failed(_)) => {
+            Ok(Step::Described(_)) => {
                 let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
                 true
             }
-            Ok(Step::Gone(_)) => true,
+            Ok(Step::Failed(_, message)) => {
+                skipped = Some(message);
+                let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+                true
+            }
+            Ok(Step::Gone(_) | Step::SetAside(_)) => true,
+            Ok(Step::Away(id)) => {
+                away.add(id, Instant::now());
+                true
+            }
             Ok(Step::Off) => {
+                skipped = None;
                 set_status(app, AiState::Off, provider, None, None);
-                wait(receiver)
+                wait(receiver, None)
             }
             Ok(Step::Empty) => {
-                set_status(app, AiState::Idle, provider, None, None);
-                wait(receiver)
+                set_status(app, AiState::Idle, provider, skipped.clone(), None);
+                resumed = true;
+                refusals.resume();
+                wait(receiver, away.queue_is_empty())
             }
             Ok(Step::Stopped(message)) => {
                 eprintln!("Grab-it: describing captures stopped: {message}");
                 set_status(app, AiState::Error, provider, Some(message), None);
+                refusals.resume();
                 wait_to_retry(receiver)
             }
             Err(err) => {
                 eprintln!("Grab-it: could not store a description: {err}");
                 set_status(app, AiState::Idle, provider, None, None);
-                wait(receiver)
+                wait(receiver, None)
             }
         };
         if !keep_going {
@@ -1094,7 +1374,7 @@ pub fn ai_clis() -> AiClis {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         capture::{CaptureMode, Foreground, save_capture},
@@ -1243,7 +1523,7 @@ mod tests {
         assert_eq!((image.width(), image.height()), (MAX_IMAGE_EDGE, 490));
         assert!(matches!(
             png_bytes(&dir.path().join("missing.png")),
-            Err(AiError::Image(_))
+            Err(AiError::Away(_))
         ));
     }
 
@@ -1290,20 +1570,20 @@ mod tests {
     }
 
     #[derive(Debug, Clone)]
-    struct Received {
+    pub(crate) struct Received {
         head: String,
         body: Value,
     }
 
     #[derive(Clone)]
-    enum Reply {
+    pub(crate) enum Reply {
         Json(u16, Value),
         Chat(String),
         Stall,
     }
 
-    struct FakeServer {
-        endpoint: String,
+    pub(crate) struct FakeServer {
+        pub(crate) endpoint: String,
         received: Arc<Mutex<Vec<Received>>>,
         _thread: thread::JoinHandle<()>,
     }
@@ -1336,7 +1616,7 @@ mod tests {
         Some(Received { head, body })
     }
 
-    fn serve(replies: Vec<Reply>) -> FakeServer {
+    pub(crate) fn serve(replies: Vec<Reply>) -> FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -1379,7 +1659,7 @@ mod tests {
     }
 
     impl FakeServer {
-        fn requests(&self) -> Vec<Received> {
+        pub(crate) fn requests(&self) -> Vec<Received> {
             self.received.lock().unwrap().clone()
         }
     }
@@ -1434,6 +1714,7 @@ mod tests {
             codex: None,
             cli_timeout: Duration::from_secs(10),
             reasoning: Arc::default(),
+            wanted: Arc::new(|| true),
         }
     }
 
@@ -1510,6 +1791,64 @@ mod tests {
 
         drop(guard);
         assert_eq!(step_again(&library, &ai), Step::Empty);
+    }
+
+    #[test]
+    fn a_capture_waits_to_be_described_while_its_folder_is_away() {
+        let dir = TempDir::new().unwrap();
+        let (library, id) = library_with_shot(dir.path(), Some("Invoice 42"));
+        let server = serve(vec![Reply::Chat(GOOD_REPLY.into())]);
+        let ai = settings(&server);
+        let path = library.lock().get(id).unwrap().path;
+        let elsewhere = dir.path().join("elsewhere.png");
+
+        std::fs::rename(&path, &elsewhere).unwrap();
+        assert_eq!(step_again(&library, &ai), Step::Away(id));
+        assert!(library.lock().ai_waiting(id).unwrap());
+        assert_eq!(
+            step_except(
+                &library,
+                &ai,
+                &fast(),
+                &mut Refusals::default(),
+                &unedited(),
+                &[id],
+                |_| {}
+            )
+            .unwrap(),
+            Step::Empty
+        );
+
+        std::fs::rename(&elsewhere, &path).unwrap();
+        assert_eq!(step_again(&library, &ai), Step::Described(id));
+        assert_eq!(server.requests().len(), 1);
+
+        library.lock().requeue_ai(id).unwrap();
+        std::fs::write(&path, b"not a picture").unwrap();
+        assert!(matches!(step_again(&library, &ai), Step::Failed(failed, _) if failed == id));
+    }
+
+    fn unedited() -> Hooks<'static> {
+        Hooks {
+            draw: &|_| panic!("nothing was edited"),
+            unchanged: &|| true,
+        }
+    }
+
+    fn step(
+        library: &LibraryState,
+        ai: &AiSettings,
+        clients: &Clients,
+        working: impl FnOnce(i64),
+    ) -> Result<Step, LibraryError> {
+        super::step(
+            library,
+            ai,
+            clients,
+            &mut Refusals::default(),
+            &unedited(),
+            working,
+        )
     }
 
     fn step_again(library: &LibraryState, ai: &AiSettings) -> Step {
@@ -1604,7 +1943,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let (library, id) = library_with_shot(dir.path(), Some("x"));
         let server = serve(vec![Reply::Chat("Sorry, I cannot see images.".into())]);
-        assert_eq!(step_again(&library, &settings(&server)), Step::Failed(id));
+        assert!(matches!(
+            step_again(&library, &settings(&server)),
+            Step::Failed(failed, _) if failed == id
+        ));
         let guard = library.lock();
         assert_eq!(guard.ai_state(id).unwrap(), AI_FAILED);
         assert_eq!(guard.get(id).unwrap().ai_description, None);
@@ -1629,6 +1971,254 @@ mod tests {
             message.contains("not found, try pulling it first"),
             "{message}"
         );
+        assert_eq!(library.lock().ai_state(id).unwrap(), AI_WAITING);
+    }
+
+    fn add_shot(library: &LibraryState, dir: &Path, hour: u32, width: u32) -> i64 {
+        let png = save_capture(
+            &crate::media::SaveDestination::flat(dir),
+            &RgbaImage::from_pixel(width, 40, Rgba([10, 20, 30, 255])),
+            CaptureMode::Region,
+            &Foreground::default(),
+            None,
+            Local.with_ymd_and_hms(2026, 3, 8, hour, 0, 0).unwrap(),
+        )
+        .unwrap()
+        .path;
+        let mut library = library.lock();
+        let id = library.add_capture(&png).unwrap().id;
+        library.mark_ocr_failed(id).unwrap();
+        id
+    }
+
+    fn refusal(status: u16, message: &str) -> Reply {
+        Reply::Json(status, json!({ "error": { "message": message } }))
+    }
+
+    fn steps(
+        library: &LibraryState,
+        ai: &AiSettings,
+        refusals: &mut Refusals,
+        count: usize,
+    ) -> Vec<Step> {
+        let hooks = Hooks {
+            draw: &|_| panic!("nothing was edited"),
+            unchanged: &|| true,
+        };
+        (0..count)
+            .map(|_| super::step(library, ai, &fast(), refusals, &hooks, |_| {}).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_capture_lets_the_others_through_and_is_given_up_after_a_second_try() {
+        let dir = TempDir::new().unwrap();
+        let (library, older) = library_with_shot(dir.path(), Some("x"));
+        let refused = add_shot(&library, dir.path(), 9, 40);
+        let server = serve(vec![
+            refusal(413, "image is too large"),
+            Reply::Chat(GOOD_REPLY.into()),
+            refusal(413, "image is too large"),
+        ]);
+        let done = steps(&library, &settings(&server), &mut Refusals::default(), 4);
+        assert_eq!(done[..2], [Step::SetAside(refused), Step::Described(older)]);
+        let Step::Failed(id, message) = &done[2] else {
+            panic!("{done:?}");
+        };
+        assert_eq!(*id, refused);
+        assert!(message.contains("image is too large"), "{message}");
+        assert!(!message.contains("does not accept images"), "{message}");
+        assert_eq!(done[3], Step::Empty);
+        assert_eq!(library.lock().ai_state(refused).unwrap(), AI_FAILED);
+    }
+
+    #[test]
+    fn a_provider_that_refuses_everything_stops_the_queue_and_every_capture_waits() {
+        let dir = TempDir::new().unwrap();
+        let (library, oldest) = library_with_shot(dir.path(), Some("x"));
+        let ids: Vec<i64> = (1..=4)
+            .map(|hour| add_shot(&library, dir.path(), hour, 40))
+            .collect();
+        let server = serve((0..3).map(|_| refusal(500, "out of order")).collect());
+        let mut refusals = Refusals::default();
+        let done = steps(&library, &settings(&server), &mut refusals, 3);
+        assert_eq!(done[..2], [Step::SetAside(ids[3]), Step::SetAside(ids[2])]);
+        assert!(matches!(&done[2], Step::Stopped(why) if why.contains("out of order")));
+        for id in ids.iter().chain([&oldest]) {
+            assert_eq!(library.lock().ai_state(*id).unwrap(), AI_WAITING);
+        }
+
+        refusals.resume();
+        let server = serve(vec![Reply::Chat(GOOD_REPLY.into())]);
+        assert_eq!(
+            steps(&library, &settings(&server), &mut refusals, 1),
+            [Step::Described(ids[0])]
+        );
+    }
+
+    #[test]
+    fn a_refused_capture_on_its_own_waits_and_is_tried_again() {
+        let dir = TempDir::new().unwrap();
+        let (library, id) = library_with_shot(dir.path(), Some("x"));
+        let server = serve(vec![
+            refusal(400, "flagged by our content policy"),
+            Reply::Chat(GOOD_REPLY.into()),
+        ]);
+        let mut refusals = Refusals::default();
+        let done = steps(&library, &settings(&server), &mut refusals, 1);
+        assert!(matches!(&done[0], Step::Stopped(why) if why.contains("content policy")));
+        refusals.resume();
+        assert_eq!(
+            steps(&library, &settings(&server), &mut refusals, 1),
+            [Step::Described(id)]
+        );
+    }
+
+    #[test]
+    fn what_concerns_the_provider_is_told_from_what_concerns_one_capture() {
+        let refused = |status, detail: &str| {
+            let body = json!({ "error": { "message": detail } }).to_string();
+            let error = endpoint_error("test-vision", Failure::answered("u", status, &body));
+            matches!(error, AiError::Refused(_))
+        };
+        for (status, detail) in [
+            (400, "invalid request"),
+            (400, "image exceeds 5 MB maximum"),
+            (403, "your input was flagged by moderation"),
+            (413, "request entity too large"),
+            (500, "internal error"),
+        ] {
+            assert!(refused(status, detail), "{status} {detail}");
+        }
+        for (status, detail) in [
+            (400, "this model does not support images"),
+            (401, "bad key"),
+            (402, "no credit"),
+            (403, "forbidden"),
+            (404, "no such model"),
+            (429, "image quota exceeded"),
+            (503, "overloaded"),
+        ] {
+            assert!(!refused(status, detail), "{status} {detail}");
+        }
+    }
+
+    fn edit(library: &LibraryState, id: i64) -> PathBuf {
+        let path = library.lock().get(id).unwrap().path;
+        let sidecar = crate::capture::annotations_path(&path);
+        std::fs::write(&sidecar, r#"{"version":1,"shapes":[]}"#).unwrap();
+        sidecar
+    }
+
+    #[test]
+    fn an_edited_capture_is_sent_as_drawn_with_only_the_text_still_in_it() {
+        let dir = TempDir::new().unwrap();
+        let (library, id) = library_with_shot(dir.path(), Some("card 4111 1111"));
+        edit(&library, id);
+        let server = serve(vec![Reply::Chat(GOOD_REPLY.into())]);
+        let hooks = Hooks {
+            draw: &|drawn| {
+                assert_eq!(drawn, id);
+                Ok(Drawn {
+                    image: RgbaImage::from_pixel(30, 20, Rgba([1, 2, 3, 255])).into(),
+                    text: Some("Pay now".into()),
+                })
+            },
+            unchanged: &|| true,
+        };
+        let step = super::step(
+            &library,
+            &settings(&server),
+            &fast(),
+            &mut Refusals::default(),
+            &hooks,
+            |_| {},
+        );
+        assert_eq!(step.unwrap(), Step::Described(id));
+        let body = &server.requests()[0].body;
+        let url = body
+            .pointer("/messages/1/content/0/image_url/url")
+            .and_then(Value::as_str)
+            .unwrap();
+        let png = BASE64_STANDARD
+            .decode(url.split(',').nth(1).unwrap())
+            .unwrap();
+        let sent = image::load_from_memory(&png).unwrap();
+        assert_eq!((sent.width(), sent.height()), (30, 20));
+        let text = body.to_string();
+        assert!(text.contains("Pay now"), "{text}");
+        assert!(!text.contains("4111") && !text.contains("Billing"));
+    }
+
+    #[test]
+    fn nothing_is_sent_for_an_edited_capture_that_cannot_be_drawn() {
+        let dir = TempDir::new().unwrap();
+        let (library, id) = library_with_shot(dir.path(), Some("card 4111 1111"));
+        edit(&library, id);
+        let server = serve(vec![Reply::Chat(GOOD_REPLY.into())]);
+        let hooks = Hooks {
+            draw: &|_| Err("it took too long".into()),
+            unchanged: &|| true,
+        };
+        let step = super::step(
+            &library,
+            &settings(&server),
+            &fast(),
+            &mut Refusals::default(),
+            &hooks,
+            |_| {},
+        );
+        let Ok(Step::Failed(_, message)) = step else {
+            panic!("{step:?}");
+        };
+        assert!(message.contains("Nothing was sent"), "{message}");
+        assert!(message.contains("it took too long"), "{message}");
+        assert!(server.requests().is_empty());
+    }
+
+    #[test]
+    fn nothing_is_sent_when_the_edits_or_settings_change_while_it_is_drawn() {
+        let dir = TempDir::new().unwrap();
+        let (library, id) = library_with_shot(dir.path(), Some("x"));
+        let sidecar = edit(&library, id);
+        let server = serve(vec![Reply::Chat(GOOD_REPLY.into())]);
+        let drawn = || {
+            Ok(Drawn {
+                image: RgbaImage::new(3, 2).into(),
+                text: None,
+            })
+        };
+        let covered_meanwhile = |_| {
+            std::fs::File::options()
+                .write(true)
+                .open(&sidecar)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+                .unwrap();
+            drawn()
+        };
+        let only_drawn = |_| drawn();
+        for hooks in [
+            Hooks {
+                draw: &covered_meanwhile,
+                unchanged: &|| true,
+            },
+            Hooks {
+                draw: &only_drawn,
+                unchanged: &|| false,
+            },
+        ] {
+            let step = super::step(
+                &library,
+                &settings(&server),
+                &fast(),
+                &mut Refusals::default(),
+                &hooks,
+                |_| {},
+            );
+            assert_eq!(step.unwrap(), Step::Gone(id));
+        }
+        assert!(server.requests().is_empty());
         assert_eq!(library.lock().ai_state(id).unwrap(), AI_WAITING);
     }
 
@@ -1850,6 +2440,63 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_on_this_computer_is_reached_past_the_proxy() {
+        let proxied = ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new("http://127.0.0.1:1").unwrap()))
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .new_agent();
+        let server = serve(vec![
+            Reply::Chat("{\"ok\": true}".into()),
+            Reply::Chat("{\"ok\": true}".into()),
+        ]);
+        let ai = settings(&server);
+        let _ = list_models(&proxied, &ai.endpoint, None);
+        let clients = Clients {
+            http: proxied,
+            ..fast()
+        };
+        test_connection(&clients, &ai).unwrap();
+        assert_eq!(server.requests().len(), 2);
+    }
+
+    #[test]
+    fn only_this_computers_own_addresses_skip_the_proxy() {
+        for url in [
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://ollama.localhost:1/v1",
+            "http://127.0.0.2:80/v1",
+            "http://[::1]:1234/v1",
+        ] {
+            assert!(on_this_computer(url), "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://192.168.1.5:11434/v1",
+            "http://localhost.example.com/v1",
+            "not a url",
+        ] {
+            assert!(!on_this_computer(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_capture_is_not_sent_again_once_ai_is_off() {
+        let server = serve(vec![
+            thought_out_reply(),
+            Reply::Chat("{\"ok\": true}".into()),
+        ]);
+        let clients = Clients {
+            wanted: Arc::new(|| false),
+            ..fast()
+        };
+        let err = test_connection(&clients, &settings(&server)).unwrap_err();
+        assert!(err.to_string().contains("settings changed"), "{err}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
     fn a_reasoning_model_that_never_answers_says_so() {
         let server = serve(vec![thought_out_reply(), thought_out_reply()]);
         let err = test_connection(&fast(), &settings(&server)).unwrap_err();
@@ -1896,13 +2543,14 @@ mod tests {
         ]);
         let clients = fast();
         let ai = settings(&server);
-        describe(&clients, &ai, &job).unwrap();
-        describe(&clients, &ai, &job).unwrap();
+        let png = png_bytes(&job.path).unwrap();
+        describe(&clients, &ai, &job, &png).unwrap();
+        describe(&clients, &ai, &job, &png).unwrap();
         let other = AiSettings {
             model: "other-vision".into(),
             ..ai.clone()
         };
-        describe(&clients, &other, &job).unwrap();
+        describe(&clients, &other, &job, &png).unwrap();
         let budgets: Vec<Value> = server
             .requests()
             .iter()
@@ -2197,9 +2845,9 @@ mod tests {
         let log = cli.path().join("log");
         let sent = image::load_from_memory(&std::fs::read(log.join("image")).unwrap()).unwrap();
         assert_eq!(sent.width(), MAX_IMAGE_EDGE);
-        let args = std::fs::read_to_string(log.join("args")).unwrap();
-        assert!(args.contains("Invoice 42 total due"), "{args}");
-        assert!(args.contains(SYSTEM_PROMPT), "{args}");
+        let sent = std::fs::read_to_string(log.join("stdin")).unwrap();
+        assert!(sent.contains("Invoice 42 total due"), "{sent}");
+        assert!(sent.contains(SYSTEM_PROMPT), "{sent}");
         let schema: Value =
             serde_json::from_str(&std::fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(schema, description_schema());
@@ -2265,8 +2913,8 @@ mod tests {
         let message = test_connection(&clients, &codex_settings()).unwrap();
         assert_eq!(message, "Codex answered.");
         let log = cli.path().join("log");
-        let args = std::fs::read_to_string(log.join("args")).unwrap();
-        assert!(args.contains("connection test"), "{args}");
+        let sent = std::fs::read_to_string(log.join("stdin")).unwrap();
+        assert!(sent.contains("connection test"), "{sent}");
         let schema: Value =
             serde_json::from_str(&std::fs::read_to_string(log.join("schema")).unwrap()).unwrap();
         assert_eq!(schema, test_schema());

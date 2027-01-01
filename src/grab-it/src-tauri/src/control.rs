@@ -130,12 +130,16 @@ impl Reply {
     }
 }
 
+pub fn allowed(app: &AppHandle) -> bool {
+    lock(&app.state::<SettingsState>()).get().agent_access
+}
+
 pub fn respond(
     line: &str,
-    access: bool,
+    allowed: impl Fn() -> bool,
     run: impl FnOnce(Request) -> Result<Value, String>,
 ) -> Reply {
-    if !access {
+    if !allowed() {
         return Reply::failure(ACCESS_OFF);
     }
     let request = match serde_json::from_str::<Request>(line.trim()) {
@@ -147,6 +151,7 @@ pub fn respond(
         }
     };
     match run(request) {
+        _ if !allowed() => Reply::failure(ACCESS_OFF),
         Ok(result) => Reply::success(result),
         Err(message) => Reply::failure(message),
     }
@@ -304,8 +309,11 @@ fn serve(app: &AppHandle, stream: Stream) {
         eprintln!("Grab-it: could not read a command-line request: {err}");
         return;
     }
-    let access = lock(&app.state::<SettingsState>()).get().agent_access;
-    let reply = respond(&line, access, |request| crate::agent::run(app, request));
+    let reply = respond(
+        &line,
+        || allowed(app),
+        |request| crate::agent::run(app, request),
+    );
     let mut answer = serde_json::to_string(&reply).unwrap_or_else(|err| {
         format!(r#"{{"ok":false,"error":"could not write the reply: {err}"}}"#)
     });
@@ -327,10 +335,14 @@ mod tests {
     #[test]
     fn requests_are_refused_while_access_is_off() {
         let mut ran = false;
-        let reply = respond(r#"{"command":"displays"}"#, false, |_| {
-            ran = true;
-            Ok(json!({}))
-        });
+        let reply = respond(
+            r#"{"command":"displays"}"#,
+            || false,
+            |_| {
+                ran = true;
+                Ok(json!({}))
+            },
+        );
         assert!(!ran);
         assert_eq!(reply, Reply::failure(ACCESS_OFF));
         assert!(ACCESS_OFF.contains("Settings › AI integration"));
@@ -341,11 +353,29 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_handed_over_once_access_goes_off_while_a_request_runs() {
+        let access = std::cell::Cell::new(true);
+        let reply = respond(
+            r#"{"command":"shot","target":{"kind":"screen"}}"#,
+            || access.get(),
+            |_| {
+                access.set(false);
+                Ok(json!({"path": "/shot.png"}))
+            },
+        );
+        assert_eq!(reply, Reply::failure(ACCESS_OFF));
+    }
+
+    #[test]
     fn a_request_runs_while_access_is_on() {
-        let reply = respond("{\"command\":\"windows\"}\n", true, |request| {
-            assert_eq!(request, Request::Windows);
-            Ok(json!({"windows": []}))
-        });
+        let reply = respond(
+            "{\"command\":\"windows\"}\n",
+            || true,
+            |request| {
+                assert_eq!(request, Request::Windows);
+                Ok(json!({"windows": []}))
+            },
+        );
         assert_eq!(
             serde_json::to_value(&reply).unwrap(),
             json!({"ok": true, "result": {"windows": []}})
@@ -354,9 +384,11 @@ mod tests {
 
     #[test]
     fn a_failed_request_replies_with_its_message() {
-        let reply = respond(r#"{"command":"displays"}"#, true, |_| {
-            Err("no monitors".into())
-        });
+        let reply = respond(
+            r#"{"command":"displays"}"#,
+            || true,
+            |_| Err("no monitors".into()),
+        );
         assert_eq!(reply.clone().into_result(), Err("no monitors".into()));
         assert_eq!(
             serde_json::to_value(&reply).unwrap(),
@@ -366,10 +398,10 @@ mod tests {
 
     #[test]
     fn an_unknown_request_is_an_error() {
-        let reply = respond(r#"{"command":"annotate"}"#, true, |_| Ok(json!({})));
+        let reply = respond(r#"{"command":"annotate"}"#, || true, |_| Ok(json!({})));
         assert!(!reply.ok);
         assert!(reply.error.unwrap().contains("did not understand"));
-        assert!(!respond("not json", true, |_| Ok(json!({}))).ok);
+        assert!(!respond("not json", || true, |_| Ok(json!({}))).ok);
     }
 
     #[test]

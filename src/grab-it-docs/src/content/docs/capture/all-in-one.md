@@ -30,11 +30,11 @@ With **Reduce motion** on in your system settings, the toolbar's controls fade i
 
 ### From a Region capture
 
-In a plain Region capture, with **Settings → Capture → Show the toolbar for region captures** off, press `Tab` to bring up this toolbar on **Capture → Region**. A region you're dragging stays selected.
+In a plain Region capture, with **Settings → After a capture → Show the toolbar for region captures** off, press `Tab` to bring up this toolbar on **Capture → Region**. A region you're dragging stays selected.
 
 ### A tick after a capture
 
-Turn on **Settings → Capture → Show a tick in the toolbar after a capture** and Grab-it copies and saves the capture straight away, then the toolbar shows a green tick and what was done, such as *Copied · Saved to Library* (or *Saved to Library* with **Copy to clipboard** off), *Copied #8297FF*, or *Reading the text to copy* for **Text**, whose text is read once the overlay has gone. It shows for about a second before the overlay closes. It's off by default, since the Quick Access card already shows the result.
+Turn on **Settings → After a capture → Show a tick in the toolbar after a capture** and Grab-it copies and saves the capture straight away, then the toolbar shows a green tick and what was done, such as *Copied · Saved to Library* (or *Saved to Library* with **Copy to clipboard** off), *Copied #8297FF*, or *Reading the text to copy* for **Text**, whose text is read once the overlay has gone. It shows for about a second before the overlay closes. It's off by default, since the Quick Access card already shows the result.
 
 ## Modes
 
@@ -43,7 +43,7 @@ Click a mode or target, or press its number while the chooser is open. You can s
 | Key | Mode | What it does |
 | --- | --- | --- |
 | `1` | **Capture → Region** | Drag a region, or click a window ([Region](/grab-it/capture/region/)) |
-| `2` | **Capture → Window** | Click a window, or press `Enter` for the one under the pointer ([Window](/grab-it/capture/window/)) |
+| `2` | **Capture → Window** | Click a window, or press `Enter` for the one under the pointer or picked with the arrow keys ([Window](/grab-it/capture/window/)) |
 | `3` | **Capture → Screen** | Captures every monitor straight away, as it was frozen ([Screen and monitor](/grab-it/capture/screen/)) |
 | `4` | **Text** | Drag over text or a code to copy it ([Text and codes](/grab-it/capture/text-and-codes/)) |
 | `5` | **Colour** | Click a pixel, or press `Enter`, to copy the colour under the pointer ([Pick a colour](/grab-it/capture/colour/)) |
@@ -67,6 +67,7 @@ In **Region** and **Text**, a region you drag doesn't capture when you let go. I
 | --- | --- |
 | Resize it | Drag a handle on any corner or edge, or press `Alt` (`⌥`) and an arrow key |
 | Move it | Drag inside it, or press an arrow key (hold `Shift` for bigger steps) |
+| Place one without the mouse | Press an arrow key with nothing selected |
 | Start over | Drag anywhere outside it |
 | Pick a window instead | Click outside it to let it go, then click a window |
 | Capture it | Press `Enter`, or the **Capture** button in the toolbar (**Copy text** in Text mode) |

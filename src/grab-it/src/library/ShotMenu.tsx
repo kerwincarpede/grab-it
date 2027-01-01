@@ -245,6 +245,10 @@ export function ShotMenu({
 }: ShotMenuProps) {
   const bulk = selection !== undefined && selection.length > 1 ? selection : null;
   const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const movedByKey = useRef(false);
+  const scrolledByKey = useRef(false);
+  const pointer = useRef({ x, y });
   const nameField = useRef<HTMLInputElement>(null);
   const tagField = useRef<HTMLInputElement>(null);
   const tagsItem = useRef<HTMLDivElement>(null);
@@ -286,16 +290,34 @@ export function ShotMenu({
     if (typingTag) tagField.current?.focus({ preventScroll: true });
   }, [typingTag]);
 
-  useLayoutEffect(() => {
-    if (!tagsOpen || !root.current || !tagsItem.current) return;
+  function placeTags() {
+    if (!root.current || !tagsItem.current) return;
     const menu = root.current.getBoundingClientRect();
     const height = submenu.current?.getBoundingClientRect().height ?? 0;
     const left = menu.right + SUBMENU_WIDTH > window.innerWidth - EDGE;
-    let top = tagsItem.current.offsetTop - 4;
+    let top = tagsItem.current.offsetTop - (list.current?.scrollTop ?? 0) - 4;
     const overflow = menu.top + top + height - (window.innerHeight - EDGE);
     if (overflow > 0) top = Math.max(EDGE - menu.top, top - overflow);
     setSubPosition({ top, left });
+  }
+
+  useLayoutEffect(() => {
+    if (tagsOpen) placeTags();
   }, [tagsOpen, tagCount]);
+
+  useEffect(() => {
+    if (!movedByKey.current) return;
+    movedByKey.current = false;
+    const before = list.current?.scrollTop;
+    list.current?.querySelector(".is-active")?.scrollIntoView?.({ block: "nearest" });
+    scrolledByKey.current = list.current?.scrollTop !== before;
+  }, [active]);
+
+  function pointerStayed(event: React.MouseEvent) {
+    const stayed = scrolledByKey.current && event.clientX === pointer.current.x && event.clientY === pointer.current.y;
+    if (!stayed) scrolledByKey.current = false;
+    return stayed;
+  }
 
   useEffect(() => {
     if (!renaming) return;
@@ -529,6 +551,7 @@ export function ShotMenu({
   }
 
   function move(index: number) {
+    movedByKey.current = true;
     setActive((index + entries.length) % entries.length);
     setArmed(null);
     if (tagsOpen) closeTags();
@@ -649,6 +672,9 @@ export function ShotMenu({
       className={`shot-menu${position.ready ? " is-ready" : ""}`}
       style={{ left: position.left, top: position.top }}
       onContextMenu={(event) => event.preventDefault()}
+      onMouseMove={(event) => {
+        pointer.current = { x: event.clientX, y: event.clientY };
+      }}
     >
       <div className="shot-menu-head" aria-hidden="true">
         <span className={`shot-menu-thumb${isRecording(shot) ? " is-recording" : ""}${bulk ? " is-stack" : ""}`}>
@@ -660,6 +686,7 @@ export function ShotMenu({
           <span className="shot-menu-meta">{bulk ? bulkMeta(bulk) : headerMeta(shot)}</span>
         </span>
       </div>
+      <div ref={list} className="shot-menu-list" role="none" onScroll={() => tagsOpen && placeTags()}>
       {rows.map((row, rowIndex) => {
         if (row === "separator") return <div key={`sep-${rowIndex}`} role="separator" className="shot-menu-sep" />;
         if (row.action === "rename" && draft !== null) {
@@ -704,7 +731,8 @@ export function ShotMenu({
             aria-haspopup={row.submenu ? "menu" : undefined}
             aria-expanded={row.submenu ? tagsOpen : undefined}
             className={`shot-menu-item${mine === active ? " is-active" : ""}${row.danger ? " is-danger" : ""}${confirming ? " is-confirming" : ""}${expanded ? " is-expanded" : ""}`}
-            onMouseEnter={() => {
+            onMouseEnter={(event) => {
+              if (pointerStayed(event)) return;
               setActive(mine);
               if (armed && armed !== row.action) setArmed(null);
               if (row.submenu && !renaming) openTags(-1);
@@ -722,6 +750,7 @@ export function ShotMenu({
           </div>
         );
       })}
+      </div>
       {tagRows && (
         <div
           ref={submenu}

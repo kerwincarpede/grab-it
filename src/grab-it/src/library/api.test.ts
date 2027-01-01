@@ -74,6 +74,8 @@ describe("dates", () => {
 
   const short = (month: number, day: number) =>
     new Date(2026, month - 1, day).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const dated = (year: number, month: number, day: number) =>
+    new Date(year, month - 1, day).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
   it.each([
     ["", "", null],
@@ -85,6 +87,9 @@ describe("dates", () => {
     ["2026-03-01", "2026-03-01", short(3, 1)],
     ["2026-03-01", "", `Since ${short(3, 1)}`],
     ["", "2026-03-05", `Until ${short(3, 5)}`],
+    ["2024-02-29", "2025-02-28", `${dated(2024, 2, 29)} – ${dated(2025, 2, 28)}`],
+    ["2025-12-30", "2026-01-02", `${dated(2025, 12, 30)} – ${dated(2026, 1, 2)}`],
+    ["2025-03-01", "", `Since ${dated(2025, 3, 1)}`],
   ])("labels the dates %j to %j as %j", (from, to, label) => {
     expect(dateFilterLabel(from, to, now)).toBe(label);
   });

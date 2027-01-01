@@ -583,32 +583,35 @@ pub enum Push {
     Capped,
 }
 
-fn strip_colours(image: &RgbaImage, axis: Axis) -> Vec<Rgba<u8>> {
+type Counts = HashMap<[u8; 4], u32>;
+
+fn strip_counts(image: &RgbaImage, axis: Axis, s: u32) -> Counts {
     let n = length(image, axis);
-    let cross = length(image, other(axis));
-    let strips = strip_count(image, axis);
-    (0..strips)
-        .map(|s| {
-            let (c0, c1) = strip_span(cross, strips, s);
-            let mut counts: HashMap<[u8; 4], u32> = HashMap::new();
-            for p in (0..n).step_by((n / 256).max(1) as usize) {
-                for c in c0..c1 {
-                    let (x, y) = if axis == Axis::Vertical {
-                        (c, p)
-                    } else {
-                        (p, c)
-                    };
-                    *counts.entry(image.get_pixel(x, y).0).or_default() += 1;
-                }
-            }
-            Rgba(
-                counts
-                    .into_iter()
-                    .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-                    .map_or([0, 0, 0, 255], |(c, _)| c),
-            )
-        })
-        .collect()
+    let (c0, c1) = strip_span(length(image, other(axis)), strip_count(image, axis), s);
+    let mut counts = Counts::new();
+    for p in (0..n).step_by((n / 256).max(1) as usize) {
+        for c in c0..c1 {
+            *counts.entry(pixel(image, axis, p, c).0).or_default() += 1;
+        }
+    }
+    counts
+}
+
+fn commonest(counts: impl IntoIterator<Item = ([u8; 4], u32)>) -> Option<Rgba<u8>> {
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(colour, _)| Rgba(colour))
+}
+
+fn strip_colour(first: &RgbaImage, next: &RgbaImage, axis: Axis, s: u32) -> Rgba<u8> {
+    let (before, after) = (strip_counts(first, axis, s), strip_counts(next, axis, s));
+    let in_both = before
+        .iter()
+        .filter_map(|(colour, &count)| Some((*colour, count.min(*after.get(colour)?))));
+    commonest(in_both)
+        .or_else(|| commonest(before.iter().map(|(colour, &count)| (*colour, count))))
+        .unwrap_or(Rgba([0, 0, 0, 255]))
 }
 
 fn unmatched_rows(
@@ -715,6 +718,29 @@ struct Bar {
     track: Vec<Rgba<u8>>,
 }
 
+fn thumb_starts_outside(
+    last: &RgbaImage,
+    next: &RgbaImage,
+    x: u32,
+    inside: std::ops::Range<u32>,
+    (back, front): (u32, u32),
+) -> bool {
+    let h = next.height();
+    let shade = |y: u32| next.get_pixel(x, y).0.cmp(&last.get_pixel(x, y).0);
+    if shade(back) != shade(front) {
+        return false;
+    }
+    let other_end =
+        |rows: std::ops::Range<u32>| rows.filter(|&y| shade(y) == shade(back).reverse()).count();
+    let (above, below) = (other_end(0..inside.start), other_end(inside.end..h));
+    let (behind, ahead, left, right) = if back <= front {
+        (above, below, back, h - front)
+    } else {
+        (below, above, h - back, front)
+    };
+    behind > ahead || (behind == ahead && right > left)
+}
+
 fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
     let (w, h) = next.dimensions();
     let (from, to) = (m.head.max(BAR_ENDS), h.saturating_sub(m.tail.max(BAR_ENDS)));
@@ -742,15 +768,29 @@ fn scrollbar(last: &RgbaImage, next: &RgbaImage, m: &Match) -> Option<Bar> {
     if held < BAR_NARROWEST {
         return None;
     }
-    let track = (w - width..w)
-        .map(|x| {
-            let mut moved = (from..to).filter(|&y| last.get_pixel(x, y) != next.get_pixel(x, y));
-            let left = if m.offset > 0 {
-                moved.next()
-            } else {
-                moved.next_back()
-            };
-            *next.get_pixel(x, left.unwrap_or(h / 2))
+    let columns = w - width..w;
+    let changed =
+        |x: u32| (from..to).filter(move |&y| last.get_pixel(x, y) != next.get_pixel(x, y));
+    let ends = |x: u32| {
+        let (top, bottom) = (changed(x).next()?, changed(x).next_back()?);
+        Some(if m.offset > 0 {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        })
+    };
+    let starts_outside = columns
+        .clone()
+        .filter(|&x| {
+            ends(x).is_some_and(|ends| thumb_starts_outside(last, next, x, from..to, ends))
+        })
+        .count();
+    let starts_outside = starts_outside * 2 > width as usize;
+    let track = columns
+        .map(|x| match ends(x) {
+            Some((_, front)) if starts_outside => *last.get_pixel(x, front),
+            Some((back, _)) => *next.get_pixel(x, back),
+            None => *next.get_pixel(x, h / 2),
         })
         .collect();
     Some(Bar {
@@ -779,9 +819,18 @@ struct Sides {
     page: Rows,
     unsure: Option<(Rows, i64)>,
     start: Vec<Vec<u64>>,
+    first: RgbaImage,
 }
 
 impl Sides {
+    fn choose_colours(&mut self, axis: Axis, next: &RgbaImage, m: &Match) {
+        for (s, colour) in self.colours.iter_mut().enumerate() {
+            if m.fixed.get(s) == Some(&true) && !self.fixed_seen[s] {
+                *colour = strip_colour(&self.first, next, axis, s as u32);
+            }
+        }
+    }
+
     fn is_fixed(&self, s: usize) -> bool {
         self.fixed_seen[s] && !self.followed[s]
     }
@@ -951,10 +1000,9 @@ impl Stitcher {
             self.reverse = Some(m.offset < 0);
             self.first_span = (0, i64::from(length(&self.last, axis)));
             let first = self.first.take().unwrap_or_else(|| self.last.clone());
-            let colours = strip_colours(&first, axis);
-            let n = colours.len();
+            let n = strip_count(&first, axis) as usize;
             self.sides = Some(Sides {
-                colours,
+                colours: vec![Rgba([0, 0, 0, 255]); n],
                 fixed_seen: vec![false; n],
                 followed: vec![false; n],
                 filled: vec![false; n],
@@ -963,6 +1011,7 @@ impl Stitcher {
                 page: (i64::MIN, i64::MAX),
                 unsure: None,
                 start: signatures(&first, axis),
+                first,
             });
         }
         self.join(axis, next, next_sig, &m)
@@ -973,6 +1022,9 @@ impl Stitcher {
             self.bar = scrollbar(&self.last, &next, m);
         }
         self.settle_sides(axis, &next_sig, m);
+        if let Some(sides) = &mut self.sides {
+            sides.choose_colours(axis, &next, m);
+        }
         let grew = self.compose(axis, &next, &next_sig, m);
         self.offset = m.offset;
         let (head, tail) = self.margins.unwrap_or((m.head, m.tail));
@@ -1603,6 +1655,40 @@ pub(crate) mod tests {
             }
         }
     }
+    const BANNER: Rgba<u8> = Rgba([20, 60, 120, 255]);
+    fn under_header(offset: u32, side: u32) -> RgbaImage {
+        RgbaImage::from_fn(240, 200, |x, y| {
+            let v = y + offset;
+            if v < 130 && (x < 80 || v % 9 > 3) {
+                BANNER
+            } else if x >= 80 {
+                page(v, x)
+            } else {
+                let at = y - 130u32.saturating_sub(offset);
+                if at < side { sidebar(x, at) } else { SIDE }
+            }
+        })
+    }
+    #[test]
+    fn a_sidebars_column_is_not_filled_with_the_colour_of_a_header_scrolled_away() {
+        for side in [80, 200] {
+            for step in [60, 100, 130, 140] {
+                let mut s = Stitcher::new(under_header(0, side));
+                for at in 1..=5 {
+                    assert!(s.push(under_header(at * step, side)), "{side} {step} {at}");
+                }
+                for y in 130..s.image.height() {
+                    for x in 0..80 {
+                        assert_ne!(
+                            *s.image.get_pixel(x, y),
+                            BANNER,
+                            "{side} {step}, row {y}, x {x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn a_header_above_a_fixed_sidebar_is_kept_when_scrolling_up() {
         for step in [20, 50, 100] {
@@ -1794,6 +1880,48 @@ pub(crate) mod tests {
                 assert_eq!(*s.image.get_pixel(100, y), rows(y, 100), "row {y}");
             }
         }
+    }
+    #[test]
+    fn a_scrollbars_thumb_at_the_end_of_its_track_shows_once() {
+        let (thumb, track) = (Rgba([193, 193, 193, 255]), Rgba([241, 241, 241, 255]));
+        let (h, step) = (400, 120);
+        let mut wrong = vec![];
+        for up in [false, true] {
+            for (length, moved) in [(44, 2), (44, 13), (250, 13)] {
+                for header in [0, 60] {
+                    for gap in [0, 16] {
+                        let view = |at: u32| {
+                            let offset = if up { (4 - at) * step } else { at * step };
+                            let top = if up {
+                                h - gap - length - at * moved
+                            } else {
+                                gap + at * moved
+                            };
+                            RgbaImage::from_fn(120, h, |x, y| match x {
+                                0..108 if y < header => page(y, x),
+                                0..108 => page(y + offset + 500, x),
+                                _ if (top..top + length).contains(&y) => thumb,
+                                _ => track,
+                            })
+                        };
+                        let hint = i64::from(step) * if up { -1 } else { 1 };
+                        let mut s = Stitcher::new(view(0));
+                        for at in 1..=4 {
+                            assert_eq!(s.push_with_hint(view(at), Some(hint)), Push::Grew);
+                        }
+                        let (_, tall) = s.image.dimensions();
+                        assert_eq!(tall, h + 4 * step);
+                        let drawn = (0..tall)
+                            .filter(|&y| *s.image.get_pixel(114, y) == thumb)
+                            .count();
+                        if drawn > length as usize {
+                            wrong.push((up, length, moved, header, gap, drawn));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
     #[test]
     fn a_page_without_a_scrollbar_keeps_its_right_edge() {

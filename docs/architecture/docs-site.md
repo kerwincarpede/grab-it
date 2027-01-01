@@ -11,9 +11,14 @@ The Starlight site in `src/grab-it-docs/`, its landing page, and the generated a
 | `docs/assets/social.py` | `public/social.png`, the preview shown when a link to the site is shared |
 | `docs/assets/tours.py` | The four tour SVGs in `src/components/landing/tours/` |
 | `src/styles/tokens.css`, `theme.css` | Site colours, and Starlight restyled with them |
+| `src/components/starlight/` | Starlight components replaced with ours: the site title, and the footer |
 | `src/components/landing/` | The landing page: hero demo, tour, downloads, 3D field |
 | `public/install.sh` | The one-line installer; see [releases](../releases.md#the-manifest) |
 | `public/google8995e554d35e06f2.html` | Proves ownership to Google Search Console; removing it ends the verification |
+
+## The newest build
+
+Every merge that touches the docs publishes the site, but Stable copies get a build only once it is promoted. The footer of every docs page says so, so a page describes what `main` does and need not say which version has it.
 
 ## Generated animations
 
@@ -35,6 +40,8 @@ python3 docs/assets/tours.py capture video    # only these
 
 - **Hero demo.** `hero/scene.ts` builds the markup at build time in a fixed 1280×720 world, `hero/timeline.ts` says when each thing happens and where the pointer is, and `hero/player.ts` draws any second of it. The selection and arrow are drawn from the pointer's position, so they cannot drift from it. To change the workflow, edit `buildTimeline()` and `pointerKeys()`.
 - Without JavaScript the hero shows its poster, the editor with the finished arrow. Keep the static markup complete.
+- **Tour.** Beside the chapters, a script shows one animation at a time. The others are `visibility: hidden`, so that `Tab` and screen readers skip them. On a narrow screen, and without JavaScript, each chapter holds its own animation instead.
+- The box drawn around "Mark it." is an SVG without a `viewBox`, sized in percentages. Scaling it and keeping the stroke's width would measure its dashes in screen pixels, and the box would never close.
 - **Reduced motion.** The demos still play, but the hero stays face-on, and the field stops following the scroll and the pointer.
 - **3D field.** `field.ts` uses three.js. It loads only when the page is idle, so that it never delays the first paint, and removes its canvas without WebGL. A section's `data-hue` sets the frames' colour.
 - Mark an element `data-reveal`, and its children `data-reveal-child`, to have them rise into view.

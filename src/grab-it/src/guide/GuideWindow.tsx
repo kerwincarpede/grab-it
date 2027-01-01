@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import "../app/app.css";
 import "./guide.css";
 import Dialog from "../app/Dialog";
+import { shortcutKey } from "../app/shortcutKey";
 import { beforeClose } from "../app/closing";
 import { useOutsideClick } from "../library/useOutsideClick";
 import {
@@ -103,16 +104,16 @@ function StepCard({ step, number, count, pictureOf, onDescription, onCommit, onM
           onBlur={onCommit}
         />
         <div className="guide-step-actions">
-          <button type="button" className="btn btn-small" disabled={number === 1} onClick={() => onMove(number - 2)} aria-label={`Move step ${number} up`}>
+          <button type="button" className="btn btn-small" data-action="up" disabled={number === 1} onClick={() => onMove(number - 2)} aria-label={`Move step ${number} up`}>
             Move up
           </button>
-          <button type="button" className="btn btn-small" disabled={number === count} onClick={() => onMove(number)} aria-label={`Move step ${number} down`}>
+          <button type="button" className="btn btn-small" data-action="down" disabled={number === count} onClick={() => onMove(number)} aria-label={`Move step ${number} down`}>
             Move down
           </button>
           <button type="button" className="btn btn-small" disabled={!step.exists} onClick={() => void openInEditor(step.capture)}>
             Open in editor
           </button>
-          <button type="button" className="btn btn-small" onClick={onDelete} aria-label={`Delete step ${number}`}>
+          <button type="button" className="btn btn-small" data-action="delete" onClick={onDelete} aria-label={`Delete step ${number}`}>
             Delete
           </button>
         </div>
@@ -138,6 +139,17 @@ export default function GuideWindow() {
   const deleted = useRef<DeletedStep[]>([]);
   const [pictureOf] = useState(pictureStore);
   const edited = useRef(new Set<string>());
+  const list = useRef<HTMLOListElement>(null);
+  const undoButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef<{ index: number; action: "up" | "down" | "delete" } | null>(null);
+  useLayoutEffect(() => {
+    if (!refocus.current) return;
+    const { index, action } = refocus.current;
+    refocus.current = null;
+    const card = list.current?.children[index];
+    const button = card?.querySelector<HTMLElement>(`[data-action="${action}"]:not(:disabled)`) ?? card?.querySelector<HTMLElement>("[data-action]:not(:disabled)");
+    (button ?? undoButton.current)?.focus();
+  }, [steps]);
   const menu = useRef<HTMLDivElement>(null);
   useOutsideClick(menu, menuOpen, () => setMenuOpen(false));
 
@@ -196,6 +208,7 @@ export default function GuideWindow() {
   const remove = (index: number) => {
     if (!steps) return;
     deleted.current.push({ step: steps[index], index });
+    refocus.current = { index: Math.min(index, steps.length - 2), action: "delete" };
     persist(removeStep(steps, index));
     setToast({ number: index + 1 });
   };
@@ -204,6 +217,7 @@ export default function GuideWindow() {
     if (!steps) return;
     const last = deleted.current.pop();
     if (!last) return;
+    refocus.current = { index: last.index, action: "delete" };
     persist(insertStep(steps, last.index, last.step));
     setToast(null);
   }, [steps, persist]);
@@ -216,7 +230,7 @@ export default function GuideWindow() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "z") return;
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || shortcutKey(event) !== "z") return;
       if (inTextField(event.target) || deleted.current.length === 0) return;
       event.preventDefault();
       undo();
@@ -324,7 +338,7 @@ export default function GuideWindow() {
       ) : steps.length === 0 ? (
         <p className="hint">This guide has no steps. Deleted steps stay in the Library.</p>
       ) : (
-        <ol className="guide-steps">
+        <ol className="guide-steps" ref={list}>
           {steps.map((step, index) => (
             <StepCard
               key={step.capture}
@@ -337,7 +351,10 @@ export default function GuideWindow() {
                 setSteps((current) => current && current.map((entry, at) => (at === index ? { ...entry, description } : entry)));
               }}
               onCommit={() => persist(steps)}
-              onMove={(to) => persist(moveStep(steps, index, to))}
+              onMove={(to) => {
+                refocus.current = { index: to, action: to < index ? "up" : "down" };
+                persist(moveStep(steps, index, to));
+              }}
               onDelete={() => remove(index)}
             />
           ))}
@@ -346,7 +363,7 @@ export default function GuideWindow() {
       {toast && (
         <div className="guide-toast" role="status">
           <span>Step {toast.number} deleted.</span>
-          <button type="button" className="guide-toast-undo" onClick={undo}>
+          <button type="button" ref={undoButton} className="guide-toast-undo" onClick={undo}>
             Undo
           </button>
         </div>

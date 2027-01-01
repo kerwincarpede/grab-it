@@ -94,6 +94,9 @@ pub fn set_preferences(
         .set_preferences(preferences)
         .map_err(|err| err.to_string())?;
     crate::ai::settings_saved(&app, &before, &settings.preferences.ai);
+    if before.enabled != settings.preferences.ai.enabled {
+        let _ = app.emit(SETTINGS_CHANGED_EVENT, ());
+    }
     Ok(settings)
 }
 
@@ -167,9 +170,15 @@ pub fn set_recording(
     app: AppHandle,
     state: State<'_, SettingsState>,
 ) -> Result<Settings, String> {
-    let settings = lock(&state)
-        .set_recording(recording)
-        .map_err(|err| err.to_string())?;
+    let (before, settings) = {
+        let mut store = lock(&state);
+        let before = store.get().recording.clone();
+        let settings = store
+            .set_recording(recording)
+            .map_err(|err| err.to_string())?;
+        (before, settings)
+    };
+    crate::record::settings_changed(&app, &before, &settings.recording);
     if settings.recording.format == crate::settings::RecordingFormat::Mp4 {
         crate::ffmpeg::prepare_in_background(&app);
     }
@@ -232,11 +241,16 @@ pub fn set_last_export_folder(
 #[specta::specta]
 pub fn set_agent_access(
     enabled: bool,
+    app: AppHandle,
     state: State<'_, SettingsState>,
 ) -> Result<Settings, String> {
-    lock(&state)
+    let settings = lock(&state)
         .set_agent_access(enabled)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    if !enabled {
+        crate::agent::access_turned_off(&app);
+    }
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -270,11 +284,12 @@ pub fn get_editor_preferences(state: State<'_, SettingsState>) -> EditorPreferen
 #[tauri::command]
 #[specta::specta]
 pub fn set_editor_preferences(
+    before: EditorPreferences,
     preferences: EditorPreferences,
     state: State<'_, SettingsState>,
 ) -> Result<EditorPreferences, String> {
     lock(&state)
-        .set_editor_preferences(preferences)
+        .set_editor_preferences(&before, preferences)
         .map_err(|err| err.to_string())
 }
 

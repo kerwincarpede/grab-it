@@ -1,3 +1,6 @@
+#[macro_use]
+mod log;
+
 mod actions;
 mod agent;
 mod ai;
@@ -5,13 +8,19 @@ mod ai_cli;
 mod annotate;
 mod audio;
 mod autostart;
+mod away;
 mod capture;
+mod clear_background;
 mod cli;
 mod clipboard_sound;
+mod closing;
 mod codes;
 mod commands;
 mod compositor;
 mod control;
+#[cfg(target_os = "linux")]
+mod desktop_keys;
+mod drawing;
 mod editor;
 mod editor_size;
 mod export_frames;
@@ -45,6 +54,7 @@ mod overlay;
 #[cfg(target_os = "macos")]
 mod panel;
 mod permissions;
+mod picture;
 mod pin;
 mod pixel_format;
 mod pixel_rows;
@@ -77,10 +87,14 @@ mod tidy;
 mod timer_bar;
 mod transcribe;
 mod tray;
+mod unfinished;
 mod unspaced;
 mod update;
 mod waveform;
+#[cfg(target_os = "linux")]
+mod web_process;
 mod webcam;
+mod whole_file;
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11_damage;
@@ -88,6 +102,8 @@ mod x11_damage;
 mod x11_focus;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;
+#[cfg(target_os = "linux")]
+mod x11_monitors;
 #[cfg(target_os = "linux")]
 mod x11_shm;
 #[cfg(target_os = "linux")]
@@ -222,13 +238,17 @@ fn share_heaps_between_threads() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if let Some(code) = cli::run_command(std::env::args()) {
+    let args = cli::arguments(std::env::args_os()).unwrap_or_else(|err| {
+        cli::report(&err);
+        std::process::exit(2);
+    });
+    if let Some(code) = cli::run_command(&args) {
         std::process::exit(code);
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     share_heaps_between_threads();
     let caller_dir = cli::caller_dir();
-    let open_target = cli::requested_target(std::env::args(), &caller_dir).unwrap_or_else(|err| {
+    let open_target = cli::requested_target(&args, &caller_dir).unwrap_or_else(|err| {
         cli::report(&err);
         None
     });
@@ -265,6 +285,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder
         .plugin(recording_player::plays_files())
+        .plugin(web_process::outlived_by_windows())
         .register_uri_scheme_protocol(recording_player::PAGE_SCHEME, |ctx, request| {
             recording_player::serve_page(ctx.app_handle(), &request)
         });
@@ -321,11 +342,14 @@ pub fn run() {
             app.manage(segmentation::SegmentationState::new(
                 segmentation::models_dir(&app.path().resource_dir()?),
             ));
+            unfinished::clear_abandoned_in_background(&data_dir);
             ffmpeg::start(handle, data_dir.clone(), records_mp4);
             ai::start(handle);
             storage::start(handle, library::current_save_folder(handle));
             pin::clear_stale(handle);
             tray::create(handle)?;
+            #[cfg(target_os = "linux")]
+            record::finish_on_sigterm(handle);
             #[cfg(target_os = "macos")]
             tray::finish_on_terminate(handle);
             update::start(handle);
@@ -352,7 +376,11 @@ pub fn run() {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
-        RunEvent::Exit => quick::settle_deletion(app),
+        RunEvent::Exit => {
+            quick::settle_deletion(app);
+            #[cfg(target_os = "linux")]
+            file_clipboard::hand_over();
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
             if let Err(err) = windows::reopen(app) {
@@ -370,6 +398,7 @@ fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
         .manage(overlay::LastRegionState::default())
         .manage(quick::QuickState::default())
         .manage(pin::PinState::default())
+        .manage(drawing::DrawingState::default())
         .manage(record::RecordState::default())
         .manage(scroll::ScrollState::default())
         .manage(scroll_bar::ScrollBarStore::default())
@@ -380,6 +409,7 @@ fn manage_states(builder: Builder<Rt>) -> Builder<Rt> {
         .manage(transcribe::TranscribeState::default())
         .manage(update::UpdateState::default())
         .manage(hub::HubState::default())
+        .manage(closing::ClosingState::default())
 }
 
 fn invoke_handler() -> impl Fn(Invoke<Rt>) -> bool + Send + Sync + 'static {
@@ -406,6 +436,8 @@ macro_rules! byte_commands {
 
 byte_commands![
     quick::quick_thumbnail,
+    quick::quick_image,
+    quick::quick_asset_image,
     pin::pin_image,
     pin::editor_pin,
     overlay::overlay_image,
@@ -426,6 +458,7 @@ byte_commands![
     steps::guide_image,
     steps::guide_asset_image,
     webcam::webcam_segment,
+    drawing::drawing_done,
 ];
 
 fn specta_builder() -> tauri_specta::Builder<Rt> {
@@ -461,6 +494,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             commands::set_update_channel,
             agent::agent_skill_status,
             agent::install_agent_skill,
+            closing::edits_saved,
             hub::hub_capture,
             hotkeys::effective_hotkeys,
             hotkeys::hotkey_problems,
@@ -473,6 +507,7 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             save_dialog::choose_export_file,
             quick::quick_info,
             quick::quick_hovered,
+            quick::quick_edits,
             quick::quick_action,
             quick::quick_drag,
             windows::window_position_ignored,
@@ -579,9 +614,11 @@ fn specta_builder() -> tauri_specta::Builder<Rt> {
             storage::library_storage,
             storage::library_clean_up,
             storage::library_stop_clean_up,
+            storage::library_note_typing,
             search::library_search,
             search::library_filter_options,
             ocr::ocr_status,
+            drawing::drawing_failed,
             ai::ai_status,
             ai::ai_redescribe,
             ai::ai_clear,

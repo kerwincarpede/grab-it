@@ -16,7 +16,7 @@
   --q-border-strong: #34373e;
   --q-text: #ecedef;
   --q-muted: #8d919a;
-  --q-faint: #5f636c;
+  --q-faint: #898d96;
   --q-fill: rgb(255 255 255 / 5%);
   --q-fill-hover: rgb(255 255 255 / 8%);
   --q-accent: #8297ff;
@@ -241,12 +241,15 @@
 
 .quick-actions button {
   display: inline-flex;
-  flex: 1;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  min-width: 0;
   height: 32px;
   padding: 0 6px;
+  overflow: hidden;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 450;
   border-radius: 7px;

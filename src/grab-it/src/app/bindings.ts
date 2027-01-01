@@ -16,7 +16,7 @@ export const commands = {
 	setCopySoundVolume: (volume: number, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_copy_sound_volume", { volume }, options),
 	previewCopySound: (options?: InvokeOptions) => __TAURI_INVOKE<null>("preview_copy_sound", undefined, options),
 	getEditorPreferences: (options?: InvokeOptions) => __TAURI_INVOKE<EditorPreferences_Serialize>("get_editor_preferences", undefined, options),
-	setEditorPreferences: (preferences: EditorPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<EditorPreferences_Serialize>("set_editor_preferences", { preferences }, options),
+	setEditorPreferences: (before: EditorPreferences_Deserialize, preferences: EditorPreferences_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<EditorPreferences_Serialize>("set_editor_preferences", { before, preferences }, options),
 	setAutoBackdrop: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_auto_backdrop", { enabled }, options),
 	setShowPointer: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_show_pointer", { enabled }, options),
 	setBackdropPresets: (presets: BackdropPreset[], options?: InvokeOptions) => __TAURI_INVOKE<BackdropPreset[]>("set_backdrop_presets", { presets }, options),
@@ -37,6 +37,7 @@ export const commands = {
 	setUpdateChannel: (channel: UpdateChannel, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("set_update_channel", { channel }, options),
 	agentSkillStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("agent_skill_status", undefined, options),
 	installAgentSkill: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSkill>("install_agent_skill", undefined, options),
+	editsSaved: (request: number, saved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("edits_saved", { request, saved }, options),
 	hubCapture: (kind: string, delaySeconds: number | null, monitor: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("hub_capture", { kind, delaySeconds, monitor }, options),
 	effectiveHotkeys: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("effective_hotkeys", undefined, options),
 	hotkeyProblems: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("hotkey_problems", undefined, options),
@@ -49,6 +50,7 @@ export const commands = {
 	chooseExportFile: (options: SaveDialog_Deserialize, _options?: InvokeOptions) => __TAURI_INVOKE<string | null>("choose_export_file", { options }, _options),
 	quickInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Shown_Serialize | null>("quick_info", undefined, options),
 	quickHovered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("quick_hovered", undefined, options),
+	quickEdits: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<ShotAnnotations_Serialize | null>("quick_edits", { generation }, options),
 	quickAction: (action: QuickAction, generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_action", { action, generation }, options),
 	quickDrag: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("quick_drag", { generation }, options),
 	windowPositionIgnored: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("window_position_ignored", undefined, options),
@@ -75,7 +77,7 @@ export const commands = {
 	recordBarReset: (options?: InvokeOptions) => __TAURI_INVOKE<void>("record_bar_reset", undefined, options),
 	recordBarRemember: (centre: CssPoint, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_bar_remember", { centre }, options),
 	stepsBarStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("steps_bar_stop", undefined, options),
-	stepsBarTaken: (options?: InvokeOptions) => __TAURI_INVOKE<number>("steps_bar_taken", undefined, options),
+	stepsBarTaken: (options?: InvokeOptions) => __TAURI_INVOKE<StepsTally>("steps_bar_taken", undefined, options),
 	timerBarCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_cancel", undefined, options),
 	timerBarStartNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("timer_bar_start_now", undefined, options),
 	knownCameras: (options?: InvokeOptions) => __TAURI_INVOKE<Camera[]>("known_cameras", undefined, options),
@@ -155,9 +157,11 @@ export const commands = {
 	libraryStorage: (candidate: Retention_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<LibraryStorage_Serialize>("library_storage", { candidate }, options),
 	libraryCleanUp: (removal: Removal, confirmed: KindUsage, retention: Retention_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<Cleaned>("library_clean_up", { removal, confirmed, retention }, options),
 	libraryStopCleanUp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("library_stop_clean_up", undefined, options),
+	libraryNoteTyping: (id: number, typing: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("library_note_typing", { id, typing }, options),
 	librarySearch: (query: SearchQuery_Deserialize, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<SearchPage_Serialize>("library_search", { query, offset, limit }, options),
 	libraryFilterOptions: (options?: InvokeOptions) => __TAURI_INVOKE<FilterOptions>("library_filter_options", undefined, options),
 	ocrStatus: (options?: InvokeOptions) => __TAURI_INVOKE<OcrStatus>("ocr_status", undefined, options),
+	drawingFailed: (message: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("drawing_failed", { message }, options),
 	aiStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AiStatus_Serialize>("ai_status", undefined, options),
 	aiRedescribe: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_redescribe", { id }, options),
 	aiClear: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_clear", { id }, options),
@@ -321,6 +325,7 @@ export type BarStatus_Deserialize = {
 	microphone?: boolean | null,
 	microphoneLost: boolean,
 	system?: boolean | null,
+	systemLost: boolean,
 	webcam: boolean,
 };
 
@@ -335,6 +340,7 @@ export type BarStatus_Serialize = {
 	microphone: boolean | null,
 	microphoneLost: boolean,
 	system: boolean | null,
+	systemLost: boolean,
 	webcam: boolean,
 };
 
@@ -675,6 +681,7 @@ export type OverlayInfo_Deserialize = {
 	monitorHeight: number,
 	imageWidth: number,
 	windows: OverlayWindow[],
+	listsWindows: boolean,
 	topInset: number | null,
 	lastRegion?: Rect | null,
 	pointerHere: boolean,
@@ -696,6 +703,7 @@ export type OverlayInfo_Serialize = {
 	monitorHeight: number,
 	imageWidth: number,
 	windows: OverlayWindow[],
+	listsWindows: boolean,
 	topInset: number | null,
 	lastRegion: Rect | null,
 	pointerHere: boolean,
@@ -754,6 +762,7 @@ export type PinInfo = {
 	height: number,
 	editable: boolean,
 	warnCovered: boolean,
+	canFade: boolean,
 	shown: PinSize,
 };
 
@@ -811,9 +820,9 @@ export type QuickAction = "copy" | "edit" | "pin" | "reveal" | "open" | "delete"
 
 export type QuickItem = QuickItem_Serialize | QuickItem_Deserialize;
 
-export type QuickItem_Deserialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string | null; tidy?: TextTidy_Deserialize | null } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "deleted"; fileName: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string | null };
+export type QuickItem_Deserialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean; note?: string | null } | { kind: "text"; text: string; original?: string | null; tidy?: TextTidy_Deserialize | null; missesLetters?: boolean } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "deleted"; fileName: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string | null };
 
-export type QuickItem_Serialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean } | { kind: "text"; text: string; original?: string; tidy?: TextTidy_Serialize } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "deleted"; fileName: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string };
+export type QuickItem_Serialize = { kind: "capture"; path: string; fileName: string; width: number; height: number; copied: boolean; note?: string } | { kind: "text"; text: string; original?: string; tidy?: TextTidy_Serialize; missesLetters?: boolean } | { kind: "code"; codes: Code[]; text: string } | { kind: "colour"; hex: string; rgb: string } | { kind: "working"; message: string } | { kind: "notice"; title: string; message: string } | { kind: "error"; message: string } | { kind: "deleted"; fileName: string } | { kind: "recorded"; path: string; fileName: string; durationMs: number; bytes: number; format: RecordingFormat; fallback?: string };
 
 export type RecordingAudio = "none" | "microphone" | "system" | "both";
 
@@ -1277,6 +1286,11 @@ export type SnippetPart = {
 	hit: boolean,
 };
 
+export type StepsTally = {
+	taken: number,
+	failed: number,
+};
+
 export type SubtitleCue = {
 	startMs: number,
 	endMs: number,
@@ -1382,7 +1396,7 @@ export type MockCommandHandlers = {
     setCopySoundVolume: (args: { volume: number }) => Settings_Serialize | Promise<Settings_Serialize>,
     previewCopySound: () => null | Promise<null>,
     getEditorPreferences: () => EditorPreferences_Serialize | Promise<EditorPreferences_Serialize>,
-    setEditorPreferences: (args: { preferences: EditorPreferences_Deserialize }) => EditorPreferences_Serialize | Promise<EditorPreferences_Serialize>,
+    setEditorPreferences: (args: { before: EditorPreferences_Deserialize; preferences: EditorPreferences_Deserialize }) => EditorPreferences_Serialize | Promise<EditorPreferences_Serialize>,
     setAutoBackdrop: (args: { enabled: boolean }) => Settings_Serialize | Promise<Settings_Serialize>,
     setShowPointer: (args: { enabled: boolean }) => Settings_Serialize | Promise<Settings_Serialize>,
     setBackdropPresets: (args: { presets: BackdropPreset[] }) => BackdropPreset[] | Promise<BackdropPreset[]>,
@@ -1403,6 +1417,7 @@ export type MockCommandHandlers = {
     setUpdateChannel: (args: { channel: UpdateChannel }) => Settings_Serialize | Promise<Settings_Serialize>,
     agentSkillStatus: () => AgentSkill | Promise<AgentSkill>,
     installAgentSkill: () => AgentSkill | Promise<AgentSkill>,
+    editsSaved: (args: { request: number; saved: boolean }) => void | Promise<void>,
     hubCapture: (args: { kind: string; delaySeconds: number | null; monitor: number | null }) => null | Promise<null>,
     effectiveHotkeys: () => { [key in string]: string } | Promise<{ [key in string]: string }>,
     hotkeyProblems: () => string[] | Promise<string[]>,
@@ -1415,6 +1430,7 @@ export type MockCommandHandlers = {
     chooseExportFile: (args: { options: SaveDialog_Deserialize }) => string | null | Promise<string | null>,
     quickInfo: () => Shown_Serialize | null | Promise<Shown_Serialize | null>,
     quickHovered: () => boolean | Promise<boolean>,
+    quickEdits: (args: { generation: number }) => ShotAnnotations_Serialize | null | Promise<ShotAnnotations_Serialize | null>,
     quickAction: (args: { action: QuickAction; generation: number }) => null | Promise<null>,
     quickDrag: (args: { generation: number }) => null | Promise<null>,
     windowPositionIgnored: () => boolean | Promise<boolean>,
@@ -1441,7 +1457,7 @@ export type MockCommandHandlers = {
     recordBarReset: () => void | Promise<void>,
     recordBarRemember: (args: { centre: CssPoint }) => null | Promise<null>,
     stepsBarStop: () => void | Promise<void>,
-    stepsBarTaken: () => number | Promise<number>,
+    stepsBarTaken: () => StepsTally | Promise<StepsTally>,
     timerBarCancel: () => void | Promise<void>,
     timerBarStartNow: () => void | Promise<void>,
     knownCameras: () => Camera[] | Promise<Camera[]>,
@@ -1521,9 +1537,11 @@ export type MockCommandHandlers = {
     libraryStorage: (args: { candidate: Retention_Deserialize | null }) => LibraryStorage_Serialize | Promise<LibraryStorage_Serialize>,
     libraryCleanUp: (args: { removal: Removal; confirmed: KindUsage; retention: Retention_Deserialize | null }) => Cleaned | Promise<Cleaned>,
     libraryStopCleanUp: () => void | Promise<void>,
+    libraryNoteTyping: (args: { id: number; typing: boolean }) => void | Promise<void>,
     librarySearch: (args: { query: SearchQuery_Deserialize; offset: number; limit: number }) => SearchPage_Serialize | Promise<SearchPage_Serialize>,
     libraryFilterOptions: () => FilterOptions | Promise<FilterOptions>,
     ocrStatus: () => OcrStatus | Promise<OcrStatus>,
+    drawingFailed: (args: { message: string }) => void | Promise<void>,
     aiStatus: () => AiStatus_Serialize | Promise<AiStatus_Serialize>,
     aiRedescribe: (args: { id: number }) => null | Promise<null>,
     aiClear: (args: { id: number }) => null | Promise<null>,
@@ -1609,6 +1627,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "set_update_channel": return mockCommandHandler(mockHandlers.setUpdateChannel, "set_update_channel", args);
             case "agent_skill_status": return mockCommandHandler(mockHandlers.agentSkillStatus, "agent_skill_status", args);
             case "install_agent_skill": return mockCommandHandler(mockHandlers.installAgentSkill, "install_agent_skill", args);
+            case "edits_saved": return mockCommandHandler(mockHandlers.editsSaved, "edits_saved", args);
             case "hub_capture": return mockCommandHandler(mockHandlers.hubCapture, "hub_capture", args);
             case "effective_hotkeys": return mockCommandHandler(mockHandlers.effectiveHotkeys, "effective_hotkeys", args);
             case "hotkey_problems": return mockCommandHandler(mockHandlers.hotkeyProblems, "hotkey_problems", args);
@@ -1621,6 +1640,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "choose_export_file": return mockCommandHandler(mockHandlers.chooseExportFile, "choose_export_file", args);
             case "quick_info": return mockCommandHandler(mockHandlers.quickInfo, "quick_info", args);
             case "quick_hovered": return mockCommandHandler(mockHandlers.quickHovered, "quick_hovered", args);
+            case "quick_edits": return mockCommandHandler(mockHandlers.quickEdits, "quick_edits", args);
             case "quick_action": return mockCommandHandler(mockHandlers.quickAction, "quick_action", args);
             case "quick_drag": return mockCommandHandler(mockHandlers.quickDrag, "quick_drag", args);
             case "window_position_ignored": return mockCommandHandler(mockHandlers.windowPositionIgnored, "window_position_ignored", args);
@@ -1727,9 +1747,11 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): void 
             case "library_storage": return mockCommandHandler(mockHandlers.libraryStorage, "library_storage", args);
             case "library_clean_up": return mockCommandHandler(mockHandlers.libraryCleanUp, "library_clean_up", args);
             case "library_stop_clean_up": return mockCommandHandler(mockHandlers.libraryStopCleanUp, "library_stop_clean_up", args);
+            case "library_note_typing": return mockCommandHandler(mockHandlers.libraryNoteTyping, "library_note_typing", args);
             case "library_search": return mockCommandHandler(mockHandlers.librarySearch, "library_search", args);
             case "library_filter_options": return mockCommandHandler(mockHandlers.libraryFilterOptions, "library_filter_options", args);
             case "ocr_status": return mockCommandHandler(mockHandlers.ocrStatus, "ocr_status", args);
+            case "drawing_failed": return mockCommandHandler(mockHandlers.drawingFailed, "drawing_failed", args);
             case "ai_status": return mockCommandHandler(mockHandlers.aiStatus, "ai_status", args);
             case "ai_redescribe": return mockCommandHandler(mockHandlers.aiRedescribe, "ai_redescribe", args);
             case "ai_clear": return mockCommandHandler(mockHandlers.aiClear, "ai_clear", args);

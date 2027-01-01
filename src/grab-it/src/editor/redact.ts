@@ -112,11 +112,11 @@ const LABEL = "[A-Za-z0-9-]+";
 const ENDING = String.raw`(?:c[o0][mn]?|[o0]r[gqo]|net|edu|gov|info|biz|[z27]a|uk|io|ai|de|fr|nl|eu|ca|au|nz|app|dev)(?![\w@-])`;
 const DOMAIN = String.raw`(?:${LABEL} )?${LABEL}(?:\.${LABEL})*(?:[.,:] ?(?:${LABEL}[.,:] ?)?${ENDING})+`;
 const ANY_DOMAIN = String.raw`${LABEL}(?:\.${LABEL})*\.[A-Za-z]{2,}`;
-const EMAIL = new RegExp(`${LOCAL}(?:[:;,(]{0,2}@(?:${DOMAIN}|${ANY_DOMAIN})|(?: @|@ )${DOMAIN})`, "gi");
+const EMAIL = new RegExp(`${LOCAL}(?:[:;,(]{0,2}@(?:${DOMAIN}|${ANY_DOMAIN})|(?: @|@ )${DOMAIN})`, "iy");
 const WORD_START = String.raw`(?<![\w.@/:=?&%+-])(?!www\.)`;
 const MISREAD_AT = [
   new RegExp(String.raw`${WORD_START}${LOCAL}(?:[?©®€¢]|[¿‚]+ ?[¿‚]* ?)${DOMAIN}`, "gi"),
-  new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. [A-Za-z]|[A-Za-z][\w%+-]*[.\d])[\w.%+-]*(?<=[a-z\d])[GQ](?=[a-z])(?:${DOMAIN})`, "g"),
+  new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. [A-Za-z]|[A-Za-z][A-Za-z_%+-]*[.\d])[\w.%+-]*(?<=[a-z\d])[GQ](?=[a-z])(?:${DOMAIN})`, "g"),
   new RegExp(String.raw`${WORD_START}(?:[A-Za-z]\w*\. )?[A-Za-z][\w.%+-]*[a-z]{2}0(?=[a-z]{3})(?:${DOMAIN})`, "g"),
 ];
 const DIGIT_RUN = /\d+(?:[ -]\d+)*/g;
@@ -132,8 +132,13 @@ const STREET_SUFFIXES = [
 ].flatMap((suffix) => [suffix, suffix.toUpperCase()]);
 const ADDRESS_GAP = String.raw`(?:[ \t]+|[ \t]*\n[ \t]*)`;
 const STREET_WORD = String.raw`(?:[A-Z][\w.'-]*|\d+(?:st|nd|rd|th))`;
+const STREET_PARTICLES = String.raw`(?:(?:van|von|der|den|de|du|del|la|le|ter|ten)[ \t]+)`;
+const NUMBER_RANGE = String.raw`(?:[-–]\d{1,6}[A-Za-z]?)`;
+const CLOUD_DRIVE = String.raw`(?:Google|Shared|My|Team|Cloud|Hard|Flash|USB)[ \t]+Drive\b`;
+const NOT_A_DRIVE = String.raw`(?!(?:${NUMBER_RANGE}?,|${NUMBER_RANGE}|(?=[ \t]+${STREET_PARTICLES}))[ \t]+${STREET_PARTICLES}*${CLOUD_DRIVE})`;
+const NOT_A_DATE = String.raw`(?<!\b(?:19|20)\d{2}|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?[ \t]+\d{1,2})`;
 const ADDRESS = new RegExp(
-  String.raw`(?<![\w-])\d{1,6}[A-Za-z]?${ADDRESS_GAP}(?:${STREET_WORD}${ADDRESS_GAP}){1,4}(?:${STREET_SUFFIXES.join("|")})\b\.?`,
+  String.raw`(?<![\w-])\d{1,6}[A-Za-z]?${NOT_A_DRIVE}${NUMBER_RANGE}?(?:${NOT_A_DATE},[ \t]+|${ADDRESS_GAP})(?:${STREET_PARTICLES}{0,2}${STREET_WORD}${ADDRESS_GAP}){1,4}(?:${STREET_SUFFIXES.join("|")})\b\.?`,
   "g",
 );
 
@@ -173,6 +178,17 @@ function spans(text: string, pattern: RegExp, kind: DetailKind, keep: (match: st
     found.push({ kind, start: match.index, end: match.index + match[0].length });
   }
   return found;
+}
+
+function addressSpans(text: string): Span[] {
+  return [...text.matchAll(ADDRESS)].flatMap((match) => {
+    const twoLines = match[0].split("\n", 2).join("\n");
+    return spans(twoLines, ADDRESS, "address", () => true).map((span) => ({
+      ...span,
+      start: match.index + span.start,
+      end: match.index + span.end,
+    }));
+  });
 }
 
 const MISREAD: Record<string, string> = { o: "[o0]", g: "[gq]", z: "[z27]", ".": "[.,:] ?" };
@@ -224,8 +240,44 @@ function lostAtSpans(text: string, emails: Span[]): Span[] {
   return found;
 }
 
+function startOfRun(text: string, end: number, inRun: RegExp): number {
+  let start = end;
+  while (start > 0 && inRun.test(text[start - 1])) start -= 1;
+  return start;
+}
+
+function spansAroundAt(text: string): Span[] {
+  const found: Span[] = [];
+  let done = 0;
+  for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", Math.max(at + 1, done))) {
+    let end = at;
+    if (text[at - 1] === " ") end -= 1;
+    else while (end > at - 2 && /[:;,(]/.test(text[end - 1] ?? "")) end -= 1;
+    const local = startOfRun(text, end, /[\w.%+-]/);
+    if (local === end) continue;
+    const starts = [Math.max(local, done)];
+    if (text[local - 1] === " " && (text[local - 2] === "." || text[local] === ".")) {
+      const nameEnd = text[local - 2] === "." ? local - 2 : local - 1;
+      for (let start = Math.max(startOfRun(text, nameEnd, /[\w%+-]/), done); start < nameEnd; start += 1) {
+        if (!/[a-z]/i.test(text[start]) || /[\w.@/-]/.test(text[start - 1] ?? "")) continue;
+        starts.unshift(start);
+        break;
+      }
+    }
+    for (const start of starts) {
+      EMAIL.lastIndex = start;
+      const match = EMAIL.exec(text);
+      if (!match) continue;
+      done = start + match[0].length;
+      found.push({ kind: "email", start, end: done });
+      break;
+    }
+  }
+  return found;
+}
+
 function emailSpans(text: string): Span[] {
-  const found = spans(text, EMAIL, "email", () => true);
+  const found = spansAroundAt(text);
   for (const pattern of MISREAD_AT) found.push(...spans(without(text, found), pattern, "email", () => true));
   return [...found, ...lostAtSpans(text, found)];
 }
@@ -311,7 +363,7 @@ export function findDetails(lines: OcrLine[]): Detail[] {
   const undated = blank(blank(without(text, emails), DATE), TIME);
   const cards = cardSpans(undated);
   const phones = phoneSpans(undated, cards);
-  const addresses = spans(text, ADDRESS, "address", (match) => match.split("\n").length <= 2);
+  const addresses = addressSpans(text);
   return [...emails, ...cards, ...phones, ...addresses]
     .sort((a, b) => a.start - b.start)
     .map((span) => ({

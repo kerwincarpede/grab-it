@@ -26,7 +26,7 @@ The export goes beside the recording, in the `recordings` folder of your save fo
 2026-03-07 09-05-01 (edited 2).mp4 the next one
 ```
 
-A GIF is named the same way, with `.gif` on the end. Each export makes a new file, so exporting again never replaces an earlier export, and never the recording itself.
+A GIF is named the same way, with `.gif` on the end. You can play and look around the timeline while an export runs, but edits wait until it ends. Each export makes a new file, so exporting again never replaces an earlier export, and never the recording itself.
 
 When it's done, the status bar says **Exported** and the file name, and the Quick Access card shows the new video, ready to play, show in its folder or edit. It's in your [Library](/grab-it/library/) too.
 
@@ -37,7 +37,7 @@ When it's done, the status bar says **Exported** and the file name, and the Quic
 - The [zooms](/grab-it/video-editor/zooms/), eased exactly as in the preview.
 - The recording's sound, trimmed to match, with background noise removed from the microphone when [Remove background noise](#remove-background-noise) is on. Joined clips each bring their own sound, at the volume you gave it, and a recording without any is silent for its clip. If nothing in the video has sound, or it is all muted, the MP4 has no sound track.
 
-It keeps the frame rate of the recording you opened, and uses the **Quality** in **Settings → Recording**.
+It keeps the frame rate of the recording you opened, or an even one, usually 30 or 60, when a video from another app has an uneven rate. It uses the **Quality** in **Settings → Recording**.
 
 ## Remove background noise
 
@@ -49,7 +49,7 @@ With joined recordings, the one choice applies to every clip that keeps its micr
 
 ## Progress
 
-Playback pauses during export. The status bar shows a progress bar, what Grab-it is doing and, once it can tell, about how long is left. You can use the rest of Grab-it while the editor works.
+Playback pauses during export. The status bar shows a progress bar, what Grab-it is doing and, once it can tell, about how long is left. You can use the rest of Grab-it while the editor works, but the recording can't be renamed or deleted until the export has finished or you cancel it.
 
 Click **Cancel** to stop the export. Grab-it removes the unfinished file and the status bar says **Export cancelled**. You can keep editing or export again.
 

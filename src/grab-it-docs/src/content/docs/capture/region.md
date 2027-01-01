@@ -9,7 +9,7 @@ sidebar:
 
 ![Dragging a region over a window: the rest of the screen dims and the size shows at the corner.](../../../assets/capture/region-overlay.png)
 
-**Settings → Capture → Show the toolbar for region captures** is off by default. Turn it on to open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar with **Capture → Region** picked and no area selected. Draw a new region, then press `Enter` or click **Capture**. You can also set a timer or switch to another mode.
+**Settings → After a capture → Show the toolbar for region captures** is off by default. Turn it on to open the [Capture & record…](/grab-it/capture/all-in-one/) toolbar with **Capture → Region** picked and no area selected. Draw a new region, then press `Enter` or click **Capture**. You can also set a timer or switch to another mode.
 
 Every monitor freezes at once and dims, so menus, tooltips and videos stay exactly as they were. On macOS the overlay covers the menu bar, notifications and floating panels too, so nothing draws over the frozen screen. Each monitor gets its own overlay, so you can drag on whichever one you like.
 
@@ -27,6 +27,10 @@ While you drag:
 | `Esc`, or right-click | Cancels; nothing is captured |
 
 When the toolbar is off, a hint at the top of the screen lists these keys too. It fades after 2 seconds, or as soon as your pointer comes near it, and shows again only if something goes wrong.
+
+## With the keyboard
+
+Press an arrow key to place a selection over the middle of the display with the pointer. The arrow keys then move it, and with `Alt` (`⌥`) they resize it; hold `Shift` for bigger steps. Press `Enter` to capture it. **Capture text**, **Record** and **Capture & record…** work the same way.
 
 ## The magnifier
 
@@ -47,5 +51,5 @@ The capture is copied, saved and shown on the [Quick Access card](/grab-it/captu
 On monitors with different display scales, each overlay fills its own monitor and each region is captured at that monitor's full resolution.
 
 :::note
-On Wayland your desktop's own screenshot picker shows instead of Grab-it's overlay. See [Wayland](/grab-it/capture/wayland/).
+On Wayland your desktop's own screenshot picker shows instead of Grab-it's overlay, except on KDE Plasma. See [Wayland](/grab-it/capture/wayland/).
 :::

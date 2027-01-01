@@ -101,8 +101,16 @@ impl CursorImage {
     #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
     pub fn from_backgrounds(black: &RgbaImage, white: &RgbaImage, hot: (u32, u32)) -> Self {
         let (width, height) = black.dimensions();
+        const INK: u32 = 0xff00_0000;
+        const OUTLINE: u32 = 0xffff_ffff;
         let mut argb = Vec::with_capacity((width * height) as usize);
+        let mut inverting = Vec::new();
         for (dark, light) in black.pixels().zip(white.pixels()) {
+            if (0..3).all(|channel| dark.0[channel] > light.0[channel]) {
+                inverting.push(argb.len());
+                argb.push(INK);
+                continue;
+            }
             let through = (0..3)
                 .map(|channel| i32::from(light.0[channel]) - i32::from(dark.0[channel]))
                 .max()
@@ -111,6 +119,17 @@ impl CursorImage {
             let alpha = 255 - through;
             let [r, g, b, _] = dark.0.map(|value| u32::from(value).min(alpha));
             argb.push(alpha << 24 | r << 16 | g << 8 | b);
+        }
+        for at in inverting {
+            let (x, y) = (at as u32 % width, at as u32 / width);
+            for beside_y in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                for beside_x in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                    let beside = &mut argb[(beside_y * width + beside_x) as usize];
+                    if *beside == 0 {
+                        *beside = OUTLINE;
+                    }
+                }
+            }
         }
         Self {
             width,
@@ -811,6 +830,25 @@ mod tests {
         white.put_pixel(2, 0, Rgba([128, 128, 128, 255]));
         let cursor = CursorImage::from_backgrounds(&black, &white, (0, 0));
         assert_eq!(cursor.argb, vec![0xffff0000, 0x00000000, 0x7f000000]);
+    }
+
+    #[test]
+    fn a_pointer_that_inverts_what_is_under_it_shows_on_black_and_on_white() {
+        let (clear, inverted) = ((0, 0), (1, 1));
+        let mut black = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 255]));
+        let mut white = RgbaImage::from_pixel(4, 4, Rgba([255, 255, 255, 255]));
+        black.put_pixel(inverted.0, inverted.1, Rgba([255, 255, 255, 255]));
+        white.put_pixel(inverted.0, inverted.1, Rgba([0, 0, 0, 255]));
+        let cursor = CursorImage::from_backgrounds(&black, &white, (1, 1));
+        for page in [0, 255] {
+            let blank = RgbaImage::from_pixel(4, 4, Rgba([page, page, page, 255]));
+            let mut drawn = blank.clone();
+            draw_cursor(&mut drawn, &cursor, (1, 1));
+            assert_ne!(drawn, blank, "on {page}");
+            assert_eq!(drawn.get_pixel(1, 1), &Rgba([0, 0, 0, 255]));
+            assert_eq!(drawn.get_pixel(clear.0, clear.1).0[0], 255);
+            assert_eq!(drawn.get_pixel(3, 3), blank.get_pixel(3, 3));
+        }
     }
 
     #[test]

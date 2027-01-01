@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { closeToOpener, useEscape } from "../app/escape";
 import { ChevronDownIcon } from "./icons";
 import { usePanelPlace } from "./panelPlace";
 
@@ -33,20 +34,14 @@ export default function Fold({ folded, label, shown, children }: FoldProps) {
   const anchor = useRef<HTMLDivElement>(null);
   const showing = folded && open;
 
+  useEscape(showing, () => closeToOpener(anchor.current, () => setOpen(false)));
   useEffect(() => {
     if (!showing) return;
     const onPointerDown = (event: PointerEvent) => {
       if (event.target instanceof Node && !anchor.current?.contains(event.target)) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [showing]);
 
   if (!folded) return <>{children}</>;

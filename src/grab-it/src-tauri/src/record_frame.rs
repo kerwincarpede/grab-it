@@ -160,6 +160,20 @@ struct CutOut {
     outline: Outline,
     number: bool,
     loaded: bool,
+    see_through: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl CutOut {
+    fn strips(self) -> Option<Vec<Strip>> {
+        if self.see_through && self.number {
+            None
+        } else if self.loaded {
+            Some(self.outline.strips(self.number))
+        } else {
+            Some(Vec::new())
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -190,12 +204,10 @@ fn shape_window(app: &AppHandle) {
     let (Some(cut_out), Some(window)) = (cut_out, app.get_webview_window(LABEL)) else {
         return;
     };
-    let strips = if cut_out.loaded {
-        cut_out.outline.strips(cut_out.number)
-    } else {
-        Vec::new()
-    };
-    crate::compositor::cut(&window, &strips);
+    match cut_out.strips() {
+        Some(strips) => crate::compositor::cut(&window, &strips),
+        None => crate::compositor::uncut(&window),
+    }
 }
 
 pub fn hide_number(app: &AppHandle) {
@@ -250,7 +262,7 @@ fn create(
     {
         *CUT_OUT
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = (!see_through).then(|| CutOut {
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(CutOut {
             outline: Outline {
                 shape,
                 size: (
@@ -261,6 +273,7 @@ fn create(
             },
             number,
             loaded: false,
+            see_through,
         });
     }
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
@@ -411,6 +424,26 @@ mod tests {
         let recorded = |x: i32, y: i32| (6..406).contains(&x) && (6..306).contains(&y);
         for &(left, top, width, height) in &recording {
             assert!(!recorded(left, top) && !recorded(left + width - 1, top + height - 1));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_compositor_that_stops_leaves_the_recorded_area_uncovered() {
+        let cut_out = |see_through, number| CutOut {
+            outline: Outline {
+                shape: Shape::Region,
+                size: (412, 312),
+                margin: 6,
+            },
+            number,
+            loaded: true,
+            see_through,
+        };
+        assert_eq!(cut_out(true, true).strips(), None);
+        for see_through in [true, false] {
+            let strips = cut_out(see_through, false).strips().unwrap();
+            assert!(covered(&strips, 5, 5) && !covered(&strips, 206, 156));
         }
     }
 

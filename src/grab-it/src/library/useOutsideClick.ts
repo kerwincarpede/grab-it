@@ -1,6 +1,8 @@
 import { useEffect, type RefObject } from "react";
+import { closeToOpener, useEscape } from "../app/escape";
 
 export function useOutsideClick(root: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
+  useEscape(open, () => closeToOpener(root.current, close));
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {

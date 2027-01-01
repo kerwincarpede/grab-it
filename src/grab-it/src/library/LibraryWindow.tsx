@@ -2,15 +2,21 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
+import { beforeClose } from "../app/closing";
 import { isComposing } from "../app/composing";
+import { shortcutKey } from "../app/shortcutKey";
 import { chooseExportFile } from "../app/exportDialog";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import "./library.css";
@@ -68,7 +74,6 @@ import {
   revealShot,
   searchShots,
   setShotKeep,
-  setShotNotes,
   removeAiTag,
   setShotTags,
   shotText,
@@ -100,6 +105,7 @@ import {
   GridLargeIcon,
   GridSmallIcon,
   ImageIcon,
+  MoreIcon,
   PinIcon,
   PlayIcon,
   LayersIcon,
@@ -110,6 +116,7 @@ import {
   TextIcon,
   TrashIcon,
 } from "./icons";
+import { NoteDrafts } from "./noteDrafts";
 import { useInView, useThumbnail } from "./thumbnails";
 import { copyFinished, pinFinished } from "./finished";
 import { tagStyle } from "./tagColor";
@@ -366,6 +373,13 @@ function AiBanner({ status, onSettings, onCancel }: { status: AiStatus; onSettin
       </div>
     );
   }
+  if (status.state === "idle" && status.error) {
+    return (
+      <div className="ocr-status ocr-status-error ai-status" role="status">
+        <span>Could not describe {status.error}</span>
+      </div>
+    );
+  }
   return null;
 }
 
@@ -400,7 +414,10 @@ function AiNoticeBanner({
       <button type="button" className="pill-button" onClick={onSettings}>
         {notice.kind === "invite" ? "Choose a provider" : "Open Settings"}
       </button>
-      <button type="button" className="error-dismiss" aria-label="Dismiss AI notice" onClick={onDismiss}>
+      <button
+              type="button"
+              className="error-dismiss"
+              aria-label="Dismiss AI notice" onClick={onDismiss}>
         <CloseIcon size={12} />
       </button>
     </div>
@@ -606,6 +623,8 @@ interface TileProps {
   hit: SearchHit | undefined;
   selected: boolean;
   index: number;
+  tabStop: boolean;
+  onFocus: (id: number) => void;
   onSelect: (id: number, how: SelectHow) => void;
   onOpen: (id: number) => void;
   onDoubleOpen: (id: number) => void;
@@ -618,15 +637,17 @@ interface TileProps {
 
 const keepTitle = (shot: Shot) => (shot.keep ? "Kept forever: cleanup never removes it" : "Keep forever");
 
-const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, onDoubleOpen, onAction, onKeep, menuOpen, onMenu, aiMark }: TileProps) {
+const Tile = memo(function Tile({ shot, hit, selected, index, tabStop, onFocus, onSelect, onOpen, onDoubleOpen, onAction, onKeep, menuOpen, onMenu, aiMark }: TileProps) {
   const style = { "--i": Math.min(index, 18) } as CSSProperties;
   const tags = allTags(shot);
   const recording = isRecording(shot);
+  const tabIndex = tabStop ? 0 : -1;
   const meta = recording ? [recordingLabel(shot), formatTime(shot.capturedAt)] : [shot.app, formatTime(shot.capturedAt)];
   return (
     <li
       className={`tile${selected ? " is-selected" : ""}${recording ? " is-recording" : ""}${menuOpen ? " is-menu-open" : ""}${aiMark === "working" ? " is-analysing" : ""}`}
       style={style}
+      onFocus={() => onFocus(shot.id)}
       onContextMenu={(event) => {
         event.preventDefault();
         const main = event.currentTarget.querySelector<HTMLElement>(".tile-main") ?? event.currentTarget;
@@ -641,10 +662,12 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       <button
         type="button"
         className="tile-main"
+        tabIndex={tabIndex}
         data-shot-id={shot.id}
         aria-pressed={selected}
         aria-haspopup="menu"
         aria-label={shot.fileName}
+        aria-description={[shot.windowTitle, ...meta, ...tags].filter(Boolean).join(", ")}
         title={menuOpen ? undefined : OPEN_HINTS[shot.kind ?? "image"]}
         onClick={(event) => {
           if (event.detail > 1) return;
@@ -678,6 +701,7 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       </button>
       <button
         type="button"
+        tabIndex={tabIndex}
         className={`tile-star${shot.keep ? " is-on" : ""}`}
         aria-label={`Keep ${shot.fileName} forever`}
         aria-pressed={shot.keep === true}
@@ -688,36 +712,37 @@ const Tile = memo(function Tile({ shot, hit, selected, index, onSelect, onOpen, 
       </button>
       {recording ? (
         <span className="tile-actions">
-          <button type="button" className="tile-action" aria-label={`Play ${shot.fileName}`} title="Play" onClick={() => onAction(shot, "play")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Play ${shot.fileName}`} title="Play" onClick={() => onAction(shot, "play")}>
             <PlayIcon />
           </button>
           {shot.kind === "video" && (
-            <button type="button" className="tile-action" aria-label={`Edit ${shot.fileName}`} title="Open in the recording editor" onClick={() => onOpen(shot.id)}>
+            <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Edit ${shot.fileName}`} title="Open in the recording editor" onClick={() => onOpen(shot.id)}>
               <EditIcon />
             </button>
           )}
-          <button type="button" className="tile-action" aria-label={`Show ${shot.fileName} in its folder`} title="Show in folder" onClick={() => onAction(shot, "reveal")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Show ${shot.fileName} in its folder`} title="Show in folder" onClick={() => onAction(shot, "reveal")}>
             <FolderIcon />
           </button>
         </span>
       ) : (
         <span className="tile-actions">
-          <button type="button" className="tile-action" aria-label={`Copy ${shot.fileName}`} title="Copy to the clipboard" onClick={() => onAction(shot, "copy")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Copy ${shot.fileName}`} title="Copy to the clipboard" onClick={() => onAction(shot, "copy")}>
             <CopyIcon />
           </button>
           <button
             type="button"
             className="tile-action"
+            tabIndex={tabIndex}
             aria-label={`Copy the text in ${shot.fileName}`}
             title="Copy the text in this image"
             onClick={() => onAction(shot, "text")}
           >
             <TextIcon />
           </button>
-          <button type="button" className="tile-action" aria-label={`Edit ${shot.fileName}`} title="Open in editor" onClick={() => onOpen(shot.id)}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Edit ${shot.fileName}`} title="Open in editor" onClick={() => onOpen(shot.id)}>
             <EditIcon />
           </button>
-          <button type="button" className="tile-action" aria-label={`Pin ${shot.fileName}`} title="Pin to screen" onClick={() => onAction(shot, "pin")}>
+          <button type="button" className="tile-action" tabIndex={tabIndex} aria-label={`Pin ${shot.fileName}`} title="Pin to screen" onClick={() => onAction(shot, "pin")}>
             <PinIcon />
           </button>
         </span>
@@ -743,12 +768,16 @@ function stepKeyDelta(event: KeyboardEvent<HTMLElement>): -1 | 1 | null {
 interface DetailsProps {
   shot: Shot;
   aiOff: boolean;
+  noteDrafts: NoteDrafts;
+  onSaveNote: (id: number) => void;
   onUpdated: (shot: Shot) => void;
   onDeleted: (id: number) => void;
-  onError: (message: string) => void;
+  onError: (message: string | null) => void;
   onNotice: (message: string) => void;
   onClose: () => void;
   onStep: (delta: -1 | 1) => void;
+  menuOpen: boolean;
+  onMenu: (shot: Shot, x: number, y: number, from: HTMLElement) => void;
   canStep: { back: boolean; forward: boolean };
   focusOnOpenRef: RefObject<boolean>;
   width: number;
@@ -772,15 +801,18 @@ function useShotText(shot: Shot): ShotText | null {
   return loaded && loaded.shot.id === shot.id ? loaded.text : null;
 }
 
-function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onClose, onStep, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
+function ShotDetails({ shot, aiOff, noteDrafts, onSaveNote, onUpdated, onDeleted, onError, onNotice, onClose, onStep, menuOpen, onMenu, canStep, focusOnOpenRef, width, onWidth }: DetailsProps) {
   const pane = useRef<HTMLElement>(null);
+  const pressClosesMenu = useRef(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!focusOnOpenRef.current) return;
     focusOnOpenRef.current = false;
     pane.current?.focus({ preventScroll: true });
   }, [focusOnOpenRef]);
   const [tags, setTags] = useState(shot.tags);
-  const [notes, setNotes] = useState(shot.notes);
+  const notes = useSyncExternalStore(noteDrafts.subscribe, () => noteDrafts.get(shot.id)) ?? shot.notes;
+  useEffect(() => () => onSaveNote(shot.id), [onSaveNote, shot.id]);
   const [tagSaves, setTagSaves] = useState(0);
   const [shownTags, setShownTags] = useState(shot.tags);
   if (shownTags !== shot.tags) {
@@ -816,19 +848,11 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
     );
   }
 
-  async function saveNotes() {
-    if (notes === shot.notes) return;
-    try {
-      onUpdated(await setShotNotes(shot.id, notes));
-    } catch (err) {
-      onError(errorMessage(err));
-    }
-  }
-
   async function act(action: (id: number) => Promise<void>, done?: string) {
     try {
       await action(shot.id);
       if (done) onNotice(done);
+      else onError(null);
     } catch (err) {
       onError(errorMessage(err));
     }
@@ -870,6 +894,11 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
 
   const aiTags = shot.aiTags ?? [];
   const described = !!shot.aiDescription || !!shot.aiCategory || aiTags.length > 0;
+
+  function keep() {
+    flushSync(() => setConfirming(false));
+    deleteButton.current?.focus();
+  }
 
   async function remove() {
     setBusy(true);
@@ -913,6 +942,26 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
           onClick={() => void toggleKeep()}
         >
           <StarIcon filled={shot.keep === true} size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="More actions"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="More actions"
+          onPointerDown={() => {
+            pressClosesMenu.current = menuOpen;
+          }}
+          onClick={(event) => {
+            const closes = pressClosesMenu.current;
+            pressClosesMenu.current = false;
+            if (closes) return;
+            const box = event.currentTarget.getBoundingClientRect();
+            onMenu(shot, box.left, box.bottom + 4, event.currentTarget);
+          }}
+        >
+          <MoreIcon size={15} />
         </button>
         <button type="button" className="icon-button" aria-label="Previous capture" disabled={!canStep.back} onClick={() => onStep(-1)}>
           <ChevronUpIcon size={15} />
@@ -1108,11 +1157,8 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
               rows={3}
               value={notes}
               placeholder="Add a note…"
-              onChange={(event) => setNotes(event.target.value)}
-              onBlur={() => void saveNotes()}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") void saveNotes();
-              }}
+              onChange={(event) => noteDrafts.write(shot.id, event.target.value)}
+              onBlur={() => onSaveNote(shot.id)}
             />
           </div>
 
@@ -1124,13 +1170,13 @@ function ShotDetails({ shot, aiOff, onUpdated, onDeleted, onError, onNotice, onC
                   <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void remove()}>
                     Delete permanently
                   </button>
-                  <button type="button" className="btn" disabled={busy} onClick={() => setConfirming(false)}>
+                  <button type="button" className="btn" autoFocus disabled={busy} onClick={keep}>
                     Cancel
                   </button>
                 </div>
               </>
             ) : (
-              <button type="button" className="link-button link-danger" onClick={() => setConfirming(true)}>
+              <button type="button" ref={deleteButton} className="link-button link-danger" onClick={() => setConfirming(true)}>
                 <TrashIcon />
                 Delete…
               </button>
@@ -1269,11 +1315,14 @@ function LibraryWindow({
   const [total, setTotal] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const error = actionError ?? listError;
   const [notice, setNotice] = useState<{ text: string; key: number } | null>(null);
   const [selection, setSelection] = useState<number[]>([]);
   const anchor = useRef<number | null>(null);
   const [menu, setMenu] = useState<{ id: number; x: number; y: number } | null>(null);
+  const [focusedId, setFocusedId] = useState<number | null>(null);
   const menuFrom = useRef<HTMLElement | null>(null);
   const [canOpenWith, setCanOpenWith] = useState(false);
   const [reloads, setReloads] = useState(0);
@@ -1322,6 +1371,7 @@ function LibraryWindow({
   const query = useMemo(() => buildQuery(searchedText, filters), [searchedText, filters]);
   const searching = isSearching(query);
   const lastQuery = useRef("");
+  const [listedQuery, setListedQuery] = useState<SearchQuery | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
@@ -1363,16 +1413,18 @@ function LibraryWindow({
       .then((page) => {
         if (cancelled) return;
         shownQuery.current = query;
+        setListedQuery(query);
         shownCount.current = page.shots.length;
         setShots(page.shots);
         setTotal(page.total);
         setHits(byShot(page.hits));
         setLoaded(true);
+        setListError(null);
         followToday();
         if (isNew) scroller.current?.scrollTo?.({ top: 0 });
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(errorMessage(err));
+        if (!cancelled) setListError(errorMessage(err));
       });
     return () => {
       cancelled = true;
@@ -1527,8 +1579,9 @@ function LibraryWindow({
       });
       setHits((current) => ({ ...current, ...byShot(page.hits) }));
       setTotal(page.total);
+      setListError(null);
     } catch (err) {
-      if (shownQuery.current === query) setError(errorMessage(err));
+      if (shownQuery.current === query) setListError(errorMessage(err));
     } finally {
       if (loadingMoreFor.current === query) {
         loadingMoreFor.current = null;
@@ -1542,7 +1595,7 @@ function LibraryWindow({
   const canLoadMore = useRef(false);
   useEffect(() => {
     latestLoadMore.current = loadMore;
-    canLoadMore.current = hasMore && !error;
+    canLoadMore.current = hasMore;
   });
 
   useEffect(() => {
@@ -1572,9 +1625,13 @@ function LibraryWindow({
     const onKey = (event: globalThis.KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing = target?.closest("input, textarea, select, [contenteditable]");
-      if (event.key === "/" && !typing) {
+      if (shortcutKey(event) === "/" && !typing) {
         event.preventDefault();
         searchBox.current?.focus();
+      } else if (shortcutKey(event) === "a" && (event.ctrlKey || event.metaKey) && !event.altKey && !typing) {
+        event.preventDefault();
+        const readable = target?.closest(".details-text");
+        if (readable) getSelection()?.selectAllChildren(readable);
       } else if (event.key === "Escape" && !event.defaultPrevented) {
         setSelection([]);
       }
@@ -1583,12 +1640,39 @@ function LibraryWindow({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function updated(shot: Shot) {
+  const worked = useCallback(() => setError(null), []);
+  const say = useCallback((text: string) => {
     setError(null);
-    setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
-    setOptionReloads((count) => count + 1);
-    onShotChanged?.();
-  }
+    setNotice({ text, key: Date.now() });
+  }, []);
+
+  const updated = useCallback(
+    (shot: Shot) => {
+      setError(null);
+      setShots((current) => current.map((item) => (item.id === shot.id ? shot : item)));
+      setOptionReloads((count) => count + 1);
+      onShotChanged?.();
+    },
+    [onShotChanged],
+  );
+
+  const [noteDrafts] = useState(() => new NoteDrafts());
+  const noteSaved = useCallback((shot: Shot) => flushSync(() => updated(shot)), [updated]);
+  const saveNote = useCallback(
+    (id: number) => void noteDrafts.save(id, noteSaved).catch((err: unknown) => setError(errorMessage(err))),
+    [noteDrafts, noteSaved],
+  );
+  useEffect(() => {
+    let warnedFor = "";
+    return beforeClose(async () => {
+      await Promise.allSettled(noteDrafts.unsaved().map(([id]) => noteDrafts.save(id, noteSaved)));
+      const left = JSON.stringify(noteDrafts.unsaved());
+      if (left === "[]" || left === warnedFor) return true;
+      warnedFor = left;
+      setError("Could not save the note. Close again to discard it.");
+      return false;
+    });
+  }, [noteDrafts, noteSaved]);
 
   function dismissNotice() {
     setAiNotice(null);
@@ -1629,24 +1713,30 @@ function LibraryWindow({
 
   function deleted(id: number, trashed = false) {
     const gone = shots.find((shot) => shot.id === id);
-    setError(null);
+    noteDrafts.drop(id);
     setShots((current) => current.filter((shot) => shot.id !== id));
     setTotal((count) => Math.max(0, count - 1));
     setSelection((current) => current.filter((item) => item !== id));
     const what = gone && isRecording(gone) ? "Recording" : "Capture";
-    setNotice({ text: trashed ? `${what} moved to the Trash` : `${what} deleted`, key: Date.now() });
+    say(trashed ? `${what} moved to the Trash` : `${what} deleted`);
   }
 
   const rename = useCallback(async (shot: Shot, name: string) => {
     const renamed = await renameShot(shot.id, name);
-    setError(null);
     setShots((current) => current.map((item) => (item.id === renamed.id ? renamed : item)));
-    setNotice({ text: `Renamed to ${renamed.fileName}`, key: Date.now() });
-  }, []);
+    say(`Renamed to ${renamed.fileName}`);
+  }, [say]);
 
   const shownShots = useRef(shots);
-  useEffect(() => {
+  const inUse = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const before = shownShots.current;
     shownShots.current = shots;
+    const index = before.findIndex((shot) => shot.id === inUse.current);
+    const left = new Set(shots.map((shot) => shot.id));
+    if (index < 0 || left.has(before[index].id) || document.activeElement !== document.body) return;
+    const next = [...before.slice(index + 1), ...before.slice(0, index).reverse()].find((shot) => left.has(shot.id));
+    if (next) scroller.current?.querySelector<HTMLElement>(`[data-shot-id="${next.id}"]`)?.focus();
   });
 
   const selectOnly = useCallback((id: number | null) => {
@@ -1675,8 +1765,8 @@ function LibraryWindow({
   }, []);
 
   const open = useCallback((id: number) => {
-    openShot(id).catch((err: unknown) => setError(errorMessage(err)));
-  }, []);
+    openShot(id).then(worked, (err: unknown) => setError(errorMessage(err)));
+  }, [worked]);
 
   const pressed = useRef<number | null>(null);
   const pressTile = useCallback(
@@ -1687,23 +1777,32 @@ function LibraryWindow({
     [select],
   );
   const openTile = useCallback((id: number) => open(pressed.current ?? id), [open]);
+  function finishDoubleClick(event: MouseEvent) {
+    if (event.detail < 2) pressed.current = null;
+    if (pressed.current === null || !(event.target as HTMLElement).closest(".details")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === "dblclick") open(pressed.current);
+  }
 
   const toggleKeep = useCallback((shot: Shot) => {
     setShotKeep(shot.id, !shot.keep).then(
-      (saved) => setShots((current) => current.map((item) => (item.id === saved.id ? saved : item))),
+      (saved) => {
+        worked();
+        setShots((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+      },
       (err: unknown) => setError(errorMessage(err)),
     );
-  }, []);
+  }, [worked]);
 
   const tileAction = useCallback((shot: Shot, action: TileAction) => {
-    const notice = (text: string) => setNotice({ text, key: Date.now() });
     const failed = (err: unknown) => setError(errorMessage(err));
-    if (action === "copy") copyFinished(shot).then(() => notice("Copied to the clipboard"), failed);
-    else if (action === "text") copyShotText(shot.id).then((text) => notice(textCopied(text)), failed);
-    else if (action === "play") playShot(shot.id).catch(failed);
-    else if (action === "reveal") revealShot(shot.id).catch(failed);
-    else pinFinished(shot).catch(failed);
-  }, []);
+    if (action === "copy") copyFinished(shot).then(() => say("Copied to the clipboard"), failed);
+    else if (action === "text") copyShotText(shot.id).then((text) => say(textCopied(text)), failed);
+    else if (action === "play") playShot(shot.id).then(worked, failed);
+    else if (action === "reveal") revealShot(shot.id).then(worked, failed);
+    else pinFinished(shot).then(worked, failed);
+  }, [say, worked]);
 
   const openMenu = useCallback((shot: Shot, x: number, y: number, from: HTMLElement) => {
     menuFrom.current = from;
@@ -1725,7 +1824,6 @@ function LibraryWindow({
     const chosen = await chooseExportFile(`${stem}.${filters[0].extensions[0]}`, { filters });
     if (!chosen) return null;
     const written = await exportShot(shot.id, chosen);
-    setError(null);
     return written;
   }
 
@@ -1736,11 +1834,12 @@ function LibraryWindow({
   function removedMany(gone: Shot[], trashed: boolean) {
     if (gone.length === 0) return;
     const ids = new Set(gone.map((item) => item.id));
+    ids.forEach((id) => noteDrafts.drop(id));
     setShots((current) => current.filter((item) => !ids.has(item.id)));
     setTotal((count) => Math.max(0, count - gone.length));
     setSelection((current) => current.filter((item) => !ids.has(item)));
     const what = itemCount(gone.length);
-    setNotice({ text: trashed ? `${what} moved to the Trash` : `${what} deleted`, key: Date.now() });
+    say(trashed ? `${what} moved to the Trash` : `${what} deleted`);
   }
 
   async function saveBulkTags(items: Shot[], change: { add: string[]; remove: string[] }) {
@@ -1758,7 +1857,6 @@ function LibraryWindow({
   }
 
   async function bulkAction(items: Shot[], action: ShotMenuAction) {
-    const say = (text: string) => setNotice({ text, key: Date.now() });
     const report = (errors: string[], what: (items: string) => string) => {
       if (errors.length > 0) setError(bulkFailure(errors, items.length, what));
       else setError(null);
@@ -1809,7 +1907,6 @@ function LibraryWindow({
   }
 
   function menuAction(shot: Shot, action: ShotMenuAction) {
-    const say = (text: string) => setNotice({ text, key: Date.now() });
     const failed = (err: unknown) => setError(errorMessage(err));
     switch (action) {
       case "open":
@@ -1819,16 +1916,15 @@ function LibraryWindow({
         tileAction(shot, "play");
         break;
       case "openExternal":
-        openShotExternally(shot.id).catch(failed);
+        openShotExternally(shot.id).then(worked, failed);
         break;
       case "openWith":
-        openShotWith(shot.id).catch(failed);
+        openShotWith(shot.id).then(worked, failed);
         break;
       case "rename":
         break;
       case "duplicate":
         duplicateShot(shot.id).then((copy) => {
-          setError(null);
           say(`Duplicated as ${copy.fileName}`);
           setReloads((count) => count + 1);
         }, failed);
@@ -1871,7 +1967,7 @@ function LibraryWindow({
         tileAction(shot, "reveal");
         break;
       case "openFolder":
-        openShotFolder(shot.id).catch(failed);
+        openShotFolder(shot.id).then(worked, failed);
         break;
       case "details":
         selectOnly(shot.id);
@@ -1916,6 +2012,7 @@ function LibraryWindow({
     const next = shots[selectedIndex + delta];
     if (!next) return;
     focusDetails.current = true;
+    setFocusedId(next.id);
     selectOnly(next.id);
     scroller.current
       ?.querySelector<HTMLElement>(`[data-shot-id="${next.id}"]`)
@@ -1923,6 +2020,7 @@ function LibraryWindow({
   }
   const sidebarPicksOne = [appFilter, tagFilter, kindFilter].filter(Boolean).length === 1;
   let tileIndex = 0;
+  const tabStopId = shots.some((shot) => shot.id === focusedId) ? focusedId : (selected ?? shots[0])?.id;
 
   return (
     <main className="library" style={{ "--row-h": `${rowHeight}px` } as CSSProperties}>
@@ -1930,17 +2028,17 @@ function LibraryWindow({
         <div className="library-bar" data-tauri-drag-region>
           <div className="library-title" data-tauri-drag-region>
             <h1>{title}</h1>
-            {loaded &&
-              (searching ? (
-                <span className="count-pill">{total === 1 ? "1 result" : `${total} results`}</span>
-              ) : (
-                <StoragePill
-                  count={total}
-                  version={reloads}
-                  onCleanUp={() => setCleaning(true)}
-                  onOpenSettings={showStorageSettings}
-                />
-              ))}
+            <span className="result-count" aria-live="polite" aria-busy={listedQuery !== query}>
+              {loaded && searching && <span className="count-pill">{total === 1 ? "1 result" : `${total} results`}</span>}
+            </span>
+            {loaded && !searching && (
+              <StoragePill
+                count={total}
+                version={reloads}
+                onCleanUp={() => setCleaning(true)}
+                onOpenSettings={showStorageSettings}
+              />
+            )}
           </div>
           <SearchField text={text} searchRef={searchBox} onText={setText} onSubmit={() => setSearchedText(text)} />
           {toolbarEnd}
@@ -1974,14 +2072,33 @@ function LibraryWindow({
         {error && (
           <p role="alert" className="error-pill">
             {error}
-            <button type="button" className="error-dismiss" aria-label="Dismiss error" onClick={() => setError(null)}>
+            <button
+              type="button"
+              className="error-dismiss"
+              aria-label="Dismiss error"
+              onClick={() => {
+                setError(null);
+                setListError(null);
+              }}
+            >
               <CloseIcon size={12} />
             </button>
           </p>
         )}
       </header>
 
-      <div className="library-body">
+      <div
+        className="library-body"
+        onFocus={(event) => {
+          const from = event.target.closest(".tile")?.querySelector<HTMLElement>(".tile-main");
+          inUse.current = from ? Number(from.dataset.shotId) : event.target.closest(".details") && selected ? selected.id : null;
+        }}
+        onBlur={() => {
+          inUse.current = null;
+        }}
+        onClickCapture={finishDoubleClick}
+        onDoubleClickCapture={finishDoubleClick}
+      >
         <div className="library-main">
         <section
           className="library-scroll"
@@ -2005,11 +2122,13 @@ function LibraryWindow({
                 <ul className="grid">
                   {group.items.map((shot) => (
                     <Tile
-                      key={`${shot.id}:${shot.path}`}
+                      key={shot.id}
                       shot={shot}
                       hit={hits[shot.id]}
                       selected={selectedIds.has(shot.id)}
                       index={tileIndex++}
+                      tabStop={shot.id === tabStopId}
+                      onFocus={setFocusedId}
                       onSelect={pressTile}
                       onOpen={open}
                       onDoubleOpen={openTile}
@@ -2053,13 +2172,17 @@ function LibraryWindow({
             key={selected.id}
             shot={selected}
             aiOff={ai?.state === "off"}
+            noteDrafts={noteDrafts}
+            onSaveNote={saveNote}
             onUpdated={updated}
             onDeleted={deleted}
             onError={setError}
-            onNotice={(message) => setNotice({ text: message, key: Date.now() })}
+            onNotice={say}
             onClose={() => selectOnly(null)}
             canStep={{ back: selectedIndex > 0, forward: selectedIndex < shots.length - 1 }}
             onStep={step}
+            menuOpen={menu?.id === selected.id}
+            onMenu={openMenu}
             focusOnOpenRef={focusDetails}
             width={detailsWidth}
             onWidth={setDetailsWidth}

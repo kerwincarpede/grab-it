@@ -39,6 +39,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 xcap = "0.7"
+moxcms = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "webp", "bmp", "tiff"] }
 color_quant = "1"
 gif = "0.14"
@@ -78,7 +79,7 @@ rdev = { git = "https://github.com/Narsil/rdev", rev = "b7e201bf80be7b9632207366
 gtk = "0.18"
 ashpd = { version = "0.12", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
-x11rb = { version = "0.13", features = ["damage", "randr", "shm", "xfixes", "xkb"] }
+x11rb = { version = "0.13", features = ["composite", "damage", "randr", "shm", "xfixes", "xkb"] }
 xkeysym = "0.2"
 gdkx11 = "0.18"
 libc = "0.2"
@@ -125,6 +126,7 @@ objc2-core-video = "0.3"
 block2 = "0.6"
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
     "std",
+    "SCError",
     "SCScreenshotManager",
     "SCShareableContent",
     "SCStream",

@@ -7,7 +7,6 @@ import {
   useReducer,
   useRef,
   useState,
-  type MouseEvent,
 } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -20,6 +19,7 @@ import {
   imageType,
   isInstantOverlay,
   isWindowsOverlay,
+  onCaptureKept,
   onOverlayRevealed,
   onOverlayChoice,
   onOverlayConfirm,
@@ -66,6 +66,7 @@ import {
   moveTo,
   nudgeBox,
   resizeBox,
+  showingPoint,
   snapToImage,
   clipToView,
   stretch,
@@ -96,6 +97,7 @@ import { RATIOS, TIMER_KEY, TIMER_STEPS, TOOLS, toolbarLayout, type RatioId, typ
 import { SOURCES, useRecordingOptions } from "./recordSources";
 import { recordsMicrophone, type RecordingSource } from "../settings/api";
 import { effectiveHotkeys, type BindingLabels } from "../app/api";
+import { isMacPlatform } from "../settings/accelerator";
 import "./overlay.css";
 
 interface PickableWindow {
@@ -113,6 +115,7 @@ const HINTS: Record<OverlayIntent, string> = {
   scroll: "Drag an area or click a window, then press Enter to start scrolling. Esc cancels.",
   record: "Drag to choose the area to record, or click a window. Esc cancels.",
 };
+const NO_WINDOWS_HINT = "Drag a region, or click for the whole display. Esc cancels.";
 const RECORD_HINTS: Record<RecordingSource, { open: string; held: string }> = {
   region: {
     open: "Drag to choose the area to record, or click a window.",
@@ -200,6 +203,11 @@ function digitOf(event: KeyboardEvent): number | null {
   const match = /^(?:Digit|Numpad)([1-9])$/.exec(event.code) ?? /^([1-9])$/.exec(event.key);
   return match ? Number(match[1]) : null;
 }
+
+type MouseEvent = Pick<
+  globalThis.MouseEvent,
+  "button" | "clientX" | "clientY" | "shiftKey" | "target" | "timeStamp"
+>;
 
 function viewport(): Size {
   return { width: window.innerWidth, height: window.innerHeight };
@@ -340,6 +348,12 @@ function SizePanel({ size, ratio, transform, onSize, onRatio }: SizePanelProps) 
   );
 }
 
+function savedText(kind: Selection["kind"], copied: boolean): string {
+  if (kind === "screen") return copied ? "Copied every screen · Saved" : "Saved every screen";
+  if (kind === "window") return copied ? "Copied the window · Saved" : "Saved the window";
+  return copied ? "Copied · Saved to Library" : "Saved to Library";
+}
+
 function RegionOverlay() {
   const [info, setInfo] = useState<OverlayInfo | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -356,6 +370,7 @@ function RegionOverlay() {
   const done = useRef(false);
   const [toolbarShown, setToolbarShown] = useState(false);
   const [doneText, setDoneText] = useState<string | null>(null);
+  const awaitingSave = useRef<Selection["kind"] | null>(null);
   const [micLevel, setMicLevel] = useState<number | null>(null);
   const [overBar, setOverBar] = useState(false);
   const reported = useRef(false);
@@ -383,6 +398,7 @@ function RegionOverlay() {
   }, []);
   const [picked, setPicked] = useState<Box | null | undefined>(undefined);
   const [grab, setGrab] = useState<Grab | null>(null);
+  const [byKeys, setByKeys] = useState(false);
   const [ratio, setRatio] = useState<RatioId>("free");
   const sizePanel = useRef<HTMLDivElement>(null);
   const setup = useRef<HTMLDivElement>(null);
@@ -627,7 +643,7 @@ function RegionOverlay() {
     height: image?.naturalHeight || Math.round(view.height * scale),
   };
 
-  const adjustable = (allInOne || intent === "record") && canDrag;
+  const adjustable = (allInOne || intent === "record" || byKeys) && canDrag;
   const ratioValue = adjustable ? (RATIOS.find((each) => each.id === ratio)?.value ?? null) : null;
   const preset = allInOne && info?.lastRegion ? fromImagePixels(info.lastRegion, scale) : null;
   const fullView: Box = { x: 0, y: 0, width: view.width, height: view.height };
@@ -720,23 +736,25 @@ function RegionOverlay() {
     done.current = true;
     const mode =
       picked.kind === "screen" ? "screen" : windowMode && intent !== "record" ? "window" : "region";
-    const tick = allInOne && info?.toolbarTick === true && !(intent === "capture" && timer > 0) ? tickText(picked) : null;
-    if (tick) setDoneText(tick);
+    if (ticks()) {
+      if (intent === "capture") awaitingSave.current = picked.kind;
+      else setDoneText(tickText());
+    }
     finishOverlay(picked, allInOne ? toolbarChoice(mode) : undefined).catch((err: unknown) => {
       done.current = false;
+      awaitingSave.current = null;
       setDoneText(null);
       setError(String(err));
     });
   }
 
-  function tickText(picked: Selection): string | null {
+  function ticks(): boolean {
+    return allInOne && info?.toolbarTick === true && !(intent === "capture" && timer > 0);
+  }
+
+  function tickText(): string | null {
     if (intent === "color") return `Copied ${colourText.current?.textContent ?? ""}`.trim();
-    if (intent === "text") return "Reading the text to copy";
-    if (intent !== "capture") return null;
-    const copies = info?.copyToClipboard !== false;
-    if (picked.kind === "screen") return copies ? "Copied every screen · Saved" : "Saved every screen";
-    if (picked.kind === "window") return copies ? "Copied the window · Saved" : "Saved the window";
-    return copies ? "Copied · Saved to Library" : "Saved to Library";
+    return intent === "text" ? "Reading the text to copy" : null;
   }
 
   function chooseTool(chosen: Tool) {
@@ -761,7 +779,7 @@ function RegionOverlay() {
     });
   }
 
-  const pointsAtWindow = allInOne && intent === "capture" && windowMode;
+  const pointsAtWindow = intent === "capture" && windowMode;
   const ready =
     intent === "color"
       ? pointer !== null
@@ -865,6 +883,26 @@ function RegionOverlay() {
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
+    onCaptureKept((copied) => {
+      const kind = awaitingSave.current;
+      awaitingSave.current = null;
+      if (kind) setDoneText(savedText(kind, copied));
+    })
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
     onOverlayConfirm(() => {
       overlayHeldElsewhere()
         .then((elsewhere) => {
@@ -885,28 +923,68 @@ function RegionOverlay() {
     };
   }, []);
 
-  function nudgeHeld(event: KeyboardEvent): boolean {
+  function holdWindow(chosen: PickableWindow | undefined) {
+    const clipped = chosen ? clipToView(chosen.box, view) : null;
+    setWindowPick(chosen && clipped ? { window: chosen.window, box: snapToImage(clipped, scale) } : null);
+  }
+
+  function stepWindow(step: number): boolean {
+    const showing = pickable.flatMap((each) => {
+      const point = showingPoint(pickable, each, view);
+      return point ? [{ ...each, point }] : [];
+    });
+    if (showing.length === 0) return false;
+    const chosen = source === "window" ? windowPick?.window.id : hovered?.window.id;
+    const at = showing.findIndex((each) => each.window.id === chosen);
+    const next = at < 0 ? (step > 0 ? 0 : showing.length - 1) : (at + step + showing.length) % showing.length;
+    if (source === "window") {
+      holdWindow(showing[next]);
+    } else {
+      setOverBar(false);
+      setPointer(showing[next].point);
+    }
+    return true;
+  }
+
+  function firstArea(): Box {
+    const middle = { x: view.width / 4, y: view.height / 4, width: view.width / 2, height: view.height / 2 };
+    return snapToImage(ratioValue ? withRatio(middle, ratioValue, view) : middle, scale);
+  }
+
+  function chooseWithArrows(event: KeyboardEvent): boolean {
     const target = event.target;
     const elsewhere =
       event.defaultPrevented ||
       event.ctrlKey ||
       event.metaKey ||
       (target instanceof HTMLElement && target.closest('input, [role="toolbar"], [role="menu"], [role="radiogroup"]'));
-    if (!held || !adjustable || elsewhere || drag || grab) return false;
+    if (!info || elsewhere || drag || grab) return false;
     const delta = arrowDelta(event.key, event.shiftKey);
     if (!delta) return false;
+    if (windowMode) {
+      const stepped = stepWindow(delta.x + delta.y > 0 ? 1 : -1);
+      if (stepped) event.preventDefault();
+      return stepped;
+    }
+    if (!canDrag) return false;
     event.preventDefault();
+    if (!held) {
+      setByKeys(true);
+      setPicked(firstArea());
+      return true;
+    }
     setPicked(nudgeBox(held, delta, { scale, image: imageBounds, resize: event.altKey, ratio: ratioValue }));
     return true;
   }
 
   const onToolKey = useEffectEvent((event: KeyboardEvent) => {
-    if (nudgeHeld(event)) return;
+    if (chooseWithArrows(event)) return;
     if (
       event.key === "Tab" &&
       !allInOne &&
       info?.intent === "capture" &&
       info.mode === "region" &&
+      info.listsWindows &&
       !event.ctrlKey &&
       !event.metaKey &&
       !event.altKey
@@ -919,7 +997,7 @@ function RegionOverlay() {
       return;
     }
     const recordKeys = intent === "record";
-    if (!(allInOne || adjustable || recordKeys) || event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
+    if (!(allInOne || adjustable || recordKeys || pointsAtWindow) || event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
       return;
     }
     if (isField(event.target)) return;
@@ -928,10 +1006,10 @@ function RegionOverlay() {
       if (held) {
         event.preventDefault();
         confirmHeld();
-      } else if (allInOne && ready) {
+      } else if ((allInOne || pointsAtWindow) && ready) {
         event.preventDefault();
         confirmMain();
-      } else if (!drag) {
+      } else if (!drag && (allInOne || recordKeys)) {
         event.preventDefault();
         confirmElsewhere().catch(() => {
         });
@@ -1052,9 +1130,7 @@ function RegionOverlay() {
     if ((source === "window" || source === "screen") && onToolbar(event)) return;
     if (source === "window") {
       setDrag(null);
-      const under = topmostAt(pickable, pointOf(event));
-      const clipped = under ? clipToView(under.box, view) : null;
-      setWindowPick(under && clipped ? { window: under.window, box: snapToImage(clipped, scale) } : null);
+      holdWindow(topmostAt(pickable, pointOf(event)));
       return;
     }
     if (source === "screen") {
@@ -1115,13 +1191,27 @@ function RegionOverlay() {
     };
   }
 
+  const followMove = useEffectEvent((event: MouseEvent) => onMouseMove(event));
+  const followUp = useEffectEvent((event: MouseEvent) => onMouseUp(event));
+  useEffect(() => {
+    const move = (event: globalThis.MouseEvent) => followMove(event);
+    const up = (event: globalThis.MouseEvent) => followUp(event);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+  }, []);
+
   const adjusting =
     held !== null &&
     source !== "window" &&
     source !== "screen" &&
     pointer !== null &&
     (grab ? grab.handle === "move" : !drag && distanceTo(held, pointer) <= HANDLE_REACH);
-  const measured = dragging ? selection : grabbing ? held : null;
+  const plainHeld = byKeys && !allInOne && source === null;
+  const measured = dragging ? selection : grabbing || plainHeld ? held : null;
   const captured = measured ? imageSize(measured, scale, imageBounds) : null;
   const label = captured
     ? `${captured.width} × ${captured.height}`
@@ -1240,7 +1330,11 @@ function RegionOverlay() {
       ? `${RECORD_HINTS[source][held ? "held" : "open"]} Esc cancels.`
       : windowMode
         ? WINDOW_HINT
-        : HINTS[intent]);
+        : plainHeld && held
+          ? `Arrow keys move the area, and with ${isMacPlatform() ? "⌥" : "Alt"} they resize it. Esc cancels.`
+          : intent === "capture" && info?.listsWindows === false
+            ? NO_WINDOWS_HINT
+            : HINTS[intent]);
   const hintMode = [hintText, allInOne, source, held !== null, canDrag].join("|");
 
   useLayoutEffect(() => {
@@ -1293,8 +1387,6 @@ function RegionOverlay() {
       }
       data-shown={shown ? "true" : "false"}
       onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
       onMouseLeave={onMouseLeave}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -1356,7 +1448,7 @@ function RegionOverlay() {
         <SelectionFrame box={selection} label={label ?? ""} placement={placement} />
       )}
       {held && !dragging && placement && source !== "screen" && (
-        <SelectionFrame box={held} label={grabbing ? label : undefined} placement={placement} handles={source === null || source === "region"} />
+        <SelectionFrame box={held} label={grabbing || plainHeld ? label : undefined} placement={placement} handles={source === null || source === "region"} />
       )}
       {intent === "scroll" && held && startAt && !dragging && isDrag(held) && (
         <>
@@ -1574,7 +1666,7 @@ function RegionOverlay() {
         <div
           ref={hint}
           className="overlay-hint"
-          data-hidden={(active || (regionCapture && hintGone)) && !error ? "true" : "false"}
+          data-hidden={(active || (regionCapture && hintGone && !(plainHeld && held))) && !error ? "true" : "false"}
           data-anchored={hintAt.left === undefined ? "false" : "true"}
           style={hintAt.left === undefined ? { top: hintAt.top } : { top: hintAt.top, left: hintAt.left }}
         >
@@ -1597,7 +1689,12 @@ function RegionOverlay() {
                   <kbd>1</kbd>–<kbd>{SOURCES.length}</kbd> Source
                 </li>
               )}
-              {held && (
+              {!held && (canDrag || windowMode) && (
+                <li>
+                  <kbd>Arrows</kbd> {windowMode ? "Pick" : "Place"}
+                </li>
+              )}
+              {(held || (pointsAtWindow && hovered)) && (
                 <li>
                   <kbd>Enter</kbd> {CONFIRM_LABELS[intent]}
                 </li>

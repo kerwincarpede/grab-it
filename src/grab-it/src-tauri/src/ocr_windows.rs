@@ -24,6 +24,16 @@ fn reading_order(mut lines: Vec<OcrLine>) -> Vec<OcrLine> {
 }
 
 #[cfg(target_os = "windows")]
+pub fn is_available() -> bool {
+    win::is_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_available() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
 pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
     win::read(image)
 }
@@ -83,6 +93,10 @@ mod win {
         ocr::{OcrLine, OcrWord},
         ocr_tiles::{line_text, merge_tiles, tile_lines, tiles},
     };
+
+    pub fn is_available() -> bool {
+        OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+    }
 
     pub fn read(image: &RgbImage) -> Option<Result<Vec<OcrLine>, String>> {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha256};
 use tauri::{Manager, State};
 
 use crate::ffmpeg;
+use crate::record::sound_path;
 use crate::recording_editor::{AudioSource, RecordingEditorState, audio_sources};
 use crate::rt::{AppHandle, WebviewWindow};
 
@@ -17,6 +19,7 @@ pub const SAMPLE_RATE: u32 = 8_000;
 pub const PEAKS_PER_SECOND: u32 = 100;
 const SAMPLES_PER_PEAK: usize = (SAMPLE_RATE / PEAKS_PER_SECOND) as usize;
 pub const WAVEFORMS_DIR: &str = "waveforms";
+const MAX_STREAMS: usize = 8;
 const PEAKS_TIMEOUT: Duration = Duration::from_secs(300);
 const CACHE_MAGIC: &[u8; 8] = b"GIWAVE01";
 
@@ -182,6 +185,20 @@ impl MediaCache {
         Some(self.dir.join(format!("{name}.{}", self.extension)))
     }
 
+    fn keep_only(&self, entries: &HashSet<PathBuf>) {
+        for file in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path
+                .extension()
+                .is_some_and(|found| found == self.extension)
+                && !entries.contains(&path)
+                && let Err(err) = fs::remove_file(&path)
+            {
+                eprintln!("Grab-it: could not delete {}: {err}", path.display());
+            }
+        }
+    }
+
     pub fn load(&self, entry: &Path) -> Option<Vec<u8>> {
         let bytes = fs::read(entry).ok()?;
         bytes
@@ -205,6 +222,26 @@ impl MediaCache {
             let _ = fs::remove_file(&partial);
         }
     }
+}
+
+pub fn sweep(cache_dir: &Path, recordings: &[PathBuf]) {
+    let peaks = peaks_cache(cache_dir.join(WAVEFORMS_DIR));
+    let sounds: Vec<PathBuf> = recordings.iter().map(|video| sound_path(video)).collect();
+    peaks.keep_only(
+        &recordings
+            .iter()
+            .chain(&sounds)
+            .flat_map(|file| (0..MAX_STREAMS).map(move |stream| (file, stream)))
+            .filter_map(|(file, stream)| peaks.entry(file, stream))
+            .collect(),
+    );
+    let strips = crate::filmstrip::strips_cache(cache_dir.join(crate::filmstrip::FILMSTRIPS_DIR));
+    strips.keep_only(
+        &recordings
+            .iter()
+            .filter_map(|video| strips.entry(video, 0))
+            .collect(),
+    );
 }
 
 pub fn cached_peaks(
@@ -280,6 +317,38 @@ mod tests {
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect()
+    }
+
+    #[test]
+    fn only_what_was_read_from_a_recording_that_is_still_there_is_kept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cache = dir.path().join("cache");
+        let peaks = peaks_cache(cache.join(WAVEFORMS_DIR));
+        let strips = crate::filmstrip::strips_cache(cache.join(crate::filmstrip::FILMSTRIPS_DIR));
+        let mut entries = Vec::new();
+        for name in ["kept.mp4", "deleted.mp4"] {
+            let video = dir.path().join(name);
+            fs::write(&video, name).unwrap();
+            fs::write(sound_path(&video), name).unwrap();
+            let made = [
+                peaks.entry(&video, 1).unwrap(),
+                peaks.entry(&sound_path(&video), 0).unwrap(),
+            ];
+            made.iter().for_each(|entry| peaks.store(entry, b"loud"));
+            let strip = strips.entry(&video, 0).unwrap();
+            strips.store(&strip, b"pictures");
+            entries.push((made, strip));
+        }
+        let stranger = cache.join(WAVEFORMS_DIR).join("notes.txt");
+        fs::write(&stranger, "not a waveform").unwrap();
+
+        sweep(&cache, &[dir.path().join("kept.mp4")]);
+        let (made, strip) = &entries[0];
+        assert!(made.iter().chain([strip]).all(|entry| entry.is_file()));
+        let (made, strip) = &entries[1];
+        assert!(!made.iter().chain([strip]).any(|entry| entry.exists()));
+        assert!(stranger.is_file());
+        sweep(&dir.path().join("none"), &[]);
     }
 
     #[test]

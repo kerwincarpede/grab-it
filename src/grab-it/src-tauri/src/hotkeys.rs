@@ -126,6 +126,21 @@ impl Default for Hotkeys {
     }
 }
 
+pub const NO_SUCH_KEY: &str = "this keyboard has no such key";
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn names_no_key(err: &str) -> bool {
+    err.contains("Unknown VKCode") || err.contains("Unknown scancode")
+}
+
+fn refusal(name: &str, accelerator: &str, err: &str) -> String {
+    if err == NO_SUCH_KEY {
+        format!("{name} hotkey {accelerator} needs a key this keyboard does not have.")
+    } else {
+        format!("{name} hotkey {accelerator} is already used by another app.")
+    }
+}
+
 fn works_everywhere(shortcut: &Shortcut) -> bool {
     let function_key = matches!(
         shortcut.key,
@@ -313,6 +328,8 @@ pub struct HotkeyState {
     scroll_key_down: AtomicBool,
     #[cfg(target_os = "linux")]
     grabs: std::sync::OnceLock<Result<crate::x11_hotkeys::Grabs, String>>,
+    #[cfg(target_os = "linux")]
+    desktop: Mutex<Option<crate::desktop_keys::Answer>>,
     recording: AtomicBool,
 }
 
@@ -760,7 +777,14 @@ mod keys {
         if plugin.is_registered(shortcut) {
             return Ok(());
         }
-        plugin.register(shortcut).map_err(|err| err.to_string())
+        plugin.register(shortcut).map_err(|err| {
+            let err = err.to_string();
+            if super::names_no_key(&err) {
+                super::NO_SUCH_KEY.into()
+            } else {
+                err
+            }
+        })
     }
 
     pub fn release(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
@@ -797,10 +821,7 @@ pub fn plugin() -> crate::rt::TauriPlugin {
 pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
-        return vec![
-            "On Wayland your desktop binds Grab-it's hotkeys. Restart Grab-it to offer the new ones, then confirm them in your desktop's shortcut settings."
-                .into(),
-        ];
+        return review_desktop(app, hotkeys);
     }
 
     if let Err(err) = keys::release_all(app) {
@@ -810,6 +831,7 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
         .try_state::<HotkeyState>()
         .is_some_and(|state| state.recording.load(Ordering::SeqCst));
     let mut problems = Vec::new();
+    let mut taken = false;
     let mut bound = Vec::new();
     let mut labels = Vec::new();
     for (action, name, accelerator) in hotkeys.entries() {
@@ -836,13 +858,12 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
             }
             Err(err) => {
                 eprintln!("Grab-it: {name} hotkey `{accelerator}`: {err}");
-                problems.push(format!(
-                    "{name} hotkey {accelerator} is already used by another app."
-                ));
+                taken |= err != NO_SUCH_KEY;
+                problems.push(refusal(name, accelerator, &err));
             }
         }
     }
-    let shown = with_advice(&problems);
+    let shown = with_advice(&problems, taken);
     if let Some(state) = app.try_state::<HotkeyState>() {
         *state.bound() = bound;
         *state.problems() = shown.clone();
@@ -852,11 +873,44 @@ pub fn apply(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
     shown
 }
 
-fn with_advice(problems: &[String]) -> Vec<String> {
+fn with_advice(problems: &[String], taken: bool) -> Vec<String> {
     let mut shown = problems.to_vec();
     if !shown.is_empty() {
-        shown
-            .push("Close that app and press Save hotkeys to try again, or pick other keys.".into());
+        shown.push(
+            if taken {
+                "Close that app and press Save hotkeys to try again, or pick other keys."
+            } else {
+                "Pick other keys."
+            }
+            .into(),
+        );
+    }
+    shown
+}
+
+#[cfg(target_os = "linux")]
+fn review_desktop(app: &AppHandle, hotkeys: &Hotkeys) -> Vec<String> {
+    use crate::{desktop_keys, portal::Desktop};
+
+    let Some(state) = app.try_state::<HotkeyState>() else {
+        return Vec::new();
+    };
+    let desktop = Desktop::current();
+    let answer = state
+        .desktop
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let Some(answer) = answer else {
+        return state.problems().clone();
+    };
+    let held = desktop_keys::held_by_desktop(desktop);
+    let review = desktop_keys::review(desktop, hotkeys, &answer, &held);
+    *state.problems() = review.problems.clone();
+    publish_labels(app, review.labels);
+    let mut shown = review.problems;
+    if review.unreadable {
+        shown.push(desktop_keys::change_there_too(desktop));
     }
     shown
 }
@@ -872,11 +926,21 @@ pub fn start(app: &AppHandle, hotkeys: &Hotkeys) {
                     run(&handle, action);
                 }
             };
-            let on_bound = |bindings| publish_labels(&handle, bindings);
+            let on_bound = |answer| {
+                let Some(state) = handle.try_state::<HotkeyState>() else {
+                    return;
+                };
+                *state.desktop.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
+                if let Some(settings) = handle.try_state::<SettingsState>() {
+                    let hotkeys = lock(&settings).get().hotkeys.clone();
+                    review_desktop(&handle, &hotkeys);
+                }
+            };
             if let Err(err) = crate::portal::run_global_shortcuts(hotkeys, on_press, on_bound).await
             {
                 eprintln!("Grab-it: {err}. Use the tray menu to capture.");
                 if let Some(state) = handle.try_state::<HotkeyState>() {
+                    *state.desktop.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     *state.problems() = vec![format!(
                         "Your desktop did not take Grab-it's hotkeys, so use the tray menu to capture. ({err})"
                     )];
@@ -1101,10 +1165,28 @@ mod tests {
 
     #[test]
     fn problems_come_with_what_to_do_about_them() {
-        assert!(with_advice(&[]).is_empty());
-        let shown = with_advice(&["Region is taken".into()]);
+        assert!(with_advice(&[], false).is_empty());
+        let shown = with_advice(&["Region is taken".into()], true);
         assert_eq!(shown[0], "Region is taken");
         assert!(shown[1].contains("press Save hotkeys to try again"));
+        let shown = with_advice(&["Region has no key".into()], false);
+        assert_eq!(shown[1], "Pick other keys.");
+    }
+
+    #[test]
+    fn a_key_the_keyboard_lacks_is_not_blamed_on_another_app() {
+        assert_eq!(
+            refusal("Region", "F13", NO_SUCH_KEY),
+            "Region hotkey F13 needs a key this keyboard does not have."
+        );
+        assert_eq!(
+            refusal("Region", "F9", "another app already uses it"),
+            "Region hotkey F9 is already used by another app."
+        );
+        assert!(names_no_key(
+            "Unable to register hotkey: Unknown scancode for F21"
+        ));
+        assert!(!names_no_key("HotKey already registered: F9"));
     }
 
     #[test]

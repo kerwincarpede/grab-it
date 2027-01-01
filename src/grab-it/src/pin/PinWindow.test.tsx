@@ -22,15 +22,16 @@ interface Backend {
 function mockBackend({
   editable = true,
   warnCovered = false,
+  canFade = true,
   failing,
-}: { editable?: boolean; warnCovered?: boolean; failing?: CommandName } = {}): Backend {
+}: { editable?: boolean; warnCovered?: boolean; canFade?: boolean; failing?: CommandName } = {}): Backend {
   const answer = <T,>(cmd: CommandName, value: T) => () => {
     if (cmd === failing) throw `${cmd} failed`;
     return value;
   };
   const calls = mockCommands(
     {
-      pin_info: answer("pin_info", { width: 900, height: 520, editable, warnCovered, shown: SHOWN }),
+      pin_info: answer("pin_info", { width: 900, height: 520, editable, warnCovered, canFade, shown: SHOWN }),
       pin_image: answer("pin_image", new ArrayBuffer(4)),
       pin_zoom: answer("pin_zoom", { ...SHOWN, width: 44, height: 44 }),
       pin_lock: answer("pin_lock", null),
@@ -100,7 +101,8 @@ describe("PinWindow", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "c", ctrlKey: true });
     expect(await screen.findByRole("status")).toHaveTextContent("Copied");
-    expect(commands(backend)).toEqual(["pin_copy", "pin_copy"]);
+    fireEvent.keyDown(window, { key: "с", code: "KeyC", ctrlKey: true });
+    expect(commands(backend)).toEqual(["pin_copy", "pin_copy", "pin_copy"]);
   });
 
   it.each([
@@ -150,6 +152,15 @@ describe("PinWindow", () => {
     const corner = { x: window.innerWidth, y: 0 };
     const middle = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
     expect(around).toEqual([corner, corner, middle, middle, { x: 30, y: 40 }]);
+  });
+
+  it("stays solid where the desktop cannot draw see-through windows", async () => {
+    mockBackend({ canFade: false });
+    render(<PinWindow />);
+    await screen.findByRole("button", { name: "Annotate" });
+    expect(screen.queryByRole("slider", { name: "Opacity" })).toBeNull();
+    fireEvent.wheel(window, { deltaY: 120, ctrlKey: true });
+    expect(screen.getByTestId("pin").style.getPropertyValue("--pin-opacity")).toBe("1");
   });
 
   it("fades with the slider and Ctrl/⌘ + wheel, leaving plain wheel to resize", async () => {

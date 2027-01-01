@@ -27,6 +27,7 @@ import {
   nudgeBox,
   ratioHead,
   resizeBox,
+  showingPoint,
   snapToImage,
   squareHead,
   stretch,
@@ -657,5 +658,26 @@ describe("keptIn", () => {
 
   it("centres a bar wider than the view", () => {
     expect(keptIn({ x: 50, y: 37 }, bar, { width: 600, height: 1080 }, 8).x).toBe(300);
+  });
+});
+
+describe("showingPoint", () => {
+  const view = { width: 1000, height: 800 };
+  const box = (x: number, y: number, width: number, height: number) => ({ box: { x, y, width, height } });
+
+  it("is in the largest part no window above covers", () => {
+    const windows = [box(0, 0, 500, 800), box(700, 0, 100, 800), box(100, 0, 800, 100)];
+    expect(showingPoint(windows, windows[2], view)).toEqual({ x: 600, y: 50 });
+  });
+
+  it("stays on the display", () => {
+    const window = box(900, -50, 500, 150);
+    expect(showingPoint([window], window, view)).toEqual({ x: 950, y: 50 });
+  });
+
+  it("finds none in a window that is covered or on another display", () => {
+    const windows = [box(0, 0, 300, 800), box(300, 0, 300, 800), box(100, 100, 400, 400), box(-400, 0, 400, 400)];
+    expect(showingPoint(windows, windows[2], view)).toBeNull();
+    expect(showingPoint(windows, windows[3], view)).toBeNull();
   });
 });

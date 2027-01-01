@@ -16,7 +16,7 @@ use crate::rt::{AppHandle, WebviewWindow};
 use crate::windows::E2eBrowserArgs;
 use crate::{
     codes::{self, Code},
-    library::LibraryState,
+    library::{self, LibraryState, ShotAnnotations},
     pin,
     settings::RecordingFormat,
     windows,
@@ -34,6 +34,7 @@ const MARGIN: f64 = 20.0;
 #[cfg(any(target_os = "macos", all(target_os = "linux", not(test))))]
 const CORNER_RADIUS: f64 = 12.0;
 const THUMB_MAX: u32 = 672;
+const NO_CAPTURE: &str = "there is no capture on the card";
 const HIDE_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
@@ -46,6 +47,8 @@ pub enum QuickItem {
         width: u32,
         height: u32,
         copied: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Text {
         text: String,
@@ -53,6 +56,12 @@ pub enum QuickItem {
         original: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tidy: Option<TextTidy>,
+        #[serde(
+            rename = "missesLetters",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        misses_letters: bool,
     },
     Code {
         codes: Vec<Code>,
@@ -125,34 +134,48 @@ pub fn preferred_corner(app: &AppHandle) -> Corner {
     chosen(app).0
 }
 
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 impl QuickItem {
     pub fn capture(path: &Path, size: (u32, u32), copied: bool) -> Self {
         Self::Capture {
             path: path.to_path_buf(),
-            file_name: path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            file_name: name_of(path),
             width: size.0,
             height: size.1,
             copied,
+            note: None,
         }
     }
 
+    pub fn noted(mut self, text: Option<String>) -> Self {
+        if let Self::Capture { note, .. } = &mut self {
+            *note = text;
+        }
+        self
+    }
+
     pub fn text(text: String) -> Self {
+        Self::read_text(text, None)
+    }
+
+    pub fn read_text(text: String, tidy: Option<TextTidy>) -> Self {
         Self::Text {
+            misses_letters: !matches!(tidy, Some(TextTidy::Working { .. }))
+                && crate::ocr::misses_letters(&text),
             text,
             original: None,
-            tidy: None,
+            tidy,
         }
     }
 
     fn deleted(path: &Path) -> Self {
         Self::Deleted {
-            file_name: path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            file_name: name_of(path),
         }
     }
 
@@ -175,11 +198,13 @@ impl QuickItem {
                 text,
                 original,
                 tidy,
+                misses_letters,
             } => {
                 let copies = original.is_some()
                     || matches!(tidy, Some(TextTidy::Done { copied: false, .. }));
                 let actions = if copies { 38.0 } else { 0.0 };
-                104.0 + actions + LINE * lines(text, LETTERS_IN_TEXT)
+                let hint = if *misses_letters { 2.0 * LINE } else { 0.0 };
+                104.0 + actions + hint + LINE * lines(text, LETTERS_IN_TEXT)
             }
         }
         .min(HEIGHT)
@@ -211,6 +236,82 @@ pub struct QuickState {
     last_capture: Mutex<Option<QuickItem>>,
     deletion: Mutex<Option<Deletion>>,
     see_through: AtomicBool,
+}
+
+fn is_at(path: &Path, renamed: &Path) -> bool {
+    let folder = |path: &Path| path.parent().and_then(|dir| dir.canonicalize().ok());
+    path == renamed
+        || (path.file_name() == renamed.file_name()
+            && folder(path).is_some_and(|dir| Some(dir) == folder(renamed)))
+}
+
+impl QuickItem {
+    fn follow_rename(&mut self, from: &Path, to: &Path) -> bool {
+        match self {
+            Self::Capture {
+                path, file_name, ..
+            }
+            | Self::Recorded {
+                path, file_name, ..
+            } if is_at(path, from) => {
+                *path = to.to_path_buf();
+                *file_name = name_of(to);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl QuickState {
+    fn follow_rename(&self, from: &Path, to: &Path) -> Option<Shown> {
+        if let Some(item) = lock(&self.last_capture).as_mut() {
+            item.follow_rename(from, to);
+        }
+        let mut deletion = lock(&self.deletion);
+        let mut current = lock(&self.current);
+        if let Some(deletion) = deletion.as_mut()
+            && is_at(&deletion.path, from)
+        {
+            deletion.path = to.to_path_buf();
+            deletion.item.follow_rename(from, to);
+            let shown = current
+                .as_mut()
+                .filter(|shown| shown.generation == deletion.generation)?;
+            shown.item = QuickItem::deleted(to);
+            return Some(shown.clone());
+        }
+        let shown = current.as_mut()?;
+        shown.item.follow_rename(from, to).then(|| shown.clone())
+    }
+}
+
+pub fn follow_rename(app: &AppHandle, from: &Path, to: &Path) {
+    if let Some(shown) = app.state::<QuickState>().follow_rename(from, to)
+        && let Some(window) = app.get_webview_window(LABEL)
+    {
+        let _ = window.emit(QUICK_CHANGED_EVENT, &shown);
+    }
+}
+
+fn check_there(path: &Path) -> Result<(), String> {
+    if path.is_file() {
+        return Ok(());
+    }
+    Err(format!("{} is no longer there.", name_of(path)))
+}
+
+#[cfg(test)]
+impl QuickState {
+    pub(crate) fn hold(&self, item: QuickItem) -> u64 {
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed) + 1;
+        *lock(&self.current) = Some(Shown {
+            generation,
+            item,
+            seconds: 8,
+        });
+        generation
+    }
 }
 
 struct Deletion {
@@ -313,7 +414,7 @@ fn last_item(remembered: Option<QuickItem>, library: Option<&LibraryState>) -> O
             None
         })?,
     };
-    let size = image::image_dimensions(&path).unwrap_or_default();
+    let size = crate::picture::dimensions(&path).unwrap_or_default();
     Some(QuickItem::capture(&path, size, false))
 }
 
@@ -334,21 +435,23 @@ pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
     }
 }
 
-fn delete(app: &AppHandle, shown: Shown, path: &Path) {
-    crate::library::close_editor(app, path);
+fn delete(app: &AppHandle, shown: Shown, path: &Path) -> Result<(), String> {
+    crate::library::refuse_while_exporting(app, path)?;
+    crate::library::save_and_close_editor(app, path);
     let state = app.state::<QuickState>();
     if matches!(shown.item, QuickItem::Capture { .. }) {
         *lock(&state.last_capture) = None;
     }
     let mut deletion = lock(&state.deletion);
     let Some(generation) = replace(app, shown.generation, QuickItem::deleted(path)) else {
-        return;
+        return Ok(());
     };
     *deletion = Some(Deletion {
         generation,
         path: path.to_path_buf(),
         item: shown.item,
     });
+    Ok(())
 }
 
 fn undo_delete(app: &AppHandle, generation: u64) {
@@ -554,9 +657,8 @@ pub fn quick_thumbnail(
             path,
             format: RecordingFormat::Gif,
             ..
-        } => {
-            image::open(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?
-        }
+        } => crate::picture::open(&path)
+            .map_err(|err| format!("could not open {}: {err}", path.display()))?,
         QuickItem::Recorded {
             path, duration_ms, ..
         } => {
@@ -568,7 +670,7 @@ pub fn quick_thumbnail(
                 THUMB_MAX,
             )?
         }
-        _ => return Err("there is no capture on the card".to_owned()),
+        _ => return Err(NO_CAPTURE.to_owned()),
     };
     thumbnail_png(image).map(tauri::ipc::Response::new)
 }
@@ -620,7 +722,8 @@ pub async fn quick_drag(generation: u64, app: AppHandle) -> Result<(), String> {
     }
     let image = match image {
         DragImage::Thumbnail => drag::Image::Raw(thumbnail_png(
-            image::open(&path).map_err(|err| format!("could not open the capture: {err}"))?,
+            crate::picture::open(&path)
+                .map_err(|err| format!("could not open the capture: {err}"))?,
         )?),
         DragImage::AppIcon => drag::Image::Raw(include_bytes!("../icons/128x128.png").to_vec()),
     };
@@ -730,6 +833,59 @@ fn start_gtk_file_drag(
     }
 }
 
+fn capture_on_card(state: &QuickState, generation: u64) -> Option<PathBuf> {
+    match lock(&state.current).as_ref() {
+        Some(Shown {
+            generation: current,
+            item: QuickItem::Capture { path, .. },
+            ..
+        }) if *current == generation => Some(path.clone()),
+        _ => None,
+    }
+}
+
+#[tauri::command(async)]
+#[specta::specta]
+pub fn quick_edits(
+    generation: u64,
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<ShotAnnotations>, String> {
+    let Some(path) = capture_on_card(&app.state::<QuickState>(), generation) else {
+        return Ok(None);
+    };
+    let saved = library::annotations_to_draw(&path, &app, &window)?;
+    Ok(saved.annotations.is_some().then_some(saved))
+}
+
+#[tauri::command(async)]
+pub fn quick_image(
+    generation: u64,
+    state: State<'_, QuickState>,
+) -> Result<tauri::ipc::Response, String> {
+    let path = capture_on_card(&state, generation).ok_or(NO_CAPTURE)?;
+    std::fs::read(&path)
+        .map(tauri::ipc::Response::new)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))
+}
+
+#[tauri::command(async)]
+pub fn quick_asset_image(
+    generation: u64,
+    name: String,
+    state: State<'_, QuickState>,
+) -> Result<tauri::ipc::Response, String> {
+    let path = capture_on_card(&state, generation).ok_or(NO_CAPTURE)?;
+    crate::editor::read_asset(&path, &name).map(tauri::ipc::Response::new)
+}
+
+fn check_unedited(path: &Path) -> Result<(), String> {
+    match crate::editor::read_annotations(path)? {
+        Some(_) => Err("This capture has just been edited. Try again.".to_owned()),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum QuickAction {
@@ -763,7 +919,10 @@ pub async fn quick_action(
         (
             QuickAction::Delete,
             QuickItem::Capture { path, .. } | QuickItem::Recorded { path, .. },
-        ) => delete(&app, shown.clone(), path),
+        ) => {
+            check_there(path)?;
+            delete(&app, shown.clone(), path)?;
+        }
         (QuickAction::Undo, QuickItem::Deleted { .. }) => undo_delete(&app, generation),
         (
             QuickAction::Reveal,
@@ -790,8 +949,12 @@ pub async fn quick_action(
             windows::show_recording_editor(&app, path).map_err(|err| err.to_string())?;
             dismiss(&app, generation);
         }
-        (QuickAction::Copy, QuickItem::Capture { path, .. }) => copy_capture(&app, path)?,
+        (QuickAction::Copy, QuickItem::Capture { path, .. }) => {
+            check_unedited(path)?;
+            copy_capture(&app, path)?;
+        }
         (QuickAction::Copy, QuickItem::Recorded { path, .. }) => {
+            check_there(path)?;
             crate::file_clipboard::copy_files(&app, std::slice::from_ref(path))?;
         }
         (QuickAction::Copy, QuickItem::Text { text, .. })
@@ -820,10 +983,11 @@ pub async fn quick_action(
             dismiss(&app, generation);
         }
         (QuickAction::Pin, QuickItem::Capture { path, .. }) => {
+            check_unedited(path)?;
             pin::open(&app, path, false)?;
             dismiss(&app, generation);
         }
-        _ => return Err("there is no capture on the card".to_owned()),
+        _ => return Err(NO_CAPTURE.to_owned()),
     }
     Ok(())
 }
@@ -841,7 +1005,7 @@ fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
 }
 
 fn open_image(path: &Path) -> Result<RgbaImage, String> {
-    Ok(image::open(path)
+    Ok(crate::picture::open(path)
         .map_err(|err| format!("could not open {}: {err}", path.display()))?
         .into_rgba8())
 }
@@ -966,8 +1130,18 @@ mod tests {
                 changed: true,
                 copied,
             }),
+            misses_letters: false,
         };
         assert!(tidied(false).height() > tidied(true).height());
+        let read = |misses_letters| QuickItem::Text {
+            text: "a".into(),
+            original: None,
+            tidy: None,
+            misses_letters,
+        };
+        assert!(read(true).height() > read(false).height());
+        let sent = serde_json::to_value(read(true)).unwrap();
+        assert_eq!(sent["missesLetters"], true);
     }
 
     #[cfg(target_os = "linux")]
@@ -1192,6 +1366,9 @@ mod tests {
         assert_eq!(json["fileName"], "shot.png");
         assert_eq!(json["width"], 30);
         assert_eq!(json["copied"], true);
+        assert!(json.get("note").is_none());
+        let noted = serde_json::to_value(item.noted(Some("Not added".into()))).unwrap();
+        assert_eq!(noted["note"], "Not added");
         let text = serde_json::to_value(QuickItem::text("hi".into())).unwrap();
         assert_eq!(text, serde_json::json!({ "kind": "text", "text": "hi" }));
         let tidied = serde_json::to_value(QuickItem::Text {
@@ -1204,6 +1381,7 @@ mod tests {
                 changed: true,
                 copied: true,
             }),
+            misses_letters: false,
         })
         .unwrap();
         assert_eq!(tidied["original"], "{a: 1}");

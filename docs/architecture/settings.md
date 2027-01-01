@@ -13,6 +13,7 @@ Rust paths are under `src/grab-it/src-tauri/src/`, TypeScript paths under `src/g
 | `keychain.rs` | The AI endpoint's key in the system's credential store |
 | `autostart.rs` | Start at sign-in: the switch, and repairing an entry whose app has moved |
 | `hotkeys.rs`, `x11_hotkeys.rs`, `settings/accelerator.ts`, `settings/HotkeysSection.tsx` | Defaults, checks and registration of shortcuts; recording them from the keyboard |
+| `desktop_keys.rs`, `app/HotkeyProblems.tsx` | Wayland: comparing the keys the desktop kept with the ones in Settings; the warnings on the hotkeys page and in Welcome |
 | `printscreen.rs`, `app/PrintScreenNotice.tsx` | The clash with Snipping Tool on Windows |
 | `permissions.rs`, `welcome/PermissionsPage.tsx` | The macOS permissions |
 | `storage.rs`, `settings/StorageSection.tsx` | Retention and cleanup |
@@ -72,14 +73,23 @@ Change `Settings` with its default, `StoredSettings` with `merge_onto`, and `Set
 - Earlier versions saved Backspace or Delete when someone tried to clear a field. `without_erase_keys` puts those back to the default when the file is read, unless another shortcut already uses it.
 - `apply` unregisters everything, then registers each shortcut on its own, so one that another app holds gives a warning and does not cost the others. `effective_hotkeys` and `effective-hotkeys-changed` report only those that were registered, and the tray and overlay show those.
 - **X11 shortcuts are held by `x11_hotkeys.rs`, not by the plugin.** The `global-hotkey` crate never flushes when it lets go of a key, so `Esc` stayed taken in every app after a scrolling capture, and it looks for presses only every 50 ms. `Grabs` waits for the server on its own connection and answers a press at once. A release is followed by a round trip, so the key is free when the call returns. Windows, macOS and Wayland are unchanged.
-- `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page shows them, and **Save hotkeys** then works without a change, to try again.
+- `hotkey_problems` keeps the warnings of the last `apply`, including the one at start. The hotkeys page and Welcome show them, and **Save hotkeys** then works without a change, to try again.
 - Pause and Stop for a recording are registered only while a session exists (`hold_recording`, `release_recording`), so their keys are free the rest of the time. Outside a recording `apply` registers and lets go of them once, only to learn whether another app holds them. A settings file from before they existed gets the defaults, unless another shortcut uses those keys, which leaves them empty.
 - On X11 the hotkey library sends a release only along with its next request that wants an answer, so the last key let go of would stay taken. `let_go` therefore releases it twice.
-- A warning says in plain words that another app uses the keys. The system's own error goes to the log.
+- A warning says in plain words that another app uses the keys, or that the keyboard lacks the key (`NO_SUCH_KEY`), which a Mac also answers for F21 to F24. The system's own error goes to the log.
 - While a shortcut field has focus, all shortcuts are unregistered, because the system would swallow the keys the user wants to record. They come back when focus leaves the fields, and also when the main window is destroyed, which sends no blur.
-- `acceleratorFromEvent` uses the physical key (`code`), so a shortcut does not depend on the keyboard layout.
+- A saved shortcut names a key as its platform looks it up, so `acceleratorFromEvent` names the pressed key in the same way:
+  - **macOS** registers places on the keyboard, so the name is the US letter of the place (`code`).
+  - **Windows** registers virtual keys, which `keyCode` holds. On a German keyboard `ö` is therefore shown as a backquote.
+  - **Linux**, on X11 and in the portal, looks for the key that types the character, so the name is that character (`key`). A key with no such name, such as `ö`, is refused, because the name of its place belongs to another key. Letters of another script take the Latin letter of their place.
+- On X11 `keys_for` holds the key that types the character in the layout in use, and looks again when the layout changes. It also holds the first key that types it in any layout, which was the only one earlier versions held, so that a saved shortcut keeps its key. Where two shortcuts meet on one key, the one whose character it types now wins. With no Latin layout at all, a letter is found by its place, and so are F13 to F24, which most layouts give other symbols, such as `XF86Tools`.
+- WebKitGTK sends Super as a key (`OSLeft`) but never sets `metaKey`, so the field notes when it goes down and up, and forgets it when focus leaves.
 - WebView2 sends no `keydown` for PrintScreen. The field takes it from `keyup`, unless it saw a `keydown` for the same press.
-- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A change is offered only after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them. The portal wants xkb key names, such as `comma` and `Page_Up`, which `keysym` supplies.
+- **Wayland**: the GlobalShortcuts portal binds the shortcuts, with ours as suggestions, and the user confirms them in the desktop. A desktop takes a suggestion only for a shortcut it has not seen before, so a later change in Settings never reaches it, not even after a restart. The ids in `portal.rs`, such as `capture-region`, are what the desktop stores the user's choice under, so do not rename them. The portal wants xkb key names, such as `comma` and `Page_Up`, which `keysym` supplies.
+- **What the desktop kept** is the portal's `trigger_description`, text meant for people: `Press <Control><Alt>Print` on GNOME, `Ctrl+Alt+Print` on KDE. `desktop_keys::review` reads both, compares them with Settings, and runs again after every `ShortcutsChanged` and every save. Text it cannot read, such as KDE's translated key names, is never called a difference; a save then says that the desktop has its own list.
+  - GNOME leaves `trigger_description` out for a shortcut without keys, and ashpd then refuses the whole answer. `bind` in `portal.rs` therefore reads the answers itself.
+  - GNOME reports a key as bound although the shell holds it. `held_by_desktop` reads the shell's and window manager's own shortcuts from GSettings. Such a key is not shown as ours.
+  - KDE answers 1 when its question is cancelled, and never asks again. From then on it lists every shortcut with no keys. GNOME answers 2 and asks again at the next start. In both cases the session stays open, so keys set later in the desktop's settings work at once.
 - The global `Esc` that scrolling capture holds is in [capture.md](capture.md#scrolling-capture).
 
 ### PrintScreen on Windows
@@ -94,7 +104,7 @@ Windows 11 opens Snipping Tool on PrintScreen by default, which takes the key fr
 
 The system keeps this as a launch agent on macOS, a registry entry on Windows and an autostart file on Linux. Grab-it asks the system each time and stores nothing, because the user can change it there. The switch is hidden when the answer is unknown.
 
-- On Linux, `autostart.rs` writes the file itself. The autostart plugin leaves the path unquoted, so the desktop cut an AppImage's path at the first space.
+- On Linux, `autostart.rs` writes the file itself. The autostart plugin leaves the path unquoted, so the desktop cut an AppImage's path at the first space. It also always uses `~/.config/autostart`, while the desktop reads `$XDG_CONFIG_HOME/autostart` when that is set. Turning the switch off removes the file from both, because earlier versions wrote to the first.
 - `repair` runs at start and points the entry at this copy when the file it names is gone, on Linux and macOS. It changes nothing when that file still exists, so a second copy does not take over. Debug builds skip it, and so does a Mac app that macOS runs from a temporary place (`AppTranslocation`).
 - On Linux the switch is on only if the entry names something that exists and the desktop has not turned it off.
 
@@ -120,8 +130,11 @@ Welcome also opens on the first run, because a tray app otherwise shows nothing 
 ## Windows and appearance
 
 - Settings and Welcome have no windows of their own. `windows::show_main` opens the main window on `#/app/<view>`, or sends `main-navigate` when it is already open.
-- A dialog over Settings handles Escape and Tab itself, so that Escape closes only the top one.
+- `app/Dialog.tsx` is every dialog, in all windows. `isolate.ts` keeps the open ones in a stack: only the top one takes `Esc` and `Tab`, and everything that does not hold it is `inert`, which `aria-modal` alone does not do. It looks again on every render, as the page behind can gain elements.
+- When a control in a dialog is turned off or goes while it has the focus, the browser drops the focus. `Tab` then goes on from where it was.
+- A shortcut field lets `⌥ Tab` through as it does `Tab`, because without **Keyboard navigation** macOS reaches buttons only that way.
 - `textScale` (85 to 130, default 110) zooms the whole main window and `hubScale` the hub. The slider saves when it is released, because zooming moves the slider under the pointer. `apply_zoom` animates, and a newer change replaces a running one.
+- The Settings dialog saves one change at a time, each merged onto the latest settings, so quick changes never undo one another. Controls stay enabled while a save runs, because disabling the focused one drops the keyboard focus.
 - `appearance-changed` tells an open Settings page about a size changed with the keyboard.
 - `settings-changed` tells an open Settings page to read everything again, and the setup toolbar on each display to read the recording options again. `set_recording` sends it, because both save the same settings, and so does a key read late.
 - `popupSeconds` is at most 60, and 0 keeps the Quick Access card until it is closed.

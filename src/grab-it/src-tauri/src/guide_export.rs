@@ -5,7 +5,9 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use zip::{ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+use crate::whole_file::{WholeFile, replace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
@@ -69,18 +71,66 @@ pub fn write(format: Format, path: &Path, title: &str, steps: &[Step]) -> Result
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "guide".into());
-            let images = format!("{stem} images");
-            let dir = path.parent().unwrap_or(Path::new(".")).join(&images);
+            let folder = path.parent().unwrap_or(Path::new("."));
+            let replaced = fs::read(path).unwrap_or_default();
+            let replaced = String::from_utf8_lossy(&replaced);
+            let images = images_folder(folder, &stem, &replaced);
+            let dir = folder.join(&images);
             fs::create_dir_all(&dir).map_err(fail)?;
-            for (index, picture) in pictures(steps) {
-                fs::write(dir.join(image_name(index)), &picture.png).map_err(fail)?;
-            }
-            fs::write(path, markdown(title, steps, &images)).map_err(fail)
+            let mut written = pictures(steps)
+                .map(|(index, picture)| {
+                    WholeFile::write(&dir.join(image_name(index)), &picture.png)
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(fail)?;
+            let text = markdown(title, steps, &images);
+            written.push(WholeFile::write(path, text.as_bytes()).map_err(fail)?);
+            written
+                .into_iter()
+                .try_for_each(WholeFile::put_in_place)
+                .map_err(fail)?;
+            remove_unused(&dir, &images, &replaced, &text);
+            Ok(())
         }
-        Format::Html => fs::write(path, html(title, steps)).map_err(fail),
-        Format::Docx => fs::write(path, docx(title, steps)?).map_err(fail),
-        Format::Pptx => fs::write(path, pptx(title, steps)?).map_err(fail),
+        Format::Html => replace(path, html(title, steps).as_bytes()).map_err(fail),
+        Format::Docx => replace(path, &docx(title, steps)?).map_err(fail),
+        Format::Pptx => replace(path, &pptx(title, steps)?).map_err(fail),
     }
+}
+
+fn images_folder(folder: &Path, stem: &str, replaced: &str) -> String {
+    let names = || {
+        std::iter::once(format!("{stem} images"))
+            .chain((2..).map(|n| format!("{stem} images ({n})")))
+    };
+    names()
+        .take_while(|name| folder.join(name).exists())
+        .find(|name| replaced.contains(&format!("](<{name}/step-")))
+        .or_else(|| names().find(|name| !holds_files(&folder.join(name))))
+        .unwrap_or_else(|| format!("{stem} images"))
+}
+
+fn holds_files(path: &Path) -> bool {
+    path.exists() && !fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+fn remove_unused(dir: &Path, images: &str, replaced: &str, text: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let link = image_link(images, &entry.file_name().to_string_lossy());
+        if replaced.contains(&link)
+            && !text.contains(&link)
+            && let Err(err) = fs::remove_file(entry.path())
+        {
+            eprintln!("Grab-it: could not remove the picture of a deleted step: {err}");
+        }
+    }
+}
+
+fn image_link(images: &str, name: &str) -> String {
+    format!("](<{images}/{name}>)")
 }
 
 pub fn image_name(index: usize) -> String {
@@ -104,15 +154,15 @@ fn label(index: usize, step: &Step) -> String {
 }
 
 pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
-    let mut out = format!("# {title}\n");
+    let mut out = format!("# {}\n", escape_markdown(title));
     for (index, step) in steps.iter().enumerate() {
-        out.push_str(&format!("\n## {}. {}\n", index + 1, label(index, step)));
+        let text = escape_markdown(&label(index, step)).replace('\n', "<br>");
+        out.push_str(&format!("\n## {}. {text}\n", index + 1));
         if step.picture.is_some() {
             out.push_str(&format!(
-                "\n![Step {}](<{}/{}>)\n",
+                "\n![Step {}{}\n",
                 index + 1,
-                images,
-                image_name(index)
+                image_link(images, &image_name(index))
             ));
         }
     }
@@ -120,9 +170,45 @@ pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
 }
 
 pub fn markdown_text(title: &str, steps: &[Step]) -> String {
-    let mut out = format!("# {title}\n\n");
+    let mut out = format!("# {}\n\n", escape_markdown(title));
     for (index, step) in steps.iter().enumerate() {
-        out.push_str(&format!("{}. {}\n", index + 1, label(index, step)));
+        let number = format!("{}. ", index + 1);
+        let next_line = format!("  \n{}", " ".repeat(number.len()));
+        let text = escape_markdown(&label(index, step)).replace('\n', &next_line);
+        out.push_str(&format!("{number}{text}\n"));
+    }
+    out
+}
+
+fn escape_markdown(text: &str) -> String {
+    let text = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{b}', '\u{c}'], "\n");
+    let lines: Vec<String> = text.lines().map(escape_markdown_line).collect();
+    lines.join("\n")
+}
+
+fn escape_markdown_line(line: &str) -> String {
+    let line = line.trim();
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    let mut out = String::with_capacity(line.len());
+    let mut before = ' ';
+    let mut chars = line.chars().enumerate().peekable();
+    while let Some((at, ch)) = chars.next() {
+        let after = chars.peek().map_or(' ', |(_, ch)| *ch);
+        let special = match ch {
+            '\\' | '`' | '*' | '[' | ']' | '<' | '>' | '~' | '|' | '#' => true,
+            '_' => !(before.is_alphanumeric() && after.is_alphanumeric()),
+            '&' => after.is_ascii_alphanumeric() || after == '#',
+            '-' | '+' | '=' => at == 0,
+            '.' | ')' => at > 0 && at == digits && after == ' ',
+            _ => false,
+        };
+        if special {
+            out.push('\\');
+        }
+        out.push(ch);
+        before = ch;
     }
     out
 }
@@ -136,7 +222,9 @@ pub fn escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
+            '\u{b}' | '\u{c}' => out.push('\n'),
+            '\t' | '\n' | '\r' | ' '.. if !matches!(ch, '\u{fffe}' | '\u{ffff}') => out.push(ch),
+            _ => {}
         }
     }
     out
@@ -153,7 +241,9 @@ img{{max-width:100%;border:1px solid #d0d7de;border-radius:6px}}h2{{margin-top:2
         out.push_str(&format!(
             "<section>\n<h2>{}. {}</h2>\n",
             index + 1,
-            escape(&label(index, step)),
+            escape(&label(index, step))
+                .replace("\r\n", "\n")
+                .replace(['\r', '\n'], "<br>"),
         ));
         if let Some(picture) = &step.picture {
             out.push_str(&format!(
@@ -195,8 +285,13 @@ impl Package {
     }
 
     fn add(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let options = if name.ends_with(".png") {
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+        } else {
+            SimpleFileOptions::default()
+        };
         self.zip
-            .start_file(name, SimpleFileOptions::default())
+            .start_file(name, options)
             .map_err(|err| err.to_string())?;
         self.zip.write_all(bytes).map_err(|err| err.to_string())
     }
@@ -302,6 +397,8 @@ xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
 
 const SLIDE_WIDTH: u64 = 12_192_000;
 const SLIDE_HEIGHT: u64 = 6_858_000;
+const HEADING_TOP: u64 = 228_600;
+const HEADING_HEIGHT: u64 = 914_400;
 const NS_PML: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
 xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
 xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
@@ -316,6 +413,32 @@ fn text_box(id: usize, text: &str, y: u64, height: u64, size: u32, bold: bool) -
         u8::from(bold),
         escape(text)
     )
+}
+
+const EMU_PER_POINT: u64 = 12_700;
+
+fn text_height(text: &str, size: u32) -> u64 {
+    const LINE_WIDTH: f64 = 870.0;
+    let points = f64::from(size) / 100.0;
+    let wide = |ch: char| if ch >= '\u{1100}' { 1.0 } else { 0.6 };
+    let lines: f64 = text
+        .lines()
+        .map(|line| (line.chars().map(wide).sum::<f64>() * points / LINE_WIDTH).ceil())
+        .map(|lines| lines.max(1.0))
+        .sum();
+    ((lines * points * 1.2 + 7.2) * EMU_PER_POINT as f64) as u64
+}
+
+fn heading_fit(text: &str) -> (u32, u64) {
+    const SIZES: [u32; 4] = [2400, 2000, 1600, 1400];
+    SIZES
+        .into_iter()
+        .map(|size| (size, HEADING_HEIGHT))
+        .find(|(size, height)| text_height(text, *size) <= *height)
+        .unwrap_or_else(|| {
+            let height = text_height(text, 1200).clamp(HEADING_HEIGHT, SLIDE_HEIGHT / 2);
+            (1200, height)
+        })
 }
 
 fn slide_rels(extra: &str) -> String {
@@ -333,14 +456,15 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
         ),
         slide_rels(""),
     )];
-    const IMAGE_TOP: u64 = 1_280_160;
-    const MAX: (u64, u64) = (SLIDE_WIDTH - 914_400, SLIDE_HEIGHT - IMAGE_TOP - 457_200);
     for (index, step) in steps.iter().enumerate() {
         let heading = format!("{}. {}", index + 1, label(index, step));
+        let (size, height) = heading_fit(&heading);
+        let top = HEADING_TOP + height + 137_160;
+        let max = (SLIDE_WIDTH - 914_400, SLIDE_HEIGHT - top - 457_200);
         let image = step.picture.as_ref().map_or_else(String::new, |picture| {
-            let (cx, cy) = fit_emu(picture.width, picture.height, MAX);
+            let (cx, cy) = fit_emu(picture.width, picture.height, max);
             let x = (SLIDE_WIDTH - cx) / 2;
-            pic(3, &image_name(index), "rId2", cx, cy, x, IMAGE_TOP)
+            pic(3, &image_name(index), "rId2", cx, cy, x, top)
                 .replace("pic:pic", "p:pic")
                 .replace("pic:nvPicPr", "p:nvPicPr")
                 .replace("pic:cNvPr", "p:cNvPr")
@@ -355,7 +479,7 @@ pub fn pptx(title: &str, steps: &[Step]) -> Result<Vec<u8>, String> {
         });
         let xml = format!(
             "{XML_HEAD}<p:sld {NS_PML} xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><p:cSld><p:spTree>{EMPTY_TREE}{}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
-            text_box(2, &heading, 228_600, 914_400, 2400, true),
+            text_box(2, &heading, HEADING_TOP, height, size, true),
             image
         );
         let rels = if image.is_empty() {
@@ -559,15 +683,47 @@ mod tests {
     fn markdown_numbers_each_step_and_links_its_image() {
         let text = markdown("My guide", &steps(), "My guide images");
         assert!(text.starts_with("# My guide\n"));
-        assert!(
-            text.contains("## 1. Open the <File> menu\n\n![Step 1](<My guide images/step-01.png>)")
-        );
+        assert!(text.contains(
+            "## 1. Open the \\<File\\> menu\n\n![Step 1](<My guide images/step-01.png>)"
+        ));
         assert!(text.contains("## 2. Step 2\n"));
         assert!(text.contains("## 3. Click Save & close"));
         assert_eq!(
             markdown_text("G", &steps()),
-            "# G\n\n1. Open the <File> menu\n2. Step 2\n3. Click Save & close\n"
+            "# G\n\n1. Open the \\<File\\> menu\n2. Step 2\n3. Click Save & close\n"
         );
+    }
+
+    #[test]
+    fn markdown_shows_a_description_as_it_was_typed() {
+        for (typed, written) in [
+            ("Choose <Name>", r"Choose \<Name\>"),
+            (
+                "a*b* `c` [d](e) ~~f~~ | g",
+                r"a\*b\* \`c\` \[d\](e) \~\~f\~\~ \| g",
+            ),
+            ("my_file_name _now_", r"my_file_name \_now\_"),
+            ("Save & close &lt; C:\\x", r"Save & close \&lt; C:\\x"),
+            ("2. Save 3.5 files", r"2\. Save 3.5 files"),
+            ("- Save C#", r"\- Save C\#"),
+        ] {
+            let steps = [Step::new(typed.into(), None).unwrap()];
+            assert_eq!(
+                markdown("G_", &steps, "i"),
+                format!("# G\\_\n\n## 1. {written}\n")
+            );
+            assert_eq!(markdown_text("G", &steps), format!("# G\n\n1. {written}\n"));
+        }
+    }
+
+    #[test]
+    fn line_breaks_in_a_description_are_kept() {
+        for typed in ["Open\n- it", "Open\r\n- it", "Open\u{b}- it"] {
+            let steps = [Step::new(typed.into(), None).unwrap()];
+            assert!(html("G", &steps).contains("<h2>1. Open<br>- it</h2>"));
+            assert!(markdown("G", &steps, "i").ends_with("\n## 1. Open<br>\\- it\n"));
+            assert!(markdown_text("G", &steps).ends_with("\n1. Open  \n   \\- it\n"));
+        }
     }
 
     #[test]
@@ -580,6 +736,59 @@ mod tests {
             assert!(images.join(name).is_file(), "{name}");
         }
         assert!(fs::read_to_string(&path).unwrap().contains("step-03.png"));
+    }
+
+    #[test]
+    fn exporting_to_markdown_again_removes_only_the_pictures_of_deleted_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Setup.md");
+        let images = dir.path().join("Setup images");
+        write(Format::Markdown, &path, "Setup", &steps()).unwrap();
+        fs::write(images.join("step-09.png"), b"mine").unwrap();
+        write(Format::Markdown, &path, "Setup", &steps()[..1]).unwrap();
+        assert!(images.join("step-01.png").is_file());
+        assert!(!images.join("step-02.png").exists());
+        assert!(!images.join("step-03.png").exists());
+        assert_eq!(fs::read(images.join("step-09.png")).unwrap(), b"mine");
+        assert!(!dir.path().join("Setup images (2)").exists());
+    }
+
+    #[test]
+    fn exporting_to_markdown_keeps_the_pictures_of_another_guide() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Setup.md");
+        let first = dir.path().join("Setup images").join("step-01.png");
+        write(Format::Markdown, &path, "First", &steps()).unwrap();
+        let before = fs::read(&first).unwrap();
+        fs::rename(&path, dir.path().join("Renamed.md")).unwrap();
+
+        let other = [Step::new("Other".into(), Some(png(7, 7))).unwrap()];
+        for _ in 0..2 {
+            write(Format::Markdown, &path, "Second", &other).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("(<Setup images (2)/step-01.png>)"), "{text}");
+            assert_eq!(fs::read(&first).unwrap(), before);
+            assert!(!dir.path().join("Setup images (3)").exists());
+        }
+    }
+
+    #[test]
+    fn an_export_never_writes_into_the_file_it_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        for (format, name) in [
+            (Format::Markdown, "guide.md"),
+            (Format::Html, "guide.html"),
+            (Format::Docx, "guide.docx"),
+            (Format::Pptx, "guide.pptx"),
+        ] {
+            let path = dir.path().join(name);
+            let old = dir.path().join(format!("old {name}"));
+            fs::write(&path, b"old").unwrap();
+            fs::hard_link(&path, &old).unwrap();
+            write(format, &path, "My guide", &steps()).unwrap();
+            assert_ne!(fs::read(&path).unwrap(), b"old", "{name}");
+            assert_eq!(fs::read(&old).unwrap(), b"old", "{name}");
+        }
     }
 
     #[test]
@@ -622,6 +831,64 @@ mod tests {
         assert_eq!(document.matches("<wp:inline").count(), 3);
         assert!(entry(&bytes, "word/_rels/document.xml.rels").contains("media/step-02.png"));
         assert!(entry(&bytes, "_rels/.rels").contains("Target=\"word/document.xml\""));
+    }
+
+    #[test]
+    fn a_control_character_in_a_description_keeps_the_office_files_valid() {
+        let forbidden = |ch: char| {
+            (ch < ' ' && !matches!(ch, '\t' | '\n' | '\r')) || matches!(ch, '\u{fffe}' | '\u{ffff}')
+        };
+        let text = "Choose\u{b}Save\u{0}\u{1b}\u{8} as…\u{fffe}\u{ffff} 😀";
+        let steps = [Step::new(text.into(), None).unwrap()];
+        for archive in [docx(text, &steps).unwrap(), pptx(text, &steps).unwrap()] {
+            for name in names(&archive) {
+                let part = entry(&archive, &name);
+                assert!(!part.contains(forbidden), "{name}");
+            }
+            let step = ["word/document.xml", "ppt/slides/slide2.xml"]
+                .into_iter()
+                .find(|name| names(&archive).iter().any(|file| file == name))
+                .unwrap();
+            assert!(entry(&archive, step).contains("1. Choose\nSave as… 😀<"));
+        }
+    }
+
+    #[test]
+    fn office_files_do_not_compress_pictures_again() {
+        for archive in [docx("G", &steps()).unwrap(), pptx("G", &steps()).unwrap()] {
+            let mut zip = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+            for index in 0..zip.len() {
+                let file = zip.by_index(index).unwrap();
+                let name = file.name().unwrap().into_owned();
+                let stored = file.compression() == CompressionMethod::Stored;
+                assert_eq!(stored, name.ends_with(".png"), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_description_stays_above_the_picture_on_its_slide() {
+        let number = |slide: &str, before: &str| -> u64 {
+            let rest = &slide[slide.find(before).unwrap() + before.len()..];
+            rest[..rest.find('"').unwrap()].parse().unwrap()
+        };
+        let mut sizes = Vec::new();
+        for length in [5, 50, 100, 400] {
+            let text = "word ".repeat(length);
+            let steps = [Step::new(text.clone(), Some(png(1600, 900))).unwrap()];
+            let slide = entry(&pptx("G", &steps).unwrap(), "ppt/slides/slide2.xml");
+            let size = number(&slide, "sz=\"");
+            let box_height = number(&slide, "cx=\"11277600\" cy=\"");
+            let picture = &slide[slide.find("<p:pic>").unwrap()..];
+            let top = number(picture, " y=\"");
+            assert!(text_height(&text, size as u32) <= box_height, "{length}");
+            assert!(HEADING_TOP + box_height <= top, "{length}");
+            assert!(top + number(picture, "cy=\"") <= SLIDE_HEIGHT, "{length}");
+            sizes.push((size, top));
+        }
+        assert_eq!(sizes[0], (2400, 1_280_160));
+        assert!(sizes[1].0 < 2400 && sizes[1].1 == 1_280_160);
+        assert!(sizes[3].1 > 1_280_160);
     }
 
     #[test]

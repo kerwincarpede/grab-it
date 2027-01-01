@@ -1,7 +1,11 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use chrono::Local;
@@ -13,7 +17,7 @@ use tauri::{Emitter, Manager};
 use crate::rt::AppHandle;
 use crate::{
     capture::{self, CaptureMode, Foreground, Rect},
-    control::{FramesRequest, GifRequest, RecordRequest, Request, ShotRequest, ShotTarget},
+    control::{self, FramesRequest, GifRequest, RecordRequest, Request, ShotRequest, ShotTarget},
     library::{self, LibraryState},
     media::SaveDestination,
     quick::{self, QuickItem},
@@ -36,6 +40,10 @@ pub const FRAMES_COUNT: u32 = 12;
 pub const MAX_FRAMES: u32 = 100;
 const TILE_WIDTH: u32 = 480;
 const TILE_GAP: u32 = 8;
+const STILL_MS: u64 = 1000;
+const ACCESS_POLL: Duration = Duration::from_millis(100);
+const USERS_RECORDING: &str =
+    "this recording is the user's own, so only they can stop it; wait until they have finished";
 
 pub fn run(app: &AppHandle, request: Request) -> Result<Value, String> {
     if !matches!(request, Request::Gif(_) | Request::Frames(_)) {
@@ -55,8 +63,7 @@ pub fn run(app: &AppHandle, request: Request) -> Result<Value, String> {
         }
         Request::Record(request) => start_recording(app, &request),
         Request::Stop => {
-            let session = record::session(app)
-                .ok_or("nothing is recording; start a recording with `grab-it record`")?;
+            let session = agents_recording(app)?;
             session.request_stop(app);
             finished(&session)
         }
@@ -68,6 +75,53 @@ pub fn run(app: &AppHandle, request: Request) -> Result<Value, String> {
             let made = make_frames(app, &request)?;
             serde_json::to_value(made).map_err(|err| err.to_string())
         }
+    }
+}
+
+fn agents_recording(app: &AppHandle) -> Result<Arc<record::Session>, String> {
+    let session = record::session(app)
+        .ok_or("nothing is recording; start a recording with `grab-it record`")?;
+    if session.by_agent() {
+        Ok(session)
+    } else {
+        Err(USERS_RECORDING.into())
+    }
+}
+
+fn busy(app: &AppHandle) -> String {
+    if agents_recording(app).is_ok() {
+        "a recording is already under way; end it with `grab-it stop` first".into()
+    } else {
+        "the user is recording or taking a scrolling capture; try again once they have finished"
+            .into()
+    }
+}
+
+pub fn access_turned_off(app: &AppHandle) {
+    if let Ok(session) = agents_recording(app) {
+        session.request_stop(app);
+    }
+}
+
+fn require_access(app: &AppHandle) -> Result<(), String> {
+    if control::allowed(app) {
+        Ok(())
+    } else {
+        Err(control::ACCESS_OFF.into())
+    }
+}
+
+fn wait_while_allowed(delay: Duration, allowed: impl Fn() -> bool) -> Result<(), String> {
+    let until = Instant::now() + delay;
+    loop {
+        if !allowed() {
+            return Err(control::ACCESS_OFF.into());
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(left.min(ACCESS_POLL));
     }
 }
 
@@ -239,11 +293,11 @@ fn take_shot(app: &AppHandle, shot: &ShotRequest) -> Result<SavedShot, String> {
     if !crate::permissions::ensure_screen_capture(app) {
         return Err("Grab-it needs the Screen Recording permission to capture the screen. Turn it on in System Settings › Privacy & Security › Screen Recording, then try again.".into());
     }
-    if shot.delay_ms > 0 {
-        std::thread::sleep(Duration::from_millis(shot.delay_ms.min(MAX_DELAY_MS)));
-    }
+    let delay = Duration::from_millis(shot.delay_ms.min(MAX_DELAY_MS));
+    wait_while_allowed(delay, || control::allowed(app))?;
     quick::hide_for_capture(app);
     let (image, mode, foreground, scale) = grab(&shot.target)?;
+    require_access(app)?;
     let (image, ratio) = fit_width(image, shot.max_width);
     let scale = scale.map(|scale| scale * ratio);
     let saved = capture::save_capture(
@@ -415,11 +469,22 @@ fn start_recording(app: &AppHandle, request: &RecordRequest) -> Result<Value, St
         fps: request.fps,
         show_cursor: request.cursor,
     };
-    let session =
-        record::start_with(app, &area.monitor, area.image_size, area.rect, area.app_name, Some(options)).map_err(|err| match err {
-            crate::scroll::StartError::Busy => "a recording or scrolling capture is already under way; end it with `grab-it stop` first".to_string(),
-            crate::scroll::StartError::Failed(message) => message,
-        })?;
+    let session = record::start_with(
+        app,
+        &area.monitor,
+        area.image_size,
+        area.rect,
+        area.app_name,
+        Some(options),
+    )
+    .map_err(|err| match err {
+        crate::scroll::StartError::Busy => busy(app),
+        crate::scroll::StartError::Failed(message) => message,
+    })?;
+    if let Err(refused) = require_access(app) {
+        session.request_stop(app);
+        return Err(refused);
+    }
     let Some(for_ms) = request.for_ms else {
         return serde_json::to_value(Recording {
             path: session.path().to_owned(),
@@ -518,9 +583,23 @@ pub fn gif_args(request: &GifRequest, output: &Path) -> Vec<OsString> {
     args
 }
 
+fn starts_inside(start_ms: Option<u64>, duration_ms: Option<u64>) -> Result<(), String> {
+    match (start_ms, duration_ms) {
+        (Some(start), Some(duration)) if duration > 0 && start >= duration => Err(format!(
+            "--start is past the end of the video, which runs {} seconds",
+            seconds(duration)
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn make_gif(app: &AppHandle, request: &GifRequest) -> Result<Made, String> {
     let ffmpeg = ffmpeg_for_video(app)?;
     existing_video(&request.video)?;
+    if request.start_ms.is_some() {
+        let duration = crate::ffmpeg::probe_file(&ffmpeg, &request.video).duration_ms;
+        starts_inside(request.start_ms, duration)?;
+    }
     let output = record::reserve_recording(
         &SaveDestination::current(app),
         &Local::now(),
@@ -530,6 +609,9 @@ fn make_gif(app: &AppHandle, request: &GifRequest) -> Result<Made, String> {
     crate::ffmpeg::run(&ffmpeg, gif_args(request, &output), ENCODE_TIMEOUT).map_err(|err| {
         let _ = std::fs::remove_file(&output);
         format!("could not make a GIF of {}: {err}", request.video.display())
+    })?;
+    require_access(app).inspect_err(|_| {
+        let _ = std::fs::remove_file(&output);
     })?;
     let (width, height) = image::image_dimensions(&output)
         .map_err(|err| format!("the GIF ffmpeg made is unreadable: {err}"))?;
@@ -556,18 +638,17 @@ pub fn sheet_layout(count: u32) -> (u32, u32) {
 pub fn frames_args(video: &Path, duration_ms: u64, count: u32, output: &Path) -> Vec<OsString> {
     let count = count.max(1);
     let interval = (duration_ms / u64::from(count)).max(1);
+    let middle = seconds(interval / 2);
     let (columns, rows) = sheet_layout(count);
     vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
-        "-ss".into(),
-        seconds(interval / 2).into(),
         "-i".into(),
         video.into(),
         "-vf".into(),
         format!(
-            "fps=1000/{interval},scale={TILE_WIDTH}:-2:flags=lanczos,tile={columns}x{rows}:nb_frames={count}:padding={TILE_GAP}:margin={TILE_GAP}"
+            "tpad=stop=-1:stop_mode=clone,fps=1000/{interval}:start_time={middle}:round=up,scale={TILE_WIDTH}:-2:flags=lanczos,tile={columns}x{rows}:nb_frames={count}:padding={TILE_GAP}:margin={TILE_GAP}"
         )
         .into(),
         "-frames:v".into(),
@@ -577,18 +658,33 @@ pub fn frames_args(video: &Path, duration_ms: u64, count: u32, output: &Path) ->
     ]
 }
 
+fn is_still_gif(video: &Path) -> bool {
+    use image::AnimationDecoder;
+    std::fs::File::open(video)
+        .ok()
+        .and_then(|file| image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).ok())
+        .is_some_and(|gif| gif.into_frames().take(2).count() == 1)
+}
+
+fn sheet_path() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::env::temp_dir().join(format!(
+        "grab-it-frames-{}-{}-{}.png",
+        std::process::id(),
+        Local::now().timestamp_millis(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 fn make_frames(app: &AppHandle, request: &FramesRequest) -> Result<Made, String> {
     let ffmpeg = ffmpeg_for_video(app)?;
     existing_video(&request.video)?;
     let duration_ms = crate::ffmpeg::probe_file(&ffmpeg, &request.video)
         .duration_ms
         .filter(|ms| *ms > 0)
+        .or_else(|| is_still_gif(&request.video).then_some(STILL_MS))
         .ok_or_else(|| format!("could not tell how long {} runs", request.video.display()))?;
-    let sheet = std::env::temp_dir().join(format!(
-        "grab-it-frames-{}-{}.png",
-        std::process::id(),
-        Local::now().timestamp_millis()
-    ));
+    let sheet = sheet_path();
     let made = crate::ffmpeg::run(
         &ffmpeg,
         frames_args(&request.video, duration_ms, request.count, &sheet),
@@ -605,6 +701,7 @@ fn make_frames(app: &AppHandle, request: &FramesRequest) -> Result<Made, String>
             )
         })?
         .to_rgba8();
+    require_access(app)?;
     let saved = capture::save_capture(
         &SaveDestination::current(app),
         &image,
@@ -673,6 +770,8 @@ const SKILL_TEMPLATE: &str = include_str!("../agent-skill/SKILL.md");
 const SKILL_NAME: &str = "grab-it";
 pub const SKILL_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 
+const SKILL_MARK: &str = "prints one line of JSON per command";
+
 pub fn skill_text(exe: &Path) -> String {
     SKILL_TEMPLATE.replace("{{GRAB_IT}}", &exe.to_string_lossy())
 }
@@ -687,6 +786,16 @@ pub fn skill_paths(home: &Path) -> Vec<PathBuf> {
 pub fn install_skill(home: &Path, exe: &Path) -> Result<Vec<PathBuf>, String> {
     let text = skill_text(exe);
     let paths = skill_paths(home);
+    for path in &paths {
+        if std::fs::read(path)
+            .is_ok_and(|found| !String::from_utf8_lossy(&found).contains(SKILL_MARK))
+        {
+            return Err(format!(
+                "{} is a skill Grab-it did not write. Rename or move its folder, then install again.",
+                path.display()
+            ));
+        }
+    }
     for path in &paths {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
@@ -1012,18 +1121,94 @@ mod tests {
                 "-hide_banner",
                 "-loglevel",
                 "error",
-                "-ss",
-                "1.000",
                 "-i",
                 "/v/demo.mp4",
                 "-vf",
-                "fps=1000/2000,scale=480:-2:flags=lanczos,tile=3x2:nb_frames=6:padding=8:margin=8",
+                "tpad=stop=-1:stop_mode=clone,fps=1000/2000:start_time=1.000:round=up,scale=480:-2:flags=lanczos,tile=3x2:nb_frames=6:padding=8:margin=8",
                 "-frames:v",
                 "1",
                 "-y",
                 "/t/sheet.png",
             ]
         );
+    }
+
+    #[test]
+    fn contact_sheets_made_at_once_have_files_of_their_own() {
+        let made: std::collections::HashSet<_> = (0..200).map(|_| sheet_path()).collect();
+        assert_eq!(made.len(), 200);
+    }
+
+    fn gif(path: &Path, frames: &[([u8; 4], u32)]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = image::codecs::gif::GifEncoder::new(file);
+        for (colour, ms) in frames {
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    RgbaImage::from_pixel(64, 32, image::Rgba(*colour)),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(*ms, 1),
+                ))
+                .unwrap();
+        }
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    #[test]
+    fn a_gif_of_one_frame_is_a_still_one() {
+        let dir = TempDir::new().unwrap();
+        let (still, moving) = (dir.path().join("a.gif"), dir.path().join("b.gif"));
+        gif(&still, &[(RED, 0)]);
+        gif(&moving, &[(RED, 100), (BLUE, 100)]);
+        assert!(is_still_gif(&still));
+        assert!(!is_still_gif(&moving));
+        assert!(!is_still_gif(&dir.path().join("missing.gif")));
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_every_tile_of_a_gifs_contact_sheet_shows_its_frame() {
+        let ffmpeg = std::env::var_os(crate::ffmpeg::FFMPEG_ENV)
+            .map_or_else(|| "ffmpeg".into(), PathBuf::from);
+        let dir = TempDir::new().unwrap();
+        let video = dir.path().join("a.gif");
+        let sheet = dir.path().join("sheet.png");
+        let tiles = |frames: &[([u8; 4], u32)], duration_ms: u64| {
+            gif(&video, frames);
+            let args = frames_args(&video, duration_ms, 4, &sheet);
+            crate::ffmpeg::run(&ffmpeg, args, ENCODE_TIMEOUT).unwrap();
+            let image = image::open(&sheet).unwrap().to_rgba8();
+            let (width, height) = (image.width() / 2, image.height() / 2);
+            [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| {
+                let pixel = image.get_pixel(x * width + width / 2, y * height + height / 2);
+                match pixel.0 {
+                    [200..=255, 0..60, 0..60, _] => "red",
+                    [0..60, 0..60, 200..=255, _] => "blue",
+                    _ => "neither",
+                }
+            })
+        };
+        assert_eq!(
+            tiles(&[(RED, 9000), (BLUE, 3000)], 12_000),
+            ["red", "red", "red", "blue"]
+        );
+        assert_eq!(tiles(&[(RED, 0)], STILL_MS), ["red"; 4]);
+    }
+
+    #[test]
+    fn a_delay_ends_as_soon_as_access_goes_off() {
+        let asked = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let waited = wait_while_allowed(Duration::from_secs(30), || {
+            asked.set(asked.get() + 1);
+            asked.get() < 3
+        });
+        assert_eq!(waited, Err(control::ACCESS_OFF.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(wait_while_allowed(Duration::ZERO, || true), Ok(()));
     }
 
     #[test]
@@ -1075,6 +1260,16 @@ mod tests {
     }
 
     #[test]
+    fn a_gif_cannot_start_past_the_end_of_the_video() {
+        let err = starts_inside(Some(5000), Some(4200)).unwrap_err();
+        assert!(err.contains("runs 4.200 seconds"), "{err}");
+        assert!(starts_inside(Some(4200), Some(4200)).is_err());
+        assert!(starts_inside(Some(4100), Some(4200)).is_ok());
+        assert!(starts_inside(Some(5000), None).is_ok());
+        assert!(starts_inside(None, Some(4200)).is_ok());
+    }
+
+    #[test]
     fn the_skill_names_this_grab_it_and_its_commands() {
         let text = skill_text(Path::new("/opt/Grab-it/grab-it"));
         assert!(!text.contains("{{GRAB_IT}}"));
@@ -1088,6 +1283,28 @@ mod tests {
             );
         }
         assert!(text.starts_with("---\nname: grab-it\n"));
+    }
+
+    #[test]
+    fn a_skill_grab_it_did_not_write_is_left_alone() {
+        let home = TempDir::new().unwrap();
+        let exe = Path::new("/opt/grab-it");
+        let [agents, claude] = skill_paths(home.path()).try_into().unwrap();
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(&claude, "---\nname: grab-it\n---\nMy own notes").unwrap();
+        let err = install_skill(home.path(), exe).unwrap_err();
+        assert!(err.contains("did not write"), "{err}");
+        assert!(!agents.exists());
+        assert!(
+            std::fs::read_to_string(&claude)
+                .unwrap()
+                .ends_with("My own notes")
+        );
+
+        let older = skill_text(Path::new("/old/grab-it")).replace("screen recording ", "");
+        std::fs::write(&claude, older).unwrap();
+        install_skill(home.path(), exe).unwrap();
+        assert!(skill_status(home.path(), exe).current);
     }
 
     #[test]

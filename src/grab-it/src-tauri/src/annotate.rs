@@ -547,8 +547,7 @@ pub fn editor_annotate(
         return Ok(AnnotateOutcome::NeedsProvider);
     }
     let path = state.path_for(window.label())?;
-    let image =
-        image::open(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    let image = crate::editor::open_as_shown(&path)?;
     let library = app.try_state::<LibraryState>();
     let lines = capture_lines(library.as_deref(), &path, |image| {
         crate::ocr::read_now(&app, image).map_err(|err| err.to_string())
@@ -557,7 +556,9 @@ pub fn editor_annotate(
         eprintln!("Grab-it: Annotate with AI goes without text regions: {err}");
         Vec::new()
     });
-    let clients = Clients::new(ANNOTATE_TIMEOUT);
+    state.check_still_shown(window.label(), &path)?;
+    let mut clients = Clients::new(ANNOTATE_TIMEOUT);
+    clients.while_unchanged(&app, &ai);
     let (suggestions, skipped) =
         annotate(&clients, &ai, image, &lines, instruction).map_err(|err| err.to_string())?;
     Ok(AnnotateOutcome::Suggested {

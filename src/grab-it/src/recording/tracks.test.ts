@@ -34,6 +34,7 @@ import {
   unlinkClips,
   withTimeline,
   TRACKS_VERSION,
+  type PlacedClip,
   type Refusal,
   type Timeline,
   type Track,
@@ -198,11 +199,35 @@ describe("tracks", () => {
     expect(audio(linked)[0]).not.toHaveProperty("hiddenMs");
   });
 
+  it("keeps sound a trim hid at its own moment when the start of the sequence is cut", () => {
+    const hidden = { id: "h", source: "a.mp4", startMs: 0, endMs: 1500, atMs: -2000 };
+    const over = { id: "o", source: "a.mp4", startMs: 0, endMs: 4000, atMs: 1000 };
+    const lone = (clips: PlacedClip[]): Timeline => ({
+      main: [{ id: "a", source: "a.mp4", startMs: 2000, endMs: 12_000 }],
+      tracks: [{ id: MAIN_TRACK_ID, name: "Video 1", kind: "video", clips: [] }, { id: FIRST_AUDIO_ID, name: "Audio 1", kind: "audio", clips, hidden: [hidden] }],
+    });
+    const back = (timeline: Timeline) => audio(shiftUnlinked(timeline, -timeline.main[0].startMs)).find((clip) => clip.id === "h");
+    const cut = expectTimeline(cutSpan(lone([]), 0, 3000, makeId));
+    expect(back(cut)).toMatchObject({ startMs: 0, endMs: 1500, atMs: 0 });
+    const split = splitAt(lone([over]), 3000, "a", 500, makeId);
+    expect(back(expectTimeline(rippleDelete(split, "a", makeId)))).toMatchObject({ startMs: 0, endMs: 1500, atMs: 0 });
+    const middle = expectTimeline(cutSpan(lone([]), 4000, 6000, makeId));
+    expect(middle.tracks[1].hidden).toEqual([hidden]);
+    expect(back(expectTimeline(cutSpan(middle, 0, 4000, makeId)))).toMatchObject({ atMs: 0 });
+  });
+
   it("puts a joined recording's sound on a new track when Audio 1 is locked", () => {
     const timeline = lockTrack(defaultTimeline([a], sound), FIRST_AUDIO_ID, true);
     const joined = expectTimeline(reconcile(timeline, [...timeline.main, b], sound));
     expect(audio(joined)).toEqual(audio(timeline));
     expect(joined.tracks[2]).toMatchObject({ name: "Audio 2", kind: "audio", clips: [{ source: "b.mp4", atMs: 4000, link: joined.main[1].link }] });
+  });
+
+  it("gives a duplicate no sound when the clip's own was unlinked or deleted", () => {
+    const silent: Timeline = { main: [a, b], tracks: [{ id: MAIN_TRACK_ID, name: "Video 1", kind: "video", clips: [] }, { id: FIRST_AUDIO_ID, name: "Audio 1", kind: "audio", clips: [] }] };
+    const copied = expectTimeline(reconcile(silent, [a, { ...a, id: "copy" }, b], sound, makeId, undefined, "copy"));
+    expect(audio(copied)).toEqual([]);
+    expect(copied.main[1]).not.toHaveProperty("link");
   });
 
   it("splits every track at the playhead, or a clip and its links", () => {

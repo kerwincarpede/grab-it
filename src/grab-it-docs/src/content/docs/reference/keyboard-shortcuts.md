@@ -5,6 +5,8 @@ sidebar:
   order: 1
 ---
 
+On a keyboard without Latin letters, such as a Russian or Greek one, a shortcut inside a Grab-it window is the key in the same place as on a US keyboard.
+
 ## Hotkeys
 
 These work from any app, while Grab-it is running. It takes the pause and stop hotkeys only while you record, so other apps can use those keys the rest of the time.
@@ -26,11 +28,11 @@ These work from any app, while Grab-it is running. It takes the pause and stop h
 
 In the hub, use `Tab` or `Shift Tab` to focus an action and `Enter` or `Space` to choose it. This also works for **Repeat last region**, the delays under **Timed** and individual monitors under **Monitor**. In the Library, open **More captures** and use the arrow keys to move between options.
 
-The global chooser shortcut cancels an open chooser. Press it again to reopen. During recording, it stops the recording. On Wayland the desktop provides its own capture picker.
+The global chooser shortcut cancels an open chooser. Press it again to reopen. During recording, it stops the recording. On Wayland it captures a region, without the chooser.
 
 Don't like these? Change them in [Settings → Hotkeys](/grab-it/reference/settings/#hotkeys): click a field and press the keys you want. If another app already uses a hotkey, Settings tells you, and the tray menu always works. **Shortcuts and tips** in the Grab-it window's sidebar shows your current hotkeys at any time.
 
-On Linux with Wayland, your desktop binds the hotkeys and may ask you to confirm them the first time.
+On Linux with Wayland, your desktop keeps the hotkeys and may ask you to confirm them the first time. [Change them there](/grab-it/capture/wayland/#hotkeys).
 
 ## Capture overlay
 
@@ -41,10 +43,12 @@ While you're picking an area to capture or record:
 | `Esc` | Close the open menu or panel; otherwise cancel. In Capture & record…, the first `Esc` leaves the toolbar if you're in it |
 | Hold `Shift` while dragging | Make the selection a square |
 | Hold `Space` while dragging | Move the selection instead of resizing it |
+| Arrow keys with nothing selected | Place a selection in the middle of the display |
+| Arrow keys in **Window** | Pick the next or previous window that shows on the display |
 | Arrow keys | Move the adjusted selection 1 pixel; with `Shift`, 10 pixels |
 | `Alt` (`⌥`) + arrow keys | Resize the adjusted selection 1 pixel; with `Shift`, 10 pixels |
-| `Enter` | Capture (or record) the adjusted selection, in Capture & record… and Record |
-| `Enter` | In Capture & record…: capture the window under the pointer in **Window**, or copy the colour under it in **Colour** |
+| `Enter` | Capture (or record) the adjusted selection |
+| `Enter` | Capture the outlined window in **Window**, or, in Capture & record…, copy the colour under the pointer in **Colour** |
 | `Tab`, then `←` `→` | In Capture & record…: move into the toolbar, then between the buttons of a group |
 | `1` to `7` | In Capture & record…: Region, Window, Screen, Text, Colour, Record, Scroll |
 | `8` | In Capture & record…: step the timer through off, 3, 5 and 10 seconds, or Record's countdown |
@@ -114,6 +118,19 @@ Tap a tool key to switch to it. Hold it instead, and the old tool comes back whe
 | `⌘ V` | Paste an image from the clipboard (see [Add images](/grab-it/image-editor/add-images/)) |
 | `Esc` | Put the eyedropper away; otherwise deselect, and close any open panel |
 
+**Without a mouse**
+
+Press a tool's key, or `Tab` until a line shows around the canvas. These keys work there; a click with the mouse ends it.
+
+| Key | What it does |
+| --- | --- |
+| `Enter` with a drawing tool | Draw its shape in the middle of what you see, selected |
+| `Enter` with Text or Callout | Open the text box |
+| `Enter` with Crop | Start a crop |
+| `Enter` and `Shift Enter` with Select | Select the next shape, or the one before |
+| Arrow keys | Move the selected shape, or the crop with Crop picked, 1 pixel; with `Shift`, 10 pixels |
+| `⌥` (`Alt`) and arrow keys | Resize it, 1 pixel; with `Shift`, 10 pixels |
+
 **The whole capture**
 
 | Key | What it does |
@@ -151,12 +168,15 @@ See [Mark it up](/grab-it/image-editor/mark-it-up/) for what each tool does.
 | `Delete` or `Backspace` on a zoom | Remove it |
 | `⌥ ←` and `⌥ →` (`Alt` on Windows and Linux) on a clip | Move it earlier or later in the sequence |
 | `S` | Split every track at the playhead, or, with a clip selected, the clip under the playhead and its linked clips |
+| `Tab`, then `Enter` | Move to a clip, zoom or caption, then select it |
 | `Shift`-click a clip | Add it to the selection, to **Link** |
 | Press `Shift` after starting to drag a sound clip | Turn snapping off |
 | `⌘ D` on a clip | Duplicate it |
 | `Delete` or `Backspace` on a clip | Delete it and close the space, unless it's the last |
 | `⇧ Delete` on a clip | Delete it and leave a gap, unless it's the last |
 | `Delete` or `Backspace` on a gap | Close it |
+| `←` and `→` on a caption | Move it 0.1 seconds; with `Shift`, 1 second |
+| `Delete` or `Backspace` on a caption | Delete it |
 | `Enter`, or double-click, on a caption | Edit its text |
 | `Esc` | Close the panel beside the preview, or with none open deselect everything |
 | Arrow keys in the zoom area | Move the zoomed-in area; with `Shift`, ten times as far |
@@ -190,6 +210,7 @@ See [The Guide window](/grab-it/capture/step-capture/#the-guide-window).
 | `Enter` in search | Search now |
 | `Esc` | Clear the search, or close the details |
 | Arrow keys | Move between tiles |
+| `Tab` on a tile | Go through its buttons, then to the details. **More actions** there has everything from the right-click menu |
 | Arrow keys in the details | Show the previous capture (`←` `↑`) or the next one (`→` `↓`) |
 | `⌘ Enter` | Open the selected tile (macOS only: this one is not `Ctrl` on Windows and Linux, so double-click the tile there) |
 | `⌘ ,` | Open Settings |

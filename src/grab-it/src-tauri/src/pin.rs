@@ -215,7 +215,7 @@ pub(crate) fn register(
 pub fn open(app: &AppHandle, path: &Path, temporary: bool) -> Result<(), String> {
     static NEXT_PIN: AtomicU32 = AtomicU32::new(1);
 
-    let size = image::image_dimensions(path)
+    let size = crate::picture::dimensions(path)
         .map_err(|err| format!("could not open {}: {err}", path.display()))?;
     let monitor = app.primary_monitor().ok().flatten();
     let (monitor_size, scale) = match &monitor {
@@ -306,6 +306,7 @@ pub struct PinInfo {
     pub height: u32,
     pub editable: bool,
     pub warn_covered: bool,
+    pub can_fade: bool,
     pub shown: PinSize,
 }
 
@@ -355,11 +356,13 @@ pub fn pin_info(window: WebviewWindow, state: State<'_, PinState>) -> Result<Pin
     static WARNED: AtomicBool = AtomicBool::new(false);
 
     let warn_covered = windows::desktop_places_windows() && !WARNED.swap(true, Ordering::Relaxed);
+    let can_fade = crate::compositor::is_running();
     with_pin(&window, &state, |pin| PinInfo {
         width: pin.size.0,
         height: pin.size.1,
         editable: !pin.temporary,
         warn_covered,
+        can_fade,
         shown: PinSize::of(pin.shown),
     })
 }
@@ -369,8 +372,10 @@ fn pinned_png(window: &WebviewWindow, state: &PinState) -> Result<Arc<[u8]>, Str
     if let Some(png) = kept {
         return Ok(png);
     }
-    let png: Arc<[u8]> = fs::read(&path)
-        .map_err(|err| format!("could not open {}: {err}", path.display()))?
+    let fail = |err: &dyn std::fmt::Display| format!("could not open {}: {err}", path.display());
+    let bytes = fs::read(&path).map_err(|err| fail(&err))?;
+    let png: Arc<[u8]> = crate::picture::for_the_page(bytes)
+        .map_err(|err| fail(&err))?
         .into();
     if let Some(pin) = state.lock().get_mut(window.label()) {
         pin.png = Some(png.clone());
@@ -493,7 +498,7 @@ pub fn pin_copy(
     app: AppHandle,
     state: State<'_, PinState>,
 ) -> Result<(), String> {
-    let image = image::load_from_memory(&pinned_png(&window, &state)?)
+    let image = crate::picture::from_bytes(&pinned_png(&window, &state)?)
         .map_err(|err| format!("could not copy the pin: {err}"))?
         .into_rgba8();
     file_clipboard::copy_image(&app, &image)

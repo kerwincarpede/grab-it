@@ -87,6 +87,12 @@ export function overlayHeldElsewhere(): Promise<boolean> {
   return commands.overlayHeldElsewhere();
 }
 
+export const KEPT_EVENT = "capture-kept";
+
+export function onCaptureKept(handler: (copied: boolean) => void): Promise<() => void> {
+  return listen<boolean>(KEPT_EVENT, (event) => handler(event.payload));
+}
+
 export const CONFIRM_EVENT = "overlay-confirm";
 
 export async function confirmElsewhere(): Promise<void> {

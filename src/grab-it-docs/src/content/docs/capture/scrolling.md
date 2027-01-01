@@ -15,7 +15,7 @@ Scrolling capture saves a page, document or list that is longer than the screen 
 | The hub | Choose **Scrolling capture** |
 | The Library | Open the menu beside **New capture** and choose **Scrolling capture** |
 | Capture & record… | Choose **Scroll**, or press `7` |
-| A hotkey | Set one under **Settings → Capture hotkeys → Scrolling capture**. It has none by default. |
+| A hotkey | Set one under **Settings → Hotkeys → Scrolling capture**. It has none by default. |
 
 Each one opens Capture & record… with **Scroll** already picked.
 
@@ -51,6 +51,8 @@ If Grab-it can no longer read the screen, for example because the display was di
 ## Finish
 
 While it runs, a capture bar at the top of the screen shows a pulsing blue dot, **Scrolling**, the stitched length so far along the scroll direction (like **4,800 px**), who is scrolling (**Grab-it is scrolling** or **You're scrolling**), a stripe for how far the image is toward its 30,000 px limit, a live preview of the newest part and what to do next. The bar stays out of the image. **Finish** or `Enter` saves one stitched image and shows **Saving…** until it is saved; **✕** (Cancel) or `Esc` throws it away. Both keys work wherever the focus is, so neither reaches the page. At 30,000 px along the scroll direction the image stops growing and the bar says **Reached the 30,000 px limit. Choose Finish to save it.**
+
+You can't start another capture, a recording or a step capture until this one is done: it would cover the page being read. If you try, the bar asks you to finish or cancel first, and a timed capture whose time is up is skipped.
 
 On Linux (X11) the bar moves outside the area you chose. When the area leaves it no room, it hides briefly for each view Grab-it reads.
 

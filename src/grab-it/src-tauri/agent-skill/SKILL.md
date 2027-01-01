@@ -19,8 +19,8 @@ In PowerShell on Windows, put `&` in front and `| Out-Host` after it. Without a
 pipe, PowerShell doesn't wait for the command or set `$LASTEXITCODE`.
 
 Grab-it starts in the tray by itself when it is not running. The user must
-have turned on **Settings › AI agents › Let AI agents use Grab-it**; until
-then every command fails with a message saying so. Ask the user to turn it on
+have turned on **Settings › AI integration › Let AI agents use Grab-it**;
+until then every command fails with a message saying so. Ask the user to turn it on
 rather than looking for another way to capture.
 
 ## List what can be captured
@@ -85,6 +85,9 @@ Recordings have no sound, webcam or countdown. Only one recording runs at a
 time; the user can stop it from Grab-it's recording toolbar too, and `record
 --for` then prints what was saved early. Recordings go in the Library tagged
 `agent`, with a short "Recorded by an agent" notice.
+
+`stop` ends only a recording that `record` started. When the user is
+recording, `record` and `stop` fail and say so: wait until they have finished.
 
 ## Make a GIF or a contact sheet of a video
 

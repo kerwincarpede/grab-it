@@ -9,7 +9,7 @@ AI agents such as [Claude Code](https://claude.com/claude-code) and [Codex](http
 
 ## Set it up
 
-1. Open **Settings → AI integration**. The agent settings are under **AI agents**, and work whether or not you use an AI provider.
+1. Open **Settings → AI integration**. The agent settings are under **Command line**, and work whether or not you use an AI provider.
 2. Turn on **Let AI agents use Grab-it**. It's off until you turn it on.
 3. Click **Install skill**. Grab-it writes its skill to `~/.agents/skills/grab-it` and `~/.claude/skills/grab-it`, where Codex, Claude Code and other agents look for skills. The skill has the full path to Grab-it in it, so agents find it even when it isn't on your `PATH`.
 
@@ -21,7 +21,7 @@ If the skill changes in an update, or you move Grab-it somewhere else, Settings 
 
 - **List your displays and windows**, with their names and where they are on screen.
 - **Take a screenshot** of every display, one display, one window (by id, or by its app's name or title) or a region, after a delay if it wants, scaled down to a width it picks.
-- **Record** one display, one window or a region as an MP4 or a GIF, for a set time or until it stops the recording. Its recordings are silent, with no webcam or countdown, whatever your recording options say. You can stop one yourself from the recording toolbar.
+- **Record** one display, one window or a region as an MP4 or a GIF, for a set time or until it stops the recording. Its recordings are silent, with no webcam or countdown, whatever your recording options say. You can stop one yourself from the recording toolbar. It can't stop a recording you started.
 - **Make an animated GIF** of a video, trimmed to the part it wants, at the frame rate and width it picks.
 - **Make a contact sheet** of a video: one image of evenly spaced frames, so it can see what a recording shows.
 
@@ -41,7 +41,7 @@ Grab-it can't tell one agent from another, or an agent from a script: anything t
 
 ## Turning it off
 
-Turn **Let AI agents use Grab-it** off and every command fails at once, with a message telling the agent where to turn it back on. The skill can stay installed.
+Turn **Let AI agents use Grab-it** off and every command fails at once, with a message telling the agent where to turn it back on. A screenshot that is waiting out its delay isn't taken, and a recording an agent is making stops there; what it recorded so far is in your Library. The skill can stay installed.
 
 ## Privacy
 

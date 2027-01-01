@@ -2,6 +2,7 @@ use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webvie
 
 use crate::record_bar::{self, Display};
 use crate::rt::AppHandle;
+use crate::steps::StepsTally;
 use crate::windows::E2eBrowserArgs;
 
 pub const LABEL: &str = "steps-bar";
@@ -119,8 +120,8 @@ pub(crate) fn open_pill(
     crate::windows::show_without_focus(&window)
 }
 
-pub fn taken(app: &AppHandle, steps: u32) {
-    let _ = app.emit_to(LABEL, TAKEN_EVENT, steps);
+pub fn taken(app: &AppHandle, tally: StepsTally) {
+    let _ = app.emit_to(LABEL, TAKEN_EVENT, tally);
 }
 
 pub fn close(app: &AppHandle) {
@@ -141,8 +142,8 @@ pub fn steps_bar_stop(app: AppHandle) {
 
 #[tauri::command]
 #[specta::specta]
-pub fn steps_bar_taken() -> u32 {
-    crate::steps::taken()
+pub fn steps_bar_taken() -> StepsTally {
+    crate::steps::tally()
 }
 
 #[cfg(test)]

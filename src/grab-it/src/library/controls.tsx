@@ -74,12 +74,6 @@ export function ChipSelect({ label, icon, allLabel, value, options, format = asI
         event.preventDefault();
         if (shown[active] !== undefined) choose(shown[active]);
         break;
-      case "Escape":
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        button.current?.focus();
-        break;
       case "Tab":
         setOpen(false);
         break;
@@ -186,13 +180,6 @@ export function DateChip({ fromDate, toDate, idleLabel = "Any time", quickPreset
     <div
       className="chip-menu"
       ref={root}
-      onKeyDown={(event) => {
-        if (open && event.key === "Escape") {
-          event.stopPropagation();
-          setOpen(false);
-          button.current?.focus();
-        }
-      }}
     >
       <button
         ref={button}
@@ -362,13 +349,6 @@ export function FilterMenu({ count, children }: FilterMenuProps) {
     <div
       className="filter-menu"
       ref={root}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && open && !event.defaultPrevented) {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-        }
-      }}
     >
       <button
         type="button"

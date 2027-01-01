@@ -226,6 +226,9 @@ const TIMED_WHILE_OPEN: &str =
     "The timed capture was skipped, because another capture was open when its time was up.";
 
 pub fn timed_capture_blocked(app: &AppHandle) -> bool {
+    if crate::scroll::holds_back_another(app) {
+        return true;
+    }
     if is_open(app) {
         clear_stale(app);
     }
@@ -331,6 +334,14 @@ fn prewarm(app: &AppHandle) {
 pub fn is_open(app: &AppHandle) -> bool {
     app.try_state::<OverlayState>()
         .is_some_and(|state| !matches!(*state.lock(), Phase::Idle))
+}
+
+pub fn lists_windows() -> bool {
+    #[cfg(target_os = "linux")]
+    let hidden = crate::portal::is_wayland();
+    #[cfg(not(target_os = "linux"))]
+    let hidden = false;
+    !hidden
 }
 
 pub fn begin(app: &AppHandle, chooser: bool) -> Option<u64> {
@@ -477,7 +488,11 @@ pub fn open(
     }
     let started = Instant::now();
     let listing = std::thread::spawn(move || {
-        let listed = screen::desktop();
+        let listed = if lists_windows() {
+            screen::desktop()
+        } else {
+            screen::Desktop::default()
+        };
         trace(format_args!("windows listed in {:?}", started.elapsed()));
         listed
     });
@@ -485,8 +500,14 @@ pub fn open(
     let pointer = crate::pointer::snapshot().map(Box::new);
     #[cfg(target_os = "windows")]
     let (captured, freeze) = freeze_monitors(app);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     let captured = screen::capture_monitors();
+    #[cfg(target_os = "linux")]
+    let captured = if crate::portal::is_wayland() {
+        crate::portal::capture_monitors(app)
+    } else {
+        screen::capture_monitors()
+    };
     let frames = match captured {
         Ok(frames) => frames,
         Err(err) => {
@@ -860,10 +881,12 @@ fn physical_frame(monitor: &MonitorInfo) -> (PhysicalPosition<i32>, PhysicalSize
 }
 
 fn placement_scale(monitor: &MonitorInfo, placements: &[tauri::Monitor]) -> f64 {
-    placement_monitor(monitor, placements).map_or(1.0, tauri::Monitor::scale_factor)
+    placement_monitor(monitor, placements)
+        .or_else(|| placements.first().filter(|_| cfg!(target_os = "linux")))
+        .map_or(1.0, tauri::Monitor::scale_factor)
 }
 
-fn placement_monitor<'a>(
+pub(crate) fn placement_monitor<'a>(
     monitor: &MonitorInfo,
     placements: &'a [tauri::Monitor],
 ) -> Option<&'a tauri::Monitor> {
@@ -871,15 +894,33 @@ fn placement_monitor<'a>(
         .iter()
         .find(|m| m.name().is_some_and(|name| *name == monitor.name));
     let by_position = || {
-        placements.iter().find(|m| {
-            let pos = m.position();
-            let scale = m.scale_factor();
-            (pos.x == monitor.x && pos.y == monitor.y)
-                || ((f64::from(pos.x) / scale).round() as i32 == monitor.x
-                    && (f64::from(pos.y) / scale).round() as i32 == monitor.y)
-        })
+        let spots: Vec<_> = placements
+            .iter()
+            .map(|m| (*m.position(), m.scale_factor()))
+            .collect();
+        spot_at((monitor.x, monitor.y), &spots, cfg!(target_os = "macos"))
+            .map(|found| &placements[found])
     };
     by_name.or_else(by_position)
+}
+
+fn spot_at(
+    (x, y): (i32, i32),
+    spots: &[(PhysicalPosition<i32>, f64)],
+    in_points: bool,
+) -> Option<usize> {
+    let pixels = || spots.iter().position(|(at, _)| (at.x, at.y) == (x, y));
+    let points = || {
+        spots.iter().position(|(at, scale)| {
+            let point = |pixel: i32| (f64::from(pixel) / scale).round() as i32;
+            (point(at.x), point(at.y)) == (x, y)
+        })
+    };
+    if in_points {
+        points().or_else(pixels)
+    } else {
+        pixels().or_else(points)
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -959,6 +1000,8 @@ fn create_window(
     place_window(&window, position, size, scale)?;
     #[cfg(target_os = "linux")]
     cover_monitor(&window, size, scale)?;
+    #[cfg(target_os = "linux")]
+    crate::portal::cover_monitor_at(&window, position.to_logical(scale))?;
 
     let app = app.clone();
     let label = label.to_owned();
@@ -983,6 +1026,21 @@ fn cover_monitor(window: &WebviewWindow, size: PhysicalSize<u32>, scale: f64) ->
             window.fullscreen();
         }
     })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_overlay(label: &str) -> bool {
+    label.starts_with(LABEL_PREFIX)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn page_ended(app: &AppHandle, label: &str) {
+    if take_session(app, |s| s.frames.contains_key(label), |_| true).is_some() {
+        actions::report_failure(app, "The capture overlay stopped working. Try again.");
+    }
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.destroy();
+    }
 }
 
 fn forget(app: &AppHandle, label: &str) {
@@ -1240,6 +1298,7 @@ pub struct OverlayInfo {
     pub monitor_height: u32,
     pub image_width: u32,
     pub windows: Vec<OverlayWindow>,
+    pub lists_windows: bool,
     pub top_inset: f64,
     pub last_region: Option<Rect>,
     pub pointer_here: bool,
@@ -1499,6 +1558,7 @@ pub fn overlay_info(
         monitor_height: monitor.height,
         image_width,
         windows,
+        lists_windows: lists_windows(),
         top_inset: top_inset(&window),
         pointer_here,
         bar_centre,
@@ -2482,6 +2542,20 @@ mod tests {
     }
 
     #[test]
+    fn each_of_three_displays_in_a_row_gets_its_own_overlay() {
+        let spot = |x, scale| (PhysicalPosition::new(x, 0), scale);
+        let on_a_mac = [spot(0, 1.0), spot(3840, 2.0), spot(3840, 1.0)];
+        for (display, x) in [0, 1920, 3840].into_iter().enumerate() {
+            assert_eq!(spot_at((x, 0), &on_a_mac, true), Some(display));
+        }
+        let on_windows = [spot(0, 1.0), spot(3840, 2.0), spot(1920, 1.0)];
+        for (display, x) in [0, 3840, 1920].into_iter().enumerate() {
+            assert_eq!(spot_at((x, 0), &on_windows, false), Some(display));
+        }
+        assert_eq!(spot_at((500, 0), &on_a_mac, true), None);
+    }
+
+    #[test]
     fn a_cancelled_opening_cannot_replace_the_reopened_chooser() {
         let mut phase = Phase::Idle;
         assert!(phase.take_chooser().is_none());
@@ -2966,6 +3040,7 @@ mod tests {
             monitor_height: 100,
             image_width: 100,
             windows: Vec::new(),
+            lists_windows: true,
             top_inset: 0.0,
             last_region: None,
             pointer_here: true,
@@ -3154,6 +3229,7 @@ mod tests {
             monitor_height: 1080,
             image_width: 1920,
             windows: vec![],
+            lists_windows: true,
             top_inset: 0.0,
             last_region: Some(Rect {
                 x: 1,

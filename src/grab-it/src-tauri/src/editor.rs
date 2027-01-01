@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -10,7 +12,7 @@ use serde_json::Value;
 use tauri::{Emitter, Manager, State, ipc::InvokeBody};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
-use image::RgbaImage;
+use image::{DynamicImage, ImageDecoder, RgbaImage, metadata::Orientation};
 
 use crate::rt::{AppHandle, WebviewWindow};
 use crate::{
@@ -22,18 +24,77 @@ use crate::{
 pub const ANNOTATIONS_VERSION: u64 = 1;
 pub const EXPORT_PATH_HEADER: &str = "x-export-path";
 
+struct OpenCapture {
+    path: PathBuf,
+    shown: Option<u64>,
+    has_window: bool,
+}
+
 #[derive(Default)]
-pub struct EditorState(Mutex<HashMap<String, PathBuf>>);
+pub struct EditorState(Mutex<HashMap<String, OpenCapture>>);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claim {
+    Taken,
+    Opening,
+    OpenIn(String),
+}
+
+fn digest(picture: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    picture.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn label_of(open: &HashMap<String, OpenCapture>, path: &Path) -> Option<String> {
+    let wanted = fs::canonicalize(path).ok();
+    open.iter()
+        .find(|(_, open)| {
+            open.path == path
+                || wanted.as_ref().is_some_and(|wanted| {
+                    fs::canonicalize(&open.path).ok().as_ref() == Some(wanted)
+                })
+        })
+        .map(|(label, _)| label.clone())
+}
 
 impl EditorState {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, PathBuf>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, OpenCapture>> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn insert(&self, label: &str, path: PathBuf) {
-        self.lock().insert(label.to_owned(), path);
+        let open = OpenCapture {
+            path,
+            shown: None,
+            has_window: true,
+        };
+        self.lock().insert(label.to_owned(), open);
+    }
+
+    pub fn claim(&self, label: &str, path: &Path) -> Claim {
+        let mut open = self.lock();
+        if let Some(other) = label_of(&open, path) {
+            return match open[&other].has_window {
+                true => Claim::OpenIn(other),
+                false => Claim::Opening,
+            };
+        }
+        let claimed = OpenCapture {
+            path: path.to_path_buf(),
+            shown: None,
+            has_window: false,
+        };
+        open.insert(label.to_owned(), claimed);
+        Claim::Taken
+    }
+
+    pub fn opened(&self, label: &str) {
+        if let Some(open) = self.lock().get_mut(label) {
+            open.has_window = true;
+        }
     }
 
     pub fn remove(&self, label: &str) {
@@ -41,22 +102,37 @@ impl EditorState {
     }
 
     pub fn label_for(&self, path: &Path) -> Option<String> {
-        let wanted = fs::canonicalize(path).ok();
-        self.lock()
-            .iter()
-            .find(|(_, open)| {
-                open.as_path() == path
-                    || wanted
-                        .as_ref()
-                        .is_some_and(|wanted| fs::canonicalize(open).ok().as_ref() == Some(wanted))
-            })
-            .map(|(label, _)| label.clone())
+        label_of(&self.lock(), path)
+    }
+
+    fn show(&self, label: &str, path: &Path, picture: &[u8]) {
+        if let Some(open) = self.lock().get_mut(label).filter(|open| open.path == path) {
+            open.shown = Some(digest(picture));
+        }
+    }
+
+    pub(crate) fn check_still_shown(&self, label: &str, path: &Path) -> Result<(), String> {
+        let shown = self
+            .lock()
+            .get(label)
+            .filter(|open| open.path == path)
+            .and_then(|open| open.shown);
+        let Some(shown) = shown else {
+            return Ok(());
+        };
+        match fs::read(path).is_ok_and(|picture| digest(&picture) == shown) {
+            true => Ok(()),
+            false => Err(
+                "Another app has changed this picture. Close the editor and open it again."
+                    .to_owned(),
+            ),
+        }
     }
 
     pub(crate) fn path_for(&self, label: &str) -> Result<PathBuf, String> {
         self.lock()
             .get(label)
-            .cloned()
+            .map(|open| open.path.clone())
             .ok_or_else(|| "this window is not an editor".to_owned())
     }
 }
@@ -145,6 +221,8 @@ fn file_stem_or(path: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+const STAMP_DIGITS: usize = 13;
+
 fn save_fresh(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|err| format!("could not create {}: {err}", dir.display()))?;
     let stamp = std::time::SystemTime::now()
@@ -174,6 +252,23 @@ fn save_fresh(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<P
         }
     }
     Err("no free file name".to_owned())
+}
+
+pub(crate) fn is_asset_name(name: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_stamp = |text: &str| text.len() == STAMP_DIGITS && digits(text);
+    let Some((stem, _)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let Some((rest, last)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    is_stamp(last)
+        || (last.len() <= 3
+            && digits(last)
+            && rest
+                .rsplit_once('-')
+                .is_some_and(|(_, stamp)| is_stamp(stamp)))
 }
 
 pub fn add_image_file(capture: &Path, source: &Path) -> Result<String, String> {
@@ -229,24 +324,113 @@ pub fn read_asset(capture: &Path, name: &str) -> Result<Vec<u8>, String> {
     read_checked_image(&path, "image")
 }
 
-pub fn read_annotations(png: &Path) -> Result<Option<Value>, String> {
-    let path = annotations_path(png);
-    let text = match fs::read_to_string(&path) {
+const PICTURE_FORMAT: &str = "format";
+
+fn is_png(picture: &Path) -> bool {
+    image_extension(picture) == "png"
+}
+
+fn own_annotations_path(picture: &Path) -> PathBuf {
+    if is_png(picture) {
+        return annotations_path(picture);
+    }
+    let name = picture.file_name().unwrap_or_default().to_string_lossy();
+    picture.with_file_name(format!("{name}{}", crate::capture::ANNOTATIONS_SUFFIX))
+}
+
+fn namesakes(picture: &Path) -> Vec<PathBuf> {
+    let folder = picture.parent().unwrap_or_else(|| Path::new(""));
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| picture.with_file_name(entry.file_name()))
+        .filter(|other| other.file_name() != picture.file_name())
+        .filter(|other| other.file_stem() == picture.file_stem())
+        .filter(|other| image::ImageFormat::from_path(other).is_ok())
+        .collect()
+}
+
+pub(crate) fn annotation_files(picture: &Path) -> Vec<PathBuf> {
+    let own = own_annotations_path(picture);
+    let shared = annotations_path(picture);
+    if namesakes(picture).is_empty() {
+        let mut files = vec![shared.clone()];
+        files.extend((own != shared).then_some(own));
+        files
+    } else if own == shared && is_for_any_format(&shared) {
+        Vec::new()
+    } else {
+        vec![own]
+    }
+}
+
+pub(crate) fn shares_its_name(picture: &Path) -> bool {
+    !namesakes(picture).is_empty()
+}
+
+fn read_json(path: &Path) -> Result<Option<Value>, String> {
+    let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("could not read {}: {err}", path.display())),
     };
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|err| format!("could not parse {}: {err}", path.display()))?;
-    validate_annotations(&value)?;
-    Ok(Some(value))
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|err| format!("could not parse {}: {err}", path.display()))
 }
 
-pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> {
+fn is_for_any_format(shared: &Path) -> bool {
+    matches!(read_json(shared), Ok(Some(saved)) if saved.get(PICTURE_FORMAT).is_none())
+}
+
+pub fn read_annotations(picture: &Path) -> Result<Option<Value>, String> {
+    let saved = match read_json(&own_annotations_path(picture))? {
+        None if !is_png(picture) => read_json(&annotations_path(picture))?
+            .filter(|shared| shared.get(PICTURE_FORMAT).is_none()),
+        saved => saved,
+    };
+    let Some(mut saved) = saved else {
+        return Ok(None);
+    };
+    validate_annotations(&saved)?;
+    if let Some(saved) = saved.as_object_mut() {
+        saved.remove(PICTURE_FORMAT);
+    }
+    Ok(Some(saved))
+}
+
+fn keep_for_namesakes(png: &Path) -> Result<(), String> {
+    let shared = annotations_path(png);
+    if !is_for_any_format(&shared) {
+        return Ok(());
+    }
+    for other in namesakes(png) {
+        let own = own_annotations_path(&other);
+        if own != shared && !own.exists() {
+            let saved = fs::read(&shared).map_err(|err| err.to_string())?;
+            crate::whole_file::replace(&own, &saved)
+                .map_err(|err| format!("could not save annotations: {err}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn write_annotations(picture: &Path, annotations: &Value) -> Result<(), String> {
     validate_annotations(annotations)?;
-    let path = annotations_path(png);
-    let tmp = path.with_extension("json.tmp");
-    let mut json = serde_json::to_string_pretty(annotations).map_err(|err| err.to_string())?;
+    let mut annotations = annotations.clone();
+    if is_png(picture) {
+        keep_for_namesakes(picture)?;
+        annotations[PICTURE_FORMAT] = "png".into();
+    }
+    let path = own_annotations_path(picture);
+    let tmp = path.with_extension("tmp");
+    let mut json = serde_json::to_string_pretty(&annotations).map_err(|err| err.to_string())?;
     json.push('\n');
     fs::write(&tmp, json)
         .and_then(|()| fs::rename(&tmp, &path))
@@ -254,7 +438,19 @@ pub fn write_annotations(png: &Path, annotations: &Value) -> Result<(), String> 
 }
 
 pub fn clear_annotations(png: &Path) -> Result<(), String> {
-    match fs::remove_file(annotations_path(png)) {
+    let shared = annotations_path(png);
+    if is_png(png) {
+        keep_for_namesakes(png)?;
+    } else if is_for_any_format(&shared) {
+        if shares_its_name(png) {
+            return write_annotations(
+                png,
+                &serde_json::json!({ "version": ANNOTATIONS_VERSION, "shapes": [] }),
+            );
+        }
+        fs::remove_file(&shared).map_err(|err| format!("could not clear annotations: {err}"))?;
+    }
+    match fs::remove_file(own_annotations_path(png)) {
         Ok(()) => {
             let _ = fs::remove_file(crate::library::thumb_path(png));
             Ok(())
@@ -307,6 +503,7 @@ pub fn check_export_target(capture: &Path, target: &Path) -> Result<(), String> 
     let protected = [
         capture.to_path_buf(),
         annotations_path(capture),
+        own_annotations_path(capture),
         crate::capture::meta_path(capture),
     ];
     if protected.iter().any(|path| same(path, target)) {
@@ -465,6 +662,7 @@ pub fn editor_image(
     let path = state.path_for(window.label())?;
     let bytes =
         fs::read(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    state.show(window.label(), &path, &bytes);
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -489,7 +687,7 @@ pub fn editor_save_annotations(
 #[tauri::command(async)]
 pub fn editor_copy(request: tauri::ipc::Request<'_>, app: AppHandle) -> Result<(), String> {
     let png = raw_body(&request)?;
-    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+    let image = crate::picture::from_png(&png)
         .map_err(|err| format!("could not decode the image: {err}"))?
         .into_rgba8();
     crate::file_clipboard::copy_image(&app, &image)
@@ -511,7 +709,7 @@ pub fn editor_export(
     let target = PathBuf::from(target);
     check_export_target(&capture, &target)?;
     let bytes = encode_export(raw_body(&request)?, &target)?;
-    fs::write(&target, bytes).map_err(|err| format!("could not export: {err}"))
+    crate::whole_file::replace(&target, &bytes).map_err(|err| format!("could not export: {err}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -558,7 +756,7 @@ pub fn encode_export(bytes: Vec<u8>, target: &Path) -> Result<Vec<u8>, String> {
     if encoding == ExportEncoding::AsSent {
         return Ok(bytes);
     }
-    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+    let image = crate::picture::from_png(&bytes)
         .map_err(|err| format!("could not decode the image: {err}"))?;
     match encoding {
         ExportEncoding::AsSent => Ok(bytes),
@@ -676,6 +874,9 @@ fn pdf_with_image(image: &image::RgbImage) -> Result<Vec<u8>, String> {
 pub fn stored_lines(library: &LibraryState, png: &Path) -> Option<Vec<OcrLine>> {
     let library = library.lock();
     let id = library.id_for_path(png).ok().flatten()?;
+    if library.has_old_contents(id) {
+        return None;
+    }
     library.lines(id).ok().flatten()
 }
 
@@ -684,16 +885,41 @@ pub fn capture_lines(
     png: &Path,
     read: impl FnOnce(&RgbaImage) -> Result<Vec<OcrLine>, String>,
 ) -> Result<Vec<OcrLine>, String> {
-    if let Some(lines) = library.and_then(|library| stored_lines(library, png)) {
+    if let Some(lines) = library.and_then(|library| stored_lines(library, png))
+        && !picture_decoder(png).is_ok_and(|(_, turn)| turn != Orientation::NoTransforms)
+    {
         return Ok(lines);
     }
-    read(&open_capture(png)?)
+    read(&open_as_shown(png)?.into_rgba8())
 }
 
-fn open_capture(png: &Path) -> Result<RgbaImage, String> {
-    Ok(image::open(png)
-        .map_err(|err| format!("could not open {}: {err}", png.display()))?
-        .into_rgba8())
+fn page_turns(format: image::ImageFormat) -> bool {
+    format == image::ImageFormat::Jpeg
+        || (format == image::ImageFormat::Png && cfg!(not(target_os = "linux")))
+        || cfg!(target_os = "macos")
+}
+
+fn picture_decoder(path: &Path) -> Result<(impl ImageDecoder, Orientation), String> {
+    let fail = |err: &dyn std::fmt::Display| format!("could not open {}: {err}", path.display());
+    let mut reader = image::ImageReader::open(path)
+        .and_then(|reader| reader.with_guessed_format())
+        .map_err(|err| fail(&err))?;
+    reader.limits(crate::picture::limits());
+    let turns = reader.format().is_some_and(page_turns);
+    let mut decoder = reader.into_decoder().map_err(|err| fail(&err))?;
+    let turn = (!turns)
+        .then_some(Orientation::NoTransforms)
+        .or_else(|| decoder.orientation().ok())
+        .unwrap_or(Orientation::NoTransforms);
+    Ok((decoder, turn))
+}
+
+pub(crate) fn open_as_shown(path: &Path) -> Result<DynamicImage, String> {
+    let (decoder, turn) = picture_decoder(path)?;
+    let mut image = crate::picture::from_decoder(decoder, crate::picture::gamma(path))
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    image.apply_orientation(turn);
+    Ok(image)
 }
 
 #[tauri::command(async)]
@@ -704,10 +930,13 @@ pub fn editor_words(
     state: State<'_, EditorState>,
 ) -> Result<Vec<OcrLine>, String> {
     let path = state.path_for(window.label())?;
+    state.check_still_shown(window.label(), &path)?;
     let library = app.try_state::<LibraryState>();
-    capture_lines(library.as_deref(), &path, |image| {
+    let lines = capture_lines(library.as_deref(), &path, |image| {
         crate::ocr::read_now(&app, image).map_err(|err| err.to_string())
-    })
+    })?;
+    state.check_still_shown(window.label(), &path)?;
+    Ok(lines)
 }
 
 #[tauri::command(async)]
@@ -718,7 +947,8 @@ pub fn editor_faces(
     state: State<'_, EditorState>,
 ) -> Result<Vec<Rect>, String> {
     let path = state.path_for(window.label())?;
-    let image = open_capture(&path)?;
+    let image = open_as_shown(&path)?.into_rgba8();
+    state.check_still_shown(window.label(), &path)?;
     crate::faces::detect_now(&app, &image).map_err(|err| err.to_string())
 }
 
@@ -769,6 +999,20 @@ mod tests {
     }
 
     #[test]
+    fn stored_boxes_of_a_picture_changed_since_are_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, png, id) = library_with_capture(dir.path());
+        library
+            .lock()
+            .set_ocr_lines(id, &[word_line("stored", 4)])
+            .unwrap();
+        RgbaImage::new(90, 70).save(&png).unwrap();
+        let fresh = vec![word_line("fresh", 9)];
+        let read = capture_lines(Some(&library), &png, |_| Ok(fresh.clone()));
+        assert_eq!(read, Ok(fresh));
+    }
+
+    #[test]
     fn a_capture_without_stored_boxes_is_read_now() {
         let dir = tempfile::tempdir().unwrap();
         let (library, png, _) = library_with_capture(dir.path());
@@ -779,6 +1023,78 @@ mod tests {
         });
         assert_eq!(read, Ok(vec![word_line("fresh", 8)]));
         assert_eq!(seen, Some((64, 32)));
+    }
+
+    #[test]
+    fn a_picture_opened_as_shown_has_the_shared_memory_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.png");
+        for (width, height, refused) in [(5120, 30_000, false), (60_000, 60_000, true)] {
+            std::fs::write(&path, crate::picture::tests::png_claiming(width, height)).unwrap();
+            let err = open_as_shown(&path).expect_err("the file holds four pixels");
+            assert_eq!(err.contains("Memory limit exceeded"), refused, "{err}");
+        }
+    }
+
+    fn turned_photo(path: &Path) {
+        use image::ImageEncoder;
+        let mut photo = image::RgbImage::from_pixel(64, 32, image::Rgb([255, 255, 255]));
+        for (x, y) in (0..16).flat_map(|x| (0..16).map(move |y| (x, y))) {
+            photo.put_pixel(x, y, image::Rgb([0, 0, 0]));
+        }
+        let turned_right = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let file = fs::File::create(path).unwrap();
+        if path.extension().unwrap() == "png" {
+            let mut encoder = image::codecs::png::PngEncoder::new(file);
+            encoder.set_exif_metadata(turned_right.to_vec()).unwrap();
+            encoder
+                .write_image(&photo, 64, 32, image::ExtendedColorType::Rgb8)
+                .unwrap();
+        } else {
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new(file);
+            encoder.set_exif_metadata(turned_right.to_vec()).unwrap();
+            encoder
+                .write_image(&photo, 64, 32, image::ExtendedColorType::Rgb8)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_photo_is_read_the_way_up_that_the_page_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.jpg");
+        turned_photo(&photo);
+        capture_lines(None, &photo, |image| {
+            assert_eq!(image.dimensions(), (32, 64));
+            assert!(image.get_pixel(28, 4).0[0] < 60);
+            assert!(image.get_pixel(4, 4).0[0] > 200);
+            Ok(vec![])
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stored_boxes_of_a_picture_the_page_turns_are_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, png, _) = library_with_capture(dir.path());
+        turned_photo(&png);
+        let mut library = crate::library::Library::open_in_memory().unwrap();
+        let id = library.add_capture(&png).unwrap().id;
+        let library = LibraryState::new(library);
+        library
+            .lock()
+            .set_ocr_lines(id, &[word_line("stored", 4)])
+            .unwrap();
+        let read = capture_lines(Some(&library), &png, |image| {
+            assert_eq!(image.dimensions(), (32, 64));
+            Ok(vec![word_line("fresh", 8)])
+        });
+        let expected = if cfg!(target_os = "linux") {
+            "stored"
+        } else {
+            "fresh"
+        };
+        assert_eq!(read.unwrap()[0].text, expected);
     }
 
     #[test]
@@ -829,6 +1145,34 @@ mod tests {
         state.insert("editor-3", canonical);
         assert_eq!(state.label_for(&spelled).as_deref(), Some("editor-3"));
         assert_eq!(state.label_for(&dir.path().join("missing.png")), None);
+    }
+
+    #[test]
+    fn one_of_several_editors_opened_at_once_gets_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        fs::write(&png, b"png").unwrap();
+        let spelled = dir.path().join(".").join("shot.png");
+        let state = EditorState::default();
+        let claims: Vec<Claim> = std::thread::scope(|scope| {
+            let opening: Vec<_> = (0..8)
+                .map(|n| {
+                    let (state, path) = (&state, if n % 2 == 0 { &png } else { &spelled });
+                    scope.spawn(move || state.claim(&format!("editor-{n}"), path))
+                })
+                .collect();
+            opening.into_iter().map(|it| it.join().unwrap()).collect()
+        });
+        let taken = claims.iter().position(|claim| *claim == Claim::Taken);
+        let label = format!("editor-{}", taken.expect("one editor opens"));
+        assert_eq!(
+            claims.iter().filter(|it| **it == Claim::Opening).count(),
+            claims.len() - 1
+        );
+        state.opened(&label);
+        assert_eq!(state.claim("editor-9", &png), Claim::OpenIn(label.clone()));
+        state.remove(&label);
+        assert_eq!(state.claim("editor-9", &png), Claim::Taken);
     }
 
     #[cfg(unix)]
@@ -1018,9 +1362,78 @@ mod tests {
         });
         write_annotations(&png, &doc).unwrap();
         assert!(dir.path().join("shot.annotations.json").is_file());
-        assert!(!dir.path().join("shot.annotations.json.tmp").exists());
+        assert!(!dir.path().join("shot.annotations.tmp").exists());
         assert_eq!(read_annotations(&png), Ok(Some(doc)));
         assert_eq!(fs::read(&png).unwrap(), b"png");
+    }
+
+    #[test]
+    fn pictures_that_differ_only_in_their_ending_have_edits_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let [png, jpg] = ["IMG_1.png", "IMG_1.jpg"].map(|name| dir.path().join(name));
+        let blur = |x: i32| json!({"version": 1, "shapes": [{"id": "a", "type": "blur", "x": x}]});
+        fs::write(&png, b"png").unwrap();
+        write_annotations(&png, &blur(1)).unwrap();
+        fs::write(&jpg, b"jpg").unwrap();
+        assert_eq!(read_annotations(&jpg), Ok(None));
+        write_annotations(&jpg, &blur(2)).unwrap();
+        assert_eq!(read_annotations(&png), Ok(Some(blur(1))));
+        assert_eq!(read_annotations(&jpg), Ok(Some(blur(2))));
+        assert_eq!(annotation_files(&png), [annotations_path(&png)]);
+        assert_eq!(
+            annotation_files(&jpg),
+            [dir.path().join("IMG_1.jpg.annotations.json")]
+        );
+        clear_annotations(&jpg).unwrap();
+        assert_eq!(read_annotations(&jpg), Ok(None));
+        assert_eq!(read_annotations(&png), Ok(Some(blur(1))));
+    }
+
+    #[test]
+    fn edits_an_older_version_saved_are_found_from_either_picture_and_then_part() {
+        let blur = |x: i32| json!({"version": 1, "shapes": [{"id": "a", "type": "blur", "x": x}]});
+        for first in ["png", "jpg"] {
+            let dir = tempfile::tempdir().unwrap();
+            let [png, jpg] = ["IMG_1.png", "IMG_1.jpg"].map(|name| dir.path().join(name));
+            let (edited, other) = match first {
+                "png" => (&png, &jpg),
+                _ => (&jpg, &png),
+            };
+            fs::write(&png, b"png").unwrap();
+            fs::write(&jpg, b"jpg").unwrap();
+            fs::write(annotations_path(&png), blur(1).to_string()).unwrap();
+            assert_eq!(annotation_files(&png), Vec::<PathBuf>::new());
+            assert_eq!(read_annotations(&png), Ok(Some(blur(1))));
+            assert_eq!(read_annotations(&jpg), Ok(Some(blur(1))));
+            write_annotations(edited, &blur(2)).unwrap();
+            assert_eq!(read_annotations(edited), Ok(Some(blur(2))));
+            assert_eq!(read_annotations(other), Ok(Some(blur(1))), "{first}");
+        }
+    }
+
+    #[test]
+    fn edits_an_older_version_saved_stay_away_once_cleared() {
+        let blur = json!({"version": 1, "shapes": [{"id": "a", "type": "blur", "x": 1}]});
+        for with_png in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let [png, jpg] = ["IMG_1.png", "IMG_1.jpg"].map(|name| dir.path().join(name));
+            fs::write(&jpg, b"jpg").unwrap();
+            if with_png {
+                fs::write(&png, b"png").unwrap();
+            }
+            fs::write(annotations_path(&jpg), blur.to_string()).unwrap();
+            clear_annotations(&jpg).unwrap();
+            let left = read_annotations(&jpg).unwrap();
+            assert!(
+                left.is_none_or(|left| left["shapes"] == json!([])),
+                "{with_png}"
+            );
+            if with_png {
+                assert_eq!(read_annotations(&png), Ok(Some(blur.clone())));
+            } else {
+                assert!(!annotations_path(&jpg).exists());
+            }
+        }
     }
 
     #[test]

@@ -99,6 +99,21 @@ describe("renderCapture", () => {
     expect(names(result)).toEqual(["capture"]);
   });
 
+  it("gives no picture without an edit that may hide something, when asked for the whole", async () => {
+    const asset = () => Promise.reject(new Error("gone"));
+    await expect(render(withLogo, { asset, whole: true })).rejects.toThrow(/added to it is missing/);
+    const newer = { ...emptyAnnotations(), shapes: [{ id: "x", type: "shroud", x: 0, y: 0, width: 9, height: 9 }] };
+    await expect(render(newer, { whole: true })).rejects.toThrow(/not ones this version/);
+    await expect(render({ ...emptyAnnotations(), crop: { x: "left" } }, { whole: true })).rejects.toThrow(/not ones this version/);
+    await expect(render({ ...withLogo, crop: { x: 0, y: 0, width: 50, height: 50 } }, { asset: async () => new ArrayBuffer(4), whole: true })).resolves.toBeTruthy();
+    expect(names(await render(newer))).toEqual(["capture"]);
+  });
+
+  it("draws in a hidden window, where no frame ever comes", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    expect(names(await render(emptyAnnotations()))).toEqual(["capture"]);
+  });
+
   it("holds a crop to the canvas, and drops one left over nothing", async () => {
     const crop = async (crop: Annotations["crop"]) => {
       await render({ ...emptyAnnotations(), crop });

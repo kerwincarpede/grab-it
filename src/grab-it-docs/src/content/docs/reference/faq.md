@@ -11,7 +11,7 @@ Yes. Grab-it is free and open source, with no account and no subscription.
 
 ## Does Grab-it need the internet?
 
-No. Capturing, editing, recording, reading text in images and searching all work offline. Grab-it goes online only to check for updates, to download ffmpeg the first time it needs it, and to describe captures if you use a cloud AI. See [Privacy](/grab-it/reference/privacy/).
+No. Capturing, editing, recording, reading text in images and searching all work offline. Grab-it goes online only to check for updates and download them, to download ffmpeg the first time it starts, to download the [speech model](/grab-it/video-editor/captions/#the-speech-model) the first time you transcribe a recording, and to use a cloud AI if you choose one. See [Privacy](/grab-it/reference/privacy/).
 
 ## Where are my captures?
 
@@ -35,7 +35,7 @@ Pick **Record** from the tray menu or Capture & record…. See [Record your scre
 
 ## Can I script Grab-it?
 
-Yes, with `--open`. See [Command line](/grab-it/reference/command-line/).
+Yes. `--open` opens a window or starts a capture, and commands such as `grab-it shot` and `grab-it record` take screenshots and recordings once you turn on **Let AI agents use Grab-it**. See [Command line](/grab-it/reference/command-line/).
 
 ## How do I update?
 

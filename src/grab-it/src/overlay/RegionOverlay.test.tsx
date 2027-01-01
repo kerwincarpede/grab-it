@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RegionOverlay, { HINT_FADE_MS, HINT_NEAR } from "./RegionOverlay";
 import { FOLD_MS } from "./ChooserToolbar";
-import { CHOICE_EVENT, CONFIRM_EVENT, HOLD_EVENT, START_EVENT, type OverlayInfo } from "./api";
+import { CHOICE_EVENT, CONFIRM_EVENT, HOLD_EVENT, KEPT_EVENT, START_EVENT, type OverlayInfo } from "./api";
 import type { Box } from "./geometry";
 import {
   DEFAULT_AI_PREFERENCES,
@@ -41,6 +41,7 @@ function overlayInfo(info: Partial<OverlayInfo> = {}): OverlayInfo {
     monitorHeight: 800,
     imageWidth: 0,
     windows: [],
+    listsWindows: true,
     topInset: null,
     lastRegion: null,
     pointerHere: true,
@@ -358,6 +359,11 @@ describe("RegionOverlay", () => {
 
     const hintPill = () => screen.getByRole("status").closest(".overlay-hint") as HTMLElement;
 
+    it("promises no windows to click where they cannot be listed", async () => {
+      await openOverlay({ listsWindows: false });
+      expect(screen.getByRole("status")).toHaveTextContent("Drag a region, or click for the whole display. Esc cancels.");
+    });
+
     it("says what a drag and each click do, then fades for good after 2 s", async () => {
       const { overlay } = await openOverlay();
       expect(overlay).toHaveAttribute("data-shown", "true");
@@ -407,6 +413,18 @@ describe("RegionOverlay", () => {
 
       click(overlay, [900, 700]);
       expect(finishes(calls)).toHaveLength(2);
+    });
+
+    it("says how to adjust an area placed with the keyboard, and how big it is", async () => {
+      await openOverlay();
+      await pass(HINT_FADE_MS);
+      expect(hintPill()).toHaveAttribute("data-hidden", "true");
+      press("ArrowDown");
+      expect(hintPill()).toHaveAttribute("data-hidden", "false");
+      expect(hintPill()).toHaveTextContent("Arrow keys move the area, and with Alt they resize it.");
+      expect(screen.getByTestId("overlay-size")).toHaveTextContent(
+        `${window.innerWidth / 2} × ${window.innerHeight / 2}`,
+      );
     });
 
     it("stays in the Window capture's hint", async () => {
@@ -484,6 +502,17 @@ describe("RegionOverlay", () => {
     expect(shown()).toEqual([true, false]);
   });
 
+  it("follows a drag past the edge, where WebKitGTK sends the moves and the release to the page", async () => {
+    const { calls, overlay } = await openOverlay();
+    const page = document.documentElement;
+    fireEvent.mouseDown(overlay, { button: 0, clientX: 600, clientY: 200 });
+    point(overlay, [700, 300]);
+    point(page, [window.innerWidth + 400, 400]);
+    expect(screen.getByTestId("overlay-size")).toHaveTextContent(`${window.innerWidth - 600} × 200`);
+    release(page, [window.innerWidth + 400, 400]);
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+  });
+
   it("moves a held area with the arrow keys, and resizes it with Alt", async () => {
     const { calls, overlay } = await openOverlay({ allInOne: true });
     drag(overlay, [200, 200], [500, 400]);
@@ -500,9 +529,76 @@ describe("RegionOverlay", () => {
     expect([Math.round(rect.x), Math.round(rect.y)]).toEqual([201, 220]);
   });
 
-  it("leaves the arrow keys alone without a held area", async () => {
-    const { overlay } = await openOverlay({ allInOne: true });
-    fireEvent.keyDown(window, { key: "ArrowRight" });
+  it.each([
+    ["a region capture", {}],
+    ["Capture text", { intent: "text" as const }],
+    ["the toolbar", { allInOne: true }],
+    ["the toolbar's Record", IN_RECORD],
+    ["the toolbar's Scroll", IN_SCROLL],
+  ])("places a first area with the arrow keys in %s", async (_, info) => {
+    const { calls, overlay } = await openOverlay(info);
+    press("Enter");
+    expect(finishes(calls)).toHaveLength(0);
+    press("ArrowRight");
+    expect(overlay).toHaveAttribute("data-selected", "true");
+    press("ArrowRight");
+    fireEvent.keyDown(window, { key: "ArrowDown", altKey: true, shiftKey: true });
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    const { kind, rect } = (finishes(calls)[0].payload as { selection: { kind: string; rect: Box } }).selection;
+    expect(kind).toBe("region");
+    expect([rect.x, rect.y, rect.width, rect.height].map(Math.round)).toEqual([
+      window.innerWidth / 4 + 1,
+      window.innerHeight / 4,
+      window.innerWidth / 2,
+      window.innerHeight / 2 + 10,
+    ]);
+  });
+
+  const STACKED = [
+    { id: 1, title: "Front", appName: "a", x: 0, y: 0, width: 800, height: 800 },
+    { id: 2, title: "Hidden", appName: "b", x: 100, y: 100, width: 200, height: 200 },
+    { id: 3, title: "Peeking", appName: "c", x: 400, y: 400, width: 600, height: 600 },
+  ];
+
+  it("picks any window that shows with the arrow keys in a window capture", async () => {
+    const { calls } = await openOverlay({ mode: "window", windows: STACKED });
+    const picked = () => screen.getByTestId("overlay-selection").textContent;
+    press("Enter");
+    expect(finishes(calls)).toHaveLength(0);
+    press("ArrowRight");
+    expect(picked()).toBe("Front");
+    press("ArrowDown");
+    expect(picked()).toBe("Peeking");
+    press("ArrowRight");
+    expect(picked()).toBe("Front");
+    press("ArrowLeft");
+    expect(picked()).toBe("Peeking");
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    expect(finishes(calls)[0].payload).toMatchObject({ selection: { kind: "window", id: 3 } });
+  });
+
+  it("picks a window with the arrow keys in the toolbar, for a capture and a recording", async () => {
+    const { calls } = await openOverlay({ allInOne: true, windows: STACKED });
+    press("2");
+    press("ArrowLeft");
+    expect(screen.getByTestId("overlay-selection")).toHaveTextContent("Peeking");
+    press("6");
+    await waitFor(() => expect(screen.getByTestId("overlay")).toHaveAttribute("data-intent", "record"));
+    press("2");
+    await waitFor(() => expect(screen.getByTestId("overlay")).toHaveAttribute("data-source", "window"));
+    press("ArrowRight");
+    expect(screen.getByTestId("overlay-name-tag")).toHaveTextContent("Front");
+    press("ArrowRight");
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    expect(finishes(calls)[0].payload).toMatchObject({ selection: { kind: "region", windowId: 3 } });
+  });
+
+  it("leaves the arrow keys alone while a colour is picked", async () => {
+    const { overlay } = await openOverlay({ intent: "color" });
+    press("ArrowRight");
     expect(overlay).toHaveAttribute("data-selected", "false");
   });
 
@@ -2832,6 +2928,12 @@ describe("scrolling capture", () => {
         );
       });
 
+      it("stays without the toolbar where windows cannot be listed", async () => {
+        await openOverlay({ listsWindows: false });
+        press("Tab");
+        expect(screen.queryByRole("toolbar", { name: "Capture & record" })).not.toBeInTheDocument();
+      });
+
       it("leaves a Window capture as it is", async () => {
         await openOverlay({ mode: "window" });
         press("Tab");
@@ -2846,19 +2948,32 @@ describe("scrolling capture", () => {
       };
       const tick = () => screen.queryByTestId("overlay-toolbar-done")?.textContent ?? null;
 
-      it.each<[string, Partial<OverlayInfo>, (overlay: HTMLElement) => void, string | null]>([
-        ["a region", {}, holdAndConfirm, "Copied · Saved to Library"],
-        ["a region with Copy to clipboard off", { copyToClipboard: false }, holdAndConfirm, "Saved to Library"],
+      it.each<[string, (overlay: HTMLElement) => void, boolean, string]>([
+        ["a region", holdAndConfirm, true, "Copied · Saved to Library"],
+        ["a region that was not copied", holdAndConfirm, false, "Saved to Library"],
         [
           "a window",
-          {},
           (overlay) => {
             press("2");
             click(overlay, [150, 150]);
           },
+          true,
           "Copied the window · Saved",
         ],
-        ["every screen", {}, () => press("3"), "Copied every screen · Saved"],
+        ["every screen", () => press("3"), true, "Copied every screen · Saved"],
+      ])("waits until %s has been saved", async (_name, capture, copied, said) => {
+        const { calls, overlay } = await openOverlay({ allInOne: true, toolbarTick: true });
+        await act(() => emit(KEPT_EVENT, true));
+        expect(tick()).toBeNull();
+        capture(overlay);
+        expect(finishes(calls)).toHaveLength(1);
+        await act(async () => {});
+        expect(tick()).toBeNull();
+        await act(() => emit(KEPT_EVENT, copied));
+        expect(tick()).toBe(said);
+      });
+
+      it.each<[string, Partial<OverlayInfo>, (overlay: HTMLElement) => void, string | null]>([
         [
           "text",
           {},
@@ -2893,6 +3008,7 @@ describe("scrolling capture", () => {
             throw new Error("The disk is full");
           },
         });
+        press("4");
         holdAndConfirm(overlay);
         expect(tick()).not.toBeNull();
         await waitFor(() => expect(tick()).toBeNull());

@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -23,6 +23,7 @@ use crate::rt::AppHandle;
 use crate::{
     actions, ai,
     capture::{self, CaptureMode, Foreground, Rect},
+    closing,
     commands::{SettingsState, lock as lock_settings},
     editor, guide_export,
     input::{self, InputKind},
@@ -56,6 +57,8 @@ const HELD_STEPS: usize = 2;
 const HELD_STEPS: usize = STOP_CLICKS_OUTSIDE;
 const STOP_GESTURE: Duration = Duration::from_secs(15);
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
+const FINISH_LIMIT: Duration = Duration::from_secs(10);
+const OPEN_GUIDE_NOT_SAVED: &str = "The open guide could not be saved, so the other one was not opened. It is in the guides folder of your save folder.";
 const MAX_DESCRIPTION_CHARS: usize = 200;
 
 const STEP_SYSTEM_PROMPT: &str = "You write short, clear how-to guides from screenshots.";
@@ -122,13 +125,23 @@ pub fn read_guide(path: &Path) -> Result<Guide, String> {
     Ok(guide)
 }
 
-pub fn write_guide(path: &Path, guide: &Guide) -> Result<(), String> {
+fn create_guide(path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|err| format!("could not save the guide: {err}"))?;
     }
+    write_guide(path, &Guide::default())
+}
+
+pub fn write_guide(path: &Path, guide: &Guide) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.is_dir()) {
+        return Err(format!(
+            "could not save the guide: the folder {} is not there",
+            dir.display()
+        ));
+    }
     let mut json = serde_json::to_string_pretty(guide).map_err(|err| err.to_string())?;
     json.push('\n');
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension("tmp");
     fs::write(&tmp, json)
         .and_then(|()| fs::rename(&tmp, path))
         .map_err(|err| format!("could not save the guide: {err}"))
@@ -170,6 +183,8 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 fn step_file(guide: &Path, save_folder: &Path, capture: &str) -> Result<PathBuf, String> {
+    let listed = name_in_guide(guide, save_folder, capture);
+    let capture = listed.as_deref().unwrap_or(capture);
     let beside = current_path(resolve_capture(&guide_folder(guide, save_folder), capture)?);
     if beside.is_file() {
         return Ok(beside);
@@ -206,6 +221,28 @@ fn current_path(mut path: PathBuf) -> PathBuf {
     path
 }
 
+fn name_in_guide(guide: &Path, save_folder: &Path, capture: &str) -> Option<String> {
+    let steps = read_guide(guide).ok()?.steps;
+    let listed = |name: &str| steps.iter().any(|step| step.capture == name);
+    if listed(capture) {
+        return None;
+    }
+    let renamed = lock(&RENAMED);
+    [&guide_folder(guide, save_folder), save_folder]
+        .into_iter()
+        .find_map(|folder| {
+            let mut path = resolve_capture(folder, capture).ok()?;
+            for _ in 0..renamed.len() {
+                path.set_file_name(renamed.get(&in_real_folder(&path)?)?);
+                let name = relative_capture(folder, &path);
+                if listed(&name) {
+                    return Some(name);
+                }
+            }
+            None
+        })
+}
+
 pub fn follow_rename(from: &Path, to: &Path) {
     if from == to {
         return;
@@ -230,6 +267,9 @@ pub fn follow_rename(from: &Path, to: &Path) {
 }
 
 fn current_capture(guide: &Path, save_folder: &Path, capture: String) -> String {
+    if let Some(listed) = name_in_guide(guide, save_folder, &capture) {
+        return listed;
+    }
     for folder in [&guide_folder(guide, save_folder), save_folder] {
         let Ok(named) = resolve_capture(folder, &capture) else {
             break;
@@ -445,7 +485,47 @@ fn with_marker(image: &RgbaImage, marker: (f64, f64), radius: f64) -> RgbaImage 
     marked
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+pub struct StepsTally {
+    pub taken: u32,
+    pub failed: u32,
+}
+
+#[derive(Default)]
+struct Tally(Mutex<(StepsTally, Option<String>)>);
+
+impl Tally {
+    fn counts(&self) -> StepsTally {
+        lock(&self.0).0
+    }
+
+    fn took(&self) -> StepsTally {
+        let mut tally = lock(&self.0);
+        tally.0.taken += 1;
+        tally.0
+    }
+
+    fn lost(&self, err: &str) -> StepsTally {
+        let mut tally = lock(&self.0);
+        tally.0.failed += 1;
+        tally.1.get_or_insert_with(|| err.to_owned());
+        tally.0
+    }
+
+    fn missing(&self) -> Option<String> {
+        let tally = lock(&self.0);
+        let err = tally.1.as_ref()?;
+        Some(match tally.0.failed {
+            1 => format!("1 step could not be saved, so the guide lacks it. ({err})"),
+            failed => {
+                format!("{failed} steps could not be saved, so the guide lacks them. ({err})")
+            }
+        })
+    }
+}
+
 struct Session {
+    tally: Arc<Tally>,
     stop: Arc<AtomicBool>,
     stopped_by_click: Arc<AtomicBool>,
     guide: PathBuf,
@@ -453,16 +533,19 @@ struct Session {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
-static TAKEN: AtomicU32 = AtomicU32::new(0);
+static STARTING: AtomicBool = AtomicBool::new(false);
 static GUIDE_WRITE: Mutex<()> = Mutex::new(());
 static OPEN_GUIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn is_running() -> bool {
-    lock(&SESSION).is_some()
+    STARTING.load(Ordering::SeqCst) || lock(&SESSION).is_some()
 }
 
-pub fn taken() -> u32 {
-    TAKEN.load(Ordering::SeqCst)
+pub fn tally() -> StepsTally {
+    lock(&SESSION)
+        .as_ref()
+        .map(|session| session.tally.counts())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,6 +562,9 @@ pub fn toggle(app: &AppHandle, trigger: Trigger) {
 }
 
 fn start(app: &AppHandle) {
+    if crate::scroll::holds_back_another(app) {
+        return;
+    }
     #[cfg(target_os = "linux")]
     if crate::portal::is_wayland() {
         actions::report_failure(
@@ -498,23 +584,54 @@ fn start(app: &AppHandle) {
     std::thread::spawn(move || begin(&app));
 }
 
-fn begin(app: &AppHandle) {
-    let mut session = lock(&SESSION);
-    if session.is_some() {
-        return;
+struct Starting;
+
+impl Starting {
+    fn claim() -> Option<Self> {
+        (!STARTING.swap(true, Ordering::SeqCst)).then_some(Self)
     }
-    let capture = match input::Capture::start(true, false) {
-        Ok(capture) => capture,
-        Err(err) => return actions::report_failure(app, &err),
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn open_session(open: impl FnOnce() -> Result<Session, String>) -> Result<bool, String> {
+    let Some(_starting) = Starting::claim() else {
+        return Ok(false);
     };
+    if lock(&SESSION).is_some() {
+        return Ok(false);
+    }
+    let session = open()?;
+    *lock(&SESSION) = Some(session);
+    Ok(true)
+}
+
+fn begin(app: &AppHandle) {
+    match open_session(|| prepare(app)) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => return actions::report_failure(app, &err),
+    }
+    tray::set_steps(app, true);
+    crate::steps_bar::show(app);
+    if !is_running() {
+        tray::set_steps(app, false);
+        crate::steps_bar::close(app);
+    }
+}
+
+fn prepare(app: &AppHandle) -> Result<Session, String> {
+    let capture = input::Capture::start(true, false)?;
     crate::quick::hide_for_capture(app);
     let folder = save_folder(app);
     let guide = guide_path(&folder, &Local::now());
-    if let Err(err) = write_guide(&guide, &Guide::default()) {
-        return actions::report_failure(app, &err);
-    }
+    create_guide(&guide)?;
     tray::reset_hover();
-    TAKEN.store(0, Ordering::SeqCst);
+    let tally = Arc::new(Tally::default());
     let stop = Arc::new(AtomicBool::new(false));
     let stopped_by_click = Arc::new(AtomicBool::new(false));
     let thread = {
@@ -522,40 +639,74 @@ fn begin(app: &AppHandle) {
         let stop = stop.clone();
         let stopped_by_click = stopped_by_click.clone();
         let guide = guide.clone();
+        let tally = tally.clone();
         std::thread::Builder::new()
             .name("grab-it-steps".into())
-            .spawn(move || run(&app, &capture, &stop, &stopped_by_click, &folder, &guide))
+            .spawn(move || {
+                run(
+                    &app,
+                    &capture,
+                    &stop,
+                    &stopped_by_click,
+                    &folder,
+                    &guide,
+                    &tally,
+                );
+            })
     };
-    let thread = match thread {
-        Ok(thread) => thread,
-        Err(err) => {
-            let _ = fs::remove_file(&guide);
-            return actions::report_failure(app, &format!("could not start step capture: {err}"));
-        }
-    };
-    *session = Some(Session {
+    let thread = thread.map_err(|err| {
+        let _ = fs::remove_file(&guide);
+        format!("could not start step capture: {err}")
+    })?;
+    Ok(Session {
+        tally,
         stop,
         stopped_by_click,
         guide,
         thread: Some(thread),
-    });
-    drop(session);
-    tray::set_steps(app, true);
-    crate::steps_bar::show(app);
-    if !is_running() {
-        crate::steps_bar::close(app);
-    }
+    })
 }
 
-fn stop(app: &AppHandle, trigger: Trigger) -> bool {
-    let Some(mut session) = lock(&SESSION).take() else {
-        return false;
-    };
+fn end(app: &AppHandle, trigger: Trigger) -> Option<Session> {
+    let session = lock(&SESSION).take()?;
     session
         .stopped_by_click
         .store(trigger == Trigger::Click, Ordering::SeqCst);
     session.stop.store(true, Ordering::SeqCst);
     tray::set_steps(app, false);
+    Some(session)
+}
+
+pub(crate) fn finish(app: &AppHandle, trigger: Trigger) -> Option<PathBuf> {
+    let session = end(app, trigger)?;
+    crate::steps_bar::close(app);
+    finished_guide(&session, FINISH_LIMIT)
+}
+
+fn finished_guide(session: &Session, limit: Duration) -> Option<PathBuf> {
+    let deadline = Instant::now() + limit;
+    while session
+        .thread
+        .as_ref()
+        .is_some_and(|run| !run.is_finished())
+    {
+        if Instant::now() >= deadline {
+            eprintln!("Grab-it: gave up waiting for the last steps");
+            return Some(session.guide.clone());
+        }
+        std::thread::sleep(POLL);
+    }
+    if read_guide(&session.guide).is_ok_and(|guide| guide.steps.is_empty()) {
+        let _ = fs::remove_file(&session.guide);
+        return None;
+    }
+    Some(session.guide.clone())
+}
+
+pub(crate) fn stop(app: &AppHandle, trigger: Trigger) -> bool {
+    let Some(mut session) = end(app, trigger) else {
+        return false;
+    };
     let app = app.clone();
     std::thread::spawn(move || {
         crate::steps_bar::close(&app);
@@ -563,23 +714,47 @@ fn stop(app: &AppHandle, trigger: Trigger) -> bool {
             let _ = thread.join();
         }
         let guide = session.guide;
-        let steps = read_guide(&guide)
-            .map(|guide| guide.steps.len())
-            .unwrap_or(0);
-        if steps == 0 {
+        let end = ending(&read_guide(&guide), &session.tally);
+        if end.discards {
             let _ = fs::remove_file(&guide);
-            quick::show(
-                &app,
-                QuickItem::Notice {
-                    title: "No steps captured".into(),
-                    message: "Click through the task while step capture runs.".into(),
-                },
-            );
-        } else if let Err(err) = show_guide(&app, &guide) {
+        }
+        if end.opens
+            && let Err(err) = show_guide(&app, &guide)
+        {
             eprintln!("Grab-it: could not open the guide: {err}");
+        }
+        if let Some(item) = end.says {
+            quick::show(&app, item);
         }
     });
     true
+}
+
+struct Ending {
+    opens: bool,
+    discards: bool,
+    says: Option<QuickItem>,
+}
+
+fn ending(guide: &Result<Guide, String>, tally: &Tally) -> Ending {
+    let steps = guide.as_ref().map_or(0, |guide| guide.steps.len());
+    let missing = match guide {
+        Err(err) if tally.counts().taken > 0 => Some(format!("The steps were not kept: {err}")),
+        _ => tally.missing(),
+    };
+    let says = match missing {
+        Some(message) => Some(QuickItem::Error { message }),
+        None if steps == 0 => Some(QuickItem::Notice {
+            title: "No steps captured".into(),
+            message: "Click through the task while step capture runs.".into(),
+        }),
+        None => None,
+    };
+    Ending {
+        opens: steps > 0,
+        discards: guide.is_ok() && steps == 0,
+        says,
+    }
 }
 
 fn save_folder(app: &AppHandle) -> PathBuf {
@@ -698,34 +873,22 @@ fn run(
     stopped_by_click: &AtomicBool,
     folder: &Path,
     guide: &Path,
+    tally: &Arc<Tally>,
 ) {
-    let ai = ai::current_settings(app);
     let (jobs, queue) = mpsc::channel::<DescribeJob>();
-    let describes = ai.describes();
-    if describes {
+    {
         let app = app.clone();
         let guide = guide.to_path_buf();
-        std::thread::spawn(move || describe_steps(&app, &ai, &guide, &queue));
+        std::thread::spawn(move || describe_steps(&app, &guide, &queue));
     }
     let (frames, received) = mpsc::channel::<Grabbed>();
     let saver = {
         let app = app.clone();
         let folder = folder.to_path_buf();
         let guide = guide.to_path_buf();
+        let tally = tally.clone();
         std::thread::spawn(move || {
-            for (index, grabbed) in received.into_iter().enumerate() {
-                match save_step(&app, &folder, &guide, &grabbed, index + 1) {
-                    Ok(job) if describes => {
-                        let _ = jobs.send(job);
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        eprintln!("Grab-it: could not save a step: {err}");
-                        let steps = TAKEN.fetch_sub(1, Ordering::SeqCst) - 1;
-                        crate::steps_bar::taken(&app, steps);
-                    }
-                }
-            }
+            save_steps(&app, &folder, &guide, received, Some(&jobs), &tally);
         })
     };
     let mut last: Option<LastStep> = None;
@@ -754,8 +917,7 @@ fn run(
             match grab(position, event.at, last.as_ref()) {
                 Ok(Some((step, grabbed))) => {
                     last = Some(step);
-                    let steps = TAKEN.fetch_add(1, Ordering::SeqCst) + 1;
-                    crate::steps_bar::taken(app, steps);
+                    crate::steps_bar::taken(app, tally.took());
                     held.push_back(Held {
                         at: event.at,
                         shell: grabbed.shell,
@@ -768,7 +930,11 @@ fn run(
                     }
                 }
                 Ok(None) => {}
-                Err(err) => eprintln!("Grab-it: could not take a step: {err}"),
+                Err(err) => {
+                    eprintln!("Grab-it: could not take a step: {err}");
+                    tally.took();
+                    crate::steps_bar::taken(app, tally.lost(&err));
+                }
             }
         }
     };
@@ -893,13 +1059,41 @@ fn grab(
     )))
 }
 
+fn save_steps(
+    app: &AppHandle,
+    folder: &Path,
+    guide: &Path,
+    grabs: impl IntoIterator<Item = Grabbed>,
+    jobs: Option<&mpsc::Sender<DescribeJob>>,
+    tally: &Tally,
+) {
+    for grabbed in grabs {
+        match save_step(app, folder, guide, &grabbed) {
+            Ok(job) => {
+                if let Some(jobs) = jobs
+                    && ai::current_settings(app).describes()
+                {
+                    let _ = jobs.send(job);
+                }
+            }
+            Err(err) => {
+                eprintln!("Grab-it: could not save a step: {err}");
+                crate::steps_bar::taken(app, tally.lost(&err));
+            }
+        }
+    }
+}
+
 fn save_step(
     app: &AppHandle,
     folder: &Path,
     guide: &Path,
     grabbed: &Grabbed,
-    number: usize,
 ) -> Result<DescribeJob, String> {
+    let number = {
+        let _writing = lock(&GUIDE_WRITE);
+        read_guide(guide)?.steps.len() + 1
+    };
     let destination = SaveDestination {
         folder: folder.to_owned(),
         layout: lock_settings(&app.state::<SettingsState>())
@@ -926,7 +1120,7 @@ fn save_step(
     let capture = relative_capture(folder, &saved.path);
     {
         let _writing = lock(&GUIDE_WRITE);
-        let mut current = read_guide(guide).unwrap_or_default();
+        let mut current = read_guide(guide)?;
         current.steps.push(GuideStep {
             capture: capture.clone(),
             description: fallback.clone(),
@@ -974,13 +1168,8 @@ pub fn apply_description(
     }
 }
 
-fn describe_steps(
-    app: &AppHandle,
-    ai: &crate::settings::AiSettings,
-    guide: &Path,
-    queue: &mpsc::Receiver<DescribeJob>,
-) {
-    let clients = ai::Clients::new(DESCRIBE_TIMEOUT);
+fn describe_steps(app: &AppHandle, guide: &Path, queue: &mpsc::Receiver<DescribeJob>) {
+    let mut clients = None;
     let schema = json!({
         "type": "object",
         "properties": { "description": { "type": "string" } },
@@ -991,9 +1180,15 @@ fn describe_steps(
         if job.png.is_empty() {
             continue;
         }
+        let ai = ai::current_settings(app);
+        if !ai.describes() {
+            continue;
+        }
+        let clients = clients.get_or_insert_with(|| ai::Clients::new(DESCRIBE_TIMEOUT));
+        clients.while_unchanged(app, &ai);
         let reply = ai::ask(
-            &clients,
-            ai,
+            clients,
+            &ai,
             &ai::Ask {
                 system: STEP_SYSTEM_PROMPT,
                 prompt: STEP_PROMPT,
@@ -1026,6 +1221,21 @@ fn describe_steps(
 }
 
 #[cfg(test)]
+pub(crate) fn describe_test_steps(app: &AppHandle, guide: &Path, steps: mpsc::Receiver<Vec<u8>>) {
+    let (jobs, queue) = mpsc::channel();
+    std::thread::spawn(move || {
+        for png in steps {
+            let _ = jobs.send(DescribeJob {
+                capture: "step.png".into(),
+                fallback: String::new(),
+                png,
+            });
+        }
+    });
+    describe_steps(app, guide, &queue);
+}
+
+#[cfg(test)]
 pub(crate) fn alone_with_no_open_guide() -> MutexGuard<'static, ()> {
     static ALONE: Mutex<()> = Mutex::new(());
     let alone = lock(&ALONE);
@@ -1034,6 +1244,12 @@ pub(crate) fn alone_with_no_open_guide() -> MutexGuard<'static, ()> {
 }
 
 pub fn show_guide(app: &AppHandle, guide: &Path) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(windows::GUIDE_LABEL)
+        && closing::save_window(&window) == closing::Edits::Refused
+    {
+        actions::report_failure(app, OPEN_GUIDE_NOT_SAVED);
+        return windows::bring_to_front(&window);
+    }
     *lock(&OPEN_GUIDE) = Some(guide.to_path_buf());
     windows::show_guide(app, &guide_title(guide))
 }
@@ -1170,7 +1386,7 @@ fn decode_steps(steps: Vec<ExportStep>) -> Result<Vec<guide_export::Step>, Strin
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn guide_export(format: String, path: PathBuf, steps: Vec<ExportStep>) -> Result<(), String> {
     let format = guide_export::Format::parse(&format)?;
@@ -1212,13 +1428,70 @@ mod tests {
                 .join("guides")
                 .join("Grab-it Guide 2026-03-04 05-06-07.guide.json")
         );
-        write_guide(&first, &Guide::default()).unwrap();
+        create_guide(&first).unwrap();
         let second = guide_path(dir.path(), &time);
         assert_eq!(
             second.file_name().unwrap(),
             "Grab-it Guide 2026-03-04 05-06-07 (2).guide.json"
         );
         assert_eq!(guide_title(&first), "Grab-it Guide 2026-03-04 05-06-07");
+    }
+
+    #[test]
+    fn a_guide_is_not_saved_to_a_new_folder_while_its_own_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("captures");
+        let path = folder.join(GUIDES_DIR).join("a.guide.json");
+        create_guide(&path).unwrap();
+        fs::rename(&folder, dir.path().join("away")).unwrap();
+
+        let err = write_guide(&path, &Guide::default()).unwrap_err();
+        assert!(err.contains("is not there"), "{err}");
+        assert!(!folder.exists());
+    }
+
+    fn ending_session(guide: &Path, last_steps: impl FnOnce() + Send + 'static) -> Session {
+        create_guide(guide).unwrap();
+        Session {
+            stop: Arc::new(AtomicBool::new(true)),
+            stopped_by_click: Arc::new(AtomicBool::new(false)),
+            guide: guide.to_path_buf(),
+            thread: Some(std::thread::spawn(last_steps)),
+            tally: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn closing_waits_for_the_last_steps_but_not_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.guide.json");
+        let saved = path.clone();
+        let (go_on, held) = mpsc::channel::<()>();
+        let session = ending_session(&path, move || {
+            let _ = held.recv();
+            let step = GuideStep {
+                capture: "originals/a.png".into(),
+                description: "Click".into(),
+            };
+            let mut guide = Guide::default();
+            guide.steps.push(step);
+            write_guide(&saved, &guide).unwrap();
+        });
+        let soon = Duration::from_millis(50);
+        assert_eq!(finished_guide(&session, soon), Some(path.clone()));
+        assert!(read_guide(&path).unwrap().steps.is_empty());
+        go_on.send(()).unwrap();
+        assert_eq!(finished_guide(&session, FINISH_LIMIT), Some(path.clone()));
+        assert_eq!(read_guide(&path).unwrap().steps.len(), 1);
+    }
+
+    #[test]
+    fn closing_leaves_no_guide_without_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.guide.json");
+        let session = ending_session(&path, || {});
+        assert_eq!(finished_guide(&session, FINISH_LIMIT), None);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1282,6 +1555,7 @@ mod tests {
         };
         let guide = folder.join("guides").join("g.guide.json");
         let steps = vec![step("originals/2026-03/a.png"), step("originals/a.png")];
+        create_guide(&guide).unwrap();
         write_guide(&guide, &Guide { version: 1, steps }).unwrap();
         let newer = folder.join("guides").join("newer.guide.json");
         fs::write(&newer, r#"{"version": 2}"#).unwrap();
@@ -1304,6 +1578,40 @@ mod tests {
             current_capture(&guide, folder, old.into()),
             "originals/2026-03/c.png"
         );
+    }
+
+    #[test]
+    fn a_guide_window_does_not_take_a_capture_given_a_steps_old_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let month = folder.join("originals");
+        fs::create_dir_all(&month).unwrap();
+        fs::create_dir_all(folder.join("guides")).unwrap();
+        let guide_of = |name: &str, capture: &str| {
+            let path = folder.join("guides").join(name);
+            let steps = vec![GuideStep {
+                capture: capture.into(),
+                description: String::new(),
+            }];
+            write_guide(&path, &Guide { version: 1, steps }).unwrap();
+            path
+        };
+        for name in ["a.png", "other.png"] {
+            fs::write(month.join(name), b"").unwrap();
+        }
+        let guide = guide_of("g.guide.json", "originals/a.png");
+        for (from, to) in [("a.png", "b.png"), ("other.png", "a.png")] {
+            fs::rename(month.join(from), month.join(to)).unwrap();
+            follow_rename(&month.join(from), &month.join(to));
+        }
+        let later = guide_of("later.guide.json", "originals/a.png");
+
+        let old = "originals/a.png";
+        for (guide, name) in [(&guide, "b.png"), (&later, "a.png")] {
+            assert_eq!(step_file(guide, folder, old).unwrap(), month.join(name));
+            let current = current_capture(guide, folder, old.into());
+            assert_eq!(current, format!("originals/{name}"));
+        }
     }
 
     #[test]
@@ -1399,6 +1707,128 @@ mod tests {
         };
         assert_eq!(marker_at(150.0, 80.0, &area, (400, 300)), (50.0, 30.0));
         assert_eq!(marker_at(150.0, 80.0, &area, (800, 600)), (100.0, 60.0));
+    }
+
+    fn grabbed(shade: u8) -> Grabbed {
+        Grabbed {
+            image: RgbaImage::from_pixel(40, 30, Rgba([shade, 9, 9, 255])),
+            marker: (10.0, 10.0),
+            radius: 4.0,
+            image_per_point: 1.0,
+            mode: CaptureMode::Window,
+            foreground: Foreground::default(),
+            shell: None,
+            maybe_icon: false,
+        }
+    }
+
+    #[test]
+    fn steps_that_cannot_be_saved_are_counted_told_and_leave_no_gap_in_the_badges() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Shots");
+        let app = tauri::test::mock_builder()
+            .manage(Mutex::new(crate::settings::SettingsStore::open_with_keys(
+                dir.path().join("settings.json"),
+                crate::settings::Settings::defaults(dir.path()),
+                Box::new(crate::keychain::MemoryKeyStore::default()),
+            )))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let guide = folder.join(GUIDES_DIR).join("a.guide.json");
+        create_guide(&guide).unwrap();
+        let tally = Tally::default();
+        let save = |shades: &[u8]| {
+            for _ in shades {
+                tally.took();
+            }
+            let steps: Vec<Grabbed> = shades.iter().map(|&shade| grabbed(shade)).collect();
+            save_steps(app.handle(), &folder, &guide, steps, None, &tally);
+        };
+        let (kept, lost) = (folder.join("originals"), folder.join("away"));
+
+        save(&[1]);
+        fs::rename(&kept, &lost).unwrap();
+        fs::write(&kept, b"in the way").unwrap();
+        save(&[2, 3]);
+        fs::remove_file(&kept).unwrap();
+        fs::rename(&lost, &kept).unwrap();
+        save(&[4]);
+
+        let counts = tally.counts();
+        assert_eq!((counts.taken, counts.failed), (4, 2));
+        let saved = read_guide(&guide);
+        let badges: Vec<Value> = saved
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .map(|step| {
+                let png = resolve_capture(&folder, &step.capture).unwrap();
+                editor::read_annotations(&png).unwrap().unwrap()["shapes"][0]["number"].clone()
+            })
+            .collect();
+        assert_eq!(badges, [json!(1), json!(2)]);
+        let end = ending(&saved, &tally);
+        assert!(end.opens && !end.discards);
+        assert!(
+            matches!(end.says, Some(QuickItem::Error { message }) if message.starts_with("2 steps could not be saved"))
+        );
+
+        fs::remove_dir_all(&folder).unwrap();
+        save(&[5]);
+        assert_eq!(tally.counts().failed, 3);
+        assert!(!folder.exists());
+        let end = ending(&read_guide(&guide), &tally);
+        assert!(!end.opens && !end.discards);
+        assert!(matches!(end.says, Some(QuickItem::Error { .. })));
+    }
+
+    #[test]
+    fn a_step_capture_that_is_starting_never_holds_up_the_main_thread() {
+        let (send, answered) = mpsc::channel();
+        let opened = open_session(|| {
+            std::thread::spawn(move || {
+                let running = is_running();
+                let again = open_session(|| Err("a second start".into()));
+                let _ = send.send((running, tally(), again));
+            });
+            let answer = answered.recv_timeout(Duration::from_secs(5));
+            assert_eq!(answer, Ok((true, StepsTally::default(), Ok(false))));
+            Err("only a test".into())
+        });
+        assert_eq!(opened, Err("only a test".into()));
+        assert!(!is_running());
+    }
+
+    #[test]
+    fn only_a_step_capture_without_clicks_says_no_steps_were_captured() {
+        let empty = Ok(Guide::default());
+        let end = ending(&empty, &Tally::default());
+        assert!(end.discards && !end.opens);
+        assert!(matches!(end.says, Some(QuickItem::Notice { .. })));
+
+        let tally = Tally::default();
+        tally.took();
+        tally.lost("the disk is full");
+        let end = ending(&empty, &tally);
+        assert!(end.discards && !end.opens);
+        assert!(
+            matches!(end.says, Some(QuickItem::Error { message }) if message.contains("the disk is full"))
+        );
+
+        let tally = Tally::default();
+        tally.took();
+        let end = ending(
+            &Ok(Guide {
+                version: 1,
+                steps: vec![GuideStep {
+                    capture: "a".into(),
+                    description: String::new(),
+                }],
+            }),
+            &tally,
+        );
+        assert!(end.opens && !end.discards && end.says.is_none());
     }
 
     fn flat(value: u8) -> GrayImage {

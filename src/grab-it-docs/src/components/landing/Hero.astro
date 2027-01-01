@@ -8,8 +8,8 @@ import HeroDemo from './HeroDemo.astro';
 		<span class="gi-in" style="--d: 1">Capture it.</span>
 		<span class="gi-in gi-mark" style="--d: 2">
 			Mark it.
-			<svg class="gi-mark-box" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-				<rect x="1" y="3" width="98" height="94" rx="6" pathLength="1"></rect>
+			<svg class="gi-mark-box" aria-hidden="true">
+				<rect x="1%" y="3%" width="98%" height="94%" rx="6%" ry="6%" pathLength="1"></rect>
 			</svg>
 			<span class="gi-mark-step" aria-hidden="true">1</span>
 		</span>
@@ -93,17 +93,16 @@ import HeroDemo from './HeroDemo.astro';
 		fill: none;
 		stroke: var(--gi-hue-editor);
 		stroke-width: 3px;
-		vector-effect: non-scaling-stroke;
 		stroke-dasharray: 1;
 		stroke-dashoffset: 1;
 		animation: gi-draw 1.1s cubic-bezier(0.65, 0, 0.35, 1) 1.25s forwards;
 	}
 	.gi-mark-step {
 		position: absolute;
-		right: -0.42em;
-		top: -0.3em;
-		width: 0.42em;
-		height: 0.42em;
+		right: -1.2em;
+		top: -0.5em;
+		width: 1.6em;
+		height: 1.6em;
 		border-radius: 50%;
 		background: var(--gi-hue-editor);
 		color: #16080a;
