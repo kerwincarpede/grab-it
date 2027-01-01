@@ -207,6 +207,17 @@ pub struct Progress {
 
 pub type RemoveFiles<'a> = dyn Fn(&[PathBuf], Removal) -> io::Result<()> + Sync + 'a;
 
+fn move_to_trash(path: &Path) -> Result<(), trash::Error> {
+    #[cfg(target_os = "macos")]
+    if crate::library::is_link(path) {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut trash = trash::TrashContext::default();
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+        return trash.delete(path);
+    }
+    trash::delete(path)
+}
+
 pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     let Some((main, sidecars)) = files.split_first() else {
         return Ok(());
@@ -214,7 +225,7 @@ pub fn remove_files(files: &[PathBuf], removal: Removal) -> io::Result<()> {
     match removal {
         Removal::Trash => {
             if main.exists() {
-                trash::delete(main).map_err(io::Error::other)?;
+                move_to_trash(main).map_err(io::Error::other)?;
             } else {
                 require_reachable(main)?;
             }

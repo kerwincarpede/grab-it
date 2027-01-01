@@ -706,10 +706,11 @@ impl Library {
         if let Some(id) = lookup(png)? {
             return Ok(Some(id));
         }
-        match fs::canonicalize(png) {
-            Ok(canonical) if canonical != png => Ok(lookup(&canonical)?),
-            _ => Ok(None),
+        let canonical = canonical(png);
+        if canonical == png {
+            return Ok(None);
         }
+        Ok(lookup(&canonical)?)
     }
 
     pub fn get(&self, id: i64) -> LibraryResult<Shot> {
@@ -1535,12 +1536,13 @@ pub fn scan_files(
             && !is_unfinished(path)
             && path.metadata().is_ok_and(|metadata| metadata.len() > 0)
     })?;
-    let on_disk: Vec<(PathBuf, bool)> = pictures
+    let mut on_disk: Vec<(PathBuf, bool)> = pictures
         .iter()
         .map(|path| (canonical(path), false))
         .chain(recordings.iter().map(|path| (canonical(path), true)))
         .collect();
-    let known = settle_spelling(known, &on_disk, &mut scan);
+    let linked = settle_links(known, &mut on_disk);
+    let known = settle_spelling(known, &on_disk, &linked, &mut scan);
     let mut lost = Vec::new();
     for shot in &known {
         let present = shot.path.is_file();
@@ -1640,7 +1642,8 @@ fn respelt_path(
     on_disk: &[(PathBuf, bool)],
     folded: &mut Option<HashMap<String, usize>>,
 ) -> Option<PathBuf> {
-    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() && !meta.is_symlink() {
         return None;
     }
     let real = canonical(path);
@@ -1655,12 +1658,105 @@ fn respelt_path(
             .collect()
     });
     let (listed, _) = &on_disk[*folded.get(&folded_path(path))?];
-    same_file(path, listed).then(|| listed.clone())
+    (is_link(listed) == meta.is_symlink() && same_file(path, listed)).then(|| listed.clone())
+}
+
+pub(crate) fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
+}
+
+fn is_own_capture(shot: &KnownShot) -> bool {
+    shot.has_mode
+        && media_root(&shot.path)
+            .file_name()
+            .is_some_and(|name| name == ORIGINALS_DIR || name == RECORDINGS_DIR)
+}
+
+fn settle_links(
+    known: &[KnownShot],
+    on_disk: &mut Vec<(PathBuf, bool)>,
+) -> HashMap<PathBuf, PathBuf> {
+    let targets: HashMap<PathBuf, PathBuf> = on_disk
+        .iter()
+        .filter(|(path, _)| is_link(path))
+        .filter_map(|(path, _)| Some((path.clone(), fs::canonicalize(path).ok()?)))
+        .collect();
+    if targets.is_empty() {
+        return HashMap::new();
+    }
+    let rows: HashMap<&Path, &KnownShot> = known
+        .iter()
+        .map(|shot| (shot.path.as_path(), shot))
+        .collect();
+    let mut listed: HashSet<PathBuf> = on_disk
+        .iter()
+        .filter(|(path, _)| !targets.contains_key(path))
+        .map(|(path, _)| path.clone())
+        .collect();
+    listed.extend(
+        known
+            .iter()
+            .filter(|shot| is_own_capture(shot))
+            .map(|shot| shot.path.clone()),
+    );
+    on_disk.retain(|(path, _)| {
+        rows.contains_key(path.as_path())
+            || targets
+                .get(path)
+                .is_none_or(|target| !listed.contains(target))
+    });
+    let mut linked = HashMap::new();
+    on_disk.retain(|(path, _)| {
+        let Some(target) = targets
+            .get(path)
+            .filter(|target| !listed.contains(*target) && !linked.contains_key(*target))
+        else {
+            return true;
+        };
+        let Some(shot) = rows.get(target.as_path()) else {
+            return true;
+        };
+        match copy_edits(target, path, shot.kind) {
+            Ok(()) => {
+                linked.insert(target.clone(), path.clone());
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "Grab-it: could not copy the edits of {} to {}: {err}",
+                    target.display(),
+                    path.display()
+                );
+                false
+            }
+        }
+    });
+    linked
+}
+
+fn copy_edits(from: &Path, to: &Path, kind: ShotKind) -> LibraryResult<()> {
+    let assets = capture::assets_dir(to);
+    if !assets.exists() {
+        copy_assets(&capture::assets_dir(from), &assets)?;
+    }
+    let thumb = thumb_path(from);
+    let sidecars = companion_files(from, kind, &thumb)
+        .into_iter()
+        .zip(companion_files(to, kind, &thumb_path(to)))
+        .filter(|(sidecar, copy)| *sidecar != thumb && sidecar.is_file() && !copy.exists());
+    for (sidecar, copy) in sidecars {
+        copy_new(&sidecar, &copy)?;
+    }
+    if kind == ShotKind::Video {
+        crate::joins::rename_in(to, from, to);
+    }
+    Ok(())
 }
 
 fn settle_spelling(
     known: &[KnownShot],
     on_disk: &[(PathBuf, bool)],
+    linked: &HashMap<PathBuf, PathBuf>,
     scan: &mut ScanResult,
 ) -> Vec<KnownShot> {
     let listed: HashSet<&Path> = on_disk.iter().map(|(path, _)| path.as_path()).collect();
@@ -1668,7 +1764,13 @@ fn settle_spelling(
     let mut wrong: Vec<(&KnownShot, PathBuf)> = known
         .iter()
         .filter(|shot| !listed.contains(shot.path.as_path()))
-        .filter_map(|shot| Some((shot, respelt_path(&shot.path, on_disk, &mut folded)?)))
+        .filter_map(|shot| {
+            let real = match linked.get(&shot.path) {
+                Some(link) => link.clone(),
+                None => respelt_path(&shot.path, on_disk, &mut folded)?,
+            };
+            Some((shot, real))
+        })
         .collect();
     if wrong.is_empty() {
         return known.to_vec();
@@ -2270,8 +2372,19 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    let real = match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) if is_link(path) => {
+            let folder = if folder.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                folder
+            };
+            fs::canonicalize(folder).map(|folder| folder.join(name))
+        }
+        _ => fs::canonicalize(path),
+    };
+    real.unwrap_or_else(|_| {
         if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -5679,6 +5792,132 @@ mod tests {
 
     fn delete_for_good(files: &[PathBuf], _: crate::settings::Removal) -> io::Result<()> {
         crate::storage::remove_files(files, crate::settings::Removal::Permanent)
+    }
+
+    #[cfg(unix)]
+    fn linked_picture(dir: &Path) -> (PathBuf, PathBuf) {
+        let elsewhere = dir.join("Pictures");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let picture = fs::canonicalize(&elsewhere).unwrap().join("holiday.png");
+        fs::write(&picture, png_bytes((8, 8))).unwrap();
+        let originals = dir.join("Grab-it").join(ORIGINALS_DIR);
+        fs::create_dir_all(&originals).unwrap();
+        let link = fs::canonicalize(&originals).unwrap().join("linked.png");
+        std::os::unix::fs::symlink(&picture, &link).unwrap();
+        (picture, link)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_or_renaming_a_link_leaves_the_file_it_points_to() {
+        for trash in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let (picture, link) = linked_picture(dir.path());
+            let state = LibraryState::new(Library::open_in_memory().unwrap());
+            state.rescan(&dir.path().join("Grab-it"), None).unwrap();
+            let shot = only_shot(&state.lock());
+            assert_eq!(shot.path, link);
+            assert_eq!(
+                state.lock().id_for_path(&link).unwrap(),
+                Some(shot.id),
+                "found by its own path"
+            );
+            let shot = state.lock().rename(shot.id, "beach").unwrap();
+            assert!(picture.is_file());
+            assert!(shot.path.is_symlink() && !link.is_symlink());
+
+            crate::editor::write_annotations(
+                &shot.path,
+                &serde_json::json!({ "version": 1, "shapes": [] }),
+            )
+            .unwrap();
+            if trash {
+                state.trash(shot.id, &delete_for_good).unwrap();
+            } else {
+                state.lock().delete(shot.id).unwrap();
+            }
+            assert!(!shot.path.is_symlink());
+            assert_eq!(fs::read(&picture).unwrap(), png_bytes((8, 8)));
+            assert_eq!(fs::read_dir(picture.parent().unwrap()).unwrap().count(), 1);
+            assert_eq!(state.lock().count().unwrap(), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_an_earlier_version_listed_keeps_its_marks_and_edits_at_the_link() {
+        let dir = TempDir::new().unwrap();
+        let (picture, link) = linked_picture(dir.path());
+        let mut library = Library::open_in_memory().unwrap();
+        let known = library.add_capture(&picture).unwrap();
+        star(&mut library, &picture);
+        library.set_ocr_text(known.id, "the sea").unwrap();
+        let edits = serde_json::json!({ "version": 1, "shapes": [] });
+        crate::editor::write_annotations(&picture, &edits).unwrap();
+        let assets = capture::assets_dir(&picture);
+        fs::write(&assets, b"not a folder").unwrap();
+        library.rescan(&dir.path().join("Grab-it")).unwrap();
+        assert_eq!(only_shot(&library).path, picture, "its edits come first");
+        fs::remove_file(&assets).unwrap();
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join("logo.png"), b"logo").unwrap();
+
+        library.rescan(&dir.path().join("Grab-it")).unwrap();
+        let shot = only_shot(&library);
+        assert_eq!((shot.id, &shot.path), (known.id, &link));
+        assert!(has_marks(&shot));
+        assert_eq!(
+            library.ocr_text(shot.id).unwrap().as_deref(),
+            Some("the sea")
+        );
+        assert_eq!(crate::editor::read_annotations(&link).unwrap(), Some(edits));
+        assert!(capture::assets_dir(&link).join("logo.png").is_file());
+        assert!(
+            !library
+                .rescan(&dir.path().join("Grab-it"))
+                .unwrap()
+                .changed()
+        );
+
+        library.delete(shot.id).unwrap();
+        assert!(!link.is_symlink());
+        assert!(picture.is_file());
+        assert!(capture::annotations_path(&picture).is_file());
+        assert!(assets.join("logo.png").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_capture_the_library_lists_is_not_listed_again() {
+        let dir = TempDir::new().unwrap();
+        let (old, new) = (dir.path().join("Old"), dir.path().join("New"));
+        let mut library = Library::open_in_memory().unwrap();
+        let earlier = library.add_capture(&shoot(&old, 1, (8, 8))).unwrap();
+        let own = library.add_capture(&shoot(&new, 2, (8, 8))).unwrap();
+        for (shot, name) in [(&earlier, "a.png"), (&own, "b.png")] {
+            let link = own.path.with_file_name(name);
+            std::os::unix::fs::symlink(&shot.path, link).unwrap();
+        }
+        library.rescan(&new).unwrap();
+        let shots = library.list(0, MAX_PAGE).unwrap().shots;
+        let paths: Vec<&Path> = shots.iter().map(|shot| shot.path.as_path()).collect();
+        assert_eq!(paths, [own.path.as_path(), earlier.path.as_path()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_renamed_by_capitals_alone_keeps_one_row() {
+        let dir = TempDir::new().unwrap();
+        let (_, link) = linked_picture(dir.path());
+        let folder = dir.path().join("Grab-it");
+        let mut library = Library::open_in_memory().unwrap();
+        library.rescan(&folder).unwrap();
+        star(&mut library, &link);
+        fs::rename(&link, link.with_file_name("Linked.png")).unwrap();
+        library.rescan(&folder).unwrap();
+        let shot = only_shot(&library);
+        assert_eq!(shot.file_name, "Linked.png");
+        assert!(has_marks(&shot));
     }
 
     #[cfg(unix)]

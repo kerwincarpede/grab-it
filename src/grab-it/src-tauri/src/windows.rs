@@ -129,13 +129,11 @@ pub fn open(app: &AppHandle, target: OpenTarget) -> tauri::Result<()> {
 }
 
 fn existing_file(path: &Path) -> Option<std::path::PathBuf> {
-    match std::fs::canonicalize(path) {
-        Ok(path) if path.is_file() => Some(path),
-        _ => {
-            eprintln!("Grab-it: no capture at {}", path.display());
-            None
-        }
+    let found = Some(crate::library::canonical(path)).filter(|path| path.is_file());
+    if found.is_none() {
+        eprintln!("Grab-it: no capture at {}", path.display());
     }
+    found
 }
 
 pub fn desktop_places_windows() -> bool {

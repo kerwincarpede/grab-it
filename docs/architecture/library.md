@@ -23,7 +23,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ## Database
 
-- `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row.
+- `library.db` is in the app data directory. Each capture or recording is one row in `shots`, keyed by its canonical full path so that every spelling of a path finds the same row. A linked file is keyed by the link itself (`canonical`, see [Links](#links)).
 - The files are the source of truth for what exists. A rescan adds rows for new files and hides rows whose file it cannot find (see [Missing files](#missing-files)). Tags, notes, the Keep forever star, OCR text and AI descriptions exist only in the database.
 - Changing the save folder leaves older captures and their rows where they are.
 - `MIGRATIONS` is append-only and tracked by `PRAGMA user_version`; see [saved data](../standards/saved-data.md). The current steps are: 1 shots and tags, 2 OCR text and the search index, 3 AI descriptions, 4 recordings, 5 `keep`, 6 `ocr_words`, 7 `missing`, 8 `modified_at`, 9 the index rebuilt for scripts without spaces, 10 `last_shot`.
@@ -55,12 +55,19 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 
 ### Moved and renamed files
 
-- A disk that ignores capitals or the form of an accent finds a file under more than one spelling. `settle_spelling` compares each row's path with the folder listing and gives the row the spelling on disk. When two rows turn out to be one file, `take_over` merges their marks into the row with the right spelling and the other row goes. Without that, deleting the second row would delete the only file. A symlinked file is never treated as another spelling.
+- A disk that ignores capitals or the form of an accent finds a file under more than one spelling. `settle_spelling` compares each row's path with the folder listing and gives the row the spelling on disk. When two rows turn out to be one file, `take_over` merges their marks into the row with the right spelling and the other row goes. Without that, deleting the second row would delete the only file. A link and a file are never spellings of each other.
 - `find_origins` matches files that are new to the Library with rows that lost their file, so that moving the save folder or renaming a file elsewhere keeps its star, tags, notes, text and description. Kind and size in bytes must be equal, and then:
   - two captures that both have a `meta.json` are the same only if their capture times are equal to the millisecond;
   - otherwise the modified times must be equal, or within two seconds when the file name is the same too, because some drives store coarse times. A time in whole seconds is not enough without the name.
 - **A file that could belong to more than one row, and a row that could belong to more than one file, gets nothing.** Marks on the wrong file are worse than marks left on a hidden row. An equal name settles a tie, and a row lost in this scan goes before one hidden earlier.
 - The marks are copied. The old row is deleted only when its file went missing in this scan and its folder can be reached. Otherwise it stays hidden, so that a drive or a Trash that gives the file back gives the marks back too. A later identical copy can then get them as well. That is one star too many on the same picture, while clearing them would let cleanup remove a starred original once its copy was deleted and its drive returned.
+
+### Links
+
+- A link to a file, put directly in `originals/` or `recordings/`, is listed at its own path. Its sidecars and thumbnail go beside the link. Delete, Trash, cleanup and rename therefore act on the link, and the file it points to, which is not in the save folder, is never touched. Links in month folders are not listed.
+- On macOS a link goes to the Trash through `NSFileManager` instead of Finder, because that is known to move the link and not its file.
+- A link to a capture that the Library already lists, in this save folder or an earlier one, is left out (`settle_links`). `is_own_capture` tells such a row by its `mode` and its folder.
+- Earlier versions stored the path of the file instead, so that deleting the row deleted it. A rescan moves such a row to the link. It copies the edits (`copy_edits`) first, or the picture would show what the user blurred, and leaves the ones beside the file, which may not be Grab-it's to remove. If copying fails, the row stays as it is until the next scan.
 
 ### Missing files
 
