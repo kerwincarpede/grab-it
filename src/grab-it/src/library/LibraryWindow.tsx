@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -1703,6 +1704,13 @@ function LibraryWindow({
     [select],
   );
   const openTile = useCallback((id: number) => open(pressed.current ?? id), [open]);
+  function finishDoubleClick(event: MouseEvent) {
+    if (event.detail < 2) pressed.current = null;
+    if (pressed.current === null || !(event.target as HTMLElement).closest(".details")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === "dblclick") open(pressed.current);
+  }
 
   const toggleKeep = useCallback((shot: Shot) => {
     setShotKeep(shot.id, !shot.keep).then(
@@ -1998,7 +2006,11 @@ function LibraryWindow({
         )}
       </header>
 
-      <div className="library-body">
+      <div
+        className="library-body"
+        onClickCapture={finishDoubleClick}
+        onDoubleClickCapture={finishDoubleClick}
+      >
         <div className="library-main">
         <section
           className="library-scroll"

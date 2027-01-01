@@ -105,7 +105,7 @@ Rust paths are under `src/grab-it/src-tauri/`, frontend paths under `src/grab-it
 - Text searches keep their relevance order in one run. Without words the grid is grouped by local day.
 - A tile takes focus on click because WebKit on macOS does not focus buttons, and the grid's arrow keys need a focused tile.
 - `.tile-main` sets `align-items: stretch`. WebKit as of Safari 18.2 starts a flex button's children at their own width, which is nothing for a picture frame.
-- A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer.
+- A double-click opens the tile its first click landed on. That click opens the details, which can narrow the grid and move another tile under the pointer. The details can open under the pointer as well, so a second click that lands on them (`detail` above 1) presses nothing there and opens the tile.
 - `NoteDrafts` keeps each note from the first key until it is saved, outside the details, so that it outlives them. It is saved when the field loses the focus, when the details close or show another capture, and before the window closes (`beforeClose`).
 - Tag saves are queued one at a time and build on the latest saved tags, so that quick edits do not overwrite each other. Bulk actions run item by item, carry on past failures and report them as one error.
 - The window works without any of its events or status commands: a failed listener leaves that part out.

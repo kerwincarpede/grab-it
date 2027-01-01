@@ -860,6 +860,24 @@ describe("LibraryWindow", () => {
     expect(second).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("opens the tile a double-click started on when the details open under the second click", async () => {
+    const backend = mockBackend([shot(1)]);
+    render(<LibraryWindow />);
+    fireEvent.click(await findTile("Grab-it 1.png"), { detail: 1 });
+    const star = within(screen.getByRole("complementary")).getByRole("button", { name: "Keep forever" });
+
+    fireEvent.click(star, { detail: 2 });
+    fireEvent.doubleClick(star, { detail: 2 });
+    await waitFor(() => expect(payloadsOf(backend, "library_open")).toEqual([{ id: 1 }]));
+    expect(callsTo(backend, "library_set_keep")).toHaveLength(0);
+
+    fireEvent.click(star, { detail: 1 });
+    fireEvent.click(star, { detail: 2 });
+    fireEvent.doubleClick(star, { detail: 2 });
+    await waitFor(() => expect(callsTo(backend, "library_set_keep")).toHaveLength(2));
+    expect(callsTo(backend, "library_open")).toHaveLength(1);
+  });
+
   it("opens the tile whose Edit button is clicked, not the one clicked before", async () => {
     const backend = mockBackend([shot(1), shot(2)]);
     render(<LibraryWindow />);
