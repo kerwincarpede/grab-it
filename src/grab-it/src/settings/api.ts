@@ -520,6 +520,10 @@ export function hasDock(): boolean {
   return /Mac/.test(navigator.userAgent);
 }
 
+export function iconPlace(): string {
+  return hasDock() ? "menu bar" : "system tray";
+}
+
 export function setShowInDock(enabled: boolean): Promise<Settings> {
   return commands.setShowInDock(enabled);
 }

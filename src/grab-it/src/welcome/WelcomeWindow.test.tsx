@@ -124,6 +124,23 @@ describe("WelcomeWindow", () => {
     expect(within(allInOne).getByText("Capture & record…")).toBeInTheDocument();
   });
 
+  it.each([
+    ["menu bar", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"],
+    ["system tray", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"],
+    ["system tray", "Mozilla/5.0 (X11; Linux x86_64)"],
+  ])("says the icon is in the %s on %s", async (place, userAgent) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    mockBackend();
+    render(<WelcomeWindow />);
+    expect(await screen.findByText(new RegExp(`Click the Grab-it icon in the ${place}, or use a hotkey`))).toBeInTheDocument();
+  });
+
+  it("says AI agents need no provider", async () => {
+    mockBackend();
+    render(<WelcomeWindow />);
+    expect(await screen.findByText(/AI agents can take screenshots without a provider/)).toBeInTheDocument();
+  });
+
   it("starts Scrolling capture from its row, which has no hotkey by default", async () => {
     const calls = mockBackend();
     render(<WelcomeWindow />);

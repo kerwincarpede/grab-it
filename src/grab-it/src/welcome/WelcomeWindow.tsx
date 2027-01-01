@@ -22,7 +22,7 @@ import {
 import { useEffectiveHotkeys } from "../app/useEffectiveHotkeys";
 import { keyCaps } from "../hub/keys";
 import { onAiStatus } from "../library/api";
-import { aiDescribes, aiProvider, getSettings, hasDock, type Hotkeys } from "../settings/api";
+import { aiDescribes, aiProvider, getSettings, hasDock, iconPlace, type Hotkeys } from "../settings/api";
 import { openTarget } from "./api";
 import { startCapture, type CaptureKind } from "../app/api";
 import PermissionsPage from "./PermissionsPage";
@@ -73,7 +73,7 @@ const TIPS: { title: string; detail: string }[] = [
 const AI_TIP = {
   title: "AI integration",
   detail:
-    "Optional and off until you choose a provider in Settings. It describes captures so you can search for what they show, and lets AI agents take screenshots.",
+    "Optional and off until you choose a provider in Settings. It describes captures so you can search for what they show. AI agents can take screenshots without a provider, once you allow them in Settings.",
 };
 
 const CLAUDE_TIP = {
@@ -180,8 +180,8 @@ function HotkeysPage({ onClose }: { onClose?: () => void }) {
         <div>
           <h1>Welcome to Grab-it</h1>
           <p className="welcome-lead">
-            Click the Grab-it icon in the menu bar, or use a hotkey. Every capture is saved, copied and searchable
-            here.
+            Click the Grab-it icon in the {iconPlace()}, or use a hotkey. Every capture is saved, copied and
+            searchable here.
           </p>
           {noDockIcon && (
             <p className="welcome-lead">
