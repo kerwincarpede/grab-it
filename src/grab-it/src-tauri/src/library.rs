@@ -1443,7 +1443,7 @@ pub fn prepare_capture(png: &Path) -> LibraryResult<PreparedShot> {
         ensure_thumbnail(&path, &thumb_path)?;
     }
     let meta = read_meta(&path);
-    let dimensions = match (image::image_dimensions(&path), &meta) {
+    let dimensions = match (crate::picture::dimensions(&path), &meta) {
         (Ok(size), _) => size,
         (Err(_), Some(meta)) if meta.width > 0 && meta.height > 0 => (meta.width, meta.height),
         (Err(err), _) => return Err(err.into()),
@@ -1476,7 +1476,7 @@ pub fn prepare_recording(
         .unwrap_or_default();
     let size = probe.size.or_else(|| {
         (kind == ShotKind::Gif)
-            .then(|| image::image_dimensions(&path).ok())
+            .then(|| crate::picture::dimensions(&path).ok())
             .flatten()
     });
     let (width, height) = size.unwrap_or((0, 0));
@@ -1832,7 +1832,7 @@ fn changed_file(shot: &KnownShot) -> LibraryResult<Option<ChangedFile>> {
     if !resized && shot.modified_at.is_none_or(|known| known == modified) {
         return Ok(None);
     }
-    let image = image::open(&shot.path)?;
+    let image = crate::picture::open(&shot.path)?;
     if is_edited(&shot.path) {
         remove_if_present(&shot.thumb_path)?;
     } else {
@@ -2306,7 +2306,7 @@ pub fn ensure_thumbnail(png: &Path, thumb: &Path) -> LibraryResult<()> {
     if thumb.is_file() {
         return Ok(());
     }
-    make_thumbnail(png, &image::open(png)?, thumb)
+    make_thumbnail(png, &crate::picture::open(png)?, thumb)
 }
 
 fn make_thumbnail(png: &Path, image: &image::DynamicImage, thumb: &Path) -> LibraryResult<()> {
@@ -2334,7 +2334,7 @@ pub fn save_thumbnail(
     if newer(&sidecar) {
         return Err(LibraryError::OutOfDate);
     }
-    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)?;
+    let image = crate::picture::from_png(png)?;
     write_thumbnail(&image, thumb)?;
     let stamp = UNIX_EPOCH + std::time::Duration::from_millis(drawn_from.max(0) as u64);
     fs::File::options()
@@ -2936,7 +2936,7 @@ pub fn export_shot(shot: &Shot, target: &Path) -> Result<PathBuf, String> {
         None => fs::copy(&shot.path, &tmp)
             .map(|_| ())
             .map_err(|err| format!("could not export it: {err}")),
-        Some(format) => image::open(&shot.path)
+        Some(format) => crate::picture::open(&shot.path)
             .map_err(|err| format!("could not open {}: {err}", shot.path.display()))
             .and_then(|image| write_image(&image, format, &tmp)),
     }
@@ -3872,7 +3872,7 @@ pub fn library_copy_text(id: i64, app: AppHandle) -> Result<String, String> {
         ShotText::Read { text } => text,
         ShotText::Waiting | ShotText::Failed => {
             let path = existing_image(&app, id)?;
-            let image = image::open(&path)
+            let image = crate::picture::open(&path)
                 .map_err(|err| format!("could not open {}: {err}", path.display()))?
                 .into_rgba8();
             let lines = crate::ocr::read_now(&app, &image)

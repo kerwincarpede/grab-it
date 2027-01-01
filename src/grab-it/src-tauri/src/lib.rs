@@ -45,6 +45,7 @@ mod overlay;
 #[cfg(target_os = "macos")]
 mod panel;
 mod permissions;
+mod picture;
 mod pin;
 mod pixel_format;
 mod pixel_rows;

@@ -489,7 +489,7 @@ pub fn editor_save_annotations(
 #[tauri::command(async)]
 pub fn editor_copy(request: tauri::ipc::Request<'_>, app: AppHandle) -> Result<(), String> {
     let png = raw_body(&request)?;
-    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+    let image = crate::picture::from_png(&png)
         .map_err(|err| format!("could not decode the image: {err}"))?
         .into_rgba8();
     crate::file_clipboard::copy_image(&app, &image)
@@ -558,7 +558,7 @@ pub fn encode_export(bytes: Vec<u8>, target: &Path) -> Result<Vec<u8>, String> {
     if encoding == ExportEncoding::AsSent {
         return Ok(bytes);
     }
-    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+    let image = crate::picture::from_png(&bytes)
         .map_err(|err| format!("could not decode the image: {err}"))?;
     match encoding {
         ExportEncoding::AsSent => Ok(bytes),
@@ -691,7 +691,7 @@ pub fn capture_lines(
 }
 
 fn open_capture(png: &Path) -> Result<RgbaImage, String> {
-    Ok(image::open(png)
+    Ok(crate::picture::open(png)
         .map_err(|err| format!("could not open {}: {err}", png.display()))?
         .into_rgba8())
 }

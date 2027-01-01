@@ -61,7 +61,7 @@ fn read_screenshot(response: &Screenshot) -> Result<RgbaImage, String> {
         .uri()
         .to_file_path()
         .map_err(|()| format!("the portal returned {}, not a file", response.uri()))?;
-    let image = image::open(&path)
+    let image = crate::picture::open(&path)
         .map_err(|err| format!("could not read the portal's screenshot: {err}"))?
         .to_rgba8();
     remove_portal_copy(&path);

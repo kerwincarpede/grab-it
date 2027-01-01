@@ -112,7 +112,7 @@ pub fn open(app: &AppHandle, target: OpenTarget) -> tauri::Result<()> {
         },
         OpenTarget::Quick(path) => {
             if let Some(path) = existing_file(&path) {
-                let size = image::image_dimensions(&path).unwrap_or_default();
+                let size = crate::picture::dimensions(&path).unwrap_or_default();
                 quick::show(app, quick::QuickItem::capture(&path, size, false));
             }
             Ok(())

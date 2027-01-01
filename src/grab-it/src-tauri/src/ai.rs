@@ -163,7 +163,7 @@ impl Clients {
 }
 
 pub fn png_bytes(png: &Path) -> Result<Vec<u8>, AiError> {
-    let image = image::open(png).map_err(|err| AiError::Image(err.to_string()))?;
+    let image = crate::picture::open(png).map_err(|err| AiError::Image(err.to_string()))?;
     fit_png(image)
 }
 

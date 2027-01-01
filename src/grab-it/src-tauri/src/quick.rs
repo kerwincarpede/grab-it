@@ -327,7 +327,7 @@ fn last_item(remembered: Option<QuickItem>, library: Option<&LibraryState>) -> O
             None
         })?,
     };
-    let size = image::image_dimensions(&path).unwrap_or_default();
+    let size = crate::picture::dimensions(&path).unwrap_or_default();
     Some(QuickItem::capture(&path, size, false))
 }
 
@@ -568,9 +568,8 @@ pub fn quick_thumbnail(
             path,
             format: RecordingFormat::Gif,
             ..
-        } => {
-            image::open(&path).map_err(|err| format!("could not open {}: {err}", path.display()))?
-        }
+        } => crate::picture::open(&path)
+            .map_err(|err| format!("could not open {}: {err}", path.display()))?,
         QuickItem::Recorded {
             path, duration_ms, ..
         } => {
@@ -634,7 +633,8 @@ pub async fn quick_drag(generation: u64, app: AppHandle) -> Result<(), String> {
     }
     let image = match image {
         DragImage::Thumbnail => drag::Image::Raw(thumbnail_png(
-            image::open(&path).map_err(|err| format!("could not open the capture: {err}"))?,
+            crate::picture::open(&path)
+                .map_err(|err| format!("could not open the capture: {err}"))?,
         )?),
         DragImage::AppIcon => drag::Image::Raw(include_bytes!("../icons/128x128.png").to_vec()),
     };
@@ -912,7 +912,7 @@ fn copy_text(app: &AppHandle, text: &str) -> Result<(), String> {
 }
 
 fn open_image(path: &Path) -> Result<RgbaImage, String> {
-    Ok(image::open(path)
+    Ok(crate::picture::open(path)
         .map_err(|err| format!("could not open {}: {err}", path.display()))?
         .into_rgba8())
 }
