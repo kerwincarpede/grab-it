@@ -433,11 +433,32 @@ pub fn parse_stream_fps(said: &str) -> Option<u32> {
     said.lines()
         .filter(|line| line.contains("Stream #") && line.contains("Video:"))
         .find_map(|line| {
-            let before = line.split(" fps").next()?;
-            let number = before.rsplit([' ', ',']).next()?;
-            let fps: f64 = number.parse().ok()?;
-            (1.0..=240.0).contains(&fps).then(|| fps.round() as u32)
+            let said = |unit: &str| {
+                let number = line.split_once(unit)?.0.rsplit([' ', ',']).next()?;
+                match number.strip_suffix('k') {
+                    Some(thousands) => Some(thousands.parse::<f64>().ok()? * 1000.0),
+                    None => number.parse::<f64>().ok(),
+                }
+            };
+            let average = said(" fps").filter(|fps| (1.0..=240.0).contains(fps))?;
+            let steps = said(" tbr").unwrap_or(average);
+            Some(smooth_fps(average, steps).round() as u32)
         })
+}
+
+fn smooth_fps(average: f64, steps: f64) -> f64 {
+    const USUAL: [f64; 2] = [30.0, 60.0];
+    let is_uneven = steps > average * 1.01;
+    if !is_uneven {
+        average
+    } else if steps <= USUAL[1] {
+        steps
+    } else {
+        USUAL
+            .into_iter()
+            .find(|usual| average <= usual * 1.01)
+            .unwrap_or(average)
+    }
 }
 
 fn export_fps(ffmpeg: &Path, video: &Path) -> u32 {
@@ -4701,7 +4722,7 @@ esac
     }
 
     #[test]
-    fn an_earlier_export_keeps_its_frame_rate() {
+    fn a_video_without_a_sidecar_has_its_own_frame_rate() {
         let said = "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip (edited).mp4':\n  \
                     Duration: 00:00:08.25, start: 0.000000, bitrate: 4016 kb/s\n  \
                     Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), \
@@ -4713,6 +4734,21 @@ esac
             parse_stream_fps("  Stream #0:0: Video: h264, yuv420p, 640x480, 29.97 fps, 29.97 tbr"),
             Some(30)
         );
+        for (rates, fps) in [
+            ("6.26 fps, 30 tbr, 15360 tbn", 30),
+            ("10 fps, 90k tbr, 90k tbn", 30),
+            ("29.98 fps, 30 tbr, 600 tbn", 30),
+            ("29.97 fps, 600 tbr, 600 tbn", 30),
+            ("44.1 fps, 60 tbr, 90k tbn", 60),
+            ("48.3 fps, 1k tbr, 16k tbn", 60),
+            ("120 fps, 120 tbr, 15360 tbn", 120),
+            ("119.8 fps, 240 tbr, 15360 tbn", 120),
+            ("24 fps, 24 tbr, 12288 tbn", 24),
+            ("25 fps", 25),
+        ] {
+            let line = format!("  Stream #0:0: Video: h264, yuv420p, 640x480, 9 kb/s, {rates}");
+            assert_eq!(parse_stream_fps(&line), Some(fps), "{rates}");
+        }
         assert_eq!(
             parse_stream_fps("  Stream #0:1: Audio: aac, 48000 Hz"),
             None
