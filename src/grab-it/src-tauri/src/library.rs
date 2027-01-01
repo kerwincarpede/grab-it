@@ -3471,9 +3471,22 @@ pub fn library_delete(
     state: State<'_, LibraryState>,
 ) -> Result<(), String> {
     let path = state.lock().get(id).map_err(to_message)?.path;
+    refuse_while_exporting(&app, &path)?;
     close_editor(&app, &path);
     state.lock().delete(id).map_err(to_message)?;
     let _ = app.emit(LIBRARY_CHANGED_EVENT, ());
+    Ok(())
+}
+
+pub(crate) fn refuse_while_exporting(app: &AppHandle, path: &Path) -> Result<(), String> {
+    if app
+        .state::<crate::recording_editor::RecordingEditorState>()
+        .is_exporting(path)
+    {
+        return Err(
+            "It is being exported. Wait for the export to finish, or cancel it first.".to_owned(),
+        );
+    }
     Ok(())
 }
 
@@ -3491,6 +3504,7 @@ pub(crate) fn move_to_trash(app: &AppHandle, path: &Path) -> Result<(), String> 
     if !path.exists() {
         return Ok(());
     }
+    refuse_while_exporting(app, path)?;
     close_editor(app, path);
     let state = app.state::<LibraryState>();
     let known = state.lock().id_for_path(path).map_err(to_message)?;
@@ -3515,6 +3529,7 @@ pub fn library_trash(
     state: State<'_, LibraryState>,
 ) -> Result<(), String> {
     let path = state.lock().get(id).map_err(to_message)?.path;
+    refuse_while_exporting(&app, &path)?;
     close_editor(&app, &path);
     state
         .trash(id, &crate::storage::remove_files)
@@ -3551,6 +3566,7 @@ pub fn library_rename(
                 "It is part of {name}, which is open in the video editor. Close that window first."
             ));
         }
+        refuse_while_exporting(&app, &shot.path)?;
         close_editor(&app, &shot.path);
     }
     let renamed = state.lock().rename(id, &name).map_err(to_message)?;

@@ -1968,6 +1968,33 @@ fn a_recording_is_not_renamed_while_one_it_is_joined_into_is_open() {
 }
 
 #[test]
+fn a_recording_is_not_renamed_or_removed_while_it_is_exported() {
+    use crate::recording_editor::RecordingEditorState;
+    let h = Harness::new();
+    let video = h.open_recording("tour.mp4");
+    library::record_recording(h.app.handle(), &video, 1000);
+    let id = h.ok("library_list", json!({ "offset": 0, "limit": 10 }))["shots"][0]["id"].clone();
+    let editors = h.app.state::<RecordingEditorState>();
+    let original = fs::canonicalize(&video).unwrap();
+    editors.begin_export(LABEL, &original).unwrap();
+
+    let busy = "It is being exported. Wait for the export to finish, or cancel it first.";
+    let rename = json!({ "id": id, "name": "New" });
+    assert_eq!(h.err("library_rename", rename.clone()), busy);
+    assert_eq!(h.err("library_trash", json!({ "id": id })), busy);
+    assert_eq!(h.err("library_delete", json!({ "id": id })), busy);
+    assert_eq!(
+        library::move_to_trash(h.app.handle(), &video),
+        Err(busy.to_owned())
+    );
+    assert!(video.is_file());
+    assert_eq!(editors.label_for(&video).as_deref(), Some(LABEL));
+
+    editors.finish_export(LABEL);
+    assert_eq!(h.ok("library_rename", rename)["fileName"], "New.mp4");
+}
+
+#[test]
 fn library_rename_refuses_bad_and_taken_names() {
     let h = Harness::new();
     let seeded = h.seed();

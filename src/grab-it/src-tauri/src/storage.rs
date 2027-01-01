@@ -537,7 +537,7 @@ fn is_in_use(app: &AppHandle, path: &Path) -> bool {
             .is_some_and(|editors| editors.label_for(path).is_some())
         || app
             .try_state::<crate::recording_editor::RecordingEditorState>()
-            .is_some_and(|editors| editors.label_for(path).is_some())
+            .is_some_and(|editors| editors.label_for(path).is_some() || editors.is_exporting(path))
 }
 
 #[tauri::command(async)]

@@ -334,7 +334,8 @@ pub(crate) fn dismiss(app: &AppHandle, generation: u64) {
     }
 }
 
-fn delete(app: &AppHandle, shown: Shown, path: &Path) {
+fn delete(app: &AppHandle, shown: Shown, path: &Path) -> Result<(), String> {
+    crate::library::refuse_while_exporting(app, path)?;
     crate::library::close_editor(app, path);
     let state = app.state::<QuickState>();
     if matches!(shown.item, QuickItem::Capture { .. }) {
@@ -342,13 +343,14 @@ fn delete(app: &AppHandle, shown: Shown, path: &Path) {
     }
     let mut deletion = lock(&state.deletion);
     let Some(generation) = replace(app, shown.generation, QuickItem::deleted(path)) else {
-        return;
+        return Ok(());
     };
     *deletion = Some(Deletion {
         generation,
         path: path.to_path_buf(),
         item: shown.item,
     });
+    Ok(())
 }
 
 fn undo_delete(app: &AppHandle, generation: u64) {
@@ -763,7 +765,7 @@ pub async fn quick_action(
         (
             QuickAction::Delete,
             QuickItem::Capture { path, .. } | QuickItem::Recorded { path, .. },
-        ) => delete(&app, shown.clone(), path),
+        ) => delete(&app, shown.clone(), path)?,
         (QuickAction::Undo, QuickItem::Deleted { .. }) => undo_delete(&app, generation),
         (
             QuickAction::Reveal,

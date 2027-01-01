@@ -131,7 +131,7 @@ impl RecordingEditorState {
         source_file(&recording.recordings_folder, source)
     }
 
-    fn begin_export(&self, label: &str, original: &Path) -> Result<Arc<AtomicBool>, String> {
+    pub(crate) fn begin_export(&self, label: &str, original: &Path) -> Result<Arc<AtomicBool>, String> {
         let mut exports = self.exports.lock().unwrap_or_else(|err| err.into_inner());
         if exports.contains_key(label) || exports.values().any(|export| export.original == original)
         {
@@ -195,7 +195,15 @@ impl RecordingEditorState {
             .is_empty()
     }
 
-    fn finish_export(&self, label: &str) {
+    pub(crate) fn is_exporting(&self, path: &Path) -> bool {
+        self.exports
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .values()
+            .any(|export| crate::library::same_file(&export.original, path))
+    }
+
+    pub(crate) fn finish_export(&self, label: &str) {
         self.exports
             .lock()
             .unwrap_or_else(|err| err.into_inner())
