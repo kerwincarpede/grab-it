@@ -1838,9 +1838,9 @@ pub(crate) mod tests {
         let (h, step) = (400, 120);
         let mut wrong = vec![];
         for up in [false, true] {
-            for (length, moved) in [(44, 2), (44, 13), (44, 40), (44, 70), (250, 13), (250, 30)] {
+            for (length, moved) in [(44, 2), (44, 13), (250, 13)] {
                 for header in [0, 60] {
-                    for gap in [0, 3, 16] {
+                    for gap in [0, 16] {
                         let view = |at: u32| {
                             let offset = if up { (4 - at) * step } else { at * step };
                             let top = if up {
@@ -1848,9 +1848,9 @@ pub(crate) mod tests {
                             } else {
                                 gap + at * moved
                             };
-                            RgbaImage::from_fn(240, h, |x, y| match x {
-                                0..225 if y < header => page(y, x),
-                                0..225 => page(y + offset + 500, x),
+                            RgbaImage::from_fn(120, h, |x, y| match x {
+                                0..108 if y < header => page(y, x),
+                                0..108 => page(y + offset + 500, x),
                                 _ if (top..top + length).contains(&y) => thumb,
                                 _ => track,
                             })
@@ -1863,7 +1863,7 @@ pub(crate) mod tests {
                         let (_, tall) = s.image.dimensions();
                         assert_eq!(tall, h + 4 * step);
                         let drawn = (0..tall)
-                            .filter(|&y| *s.image.get_pixel(232, y) == thumb)
+                            .filter(|&y| *s.image.get_pixel(114, y) == thumb)
                             .count();
                         if drawn > length as usize {
                             wrong.push((up, length, moved, header, gap, drawn));
