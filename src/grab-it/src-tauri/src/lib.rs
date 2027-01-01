@@ -370,7 +370,7 @@ pub fn run() {
         RunEvent::Exit => {
             quick::settle_deletion(app);
             #[cfg(target_os = "linux")]
-            file_clipboard::hand_over_picture();
+            file_clipboard::hand_over();
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {

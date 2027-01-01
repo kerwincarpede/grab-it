@@ -140,7 +140,7 @@ fn write_files(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn hand_over_picture() {
+pub fn hand_over() {
     if gtk::is_initialized_main_thread() && !crate::portal::is_wayland() {
         linux::hand_over();
     }
@@ -236,9 +236,7 @@ mod linux {
         if !taken {
             return Err("could not copy the image to the clipboard".into());
         }
-        unsafe {
-            gtk::ffi::gtk_clipboard_set_can_store(clipboard.to_glib_none().0, std::ptr::null(), 0);
-        }
+        keep_after_quitting(&clipboard);
         Ok(())
     }
 
@@ -274,7 +272,14 @@ mod linux {
         if !taken {
             return Err("could not copy the file to the clipboard".into());
         }
+        keep_after_quitting(&clipboard);
         Ok(())
+    }
+
+    fn keep_after_quitting(clipboard: &Clipboard) {
+        unsafe {
+            gtk::ffi::gtk_clipboard_set_can_store(clipboard.to_glib_none().0, std::ptr::null(), 0);
+        }
     }
 }
 
