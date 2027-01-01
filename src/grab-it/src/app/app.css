@@ -395,6 +395,7 @@ button.update-card {
   inset: 0;
   z-index: 100;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: 24px;
   background: var(--scrim);
