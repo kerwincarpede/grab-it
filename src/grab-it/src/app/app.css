@@ -280,6 +280,12 @@ button.update-card {
   opacity: 0.65;
 }
 
+@media (max-width: 900px) {
+  .capture-main .capture-key {
+    display: none;
+  }
+}
+
 .capture-split .capture-more {
   justify-content: center;
   width: 26px;
