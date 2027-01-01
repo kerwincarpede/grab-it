@@ -1353,6 +1353,7 @@ fn seconds(ms: u64) -> String {
 }
 
 const TICKS_PER_FRAME: u128 = 1_000_000;
+const SEEK_MARGIN_MS: u64 = 1000;
 
 fn decode_args(
     source: &ClipSource,
@@ -1374,7 +1375,8 @@ fn decode_args(
     .map(OsString::from)
     .collect();
     let ticks_per_second = u128::from(fps) * TICKS_PER_FRAME;
-    args.push(seconds((first_sample_tick / (ticks_per_second / 1000)) as u64).into());
+    let first_ms = (first_sample_tick / (ticks_per_second / 1000)) as u64;
+    args.push(seconds(first_ms.saturating_sub(SEEK_MARGIN_MS)).into());
     args.push("-noaccurate_seek".into());
     args.push("-i".into());
     args.push(source.path.as_os_str().to_owned());
@@ -1553,7 +1555,6 @@ impl PlacedSound<'_> {
 const SAMPLES_PER_MS: u64 = 48;
 const SAMPLE_BYTES: usize = 8;
 const BLOCK_SAMPLES: u64 = 4800;
-const SEEK_MARGIN_MS: u64 = 1000;
 
 pub fn clip_sound_args(clip: &ClipSound<'_>, at_end: AtSoundEnd) -> Option<Vec<OsString>> {
     let file = clip_sound_file(clip)?;
@@ -3835,6 +3836,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs ffmpeg with libx264 installed"]
+    fn ffmpeg_boundary_starts_a_clip_just_before_a_keyframe_on_its_own_frame() {
+        let ffmpeg = installed_ffmpeg();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("clip.mp4");
+        make(
+            &ffmpeg,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:s=32x32:r=30:d=3,format=gray,geq=lum=16+2*N,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-g",
+                "30",
+                "-bf",
+                "3",
+                "-movflags",
+                "frag_keyframe+empty_moov",
+            ],
+            &input,
+        );
+        let source = ClipSource {
+            path: input,
+            ..ClipSource::default()
+        };
+        for frame in [57, 58, 59, 60, 61] {
+            let start_ms = frame * 1000_u64 / 30;
+            let cut = ExportClip {
+                start_ms,
+                end_ms: start_ms + 100,
+                width: 32,
+                height: 32,
+                source_width: 32,
+                source_height: 32,
+                ..clip()
+            };
+            let first_sample = u128::from(frame) * TICKS_PER_FRAME;
+            let mut shown = Vec::new();
+            decode_clip(&ffmpeg, &source, &cut, 30, first_sample, 3, |picture, _| {
+                shown.push(f64::from(picture[0]));
+                Ok(())
+            })
+            .unwrap();
+            for (at, level) in shown.iter().enumerate() {
+                let expected = (16 + 2 * (frame + at as u64)) as f64;
+                assert!((level - expected).abs() < 1.2, "from {frame}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
     fn cancellation_is_scoped_to_one_window_and_one_export() {
         let state = RecordingEditorState::default();
         let first = state.begin_export("first", Path::new("first.mp4")).unwrap();
@@ -5035,7 +5089,7 @@ esac
                 75_000_000,
                 495
             )),
-            "-hide_banner -loglevel error -xerror -copyts -start_at_zero -ss 1.250 -noaccurate_seek \
+            "-hide_banner -loglevel error -xerror -copyts -start_at_zero -ss 0.250 -noaccurate_seek \
              -i /rec/clip.mp4 -frames:v 495 -map 0:v:0 -an \
              -vf settb=1/60000000,setpts=PTS-75000000,tpad=stop=-1:stop_mode=clone,fps=60:start_time=0:round=up,scale=960:540:flags=bicubic,format=rgba \
              -f rawvideo -pix_fmt rgba pipe:1"
