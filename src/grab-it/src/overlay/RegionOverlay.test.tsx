@@ -409,6 +409,18 @@ describe("RegionOverlay", () => {
       expect(finishes(calls)).toHaveLength(2);
     });
 
+    it("says how to adjust an area placed with the keyboard, and how big it is", async () => {
+      await openOverlay();
+      await pass(HINT_FADE_MS);
+      expect(hintPill()).toHaveAttribute("data-hidden", "true");
+      press("ArrowDown");
+      expect(hintPill()).toHaveAttribute("data-hidden", "false");
+      expect(hintPill()).toHaveTextContent("Arrow keys move the area, and with Alt they resize it.");
+      expect(screen.getByTestId("overlay-size")).toHaveTextContent(
+        `${window.innerWidth / 2} × ${window.innerHeight / 2}`,
+      );
+    });
+
     it("stays in the Window capture's hint", async () => {
       await openOverlay({ mode: "window" });
       await pass(HINT_FADE_MS * 2);
@@ -511,9 +523,76 @@ describe("RegionOverlay", () => {
     expect([Math.round(rect.x), Math.round(rect.y)]).toEqual([201, 220]);
   });
 
-  it("leaves the arrow keys alone without a held area", async () => {
-    const { overlay } = await openOverlay({ allInOne: true });
-    fireEvent.keyDown(window, { key: "ArrowRight" });
+  it.each([
+    ["a region capture", {}],
+    ["Capture text", { intent: "text" as const }],
+    ["the toolbar", { allInOne: true }],
+    ["the toolbar's Record", IN_RECORD],
+    ["the toolbar's Scroll", IN_SCROLL],
+  ])("places a first area with the arrow keys in %s", async (_, info) => {
+    const { calls, overlay } = await openOverlay(info);
+    press("Enter");
+    expect(finishes(calls)).toHaveLength(0);
+    press("ArrowRight");
+    expect(overlay).toHaveAttribute("data-selected", "true");
+    press("ArrowRight");
+    fireEvent.keyDown(window, { key: "ArrowDown", altKey: true, shiftKey: true });
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    const { kind, rect } = (finishes(calls)[0].payload as { selection: { kind: string; rect: Box } }).selection;
+    expect(kind).toBe("region");
+    expect([rect.x, rect.y, rect.width, rect.height].map(Math.round)).toEqual([
+      window.innerWidth / 4 + 1,
+      window.innerHeight / 4,
+      window.innerWidth / 2,
+      window.innerHeight / 2 + 10,
+    ]);
+  });
+
+  const STACKED = [
+    { id: 1, title: "Front", appName: "a", x: 0, y: 0, width: 800, height: 800 },
+    { id: 2, title: "Hidden", appName: "b", x: 100, y: 100, width: 200, height: 200 },
+    { id: 3, title: "Peeking", appName: "c", x: 400, y: 400, width: 600, height: 600 },
+  ];
+
+  it("picks any window that shows with the arrow keys in a window capture", async () => {
+    const { calls } = await openOverlay({ mode: "window", windows: STACKED });
+    const picked = () => screen.getByTestId("overlay-selection").textContent;
+    press("Enter");
+    expect(finishes(calls)).toHaveLength(0);
+    press("ArrowRight");
+    expect(picked()).toBe("Front");
+    press("ArrowDown");
+    expect(picked()).toBe("Peeking");
+    press("ArrowRight");
+    expect(picked()).toBe("Front");
+    press("ArrowLeft");
+    expect(picked()).toBe("Peeking");
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    expect(finishes(calls)[0].payload).toMatchObject({ selection: { kind: "window", id: 3 } });
+  });
+
+  it("picks a window with the arrow keys in the toolbar, for a capture and a recording", async () => {
+    const { calls } = await openOverlay({ allInOne: true, windows: STACKED });
+    press("2");
+    press("ArrowLeft");
+    expect(screen.getByTestId("overlay-selection")).toHaveTextContent("Peeking");
+    press("6");
+    await waitFor(() => expect(screen.getByTestId("overlay")).toHaveAttribute("data-intent", "record"));
+    press("2");
+    await waitFor(() => expect(screen.getByTestId("overlay")).toHaveAttribute("data-source", "window"));
+    press("ArrowRight");
+    expect(screen.getByTestId("overlay-name-tag")).toHaveTextContent("Front");
+    press("ArrowRight");
+    press("Enter");
+    await waitFor(() => expect(finishes(calls)).toHaveLength(1));
+    expect(finishes(calls)[0].payload).toMatchObject({ selection: { kind: "region", windowId: 3 } });
+  });
+
+  it("leaves the arrow keys alone while a colour is picked", async () => {
+    const { overlay } = await openOverlay({ intent: "color" });
+    press("ArrowRight");
     expect(overlay).toHaveAttribute("data-selected", "false");
   });
 

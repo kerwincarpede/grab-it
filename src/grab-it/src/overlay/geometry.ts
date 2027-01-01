@@ -272,6 +272,26 @@ export function clipToView(box: Box, view: Size): Box | null {
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+export function showingPoint<T extends { box: Box }>(items: T[], item: T, view: Size): Point | null {
+  const own = clipToView(item.box, view);
+  if (!own) return null;
+  const above = items.slice(0, items.indexOf(item)).map((each) => each.box);
+  const cuts = (from: number, to: number, edges: number[]) =>
+    [from, ...edges.filter((edge) => edge > from && edge < to), to].sort((a, b) => a - b);
+  const columns = cuts(own.x, own.x + own.width, above.flatMap((box) => [box.x, box.x + box.width]));
+  const rows = cuts(own.y, own.y + own.height, above.flatMap((box) => [box.y, box.y + box.height]));
+  let best: { point: Point; area: number } | null = null;
+  for (let column = 1; column < columns.length; column += 1) {
+    for (let row = 1; row < rows.length; row += 1) {
+      const [left, right, top, bottom] = [columns[column - 1], columns[column], rows[row - 1], rows[row]];
+      const area = (right - left) * (bottom - top);
+      const point = { x: (left + right) / 2, y: (top + bottom) / 2 };
+      if (area > (best?.area ?? 0) && !above.some((box) => contains(box, point))) best = { point, area };
+    }
+  }
+  return best?.point ?? null;
+}
+
 export function snapToImage(box: Box, scale: number): Box {
   const s = scale > 0 ? scale : 1;
   const left = Math.round(box.x * s);
