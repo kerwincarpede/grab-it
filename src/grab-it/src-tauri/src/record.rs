@@ -1294,10 +1294,25 @@ const DISK_NEARLY_FULL: &str = "the disk is almost full";
 const WRITING_STOPPED: &str = "the file could not be written any further";
 const FULL_BELOW: u64 = 1_000_000;
 
+fn disk_is_full(path: &Path, err: &str, needed: u64) -> bool {
+    err.contains("No space left") || disk_space(path).is_some_and(|disk| disk.free < needed)
+}
+
 fn why_writing_stopped(path: &Path, err: &str) -> &'static str {
-    let full = err.contains("No space left")
-        || disk_space(path).is_some_and(|disk| disk.free < FULL_BELOW);
-    if full { DISK_FULL } else { WRITING_STOPPED }
+    if disk_is_full(path, err, FULL_BELOW) {
+        DISK_FULL
+    } else {
+        WRITING_STOPPED
+    }
+}
+
+fn why_sound_was_not_added(path: &Path, err: String) -> String {
+    let second_copy = fs::metadata(path).map_or(0, |video| video.len());
+    if disk_is_full(path, &err, second_copy.max(FULL_BELOW)) {
+        DISK_FULL.to_owned()
+    } else {
+        err
+    }
 }
 
 fn folder_gone(had_sound: bool) -> String {
@@ -1597,6 +1612,7 @@ fn record_mp4(
             });
             (mux_result, sidecar_err)
         });
+        let muxed = muxed.map_err(|err| why_sound_was_not_added(path, err));
         track.remove_noise = denoised;
         if muxed.is_err() {
             if has_mic {
@@ -2237,6 +2253,29 @@ mod tests {
         );
         assert_eq!(final_note(&[], true, Ok(())), None);
         assert_eq!(final_note(&[], false, Ok(())), None);
+    }
+
+    #[test]
+    fn a_full_disk_is_named_as_why_there_is_no_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        fs::write(&path, [0; 50]).unwrap();
+        let full =
+            "ffmpeg failed: [out#0/mp4 @ 0x5581] Error writing trailer: No space left on device";
+        let note = |err: &str| {
+            let why = why_sound_was_not_added(&path, err.to_owned());
+            final_note(&[], true, Err(why)).unwrap()
+        };
+        assert_eq!(note(full), "Saved without sound: the disk is full.");
+        assert_eq!(
+            note("ffmpeg failed: it exited with 1"),
+            "Saved without sound: ffmpeg failed: it exited with 1."
+        );
+        assert!(disk_is_full(
+            &path,
+            "ffmpeg failed: it exited with 1",
+            u64::MAX
+        ));
     }
 
     #[test]
