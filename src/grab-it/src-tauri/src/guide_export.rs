@@ -154,9 +154,10 @@ fn label(index: usize, step: &Step) -> String {
 }
 
 pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
-    let mut out = format!("# {title}\n");
+    let mut out = format!("# {}\n", escape_markdown(title));
     for (index, step) in steps.iter().enumerate() {
-        out.push_str(&format!("\n## {}. {}\n", index + 1, label(index, step)));
+        let text = escape_markdown(&label(index, step)).replace('\n', "<br>");
+        out.push_str(&format!("\n## {}. {text}\n", index + 1));
         if step.picture.is_some() {
             out.push_str(&format!(
                 "\n![Step {}{}\n",
@@ -169,9 +170,45 @@ pub fn markdown(title: &str, steps: &[Step], images: &str) -> String {
 }
 
 pub fn markdown_text(title: &str, steps: &[Step]) -> String {
-    let mut out = format!("# {title}\n\n");
+    let mut out = format!("# {}\n\n", escape_markdown(title));
     for (index, step) in steps.iter().enumerate() {
-        out.push_str(&format!("{}. {}\n", index + 1, label(index, step)));
+        let number = format!("{}. ", index + 1);
+        let next_line = format!("  \n{}", " ".repeat(number.len()));
+        let text = escape_markdown(&label(index, step)).replace('\n', &next_line);
+        out.push_str(&format!("{number}{text}\n"));
+    }
+    out
+}
+
+fn escape_markdown(text: &str) -> String {
+    let text = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{b}', '\u{c}'], "\n");
+    let lines: Vec<String> = text.lines().map(escape_markdown_line).collect();
+    lines.join("\n")
+}
+
+fn escape_markdown_line(line: &str) -> String {
+    let line = line.trim();
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    let mut out = String::with_capacity(line.len());
+    let mut before = ' ';
+    let mut chars = line.chars().enumerate().peekable();
+    while let Some((at, ch)) = chars.next() {
+        let after = chars.peek().map_or(' ', |(_, ch)| *ch);
+        let special = match ch {
+            '\\' | '`' | '*' | '[' | ']' | '<' | '>' | '~' | '|' | '#' => true,
+            '_' => !(before.is_alphanumeric() && after.is_alphanumeric()),
+            '&' => after.is_ascii_alphanumeric() || after == '#',
+            '-' | '+' | '=' => at == 0,
+            '.' | ')' => at > 0 && at == digits && after == ' ',
+            _ => false,
+        };
+        if special {
+            out.push('\\');
+        }
+        out.push(ch);
+        before = ch;
     }
     out
 }
@@ -204,7 +241,9 @@ img{{max-width:100%;border:1px solid #d0d7de;border-radius:6px}}h2{{margin-top:2
         out.push_str(&format!(
             "<section>\n<h2>{}. {}</h2>\n",
             index + 1,
-            escape(&label(index, step)),
+            escape(&label(index, step))
+                .replace("\r\n", "\n")
+                .replace(['\r', '\n'], "<br>"),
         ));
         if let Some(picture) = &step.picture {
             out.push_str(&format!(
@@ -610,15 +649,47 @@ mod tests {
     fn markdown_numbers_each_step_and_links_its_image() {
         let text = markdown("My guide", &steps(), "My guide images");
         assert!(text.starts_with("# My guide\n"));
-        assert!(
-            text.contains("## 1. Open the <File> menu\n\n![Step 1](<My guide images/step-01.png>)")
-        );
+        assert!(text.contains(
+            "## 1. Open the \\<File\\> menu\n\n![Step 1](<My guide images/step-01.png>)"
+        ));
         assert!(text.contains("## 2. Step 2\n"));
         assert!(text.contains("## 3. Click Save & close"));
         assert_eq!(
             markdown_text("G", &steps()),
-            "# G\n\n1. Open the <File> menu\n2. Step 2\n3. Click Save & close\n"
+            "# G\n\n1. Open the \\<File\\> menu\n2. Step 2\n3. Click Save & close\n"
         );
+    }
+
+    #[test]
+    fn markdown_shows_a_description_as_it_was_typed() {
+        for (typed, written) in [
+            ("Choose <Name>", r"Choose \<Name\>"),
+            (
+                "a*b* `c` [d](e) ~~f~~ | g",
+                r"a\*b\* \`c\` \[d\](e) \~\~f\~\~ \| g",
+            ),
+            ("my_file_name _now_", r"my_file_name \_now\_"),
+            ("Save & close &lt; C:\\x", r"Save & close \&lt; C:\\x"),
+            ("2. Save 3.5 files", r"2\. Save 3.5 files"),
+            ("- Save C#", r"\- Save C\#"),
+        ] {
+            let steps = [Step::new(typed.into(), None).unwrap()];
+            assert_eq!(
+                markdown("G_", &steps, "i"),
+                format!("# G\\_\n\n## 1. {written}\n")
+            );
+            assert_eq!(markdown_text("G", &steps), format!("# G\n\n1. {written}\n"));
+        }
+    }
+
+    #[test]
+    fn line_breaks_in_a_description_are_kept() {
+        for typed in ["Open\n- it", "Open\r\n- it", "Open\u{b}- it"] {
+            let steps = [Step::new(typed.into(), None).unwrap()];
+            assert!(html("G", &steps).contains("<h2>1. Open<br>- it</h2>"));
+            assert!(markdown("G", &steps, "i").ends_with("\n## 1. Open<br>\\- it\n"));
+            assert!(markdown_text("G", &steps).ends_with("\n1. Open  \n   \\- it\n"));
+        }
     }
 
     #[test]
